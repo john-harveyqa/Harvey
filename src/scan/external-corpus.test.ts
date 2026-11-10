@@ -116,7 +116,7 @@ describe("external corpus manifest", () => {
     // dropping to not-run is exactly what this asserts against.
     const scored = EXTERNAL_CORPUS.filter((t) => !isNotRun(t.modules["M5-knip"]!)).map((t) => t.slug);
     expect(scored.sort()).toEqual([
-      "boxyhq", "carbon", "cravab", "documenso", "effective", "ghostfolio",
+      "boxyhq", "carbon", "cravab", "documenso", "ghostfolio",
       "inbox-zero", "launch-mvp", "multi-tenant-starter", "mvp-boilerplate", "proposit",
       "rallly", "saas-lite", "subscription-payments", "supabase-security-labs", "tanstack-com",
     ]);
@@ -158,12 +158,11 @@ describe("external corpus manifest", () => {
       { slug: "rallly", module: "M5-slop", before: [113, 167], after: [137, 191], added: 24, classes: ["10 ambiguous exception success", "4 empty catch", "6 log-only catch", "2 `as any`", "2 double assertions"] },
       { slug: "inbox-zero", module: "M5-slop", before: [1098, 1123], after: [1398, 1423], added: 300, classes: ["93 ambiguous exception success", "21 empty catch", "135 log-only catch", "25 `as any`", "22 double assertions", "4 unexplained `@ts-ignore`"] },
       { slug: "documenso", module: "M5-slop", before: [233, 238], after: [315, 320], added: 82, classes: ["26 ambiguous exception success", "7 empty catch", "14 log-only catch", "10 `as any`", "25 double assertions"] },
-      { slug: "effective", module: "M5-slop", before: [12, 12], after: [18, 18], added: 6, classes: ["2 ambiguous exception success", "4 empty catch"] },
       { slug: "carbon", module: "M5-slop", before: [841, 979], after: [1719, 1857], added: 878, classes: ["64 ambiguous exception success", "45 empty catch", "48 log-only catch", "489 `as any`", "142 double assertions", "90 unexplained `@ts-ignore`"] },
       { slug: "carbon", module: "M8-intent", before: [3, 3], after: [5, 5], added: 2, classes: ["packages/checks/src/smoke.test.ts:5", "packages/harness/src/smoke.test.ts:5"] },
     ] as const;
 
-    expect(movements).toHaveLength(16);
+    expect(movements).toHaveLength(15);
     for (const movement of movements) {
       const baseline = target(movement.slug).modules[movement.module];
       if (!baseline) throw new Error(`missing ${movement.slug}/${movement.module} baseline`);
@@ -238,7 +237,7 @@ describe("#1485: the false-positive floor role is asserted, not assumed", () => 
   // from the baseline". Raising `counted` to absorb a new row is what makes the drift check green
   // again, and it is exactly what this refuses.
   it("FAILS when a floor's baseline is RAISED to absorb the new rows, not only when the scan drifts", () => {
-    expect(fpFloorViolations(withFloor("effective", "M7", 1))).toHaveLength(1);
+    expect(fpFloorViolations(withFloor("supabase-security-labs", "M7", 1))).toHaveLength(1);
   });
 
   // The flag is only worth as much as its reconciliation with the prose, since "this target is the
@@ -264,7 +263,9 @@ describe("#1485: the false-positive floor role is asserted, not assumed", () => 
     // rather than making the reconciliation vacuously true.
     // 34 -> 32 on 2026-11-10: flori-web's two floor claims (M1-boundary, M4-diverged) retired with the
     // target (GitLab #1399); MEASURED at 32 on the remaining 16 targets.
-    expect(claims.length).toBeGreaterThanOrEqual(32);
+    // 32 -> 29 on 2026-11-10: effective's three floor claims (M1-boundary, M4-diverged, M7) retired with it
+    // (GitLab #1399); MEASURED at 29 on the remaining 15 targets.
+    expect(claims.length).toBeGreaterThanOrEqual(29);
   });
 });
 

@@ -22,15 +22,13 @@ afterEach(() => {
 
 const PIN = "a".repeat(40);
 
-// MEASURED 2026-11-10 (GitLab #1399, operator ruling 2026-11-10): the pin's repository under the
-// suspended jharvieux GitHub account answers "Your account is suspended" and its original upstream
-// (joshcoolman/effective) answers HTTP 404 to an anonymous request, with no
-// Software Heritage origin and no Wayback snapshot, so the pinned tree is not fetchable. Its
-// capture is built from the committed advisory payload's name@version list, and the manifest says
-// so (`derivedFrom`). Falsifier for the blocker: `tools/corpus-pin-fetch-falsifier.sh <owner/repo> <pin>`
-// exits 0 once a pin is fetchable again; recapture that target from its clone (no flag), which drops
-// `derivedFrom`, and delete its slug here.
-const DERIVED_FROM_ADVISORY_PAYLOAD = ["effective"];
+// Empty since the last two captures built from an advisory payload (flori-web, effective) were retired
+// with their targets (2026-11-10, GitLab #1399): their pins were not fetchable (the suspended GitHub account
+// refused, and the upstreams answered HTTP 404 to an anonymous request, with no Software Heritage or Wayback
+// copy). The mechanism stays, covered by the `derivedFrom` parser tests below; a slug added here must say
+// why its pin is not fetchable and carry `tools/corpus-pin-fetch-falsifier.sh <owner/repo> <pin>` (exit 0
+// once the pin fetches again, when the capture is retaken from the clone and the slug leaves this list).
+const DERIVED_FROM_ADVISORY_PAYLOAD: string[] = [];
 
 function store(overrides: { payload?: unknown; manifestEntry?: Record<string, unknown>; tamper?: boolean } = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "harvey-corpus-integrity-"));

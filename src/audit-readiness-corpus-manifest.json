@@ -4,7 +4,7 @@
   "state": "preparation",
   "population": {
     "source": "src/scan/external-corpus.ts",
-    "sha256": "c0806ca7d735ba862e09cefc87e416967488e73a430d12555808b9cda4f32203"
+    "sha256": "f3962194c9378678fe7a0b09210b41b3c87cf81d26e7295208b059a733bbbe22"
   },
   "tool": null,
   "targets": [
@@ -236,65 +236,6 @@
           "scripts": {
             "reasonCode": "scripts-not-observed",
             "reason": "scripts constraints have not been observed for documenso/documenso@c02dfaba1a89f346db785879d39d35a04ec3450b in an authorized cold preparation.",
-            "provenance": [
-              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
-            ],
-            "falsifier": "Retain scripts evidence for this exact target revision before admitting a cold attempt."
-          }
-        }
-      }
-    },
-    {
-      "slug": "effective",
-      "repo": "jharvieux/harvey-corpus-effective",
-      "revision": "6c86752d118e262fa15e8c46d3f4d38f9b53b5ce",
-      "requestedStageKinds": [
-        "install",
-        "codegen",
-        "build",
-        "typecheck",
-        "lint",
-        "test"
-      ],
-      "priorInstallationPolicy": null,
-      "admission": {
-        "state": "unprepared",
-        "constraints": {
-          "source": {
-            "reasonCode": "source-not-observed",
-            "reason": "source constraints have not been observed for jharvieux/harvey-corpus-effective@6c86752d118e262fa15e8c46d3f4d38f9b53b5ce in an authorized cold preparation.",
-            "provenance": [
-              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
-            ],
-            "falsifier": "Retain source evidence for this exact target revision before admitting a cold attempt."
-          },
-          "toolchain": {
-            "reasonCode": "toolchain-not-observed",
-            "reason": "toolchain constraints have not been observed for jharvieux/harvey-corpus-effective@6c86752d118e262fa15e8c46d3f4d38f9b53b5ce in an authorized cold preparation.",
-            "provenance": [
-              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
-            ],
-            "falsifier": "Retain toolchain evidence for this exact target revision before admitting a cold attempt."
-          },
-          "platform": {
-            "reasonCode": "platform-not-observed",
-            "reason": "platform constraints have not been observed for jharvieux/harvey-corpus-effective@6c86752d118e262fa15e8c46d3f4d38f9b53b5ce in an authorized cold preparation.",
-            "provenance": [
-              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
-            ],
-            "falsifier": "Retain platform evidence for this exact target revision before admitting a cold attempt."
-          },
-          "lockfiles": {
-            "reasonCode": "lockfiles-not-observed",
-            "reason": "lockfiles constraints have not been observed for jharvieux/harvey-corpus-effective@6c86752d118e262fa15e8c46d3f4d38f9b53b5ce in an authorized cold preparation.",
-            "provenance": [
-              "src/scan/external-corpus.ts immutable target population; readiness preparation only"
-            ],
-            "falsifier": "Retain lockfiles evidence for this exact target revision before admitting a cold attempt."
-          },
-          "scripts": {
-            "reasonCode": "scripts-not-observed",
-            "reason": "scripts constraints have not been observed for jharvieux/harvey-corpus-effective@6c86752d118e262fa15e8c46d3f4d38f9b53b5ce in an authorized cold preparation.",
             "provenance": [
               "src/scan/external-corpus.ts immutable target population; readiness preparation only"
             ],

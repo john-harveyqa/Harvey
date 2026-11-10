@@ -36,7 +36,6 @@ export const TARGET_SCAN_SECONDS: Readonly<Record<string, number>> = {
   "multi-tenant-starter": 94,
   "launch-mvp": 105,
   "subscription-payments": 92,
-  effective: 96,
   "supabase-security-labs": 71,
 };
 

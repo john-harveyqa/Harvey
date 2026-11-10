@@ -38,7 +38,7 @@ import { buildFrequencyTargets, MEASURED_SHAPES, SHIPPED_SHAPES, UNMEASURED_SHAP
 type Tier = FrequencyTier | "local";
 
 // #1524: buildFrequencyTargets() dedupes the EXTERNAL_CORPUS/AI_FREQUENCY_CORPUS overlap so a
-// shared slug (cravab, flori-web, effective) contributes to sumForTier's aggregate exactly once —
+// shared slug (cravab; formerly flori-web and effective) contributes to sumForTier's aggregate exactly once —
 // see its own doc comment in src/scan/handrolled-frequency.ts for why and which entry wins.
 const args = process.argv.slice(2);
 const localIndex = args.indexOf("--local");
@@ -77,7 +77,7 @@ const row = (entry: number, verdict: string, name: string, unit: string): TableR
 };
 
 // Product LOC each repo contributes, so a per-KLOC aggregate can normalise the large repos
-// (effective is ~500k LOC — an unnormalised sum would be dominated by tree size, not shape density).
+// (effective, retired 2026-11-10, was ~500k LOC — an unnormalised sum would be dominated by tree size, not shape density).
 const productLoc = new Map<string, number>();
 const localProductPaths: string[] = [];
 

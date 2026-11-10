@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-// GitLab #1556: a target whose pin is not fetchable (two corpus pins live only in suspended
-// GitHub repositories) must be recorded as not captured while the rest of the run continues; it
+// GitLab #1556: a target whose pin is not fetchable (two corpus pins lived only in suspended
+// GitHub repositories until both were retired, GitLab #1399) must be recorded as not captured while the rest of the run continues; it
 // used to throw on the first unreachable pin before any manifest was written. `git` is replaced by
 // a stub that refuses every call, so the test needs no network and every target is unreachable.
 describe("corpus-registry-integrity-snapshot CLI failure handling", () => {
@@ -45,8 +45,8 @@ describe("corpus-registry-integrity-snapshot CLI failure handling", () => {
   });
 
   it("names the target and exits 1 when the one requested target is unreachable", () => {
-    const { status, stderr } = run(["--target", "effective"]);
+    const { status, stderr } = run(["--target", "multi-tenant-starter"]);
     expect(status).toBe(1);
-    expect(stderr).toContain("effective: NOT CAPTURED, ");
+    expect(stderr).toContain("multi-tenant-starter: NOT CAPTURED, ");
   });
 });
