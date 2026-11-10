@@ -25,6 +25,28 @@
       "targetCommit": "c02dfaba1a89f346db785879d39d35a04ec3450b",
       "capturedAt": "2026-11-05T07:22:53.274Z"
     },
+    "effective": {
+      "file": "effective.a87b55819d3791b3ff07c5ea91174297bf059ece6d56e72edd8110b5d5c74da4.registry-integrity.json.gz",
+      "sha256": "a87b55819d3791b3ff07c5ea91174297bf059ece6d56e72edd8110b5d5c74da4",
+      "targetCommit": "6c86752d118e262fa15e8c46d3f4d38f9b53b5ce",
+      "capturedAt": "2026-11-10T10:09:53.547Z",
+      "derivedFrom": {
+        "source": "advisory-payload",
+        "advisorySha256": "29ed32a7d1389f73f60b0971a1b78364a0dd5bb5650e62798e251576c3a32e04",
+        "note": "Built from the committed advisory payload's name@version list (its npm packages), not from the lockfile at the pin, because the pin's tree could not be fetched (GitLab #1399). The registry was asked about every listed name@version, so this is a superset of the lockfile's integrity-bearing entries; the lockfile's own integrity hashes were not read. Recapture from the clone once the pin is fetchable again."
+      }
+    },
+    "flori-web": {
+      "file": "flori-web.fd464bfd259040932abbf43191ed6ff9c89be182b0f98924476750446aa52ee4.registry-integrity.json.gz",
+      "sha256": "fd464bfd259040932abbf43191ed6ff9c89be182b0f98924476750446aa52ee4",
+      "targetCommit": "908eaff6fcf598c0fe1043faaaecb6a4083c90d5",
+      "capturedAt": "2026-11-10T10:09:26.960Z",
+      "derivedFrom": {
+        "source": "advisory-payload",
+        "advisorySha256": "f2b743b246e01f433e7c7d88a2a8d9dbe9b478b4da122f94500e1d237bfe4c32",
+        "note": "Built from the committed advisory payload's name@version list (its npm packages), not from the lockfile at the pin, because the pin's tree could not be fetched (GitLab #1399). The registry was asked about every listed name@version, so this is a superset of the lockfile's integrity-bearing entries; the lockfile's own integrity hashes were not read. Recapture from the clone once the pin is fetchable again."
+      }
+    },
     "ghostfolio": {
       "file": "ghostfolio.cd92eaddfd593203baf5b00196ad29b65a0aebf90eb05a0c98973ebe2af9f6e9.registry-integrity.json.gz",
       "sha256": "cd92eaddfd593203baf5b00196ad29b65a0aebf90eb05a0c98973ebe2af9f6e9",

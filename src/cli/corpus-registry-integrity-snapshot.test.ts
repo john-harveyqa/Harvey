@@ -37,6 +37,13 @@ describe("corpus-registry-integrity-snapshot CLI failure handling", () => {
     expect(existsSync(join(out, "manifest.json"))).toBe(false);
   });
 
+  it("refuses --from-advisory-payload without a named target, so it is never the default for every pin", () => {
+    const { status, stderr, out } = run(["--from-advisory-payload"]);
+    expect(status).toBe(2);
+    expect(stderr).toContain("needs an explicit --target <slug>");
+    expect(existsSync(join(out, "manifest.json"))).toBe(false);
+  });
+
   it("names the target and exits 1 when the one requested target is unreachable", () => {
     const { status, stderr } = run(["--target", "flori-web"]);
     expect(status).toBe(1);

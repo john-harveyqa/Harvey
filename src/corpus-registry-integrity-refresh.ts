@@ -19,7 +19,7 @@ export async function refreshCorpusRegistryIntegrity<T extends RegistryIntegrity
   targets: readonly T[];
   outDir: string;
   /** Clones, prepares and captures one target; throws when its pin does not clone or a lookup fails. */
-  capture: (target: T, capturedAt: string) => Promise<{ snapshot: RegistryIntegritySnapshot; selectedLockfiles: number }>;
+  capture: (target: T, capturedAt: string) => Promise<{ snapshot: RegistryIntegritySnapshot; selectedLockfiles: number; derivedFrom?: CorpusRegistryIntegrityEntry["derivedFrom"] }>;
 }): Promise<{ exitCode: 0 | 1 }> {
   const { targets, outDir, capture } = options;
   const priorPath = join(outDir, "manifest.json");
@@ -33,12 +33,12 @@ export async function refreshCorpusRegistryIntegrity<T extends RegistryIntegrity
     for (const target of targets) {
       try {
         const capturedAt = new Date().toISOString();
-        const { snapshot, selectedLockfiles } = await capture(target, capturedAt);
+        const { snapshot, selectedLockfiles, derivedFrom } = await capture(target, capturedAt);
         const bytes = gzipSync(`${JSON.stringify(snapshot)}\n`, { level: 9 });
         const digest = createHash("sha256").update(bytes).digest("hex");
         const file = `${target.slug}.${digest}.registry-integrity.json.gz`;
         writeFileSync(join(staging, file), bytes);
-        refreshed[target.slug] = { file, sha256: digest, targetCommit: target.commit, capturedAt };
+        refreshed[target.slug] = { file, sha256: digest, targetCommit: target.commit, capturedAt, ...(derivedFrom ? { derivedFrom } : {}) };
         const unpublished = Object.values(snapshot.integrity).filter((answer) => answer === null).length;
         console.error(`${target.slug}: ${Object.keys(snapshot.integrity).length} registry answer(s) (${unpublished} not published) over ${selectedLockfiles} selected lockfile(s); ${bytes.length} compressed byte(s)`);
       } catch (error) {

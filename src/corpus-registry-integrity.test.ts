@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
-import { CORPUS_ADVISORY_SNAPSHOT_DIR, loadCorpusAdvisorySnapshot } from "./corpus-advisory-snapshot.js";
+import { CORPUS_ADVISORY_SNAPSHOT_DIR, loadCorpusAdvisorySnapshot, parseCorpusAdvisorySnapshotManifest } from "./corpus-advisory-snapshot.js";
 import { CORPUS_REGISTRY_INTEGRITY_DIR, loadCorpusRegistryIntegrity, parseCorpusRegistryIntegrityManifest } from "./corpus-registry-integrity.js";
 import { parseOsvFindings } from "./scan/dependencies.js";
 import { EXTERNAL_CORPUS } from "./scan/external-corpus.js";
@@ -22,15 +22,15 @@ afterEach(() => {
 
 const PIN = "a".repeat(40);
 
-// MEASURED 2026-11-05: these two pins live only in private GitHub repositories of the suspended
-// jharvieux account (`git fetch` answers "Your account is suspended"), and the GitLab mirror
-// (harvieux-enterprises-group/harvey-corpus-mirror) holds 15 branches that omit both, so no capture
-// is taken for them and a snapshot-mode run of either stops at its clone before any lockfile row.
-// Falsifier: `tools/corpus-pin-fetch-falsifier.sh <owner/repo> <pin>` (a `git fetch --depth 1` into
-// an empty repository). Exit 0 once it succeeds (take the capture), 1 while GitHub refuses it, 127
-// when the answer is neither. Exercised 2026-11-05: 1 for both repositories below, 0 for a
-// reachable pin (JakeLeoDev/proposit), 127 with git off the PATH.
-const UNCAPTURED = new Map([["flori-web", "jharvieux/harvey-corpus-flori-web"], ["effective", "jharvieux/harvey-corpus-effective"]]);
+// MEASURED 2026-11-10 (GitLab #1399, operator ruling 2026-11-10): the two pins' repositories under the
+// suspended jharvieux GitHub account answer "Your account is suspended" and their original upstreams
+// (flori-ai-kr/web, joshcoolman/effective) answer HTTP 404 to an anonymous request, with no
+// Software Heritage origin and no Wayback snapshot, so the pinned trees cannot be fetched. Their
+// captures are built from the committed advisory payload's name@version list, and the manifest says
+// so (`derivedFrom`). Falsifier for the blocker: `tools/corpus-pin-fetch-falsifier.sh <owner/repo> <pin>`
+// exits 0 once a pin is fetchable again; recapture that target from its clone (no flag), which drops
+// `derivedFrom`, and delete its slug here.
+const DERIVED_FROM_ADVISORY_PAYLOAD = ["effective", "flori-web"];
 
 function store(overrides: { payload?: unknown; manifestEntry?: Record<string, unknown>; tamper?: boolean } = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "harvey-corpus-integrity-"));
@@ -76,13 +76,53 @@ describe("loadCorpusRegistryIntegrity", () => {
 describe("the committed corpus registry integrity captures", () => {
   // The pin is the capture's identity. Bumping a pin in external-corpus.ts without recapturing would
   // make every snapshot-mode run abort at its first lookup, so it fails here instead.
-  it("covers every pinned corpus target at its current pin, with an intact payload, bar the two whose source is gone", () => {
-    const manifest = parseCorpusRegistryIntegrityManifest(JSON.parse(readFileSync(join(CORPUS_REGISTRY_INTEGRITY_DIR, "manifest.json"), "utf8")));
-    const capturable = EXTERNAL_CORPUS.filter((target) => !UNCAPTURED.has(target.slug));
-    expect(Object.keys(manifest.targets).sort()).toEqual(capturable.map((target) => target.slug).sort());
-    for (const target of capturable) expect(() => loadCorpusRegistryIntegrity(target.slug, target.commit), target.slug).not.toThrow();
-    // A recorded gap names its own end: once the pin is reachable again this fails, and the capture is taken.
-    for (const slug of UNCAPTURED.keys()) expect(() => loadCorpusRegistryIntegrity(slug, EXTERNAL_CORPUS.find((target) => target.slug === slug)!.commit)).toThrow(/has no entry for/);
+  const manifest = () => parseCorpusRegistryIntegrityManifest(JSON.parse(readFileSync(join(CORPUS_REGISTRY_INTEGRITY_DIR, "manifest.json"), "utf8")));
+
+  it("covers every pinned corpus target at its current pin, with an intact payload", () => {
+    expect(Object.keys(manifest().targets).sort()).toEqual(EXTERNAL_CORPUS.map((target) => target.slug).sort());
+    for (const target of EXTERNAL_CORPUS) expect(() => loadCorpusRegistryIntegrity(target.slug, target.commit), target.slug).not.toThrow();
+  });
+
+  it("says which captures were built from the advisory payload, and holds exactly that payload's npm name@version list", () => {
+    const entries = manifest().targets;
+    // Equality, not inclusion: a clone-built recapture drops `derivedFrom` and must take its slug off the list above.
+    expect(Object.keys(entries).filter((slug) => entries[slug]!.derivedFrom).sort()).toEqual(DERIVED_FROM_ADVISORY_PAYLOAD);
+    const advisories = parseCorpusAdvisorySnapshotManifest(JSON.parse(readFileSync(join(CORPUS_ADVISORY_SNAPSHOT_DIR, "manifest.json"), "utf8"))).targets;
+    for (const slug of DERIVED_FROM_ADVISORY_PAYLOAD) {
+      const target = EXTERNAL_CORPUS.find((candidate) => candidate.slug === slug)!;
+      expect(entries[slug]!.derivedFrom!.advisorySha256, slug).toBe(advisories[slug]!.sha256);
+      expect(entries[slug]!.derivedFrom!.note, slug).toContain("not from the lockfile at the pin");
+      // Read at the epoch: the payload's content is under test, not its seven-day freshness.
+      const listed = (loadCorpusAdvisorySnapshot(slug, target.commit, { now: new Date(0) }).result.results ?? [])
+        .flatMap((input) => input.packages ?? []).map((entry) => `${entry.package!.name}@${entry.package!.version}`);
+      const stored = JSON.parse(gunzipSync(readFileSync(join(CORPUS_REGISTRY_INTEGRITY_DIR, entries[slug]!.file))).toString("utf8")) as { integrity: Record<string, string | null> };
+      expect(Object.keys(stored.integrity).sort(), slug).toEqual([...new Set(listed)].sort());
+      expect(listed.length, slug).toBeGreaterThan(0);
+      expect(loadCorpusRegistryIntegrity(slug, target.commit).source.provenance, slug).toContain("not read from the pinned lockfile");
+    }
+  });
+
+  it("states no derivation for a capture read from the clone", () => {
+    const entries = manifest().targets;
+    for (const target of EXTERNAL_CORPUS.filter((candidate) => !DERIVED_FROM_ADVISORY_PAYLOAD.includes(candidate.slug))) {
+      expect(entries[target.slug]!.derivedFrom, target.slug).toBeUndefined();
+      expect(loadCorpusRegistryIntegrity(target.slug, target.commit).source.provenance, target.slug).not.toContain("not read from the pinned lockfile");
+    }
+  });
+});
+
+describe("a manifest entry's derivedFrom", () => {
+  const entry = { file: "x", sha256: "a".repeat(64), targetCommit: PIN, capturedAt: "2026-11-10T00:00:00.000Z" };
+  const parse = (derivedFrom: unknown) => parseCorpusRegistryIntegrityManifest({ schema: 1, targets: { demo: { ...entry, derivedFrom } } });
+
+  it("is accepted when it names the payload digest and says why", () => {
+    expect(() => parse({ source: "advisory-payload", advisorySha256: "b".repeat(64), note: "built from the payload" })).not.toThrow();
+  });
+
+  it("is refused when it is not an advisory-payload derivation with a digest and a note", () => {
+    for (const bad of [null, "advisory-payload", { source: "lockfile", advisorySha256: "b".repeat(64), note: "n" }, { source: "advisory-payload", advisorySha256: "short", note: "n" }, { source: "advisory-payload", advisorySha256: "b".repeat(64), note: "" }]) {
+      expect(() => parse(bad), JSON.stringify(bad)).toThrow(/has an invalid derivedFrom/);
+    }
   });
 });
 

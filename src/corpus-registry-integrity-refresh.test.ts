@@ -64,6 +64,20 @@ describe("refreshCorpusRegistryIntegrity with one reachable and one unreachable 
     expect(all.exitCode).toBe(0);
   });
 
+  it("records a capture's derivedFrom in its manifest entry, and a clone-built capture carries none", async () => {
+    const derivedFrom = { source: "advisory-payload" as const, advisorySha256: "d".repeat(64), note: "built from the payload" };
+    const { exitCode } = await refreshCorpusRegistryIntegrity({
+      targets: [reachable, { slug: "charlie", commit: "c".repeat(40) }],
+      outDir,
+      capture: async (target) => ({ snapshot, selectedLockfiles: 1, ...(target.slug === "charlie" ? { derivedFrom } : {}) }),
+    });
+    expect(exitCode).toBe(0);
+    const manifest = JSON.parse(readFileSync(join(outDir, "manifest.json"), "utf8")) as CorpusRegistryIntegrityManifest;
+    expect(manifest.targets.charlie!.derivedFrom).toEqual(derivedFrom);
+    expect(manifest.targets.alpha!.derivedFrom).toBeUndefined();
+    expect(loadCorpusRegistryIntegrity("charlie", "c".repeat(40), { dir: outDir }).source.provenance).toContain("not read from the pinned lockfile");
+  });
+
   it("writes no manifest and exits 1 when no target captured", async () => {
     const { exitCode } = await refreshCorpusRegistryIntegrity({ targets: [unreachable], outDir, capture });
     expect(exitCode).toBe(1);
