@@ -2780,6 +2780,14 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
     expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "other.ts", 2)] })).toEqual({ results: [], scanned: [] });
   }));
 
+  it("leaves a builder whose name holds `$` unread, since the generated pattern would read it as a metavariable", () => tree({
+    "paths.ts": 'export const $path = { to: { a: (id: string) => `/x/${id}` } };\n',
+    "use.ts": 'import { $path } from "./paths";\nexport const go = (v: string) => $path.to.a(v);\n',
+  }, (dir) => {
+    semgrepMock.handler = () => { throw new Error("semgrep must not run"); };
+    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] })).toEqual({ results: [], scanned: [] });
+  }));
+
   it("clears nothing when the re-run fails or errors on the file, so the rows stay reported", () => tree({ "paths.ts": BUILDERS, "use.ts": USE }, (dir) => {
     semgrepMock.handler = () => undefined;
     semgrepMock.outputs.length = 0;

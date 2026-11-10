@@ -2385,7 +2385,9 @@ function poolBuilderFiles(verdicts: ReadonlyMap<string, ReadonlyMap<string, bool
     }
   }
   // A `$` in a name would read as a Semgrep metavariable in the generated pattern, so that builder stays unread.
-  return pools.map((pool) => ({ files: pool.files, heads: [...pool.verdicts].filter(([chain, verdict]) => verdict && !chain.includes("$")).map(([chain]) => chain) }));
+  return pools
+    .map((pool) => ({ files: pool.files, heads: [...pool.verdicts].filter(([chain, verdict]) => verdict && !chain.includes("$")).map(([chain]) => chain) }))
+    .filter((pool) => pool.heads.length > 0);
 }
 
 export function runCrossFilePathBuilderPass(dir: string, output: SemgrepOutput): ExplicitPass {
