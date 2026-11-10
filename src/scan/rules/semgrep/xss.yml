@@ -2111,9 +2111,12 @@ rules:
       import alias or a namespace import) and calls add, push, unshift, splice, fill or copyWithin on
       it, assigns an index of it, or passes it as the first argument of Object.assign. That
       pre-scan does NOT follow a list re-exported through a barrel file or loaded with require, one
-      the importing file hands to another function or copies, an import written through a path alias
-      whose tail does not name the exporting file, or a mutation in a file the scan does not
-      contain; the guard it clears there is still read as fixed. A constant spread after the caller's
+      the importing file hands to another function or copies, a list exported through an
+      `export { LIST }` statement (only `export const LIST = [...]` or `new Set([...])` is read), an
+      import written through a path alias whose tail does not name the exporting file, a mutation in a
+      file the scan does not contain, or a file over 1 MB (it is not read at all); the guard it clears there
+      is still read as fixed. When the re-check itself fails to run, the coverage row SEM-SCOPE-01 names the
+      files it did not examine. A constant spread after the caller's
       object is read as fixed unless this file, after its declaration, does one of these to it: assigns
       or deletes a property or an index (C.p = v, C[k] = v, delete C.p, delete C[k]); copies it into a
       plain variable (x = C, also through a cast, a non-null !, satisfies, || or ?? with C on either

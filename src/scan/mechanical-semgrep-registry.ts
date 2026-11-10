@@ -18,6 +18,7 @@ import {
   checkPublicDirSensitive,
   declareSemgrepIntake,
   parseSemgrepFindings,
+  crossFileGuardListUnreadFinding,
   runCrossFileGuardListPass,
   runViteConfigExplicitPass,
   withExplicitPassResults,
@@ -80,6 +81,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep.ts", exportName: "runSemgrepPartitioned" },
     { file: "src/scan/semgrep.ts", exportName: "runViteConfigExplicitPass" },
     { file: "src/scan/semgrep.ts", exportName: "runCrossFileGuardListPass" },
+    { file: "src/scan/semgrep.ts", exportName: "crossFileGuardListUnreadFinding" },
     { file: "src/scan/semgrep-evidence.ts", exportName: "annotateSemgrepResults" },
     { file: "src/scan/semgrep.ts", exportName: "withExplicitPassResults" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "canonicalizeSemgrepOutput" },
@@ -194,7 +196,8 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
         const { reported, suppressed } = partitionMarkerSuppressed({ results: guardCleared });
         return [
           ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: annotate(reported) }), semgrepSuppressionFinding(suppressed, scanDir)),
-          ...semgrepScopeFinding(scanDir, output),
+          ...semgrepScopeFinding(scanDir, output, viteExplicit.scanned),
+          ...crossFileGuardListUnreadFinding(crossFileGuardLists.unread ?? []),
           ...semgrepErrorFinding(scanDir, output),
         ];
       };

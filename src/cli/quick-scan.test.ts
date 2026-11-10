@@ -451,3 +451,28 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("Semgrep taint trace and source sn
     expect(sarif).toContain("intermediate: const formData = await request.formData();");
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
+
+// GitLab #1708 fix round: the excerpt must never quote the secret a finding reports. Real scan of the
+// calibration tree (certs/key.pem, lib/sign.js, the Resend key, a bcrypt hash) to the rendered HTML and SARIF.
+describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("Semgrep excerpts never quote the credential a finding reports (#1708)", () => {
+  it("keeps a planted PEM body, an HMAC literal, an API key and a bcrypt hash out of the delivered HTML and SARIF", async () => {
+    const findings = JSON.parse(await calibrationFindings()) as Finding[];
+    const planted = [
+      "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDZ9Qm2vXcW8rNp",
+      "s3cr3t-hmac-signing-key-do-not-share",
+      "re_FAKE1234",
+      "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy",
+    ];
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, findings, {
+      client: "Excerpt redaction seam", subtitle: "Client report", date: "2026-11-09", commit: "abc1234", auditor: "Harvey", confidential: true, overallHealth: 0,
+      tenantIsolation: "Not assessed", authModel: "Not assessed", headline: "Redaction", scope: "calibration", methodology: "real scan to report", outOfScope: "none",
+    }, [], {});
+    const html = buildHtml(document);
+    const sarif = JSON.stringify(toSarif(document.findings, { coverage: [] }, {}));
+    expect(html).toContain("excerpt read at scan time");
+    for (const secret of planted) {
+      expect(html.includes(secret), `HTML quotes ${secret}`).toBe(false);
+      expect(sarif.includes(secret), `SARIF quotes ${secret}`).toBe(false);
+    }
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+});

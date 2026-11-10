@@ -2259,7 +2259,7 @@ export function runViteConfigExplicitPass(dir: string): { results: SemgrepResult
   };
 }
 
-type ExplicitPass = { results: SemgrepResult[]; scanned: string[] };
+type ExplicitPass = { results: SemgrepResult[]; scanned: string[]; unread?: string[] };
 
 /**
  * Fold an explicit-target pass into the directory scan's envelope before intake and scope accounting.
@@ -2313,9 +2313,11 @@ export function runCrossFileGuardListPass(dir: string): ExplicitPass {
       "--x-parmap", "-j", "1", "--config", join(CUSTOM_RULES, "xss.yml"), "--metrics=off",
       "--disable-version-check", "--disable-nosem", "--timeout", "0", "--json", "--quiet", ...copies.map((entry) => entry.copy),
     ]);
-    if ("failure" in run) return { results: [], scanned: [] };
+    // A failed run leaves the guard cleared, so the exporting files are returned as unread for disclosure.
+    const unread = copies.map((entry) => relative(dir, entry.original).split(sep).join("/"));
+    if ("failure" in run) return { results: [], scanned: [], unread };
     const parsed = parseEnvelope(run.out);
-    if (parsed.failure) return { results: [], scanned: [] };
+    if (parsed.failure) return { results: [], scanned: [], unread };
     const results = (parsed.result.results ?? []).flatMap((result) => {
       const entry = copies.find((candidate) => candidate.copy === result.path);
       if (!entry || !result.check_id.endsWith(GUARD_LIST_RULE) || (result.start?.line ?? 0) > entry.lines) return [];
@@ -2325,6 +2327,35 @@ export function runCrossFileGuardListPass(dir: string): ExplicitPass {
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+/**
+ * GitLab #1678: the guard-list findings that could not be checked. A guard list exported by one file and widened
+ * by another is only found by the cross-file pass, so when its Semgrep run fails the finding reverts to cleared;
+ * this row says so instead of leaving it to read as clean.
+ */
+export function crossFileGuardListUnreadFinding(unread: readonly string[]): Finding[] {
+  if (unread.length === 0) return [];
+  const shown = unread.slice(0, 25);
+  return [
+    {
+      id: "SEM-SCOPE-01",
+      title: `${unread.length} prop allow-list guard${unread.length === 1 ? "" : "s"} not checked against lists another file widens`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Coverage",
+      taxonomy: "Coverage — source files semgrep did not scan",
+      location: "(repo-wide)",
+      status: "Open",
+      evidence: `These files export a list that another file imports and mutates, so a prop allow-list guard over it is not a fixed list. The cross-file check that re-reads them did not complete, so a spread they clear was not examined for that: ${shown.join(", ")}${unread.length > shown.length ? `, and ${unread.length - shown.length} more` : ""}.`,
+      impact: "A prop spread onto a native input that is guarded by such a list may reach an unconstrained input type; the absence of a finding there means the check did not run, not that nothing is there.",
+      fix: "Re-run the scan, or review each listed file's exported guard list and the file that widens it by hand.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    },
+  ];
 }
 
 // GitLab #1551: the probe's own conservation check, and the receipt the ledger re-checks. `received`
@@ -2352,11 +2383,18 @@ export function declareSemgrepIntake(received: SemgrepResult[], dir: string, fro
   return [...fromResults.map(stamp(true)), ...absorbers.map(stamp(false))];
 }
 
-export function semgrepScopeFinding(dir: string, output: SemgrepOutput): Finding[] {
+export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicitRead: readonly string[] = []): Finding[] {
   const scanned = new Set(output.paths?.scanned ?? []);
-  const unscanned = analysableFiles(dir).filter((f) => !scanned.has(f)).map((f) => relative(dir, f));
+  const read = new Set(explicitRead);
+  // A Vite .mts/.cts config is judged only by the explicit-target pass: a generic-language registry rule lists it
+  // in the directory scan's paths.scanned without parsing it as TypeScript, so that list does not show it was read.
+  const unscannedFiles = analysableFiles(dir).filter((f) => (VITE_CONFIG_EXPLICIT.test(basename(f)) ? !read.has(f) : !scanned.has(f)));
+  const unscanned = unscannedFiles.map((f) => relative(dir, f));
   if (unscanned.length === 0) return [];
   const shown = unscanned.slice(0, 25);
+  const viteOnly = unscannedFiles.every((f) => VITE_CONFIG_EXPLICIT.test(basename(f)));
+  const viteFix = "Review each unread Vite config by hand for an empty or broad envPrefix and a define of the whole environment, or re-run the scan where `semgrep scan --scan-unknown-extensions <file>` can read it.";
+  const semgrepFix = "Re-run the scan on a machine whose semgrep accepts --x-ignore-semgrepignore-files, or review these files by hand for the classes the semgrep rules cover.";
   return [
     {
       id: "SEM-SCOPE-00",
@@ -2367,10 +2405,10 @@ export function semgrepScopeFinding(dir: string, output: SemgrepOutput): Finding
       taxonomy: "Coverage — source files semgrep did not scan",
       location: "(repo-wide)",
       status: "Open",
-      evidence: `These files are in the scanned tree and carry a JS/TS extension the semgrep rules can analyse, but semgrep did not list them in paths.scanned: ${shown.join(", ")}${unscanned.length > shown.length ? `, and ${unscanned.length - shown.length} more` : ""}.`,
+      evidence: `These files are in the scanned tree and carry a JS/TS extension the semgrep rules can analyse, but semgrep did not list them in paths.scanned${unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? " (a Vite .mts or .cts config counts only when the explicit-target pass read it)" : ""}: ${shown.join(", ")}${unscanned.length > shown.length ? `, and ${unscanned.length - shown.length} more` : ""}.`,
       impact:
         "No semgrep rule ran against this code, so the absence of footgun findings in these files means nothing was looked for — not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean.",
-      fix: "Re-run the scan on a machine whose semgrep accepts --x-ignore-semgrepignore-files, or review these files by hand for the classes the semgrep rules cover.",
+      fix: viteOnly ? viteFix : unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? `${semgrepFix} ${viteFix}` : semgrepFix,
       value: 1,
       ease: 4,
       safety: 5,

@@ -48,8 +48,29 @@ function readableTargetFile(dir: string, path: string): string | undefined {
   }
 }
 
-function snippetFor(text: string, line: number): SourceSnippet | undefined {
+/**
+ * A result about a credential or key: its excerpt would quote the very secret the finding reports, so it
+ * carries no excerpt and no trace (GitLab #1708 fix round). Read off the rule's CWE and its id.
+ */
+const SECRET_CWE = /CWE-(?:798|259|321|312|522|256|532|321)\b/;
+const SECRET_RULE = /secret|credential|password|passwd|token|private-key|api-key|apikey|hardcoded|bcrypt|hmac|signing-key|jwt/i;
+export function isSecretClassResult(result: SemgrepResult): boolean {
+  const cwe = result.extra?.metadata?.cwe;
+  return SECRET_RULE.test(result.check_id) || (Array.isArray(cwe) ? cwe : cwe ? [cwe] : []).some((entry) => SECRET_CWE.test(entry));
+}
+
+/**
+ * The file text with secrets redacted, or undefined when redaction changed the line count. Redaction runs on
+ * the WHOLE text, because a multi-line pattern (a PEM block, GitLab #1711) is defeated by redacting line by
+ * line; a redaction that collapses lines would shift every line number, so such a file gets no excerpt.
+ */
+function redactedLines(text: string): string[] | undefined {
   const lines = text.split("\n");
+  const redacted = redactSecrets(text).split("\n");
+  return redacted.length === lines.length ? redacted : undefined;
+}
+
+function snippetFor(lines: readonly string[], line: number): SourceSnippet | undefined {
   if (line < 1 || line > lines.length) return undefined;
   const start = Math.max(1, line - SNIPPET_CONTEXT);
   const end = Math.min(lines.length, line + SNIPPET_CONTEXT, start + SNIPPET_LINE_LIMIT - 1);
@@ -183,15 +204,15 @@ function traceRun(dir: string, files: string[], rules: HarvestedRule[]): Map<str
  * the input is not mutated.
  */
 export function annotateSemgrepResults(dir: string, results: readonly SemgrepResult[]): SemgrepResult[] {
-  const texts = new Map<string, string | undefined>();
-  const textOf = (path: string): string | undefined => {
+  const texts = new Map<string, string[] | undefined>();
+  const textOf = (path: string): string[] | undefined => {
     if (!texts.has(path)) {
       const file = readableTargetFile(dir, path);
-      let text: string | undefined;
+      let text: string[] | undefined;
       if (file) {
         try {
           const content = readFileSync(file);
-          text = content.length <= SOURCE_BYTES && !content.includes(0) ? content.toString("utf8") : undefined;
+          text = content.length <= SOURCE_BYTES && !content.includes(0) ? redactedLines(content.toString("utf8")) : undefined;
         } catch {
           text = undefined;
         }
@@ -203,7 +224,7 @@ export function annotateSemgrepResults(dir: string, results: readonly SemgrepRes
   const known = taintRules();
   const traceable = results.flatMap((result, index) => {
     const id = shortRuleId(result.check_id, known);
-    return id && result.start?.line ? [{ index, id, path: relative(dir, isAbsolute(result.path) ? result.path : resolve(dir, result.path)) }] : [];
+    return id && result.start?.line && !isSecretClassResult(result) ? [{ index, id, path: relative(dir, isAbsolute(result.path) ? result.path : resolve(dir, result.path)) }] : [];
   });
   const traceableByIndex = new Map(traceable.map((entry) => [entry.index, entry]));
   const files = [...new Set(traceable.map((entry) => entry.path))].sort();
@@ -212,7 +233,7 @@ export function annotateSemgrepResults(dir: string, results: readonly SemgrepRes
     : new Map<string, ParsedTrace>();
   return results.map((result, index) => {
     const line = result.start?.line;
-    const text = line ? textOf(result.path) : undefined;
+    const text = line && !isSecretClassResult(result) ? textOf(result.path) : undefined;
     const sourceSnippet = text !== undefined && line ? snippetFor(text, line) : undefined;
     const entry = traceableByIndex.get(index);
     const parsed = entry ? traces.get(`${entry.path}\0${entry.id}\0${line}`) : undefined;

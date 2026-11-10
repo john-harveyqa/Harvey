@@ -172,6 +172,25 @@ describe("annotateSemgrepResults (GitLab #1708)", () => {
     expect(Math.max(...long!.harvey!.sourceSnippet!.lines.map((line) => line.length))).toBeLessThanOrEqual(300);
   });
 
+  it("never quotes a PEM block, however the finding is classed, and withholds the excerpt of a credential finding", () => {
+    const pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDZ9Qm2vXcW8rNp\nKdLhGfYsAe4Uo1Bx6Vt0Zi7Ny5Mw3Qr8Kp2Ld6Hj4Gg1Fa9Sc0Rb5Tn3Uv8Wm2X\n-----END PRIVATE KEY-----\n";
+    writeFileSync(join(dir, "key.pem"), pem);
+    writeFileSync(join(dir, "sign.js"), 'export const sign = () => createHmac("sha256", "s3cr3t-hmac-signing-key-do-not-share");\n');
+    const [onHeader, onBody, secretRule, hmac] = annotateSemgrepResults(dir, [
+      { check_id: "other.rule", path: join(dir, "key.pem"), start: { line: 1 } },
+      { check_id: "other.rule", path: join(dir, "key.pem"), start: { line: 3 } },
+      { check_id: "generic.secrets.security.detected-private-key.detected-private-key", path: join(dir, "key.pem"), start: { line: 1 } },
+      { check_id: "src.scan.rules.semgrep.harvey-hardcoded-hmac", path: join(dir, "sign.js"), start: { line: 1 } },
+    ]);
+    // A multi-line redaction collapses lines, so the file gets no excerpt rather than shifted line numbers.
+    expect(onHeader!.harvey).toBeUndefined();
+    expect(onBody!.harvey).toBeUndefined();
+    expect(secretRule!.harvey).toBeUndefined();
+    expect(hmac!.harvey).toBeUndefined();
+    expect(JSON.stringify([onHeader, onBody, secretRule, hmac])).not.toContain("MIIEvQIBADANBgkq");
+    expect(JSON.stringify(hmac)).not.toContain("s3cr3t-hmac");
+  });
+
   it("reads nothing through a symlink out of the target, from a binary file or from a missing file", () => {
     const outside = mkdtempSync(join(tmpdir(), "harvey-evidence-outside-"));
     try {

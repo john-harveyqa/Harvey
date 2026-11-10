@@ -24,6 +24,7 @@ import {
   REGISTRY_PACK_FETCH_POLICY,
   runRegistrySnapshotOnFile,
   runSemgrep,
+  crossFileGuardListUnreadFinding,
   runCrossFileGuardListPass,
   runSemgrepPartitioned,
   runViteConfigExplicitPass,
@@ -2625,13 +2626,17 @@ describe("runViteConfigExplicitPass (#1628)", () => {
     expect(argv).toContain("--scan-unknown-extensions");
     expect(argv.slice(argv.indexOf("--quiet") + 1).map((path) => relative(dir, path)).sort()).toEqual(["vite.config.cts", "vite.config.mts"]);
     expect(pass.results.map((r) => r.check_id)).toEqual([RULE]);
-    const [before] = semgrepScopeFinding(dir, { paths: { scanned: [] } });
+    // The realistic directory scan: a generic-language registry rule lists the .mts/.cts as scanned without
+    // parsing them as TypeScript, so only the explicit pass's own list can say they were read.
+    const directoryListsThem = { paths: { scanned: [join(dir, "vite.config.mts"), join(dir, "vite.config.cts")] } };
+    const [before] = semgrepScopeFinding(dir, directoryListsThem);
     expect(before?.evidence).toContain("vite.config.mts");
     expect(before?.evidence).toContain("vite.config.cts");
     expect(before?.evidence).not.toContain("other.mts");
     const merged = withExplicitPassResults({ results: [], paths: { scanned: [] } }, pass);
     expect(merged.results).toHaveLength(1);
-    expect(semgrepScopeFinding(dir, merged)).toEqual([]);
+    expect(semgrepScopeFinding(dir, merged, pass.scanned)).toEqual([]);
+    expect(before?.fix).not.toContain("--x-ignore-semgrepignore-files");
   }));
 
   it("leaves a config it could not read to SEM-SCOPE-00: a failed run, or a file that errored, is never read as clean", () => withTree((dir) => {
@@ -2645,9 +2650,14 @@ describe("runViteConfigExplicitPass (#1628)", () => {
     });
     const pass = runViteConfigExplicitPass(dir);
     expect(pass.scanned).toEqual([join(dir, "vite.config.mts")]);
-    const [row] = semgrepScopeFinding(dir, withExplicitPassResults({ paths: { scanned: [] } }, pass));
+    const listed = { paths: { scanned: [join(dir, "vite.config.mts"), join(dir, "vite.config.cts")] } };
+    const [row] = semgrepScopeFinding(dir, withExplicitPassResults(listed, pass), pass.scanned);
     expect(row?.evidence).toContain("vite.config.cts");
     expect(row?.evidence).not.toContain("vite.config.mts");
+    // A failed run reads nothing, and the directory scan listing the files must not make that read as clean.
+    const [failed] = semgrepScopeFinding(dir, listed, []);
+    expect(failed?.evidence).toContain("vite.config.mts");
+    expect(failed?.evidence).toContain("vite.config.cts");
   }));
 
   it("does not spawn semgrep when the tree has no .mts/.cts Vite config", () => {
@@ -2708,10 +2718,15 @@ describe("runCrossFileGuardListPass (#1678)", () => {
     expect(runCrossFileGuardListPass(dir)).toEqual({ results: [], scanned: [] });
   }));
 
-  it("adds nothing, and never reads clean from a half-run, when semgrep fails", () => tree('import { FIELD_TYPES } from "./list";\nFIELD_TYPES.add("image");\n', (dir) => {
+  it("adds no result when semgrep fails, and names the exporting file in a coverage row instead of reading clean", () => tree('import { FIELD_TYPES } from "./list";\nFIELD_TYPES.add("image");\n', (dir) => {
     semgrepMock.handler = () => undefined;
     semgrepMock.outputs.length = 0;
-    expect(runCrossFileGuardListPass(dir)).toEqual({ results: [], scanned: [] });
+    const pass = runCrossFileGuardListPass(dir);
+    expect(pass).toEqual({ results: [], scanned: [], unread: ["list.tsx"] });
+    const [row] = crossFileGuardListUnreadFinding(pass.unread ?? []);
+    expect(row).toMatchObject({ id: "SEM-SCOPE-01", confidence: "N/A", category: "Coverage", taxonomy: "Coverage — source files semgrep did not scan" });
+    expect(row?.evidence).toContain("list.tsx");
+    expect(crossFileGuardListUnreadFinding([])).toEqual([]);
   }));
 });
 
