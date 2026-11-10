@@ -37844,7 +37844,7 @@
       "highlight": 8,
       "lines": [
         "export default async function handler(req, res) {",
-        "  const { data, error } = await admin.from(\"users\").insert({ email: req.body.email, password: [REDACTED] });",
+        "[withheld: this line carries a credential reported as its own finding]",
         "  res.status(error ? 500 : 200).json({ data, error });",
         "}",
         ""
@@ -39449,6 +39449,17 @@
     "owasp": [
       "A02:2021 - Cryptographic Failures"
     ],
+    "sourceSnippet": {
+      "startLine": 5,
+      "highlight": 7,
+      "lines": [
+        "// to separate this from a non-security use like UI jitter (N-RANDOM-NONSEC).",
+        "export function generateResetToken() {",
+        "  return Math.random().toString(36).slice(2);",
+        "}",
+        ""
+      ]
+    },
     "intake": {
       "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
       "batch": "7ef0654e6aaee1c2",
@@ -47235,6 +47246,17 @@
     "owasp": [
       "A02:2021 - Cryptographic Failures"
     ],
+    "sourceSnippet": {
+      "startLine": 14,
+      "highlight": 16,
+      "lines": [
+        "export function middleware(req: NextRequest) {",
+        "  const token = [REDACTED]\"authorization\")?.replace(\"Bearer \", \"\");",
+        "  const claims = jwt.decode(token ?? \"\") as { role?: string } | null;",
+        "  if (claims?.role !== \"admin\") return NextResponse.next();",
+        ""
+      ]
+    },
     "intake": {
       "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
       "batch": "7ef0654e6aaee1c2",
@@ -47265,6 +47287,17 @@
     "owasp": [
       "A02:2021 - Cryptographic Failures"
     ],
+    "sourceSnippet": {
+      "startLine": 9,
+      "highlight": 11,
+      "lines": [
+        "// server-side jwt.decode()).",
+        "export function RoleBadge({ token }) {",
+        "  const { role } = jwtDecode(token);",
+        "  return role === \"admin\" ? <AdminTools /> : <span>member</span>;",
+        "}"
+      ]
+    },
     "intake": {
       "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
       "batch": "7ef0654e6aaee1c2",
@@ -47295,6 +47328,17 @@
     "owasp": [
       "A07:2021 - Identification and Authentication Failures"
     ],
+    "sourceSnippet": {
+      "startLine": 6,
+      "highlight": 8,
+      "lines": [
+        "// matches the literal `ignoreExpiration: true` option.",
+        "export function verifySession(token) {",
+        "  return jwt.verify(token, process.env.JWT_PUBLIC_KEY, { algorithms: [\"HS256\"], ignoreExpiration: true });",
+        "}",
+        ""
+      ]
+    },
     "intake": {
       "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
       "batch": "7ef0654e6aaee1c2",
@@ -47325,6 +47369,17 @@
     "owasp": [
       "A02:2021 - Cryptographic Failures"
     ],
+    "sourceSnippet": {
+      "startLine": 6,
+      "highlight": 8,
+      "lines": [
+        "// because \"none\" tells the library not to check a signature at all.",
+        "export function verifySession(token) {",
+        "  return jwt.verify(token, process.env.JWT_PUBLIC_KEY, { algorithms: [\"RS256\", \"none\"] });",
+        "}",
+        ""
+      ]
+    },
     "intake": {
       "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
       "batch": "7ef0654e6aaee1c2",
@@ -47355,6 +47410,17 @@
     "owasp": [
       "A07:2021 - Identification and Authentication Failures"
     ],
+    "sourceSnippet": {
+      "startLine": 11,
+      "highlight": 13,
+      "lines": [
+        "// → review.",
+        "export function signSession(claims: Record<string, unknown>) {",
+        "  return jwt.sign(claims, JWT_SECRET);",
+        "}",
+        ""
+      ]
+    },
     "intake": {
       "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
       "batch": "7ef0654e6aaee1c2",
@@ -47385,6 +47451,17 @@
     "owasp": [
       "A02:2021 - Cryptographic Failures"
     ],
+    "sourceSnippet": {
+      "startLine": 10,
+      "highlight": 12,
+      "lines": [
+        "export async function GET(req: Request) {",
+        "  const token = [REDACTED]\"authorization\")?.replace(\"Bearer \", \"\") ?? \"\";",
+        "  const decoded = jwt.verify(token, JWT_SECRET) as { role: string };",
+        "  if (decoded.role !== \"admin\") return new Response(\"Forbidden\", { status: 403 });",
+        "  const { data } = await admin.from(\"users\").select(\"id, email, plan, org_id\");"
+      ]
+    },
     "intake": {
       "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
       "batch": "7ef0654e6aaee1c2",
@@ -47415,6 +47492,17 @@
     "owasp": [
       "A02:2021 - Cryptographic Failures"
     ],
+    "sourceSnippet": {
+      "startLine": 11,
+      "highlight": 13,
+      "lines": [
+        "export async function GET(req: Request) {",
+        "  const token = [REDACTED]\"authorization\")?.replace(\"Bearer \", \"\") ?? \"\";",
+        "  const decoded = jwt.verify(token, JWT_SECRET);",
+        "  if (!decoded) return new Response(\"Unauthorized\", { status: 401 });",
+        "  const { data } = await admin.from(\"users\").select(\"id, email, plan, org_id\");"
+      ]
+    },
     "intake": {
       "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
       "batch": "7ef0654e6aaee1c2",
@@ -47445,6 +47533,17 @@
     "owasp": [
       "A02:2021 - Cryptographic Failures"
     ],
+    "sourceSnippet": {
+      "startLine": 6,
+      "highlight": 8,
+      "lines": [
+        "// expected algorithm(s). harvey-jwt-verify-noalg matches the 2-argument verify (no options object).",
+        "export function verifySession(token) {",
+        "  return jwt.verify(token, process.env.JWT_PUBLIC_KEY);",
+        "}",
+        ""
+      ]
+    },
     "intake": {
       "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
       "batch": "7ef0654e6aaee1c2",
@@ -49743,7 +49842,7 @@
       "lines": [
         "// missing env var silently uses this known value. harvey-edgefn-secret-fallback is Deno-only and",
         "// shape-gated; this name-driven Node rule catches it. harvey-node-secret-fallback → review.",
-        "const JWT_SECRET = [REDACTED] || \"notevault-dev-secret\";",
+        "[withheld: this line carries a credential reported as its own finding]",
         "",
         "// PLANTED BUG (P-JWT-SIGN-NOEXPIRY, #595 F-09): jwt.sign called with no options object, so no"
       ]
@@ -50153,7 +50252,7 @@
       "lines": [
         "    // inlined into browser-shipped JS — a full RLS-bypass key handed to every visitor. Semgrep",
         "    // harvey-nextconfig-env-secret matches a secret-named key in the env block → high.",
-        "    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,",
+        "[withheld: this line carries a credential reported as its own finding]",
         "  },",
         "  // PLANTED BUGS (P-NO-HSTS / P-NO-FRAME-OPTIONS / P-NO-NOSNIFF): the default route sets one"
       ]
@@ -54245,7 +54344,7 @@
         "// the `password` column with no hashing step (bcrypt/argon2) — a DB compromise (or a stray",
         "// SELECT *) leaks every user's password in plaintext.",
         "export default async function handler(req, res) {",
-        "  const { data, error } = await admin.from(\"users\").insert({ email: req.body.email, password: [REDACTED] });",
+        "[withheld: this line carries a credential reported as its own finding]",
         "  res.status(error ? 500 : 200).json({ data, error });"
       ]
     },
