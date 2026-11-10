@@ -233,6 +233,8 @@ Source is never vendored, so the AGPL/no-license repos are scan-only.
 | effective | joshcoolman/effective | ai-assisted (NEW) | CLAUDE.md + Claude co-author, higher-skill Effect TS — MIT |
 | teardown | vandyand/saas-security-teardown | ai-generated, **curated** (NEW) | 'vibe-coded' README; intentionally-vulnerable — bucketed separately |
 
+_flori-web was retired from the corpus on 2026-11-10 (operator ruling on GitLab #1399); its rows above are historical measurements._
+
 ATC (jharvieux/atc), operator-confirmed all-AI-generated, is a PRIVATE repo and was NOT cloned;
 excluded here rather than guessed (no already-measured M6 frequency numbers exist for it in-repo).
 
@@ -507,6 +509,8 @@ repo. Measured 2026-07-18:
 | 53 | JWT payload decode by hand | 1 match | flori-web=1 |
 | 89 | thousands-separator lookahead regex | 1 match | flori-web=1 |
 | 76 | Supabase storage public-URL concat | 3 matches | **teardown=3 (CURATED ONLY)** |
+
+_flori-web was retired from the corpus on 2026-11-10 (operator ruling on GitLab #1399); its rows above are historical measurements._
 
 Two catalogue-judgment calls the six-repo run had recorded as measured-zero are now vindicated on
 AI code: **53 (JWT decode by hand)** — the catalogue's "rampant in AI Supabase glue" — fires on

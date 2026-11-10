@@ -10,9 +10,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/agent-doctrine.md": {
-    "sha": "c8ddef6c498195a391ae16ea39d252c97a6afbf3e72290b967a23513b7ea8865",
-    "entryId": "DD-0022",
-    "at": "2026-10-18"
+    "sha": "9026bc9287b80d4a0501d8e6ce0c8924b206e09395369219b7302d1740e66926",
+    "entryId": "DD-0108",
+    "at": "2026-11-10"
   },
   "docs/runbooks/azure-devops-smoke.md": {
     "sha": "a561219aaaefa8dc4c1f6545dccaba2e906cb8bc4f8b7be0b38c7faae07a781f",
@@ -25,9 +25,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/corpus-advisory-refresh.md": {
-    "sha": "372bb088b103b2652dea9d08598195660629c316f2b20743e4bddfd9767c8632",
-    "entryId": "DD-0093",
-    "at": "2026-11-06"
+    "sha": "838212d9d4f32f8d0769e8955a442b9a8a4d1283aca59a6dcde4d07c27d69b70",
+    "entryId": "DD-0107",
+    "at": "2026-11-10"
   },
   "docs/runbooks/dry-run-calibration.md": {
     "sha": "a3bba3709430c50d2ebadf55e22cb2c814c54157d10e2eefddc77c2c907798a7",
@@ -95,13 +95,13 @@
     "at": "2026-10-18"
   },
   "MEMORY-INDEX.md": {
-    "sha": "e9c6314cec855c00aba6e2b591491f5b09b86e7ad52b877f9a4ce3af184ebf92",
-    "entryId": "DD-0051",
-    "at": "2026-10-27"
+    "sha": "8017e7840d29a480a3270435ad27df5f48b7dcf7f2eadb630b260c50ec5f6f19",
+    "entryId": "DD-0110",
+    "at": "2026-11-10"
   },
   "MEMORY.md": {
-    "sha": "f5ca44b1f7c6d0b796672224b8bb816600f67fd895e7e8cbf501a74746bfb071",
-    "entryId": "DD-0050",
-    "at": "2026-10-27"
+    "sha": "84b4827874d56ae0f6eeb5ff484f5661f885a31caed5ec5b6a62877c1fe31cb9",
+    "entryId": "DD-0109",
+    "at": "2026-11-10"
   }
 }

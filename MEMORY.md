@@ -6,6 +6,22 @@ and search this file only when a relevant index line points here.
 
 ---
 
+## D-005 — 2026-11-10 — The OWASP Next.js corpus is operator-authored, not an independent key
+
+**Decision.** Build the OWASP Next.js Security Cheat Sheet corpus at pin 995524d4 and flag every row `operatorAuthored: true`; `independentAnswerKeyRows` excludes those rows from every independent-coverage figure and client-facing independence claim.
+
+**Why.**
+- The sheet's only adding commit (OWASP 057627b3) is authored by the operator (MEASURED 2026-11-10 through the GitHub API), so the corpus premise of a third-party checklist we did not write does not hold for it.
+- OWASP maintainers reviewed, merged and later edited it (995524d4), so its items are still worth planting and scoring; only the independence claim is withdrawn.
+
+**Rejected.**
+- *Build it as a fourth independent corpus.* Authorship contradicts the independence premise.
+- *Do not build it.* Thirteen measured gaps (GitLab #1877 to #1889) show the planted items expose real detector gaps.
+
+**Related artifacts.** `src/scan/calibration/owasp-nextjs.entries.ts`, `src/scan/calibration/registry.ts` (`independentAnswerKeyRows`), `src/scan/owasp-nextjs-corpus.test.ts`, `targets/calibration/GROUND-TRUTH.md`, GitLab #1519, #1893.
+
+---
+
 ## D-004 — 2026-10-27 — Registry provenance is decided by content, not by host
 
 **Decision.** A lockfile-resolved npm entry counts as the registry artifact, and so can reach high tier, when the lockfile's recorded integrity hash equals the npm registry's published `dist.integrity` for that name@version, whichever server delivered it. A mismatch (a fork or an internally patched build) stays review, with a reason naming the mismatch. A registry lookup that fails, a run with no network, or an entry with no integrity stays review. Yarn Berry checksums are a different format and are never compared: they keep the registry-style-resolution rule, and every such row says the bytes were not compared. Exact pins without a lockfile stay high tier with no provenance check, and their rows say so. This supersedes the host check described in D-003.
