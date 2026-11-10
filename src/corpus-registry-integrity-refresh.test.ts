@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { refreshCorpusRegistryIntegrity } from "./corpus-registry-integrity-refresh.js";
 import { loadCorpusRegistryIntegrity, type CorpusRegistryIntegrityManifest } from "./corpus-registry-integrity.js";
 
-// GitLab #1742: the mixed-reachability branch. The pins are real upstream SHAs, so the CLI cannot
-// be driven with a forged reachable target; the capture callback stands in for clone + capture.
+// GitLab #1742: the mixed-reachability branch. The pins are real upstream SHAs, so the CLI offers no way
+// to drive a forged reachable target; the capture callback stands in for clone + capture.
 describe("refreshCorpusRegistryIntegrity with one reachable and one unreachable target", () => {
   let outDir: string;
   beforeEach(() => {

@@ -7,9 +7,9 @@
 // loudly, not re-baseline).
 
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { readNamesSafe } from "../fs-walk.js";
+import { readNamesSafe, statSafe } from "../fs-walk.js";
 import { SecretInArgvError } from "../secret-argv.js";
 
 // Copying and scanning read the fetched object store immediately. Suppress automatic
@@ -131,7 +131,7 @@ function restoreOrphanedSlot(cached: string): void {
   // the two renames of a later refresh). The swap directory's mtime is when its last entry moved,
   // so the newest is the later aside move; ties break on name so the choice is deterministic.
   const candidates = swapDirsFor(cached).filter((swap) => existsSync(join(swap, "old")))
-    .map((swap) => ({ swap, mtimeMs: statSync(swap).mtimeMs }))
+    .map((swap) => ({ swap, mtimeMs: statSafe(swap)?.mtimeMs ?? 0 }))
     .sort((a, b) => b.mtimeMs - a.mtimeMs || b.swap.localeCompare(a.swap));
   const [newest, ...others] = candidates;
   if (!newest) return;

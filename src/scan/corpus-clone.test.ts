@@ -211,7 +211,7 @@ describe("cache slot replacement is atomic (#1739)", () => {
       writeFileSync(join(swap, "old", "which.txt"), content);
     }
     renameSync(slot, join(tmp("slot-moved-"), "gone"));
-    // mtime order opposes name order, so a name or readdir pick cannot pass by accident.
+    // mtime order opposes name order, so a name or readdir pick would fail here.
     utimesSync(newer, new Date("2026-11-02T00:00:00Z"), new Date("2026-11-02T00:00:00Z"));
     utimesSync(older, new Date("2026-11-01T00:00:00Z"), new Date("2026-11-01T00:00:00Z"));
     expect(readNamesSafe(cache).filter((n) => n.includes(".swap-"))).toHaveLength(2);
