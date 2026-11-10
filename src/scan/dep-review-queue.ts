@@ -264,7 +264,7 @@ interface CallSite {
   line: number;
   call: string;
   input: "request" | "parameter" | "transformed" | "other";
-  /** The string-transforming method a request value passed through, when `input` is "transformed". */
+  /** How a request value was transformed (a backticked method such as `.slice(...)`, or the re-assembling form), when `input` is "transformed". */
   transformedBy?: string;
   /** Whether the advisory's mitigating option is on the call: absent, present, or not determinable. */
   mitigation: "absent" | "present" | "unknown";
@@ -316,20 +316,41 @@ function enclosingFunction(node: ts.Node): ts.FunctionLikeDeclaration | undefine
 // through unchanged (member reads, method calls on a derived value, templates, concatenation, `??`,
 // conditionals, `await`, casts, `new URL(...)`) and follows same-function `const` bindings
 // (including destructuring) a few hops. A call to any other function is a transformation this pass
-// does not model, so it is "other", never "request". When the advisory's trigger is a value's START
-// (`transformsMatter`: an absolute URL), a method call on a request value that is not an identity read
-// (`.replace`, `.split`, `.slice`: it may strip the scheme, GitLab #1450) is "transformed", which can
-// never prove reachability. A trigger that is the value's CONTENT (a forged token) survives such a
-// method, so `req.headers.get("authorization")?.replace("Bearer ", "")` stays request-derived. A function parameter is reported as such,
-// because whether a caller passes request input through it is exactly what a wrapper leaves
-// unresolved.
-// Methods that hand back the same value (a different case or whitespace leaves a scheme in place) or read a
-// named entry out of a request container (`searchParams.get`, `headers.get`).
-const IDENTITY_METHODS = new Set(["get", "getAll", "toString", "valueOf", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase"]);
+// does not model, so it is "other", never "request". A method call on a request value that is not an
+// identity read is "transformed", which can never prove reachability (GitLab #1450). What counts as
+// identity depends on the trigger. A START trigger (`mode` "start": an absolute URL) survives a case or
+// whitespace change but not `.replace`, `.split`, `.slice`, which may strip the scheme. A CONTENT trigger
+// (`mode` "content": a forged token) is held to the operator's ruling of 2026-11-10 (GitLab #1860): only a
+// literal-prefix strip, `.replace("Bearer ", "")`, keeps the token proven; every other string method, and
+// re-assembly through a template or `+`, ends the chain as "transformed" and is named. A function
+// parameter is reported as such, because whether a caller passes request input through it is exactly
+// what a wrapper leaves unresolved.
+// Methods that read a named entry out of a request container (`searchParams.get`, `headers.get`) or hand
+// back the same value, in either mode.
+const READ_METHODS = new Set(["get", "getAll", "toString", "valueOf"]);
+// Methods that hand back the same value for a START trigger: a different case or whitespace leaves a scheme in place.
+const START_IDENTITY_METHODS = new Set([...READ_METHODS, "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase"]);
 
-function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefined, sf: ts.SourceFile, depth = 0, via: { method?: string } = {}, transformsMatter = false): CallSite["input"] {
+type TriggerMode = "start" | "content";
+
+const isEmptyString = (e: ts.Expression | undefined): boolean => e !== undefined && (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) && e.text === "";
+
+// What name the transformation carries in the reason, or undefined when the call leaves the value alone.
+function transformationOf(call: ts.CallExpression, name: string, mode: TriggerMode): string | undefined {
+  if (mode === "start") return START_IDENTITY_METHODS.has(name) ? undefined : `\`.${name}(...)\``;
+  if (READ_METHODS.has(name)) return undefined;
+  if (name !== "replace") return `\`.${name}(...)\``;
+  const [pattern, replacement, ...rest] = call.arguments;
+  const literalPattern = pattern !== undefined && (ts.isStringLiteral(pattern) || ts.isNoSubstitutionTemplateLiteral(pattern));
+  if (literalPattern && isEmptyString(replacement) && rest.length === 0) return undefined;
+  return pattern !== undefined && ts.isRegularExpressionLiteral(pattern) ? "`.replace(...)` with a regular expression"
+    : literalPattern ? "`.replace(...)` that substitutes text rather than stripping it"
+    : "`.replace(...)` with a pattern that is not a string literal";
+}
+
+function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefined, sf: ts.SourceFile, depth = 0, via: { method?: string } = {}, mode: TriggerMode = "content"): CallSite["input"] {
   const either = (...kinds: CallSite["input"][]): CallSite["input"] => kinds.includes("request") ? "request" : kinds.includes("transformed") ? "transformed" : kinds.includes("parameter") ? "parameter" : "other";
-  const recur = (e: ts.Expression) => inputKind(e, fn, sf, depth, via, transformsMatter);
+  const recur = (e: ts.Expression) => inputKind(e, fn, sf, depth, via, mode);
   if (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) || ts.isAwaitExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isTypeAssertionExpression(expr)) return recur(expr.expression);
   if (ts.isPropertyAccessExpression(expr)) {
     if (ts.isIdentifier(expr.expression) && REQUEST_OBJECT.has(expr.expression.text) && REQUEST_FIELDS.has(expr.name.text)) return "request";
@@ -342,16 +363,26 @@ function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefin
     if (!ts.isPropertyAccessExpression(callee)) return "other";
     if (ts.isIdentifier(callee.expression) && REQUEST_OBJECT.has(callee.expression.text) && REQUEST_FIELDS.has(callee.name.text)) return "request";
     const receiver = recur(callee.expression);
-    if (transformsMatter && receiver === "request" && !IDENTITY_METHODS.has(callee.name.text)) {
-      via.method ??= callee.name.text;
+    const transformation = receiver === "request" ? transformationOf(expr, callee.name.text, mode) : undefined;
+    if (transformation) {
+      via.method ??= transformation;
       return "transformed";
     }
     return receiver;
   }
   if (ts.isNewExpression(expr)) return ts.isIdentifier(expr.expression) && expr.expression.text === "URL" && expr.arguments?.[0] ? recur(expr.arguments[0]) : "other";
-  if (ts.isTemplateExpression(expr)) return either(...expr.templateSpans.map((span) => recur(span.expression)));
+  if (ts.isTemplateExpression(expr)) {
+    const kind = either(...expr.templateSpans.map((span) => recur(span.expression)));
+    if (mode === "content" && kind === "request") { via.method ??= "a template literal"; return "transformed"; }
+    return kind;
+  }
   if (ts.isBinaryExpression(expr)) {
     const op = expr.operatorToken.kind;
+    if (mode === "content" && op === ts.SyntaxKind.PlusToken) {
+      const kind = either(recur(expr.left), recur(expr.right));
+      if (kind === "request") { via.method ??= "a `+` concatenation"; return "transformed"; }
+      return kind;
+    }
     return op === ts.SyntaxKind.PlusToken || op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken ? either(recur(expr.left), recur(expr.right)) : "other";
   }
   if (ts.isConditionalExpression(expr)) return either(recur(expr.whenTrue), recur(expr.whenFalse));
@@ -367,7 +398,7 @@ function inputKind(expr: ts.Expression, fn: ts.FunctionLikeDeclaration | undefin
         else for (const el of b.elements) if (!ts.isOmittedExpression(el)) bind(el.name);
       };
       bind(n.name);
-      if (bound.has(name)) kind = either(kind, inputKind(n.initializer, fn, sf, depth + 1, via, transformsMatter));
+      if (bound.has(name)) kind = either(kind, inputKind(n.initializer, fn, sf, depth + 1, via, mode));
     }
     ts.forEachChild(n, visit);
   };
@@ -469,7 +500,7 @@ function vulnerableCalls(file: SourceFile, spec: TriggerSpec): CallSite[] {
           file: file.path,
           line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
           call: node.getText(sf).replace(/\s+/g, " ").slice(0, 120),
-          input: value && !note ? inputKind(value, fn, sf, 0, via, spec.leading === true) : "other",
+          input: value && !note ? inputKind(value, fn, sf, 0, via, spec.leading ? "start" : "content") : "other",
           ...(via.method ? { transformedBy: via.method } : {}),
           mitigation: mitigationState(node, spec, fn),
           ...(note ? { note } : {}),
@@ -570,11 +601,14 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
   }
   const transformed = calls.find((c) => c.input === "transformed");
   if (transformed) {
+    const step = transformed.transformedBy;
     return {
       state: "unresolved", importers,
-      reason: `${transformed.file}:${transformed.line} calls \`${transformed.call}\` with request-derived input in the trigger position that first passes through \`.${transformed.transformedBy}(...)\`, a transformation Harvey does not model and which can remove the very prefix ${advisory} needs; it is not proven reachable.`,
-      missingEvidence: `whether the value \`.${transformed.transformedBy}(...)\` returns at ${transformed.file}:${transformed.line} can still carry ${symbolsFor.trigger}`,
-      test: `Add a test that drives ${transformed.file} with ${symbolsFor.trigger} and asserts the request is safe after the \`.${transformed.transformedBy}(...)\` step; re-run on the fixed boundary.`,
+      reason: symbolsFor.leading
+        ? `${transformed.file}:${transformed.line} calls \`${transformed.call}\` with request-derived input in the trigger position that first passes through ${step}, a transformation Harvey does not model and which can remove the very prefix ${advisory} needs; it is not proven reachable.`
+        : `${transformed.file}:${transformed.line} calls \`${transformed.call}\` with request-derived input in the trigger position that first passes through ${step}, which ends the proof: only a literal-prefix strip such as \`.replace("Bearer ", "")\` is treated as leaving the token intact for ${advisory}, and Harvey does not model what ${step} returns; it is not proven reachable.`,
+      missingEvidence: `whether the value ${step} returns at ${transformed.file}:${transformed.line} can still carry ${symbolsFor.trigger}`,
+      test: `Add a test that drives ${transformed.file} with ${symbolsFor.trigger} and asserts the request is safe after the ${step} step; re-run on the fixed boundary.`,
     };
   }
   const wrapper = calls.find((c) => c.input === "parameter");
