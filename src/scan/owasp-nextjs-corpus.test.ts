@@ -44,6 +44,10 @@ describe("OWASP Next.js corpus provenance (GitLab #1519, #1893)", () => {
     expect(positive?.match).toContain("harvey-serveractions-origin-env");
     expect(byId.get("N-OWASP-NEXTJS-ALLOWED-ORIGINS-VALIDATED")?.kind).toBe("negative");
     expect(byId.get("N-OWASP-NEXTJS-ALLOWED-ORIGINS-LITERAL")?.kind).toBe("negative");
+    for (const id of ["MAP-VALIDATED", "MAP-INLINE-VALIDATED"]) expect(byId.get(`N-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV-${id}`)?.kind).toBe("negative");
+    for (const id of ["NONNULL", "OPTIONAL-MAP", "FILTER", "DEFAULT", "SPREAD"]) {
+      expect(byId.get(`P-OWASP-NEXTJS-ALLOWED-ORIGINS-ENV-${id}`)?.expectedTier).toBe("review");
+    }
   });
 
   it("is pinned by commit and by content hash, in the file that scores it", () => {
