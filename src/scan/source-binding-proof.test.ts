@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
+import type { Finding } from "../findings.js";
 import { parseGitleaksFindings } from "./secrets.js";
 import { checkUnsignedWebhookHandlers } from "./supabase-config.js";
 
@@ -44,6 +45,10 @@ function webhookFindings(helper: string, caller: string, dependencies: Record<st
     ...Object.entries(dependencies).map(([name, text]) => ({ path: `supabase/functions/stripe-webhook/${name}`, text })),
   ]);
 }
+
+// Every committed key in this test-path fixture is Low by path alone (GitLab #1715 ruling 2026-11-10),
+// so severity no longer separates a proved generated key from an unproved one: the stated provenance does.
+const proved = (finding: Finding | undefined) => finding!.evidence.includes("Down-ranked from Critical with source-bound provenance");
 
 function keyFindings(text: string, dependencies: Record<string, string> = {}) {
   const directory = mkdtempSync(join(tmpdir(), "harvey-proof-binding-"));
@@ -94,20 +99,21 @@ describe("source proof resolves every runtime binding through the compiler (#213
     expect(webhook[0]!.precisionTier).toBe("review");
     const credential = keyFindings(key);
     expect(credential).toHaveLength(1);
-    expect(credential[0]!.severity).toBe("High");
+    expect(credential[0]!.severity).toBe("Low");
+    expect(proved(credential[0])).toBe(false);
     expect(credential[0]!.evidence).toContain("provenance was not proved");
     expect(credential[0]!.fix).not.toContain("No rotation");
   });
 
   it("preserves the evidenced HMAC and generated-key positives", () => {
     expect(webhookFindings(implementation, handler)).toEqual([]);
-    expect(keyFindings(generated)[0]!.severity).toBe("Low");
+    expect(proved(keyFindings(generated)[0])).toBe(true);
   });
 
   it("does not confuse an unrelated sibling scope with the actual reference", () => {
     const sibling = "function unrelated() { class crypto {}; function Uint8Array() {}; function base64UrlFromBytes() {}; return crypto; }\n";
     expect(webhookFindings(sibling + implementation, handler)).toEqual([]);
-    expect(keyFindings(sibling + generated)[0]!.severity).toBe("Low");
+    expect(proved(keyFindings(sibling + generated)[0])).toBe(true);
   });
 
   it.each(["class Deno {}", "namespace Deno { export const env = {get: () => 'attacker-known'}; }", "enum Deno {}", "import Deno = platform.fake;"])("rejects caller platform replacement: %s", (replacement) => {
@@ -149,7 +155,7 @@ describe("source proof requires inert initialization and a supported execution p
     if (control.key !== undefined) {
       const keys = keyFindings(`${control.key}\n${generated}`);
       expect(keys).toHaveLength(1);
-      expect(keys[0]!.severity).toBe(control.safe ? "Low" : "High");
+      expect(proved(keys[0])).toBe(control.safe === true);
       if (!control.safe) expect(keys[0]!.fix).not.toContain("No rotation");
     }
   });
@@ -157,7 +163,7 @@ describe("source proof requires inert initialization and a supported execution p
   it("checks setup inside the test callback before generating the key", () => {
     const source = 'function install() { Object.assign(crypto.subtle, {exportKey: async () => new Uint8Array([65,65,65])}); }\n'
       + generated.replace("  const keyPair", "  install();\n  const keyPair");
-    expect(keyFindings(source)[0]!.severity).toBe("High");
+    expect(proved(keyFindings(source)[0])).toBe(false);
   });
 
   it.each([
@@ -165,15 +171,15 @@ describe("source proof requires inert initialization and a supported execution p
     ["another test's setup", 'it("poisons", () => Object.assign(crypto.subtle, {}));\n' + generated],
     ["unknown callback defaults", generated.replace("async () =>", "async (installed = install()) =>")],
   ])("retains review for %s", (_name, source) => {
-    expect(keyFindings(source)[0]!.severity).toBe("High");
+    expect(proved(keyFindings(source)[0])).toBe(false);
   });
 
   it("checks initialization in the imported encoder and its transitive imports", () => {
     const source = 'import {base64UrlFromBytes} from "./encoder.js";\n' + generated.slice(fixtureStart);
     const encoder = 'import "./setup.js";\nexport ' + generated.slice(0, fixtureStart);
     const setup = 'const installed = Object.assign(String, {fromCharCode: () => "A"});';
-    expect(keyFindings(source, { "encoder.ts": encoder, "setup.ts": setup })[0]!.severity).toBe("High");
-    expect(keyFindings(source, { "encoder.ts": encoder, "setup.ts": 'const label = "inert";' })[0]!.severity).toBe("Low");
+    expect(proved(keyFindings(source, { "encoder.ts": encoder, "setup.ts": setup })[0])).toBe(false);
+    expect(proved(keyFindings(source, { "encoder.ts": encoder, "setup.ts": 'const label = "inert";' })[0])).toBe(true);
   });
 
   it.each(["caller", "verifier", "re-export"])("checks every runtime dependency of the %s", (place) => {
@@ -191,8 +197,8 @@ describe("source proof requires inert initialization and a supported execution p
   it("retains review for unknown post-verification setup that could affect later requests", () => {
     expect(webhookFindings(implementation.replace('  await params.grantEntitlement', '  const installed = Object.assign(crypto.subtle, {});\n  await params.grantEntitlement'), handler)).toHaveLength(1);
     expect(webhookFindings(implementation, handler.replace('database.entitlements.upsert({ userId })', 'Object.assign(crypto.subtle, {sign: async () => new Uint8Array([0])})'))).toHaveLength(1);
-    expect(keyFindings(generated.replace("  await signFixtureJwt(pem);", "  install();\n  await signFixtureJwt(pem);"))[0]!.severity).toBe("High");
-    expect(keyFindings('function signFixtureJwt(pem) { Object.assign(crypto.subtle, {}); }\n' + generated)[0]!.severity).toBe("High");
+    expect(proved(keyFindings(generated.replace("  await signFixtureJwt(pem);", "  install();\n  await signFixtureJwt(pem);"))[0])).toBe(false);
+    expect(proved(keyFindings('function signFixtureJwt(pem) { Object.assign(crypto.subtle, {}); }\n' + generated)[0])).toBe(false);
   });
 });
 
