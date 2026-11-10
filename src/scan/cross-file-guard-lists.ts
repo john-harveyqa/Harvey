@@ -1,6 +1,6 @@
 // GitLab #1678: harvey-jsx-prop-allowlist-admits-type clears a spread whose `type` is guarded by a
 // fixed literal list, and reads "fixed" off one file. A list this file exports and another module
-// widens (`FIELD_TYPES.add("image")`) therefore still clears. Semgrep cannot see across files, so this
+// widens (`FIELD_TYPES.add("image")`) therefore still clears. Semgrep reads one file at a time, so this
 // is the export-aware pre-scan: it finds, over every source file of the scan, each exported list that an
 // importing file mutates. src/scan/semgrep.ts re-runs the rule on the exporting file with a synthetic
 // mutation of that list appended, which is the rule's own "not a fixed list" arm.
@@ -49,7 +49,7 @@ function specifierNames(specifier: string, importer: string, exporter: string): 
     const resolved = stripExtension(normalizeSegments(`${dirnameOf(importer)}/${specifier}`));
     return resolved === target || `${resolved}/index` === target;
   }
-  // An alias (`@/lib/types`, `~/lib/types`, a baseUrl-relative path) cannot be resolved without the
+  // An alias (`@/lib/types`, `~/lib/types`, a baseUrl-relative path) is not resolvable without the
   // project's tsconfig, so it counts when its tail names the exporter's path. A bare package name that
   // happens to end the same way is a precision cost only: the rule still has to fire on the scratch copy.
   const tail = stripExtension(normalizeSegments(specifier.replace(/^[@~]\//, "")));

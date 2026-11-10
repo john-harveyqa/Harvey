@@ -84,7 +84,7 @@ type StepList = { line: number; texts: string[] }[];
 
 interface ParsedTrace { source?: StepList; intermediates: StepList; sink?: StepList }
 
-const ANSI = /\x1b\[[0-9;]*m/g;
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
 const NUMBERED = /^\s+(\d+)┆ ?(.*)$/;
 
 /**

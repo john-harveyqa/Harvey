@@ -52,7 +52,11 @@ function closedIssueOwners(rows: readonly { id: string; owner?: string }[], inde
 function strings(value: unknown, at: string, out: { at: string; text: string }[] = []): { at: string; text: string }[] {
   if (typeof value === "string") out.push({ at, text: value });
   else if (Array.isArray(value)) value.forEach((item, i) => strings(item, `${at}/${i}`, out));
-  else if (value && typeof value === "object") for (const [key, item] of Object.entries(value)) strings(item, `${at}/${key}`, out);
+  else if (value && typeof value === "object") {
+    // `sourceSnippet` and `taintTrace` (GitLab #1708) quote the AUDITED target's own source verbatim, comments
+    // included, so a `#568` in them is the client's text and not a Harvey reference this guard governs.
+    for (const [key, item] of Object.entries(value)) if (key !== "sourceSnippet" && key !== "taintTrace") strings(item, `${at}/${key}`, out);
+  }
   return out;
 }
 
