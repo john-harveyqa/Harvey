@@ -78,6 +78,39 @@ describe("mechanical live advisory parity (#1883)", () => {
     expect(scan.findings.some((finding) => finding.id === "DEP-OSV-GHSA-fixture-fixture-dep@1.0.0")).toBe(true);
   });
 
+  // GitLab #1618: corpus-drift's live verification does not pass requireOsvExecution, so this
+  // comparison is the only guard against a live OSV gap the committed capture does not record.
+  it("refuses a live OSV gap the pinned capture does not record, and tolerates the gap it does record", async () => {
+    mkdirSync(join(dir, "nested"));
+    writeFileSync(join(dir, "nested", "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/fixture-dep": { version: "1.0.0" } } }));
+    const pinned = runOsvScanner(dir);
+    expect(pinned.failure).toBeUndefined();
+    const native = await import("node:child_process");
+    const mock = vi.mocked(native.execFileSync);
+    const prior = mock.getMockImplementation()!;
+    mock.mockImplementation((bin, args, opts) => {
+      if (bin === "osv-scanner" && (args as string[]).at(-1)!.includes("/nested/")) throw Object.assign(new Error("provider crashed"), { status: 2 });
+      return prior(bin, args, opts);
+    });
+    try {
+      await expect(runMechanicalScanDetailed({
+        dir,
+        skipNetworkChecks: true,
+        advisoryParitySnapshot: { assessment: pinned.assessment, result: pinned.result, digest: "b".repeat(64), capturedAt: "2026-08-27T00:00:00Z" },
+      })).rejects.toThrow(/live OSV advisory verification did not complete.*committed snapshot recorded no incomplete input.*nested\/package-lock\.json \[not-assessed\]/);
+
+      // The same gap recorded in the capture is tolerated: the strict side must not become a blanket refusal.
+      const sameGap = runOsvScanner(dir);
+      expect(sameGap.failure).toContain("nested/package-lock.json");
+      const scan = await runMechanicalScanDetailed({
+        dir,
+        skipNetworkChecks: true,
+        advisoryParitySnapshot: { assessment: sameGap.assessment, result: sameGap.result, digest: "b".repeat(64), capturedAt: "2026-08-27T00:00:00Z" },
+      });
+      expect(scan.advisoryObservation?.status).toBeDefined();
+    } finally { mock.mockImplementation(prior); }
+  });
+
   it("publishes the semantic receipt before a material failure", async () => {
     const observations: unknown[] = [];
     await expect(runMechanicalScanDetailed({
