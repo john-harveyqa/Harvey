@@ -39,6 +39,8 @@ interface GuardCpuRecord {
    * evidence of nothing, so it never counts toward a stall (#1734). */
   samples: { read: number; "sampler-unavailable": number };
   lastSamplerError: string | null;
+  /** Why `usedMs` is only a lower bound on macOS without the proc_pid_rusage helper (#1744), or null. */
+  lowerBound: string | null;
 }
 
 interface GuardOutput {
@@ -161,7 +163,7 @@ export async function runGuardCommand(options: {
       limits, meter: new GroupCpuMeter(child.pid), live: () => state === "exited",
       onBound: (bound, cause) => { error ??= `${bound}: ${cause}`; boundReached = bound; terminate("timed-out"); },
     });
-    cpu = { ...limits, usedMs: 0, samples: judge.samples, lastSamplerError: null };
+    cpu = { ...limits, usedMs: 0, samples: judge.samples, lastSamplerError: null, lowerBound: null };
     cpuSampler = setInterval(() => { void judge!.tick(); }, CPU_SAMPLE_MS);
   }
   const abort = () => terminate("aborted");
@@ -212,7 +214,7 @@ export async function runGuardCommand(options: {
   await new Promise<void>((done) => setTimeout(done, HEARTBEAT_MS));
   sample(); clearInterval(heartbeat);
   const finished = performance.now();
-  if (cpu !== null && judge !== undefined) { cpu.usedMs = judge.usedMs; cpu.lastSamplerError = judge.lastSamplerError; }
+  if (cpu !== null && judge !== undefined) { cpu.usedMs = judge.usedMs; cpu.lastSamplerError = judge.lastSamplerError; cpu.lowerBound = judge.lowerBound; }
   const outputReceipt = (output: typeof outputs[number]): GuardOutput => ({
     path: output.path, sha256: output.hash.digest("hex"), bytes: output.bytes,
     retainedBytes: output.retainedBytes, truncatedBytes: output.bytes - output.retainedBytes,

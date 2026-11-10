@@ -262,7 +262,7 @@ describe("forced-cold cache preflight through the shipping corpus CLI (#2049)", 
       },
     });
     const completed = await result.finally(stopWatching);
-    // The figures the MEASURED table above is built from (GitLab #1763); sampled CPU is a lower bound on macOS (#1744).
+    // The figures the MEASURED table above is built from (GitLab #1763); sampled CPU was a lower bound on macOS until #1744 (python3 helper), and still is when python3 is absent.
     measuredInvocations += 1;
     console.info(`[preflight-measure] #${measuredInvocations} ${(measureLabel ?? expect.getState().currentTestName ?? "(hook)").replaceAll(" > ", " / ")} :: ${[...flags, ...(install ? [] : ["(no install)"]), ...(extraEnvironment.HARVEY_CORPUS_EXTERNAL_STATE_MODE ? [`mode=${extraEnvironment.HARVEY_CORPUS_EXTERNAL_STATE_MODE}`] : [])].join(" ") || "(no flags)"} | cpu_ms=${meter.total} wall_ms=${Date.now() - startedAt}`);
     await terminateAndReap(invocation);

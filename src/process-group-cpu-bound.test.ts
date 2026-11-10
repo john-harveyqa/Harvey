@@ -9,10 +9,10 @@ import { signalOwnedGroup } from "./process-group-signal.js";
 
 const limits = { budgetMs: 100_000, stallMs: 90_000, wallCeilingMs: 300_000 };
 // One scripted answer per advance(): a CPU gain, a thrown error, or "none" (a sample that listed no member).
-function scriptedMeter(answers: Array<number | "throw" | "none">): CpuMeterReading {
+function scriptedMeter(answers: Array<number | "throw" | "none">, lowerBound: string | null = null): CpuMeterReading {
   let calls = 0;
   const meter = {
-    total: 0, members: 1,
+    total: 0, members: 1, lowerBound,
     async advance() {
       const answer = answers[Math.min(calls, answers.length - 1)]!;
       calls += 1;
@@ -26,10 +26,10 @@ function scriptedMeter(answers: Array<number | "throw" | "none">): CpuMeterReadi
   return meter;
 }
 
-function drive(answers: Array<number | "throw" | "none">, ticks: number, stepMs: number, over = limits) {
+function drive(answers: Array<number | "throw" | "none">, ticks: number, stepMs: number, over = limits, lowerBound: string | null = null) {
   let clock = 0;
   const bounds: Array<{ kind: CpuBoundKind; cause: string }> = [];
-  const judge = createCpuBoundJudge({ limits: over, meter: scriptedMeter(answers), now: () => clock, onBound: (kind, cause) => bounds.push({ kind, cause }) });
+  const judge = createCpuBoundJudge({ limits: over, meter: scriptedMeter(answers, lowerBound), now: () => clock, onBound: (kind, cause) => bounds.push({ kind, cause }) });
   return (async () => {
     for (let tick = 0; tick < ticks; tick += 1) { clock += stepMs; await judge.tick(); }
     return { bounds, judge };
@@ -63,6 +63,24 @@ describe("preflight CPU bound decisions (#1757)", () => {
     expect(bounds).toHaveLength(1);
     expect(bounds[0]).toMatchObject({ kind: "cpu-stall" });
     expect(bounds[0]!.cause).toBe("process group made no CPU progress for 90000ms (stall bound 90000ms)");
+  });
+
+  // #1744: a bound reached on a meter that could not read reaped-children CPU says the figure is a lower bound.
+  it("names a lower-bound meter in the failure message of every bound, and a complete meter in none", async () => {
+    const reason = "python3 proc_pid_rusage helper failed: spawn python3 ENOENT";
+    const stall = await drive([5, 0], 200, 1_000, limits, reason);
+    expect(stall.bounds[0]).toMatchObject({ kind: "cpu-stall" });
+    expect(stall.bounds[0]!.cause).toContain(`the CPU figure is a lower bound, so the group may have used more: ${reason}`);
+    expect(stall.judge.lowerBound).toBe(reason);
+    const budget = await drive([60_000], 5, 1_000, limits, reason);
+    expect(budget.bounds[0]).toMatchObject({ kind: "cpu-budget" });
+    expect(budget.bounds[0]!.cause).toContain(reason);
+    const ceiling = await drive(["throw"], 400, 1_000, limits, reason);
+    expect(ceiling.bounds[0]).toMatchObject({ kind: "wall-ceiling" });
+    expect(ceiling.bounds[0]!.cause).toContain(reason);
+    const complete = await drive([5, 0], 200, 1_000);
+    expect(complete.bounds[0]!.cause).not.toContain("lower bound");
+    expect(complete.judge.lowerBound).toBeNull();
   });
 
   it("measures the stall from the last advance, so failed samples inside the window do not reset or extend it", async () => {
