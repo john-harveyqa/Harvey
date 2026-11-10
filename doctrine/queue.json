@@ -1590,5 +1590,52 @@
     "approvedAt": "2026-11-07",
     "appliedAt": "2026-11-07",
     "appliedHash": "a3ed7cba37bceac7278d746aa10699dda8aea1dffb6b8483f9e3698fc758dc61"
+  },
+  {
+    "id": "DD-0102",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "`src/corpus-cache-preflight.test.ts` bounds each corpus CLI invocation by CPU with `GroupCpuMeter` (120 s of CPU, 90 s stall) plus a 300 s wall backstop (GitLab #1533, #1599; operator ruling 2026-11-05).",
+    "recommended": "`src/corpus-cache-preflight.test.ts` bounds each corpus CLI invocation by CPU with `GroupCpuMeter` (120 s of CPU, 90 s stall) plus a 300 s wall backstop (GitLab #1533, #1599; operator ruling 2026-11-05). Its bound's decisions are `createCpuBoundJudge`'s too, and its hang-cost cap lives in `src/cli/corpus-preflight-cpu-bound-test-support.ts` (`createBoundHitCap`, GitLab #1757): a failed or empty CPU sample never counts toward a stall, and once three invocations have been ended by a bound every later one is refused at once, so a hang-every-invocation regression costs 3 x 300 s = 15 min, half the heavy:cli 30 m timeout.",
+    "claim": "the corpus-cache-preflight sentence omits the shared judge and the hang-cost cap (GitLab #1757) added by !203",
+    "provenance": "MEASURED 2026-11-10 — src/cli/corpus-preflight-cpu-bound-test-support.ts createBoundHitCap; MAX_BOUND_HITS=3, WALL_BACKSTOP_MS=300000 in src/corpus-cache-preflight.test.ts",
+    "reportedBy": "sweep supervisor",
+    "reportedAt": "2026-11-10",
+    "status": "applied",
+    "approvedWording": "`src/corpus-cache-preflight.test.ts` bounds each corpus CLI invocation by CPU with `GroupCpuMeter` (120 s of CPU, 90 s stall) plus a 300 s wall backstop (GitLab #1533, #1599; operator ruling 2026-11-05). Its bound's decisions are `createCpuBoundJudge`'s too, and its hang-cost cap lives in `src/cli/corpus-preflight-cpu-bound-test-support.ts` (`createBoundHitCap`, GitLab #1757): a failed or empty CPU sample never counts toward a stall, and once three invocations have been ended by a bound every later one is refused at once, so a hang-every-invocation regression costs 3 x 300 s = 15 min, half the heavy:cli 30 m timeout.",
+    "approvedBy": "operator (chat 2026-11-10: exact wording shown, accepted)",
+    "approvedAt": "2026-11-10",
+    "appliedAt": "2026-11-10",
+    "appliedHash": "be9f427b4a52d65ee3577f13c4ddef678929cf15f41dc06a871caa851dafc602"
+  },
+  {
+    "id": "DD-0103",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "## What this policy is NOT",
+    "recommended": "Tests that drive the real quick-scan CLI go through `createQuickScanTestHarness` (`src/cli/quick-scan-test-support.ts`, GitLab #1691), which bounds the child by its own CPU (`cpuBound`: budget, stall and wall ceiling, with the measured basis and the ASSUMED multiples recorded beside the constants in that file) and exports `QUICK_SCAN_TEST_TIMEOUT_MS`, a per-test timeout just above the wall ceiling so the child's bound fires first. Read the constants there rather than quoting them from here.\n\n## What this policy is NOT",
+    "claim": "the section does not name the quick-scan harness cpuBound consumer (GitLab #1691) added by !176",
+    "provenance": "MEASURED 2026-11-10 — src/cli/quick-scan-test-support.ts createQuickScanTestHarness and QUICK_SCAN_TEST_TIMEOUT_MS",
+    "reportedBy": "sweep supervisor",
+    "reportedAt": "2026-11-10",
+    "status": "applied",
+    "approvedWording": "Tests that drive the real quick-scan CLI go through `createQuickScanTestHarness` (`src/cli/quick-scan-test-support.ts`, GitLab #1691), which bounds the child by its own CPU (`cpuBound`: budget, stall and wall ceiling, with the measured basis and the ASSUMED multiples recorded beside the constants in that file) and exports `QUICK_SCAN_TEST_TIMEOUT_MS`, a per-test timeout just above the wall ceiling so the child's bound fires first. Read the constants there rather than quoting them from here.\n\n## What this policy is NOT",
+    "approvedBy": "operator (chat 2026-11-10: exact wording shown, accepted)",
+    "approvedAt": "2026-11-10",
+    "appliedAt": "2026-11-10",
+    "appliedHash": "051f5bc9787ca9ed6ebe840d6bf55be4a5a4f396150d3a1d6ee821e4b9c14602"
+  },
+  {
+    "id": "DD-0104",
+    "file": "docs/runbooks/engagement-prerequisites.md",
+    "anchor": "",
+    "recommended": "",
+    "claim": "adopted existing content as the approved baseline: operator approved the database.client-binary row verbatim 2026-11-10 (chat); file is the exact output of tools/render-engagement-requirements.mjs",
+    "provenance": "MEASURED 2026-11-10 — sha256 of docs/runbooks/engagement-prerequisites.md as committed",
+    "reportedBy": "operator (chat 2026-11-10)",
+    "reportedAt": "2026-11-10",
+    "status": "adopted",
+    "approvedBy": "operator (chat 2026-11-10)",
+    "approvedAt": "2026-11-10",
+    "appliedAt": "2026-11-10",
+    "appliedHash": "7a98fb121e9acf90ca386f07077c347810ffb5854c24bf953018b25e950a26aa"
   }
 ]
