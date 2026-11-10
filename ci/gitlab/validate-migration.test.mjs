@@ -99,7 +99,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = await check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
-  assert.match(result.stdout, /62 configuration and 22 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /66 configuration and 22 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
   // GitLab #1105: the no-op disclosure names every path-filtered job and says light:verify is not one.
   assert.match(result.stdout, /Path-filtered automatic jobs \(GitLab #1105\).*light:site-build \[.*light:runtime-freshness \[.*light:verify and every other automatic job run on every merge-request and default-branch pipeline/);
@@ -253,6 +253,14 @@ mutation("dry-run advisory observation stops observing live OSV (#1036)", (c) =>
 mutation("dry-run advisory observation allowed to fail (#1036)", (c) => { c["schedule:dry-run-advisory"].allow_failure = true; }, /schedule:dry-run-advisory must block every failure/);
 mutation("dry-run advisory receipt not retained (#1036)", (c) => { c["schedule:dry-run-advisory"].artifacts.paths = []; }, /schedule:dry-run-advisory.artifacts/);
 mutation("dry-run advisory observation rides the light schedule (#1036/#1613)", (c) => { c["schedule:dry-run-advisory"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; }, /schedule:dry-run-advisory first-match/);
+// GitLab #1867: the real-framework journey cases ride the nightly heavy schedule on main only and must run the lane with the cache and libraries they need.
+mutation("journey-runners runs from any schedule kind (#1867)", (c) => { c["heavy:journey-runners"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /heavy:journey-runners first-match/);
+mutation("journey-runners runs on merge requests (#1867)", (c) => { c["heavy:journey-runners"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /heavy:journey-runners first-match/);
+mutation("journey-runners never reached by the heavy schedule (#1867)", (c) => { c["heavy:journey-runners"].rules.pop(); }, /heavy:journey-runners first-match/);
+mutation("journey-runners allowed to fail (#1867)", (c) => { c["heavy:journey-runners"].allow_failure = true; }, /heavy:journey-runners must block every failure/);
+mutation("journey-runners stops running the lane (#1867)", (c) => { c["heavy:journey-runners"].script = [c["heavy:journey-runners"].script[0].replace(" pnpm test:journey-runners", " pnpm test:journey-browser")]; }, /heavy:journey-runners.script/);
+mutation("journey-runners loses its browser libraries (#1867)", (c) => { c["heavy:journey-runners"].before_script.pop(); }, /heavy:journey-runners.before_script/);
+mutation("journey-runners loses its download cache (#1867)", (c) => { c["heavy:journey-runners"].cache.pop(); }, /heavy:journey-runners.cache/);
 // GitLab #1676: the pinned Semgrep corpus rebuild rides the weekly light schedule on main only and must run the drift check.
 mutation("semgrep fixture drift runs from any schedule kind (#1676)", (c) => { c["schedule:semgrep-fixture-drift"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /schedule:semgrep-fixture-drift first-match/);
 mutation("semgrep fixture drift runs on merge requests (#1676)", (c) => { c["schedule:semgrep-fixture-drift"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /schedule:semgrep-fixture-drift first-match/);

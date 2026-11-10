@@ -59,6 +59,11 @@ const exactScripts = new Map([
     'gate render-fidelity-seeded-loss ci/gitlab/expect-failure.sh --exit 1 "render-seam seeded coverage-row loss" tools/harvey-tsx src/cli/validate-render-fidelity.ts "$CI_PROJECT_DIR/.render-fidelity/findings.json" --seed-loss',
     "gates_verdict render-fidelity render-fidelity-seeded-loss",
   ]],
+  // GitLab #1867: HOME points at the cached .journey-runners/home so the framework downloads survive between runs; TMPDIR stays short (Chrome needs it).
+  ["heavy:journey-runners", [
+    'mkdir -p "$CI_PROJECT_DIR/.journey-runners/home"',
+    'env HOME="$CI_PROJECT_DIR/.journey-runners/home" pnpm test:journey-runners',
+  ]],
   ["heavy:dry-run-drift", [
     "source ci/gitlab/install-mechanical-binaries.sh",
     'tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-regen"',
@@ -452,6 +457,11 @@ expectRejected("render-fidelity blocks merge requests", config, map, sourceWorkf
 expectRejected("coverage ratchet runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("coverage ratchet blocks merge requests", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
 expectRejected("coverage ratchet drops its browsable report", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].artifacts.paths = ["coverage/light/receipt.json"]; });
+// GitLab #1867: the real-framework journey cases ride the nightly heavy schedule on main only, never a merge request, and run the lane.
+expectRejected("journey-runners runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["heavy:journey-runners"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
+expectRejected("journey-runners blocks merge requests", config, map, sourceWorkflows, (c) => { c["heavy:journey-runners"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
+expectRejected("journey-runners stops running the lane", config, map, sourceWorkflows, (c) => { c["heavy:journey-runners"].script = [c["heavy:journey-runners"].script[0].replace(" pnpm test:journey-runners", " pnpm test:journey-browser")]; });
+expectRejected("journey-runners loses its browser libraries", config, map, sourceWorkflows, (c) => { c["heavy:journey-runners"].before_script.pop(); });
 // GitLab #1676: the Semgrep corpus drift rebuild rides the light schedule on main only, never a merge request, and runs the drift check.
 expectRejected("semgrep fixture drift runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:semgrep-fixture-drift"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("semgrep fixture drift blocks merge requests", config, map, sourceWorkflows, (c) => { c["schedule:semgrep-fixture-drift"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });

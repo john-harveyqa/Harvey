@@ -21,6 +21,8 @@ const GITLAB_VENUES = [
   // GitLab #1042 (independent gates) and #887 (the connected venue's CLI pin and stand-up).
   "ci/gitlab/independent-gates.sh",
   "ci/gitlab/install-docker-cli.sh",
+  // #1867: the system libraries heavy:journey-runners installs.
+  "ci/gitlab/install-journey-runner-libs.sh",
   "ci/gitlab/install-mechanical-binaries.sh",
   // #887: psql for the product's Advisor pass; without it 12 live rows miss.
   "ci/gitlab/install-psql.sh",

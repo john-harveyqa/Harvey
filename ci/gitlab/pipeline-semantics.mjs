@@ -20,6 +20,7 @@ const selectors = {
   "heavy:calibration-and-recall": "calibration-recall",
   "heavy:conservation": "conservation",
   "heavy:render-fidelity": "render-fidelity",
+  "heavy:journey-runners": "journey-runners",
   "heavy:dry-run-drift": "dry-run-drift",
   "heavy:prisma-cli-e2e": "prisma-cli-e2e",
   "heavy:connected": "connected",
@@ -63,6 +64,13 @@ const extras = {
   },
   "heavy:conservation": { timeout: "30m" },
   "heavy:render-fidelity": { timeout: "20m", artifacts: artifact("14 days", [".render-fidelity/"]) },
+  // GitLab #1867: the real Cypress and WebdriverIO journey cases. Root installs the browsers' Linux libraries and Cypress's
+  // newer libstdc++ after the shared setup (ci/gitlab/install-journey-runner-libs.sh); a second cache holds the Cypress binary, Chrome for Testing, the npm cache and the fixtures' modules.
+  "heavy:journey-runners": {
+    timeout: "20m",
+    before_script: [...setup, "ci/gitlab/install-journey-runner-libs.sh"],
+    cache: [cache, { key: "journey-runners", paths: [".journey-runners/"], policy: "pull-push" }],
+  },
   "heavy:dry-run-drift": { timeout: "20m", artifacts: artifact("14 days", [".dry-run-regen/"]) },
   // The two jobs with a service: the runner allowlists exactly this privileged dind-rootless image.
   "heavy:prisma-cli-e2e": {
@@ -315,6 +323,8 @@ export function validateEffectivePipeline(config, scripts) {
         if (name === "heavy:cli" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
         // GitLab #1041: the render-seam check over a real deliverable rides the same nightly schedule.
         if (name === "heavy:render-fidelity" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
+        // GitLab #1867: the real-framework journey cases ride the same nightly heavy schedule, on main only.
+        if (name === "heavy:journey-runners" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
         // GitLab #887: the live-tier corpus gate has a schedule kind of its own, on main only.
         if (name === "heavy:connected" && scheduled && scheduleKind === "connected" && defaultRef) expected = "on_success";
         if (selectors[name] === selector && selected) {
