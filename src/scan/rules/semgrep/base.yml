@@ -769,8 +769,25 @@ rules:
       allowlist that rejects by THROWING is recognised (GitLab #710) only when no `try` follows the
       `new URL(...)` projection in the same scope, so a correct guard whose URL parse is itself
       wrapped in try/catch is reported here rather than cleared. A destination written in this file
-      as a fixed leading path segment (`/orders/${id}`) is cleared; a path built by a helper defined
-      in another file is not read, so it is reported even when that helper adds such a prefix. A
+      as a fixed leading path segment (`/orders/${id}`) is cleared. A path builder defined in another
+      file of the scan is read by a separate pre-scan (GitLab #1746) and cleared when every value it
+      returns begins with a literal `/` plus a path character, or with `?` or `#`, written in that
+      file directly, through a module-level const, through React Router's generatePath, or through
+      another builder read the same way; the redirected value must come from that builder's call, or
+      from a template or a `+` concatenation of at most four operands that begins with the builder's
+      call or value. The builder is read only when this file
+      imports it as `import { name }`, `import { name as alias }` or `import * as ns` and the other
+      file declares it as `export const name = { ... }` (an object of builders, nested objects
+      included), `export function name` or `export const name = (...) => ...`. NOT read, so the
+      redirect stays reported even when the builder adds such a prefix: a builder picked by a
+      computed key (`path.to[key]`), one reached through a barrel re-export, `export { name }`, a
+      default export or require, an object that holds a spread, a builder whose head is not literal
+      (`/${id}`, `${base}/x` with a base that is not a module const), a builder in a file outside
+      the scan or over 1 MB, an import written through a path alias (`~/utils/path`) when the files
+      of the scan whose path ends that way do not all agree (each one that holds the builder must
+      give it such a head; one whose object has no such key, or a string there, is not the imported
+      module), and a file that also binds the imported name itself (a parameter or local of the same
+      name). A
       `safeRedirect`-style check (starts with `/`, not `//`) is not treated as a guard: an interior
       tab (`/<TAB>/evil.example`) passes it and still resolves to another site (GitLab #1588).
     pattern-sources:
@@ -901,8 +918,12 @@ rules:
       # construction (apps/erp/app/utils/path.ts: 701 of its 758 entries open with
       # `generatePath(` over a module constant such as `const x = "/x"` or a literal `/`; the
       # other 57 were not classified), which is what makes their rows false positives. A sound
-      # clearing needs the builder module read, which is not intra-file work. Those rows stay
-      # reported and the message says why.
+      # clearing needs the builder module read, which is not intra-file work. GitLab #1746 does that
+      # read OUTSIDE this rule: runCrossFilePathBuilderPass (src/scan/semgrep.ts) resolves each
+      # imported builder in its defining module (src/scan/cross-file-guard-lists.ts) and re-runs this
+      # rule on the importing file with every same-origin builder appended to these sanitizers, so a
+      # name alone still clears nothing (P-REDIRECT-PATH-BUILDER-TAINTED-HEAD and the
+      # P-REDIRECT-BUILDER-* rows fire; the N-REDIRECT-BUILDER-* rows clear).
       #
       # (3) `safeRedirect(...)` IS NOT A SANITIZER, from any import, including `remix-utils`. MEASURED
       # 2026-11-05 against remix-utils 10.0.1's own body (`build/server/safe-redirect.js`, which

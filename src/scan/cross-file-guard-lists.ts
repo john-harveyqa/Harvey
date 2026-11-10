@@ -1,3 +1,6 @@
+// Cross-file pre-scans for rules Semgrep reads one file at a time. Two readers share the import
+// resolution below: the guard-list reader (GitLab #1678) and the path-builder reader (GitLab #1746).
+//
 // GitLab #1678: harvey-jsx-prop-allowlist-admits-type clears a spread whose `type` is guarded by a
 // fixed literal list, and reads "fixed" off one file. A list this file exports and another module
 // widens (`FIELD_TYPES.add("image")`) therefore still clears. Semgrep reads one file at a time, so this
@@ -11,6 +14,9 @@
 // Object.assign onto it, directly, through optional chaining or through a non-null assertion. A list
 // re-exported through a barrel, required with `require`, or handed by the importer to another function
 // is not followed (the rule's own in-file "passed to a function" arm has no cross-file twin here).
+
+import ts from "typescript";
+import { parseFresh } from "../detectors/common.js";
 
 export interface GuardListSource {
   /** Path relative to the scan root, POSIX separators. */
@@ -56,6 +62,20 @@ function specifierNames(specifier: string, importer: string, exporter: string): 
   return tail !== "" && (target === tail || target.endsWith(`/${tail}`) || `${tail}/index` === target || target.endsWith(`/${tail}/index`));
 }
 
+interface ImportedName { specifier: string; name: string; local: string }
+
+function importsOf(text: string): { references: ImportedName[]; namespaces: { local: string; specifier: string }[] } {
+  const references: ImportedName[] = [];
+  for (const match of text.matchAll(NAMED_IMPORT)) {
+    for (const part of match[1]!.split(",")) {
+      const [name, local] = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/);
+      if (name && /^[A-Za-z_$][\w$]*$/.test(name)) references.push({ specifier: match[2]!, name, local: local?.trim() || name });
+    }
+  }
+  const namespaces = [...text.matchAll(NAMESPACE_IMPORT)].map((match) => ({ local: match[1]!, specifier: match[2]! }));
+  return { references, namespaces };
+}
+
 function mutates(text: string, reference: string): boolean {
   const ref = escapeRegExp(reference);
   return new RegExp(`\\b${ref}\\s*(?:!\\s*)?(?:\\?\\s*)?\\.\\s*(?:${MUTATING_METHODS})\\s*\\(`).test(text)
@@ -77,14 +97,7 @@ export function crossFileMutatedGuardLists(files: readonly GuardListSource[]): M
   if (exported.size === 0) return new Map();
   for (const importer of files) {
     const text = importer.text.replace(COMMENTS, "");
-    const references: { specifier: string; name: string; local: string }[] = [];
-    for (const match of text.matchAll(NAMED_IMPORT)) {
-      for (const part of match[1]!.split(",")) {
-        const [name, local] = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/);
-        if (name && /^[A-Za-z_$][\w$]*$/.test(name)) references.push({ specifier: match[2]!, name, local: local?.trim() || name });
-      }
-    }
-    const namespaces = [...text.matchAll(NAMESPACE_IMPORT)].map((match) => ({ local: match[1]!, specifier: match[2]! }));
+    const { references, namespaces } = importsOf(text);
     for (const [exporter, names] of exported) {
       if (exporter === importer.path) continue;
       for (const name of names) {
@@ -98,4 +111,319 @@ export function crossFileMutatedGuardLists(files: readonly GuardListSource[]): M
     }
   }
   return new Map([...affected].map(([path, names]) => [path, [...names].sort()]));
+}
+
+// GitLab #1746: harvey-open-redirect clears a destination written in the file with a fixed leading path
+// segment, but a path builder defined in another module (carbon's `path.to.stockTransfer(id)`) is out
+// of reach of Semgrep's one-file taint. This reader resolves each builder an importing file names to its
+// definition and classifies what it returns: a "path" head is a literal `/` plus an unreserved path
+// character (a path-absolute reference, which stays on the origin whatever follows it), a "local"
+// head is a literal `?` or `#` (a query or fragment of the current page). src/scan/semgrep.ts re-runs the
+// rule on the importing file with each classified builder added as a sanitizer.
+//
+// Read, through the TypeScript parser and deliberately narrow: an import written `import { NAME }`,
+// `import { NAME as Alias }` or `import * as ns`; a builder that is a member of an `export const NAME =
+// { ... }` object literal (nested, arrow function, function expression, method or string value), an
+// `export function NAME` or an `export const NAME = (...) => ...`; a returned template, string literal or
+// `+` concatenation whose leading characters are literal, written directly, through a module-level
+// `const`, through `generatePath(...)` imported from React Router or Remix (path heads only), or through
+// another builder this reader resolves. A function is a builder only when EVERY return has such a head.
+// Not read, so the redirect stays reported: a computed key (`path.to[k]`), an object holding a spread, a
+// getter, a re-export through a barrel file or `export { NAME }`, a default export, `require`, a builder
+// module outside the scan or over the size cap, an import whose path alias names several files of the
+// scan that disagree (a file whose object lacks the key, or holds a non-callable literal there, is not a
+// candidate: carbon's four apps each export a `path`), and a head that is not literal (`${target}/x`, `/${id}`).
+
+/** How a builder's output begins: a path-absolute reference, or a query or fragment of the current page. */
+type HeadClass = "path" | "local";
+type Prefix = { text: string; complete: boolean } | { head: HeadClass };
+// "absent": the chain names a key an object literal (no spread, no computed key) does not have, so this
+// module is not the one the importer reaches; a candidate that resolves "absent" is not a candidate.
+type Resolution = HeadClass | "absent" | undefined;
+const isHead = (resolution: Resolution): resolution is HeadClass => resolution === "path" || resolution === "local";
+
+const PATH_HEAD = /^\/[A-Za-z0-9_.~-]/;
+const LOCAL_HEAD = /^[?#]/;
+const PATH_GENERATOR_MODULES = /^(?:react-router(?:-dom)?|@remix-run\/(?:router|react))$/;
+const MAX_RESOLUTION_DEPTH = 12;
+
+interface ModuleIndex {
+  path: string;
+  consts: Map<string, ts.Expression>;
+  functions: Map<string, ts.FunctionDeclaration>;
+  exported: Set<string>;
+  imports: Map<string, { specifier: string; name: string }>;
+  namespaces: Map<string, string>;
+}
+
+const hasExport = (node: ts.Node): boolean =>
+  ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
+
+function indexModule(path: string, text: string): ModuleIndex {
+  const index: ModuleIndex = { path, consts: new Map(), functions: new Map(), exported: new Set(), imports: new Map(), namespaces: new Map() };
+  for (const statement of parseFresh(path, text).statements) {
+    if (ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.Const) !== 0) {
+      for (const declaration of statement.declarationList.declarations) {
+        if (!ts.isIdentifier(declaration.name) || !declaration.initializer) continue;
+        index.consts.set(declaration.name.text, declaration.initializer);
+        if (hasExport(statement)) index.exported.add(declaration.name.text);
+      }
+    } else if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) {
+      index.functions.set(statement.name.text, statement);
+      if (hasExport(statement)) index.exported.add(statement.name.text);
+    } else if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier) && statement.importClause && !statement.importClause.isTypeOnly) {
+      const specifier = statement.moduleSpecifier.text;
+      const bindings = statement.importClause.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) index.namespaces.set(bindings.name.text, specifier);
+      else if (bindings) for (const element of bindings.elements) index.imports.set(element.name.text, { specifier, name: (element.propertyName ?? element.name).text });
+    }
+  }
+  return index;
+}
+
+function unwrap(node: ts.Expression): ts.Expression {
+  let current = node;
+  while (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression(current) || ts.isNonNullExpression(current) || ts.isTypeAssertionExpression(current)) current = current.expression;
+  return current;
+}
+
+/** `a.b.c` as ["a", "b", "c"]; undefined for anything with a computed, optional or private step. */
+function chainOf(node: ts.Expression): string[] | undefined {
+  const target = unwrap(node);
+  if (ts.isIdentifier(target)) return [target.text];
+  if (ts.isPropertyAccessExpression(target) && !target.questionDotToken && ts.isIdentifier(target.name)) {
+    const head = chainOf(target.expression);
+    return head ? [...head, target.name.text] : undefined;
+  }
+  return undefined;
+}
+
+function classOf(prefix: Prefix): HeadClass | undefined {
+  if ("head" in prefix) return prefix.head;
+  if (PATH_HEAD.test(prefix.text)) return "path";
+  return LOCAL_HEAD.test(prefix.text) ? "local" : undefined;
+}
+
+/** Every name bound inside `node` (parameters, locals, nested functions), which shadow a module-level name. */
+function boundNames(node: ts.Node): Set<string> {
+  const names = new Set<string>();
+  const addBinding = (name: ts.BindingName): void => {
+    if (ts.isIdentifier(name)) names.add(name.text);
+    else for (const element of name.elements) if (!ts.isOmittedExpression(element)) addBinding(element.name);
+  };
+  const visit = (child: ts.Node): void => {
+    if ((ts.isParameter(child) || ts.isVariableDeclaration(child) || ts.isBindingElement(child)) && child.name) addBinding(child.name);
+    if ((ts.isFunctionDeclaration(child) || ts.isClassDeclaration(child) || ts.isFunctionExpression(child)) && child.name) names.add(child.name.text);
+    ts.forEachChild(child, visit);
+  };
+  visit(node);
+  return names;
+}
+
+class PathBuilderResolver {
+  private readonly modules = new Map<string, ModuleIndex | undefined>();
+  private readonly memo = new Map<string, Resolution>();
+  private readonly active = new Set<string>();
+  private readonly exporterMemo = new Map<string, ModuleIndex[]>();
+
+  constructor(private readonly files: ReadonlyMap<string, string>) {}
+
+  module(path: string): ModuleIndex | undefined {
+    if (!this.modules.has(path)) {
+      const text = this.files.get(path);
+      this.modules.set(path, text === undefined ? undefined : indexModule(path, text));
+    }
+    return this.modules.get(path);
+  }
+
+  /** The modules of the scan an import specifier can name, that export `name` directly. */
+  private exporters(importer: string, specifier: string, name: string): ModuleIndex[] {
+    // Only a relative specifier depends on where the importer sits; an alias or package name is shared.
+    const key = `${specifier.startsWith(".") ? importer : ""}\0${specifier}\0${name}`;
+    const known = this.exporterMemo.get(key);
+    if (known) return known;
+    const out: ModuleIndex[] = [];
+    this.exporterMemo.set(key, out);
+    const declares = new RegExp(`\\bexport\\s+(?:async\\s+)?(?:const|function)\\s+${escapeRegExp(name)}\\b`);
+    for (const [path, text] of this.files) {
+      if (path === importer || !specifierNames(specifier, importer, path) || !declares.test(text)) continue;
+      const index = this.module(path);
+      if (index?.exported.has(name)) out.push(index);
+    }
+    return out;
+  }
+
+  /** The head class of `root.members...`, called when `call`, as module `mod` sees it. Undefined when unresolved. */
+  chain(mod: ModuleIndex, root: string, members: readonly string[], call: boolean, depth = 0): Resolution {
+    const key = `${mod.path}\0${root}\0${members.join(".")}\0${call}`;
+    if (this.memo.has(key)) return this.memo.get(key);
+    if (this.active.has(key) || depth > MAX_RESOLUTION_DEPTH) return undefined;
+    this.active.add(key);
+    let verdict: Resolution;
+    try {
+      verdict = this.resolveChain(mod, root, members, call, depth);
+    } finally {
+      this.active.delete(key);
+    }
+    this.memo.set(key, verdict);
+    return verdict;
+  }
+
+  private resolveChain(mod: ModuleIndex, root: string, members: readonly string[], call: boolean, depth: number): Resolution {
+    const namespace = mod.namespaces.get(root);
+    if (namespace !== undefined) {
+      const [name, ...rest] = members;
+      return name === undefined ? undefined : this.candidates(this.exporters(mod.path, namespace, name).map((target) => this.chain(target, name, rest, call, depth + 1)));
+    }
+    const imported = mod.imports.get(root);
+    if (imported) return this.candidates(this.exporters(mod.path, imported.specifier, imported.name).map((target) => this.chain(target, imported.name, members, call, depth + 1)));
+    const fn = mod.functions.get(root);
+    if (fn) return members.length === 0 && call ? this.functionHead(mod, fn, depth) : undefined;
+    const init = mod.consts.get(root);
+    return init ? this.member(mod, init, members, call, depth) : undefined;
+  }
+
+  /**
+   * The modules an import can name: one that lacks the key is not the target and drops out; every other
+   * one must resolve to a head. With none left the chain is absent, with none at all it is unresolved.
+   */
+  private candidates(verdicts: Resolution[]): Resolution {
+    const present = verdicts.filter((verdict) => verdict !== "absent");
+    if (present.length === 0) return verdicts.length === 0 ? undefined : "absent";
+    return this.agree(present);
+  }
+
+  /** Every verdict must be a head; the weaker class wins when they differ. */
+  private agree(verdicts: Resolution[]): HeadClass | undefined {
+    if (verdicts.length === 0 || !verdicts.every(isHead)) return undefined;
+    return verdicts.every((verdict) => verdict === "path") ? "path" : "local";
+  }
+
+  private member(mod: ModuleIndex, node: ts.Expression, members: readonly string[], call: boolean, depth: number): Resolution {
+    const target = unwrap(node);
+    // A string, number, object or array literal is never callable, and a string or number has no key outside
+    // its prototype, so a module whose builder is one of these is not the module a call or a deeper key reaches.
+    const scalar = ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target) || ts.isTemplateExpression(target) || ts.isNumericLiteral(target);
+    if (call && members.length === 0 && (scalar || ts.isObjectLiteralExpression(target) || ts.isArrayLiteralExpression(target))) return "absent";
+    if (scalar && members.length > 0) return members[0]! in String.prototype || members[0]! in Number.prototype ? undefined : "absent";
+    if (members.length === 0) {
+      if (ts.isArrowFunction(target) || ts.isFunctionExpression(target)) return call ? this.functionHead(mod, target, depth) : undefined;
+      const chain = chainOf(target);
+      if (chain) return this.chain(mod, chain[0]!, chain.slice(1), call, depth + 1);
+      return call ? undefined : this.valueHead(mod, target, new Set(), depth);
+    }
+    const chain = chainOf(target);
+    if (chain) return this.chain(mod, chain[0]!, [...chain.slice(1), ...members], call, depth + 1);
+    if (!ts.isObjectLiteralExpression(target) || target.properties.some((property) => ts.isSpreadAssignment(property))) return undefined;
+    const [name, ...rest] = members;
+    const named = target.properties.filter((property) => property.name && (ts.isIdentifier(property.name) || ts.isStringLiteral(property.name)) && property.name.text === name);
+    const property = named[0];
+    if (!property) return target.properties.some((candidate) => candidate.name && ts.isComputedPropertyName(candidate.name)) ? undefined : "absent";
+    if (named.length !== 1) return undefined;
+    if (ts.isPropertyAssignment(property)) return this.member(mod, property.initializer, rest, call, depth);
+    if (ts.isShorthandPropertyAssignment(property)) return this.chain(mod, property.name.text, rest, call, depth + 1);
+    if (ts.isMethodDeclaration(property) && rest.length === 0 && call && property.body) return this.functionHead(mod, property, depth);
+    return undefined;
+  }
+
+  private functionHead(mod: ModuleIndex, fn: ts.FunctionLikeDeclaration, depth: number): HeadClass | undefined {
+    if (!fn.body) return undefined;
+    const shadow = boundNames(fn);
+    if (!ts.isBlock(fn.body)) return this.valueHead(mod, fn.body, shadow, depth);
+    const returns: ts.ReturnStatement[] = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isFunctionLike(node)) return;
+      if (ts.isReturnStatement(node)) returns.push(node);
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(fn.body, visit);
+    if (returns.length === 0) return undefined;
+    return this.agree(returns.map((statement) => statement.expression ? this.valueHead(mod, statement.expression, shadow, depth) : undefined));
+  }
+
+  private valueHead(mod: ModuleIndex, node: ts.Expression, shadow: ReadonlySet<string>, depth: number): HeadClass | undefined {
+    return classOf(this.prefix(mod, node, shadow, depth));
+  }
+
+  /** The literal characters `node` is known to begin with, or the head class of a resolved builder it begins with. */
+  private prefix(mod: ModuleIndex, node: ts.Expression, shadow: ReadonlySet<string>, depth: number): Prefix {
+    const unknown: Prefix = { text: "", complete: false };
+    if (depth > MAX_RESOLUTION_DEPTH) return unknown;
+    const target = unwrap(node);
+    if (ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target)) return { text: target.text, complete: true };
+    if (ts.isTemplateExpression(target)) {
+      const parts = [target.head.text, ...target.templateSpans.flatMap((span) => [span.expression, span.literal.text])];
+      return this.sequence(mod, parts, shadow, depth);
+    }
+    if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.PlusToken) return this.sequence(mod, [target.left, target.right], shadow, depth);
+    if (ts.isCallExpression(target)) {
+      const callee = chainOf(target.expression);
+      if (!callee || shadow.has(callee[0]!)) return unknown;
+      const imported = callee.length === 1 ? mod.imports.get(callee[0]!) : undefined;
+      if (imported?.name === "generatePath" && PATH_GENERATOR_MODULES.test(imported.specifier)) {
+        // React Router's generatePath keeps a leading `/` and the first segment's leading characters (it
+        // splits on runs of `/` and drops empty segments), so only a path head survives it.
+        const [first] = target.arguments;
+        return first && classOf(this.prefix(mod, first, shadow, depth + 1)) === "path" ? { head: "path" } : unknown;
+      }
+      const head = this.chain(mod, callee[0]!, callee.slice(1), true, depth + 1);
+      return isHead(head) ? { head } : unknown;
+    }
+    const chain = chainOf(target);
+    if (!chain || shadow.has(chain[0]!)) return unknown;
+    // A module-level string const is read for its characters, not only its class (`${x}/y` with `const x = "/"`).
+    const local = chain.length === 1 && !mod.imports.has(chain[0]!) ? mod.consts.get(chain[0]!) : undefined;
+    if (local) return this.prefix(mod, local, new Set(), depth + 1);
+    const head = this.chain(mod, chain[0]!, chain.slice(1), false, depth + 1);
+    return isHead(head) ? { head } : unknown;
+  }
+
+  /** The prefix of a concatenation: literal characters accumulate until a piece is unknown or a builder. */
+  private sequence(mod: ModuleIndex, parts: readonly (ts.Expression | string)[], shadow: ReadonlySet<string>, depth: number): Prefix {
+    let text = "";
+    for (const part of parts) {
+      const piece: Prefix = typeof part === "string" ? { text: part, complete: true } : this.prefix(mod, part, shadow, depth + 1);
+      // A builder's head decides the class only when nothing precedes it: "/" + "/x" is "//x", another host.
+      if ("head" in piece) return text === "" ? piece : { text, complete: false };
+      text += piece.text;
+      if (!piece.complete) return { text, complete: false };
+    }
+    return { text, complete: true };
+  }
+}
+
+/**
+ * For each importing file named, every call and member chain it uses (`call:path.to.stockTransfer`,
+ * `value:path.to.list`) mapped to whether it is a builder that resolves to a same-origin head. Only a
+ * chain rooted at an import can be true, and never one rooted at an imported name the file rebinds
+ * anywhere (a parameter or local of the same name would make the chain mean something else there).
+ */
+export function crossFilePathBuilders(files: readonly GuardListSource[], importers: readonly string[]): Map<string, Map<string, boolean>> {
+  const resolver = new PathBuilderResolver(new Map(files.map((file) => [file.path, file.text])));
+  const out = new Map<string, Map<string, boolean>>();
+  for (const importer of importers) {
+    const text = files.find((file) => file.path === importer)?.text;
+    const mod = resolver.module(importer);
+    if (!mod || text === undefined) continue;
+    const sourceFile = parseFresh(importer, text);
+    const rebound = new Set<string>();
+    for (const statement of sourceFile.statements) if (!ts.isImportDeclaration(statement)) for (const name of boundNames(statement)) rebound.add(name);
+    const roots = new Set([...mod.imports.keys(), ...mod.namespaces.keys()].filter((name) => !rebound.has(name)));
+    const verdicts = new Map<string, boolean>();
+    const visit = (node: ts.Node): void => {
+      const call = ts.isCallExpression(node);
+      const outermost = ts.isPropertyAccessExpression(node) && !ts.isPropertyAccessExpression(node.parent) && !(ts.isCallExpression(node.parent) && node.parent.expression === node);
+      const chain = call ? chainOf(node.expression) : outermost ? chainOf(node) : undefined;
+      // Every chain is recorded, resolved or not, so a caller that pools files can see a chain one file
+      // clears and another uses with a different meaning (a local `path`, another module's builder).
+      if (chain && (call || chain.length > 1)) {
+        const key = `${call ? "call" : "value"}:${chain.join(".")}`;
+        if (!verdicts.has(key)) verdicts.set(key, roots.has(chain[0]!) && isHead(resolver.chain(mod, chain[0]!, chain.slice(1), call)));
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sourceFile);
+    if (verdicts.size > 0) out.set(importer, verdicts);
+  }
+  return out;
 }

@@ -423,6 +423,31 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-vite-config-env-exposure r
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
 
+// GitLab #1746 — harvey-open-redirect reads a path builder another module defines only through
+// runCrossFilePathBuilderPass, which re-runs the rule with generated sanitizers. The unit tests in
+// src/scan/semgrep.test.ts fake semgrep; this proves the generated rule really clears each benign twin,
+// leaves every planted row, and that the clear survives intake into the delivered findings.
+describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-open-redirect reads cross-file path builders (#1746)", () => {
+  it("clears each same-origin builder shape and keeps every planted builder row", async () => {
+    const findings = JSON.parse(await calibrationFindings()) as { taxonomy: string; location: string }[];
+    const counts = new Map<string, number>();
+    for (const f of findings.filter((row) => row.taxonomy.includes("open-redirect"))) {
+      const file = (f.location.split("/").pop() ?? f.location).replace(/:\d+(:\d+)?$/, "");
+      counts.set(file, (counts.get(file) ?? 0) + 1);
+    }
+    for (const benign of ["builder-call-negative.ts", "builder-value-concat-negative.ts", "builder-template-negative.ts", "builder-function-negative.ts", "builder-namespace-negative.ts"]) {
+      expect(counts.get(benign), benign).toBeUndefined();
+    }
+    for (const planted of [
+      "builder-call-root-join.ts", "builder-call-generatepath-arg.ts", "builder-value-absolute.ts", "builder-template-overmatch.ts",
+      "builder-template-unresolved.ts", "builder-function-tainted-head.ts", "builder-namespace-tainted-head.ts", "builder-dynamic-key.ts",
+      "builder-through-barrel.ts", "builder-shadowed.ts", "path-builder-tainted-head.ts",
+    ]) {
+      expect(counts.get(planted), planted).toBe(1);
+    }
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+});
+
 // GitLab #1708 — the seam: Semgrep's own scan of the calibration tree, through the shipping probe, to the
 // validated, rendered and SARIF deliverables. A trace dropped anywhere between fails here.
 describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("Semgrep taint trace and source snippet reach the delivered report (#1708)", () => {

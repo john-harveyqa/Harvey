@@ -66,7 +66,7 @@ import {
   type SemgrepFamilyAssessmentReceipt,
 } from "./semgrep-family-cache.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./guard-vocabulary.js";
-import { crossFileMutatedGuardLists, type GuardListSource } from "./cross-file-guard-lists.js";
+import { crossFileMutatedGuardLists, crossFilePathBuilders, type GuardListSource } from "./cross-file-guard-lists.js";
 import { canonicalizeSemgrepTime, SEMGREP_TIMEOUT_POLICY, SemgrepTimeoutTelemetryError, type SemgrepFixpointTimeout } from "./semgrep-time.js";
 import type { CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
 
@@ -2259,7 +2259,9 @@ export function runViteConfigExplicitPass(dir: string): { results: SemgrepResult
   };
 }
 
-type ExplicitPass = { results: SemgrepResult[]; scanned: string[]; unread?: string[] };
+// `cleared` (GitLab #1746) names directory-scan results a cross-file re-run with a generated sanitizer no
+// longer reports; they leave the envelope before intake, as a result an in-file sanitizer clears never enters it.
+type ExplicitPass = { results: SemgrepResult[]; scanned: string[]; unread?: string[]; cleared?: SemgrepResult[] };
 
 /**
  * Fold an explicit-target pass into the directory scan's envelope before intake and scope accounting.
@@ -2267,12 +2269,14 @@ type ExplicitPass = { results: SemgrepResult[]; scanned: string[]; unread?: stri
  */
 export function withExplicitPassResults(output: SemgrepOutput, pass: ExplicitPass): SemgrepOutput {
   const key = (result: SemgrepResult): string => [result.check_id, result.path, result.start?.line, result.start?.col].join("\0");
-  const seen = new Set((output.results ?? []).map(key));
+  const cleared = new Set((pass.cleared ?? []).map(key));
+  const kept = cleared.size === 0 ? output.results ?? [] : (output.results ?? []).filter((result) => !cleared.has(key(result)));
+  const seen = new Set(kept.map(key));
   const added = pass.results.filter((result) => !seen.has(key(result)));
-  if (pass.scanned.length === 0 && added.length === 0) return output;
+  if (pass.scanned.length === 0 && added.length === 0 && cleared.size === 0) return output;
   return {
     ...output,
-    results: [...(output.results ?? []), ...added],
+    results: [...kept, ...added],
     paths: { ...output.paths, scanned: [...(output.paths?.scanned ?? []), ...pass.scanned] },
   };
 }
@@ -2287,7 +2291,7 @@ const GUARD_LIST_RULE = "harvey-jsx-prop-allowlist-admits-type";
 const CROSS_FILE_MUTATION_MARKER = "__harvey_cross_file_mutation__";
 const CROSS_FILE_SOURCE_BYTES = 1_000_000;
 
-export function runCrossFileGuardListPass(dir: string): ExplicitPass {
+function crossFileSources(dir: string): GuardListSource[] {
   const sources: GuardListSource[] = [];
   for (const file of analysableFiles(dir)) {
     const stats = statSafe(file);
@@ -2298,6 +2302,11 @@ export function runCrossFileGuardListPass(dir: string): ExplicitPass {
       continue;
     }
   }
+  return sources;
+}
+
+export function runCrossFileGuardListPass(dir: string): ExplicitPass {
+  const sources = crossFileSources(dir);
   const affected = crossFileMutatedGuardLists(sources);
   if (affected.size === 0) return { results: [], scanned: [] };
   const scratch = mkdtempSync(join(tmpdir(), "harvey-cross-file-guard-"));
@@ -2327,6 +2336,92 @@ export function runCrossFileGuardListPass(dir: string): ExplicitPass {
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+// GitLab #1746: harvey-open-redirect reads a path builder another module defines. The cross-file reader
+// (src/scan/cross-file-guard-lists.ts) resolves each builder an importing file names; every importing file
+// the directory scan reported is re-run with the rule plus one generated sanitizer per same-origin builder,
+// and a result the re-run no longer reports is cleared. Files are pooled into one run only when no chain
+// means one thing in one file and another in the next (two apps' `path` objects, a local `path`), so a
+// sanitizer never reaches a file whose chain resolved differently. A failed run clears nothing: the rows
+// stay reported, the safe direction. Single-threaded for the same taint reason as the pass above.
+const OPEN_REDIRECT_RULE = "harvey-open-redirect";
+const BUILDER_CONCAT_OPERANDS = 3;
+
+const builderChainRegex = (chain: string): string => chain.split(".").join("\\s*\\.\\s*");
+
+function pathBuilderSanitizers(heads: readonly string[]): Record<string, unknown>[] {
+  const calls = heads.filter((head) => head.startsWith("call:")).map((head) => head.slice(5)).sort();
+  const values = heads.filter((head) => head.startsWith("value:")).map((head) => head.slice(6)).sort();
+  const concat = (base: string): string[] => Array.from({ length: BUILDER_CONCAT_OPERANDS }, (_, n) => [base, ...Array.from({ length: n + 1 }, (_, i) => `$HARVEYBUILDERREST${i}`)].join(" + "));
+  const patterns = [
+    ...calls.flatMap((chain) => [`${chain}(...)`, ...concat(`${chain}(...)`)]),
+    ...values.flatMap((chain) => concat(chain)),
+  ];
+  // A template whose first piece is a builder: the template regex of the in-file arm, with the head
+  // replaced by the builder. A called builder must be the whole first interpolation (balanced
+  // parentheses, no backtick inside); a value builder must be followed by the interpolation's `}`.
+  const templateHeads = [
+    ...(calls.length ? [`(?:${calls.map(builderChainRegex).join("|")})\\s*(?<harveyargs>\\((?:[^()\`]|(?&harveyargs))*\\))\\s*(?:\\}[^\`]*)?`] : []),
+    ...(values.length ? [`(?:${values.map(builderChainRegex).join("|")})\\s*\\}[^\`]*`] : []),
+  ];
+  return [
+    { "pattern-either": patterns.map((pattern) => ({ pattern })) },
+    { patterns: [{ pattern: "$HARVEYBUILDERTPL" }, { "metavariable-regex": { metavariable: "$HARVEYBUILDERTPL", regex: `^\`\\$\\{\\s*(?:${templateHeads.join("|")})$` } }] },
+  ];
+}
+
+/** Importing files pooled so that no chain is a sanitizer in one file and something else in another. */
+function poolBuilderFiles(verdicts: ReadonlyMap<string, ReadonlyMap<string, boolean>>): { files: string[]; heads: string[] }[] {
+  const pools: { files: string[]; verdicts: Map<string, boolean> }[] = [];
+  for (const [file, own] of [...verdicts].sort(([a], [b]) => a.localeCompare(b))) {
+    if (![...own.values()].some(Boolean)) continue;
+    const pool = pools.find((candidate) => [...own].every(([chain, verdict]) => (candidate.verdicts.get(chain) ?? verdict) === verdict));
+    if (pool) {
+      pool.files.push(file);
+      for (const [chain, verdict] of own) pool.verdicts.set(chain, verdict);
+    } else {
+      pools.push({ files: [file], verdicts: new Map(own) });
+    }
+  }
+  // A `$` in a name would read as a Semgrep metavariable in the generated pattern, so that builder stays unread.
+  return pools
+    .map((pool) => ({ files: pool.files, heads: [...pool.verdicts].filter(([chain, verdict]) => verdict && !chain.includes("$")).map(([chain]) => chain) }))
+    .filter((pool) => pool.heads.length > 0);
+}
+
+export function runCrossFilePathBuilderPass(dir: string, output: SemgrepOutput): ExplicitPass {
+  const relativePath = (path: string): string => relative(dir, resolve(dir, path)).split(sep).join("/");
+  const reported = (output.results ?? []).filter((result) => result.check_id.endsWith(OPEN_REDIRECT_RULE));
+  if (reported.length === 0) return { results: [], scanned: [] };
+  const importers = [...new Set(reported.map((result) => relativePath(result.path)))];
+  const pools = poolBuilderFiles(crossFilePathBuilders(crossFileSources(dir), importers));
+  if (pools.length === 0) return { results: [], scanned: [] };
+  const document = parseYaml(readFileSync(join(CUSTOM_RULES, "base.yml"), "utf8"), { maxAliasCount: -1 }) as { rules: Record<string, unknown>[] };
+  const rule = document.rules.find((candidate) => candidate.id === OPEN_REDIRECT_RULE)!;
+  const scratch = mkdtempSync(join(tmpdir(), "harvey-cross-file-builder-"));
+  const cleared: SemgrepResult[] = [];
+  const spanKey = (result: SemgrepResult): string => [relativePath(result.path), result.start?.line, result.start?.col, result.end?.line, result.end?.col].join("\0");
+  try {
+    pools.forEach((pool, index) => {
+      const config = join(scratch, `builders-${index}.yml`);
+      writeFileSync(config, stringifyYaml({ rules: [{ ...rule, "pattern-sanitizers": [...(rule["pattern-sanitizers"] as unknown[]), ...pathBuilderSanitizers(pool.heads)] }] }, { aliasDuplicateObjects: false }));
+      const run = execSemgrep([
+        "--x-parmap", "-j", "1", "--config", config, "--metrics=off", "--disable-version-check", "--disable-nosem",
+        "--timeout", "0", "--json", "--quiet", ...pool.files.map((file) => join(dir, ...file.split("/"))),
+      ]);
+      if ("failure" in run) return;
+      const parsed = parseEnvelope(run.out);
+      if (parsed.failure) return;
+      const errored = new Set((parsed.result.errors ?? []).flatMap((error) => error.path ? [relativePath(error.path)] : []));
+      const still = new Set((parsed.result.results ?? []).filter((result) => result.check_id.endsWith(OPEN_REDIRECT_RULE)).map(spanKey));
+      const pooled = new Set(pool.files.filter((file) => !errored.has(file)));
+      cleared.push(...reported.filter((result) => pooled.has(relativePath(result.path)) && !still.has(spanKey(result))));
+    });
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  return { results: [], scanned: [], cleared };
 }
 
 /**

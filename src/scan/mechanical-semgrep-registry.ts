@@ -20,6 +20,7 @@ import {
   parseSemgrepFindings,
   crossFileGuardListUnreadFinding,
   runCrossFileGuardListPass,
+  runCrossFilePathBuilderPass,
   runViteConfigExplicitPass,
   withExplicitPassResults,
   partitionGuardTokenSuppressed,
@@ -81,6 +82,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep.ts", exportName: "runSemgrepPartitioned" },
     { file: "src/scan/semgrep.ts", exportName: "runViteConfigExplicitPass" },
     { file: "src/scan/semgrep.ts", exportName: "runCrossFileGuardListPass" },
+    { file: "src/scan/semgrep.ts", exportName: "runCrossFilePathBuilderPass" },
     { file: "src/scan/semgrep.ts", exportName: "crossFileGuardListUnreadFinding" },
     { file: "src/scan/semgrep-evidence.ts", exportName: "annotateSemgrepResults" },
     { file: "src/scan/semgrep.ts", exportName: "withExplicitPassResults" },
@@ -182,8 +184,17 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
         annotateSemgrepResults(scanDir, missing).forEach((result, index) => annotated.set(resultKey(missing[index]!), result));
         return results.map((result) => annotated.get(resultKey(result))!);
       };
+      // GitLab #1746: the path-builder pass re-reads only files the scan reported an open redirect in, so it
+      // runs per envelope; the verify-mode controls hand it the same envelope again, which it answers once.
+      const pathBuilderPasses = new Map<string, ReturnType<typeof runCrossFilePathBuilderPass>>();
+      const pathBuilderPass = (output: typeof semgrep.result): ReturnType<typeof runCrossFilePathBuilderPass> => {
+        const key = JSON.stringify((output.results ?? []).map((result) => [result.check_id, result.path, result.start?.line, result.start?.col]).sort());
+        if (!pathBuilderPasses.has(key)) pathBuilderPasses.set(key, runCrossFilePathBuilderPass(scanDir, output));
+        return pathBuilderPasses.get(key)!;
+      };
       const findingsFor = (rawDirectoryScan: typeof semgrep.result): Finding[] => {
-        const raw = withExplicitPassResults(withExplicitPassResults(rawDirectoryScan, viteExplicit), crossFileGuardLists);
+        const merged = withExplicitPassResults(withExplicitPassResults(rawDirectoryScan, viteExplicit), crossFileGuardLists);
+        const raw = withExplicitPassResults(merged, pathBuilderPass(merged));
         // runSemgrep/runSemgrepPartitioned already crossed the strict raw binary boundary and
         // intentionally removed raw timeout telemetry. Treat their returned value as canonical;
         // parsing it as raw again rejects the deliberately absent fixpoint_timeouts field.

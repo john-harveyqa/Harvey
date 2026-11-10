@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { crossFileMutatedGuardLists, type GuardListSource } from "./cross-file-guard-lists.js";
+import { crossFileMutatedGuardLists, crossFilePathBuilders, type GuardListSource } from "./cross-file-guard-lists.js";
 
 const LIST = { path: "src/types.ts", text: 'export const FIELD_TYPES = new Set(["text", "email"]);\n' };
 const importer = (text: string, path = "src/plugin.ts"): GuardListSource => ({ path, text });
@@ -57,5 +57,119 @@ describe("crossFileMutatedGuardLists (GitLab #1678)", () => {
   it("resolves an index module", () => {
     const barrel = { path: "src/types/index.ts", text: LIST.text };
     expect(affected([barrel, importer('import { FIELD_TYPES } from "./types";\nFIELD_TYPES.add("image");\n')])).toEqual([["src/types/index.ts", ["FIELD_TYPES"]]]);
+  });
+});
+
+describe("crossFilePathBuilders (GitLab #1746)", () => {
+  const OTHER = { path: "app/utils/other.ts", text: "export function other(id: string) { return `/y/${id}`; }\n" };
+  const verdict = (builders: string, use: string, chain: string, extra: GuardListSource[] = []): boolean | undefined => {
+    const files = [{ path: "app/utils/path.ts", text: builders }, { path: "app/routes/new.ts", text: use }, ...extra];
+    return crossFilePathBuilders(files, ["app/routes/new.ts"]).get("app/routes/new.ts")?.get(chain);
+  };
+  const callA = (builders: string): boolean | undefined =>
+    verdict(builders, 'import { path } from "../utils/path";\nexport const go = (v: string) => path.to.a(v);\n', "call:path.to.a", [OTHER]);
+
+  it.each([
+    ["a template with a literal path head", "export const path = { to: { a: (id: string) => `/x/a/${id}` } };"],
+    ["a concatenation onto a literal path head", 'export const path = { to: { a: (id: string) => "/x/a/" + id } };'],
+    ["a head through a module const", 'const x = "/x";\nexport const path = { to: { a: (id: string) => `${x}/a/${id}` } };'],
+    ["generatePath from react-router over a path head", 'import { generatePath } from "react-router";\nconst x = "/x";\nexport const path = { to: { a: (id: string) => generatePath(`${x}/a/${id}`) } };'],
+    ["an object method", 'export const path = { to: { a(id: string) { return "/x/a/" + id; } } };'],
+    ["a block body whose every return is same-origin, one a fragment", 'export const path = { to: { a: (id: string) => { if (!id) return "#"; return `/x/${id}`; } } };'],
+    ["a shorthand member naming a module function", "function a(id: string) { return `/x/${id}`; }\nexport const path = { to: { a } };"],
+    ["a member naming a builder of a third module", 'import { other } from "./other";\nexport const path = { to: { a: other } };'],
+    ["a template headed by a builder of a third module", 'import { other } from "./other";\nexport const path = { to: { a: (id: string) => `${other(id)}?tab=1` } };'],
+    ["a query-only head", "export const path = { to: { a: (q: string) => `?q=${q}` } };"],
+    ["an `as const` object", "export const path = { to: { a: (id: string) => `/x/${id}` } } as const;"],
+  ])("reads %s as same-origin", (_label, builders) => {
+    expect(callA(builders)).toBe(true);
+  });
+
+  it.each([
+    ["an argument-first head", "export const path = { to: { a: (t: string) => `${t}?from=x` } };"],
+    ["a lone `/` before the argument", "export const path = { to: { a: (id: string) => `/${id}` } };"],
+    ["a module const `/` before the argument", 'const root = "/";\nexport const path = { to: { a: (id: string) => `${root}${id}` } };'],
+    ["a `/` before another same-origin builder (`//y`)", 'import { other } from "./other";\nexport const path = { to: { a: (id: string) => "/" + other(id) } };'],
+    ["a double slash", "export const path = { to: { a: (id: string) => `//cdn/${id}` } };"],
+    ["an absolute URL", 'export const path = { to: { a: (id: string) => "https://x.example/" + id } };'],
+    ["generatePath from another module", 'import { generatePath } from "./mine";\nexport const path = { to: { a: (id: string) => generatePath(`/x/${id}`) } };'],
+    ["generatePath over an argument head", 'import { generatePath } from "react-router";\nexport const path = { to: { a: (t: string) => generatePath(`${t}/x`) } };'],
+    ["generatePath over a query head", 'import { generatePath } from "react-router";\nexport const path = { to: { a: (t: string) => generatePath(`?${t}`) } };'],
+    ["one return that is not same-origin", "export const path = { to: { a: (id: string) => { if (id) return `/x/${id}`; return id; } } };"],
+    ["a block with no return", "export const path = { to: { a: (id: string) => { console.log(id); } } };"],
+    ["a parameter that shadows a module const", 'const x = "/x";\nexport const path = { to: { a: (x: string) => `${x}/a` } };'],
+    ["an object holding a spread", "const more = { b: 1 };\nexport const path = { to: { a: (id: string) => `/x/${id}`, ...more } };"],
+    ["a duplicate key", "export const path = { to: { a: (id: string) => `/x/${id}`, a: (t: string) => t } };"],
+    ["a getter", "export const path = { to: { get a() { return (t: string) => t; } } };"],
+    ["a builder that is not exported", "const path = { to: { a: (id: string) => `/x/${id}` } };\nexport const unrelated = 1;"],
+    ["a builder exported through an export list", "const path = { to: { a: (id: string) => `/x/${id}` } };\nexport { path };"],
+    ["a let binding", "export let path = { to: { a: (id: string) => `/x/${id}` } };"],
+    ["two builders that call each other", "function b(id: string): string { return a(id); }\nfunction a(id: string): string { return b(id); }\nexport const path = { to: { a } };"],
+  ])("leaves %s unresolved", (_label, builders) => {
+    expect(callA(builders)).toBe(false);
+  });
+
+  it("reads a builder value for a concatenation head, and never an absolute constant", () => {
+    const builders = 'const x = "/x";\nexport const path = { to: { list: `${x}/list`, partner: "https://partner.example" } };';
+    const use = 'import { path } from "../utils/path";\nexport const a = (q: string) => path.to.list + q;\nexport const b = (q: string) => path.to.partner + q;\n';
+    expect(verdict(builders, use, "value:path.to.list")).toBe(true);
+    expect(verdict(builders, use, "value:path.to.partner")).toBe(false);
+  });
+
+  it("follows a namespace import and an import alias, not a barrel re-export or a default export", () => {
+    const builders = "export const path = { to: { a: (id: string) => `/x/${id}` } };\nexport default path;";
+    expect(verdict(builders, 'import * as paths from "../utils/path";\nexport const go = (v: string) => paths.path.to.a(v);\n', "call:paths.path.to.a")).toBe(true);
+    expect(verdict(builders, 'import { path as p } from "../utils/path";\nexport const go = (v: string) => p.to.a(v);\n', "call:p.to.a")).toBe(true);
+    const barrel = { path: "app/utils/index.ts", text: 'export { path } from "./path";\n' };
+    expect(verdict(builders, 'import { path } from "../utils";\nexport const go = (v: string) => path.to.a(v);\n', "call:path.to.a", [barrel])).toBe(false);
+    expect(verdict(builders, 'import path from "../utils/path";\nexport const go = (v: string) => path.to.a(v);\n', "call:path.to.a")).toBe(false);
+  });
+
+  it("does not read a computed key", () => {
+    const verdicts = crossFilePathBuilders([
+      { path: "app/utils/path.ts", text: "export const path = { to: { a: (id: string) => `/x/${id}` } };" },
+      { path: "app/routes/new.ts", text: 'import { path } from "../utils/path";\nexport const go = (k: "a", v: string) => path.to[k](v);\n' },
+    ], ["app/routes/new.ts"]).get("app/routes/new.ts");
+    expect([...(verdicts ?? new Map<string, boolean>())].filter(([, same]) => same)).toEqual([]);
+  });
+
+  it("reads an exported function builder whose returns are headed by another module's builder or are `#`", () => {
+    const method = { path: "app/utils/method.ts", text: 'import { path } from "./path";\nexport function methodPath(kind: string, id: string) {\n  switch (kind) {\n    case "p": return `${path.to.a(id)}?m=1`;\n    default: return "#";\n  }\n}\n' };
+    const use = 'import { methodPath } from "../utils/method";\nexport const go = (v: string) => methodPath("p", v);\n';
+    expect(verdict("export const path = { to: { a: (id: string) => `/x/${id}` } };", use, "call:methodPath", [method])).toBe(true);
+    expect(verdict("export const path = { to: { a: (t: string) => t } };", use, "call:methodPath", [method])).toBe(false);
+  });
+
+  it("requires every file an alias names to agree, and never reads a chain the file rebinds", () => {
+    const erp = "export const path = { to: { a: (id: string) => `/x/${id}` } };";
+    const use = 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.a(v);\n';
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { a: (t: string) => t } };" }])).toBe(false);
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { a: (id: string) => `/y/${id}` } };" }])).toBe(true);
+    // A module of the alias that does not export the name, or whose object lacks the key, is not a candidate
+    // (carbon: apps/mes/app/utils/path.ts has no `stockTransfer`); one whose object could hold it is.
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "academy/app/utils/path.ts", text: "export const other = 1;\n" }])).toBe(true);
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { b: (t: string) => t } };" }])).toBe(true);
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: 'const k = "a";\nexport const path = { to: { [k]: (t: string) => t } };' }])).toBe(false);
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "const more = {};\nexport const path = { to: { ...more } };" }])).toBe(false);
+    expect(verdict("export const path = { to: {} };", use, "call:path.to.a")).toBe(false);
+    // A module whose member is a string is not the one a call reaches (carbon: mes `issue: `${x}/issue``),
+    // nor the one a deeper key reaches (mes `onboarding: `${ERP_URL}/onboarding`` against erp `onboarding.company`).
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { a: `/m/a` } };" }])).toBe(true);
+    const nested = 'const o = "/onboarding";\nexport const path = { to: { onboarding: { company: `${o}/company` } } };';
+    const useNested = 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.onboarding.company + v;\n';
+    expect(verdict(nested, useNested, "value:path.to.onboarding.company", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { onboarding: `${base}/onboarding` } };" }])).toBe(true);
+    // ...unless the deeper key is a string method, which a string does have.
+    const useLength = 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.onboarding.length + v;\n';
+    expect(verdict('export const path = { to: { onboarding: { length: "/x" } } };', useLength, "value:path.to.onboarding.length", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { onboarding: `${base}/onboarding` } };" }])).toBe(false);
+    const rebound = 'import { path } from "../utils/path";\nexport function go(v: string) { const path = { to: { a: (t: string) => t } }; return path.to.a(v); }\n';
+    expect(verdict(erp, rebound, "call:path.to.a")).toBe(false);
+  });
+
+  it("records every chain, so a caller pooling files can see one that is not a builder", () => {
+    const verdicts = crossFilePathBuilders([
+      { path: "app/utils/path.ts", text: "export const path = { to: { a: (id: string) => `/x/${id}` } };" },
+      { path: "app/routes/new.ts", text: 'import { path } from "../utils/path";\nimport { json } from "@remix-run/node";\nexport const go = (v: string, local: { b(): string }) => [path.to.a(v), json(v), local.b()];\n' },
+    ], ["app/routes/new.ts"]).get("app/routes/new.ts");
+    expect(Object.fromEntries(verdicts ?? [])).toEqual({ "call:path.to.a": true, "call:json": false, "call:local.b": false });
   });
 });
