@@ -14,7 +14,7 @@ interface AuditPrerequisite {
 const requirementGroups: Record<string, readonly string[]> = {
   "dependency-metadata": ["registry.public-metadata", "registry.private-authorization"],
   "database-catalog": ["database.schema-scope", "database.catalog", "database.authorization"],
-  "platform-configuration": ["database.api-configuration"],
+  "platform-configuration": ["database.api-configuration", "database.client-binary"],
   "application-protection": ["database.encryption-boundaries"],
 };
 
