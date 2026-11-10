@@ -2129,7 +2129,7 @@ rules:
       function need not touch the constant, and need not sit above it). Any other way of changing
       the constant is NOT read, and the spread it clears stays cleared: another expression that
       yields the constant, a callback or a loop over it, a tagged template that receives it, a
-      delete in another shape, a function declared above the input that hands it to a mutator or
+      delete in another shape, a function declared above the constant that hands it to a mutator or
       calls Object.assign on it (Semgrep does not match a name used before its declaration), a method
       or class member, and another module that imports and mutates it. A function declared above the
       input that writes any index is read as a mutation even when it writes something else, which
@@ -2752,7 +2752,8 @@ rules:
           # it, so the constant is not a constraint (GitLab #1548; probes p03 and p19 of the MR !128
           # verifier were silent without this, and its second round added x07 to x11, x16, x19, x24
           # and x25). An Object.assign target is a call argument, so the call-argument arm reads it. A
-          # function declared above the constant that assigns to it counts too. Read-only callees are
+          # function declared above the input that assigns any `.type` or any index counts too (the
+          # hoisted arms at the end of this list). Read-only callees are
           # the same ones the list rule allows. An alias must be a plain name: a destructuring target
           # (`const { type } = FIXED`) only reads the constant. This list is the boundary, not a
           # sample: every other way of changing a constant is not read (GitLab #1690), and the rule
@@ -2877,8 +2878,9 @@ rules:
                     - metavariable-regex:
                         metavariable: $F
                         regex: ^(?!(?:Array\.from|Object\.(?:freeze|keys|values|entries)|JSON\.stringify|String|console\.\w+)$)
-                # A function declared ABOVE the constant that assigns some object's `type`. The name is
-                # not tied to the constant because Semgrep does not unify a name bound before its
+                # A function declared anywhere above the INPUT (above or below the constant) that
+                # assigns some object's `type` or writes any index. The name is not tied to the
+                # constant because Semgrep does not unify a name bound before its
                 # declaration with the later one (MEASURED 2026-10-31, semgrep 1.173.0: the tied form
                 # never matched), so any such function disqualifies the constant arms for the whole
                 # sequence, which costs precision only. An Object.assign, or a call that hands the
