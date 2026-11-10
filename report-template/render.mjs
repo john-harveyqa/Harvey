@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
 import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
-import { builtBundleSection, draftTermsBadge, esc, footerLabel, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationPill, testQualityBlock } from "./sections.mjs";
+import { builtBundleSection, draftTermsBadge, esc, footerLabel, journeyCoverageSection, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileJourneyCoverageHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationPill, testQualityBlock } from "./sections.mjs";
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, populationSummary, prepareFindings } from "./dispositions.mjs";
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
@@ -780,6 +780,12 @@ export function buildHtml(data, validationContext = {}) {
   .readiness [data-readiness-summary]{background:#f8fafc;padding:6px;margin-bottom:8px}
   .readiness [data-readiness-population="workspaceStageEdges"]{break-inside:avoid}
   .readiness [data-readiness-accounting]{border-left-color:#2563eb}
+  .journey-coverage h3{font-size:13px;margin:14px 0 6px}
+  .journey-coverage h4{font-size:12px;margin:0 0 8px;break-after:avoid}
+  .journey-coverage p{font-size:11px;color:var(--muted);margin:4px 0 8px}
+  .journey-coverage article{border:1px solid var(--line);border-left:3px solid #64748b;border-radius:6px;padding:10px 12px;margin:10px 0}
+  .journey-coverage dl{margin:0}
+  .journey-coverage [data-journey-accounting]{border-left-color:#2563eb}
   .readiness-diff [data-readiness-diff-population]{break-inside:avoid}
   .readiness-diff [data-readiness-diff-limits]{background:#f8fafc;padding:10px 12px}
   </style></head><body>
@@ -836,6 +842,7 @@ export function buildHtml(data, validationContext = {}) {
     ${data.auditEvidence?.testQualityByScope?.length > 1
       ? data.auditEvidence.testQualityByScope.map((row) => `<h3>${esc(row.scope.workspace)} — ${esc(row.scope.tier)} / ${esc(row.scope.surface)}</h3>${testQualityBlock({ testQuality: row.testQuality })}`).join("")
       : testQualityBlock(data)}
+    ${journeyCoverageSection(data.journeyCoverage, data.coverage)}
     ${data.auditEvidence ? evidenceSection(data.auditEvidence) : ""}
     <h2>Findings</h2>
     ${rolledUp.length ? `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">High-volume shapes are rolled up (#935): ${rolledUp.length} shape(s) totalling ${rolledUp.reduce((s, g) => s + g.count, 0)} findings render as grouped blocks — representatives and linked members in full, the remaining members disclosed by count with every location listed. Nothing is omitted from the underlying findings.json.</div>` : ""}
@@ -875,6 +882,8 @@ export function buildHtml(data, validationContext = {}) {
   if (!bundleCheck.ok) throw new Error(`Invalid rendered built bundle: ${bundleCheck.errors.join("; ")}`);
   const candidateCheck = reconcileBuiltBundleFindingsHtml(builtBundle, data.readiness, data.findings, html);
   if (!candidateCheck.ok) throw new Error(`Invalid rendered bundle findings: ${candidateCheck.errors.join("; ")}`);
+  const journeyCheck = reconcileJourneyCoverageHtml(data.journeyCoverage, data.coverage, html);
+  if (!journeyCheck.ok) throw new Error(`Invalid rendered journey coverage: ${journeyCheck.errors.join("; ")}`);
   return html;
 }
 

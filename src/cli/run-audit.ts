@@ -8,6 +8,7 @@
 //       [--readiness-plan-out readiness-plan.json]
 //       [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json --readiness-allow-target-install]
 //       [--artifacts-dir dir] [--supabase <project-ref>]... [--allow-target-install]
+//       [--journey-run run-dir | --journey-authorization authority.json] [--journey-confirmation journeys.json]
 //       [--schema <path>]... | [--schema <app-name>=<path>]...
 //
 // --schema (#529, per-app form #538): an explicit schema location for M10's schema tier (a
@@ -47,6 +48,13 @@
 // packages into the target via `npm install --no-save` (which runs the target's npm lifecycle
 // scripts). Default off — a real trust-boundary decision, so it must be explicit; without it a cold
 // client target degrades to the loud "re-run with --install" partial instead of installing silently.
+//
+// --journey-run / --journey-authorization / --journey-confirmation (GitLab #1160): inputs to M8's
+// journey tier. With none of them the tier plans a run over the target and starts no target
+// process, so every discovered end-to-end test is reported present and not run. --journey-run
+// grades a directory run-journeys already wrote; --journey-authorization is the operator grant
+// that lets the tier run the suites itself; --journey-confirmation is the client's confirmed
+// journeys, without which every discovered test stays an unconfirmed candidate.
 //
 // --readiness-allow-target-install: permits plan-bound readiness installation inside the
 // existing disposable containment. This flag cannot authorize M8's source installation.
@@ -117,6 +125,7 @@ import {
 import { discloseReadinessSetupFailure, executeBoundReadinessPlan, parseReadinessAuthorizations } from "../audit-readiness-run.js";
 import { captureSourceSentinel, type SourceSentinelV1 } from "../disposable-target.js";
 import { baselineLedger, conservationLedger, formatBaselineLedger, formatLedger } from "../conservation-ledger.js";
+import { journeyCoverageAssemblyLedger } from "../journey-coverage-delivery.js";
 import { buildExecutionPlan, formatExecutionPlan } from "../audit-plan.js";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage } from "../audit-coverage.js";
 import { applyBaseline } from "../audit-diff.js";
@@ -177,6 +186,9 @@ const readinessValidationOut = readinessExecuteOut ? `${readinessExecuteOut}.val
 const readinessAuthorizations = flagValue("--readiness-authorizations");
 const readinessAllowTargetInstall = args.includes("--readiness-allow-target-install");
 const artifactsDir = flagValue("--artifacts-dir");
+const journeyRun = flagValue("--journey-run");
+const journeyAuthorization = flagValue("--journey-authorization");
+const journeyConfirmation = flagValue("--journey-confirmation");
 const requestedArtifactDestinations: RequestedArtifactDestination[] = [
   ...(findingsOut ? [{ flag: "--findings-out", path: findingsOut }] : []),
   ...(sarifOut ? [{ flag: "--sarif-out", path: sarifOut }] : []),
@@ -254,7 +266,7 @@ supabaseRefsArg.forEach((ref, i) => {
 });
 
 if (!targetArg) {
-  console.error("usage: tools/harvey-tsx src/cli/run-audit.ts <target-dir> [--connected] [--dynamic] [--llm] [--out coverage.json] [--findings-out engagement.json] [--sarif-out findings.sarif] [--sbom-out sbom.json] [--readiness-plan-out readiness-plan.json] [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json --readiness-allow-target-install] [--meta meta.json] [--artifacts-dir dir] [--supabase <project-ref>] [--schema <path> | --schema <app-name>=<path>] [--allow-target-install] [--baseline prior-findings.json]");
+  console.error("usage: tools/harvey-tsx src/cli/run-audit.ts <target-dir> [--connected] [--dynamic] [--llm] [--out coverage.json] [--findings-out engagement.json] [--sarif-out findings.sarif] [--sbom-out sbom.json] [--readiness-plan-out readiness-plan.json] [--readiness-execute-out readiness-execution.json --readiness-authorizations authority.json --readiness-allow-target-install] [--meta meta.json] [--artifacts-dir dir] [--supabase <project-ref>] [--schema <path> | --schema <app-name>=<path>] [--allow-target-install] [--journey-run run-dir | --journey-authorization authority.json] [--journey-confirmation journeys.json] [--baseline prior-findings.json]");
   process.exit(2);
 }
 
@@ -275,7 +287,7 @@ if (registryFlags.length > 1 || registryFlags.some((value) => value !== "--semgr
 // The assembly branch is before discovery, probing and execution. Tier flags authorize fresh
 // execution; importing existing evidence never needs them and refuses them to avoid ambiguity.
 if (assembleDir) {
-  const incompatible = ["--connected", "--dynamic", "--llm", "--allow-target-install", "--record", "--artifacts-dir", "--retain-artifacts", "--schema", "--supabase", "--readiness-plan-out", "--readiness-execute-out", "--readiness-authorizations", "--readiness-allow-target-install", "--semgrep-registry-dir"].filter((flag) => args.includes(flag));
+  const incompatible = ["--connected", "--dynamic", "--llm", "--allow-target-install", "--record", "--artifacts-dir", "--retain-artifacts", "--schema", "--supabase", "--readiness-plan-out", "--readiness-execute-out", "--readiness-authorizations", "--readiness-allow-target-install", "--semgrep-registry-dir", "--journey-run", "--journey-authorization", "--journey-confirmation"].filter((flag) => args.includes(flag));
   if (incompatible.length) { console.error(`--assemble cannot be combined with execution/discovery flags: ${incompatible.join(", ")}`); process.exit(2); }
   try {
     await deliverAuditReplay({ target: targetDir, bundle: resolve(assembleDir), findingsOut, coverageOut: outPath, sarifOut, sbomOut, htmlOut, pdfOut, metaPath, baselinePath, conservationOut: flagValue("--conservation-out"), configPath: flagValue("--replay-config"), manifestSha256: flagValue("--replay-manifest-sha256") });
@@ -300,6 +312,10 @@ if (readinessAllowTargetInstall && !readinessExecuteOut) {
   process.exit(2);
 }
 if (htmlOut || pdfOut) { console.error("--html-out/--pdf-out require --assemble; retain fresh evidence with --retain-artifacts first"); process.exit(2); }
+if (journeyRun && journeyAuthorization) {
+  console.error("--journey-run grades a run that already happened; --journey-authorization authorizes a new one. Pass one of them.");
+  process.exit(2);
+}
 if (retainDir && artifactsDir) {
   console.error("--retain-artifacts cannot ingest --artifacts-dir: legacy pass files lack original target tree/configuration/engine bindings. Retain a fresh run without legacy passes, or use pass-artifact-bundle --legacy-document with original snapshot and acceptance receipts for an explicitly partial historical delivery.");
   process.exit(2);
@@ -473,6 +489,11 @@ const ctx: RunContext = {
   supabaseRefs: supabaseRefsArg,
   apps: appList,
   allowTargetInstall: args.includes("--allow-target-install"),
+  ...(journeyRun || journeyAuthorization || journeyConfirmation ? { journey: {
+    ...(journeyRun ? { runDir: resolve(journeyRun) } : {}),
+    ...(journeyAuthorization ? { authorizationPath: resolve(journeyAuthorization) } : {}),
+    ...(journeyConfirmation ? { confirmationPath: resolve(journeyConfirmation) } : {}),
+  } } : {}),
   schemaHint,
   schemaHints,
   discoverSchemaFiles,
@@ -528,7 +549,7 @@ if (process.env.HARVEY_STOP_AFTER) {
 }
 
 boundaryPhase = "modules";
-const { recorded, failures, findings, findingsByModule, hotspots, dataMap, testQuality, idCollisions, producerExecutionReceipts } = await runAudit(AUDIT_RUNNERS, ctx);
+const { recorded, failures, findings, findingsByModule, hotspots, dataMap, testQuality, journeyCoverage, idCollisions, producerExecutionReceipts } = await runAudit(AUDIT_RUNNERS, ctx);
 const auditContext = freshCapture?.finish(producerExecutionReceipts);
 let readinessExecutionJson: string | undefined;
 let readinessValidationJson: string | undefined;
@@ -669,7 +690,7 @@ let exportDocument: FindingsDocument | undefined;
 if (findingsOut || sarifOut) {
   const meta: ReportMeta = metaPath ? (JSON.parse(readFileSync(metaPath, "utf8")) as ReportMeta) : placeholderMeta(targetDir);
   boundaryPhase = "assembly";
-  let doc = assembleEngagementDocument(recorded, env, findings, meta, hotspots, dataMap, testQuality, auditContext, readinessDelivery);
+  let doc = assembleEngagementDocument(recorded, env, findings, meta, hotspots, dataMap, testQuality, auditContext, readinessDelivery, undefined, journeyCoverage);
 
   // #1096 invariant (1): every finding the probes produced is delivered, or the pipeline says why.
   // Asserted here, on the real engagement path, because that is where a loss reaches a client — the
@@ -684,6 +705,15 @@ if (findingsOut || sarifOut) {
     console.error(deliveredNothing(findings.length, "the conservation ledger did not balance (above)"));
     process.exit(1);
   }
+  // GitLab #1160: the same question for M8's journey rows, which are not findings and so are not
+  // in the ledger above. Every row the probe produced must be in the document, unchanged.
+  const journeyLedger = journeyCoverageAssemblyLedger(journeyCoverage, doc.journeyCoverage);
+  if (!journeyLedger.ok) {
+    console.error(`\nJOURNEY LEDGER FAIL — M8's Journey Coverage record did not reach the assembled document intact: ${journeyLedger.errors.join("; ")}`);
+    console.error(deliveredNothing(findings.length, "the journey coverage ledger did not balance (above)"));
+    process.exit(1);
+  }
+  console.log(`JOURNEY LEDGER PASS — ${Object.entries(journeyLedger.populations).map(([name, count]) => `${name} ${count.delivered}/${count.produced}`).join(", ")}${journeyCoverage?.state === "not-assessed" ? ` (journey tier not assessed: ${journeyCoverage.reasonCode})` : ""}`);
 
   // Compare full documents so provenance can distinguish source changes from checkpoints,
   // changed tools/scope and unknown evidence before reporting new or resolved findings.

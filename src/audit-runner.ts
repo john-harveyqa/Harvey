@@ -20,6 +20,7 @@ import type { DataClassMap } from "./data-class-escalation.js";
 import type { ProductionProducerBinding } from "./effectiveness-schema.js";
 import { assertUniqueProducerExecutionReceipts, type CommandExecutionReceipt, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding, TestQuality } from "./findings.js";
+import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 
@@ -40,10 +41,13 @@ import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js"
 // `testQuality` (#1045): M8's per-module §3b measurement is a module-level TABLE, not findings, so
 // it needs its own channel out of the probe — without one the orchestrator dropped it, and the
 // renderer's test-quality section was unreachable for its whole life.
+// `journeyCoverage` (GitLab #1160): M8's graded end-to-end evidence is rows of status and reason, not
+// findings, so it rides its own channel too. It is carried on EVERY outcome, a requires-live-run one
+// included: the journey tier's record must reach the report whether or not the rest of M8 ran.
 export type ProbeOutcome =
-  | { status: "ran"; detail: string; findings?: Finding[]; instance?: string; hotspots?: string[]; dataMap?: DataClassMap; testQuality?: TestQuality; producerExecutionReceipts?: ProducerExecutionReceipt[] }
-  | { status: "partial"; detail: string; reason: string; findings?: Finding[]; instance?: string; hotspots?: string[]; dataMap?: DataClassMap; subStatus?: ModuleSubStatus; testQuality?: TestQuality; producerExecutionReceipts?: ProducerExecutionReceipt[] }
-  | { status: "requires-live-run"; reason: string; instance?: string; findings?: Finding[] };
+  | { status: "ran"; detail: string; findings?: Finding[]; instance?: string; hotspots?: string[]; dataMap?: DataClassMap; testQuality?: TestQuality; journeyCoverage?: JourneyCoverageV1; producerExecutionReceipts?: ProducerExecutionReceipt[] }
+  | { status: "partial"; detail: string; reason: string; findings?: Finding[]; instance?: string; hotspots?: string[]; dataMap?: DataClassMap; subStatus?: ModuleSubStatus; testQuality?: TestQuality; journeyCoverage?: JourneyCoverageV1; producerExecutionReceipts?: ProducerExecutionReceipt[] }
+  | { status: "requires-live-run"; reason: string; instance?: string; findings?: Finding[]; journeyCoverage?: JourneyCoverageV1 };
 
 // ---- #1096 invariant (2): the typed non-empty result ----
 //
@@ -77,6 +81,7 @@ export interface Examined {
   hotspots?: string[];
   dataMap?: DataClassMap;
   testQuality?: TestQuality;
+  journeyCoverage?: JourneyCoverageV1;
   producerExecutionReceipts?: ProducerExecutionReceipt[];
 }
 
@@ -84,6 +89,8 @@ export interface NotAssessed {
   kind: "not-assessed";
   /** Preserve produced scope/review rows without claiming any examined units. */
   findings?: Finding[];
+  /** The journey tier's own record survives a module that otherwise assessed nothing. */
+  journeyCoverage?: JourneyCoverageV1;
   reason: string;
   /** MEASURED = a command was run and this is what it did. TRIED = attempted, this happened.
    *  ASSUMED = inferred, never tested. The four blockers falsified on 2026-07-24 were ASSUMED
@@ -133,7 +140,7 @@ export const UNTYPED_PROBES: { module: AuditModule; reason: string }[] = [];
 export function toOutcome(result: ProbeResult): ProbeOutcome {
   const instance = result.instance ? { instance: result.instance } : {};
   if (result.kind === "not-assessed") {
-    return { status: "requires-live-run", reason: `${result.reason} [${result.provenance}; falsifier: ${result.falsifier}]`, ...(result.findings !== undefined ? { findings: result.findings } : {}), ...instance };
+    return { status: "requires-live-run", reason: `${result.reason} [${result.provenance}; falsifier: ${result.falsifier}]`, ...(result.findings !== undefined ? { findings: result.findings } : {}), ...(result.journeyCoverage ? { journeyCoverage: result.journeyCoverage } : {}), ...instance };
   }
   if (result.unitsExamined <= 0) {
     throw new Error(
@@ -146,6 +153,7 @@ export function toOutcome(result: ProbeResult): ProbeOutcome {
     ...(result.hotspots ? { hotspots: result.hotspots } : {}),
     ...(result.dataMap ? { dataMap: result.dataMap } : {}),
     ...(result.testQuality ? { testQuality: result.testQuality } : {}),
+    ...(result.journeyCoverage ? { journeyCoverage: result.journeyCoverage } : {}),
     ...(result.producerExecutionReceipts ? { producerExecutionReceipts: result.producerExecutionReceipts } : {}),
   };
   // The unit count rides on the ledger's own detail string, so the deliverable's coverage row says
@@ -277,6 +285,12 @@ export interface RunContext {
   // all. Absent ⇒ the probe calls the real `detectOrm` on ctx.targetDir; injected so a probe test
   // can pin an architecture without standing up a target tree.
   detectOrm?: (dir: string) => TargetOrm;
+  // GitLab #1160: inputs to M8's journey tier. `runDir` names a directory run-journeys already wrote,
+  // to grade as-is. Without it the tier plans a run over ctx.targetDir itself, and starts a target
+  // process only when `authorizationPath` names an operator grant bound to that run's inventory.
+  // `confirmationPath` is the client's confirmed-journey file; absent ⇒ every discovered test stays
+  // an unconfirmed candidate. All three absent ⇒ a plan-only run, which is the default.
+  journey?: { runDir?: string; authorizationPath?: string; confirmationPath?: string };
   /** Retention observes the exact producer return before assembly; it cannot change the result. */
   retainModuleResult?: (module: AuditModule, reports: readonly ProbeReport[]) => void;
 }
@@ -330,6 +344,9 @@ interface AuditRunResult {
   // #1045: M8's §3b test-quality measurement, when the mutation tier produced one. Absent ⇒ no
   // mutation measurement this engagement, and M8's ledger row states why.
   testQuality?: TestQuality;
+  // GitLab #1160: M8's Journey Coverage record, when the M8 probe produced one — graded, or the
+  // reason the journey tier produced no grade. Absent only when the M8 runner itself crashed.
+  journeyCoverage?: JourneyCoverageV1;
   // #1470: id families that collided this run and were disambiguated. Empty on a clean run; a
   // non-empty list is printed loudly by the caller, because it names a detector minting an id that
   // is not unique per finding — a real defect, just no longer one that costs the client the report.
@@ -460,6 +477,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
   // severity weight, and both entries classify the same name, so the merge cannot invent sensitivity.
   let dataMap: DataClassMap | undefined;
   let testQuality: TestQuality | undefined;
+  let journeyCoverage: JourneyCoverageV1 | undefined;
   const producerExecutionReceipts: ProducerExecutionReceipt[] = [];
 
   // Iterate AUDIT_MODULES, not `runners`: the ledger's shape is owned by the module enumeration,
@@ -525,6 +543,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       if (outcome.status !== "requires-live-run" && outcome.hotspots?.length) hotspots = outcome.hotspots;
       if (outcome.status !== "requires-live-run" && outcome.dataMap) dataMap = { ...dataMap, ...outcome.dataMap };
       if (outcome.status !== "requires-live-run" && outcome.testQuality) testQuality = outcome.testQuality;
+      if (outcome.journeyCoverage) journeyCoverage = outcome.journeyCoverage;
       if (outcome.status !== "requires-live-run" && outcome.producerExecutionReceipts) {
         assertUniqueProducerExecutionReceipts(outcome.producerExecutionReceipts);
         for (const receipt of outcome.producerExecutionReceipts) {
@@ -537,7 +556,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
 
   const unique = disambiguateFindingIds(findings, findingsByModule);
   assertUniqueProducerExecutionReceipts(producerExecutionReceipts);
-  return { recorded, failures, findings: unique.findings, findingsByModule: unique.byModule, idCollisions: unique.collisions, producerExecutionReceipts, ...(hotspots ? { hotspots } : {}), ...(dataMap ? { dataMap } : {}), ...(testQuality ? { testQuality } : {}) };
+  return { recorded, failures, findings: unique.findings, findingsByModule: unique.byModule, idCollisions: unique.collisions, producerExecutionReceipts, ...(hotspots ? { hotspots } : {}), ...(dataMap ? { dataMap } : {}), ...(testQuality ? { testQuality } : {}), ...(journeyCoverage ? { journeyCoverage } : {}) };
 }
 
 export function formatFailures(failures: ModuleFailure[]): string {

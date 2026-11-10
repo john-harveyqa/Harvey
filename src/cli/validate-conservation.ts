@@ -144,7 +144,7 @@ if (args.includes("--seed-probe-drop")) {
   console.log(`⚠ SEEDED IN-PROBE DROP: removed ${victim.id} (${victim.location}) from ${victim.intake!.producer}'s output with no declaration — the ledger's intake recount must fail naming batch ${victim.intake!.batch}.`);
 }
 
-const doc = assembleEngagementDocument(run.recorded, ctx.env, findings, meta, run.hotspots, run.dataMap, run.testQuality);
+const doc = assembleEngagementDocument(run.recorded, ctx.env, findings, meta, run.hotspots, run.dataMap, run.testQuality, undefined, undefined, undefined, run.journeyCoverage);
 // #1096 invariant (1): the arithmetic, before the schema check — a document that lost findings is
 // wrong whether or not it validates, and the plant-and-assert below only watches ten rows.
 // --seed-unaccounted drops one delivered finding with no disposition, which is what an undeclared

@@ -7,6 +7,7 @@ import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors,
 import { residualScopeDisclosures, residualScopeErrors, type ResidualScopeInventory } from "./residual-scope.js";
 import { validateReadinessDiffV1 } from "./audit-diff.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
+import { validateJourneyCoverageV1, type JourneyCoverageV1 } from "./journey-grade-schema.js";
 import { assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 
 export const SEVERITIES = ["Critical", "High", "Medium", "Low", "Perf", "Info", "Watch"] as const;
@@ -612,6 +613,10 @@ export interface FindingsDocument {
   // M8's per-module test-quality table (#1045). Present when the run's mutation tier produced a
   // measurement; absent when it did not — the M8 coverage row carries the reason in that case.
   testQuality?: TestQuality;
+  // M8's Journey Coverage record (GitLab #1160): the graded end-to-end evidence, or the reason the
+  // journey tier produced none. Statuses, not findings: a journey row carries no severity, because
+  // criticality is the client's to confirm. Absent only on a document assembled before the tier existed.
+  journeyCoverage?: JourneyCoverageV1;
   // Operator/counsel-approved limitations & liability wording (#1048).
   legalTerms?: LegalTerms;
   // Complete residual assessment inventory. It remains separate from defects: unresolved and
@@ -1016,6 +1021,7 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
   if (isRecord(data.meta) && data.meta.auditContext !== undefined) validateAuditContext(data.meta.auditContext, "meta.auditContext", errors);
   if (data.baseline !== undefined) validateBaseline(data.baseline, errors, data.findings);
   if (data.testQuality !== undefined) validateTestQuality(data.testQuality, errors);
+  if (data.journeyCoverage !== undefined) errors.push(...validateJourneyCoverageV1(data.journeyCoverage));
   if (data.auditEvidence !== undefined) validateAuditEvidence(data.auditEvidence, errors);
   if (data.fixHandoff !== undefined) validateFixHandoff(data.fixHandoff, errors);
   if (data.readiness !== undefined) {

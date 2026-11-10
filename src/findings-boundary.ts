@@ -106,6 +106,7 @@ export const DOCUMENT_BOUNDARY: readonly BoundaryRow[] = [
   row("findings", "structured", "Finding[] under FINDING_BOUNDARY", ["admission", "renderer", "json-export"]),
   row("fixHandoff", "extension", "owner: src/cli/fix-execute.ts, checked by validateFixHandoff", ["admission", "renderer", "json-export"]),
   row("identityMigrations", "structured", "array", ["admission", "json-export"]),
+  row("journeyCoverage", "structured", "validateJourneyCoverageV1", ["admission", "renderer", "json-export"]),
   row("legalTerms", "structured", "non-empty text", ["admission", "renderer", "json-export"]),
   row("meta", "structured", "META_STRING_FIELDS + confidential + overallHealth", ["admission", "assembly", "renderer", "json-export"]),
   row("populations", "structured", "reconciles with populationSummary", ["admission", "json-export"]),

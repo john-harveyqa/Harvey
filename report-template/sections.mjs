@@ -22,6 +22,8 @@ const { BUILT_BUNDLE_POPULATION_NAMES, validateReadinessBuiltBundleDeliveryV1 } 
 const { assembleReadinessBuiltBundleDocumentV1, resolveReadinessBuiltBundleSourceV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
 const { parseReadinessBuiltBundleAssessmentV1 } = await loadTs("../src/audit-readiness-bundles.ts", import.meta.url);
 const { BUILT_BUNDLE_SCAN_LIMITS } = await loadTs("../src/scan/built-bundle-secrets.ts", import.meta.url);
+const { JOURNEY_QUALITY_OWNERSHIP, validateJourneyCoverageV1 } = await loadTs("../src/journey-grade-schema.ts", import.meta.url);
+const { JOURNEY_CANDIDATE_ROW_CAP, JOURNEY_COVERAGE_POPULATIONS, journeyCoverageJson, journeyCoverageLedger, journeyCoveragePopulations, journeyCoverageUnit, planJourneyCoverageDelivery } = await loadTs("../src/journey-coverage-delivery.ts", import.meta.url);
 
 export const esc = (s) => String(s ?? "").replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[m]);
 
@@ -534,6 +536,129 @@ export function testQualityBlock(data) {
     <div class="kv" style="color:#b3261e"><b style="width:auto;display:block">No mutation measurement on this engagement</b>
     There is no per-module test-quality table because the mutation tier produced no score: ${esc(why)}.
     This is a stated gap, not a clean result — nothing here says the suite is adequate.</div>`;
+}
+
+// ---------------------------------------------------------------------------
+// M8 Journey Coverage (GitLab #1160)
+// ---------------------------------------------------------------------------
+//
+// Rows of status and reason, not findings. Every row is written with the same visible-field markers
+// the readiness section uses, so reconcileJourneyCoverageHtml can rebuild each row from what a
+// reader sees and compare it, by identity and content, with what the M8 probe produced.
+
+const JOURNEY_STATUS_LABEL = { absent: "Absent", "present-unrun": "Present, not run", passing: "Passing", failing: "Failing", flaky: "Flaky", "weakly-asserted": "Weakly asserted", "not-assessed": "Not assessed" };
+const JOURNEY_SUBJECT = "This section assesses the client's own existing end-to-end tests. It is not Functional Proof: a passing row says the client's test passed in this run, and does not say Harvey independently proved that the application journey works. Rows are statuses, not findings, and carry no severity. Criticality is the client's to confirm, so a test the client has not mapped to a journey is an unconfirmed candidate and is never called absent or critical.";
+
+function journeyCoverageInput(input, coverage) {
+  if (input !== undefined) {
+    const problems = validateJourneyCoverageV1(input);
+    if (problems.length) throw new Error(`Invalid journey coverage: ${problems.join("; ")}`);
+    return input;
+  }
+  // A document assembled before the journey tier existed has no record. Beside an M8 ledger row that
+  // is a gap to state; a hand-authored document with no ledger makes no M8 claim to qualify.
+  if (!(coverage ?? []).some((row) => row.module === "M8")) return undefined;
+  return {
+    schemaVersion: 1, kind: "harvey-journey-grade", state: "not-assessed", reasonCode: "journey-coverage-field-absent",
+    reason: "This document carries no Journey Coverage record, so the client's end-to-end journey evidence was not assessed for it.",
+    provenance: "MEASURED",
+    falsifier: "Reassemble the engagement with run-audit --findings-out engagement.json; `jq -e 'has(\"journeyCoverage\")' engagement.json` then exits 0.",
+  };
+}
+
+const journeySummary = (record) => ({ inputs: record.inputs, confirmation: record.confirmation, subject: record.subject, tier: record.tier, ledger: record.ledger });
+const journeyRow = (population, id, title, value) => `<article data-journey-population="${population}" data-journey-id="${readinessAttr(id)}"><h4>${esc(title)}</h4><dl data-journey-unit>${readinessFields(value, "journey")}</dl></article>`;
+const journeyTestTitle = (row) => `${row.titlePath.join(" › ")}: ${JOURNEY_STATUS_LABEL[row.status]} (${row.criticality === "client-confirmed" ? "client-confirmed" : "unconfirmed candidate"})`;
+const journeyRows = (heading, lead, rows) => `<h3>${esc(heading)}</h3><p>${esc(lead)}</p>${rows.join("")}`;
+
+/** The delivered populations a plan intends: every row except the candidates it groups. */
+function plannedJourneyLedger(record, plan) {
+  const produced = journeyCoveragePopulations(record);
+  const grouped = new Set(plan.dispositions.map((row) => row.id));
+  return journeyCoverageLedger(produced, { ...produced, tests: produced.tests.filter((unit) => !grouped.has(unit.id)) }, plan.dispositions);
+}
+
+export function journeyCoverageSection(input, coverage) {
+  const record = journeyCoverageInput(input, coverage);
+  if (record === undefined) return "";
+  const open = `<section class="journey-coverage" data-journey-version="1"><h2>Journey Coverage (M8)</h2><p data-journey-subject>${esc(JOURNEY_SUBJECT)}</p>`;
+  if (record.state === "not-assessed") {
+    return `${open}<p data-journey-not-assessed>${esc(notAssessedText("Journey Coverage", { reason: `${record.reason} (${record.reasonCode})`, provenance: [record.provenance], falsifier: record.falsifier }))}</p></section>`;
+  }
+  const plan = planJourneyCoverageDelivery(record);
+  const ownership = `<table class="cov"><tr><th>Evidence dimension</th><th>Owning producer</th><th>What it reads</th></tr>${Object.entries(JOURNEY_QUALITY_OWNERSHIP).map(([dimension, row]) => `<tr><td class="b">${esc(dimension)}</td><td>${esc(row.owner)}</td><td>${esc(row.source)}</td></tr>`).join("")}</table>`;
+  const journeys = record.journeys.length
+    ? record.journeys.map((row) => journeyRow("journeys", row.id, `${row.title}: ${JOURNEY_STATUS_LABEL[row.status]} (client-confirmed)`, row))
+    : [`<p data-journey-no-confirmed>No client-confirmed journey is graded: ${esc(record.confirmation.state === "bound" ? "the confirmation lists none." : record.confirmation.state === "absent" ? record.confirmation.reason : `the confirmation file was refused (${record.confirmation.problems.join("; ")}).`)}</p>`];
+  const rollups = plan.rollups.map((row) => `<article data-journey-rollup="${readinessAttr(row.id)}"><h4>${esc(`${row.count} further unconfirmed candidate(s): ${JOURNEY_STATUS_LABEL[row.status]}`)}</h4><dl data-journey-unit>${readinessFields(row, "journey")}</dl></article>`);
+  const accounting = plannedJourneyLedger(record, plan);
+  return `${open}
+    <article data-journey-summary><h3>What the journey tier examined</h3><dl data-journey-unit>${readinessFields(journeySummary(record), "journey")}</dl></article>
+    ${journeyRows("Client-confirmed journeys", "A journey is as strong as its weakest mapped test. Absent means the client confirmed the journey and mapped no discovered test to it.", journeys)}
+    ${journeyRows("Tests mapped to a client-confirmed journey", "Each row keeps the run's own state and its original reason.", plan.confirmed.map((row) => journeyRow("tests", row.id, journeyTestTitle(row), row)))}
+    ${journeyRows("Unconfirmed candidate journeys", `Discovered tests the client has not mapped to a journey. Their criticality is not confirmed. Up to ${JOURNEY_CANDIDATE_ROW_CAP} are listed row by row, worst state first; any further ones are counted in groups that state their status and original reason once, and every row is in the machine-readable export.`, [...plan.candidates.map((row) => journeyRow("tests", row.id, journeyTestTitle(row), row)), ...rollups])}
+    ${journeyRows("Suites and projects", "The run's state for each discovered suite and project.", [...record.suites.map((row) => journeyRow("suites", row.id, `Suite ${row.title}: ${JOURNEY_STATUS_LABEL[row.status]}`, row)), ...record.projects.map((row) => journeyRow("projects", row.id, `Project ${row.title}: ${JOURNEY_STATUS_LABEL[row.status]}`, row))])}
+    ${journeyRows("Blockers", "Why a suite or test has no run verdict, in the words of the producer that recorded it, with what would change it.", record.blockers.filter((row) => row.degradesTier).map((row) => journeyRow("blockers", row.id, `Blocker from ${row.source}: ${row.reasonCode}`, row)))}
+    ${journeyRows("Where there was nothing to run", "Recorded so the absence is stated, not assumed: discovery looked and found no suite of that framework, or a run prerequisite was missing where no suite exists to run. These blocked nothing.", record.blockers.filter((row) => !row.degradesTier).map((row) => journeyRow("blockers", row.id, `Nothing to run (${row.source}): ${row.reasonCode}`, row)))}
+    ${journeyRows("Repetitions and order", "One row per run task: the repetitions requested and applied, and whether a shuffled order was observed.", record.repetitions.map((row) => journeyRow("repetitions", row.taskId, `Run task ${row.taskId}: ${row.executed ? "executed" : "not executed"}`, row)))}
+    ${journeyRows("Tests the framework reported that discovery did not list", "Kept as evidence; they are bound to no discovered identity.", record.reportOnlyTests.map((row) => journeyRow("reportOnlyTests", row.id, `Reported only: ${row.titlePath.join(" › ")}`, row)))}
+    <h3>Who owns each evidence dimension</h3><p>The grader links to the owning producer's output and defines no detector of its own. An unowned dimension is reported as not examined on every test.</p>${ownership}
+    <article data-journey-accounting><h3>Journey Coverage delivery accounting</h3><p>Produced rows equal delivered rows plus rows counted in a rendered group, in each population.</p><dl data-journey-unit>${readinessFields(accounting, "journey")}</dl></article>
+  </section>`;
+}
+
+/** Independent last-seam comparison of the emitted HTML with the produced journey record. */
+export function reconcileJourneyCoverageHtml(input, coverage, html) {
+  const record = journeyCoverageInput(input, coverage);
+  const errors = [];
+  const sections = [...html.matchAll(/<section class="journey-coverage" data-journey-version="1">([\s\S]*?)<\/section>/g)];
+  if (record === undefined) {
+    if (sections.length) errors.push("journey coverage: a section rendered for a document that makes no M8 claim");
+    return { ok: errors.length === 0, ledger: null, errors };
+  }
+  if (sections.length !== 1) errors.push("journey coverage: missing or duplicated section");
+  const body = sections[0]?.[1] ?? "";
+  if (!body.includes(`<p data-journey-subject>${esc(JOURNEY_SUBJECT)}</p>`)) errors.push("journey coverage: the statement that this assesses the client's tests and is not an independent proof did not reach the section");
+  if (record.state === "not-assessed") {
+    if (sections[0] && sections[0][0] !== journeyCoverageSection(record, coverage)) errors.push("journey coverage: the not-assessed reason, provenance or falsifier did not reach the section");
+    if (/<[^>]*\bdata-journey-(?:population=|rollup=|accounting\b|summary\b)/.test(html)) errors.push("journey coverage: an unassessed tier cannot claim examined rows");
+    return { ok: errors.length === 0, ledger: null, errors };
+  }
+  const plan = planJourneyCoverageDelivery(record);
+  const delivered = Object.fromEntries(JOURNEY_COVERAGE_POPULATIONS.map((name) => [name, []]));
+  let matched = 0;
+  for (const row of body.matchAll(/<article data-journey-population="([^"]*)" data-journey-id="([^"]*)"><h4>([^<]*)<\/h4>([\s\S]*?)<\/article>/g)) {
+    matched++;
+    const population = row[1];
+    const id = readinessText(row[2]);
+    const label = `${population} ${id}`;
+    if (!JOURNEY_COVERAGE_POPULATIONS.includes(population)) { errors.push(`${label}: unknown population`); continue; }
+    const value = readinessRegion(row[4], "data-journey-unit", errors, label, "journey");
+    delivered[population].push(journeyCoverageUnit(id, value));
+    // The heading is what a reader scans, so its status must be the row's own.
+    if (typeof value?.status === "string" && !readinessText(row[3]).includes(`: ${JOURNEY_STATUS_LABEL[value.status]}`)) errors.push(`${label}: the visible status heading differs from the row`);
+  }
+  if (matched !== (html.match(/<article\b[^>]*\bdata-journey-population=/g) ?? []).length) errors.push("journey coverage: malformed or out-of-section row");
+  const groups = new Map();
+  for (const row of body.matchAll(/<article data-journey-rollup="([^"]*)"><h4>[^<]*<\/h4>([\s\S]*?)<\/article>/g)) {
+    const id = readinessText(row[1]);
+    groups.set(id, readinessRegion(row[2], "data-journey-unit", errors, `rollup ${id}`, "journey"));
+  }
+  for (const rollup of plan.rollups) {
+    if (journeyCoverageJson(groups.get(rollup.id)) !== journeyCoverageJson(rollup)) errors.push(`rollup ${rollup.id}: the group's status, original reason or count did not reach the section`);
+  }
+  if (groups.size !== plan.rollups.length || groups.size !== (html.match(/<article\b[^>]*\bdata-journey-rollup=/g) ?? []).length) errors.push("journey coverage: missing, invented or out-of-section rollup group");
+  // A grouped test is accounted for only by a group that actually rendered.
+  const ledger = journeyCoverageLedger(journeyCoveragePopulations(record), delivered, plan.dispositions.filter((row) => groups.has(row.rollupId)));
+  errors.push(...ledger.errors);
+  const region = (attribute, label) => {
+    const blocks = [...body.matchAll(new RegExp(`<article ${attribute}>([\\s\\S]*?)<\\/article>`, "g"))];
+    if (blocks.length !== 1 || (html.match(new RegExp(`<article ${attribute}>`, "g")) ?? []).length !== 1) { errors.push(`${label}: missing or duplicated region`); return undefined; }
+    return readinessRegion(blocks[0][1], "data-journey-unit", errors, label, "journey");
+  };
+  if (journeyCoverageJson(region("data-journey-summary", "journey summary")) !== journeyCoverageJson(journeySummary(record))) errors.push("journey summary: the tier state, its reasons, the confirmation state or the conversion ledger changed");
+  if (journeyCoverageJson(region("data-journey-accounting", "journey accounting")) !== journeyCoverageJson(ledger)) errors.push("journey accounting: declared totals differ from the actual rendered rows");
+  return { ok: errors.length === 0, ledger, errors };
 }
 
 // ---------------------------------------------------------------------------

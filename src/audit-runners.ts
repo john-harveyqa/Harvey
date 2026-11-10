@@ -25,6 +25,8 @@ import type {
 } from "./effectiveness-schema.js";
 import type { Finding } from "./findings.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
+import { journeyCoverageNotAssessed, validateJourneyCoverageV1, type JourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
+import { journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
 import { mutationExecutionFailureReason, mutationRunnerValidityReason, testQualityFromArtifact } from "./mutation-scan.js";
 import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
 import { parseSourcePopulationReceipt, type SourcePopulationReceipt } from "./scan/polyglot-quality.js";
@@ -1526,6 +1528,56 @@ const mutantsMeasured = (artifact: Record<string, unknown> | undefined): number 
   return typeof total === "number" && total > 0 ? total : undefined;
 };
 
+// GitLab #1160: M8's journey tier. One child converts a journey run into the graded record; with no
+// run directory supplied it first plans a run over the target, which starts a target process only
+// under an operator grant. The tier ALWAYS returns a record: a grader that failed, or wrote something
+// that is not a grade, becomes a not-assessed record with the reason, so the report states the gap.
+// `testIntent` is the test-intent tier's own captured findings; linking them here, rather than in
+// the child, binds a journey row to the exact finding rows this probe delivers.
+interface JourneyTierResult { coverage: JourneyCoverageV1; note?: string }
+
+const journeyTier = async (ctx: RunContext, testIntent: Finding[] | undefined): Promise<JourneyTierResult> => {
+  const dir = ctx.captureDir ?? mkdtempSync(join(tmpdir(), "harvey-m8-journeys-"));
+  const outPath = join(dir, "M8-journeys.json");
+  const source = ctx.journey?.runDir
+    ? ["--run", ctx.journey.runDir]
+    : ["--target", ctx.targetDir, "--run-out", join(dir, "M8-journey-run"), ...(ctx.journey?.authorizationPath ? ["--authorization", ctx.journey.authorizationPath] : [])];
+  const argv = ["grade-journeys", ...source, ...(ctx.journey?.confirmationPath ? ["--confirmation", ctx.journey.confirmationPath] : []), "--out", outPath];
+  const command = `pnpm ${argv.join(" ")}`;
+  let coverage: JourneyCoverageV1;
+  try {
+    const run = await ctx.exec("pnpm", argv);
+    const artifact = run.ok ? readM1Report(ctx, outPath) : undefined;
+    const problems = run.ok ? validateJourneyCoverageV1(artifact) : [];
+    if (!run.ok) coverage = journeyCoverageNotAssessed("journey-grader-failed", `The journey grader ${childFailure(run.output, run.receipt)}`, "MEASURED", command);
+    else if (problems.length > 0 || (artifact as JourneyCoverageV1).state !== "graded") coverage = journeyCoverageNotAssessed("journey-grade-unreadable", `The journey grader exited 0 and left no valid grade to read: ${problems.slice(0, 3).join("; ") || "the record it wrote is not a grade"}`, "MEASURED", command);
+    else coverage = artifact as JourneyGradeV1;
+  } finally {
+    if (!ctx.captureDir) rmSync(dir, { recursive: true, force: true });
+  }
+  if (coverage.state === "graded" && testIntent) coverage = linkTestIntentFindings(coverage, testIntent, createHash("sha256").update(JSON.stringify(testIntent)).digest("hex"));
+  const { note } = journeyTierVerdict(coverage);
+  return { coverage, ...(note ? { note } : {}) };
+};
+
+// The journey tier joins M8's ladder the way the other two tiers do: its record always travels, and
+// a tier that fell short adds its reason, so M8 cannot read `ran` over a journey tier that did not.
+const withJourneyTier = (result: ProbeResult, journey: JourneyTierResult): ProbeResult => {
+  if (result.kind === "examined") {
+    const reason = [result.reason, journey.note].filter(Boolean).join(" ");
+    return { ...result, ...(reason ? { reason } : {}), journeyCoverage: journey.coverage };
+  }
+  const graded = journey.coverage.state === "graded" ? journey.coverage.tests.length : 0;
+  if (graded === 0) return { ...result, journeyCoverage: journey.coverage };
+  // The mutation and test-intent tiers examined nothing and the journey tier graded tests, so M8 is
+  // partial with their reason, not unassessed.
+  return {
+    kind: "examined", detail: "pnpm grade-journeys (journey tier)", unitsExamined: graded, scope: "discovered end-to-end tests (journey tier)",
+    reason: [`${result.reason} [${result.provenance}; falsifier: ${result.falsifier}]`, journey.note].filter(Boolean).join(" "),
+    findings: result.findings ?? [], journeyCoverage: journey.coverage, ...(result.instance ? { instance: result.instance } : {}),
+  };
+};
+
 const m8: ModuleRunner = {
   module: "M8",
   typed: true,
@@ -1542,6 +1594,9 @@ const m8: ModuleRunner = {
     // #1699: a test-intent tier that was stopped or failed is named by how, in whichever row follows.
     const staticGap = staticRun.ok ? undefined : noReceiptReason("M8 test-intent tier", staticRun);
     const withStaticGap = (reason: string | undefined): string | undefined => [reason, staticGap].filter(Boolean).join(" ") || undefined;
+    // Only a capturing run has the test-intent findings in hand to link (readCaptured reads nothing otherwise).
+    const journey = await journeyTier(ctx, staticScanned && ctx.captureDir && ctx.readFindings ? staticFindings : undefined);
+    const done = (result: ProbeResult): ProbeResult => withJourneyTier(result, journey);
 
     const outPath = captureOut(ctx, "M8");
     // #523: --install (provisioning missing Stryker packages into the target, executing its npm
@@ -1567,10 +1622,10 @@ const m8: ModuleRunner = {
           }
         : { kind: "not-assessed", reason: `mutation tier blocked and the test-intent tier could not scan either — ${why}${staticGap ? ` (${staticGap})` : ""}`, provenance: "MEASURED", falsifier: `${staticCmd} && ${command}` };
     const { ok, output, receipt } = await ctx.exec("pnpm", ["mutation-scan", ctx.targetDir, ...installArg, ...(outPath ? ["--out", outPath] : [])]);
-    if (!ok) return mutationBlocked(`${command} ${childFailure(output, receipt)}`);
+    if (!ok) return done(mutationBlocked(`${command} ${childFailure(output, receipt)}`));
     const artifact = readArtifact(ctx, outPath);
     const verdict = mutationVerdict(artifact ?? output);
-    if (verdict.kind === "unknown") return mutationBlocked(`mutation-scan produced no recognizable verdict: ${trimOut(output)}`);
+    if (verdict.kind === "unknown") return done(mutationBlocked(`mutation-scan produced no recognizable verdict: ${trimOut(output)}`));
     // #1045: the per-module §3b measurement rides out on its own channel — findings carry the
     // survivor narratives, but the Module/Line-cov/Mutation-score/Surviving table lives only in
     // this artifact, and before this it was computed and then dropped by the orchestrator. A
@@ -1590,19 +1645,19 @@ const m8: ModuleRunner = {
         ? { unitsExamined: mutants, scope: "mutants (test-intent tier reported no file count on this run)" }
         : undefined;
     if (!measured) {
-      return {
+      return done({
         kind: "not-assessed",
         reason: `mutation-scan returned a ${verdict.kind} verdict but neither tier reported a unit count — the test-intent tier scanned no files and the artifact carries no mutant total, so there is nothing to say M8 examined (#1109): ${verdict.kind === "partial" ? verdict.note : trimOut(output)}${staticGap ? ` ${staticGap}` : ""}`,
         findings,
         provenance: "MEASURED",
         falsifier: `${staticCmd} && ${command}`,
-      };
+      });
     }
-    if (verdict.kind === "partial") return { kind: "examined", detail: command, ...measured, reason: withStaticGap(verdict.note), findings, ...tq };
+    if (verdict.kind === "partial") return done({ kind: "examined", detail: command, ...measured, reason: withStaticGap(verdict.note), findings, ...tq });
     // #754: no test suite at all is a COMPLETE assessment — the M8-00 zero-coverage finding IS the
     // verdict (CLAUDE.md / #224) — so this reads `ran`, unlike the measurement-gap `partial` above.
-    if (verdict.kind === "no-suite") return { kind: "examined", detail: command, ...measured, findings };
-    return { kind: "examined", detail: command, ...measured, findings, ...tq, ...(staticGap ? { reason: staticGap } : {}) };
+    if (verdict.kind === "no-suite") return done({ kind: "examined", detail: command, ...measured, findings });
+    return done({ kind: "examined", detail: command, ...measured, findings, ...tq, ...(staticGap ? { reason: staticGap } : {}) });
   },
 };
 

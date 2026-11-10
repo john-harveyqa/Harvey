@@ -49,6 +49,7 @@
     "perf-scan": "tools/harvey-tsx src/cli/perf-scan.ts",
     "lighthouse-scan": "tools/harvey-tsx src/cli/lighthouse-scan.ts",
     "detect-static": "tools/harvey-tsx src/cli/static-detect.ts",
+    "grade-journeys": "tools/harvey-tsx src/cli/grade-journeys.ts",
     "quick-scan": "tools/harvey-tsx src/cli/quick-scan.ts",
     "simplify-scan": "tools/harvey-tsx src/cli/simplify-scan.ts",
     "scan-focus": "tools/harvey-tsx src/cli/scan-focus.ts",

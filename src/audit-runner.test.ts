@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { materializeJourneyFixture, noSuiteJourneyGrade, planOnlyJourneyRun, removeJourneyScratch, withVerdicts } from "./__tests__/journey-grade-fixtures.js";
+import { gradeJourneys } from "./journey-grade.js";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
 import { assertRegistryComplete, formatFailures, formatIdCollisions, type ModuleRunner, type ProbeOutcome, type RunContext } from "./audit-runner.js";
 import { discoverSchemaFiles } from "./dynamic-validate.js";
@@ -77,6 +79,10 @@ const quickScanOutput = (files = 400): string => {
   });
 };
 
+// GitLab #1160: the journey tier's clean run, so the baseline double leaves M8's verdict to the other tiers.
+const NO_SUITE_JOURNEY_GRADE = JSON.stringify(await noSuiteJourneyGrade());
+afterAll(removeJourneyScratch);
+
 // A tool run that produced real, positive evidence for whichever CLI the probe shelled out to.
 // #350: exit 0 is no longer enough — a probe reads the tool's OUTPUT, so the "everything ran
 // cleanly" baseline must emit the evidence a clean run actually prints (a knip-clean Finding[], a
@@ -85,6 +91,7 @@ const cleanOutput = (argv: string[]): string => {
   const cmd = argv.join(" ");
   if (cmd.includes("quality-scan")) return "[]"; // Finding[] with no M5-00 → knip ran clean
   if (cmd.includes("mutation-scan")) return JSON.stringify({ summary: { overall: {} }, reportRows: [] });
+  if (cmd.includes("grade-journeys")) return NO_SUITE_JOURNEY_GRADE;
   if (cmd.includes("detect-static")) {
     const population = (module: "M5" | "M6") => JSON.stringify({
       schema: 1,
@@ -130,8 +137,9 @@ const quickScanWritesReport = (context: RunContext): RunContext => {
   const exec: RunContext["exec"] = async (command, argv, opts) => {
     const result = await context.exec(command, argv, opts);
     const at = argv.indexOf("--out");
-    // An empty stdout is a double that already wrote the file itself.
-    if (!argv.includes("quick-scan") || at < 0 || !result.ok || !result.output) return result;
+    // An empty stdout is a double that already wrote the file itself. grade-journeys writes its
+    // grade to --out the same way (GitLab #1160), so its double is moved to the file too.
+    if (!(argv.includes("quick-scan") || argv.includes("grade-journeys")) || at < 0 || !result.ok || !result.output) return result;
     reports.set(argv[at + 1]!, result.output);
     return { ...result, output: "" };
   };
@@ -2765,5 +2773,123 @@ describe("every probe child failure is described by childFailure, not by quoting
     expect(reason).not.toContain(token);
     expect(reason).not.toContain("conn-pw-77");
     expect(reason).toContain("[REDACTED]");
+  });
+});
+
+// GitLab #1160: the journey tier joins M8's ladder. Its record always travels to the deliverable, and
+// a tier that did not reach a verdict for every discovered test keeps M8 from reading `ran`.
+describe("M8's journey tier degrades the module and always delivers its record (GitLab #1160)", () => {
+  // A no-suite mutation verdict is M8's one unconditional `ran` (#754), so any partial below is the journey tier's doing.
+  const mutationRan = { finding: { id: "M8-00" }, moduleRecord: { status: "partial" as const, noSuite: true, note: "No automated test suite found." } };
+  const m8Ctx = (journey: { ok: boolean; output: string }, over: Partial<RunContext> = {}): RunContext => ctx({
+    captureDir: "/capture",
+    readFindings: () => [],
+    readArtifact: (path) => (path.endsWith("M8.json") ? mutationRan : undefined),
+    exec: async (_c, argv) => (argv.includes("grade-journeys") ? journey : argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(mutationRan) } : cleanRun(argv)),
+    ...over,
+  });
+  const m8Of = async (context: RunContext) => {
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    return { m8: result.recorded.find((r) => r.module === "M8")!, coverage: result.journeyCoverage, result };
+  };
+  const unrun = async () => {
+    const fixture = await planOnlyJourneyRun(materializeJourneyFixture("failing"));
+    return { fixture, grade: gradeJourneys({ inventoryText: fixture.inventoryText, runText: fixture.runText }) };
+  };
+
+  it("no end-to-end suite: M8 reads ran and the journey record says nothing was there to run", async () => {
+    const { m8, coverage } = await m8Of(m8Ctx({ ok: true, output: NO_SUITE_JOURNEY_GRADE }));
+    expect(m8.status).toBe("ran");
+    expect(coverage).toMatchObject({ state: "graded", tier: { execution: "no-suites", reasons: [] } });
+  });
+
+  it("suites discovered and not run: M8 is partial, never ran, with the count, the reason and the falsifier", async () => {
+    const { grade } = await unrun();
+    const { m8, coverage } = await m8Of(m8Ctx({ ok: true, output: JSON.stringify(grade) }));
+    expect(m8.status).toBe("partial");
+    expect(m8.reason).toContain("journey tier not run: 2 of 2 discovered end-to-end test(s) have no run verdict");
+    expect(m8.reason).toContain(`[falsifier: ${grade.tier.reasons[0]!.falsifier}]`);
+    // This run captured the test-intent tier's findings (none), so the record says they were consumed.
+    expect(coverage).toMatchObject({
+      state: "graded", tier: grade.tier, ledger: grade.ledger, blockers: grade.blockers, inputs: { testIntent: { state: "consumed", findings: 0, linked: 0 } },
+      tests: grade.tests.map((row) => ({ id: row.id, status: row.status, runHealth: row.runHealth, reason: row.reason })),
+    });
+  });
+
+  it("every discovered test reached a verdict: the journey tier adds nothing, failing tests included", async () => {
+    const { fixture } = await unrun();
+    const [first, second] = fixture.inventory.tests;
+    const executed = withVerdicts(fixture, { [first!.id]: { health: "failing" }, [second!.id]: { health: "passing" } });
+    const run = structuredClone(executed.run);
+    run.authorization = { status: "bound", sha256: "c".repeat(64), taskAuthorizations: 1, admittedOrigins: 0, approvedEnvNames: [] };
+    run.tasks[0]!.healthReason = null;
+    run.tasks[0]!.health = "failing";
+    const grade = gradeJourneys({ inventoryText: executed.inventoryText, runText: JSON.stringify(run) });
+    const { m8, coverage } = await m8Of(m8Ctx({ ok: true, output: JSON.stringify(grade) }));
+    expect(m8.status).toBe("ran");
+    expect(coverage).toMatchObject({ tier: { execution: "complete" }, tests: [{ status: "failing" }, { status: "passing" }] });
+  });
+
+  it("a grader that failed: M8 is partial and a not-assessed record carries how it failed", async () => {
+    const { m8, coverage } = await m8Of(m8Ctx({ ok: false, output: "Journey grading failed: Journey grade inputs refused:\nartifact.schemaVersion: expected 1" }));
+    expect(m8.status).toBe("partial");
+    expect(m8.reason).toMatch(/journey tier not assessed \(journey-grader-failed\): The journey grader exited non-zero: .*artifact\.schemaVersion: expected 1 \[MEASURED; falsifier: pnpm grade-journeys --target \/target --run-out \/capture\/M8-journey-run --out \/capture\/M8-journeys\.json\]/s);
+    expect(coverage).toMatchObject({ state: "not-assessed", reasonCode: "journey-grader-failed", provenance: "MEASURED" });
+  });
+
+  it("a grader that exited 0 and left no valid grade: M8 is partial, never clean", async () => {
+    for (const output of ["", JSON.stringify({ schemaVersion: 1, kind: "harvey-journey-grade", state: "graded" }), JSON.stringify({ schemaVersion: 1, kind: "harvey-journey-grade", state: "not-assessed", reasonCode: "x", reason: "y", provenance: "MEASURED", falsifier: "z" })]) {
+      const { m8, coverage } = await m8Of(m8Ctx({ ok: true, output }));
+      expect(m8.status, output.slice(0, 40)).toBe("partial");
+      expect(m8.reason).toContain("journey tier not assessed (journey-grade-unreadable)");
+      expect(coverage).toMatchObject({ state: "not-assessed", reasonCode: "journey-grade-unreadable" });
+    }
+  });
+
+  it("the other two tiers blocked: the journey record is still delivered, and graded tests make M8 partial rather than unassessed", async () => {
+    const blocked = (journey: { ok: boolean; output: string }): RunContext => m8Ctx(journey, {
+      exec: async (_c, argv) => (argv.includes("grade-journeys") ? journey : argv.includes("mutation-scan") || argv.includes("detect-static") ? { ok: false, output: "crash" } : cleanRun(argv)),
+    });
+    const none = await m8Of(blocked({ ok: true, output: NO_SUITE_JOURNEY_GRADE }));
+    expect(none.m8.status).toBe("requires-live-run");
+    expect(none.coverage).toMatchObject({ state: "graded", tier: { execution: "no-suites" } });
+    const { grade } = await unrun();
+    const some = await m8Of(blocked({ ok: true, output: JSON.stringify(grade) }));
+    expect(some.m8.status).toBe("partial");
+    expect(some.m8.detail).toBe("pnpm grade-journeys (journey tier) [examined 2 discovered end-to-end tests (journey tier)]");
+    expect(some.m8.reason).toContain("mutation tier blocked and the test-intent tier could not scan either");
+    expect(some.m8.reason).toContain("journey tier not run: 2 of 2");
+    expect(some.coverage).toEqual(grade);
+  });
+
+  it("starts a target process only under a grant: the default is a plan-only run, and each input is passed only when named", async () => {
+    const seen: string[][] = [];
+    const record = (over: Partial<RunContext>) => m8Ctx({ ok: true, output: NO_SUITE_JOURNEY_GRADE }, {
+      exec: async (_c, argv) => { if (argv.includes("grade-journeys")) seen.push(argv); return argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(mutationRan) } : cleanRun(argv); },
+      ...over,
+    });
+    await m8Of(record({}));
+    await m8Of(record({ journey: { authorizationPath: "/grants/journeys.json", confirmationPath: "/client/journeys.json" } }));
+    await m8Of(record({ journey: { runDir: "/runs/2026-11-10" } }));
+    expect(seen).toEqual([
+      ["grade-journeys", "--target", "/target", "--run-out", "/capture/M8-journey-run", "--out", "/capture/M8-journeys.json"],
+      ["grade-journeys", "--target", "/target", "--run-out", "/capture/M8-journey-run", "--authorization", "/grants/journeys.json", "--confirmation", "/client/journeys.json", "--out", "/capture/M8-journeys.json"],
+      ["grade-journeys", "--run", "/runs/2026-11-10", "--out", "/capture/M8-journeys.json"],
+    ]);
+  });
+
+  it("links the test-intent tier's own captured findings: a passing test with a weak-assertion finding at its line is weakly asserted", async () => {
+    const { fixture } = await unrun();
+    const [first, second] = fixture.inventory.tests;
+    const executed = withVerdicts(fixture, { [first!.id]: { health: "passing" }, [second!.id]: { health: "passing" } });
+    const grade = gradeJourneys({ inventoryText: executed.inventoryText, runText: executed.runText });
+    const finding = { id: "M8-07", title: "t", severity: "Medium", confidence: "Likely", category: "Test quality", taxonomy: "M8 — Snapshot-only test", location: `${first!.location.path}:${first!.location.line}`, status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 4, safety: 5 } as Finding;
+    const { coverage, result } = await m8Of(m8Ctx({ ok: true, output: JSON.stringify(grade) }, { readFindings: (path) => (path.endsWith("M8-static.json") ? [finding] : []) }));
+    if (coverage?.state !== "graded") throw new Error("expected a grade");
+    expect(coverage.inputs.testIntent).toMatchObject({ state: "consumed", findings: 1, linked: 1 });
+    expect(coverage.tests.find((row) => row.id === first!.id)).toMatchObject({ status: "weakly-asserted", quality: { assertions: { refs: [`M8-07 (M8 — Snapshot-only test) at ${finding.location}`] } } });
+    expect(coverage.tests.find((row) => row.id === second!.id)).toMatchObject({ status: "passing" });
+    // The linked finding is the same row M8 delivers as a finding: one signal, one definition.
+    expect(result.findingsByModule.M8?.filter((row) => row.id === "M8-07")).toHaveLength(1);
   });
 });
