@@ -66,6 +66,12 @@ export interface CorpusEntry {
   // evidence. Disambiguates fixtures that share a file (e.g. the anon key vs. the mis-prefixed
   // secret, both in .env.local).
   match?: string[];
+  // GitLab #1731: the effectiveness inventory's link from this row to the producer it scores, for a row whose
+  // `match` does not carry the detector's name (a descriptive keyword, or a name that is a substring of the row's own
+  // location and so trips the #1355 self-match guard). Full producer ids, e.g.
+  // "mechanical:structural-ast:dedup-unique". It never affects scoring; src/effectiveness-registry.ts#familyCorpusIds
+  // reads it, and src/effectiveness-registry.test.ts fails on an id no producer owns.
+  producerIds?: string[];
   // Positives: the tier we expect the detection at. Negatives: omit.
   expectedTier?: ExpectedTier;
   // Only meaningful with expectedTier "none", which covers two DIFFERENT situations that must not
