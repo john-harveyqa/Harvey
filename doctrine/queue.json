@@ -1653,5 +1653,21 @@
     "approvedAt": "2026-11-10",
     "appliedAt": "2026-11-10",
     "appliedHash": "ca57996a0149f967920f86dd77400a93a6b4d012405a31d640d3215e65a41f3f"
+  },
+  {
+    "id": "DD-0106",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "On macOS the meter is a lower bound: it misses CPU used by members that start and exit between two samples (GitLab #1744).",
+    "recommended": "On macOS the meter reads reaped children's CPU through a `python3` `proc_pid_rusage` helper (GitLab #1744); when `python3` is absent or fails it falls back to a lower bound that misses CPU used by members that start and exit between two samples, and says so in the bound's failure message and in the `cpu.lowerBound` field.",
+    "claim": "the macOS lower-bound sentence is false whenever python3 is present: !223 (#1744) reads reaped children's CPU through a proc_pid_rusage helper",
+    "provenance": "MEASURED 2026-11-10 — src/process-group-cpu.ts reapedChildrenMs (python3 -I helper), GroupCpuMeter.lowerBound; verifier credit 631/627 ms with the helper, 0 without (2026-11-10-verify-223-cpu-test.log)",
+    "reportedBy": "sweep supervisor",
+    "reportedAt": "2026-11-10",
+    "status": "applied",
+    "approvedWording": "On macOS the meter reads reaped children's CPU through a `python3` `proc_pid_rusage` helper (GitLab #1744); when `python3` is absent or fails it falls back to a lower bound that misses CPU used by members that start and exit between two samples, and says so in the bound's failure message and in the `cpu.lowerBound` field.",
+    "approvedBy": "operator (chat 2026-11-10: exact text shown, The two instruction sentences are approved)",
+    "approvedAt": "2026-11-10",
+    "appliedAt": "2026-11-10",
+    "appliedHash": "749fa7a5096eec7c813fedda3d20fba1af13a30fb91a4a87f49754ca68f8a800"
   }
 ]
