@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { JOURNEY_ADAPTER_REGISTRY } from "./journey-adapter-registry.js";
 import { JOURNEY_ADAPTER_IDS } from "./journey-schema.js";
@@ -42,6 +44,20 @@ describe("journey execution profile registry", () => {
       }
       expect(profile.measured.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       expect(profile.measured.version).toMatch(/^\d+\.\d+\.\d+/);
+    }
+  });
+
+  it("binds Cypress and WebdriverIO through Harvey's own reporter module, with the report path in the environment only (#1727)", () => {
+    for (const [id, kind, flag, file] of [
+      ["cypress", "cypress-harvey-reporter", "--reporter", "cypress-reporter.cjs"],
+      ["webdriverio", "webdriverio-harvey-reporter", "--reporters", "wdio-reporter.cjs"],
+    ] as const) {
+      const report = executionProfileFor(id).report("/runs/task/report.json");
+      const module = fileURLToPath(new URL(`./journey-reporters/${file}`, import.meta.url));
+      expect(existsSync(module), `${module} is the reporter the profile hands the framework`).toBe(true);
+      expect(report.args).toEqual([flag, module]);
+      expect(report.env).toEqual({ HARVEY_JOURNEY_REPORT_PATH: "/runs/task/report.json" });
+      expect(report.expectation).toEqual({ kind, parser: "implemented", envName: "HARVEY_JOURNEY_REPORT_PATH" });
     }
   });
 

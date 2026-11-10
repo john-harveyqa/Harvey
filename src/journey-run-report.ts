@@ -9,6 +9,7 @@
 // or no tests produce zero suites and a top-level `errors[]` entry; a missing browser is a result
 // error beginning `browserType.launch:`.
 import { relative, resolve } from "node:path";
+import { parseHarveyReporterReport } from "./journey-run-report-reporter.js";
 import { parseVitestJsonReport } from "./journey-run-report-vitest.js";
 import { executionProfileFor, type JourneyExecutionProfile } from "./journey-run-registry.js";
 import type { JourneyInventoryV1, JourneyProject, JourneyTest } from "./journey-schema.js";
@@ -20,6 +21,7 @@ import {
   type JourneyHealthEvidence,
   type JourneyHealthState,
   type JourneyProjectHealthV1,
+  type JourneyReportExpectation,
   type JourneyReportOnlyTestV1,
   type JourneyRunConservationV1,
   type JourneyRunReason,
@@ -426,8 +428,10 @@ export function reportOutputDirs(report: PlaywrightJsonReport): string[] {
 }
 
 /** Dispatch on the report mechanism the task's profile requested; every mechanism yields the one normalized shape. */
-export function parseFrameworkReport(kind: "playwright-json" | "vitest-json", text: string, targetRoot: string): { ok: true; report: PlaywrightJsonReport } | { ok: false; problem: string } {
-  return kind === "playwright-json" ? parsePlaywrightJsonReport(text) : parseVitestJsonReport(text, targetRoot);
+export function parseFrameworkReport(kind: Exclude<JourneyReportExpectation["kind"], "none">, text: string, targetRoot: string): { ok: true; report: PlaywrightJsonReport } | { ok: false; problem: string } {
+  if (kind === "playwright-json") return parsePlaywrightJsonReport(text);
+  if (kind === "vitest-json") return parseVitestJsonReport(text, targetRoot);
+  return parseHarveyReporterReport(text, targetRoot);
 }
 
 /**

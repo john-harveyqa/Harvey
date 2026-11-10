@@ -1,0 +1,13 @@
+// Harvey-owned fixture (GitLab #1727). mochaOpts.retries is the fixture's own declaration so the
+// attempt-counting test is flaky without any Harvey flag; Harvey only adds its reporter.
+export const config = {
+  runner: 'local',
+  specs: ['./e2e/**/*.e2e.js'],
+  maxInstances: 1,
+  // The test harness points .browser-cache at a directory shared across runs so Chrome for Testing downloads once.
+  cacheDir: new URL('./.browser-cache', import.meta.url).pathname,
+  capabilities: [{ browserName: 'chrome', 'goog:chromeOptions': { args: ['--headless=new', '--no-sandbox', '--disable-gpu'] } }],
+  logLevel: 'error',
+  framework: 'mocha',
+  mochaOpts: { ui: 'bdd', timeout: 60000, retries: 2 },
+};

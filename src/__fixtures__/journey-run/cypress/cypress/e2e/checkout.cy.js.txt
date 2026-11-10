@@ -1,0 +1,12 @@
+describe('checkout', () => {
+  it('renders the cart total', () => {
+    expect(1 + 1).to.equal(2);
+  });
+  it('rejects an expired coupon', () => {
+    expect(1 + 1).to.equal(3);
+  });
+  it('recovers on retry', () => {
+    cy.task('attempt').should('be.greaterThan', 1);
+  });
+  it.skip('is skipped by the suite', () => {});
+});
