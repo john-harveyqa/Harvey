@@ -25,7 +25,9 @@ import { serializeJourneyInventoryV1 } from "./journey-schema.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const FIXTURES = join(REPO_ROOT, "src", "__fixtures__", "journey-run");
-const SHARED = join(tmpdir(), "harvey-journey-runners");
+// Under HOME, not tmpdir(): the hosted job points HOME at a cached directory, and the frameworks inherit it
+// for their own caches (Cypress binary, npm), so every download lives in one place (GitLab #1867).
+const SHARED = join(process.env.HOME ?? tmpdir(), ".cache", "harvey-journey-runners");
 const CHILD_DEADLINE_MS = 120_000;
 const INSTALL_DEADLINE_MS = 540_000;
 const temporary: string[] = [];
@@ -72,7 +74,10 @@ function materialize(fixture: string): string {
 async function runFixture(fixture: string) {
   const target = materialize(fixture);
   if (fixture === "cypress") run(join(target, "node_modules", ".bin", "cypress"), ["install"], target);
-  const out = mkdtempSync(join(tmpdir(), "harvey-journey-runners-out-"));
+  // A short prefix on purpose: each task's TMPDIR is <out>/run/tasks/<id>/tmp, and on Linux Chrome fails to
+  // start a session ("Chrome instance exited") once that path passes about 60 characters, because it puts
+  // unix sockets under it (MEASURED 2026-11-10 on bookworm aarch64: 60 characters passed, 67 failed).
+  const out = mkdtempSync(join(tmpdir(), "hjr-out-"));
   temporary.push(out);
   const inventory = discoverJourneyInventory(target);
   const inventoryText = serializeJourneyInventoryV1(inventory);

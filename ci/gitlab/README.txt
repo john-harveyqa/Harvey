@@ -80,6 +80,21 @@ scheduled pipeline's failure email, as for heavy:cli. Whether it should block is
 question recorded on GitLab #1041; the contract rejects allow_failure on it, so if the ruling is
 "block", the change is a merge-request rule, not a weakening.
 
+heavy:journey-runners (GitLab #1867, operator ruling 2026-11-10) runs `pnpm test:journey-runners`
+(tools/journey-runners.vitest.config.ts): src/journey-run.runners.test.ts drives the REAL Cypress
+and WebdriverIO frameworks through Harvey's journey reporters, which the light suite's stand-in
+test cannot observe. Its root before_script runs ci/gitlab/install-journey-runner-libs.sh, which adds
+what the Node image lacks (Playwright's Chromium libraries, xvfb, Cypress's documented shared libraries
+and, because Cypress 16.2.0's native addon needs GLIBCXX_3.4.32 that bookworm's GCC 12 libstdc++ lacks,
+trixie's libstdc++6 with the libc6 it requires; the script skips that step once the image has the
+symbol). The test then downloads the Cypress binary and Chrome for Testing and runs `npm ci` per
+fixture, all under HOME, which the job points at the cached .journey-runners/home directory. TMPDIR
+is left at its default: Chrome fails to start a session on Linux when a task's TMPDIR path passes
+about 60 characters (MEASURED 2026-11-10), so the test's per-run output directory has a short name. It starts on demand (HARVEY_RUN_JOB=journey-runners)
+and nightly on main from the HARVEY_SCHEDULE_KIND=heavy schedule, never in a merge-request pipeline;
+its alert is the scheduled pipeline's failure email, as for heavy:cli. A missing download fails
+the case, never skips it.
+
 heavy:connected (GitLab #887) is the live-tier corpus gate's venue, the shape the operator ruled
 for on 2026-07-31 (a scheduled job of its own, not a per-merge-request heavy:cli step). It runs in
 the dind-rootless service like heavy:prisma-cli-e2e: install-psql.sh as root first (Debian's
@@ -210,8 +225,8 @@ ci-infrastructure dependency first, failing loudly if the token cannot read it; 
 update for @harvieux/verify-guard died on a credentials prompt (GitLab #1382, !136). They remain partial until planted-failure and merge-request-creation acceptance runs close the
 provider-equivalence gaps recorded in migration-map.json.
 
-Five schedule kinds are admitted: dependencies and freshness below, light (light:verify, the full light suite with no test selection, weekly on Wednesday on the default branch, #1613; operator-created, alert is the pipeline-failure email), heavy (heavy:cli's three shards
-and heavy:render-fidelity on main, #1323 and #1041), and connected (heavy:connected, the live-tier
+Five schedule kinds are admitted: dependencies and freshness below, light (light:verify, the full light suite with no test selection, weekly on Wednesday on the default branch, #1613; operator-created, alert is the pipeline-failure email), heavy (heavy:cli's three shards,
+heavy:render-fidelity and heavy:journey-runners on main, #1323, #1041 and #1867), and connected (heavy:connected, the live-tier
 corpus gate against a Supabase stack stood up inside the dind service, #887; its schedule is
 operator-created, daily, on the default branch, carrying HARVEY_SCHEDULE_KIND=connected, and its
 alert is the pipeline-failure email). Every job the kind names runs by its own rules. A pipeline schedule carrying

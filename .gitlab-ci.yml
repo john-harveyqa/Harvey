@@ -5,7 +5,7 @@ workflow:
     # dependency:renovate (#1382), HARVEY_SCHEDULE_KIND=freshness runs schedule:freshness, the
     # daily advisory-freshness check (#1503), and schedule:dry-run-advisory, the daily live-OSV
     # measurement against the dry-run's pinned snapshot (#1036), HARVEY_SCHEDULE_KIND=heavy runs the three heavy:cli
-    # shards (#1323) and heavy:render-fidelity (#1041) on main, and HARVEY_SCHEDULE_KIND=connected
+    # shards (#1323), heavy:render-fidelity (#1041) and heavy:journey-runners (#1867) on main, and HARVEY_SCHEDULE_KIND=connected
     # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
     # runs light:verify, the full light suite with no test selection, weekly on main (#1613), and
     # schedule:coverage-light, the same collection under coverage with its ratchet (#1121), and
@@ -405,6 +405,54 @@ heavy:render-fidelity:
       - .render-fidelity/
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "render-fidelity"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
+
+# GitLab #1867: the real-framework M8 journey cases (src/journey-run.runners.test.ts: Cypress 16.2.0 in its
+# Electron binary, @wdio/cli 10.1.0 in a downloaded Chrome for Testing), which no pipeline ran before.
+# Operator ruling 2026-11-10 ("219-yes") put them on the nightly heavy schedule and on demand
+# (HARVEY_RUN_JOB=journey-runners), never in a merge-request pipeline, so a red run fails the scheduled
+# pipeline and GitLab emails the schedule owner, as for heavy:cli. The root before_script installs what the
+# Node image lacks for both browsers (ci/gitlab/install-journey-runner-libs.sh: Playwright's Chromium
+# libraries, Cypress's extras and xvfb, and GCC 13's libstdc++ that Cypress 16.2.0 needs). The test keeps
+# its downloads under HOME and passes HOME through to the frameworks, so pointing HOME at
+# .journey-runners/home puts the Cypress binary, Chrome for Testing, the npm cache and each fixture's
+# node_modules in one cached directory. TMPDIR stays the default: Chrome fails to start on Linux when a
+# task's TMPDIR path is longer than about 60 characters. A missing download fails the case; it never skips.
+# The 20m timeout is a ceiling: a local aarch64 bookworm rehearsal took 95 s end to end cold (install 28 s,
+# libraries 20 s, lane 32 s); the hosted duration is unmeasured until the first run.
+heavy:journey-runners:
+  extends: .manual-controlled-compute
+  stage: heavy
+  timeout: 20m
+  before_script:
+    - ci/gitlab/bootstrap-runtime.sh
+    - export COREPACK_HOME=/opt/harvey-corepack
+    - corepack enable pnpm
+    - corepack prepare pnpm@11.1.3 --activate
+    - test "$(realpath "$(command -v yarn)")" = /opt/yarn-v1.22.22/bin/yarn
+    - test "$(yarn --version)" = 1.22.22
+    - ci/gitlab/prepare-unprivileged.sh
+    - ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"
+    - ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"
+    - MALLOC_MMAP_THRESHOLD_=65536 ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
+    - ci/gitlab/install-journey-runner-libs.sh
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      mkdir -p "$CI_PROJECT_DIR/.journey-runners/home"
+      env HOME="$CI_PROJECT_DIR/.journey-runners/home" pnpm test:journey-runners
+      HARVEY_CI_SCRIPT
+  cache:
+    - key: pnpm-store
+      paths:
+        - node_modules/.cache/pnpm/
+      policy: pull-push
+    - key: journey-runners
+      paths:
+        - .journey-runners/
+      policy: pull-push
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "journey-runners"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
 
 heavy:dry-run-drift:
