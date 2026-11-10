@@ -1092,30 +1092,9 @@ export const EXTERNAL_CORPUS: ExternalTarget[] = [
   // RETIRED 2026-11-10 (operator ruling on GitLab #1399, "Retire flori web."): flori-web is no longer a corpus target.
   // Upstream flori-ai-kr/web is gone and the synthetic-root pin 908eaff6 lived only in a private mirror under the suspended
   // GitHub account, so the pin is not fetchable. Its baseline rows, advisory and registry-integrity captures were removed with it.
-  {
-    slug: "effective",
-    repo: "jharvieux/harvey-corpus-effective",
-    commit: "6c86752d118e262fa15e8c46d3f4d38f9b53b5ce",
-    license: "MIT",
-    provenance: "ai-assisted",
-    provenanceNote: "#413/#1832: original joshcoolman/effective@5274467 had CLAUDE.md + Co-Authored-By: Claude, but higher-skill Effect TS and a thin schema. After upstream became inaccessible, the MIT-licensed recovery mirror pinned a synthetic root whose tree is byte-identical (tree 0307f493) without claiming unavailable ancestry. Large tree (~500k LOC via a vendored repos/effect reference copy, stripped from every scan below — see vendoredSubtrees); the app itself is ~47 files under src/.",
-    securityVerdict: "NOT ASSESSED — #1524 baselines the source-tier QUALITY modules only, same posture as #894's ghostfolio/rallly/etc entries. No M1 semantic pass, no dynamic tier, and no disclosure has been filed. This field is deliberately not a clean bill of health.",
-    schemaPath: "supabase/migrations",
-    vendoredSubtrees: ["repos"],
-    modules: {
-      "M1-boundary": { counted: 0, total: 0, fpFloor: true, note: "#1524: MEASURED ZERO 2026-07-30 via `pnpm corpus-drift --target effective --install` (post `repos/` removal, see vendoredSubtrees) — an FP floor on a small app." },
-      M4: { counted: 3, total: 6, note: "#1524: MEASURED 2026-07-30 (with vendoredSubtrees' repos/ removed first — WITHOUT that removal quality-scan reads 485/1074, almost entirely repos/effect's own internal duplication; see vendoredSubtrees's comment for the static-detect-side split) — 3 counted Low self-file clone pairs + 3 Info rows (a CHANGELOG.md clone, the whole-repo M4 disclosure, and the whole-repo diverged-clone disclosure). Of the 3 COUNTED rows, only ONE is real app code (src/styles/tokens.css:60-75 <-> :1-17); the other TWO are self-file duplication inside vendored `.agents/skills/**` reference-rule markdown (server-parallel-fetching.md, advanced-effect-event-deps.md) — noise `vendoredSubtrees` does not reach because it only strips `repos/`, disclosed here rather than adding a second exclusion mechanism for 2 rows." },
-      "M4-diverged": { counted: 0, total: 0, fpFloor: true, note: "#1524: MEASURED ZERO 2026-07-30 — FP floor." },
-      "M5-knip": { counted: 8, total: 8, note: "#1524: MEASURED 2026-07-30 via `pnpm corpus-drift --target effective --install` (pnpm; this clone declares no workspaces) — 8 unused-file/unused-export findings across src/features/*, all Low/Medium." },
-      "M5-slop": { counted: 18, total: 18, note: "#1948 HOSTED REPLAY run 32345629796: RE-MEASURED 2026-08-20 at 18/18 (was 12/12), +6 graded rows from newly registered exception-flow detectors: 2 ambiguous exception success + 4 empty catch. Existing M5 categories were unchanged. Prior note: #1524: MEASURED 2026-07-30 — 10 'Single-use helper' (src/features/core/server.ts x5, scripts/*.mjs x3, src/features/core/use-chat.ts, src/features/generate/server.ts) + 2 'Single-call wrapper' (src/app/api/turn/route.ts, src/proxy.ts), all Low. The corpus's smallest M5-slop reading, consistent with this target's thin ~47-file app tree." },
-      "M6-indicator": { counted: 0, total: 0, note: "#1524: MEASURED ZERO 2026-07-30. All Info/non-grading (#267); counted === total by construction." },
-      M7: { counted: 0, total: 0, fpFloor: true, note: "#1524: MEASURED ZERO 2026-07-30 — FP floor on a small app with no visible request-path perf anti-pattern." },
-      M8: { counted: 1, total: 1, note: "#1524: MEASURED 2026-07-30 — ZERO test files outside the vendored repos/effect tree (the root `\"test\": \"vitest run\"` script has nothing to run against once repos/ is excluded), so mutation-scan emits #224's M8-00 zero-coverage finding (High), which IS the measurement. Not a mutation baseline and not a not-run: 1 counted, per #263's rule that a test-FILE count is not the finding." },
-      "M8-intent": { counted: 0, total: 0, note: "#1524: MEASURED ZERO 2026-07-30 — no test files to inspect, so the M8-00 above is this target's whole M8 story (same shape as supabase-security-labs)." },
-      M9: { counted: 1, total: 2, note: "#1524: MEASURED 2026-07-30 — 1 'Accidental dynamic rendering' (Medium, src/app/login/page.tsx) counted; 1 Info M9-RETRY scope disclosure row." },
-      M10: { counted: 0, total: 0, note: "#1524: MEASURED ZERO 2026-07-30 via m10FindingsFromSchema over supabase/migrations (one 'create_todos' migration) — no PII-bearing columns. Consistent with the provenanceNote's 'thin schema': a todo app, not a tenant-data product." },
-    },
-  },
+  // RETIRED 2026-11-10 (operator ruling on GitLab #1399, "Retire."): effective is no longer a corpus target.
+  // Upstream joshcoolman/effective answers HTTP 404 and the synthetic-root pin 6c86752d lived only in a private mirror under
+  // the suspended GitHub account, so the pin is not fetchable. Its baseline rows, advisory and registry-integrity captures were removed with it.
 ];
 
 // #227's free-tier calibration invariant, as data. The product promise in one line: the free tier

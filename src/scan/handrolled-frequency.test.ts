@@ -78,7 +78,7 @@ describe("catalogue bookkeeping", () => {
   });
 
   it("AI frequency targets are pinned to a full 40-hex commit, and any slug shared with the drift corpus agrees on pin and provenance", () => {
-    // #1524 gave cravab/flori-web/effective a full ExternalTarget entry too — shape frequency and
+    // #1524 gave cravab (and the since-retired flori-web/effective) a full ExternalTarget entry too — shape frequency and
     // drift baseline are independent measurements over the SAME pinned tree, so overlap is now
     // intentional. What must never happen is the bookkeeping accident this check originally
     // guarded against: the same slug naming two DIFFERENT repos/commits in the two lists.
@@ -106,7 +106,7 @@ describe("catalogue bookkeeping", () => {
   // #1524: src/cli/handrolled-frequency.ts sums per-repo indicator counts by iterating the built
   // targets list once per tier — a shared slug appearing twice would contribute to that sum twice,
   // while a same-tier repo present in only one list contributes once. This asserts the real overlap
-  // (cravab/flori-web/effective are genuinely in both lists, per the assertion below) collapses to
+  // (cravab is genuinely in both lists, per the assertion below) collapses to
   // one entry per slug, and that EXTERNAL_CORPUS's provenance wins the shared slug.
   describe("buildFrequencyTargets dedupes the corpus overlap (#1524)", () => {
     it("the overlap this test guards is real, not vacuous", () => {
@@ -142,7 +142,9 @@ describe("catalogue bookkeeping", () => {
         expect(t.capturedHistory.sourceRun, t.slug).toBeGreaterThan(0);
         expect(t.capturedHistory.census.commits, t.slug).toBeGreaterThan(0);
       }
-      expect(buildFrequencyTargets().filter((t) => t.capturedHistory).map((t) => t.slug)).toContain("effective");
+      // Population of zero since flori-web and effective were retired (GitLab #1399): the loop above is
+      // vacuous until a target carries a capturedHistory again, so adding one must revisit this list.
+      expect(buildFrequencyTargets().filter((t) => t.capturedHistory).map((t) => t.slug)).toEqual([]);
     });
   });
 

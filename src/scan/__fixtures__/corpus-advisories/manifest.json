@@ -120,14 +120,6 @@
       "capturedAt": "2026-09-26T12:11:27.941Z",
       "expiresAt": "2026-10-03T12:11:27.941Z",
       "osvScannerVersion": "osv-scanner version: 2.3.8\nosv-scalibr version: 0.4.5\ncommit: n/a\nbuilt at: n/a"
-    },
-    "effective": {
-      "file": "effective.29ed32a7d1389f73f60b0971a1b78364a0dd5bb5650e62798e251576c3a32e04.osv.json.gz",
-      "sha256": "29ed32a7d1389f73f60b0971a1b78364a0dd5bb5650e62798e251576c3a32e04",
-      "targetCommit": "6c86752d118e262fa15e8c46d3f4d38f9b53b5ce",
-      "capturedAt": "2026-09-26T12:11:27.941Z",
-      "expiresAt": "2026-10-03T12:11:27.941Z",
-      "osvScannerVersion": "osv-scanner version: 2.3.8\nosv-scalibr version: 0.4.5\ncommit: n/a\nbuilt at: n/a"
     }
   }
 }
