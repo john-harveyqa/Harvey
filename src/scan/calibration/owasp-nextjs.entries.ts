@@ -140,9 +140,9 @@ function falsifier(fixture: string): string {
   );
 }
 
-function gapNote(sheet: string, planted: string, issue: number, fixture: string, extra = ""): string {
+function gapNote(sheet: string, planted: string, issue: number, fixture: string): string {
   return (
-    `${sheet} ${planted} MEASURED 2026-11-10 (quick-scan over targets/calibration, semgrep 1.173.0, no SEM-00 row in the run; the M9 pass over the same directory is silent too): nothing located at the fixture. GitLab #${issue} tracks the gap.${extra} ` +
+    `${sheet} ${planted} MEASURED 2026-11-10 (quick-scan over targets/calibration, semgrep 1.173.0, no SEM-00 row in the run; the M9 pass over the same directory is silent too): nothing located at the fixture. GitLab #${issue} tracks the gap. ` +
     `Falsifier (POSIX sh from the repo root; exits 0 once the scan reports the fixture, 1 while the gap holds, 127 when the scan cannot run): \`${falsifier(fixture)}\`. MEASURED 2026-11-10: exits 1 on this fixture and 0 on app/api/draft/route.ts, which the scan does report.`
   );
 }
@@ -440,13 +440,14 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     match: ["getstaticprops", "static props"],
     expectedTier: "none",
     gapKind: "measured-gap",
-    note: gapNote(
-      "Sheet, 'Scope Caches to Their Audiences': 'Use caches that can serve a response before per-request application authorization, such as ISR, `getStaticProps`, or shared CDN caching, only for data the full cache audience may read.'",
-      "`db.invoice.findMany({ include: { customer: true } })` returned as props with `revalidate: 60`. static-public-data.tsx is the twin (a published plan list with a narrowed select).",
-      1887,
-      "pages/static-private-data.tsx",
+    note:
+      gapNote(
+        "Sheet, 'Scope Caches to Their Audiences': 'Use caches that can serve a response before per-request application authorization, such as ISR, `getStaticProps`, or shared CDN caching, only for data the full cache audience may read.'",
+        "`db.invoice.findMany({ include: { customer: true } })` returned as props with `revalidate: 60`. static-public-data.tsx is the twin (a published plan list with a narrowed select).",
+        1887,
+        "pages/static-private-data.tsx",
+      ) +
       " Whether a sound discriminator exists is an open question recorded on that issue, to be measured before this is ruled out as by design: the React corpus's PROP-OVERSHARE row stood for four days on 'needs per-app knowledge' and that was half a claim.",
-    ),
   },
   {
     id: "N-OWASP-NEXTJS-STATIC-PROPS-PUBLIC-DATA",
