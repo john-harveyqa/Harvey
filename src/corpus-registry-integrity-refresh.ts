@@ -10,7 +10,7 @@ import { gzipSync } from "node:zlib";
 import { parseCorpusRegistryIntegrityManifest, type CorpusRegistryIntegrityEntry, type CorpusRegistryIntegrityManifest } from "./corpus-registry-integrity.js";
 import type { RegistryIntegritySnapshot } from "./scan/registry-integrity.js";
 
-export interface RegistryIntegrityRefreshTarget {
+interface RegistryIntegrityRefreshTarget {
   slug: string;
   commit: string;
 }
