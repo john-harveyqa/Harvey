@@ -54,7 +54,7 @@ function readableTargetFile(dir: string, path: string): string | undefined {
  */
 const SECRET_CWE = /CWE-(?:798|259|321|312|522|256|532|321)\b/;
 const SECRET_RULE = /secret|credential|password|passwd|token|private-key|api-key|apikey|hardcoded|bcrypt|hmac|signing-key|jwt/i;
-export function isSecretClassResult(result: SemgrepResult): boolean {
+function isSecretClassResult(result: SemgrepResult): boolean {
   const cwe = result.extra?.metadata?.cwe;
   return SECRET_RULE.test(result.check_id) || (Array.isArray(cwe) ? cwe : cwe ? [cwe] : []).some((entry) => SECRET_CWE.test(entry));
 }
