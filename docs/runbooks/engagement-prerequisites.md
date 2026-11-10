@@ -30,6 +30,20 @@ Falsifier: An authorized read returns metadata for the exact private package ver
 
 Next step: Have the operator configure scoped read access locally; provide only non-secret authorization status to intake.
 
+## database.client-binary: PostgreSQL client for the Supabase Advisor pass
+
+Modules: M1.
+
+Metadata: whether an executable `psql` is on the operator machine's PATH; the client version; never a connection string.
+
+Access: a PostgreSQL client installed on the operator machine that runs `scan --supabase local`; it connects only to the local stack.
+
+Limit: Without an executable `psql` the Supabase Advisor (Splinter) pass does not run; the scan prints a PREFLIGHT warning on stderr before starting and the deliverable carries SB-SPLINTER-FAIL-00, which discloses that the pass did not run and is not evidence that it found nothing.
+
+Falsifier: `command -v psql` exits 0 on the operator machine.
+
+Next step: Install a PostgreSQL client (or fix its permissions) on the operator machine and re-run the connected scan.
+
 ## database.schema-scope: Authorized product schema inventory
 
 Modules: M10.
