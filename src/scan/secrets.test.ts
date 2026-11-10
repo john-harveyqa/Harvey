@@ -221,16 +221,24 @@ describe("parseGitleaksFindings", () => {
     }
   });
 
-  it("broken twin: replacing runtime generation with a committed PEM stays Critical (#2130)", () => {
+  // Operator ruling 2026-11-10 on GitLab #1715 ("both halves Low"): path context lowers a committed
+  // PEM in a test file like every other credential class. #1300's acceptance text ("a real committed
+  // credential in an unimported/test file must remain reportable") is met by a Low row reported in
+  // full with its reason, which this twin pins; it is no longer a Critical.
+  it("broken twin: replacing runtime generation with a committed PEM is reported at Low with the reason, not as generated (#2130, #1715)", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-committed-key-"));
     try {
       const path = join(dir, "push.test.ts");
       writeFileSync(path, readFileSync(new URL("./__fixtures__/source-precision/committed-private-key.test.ts.txt", import.meta.url), "utf8"));
       const raw: GitleaksResult = { RuleID: "private-key", Description: "Private Key", File: path, StartLine: 2, Match: "-----BEGIN PRIVATE KEY-----" };
       const [finding] = parseGitleaksFindings([raw], "source");
-      expect(finding?.severity).toBe("Critical");
+      expect(finding?.severity).toBe("Low");
+      expect(finding?.taxonomy).toBe(NON_SHIPPING_CREDENTIAL_TAXONOMY);
       expect(finding?.precisionTier).toBe("high");
       expect(finding?.evidence).not.toContain("Down-ranked from Critical with source-bound provenance");
+      expect(finding?.evidence).toContain("Reclassified from Critical (GitLab #1715)");
+      expect(finding?.evidence).toContain("committed private key: confirm it is a throwaway test key");
+      expect(finding?.evidence).toContain('gitleaks rule "private-key" matched');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -249,7 +257,10 @@ describe("parseGitleaksFindings", () => {
       ];
       const findings = parseGitleaksFindings(raw, "source");
       expect(findings).toHaveLength(raw.length);
-      expect(findings.map((finding) => finding.severity).sort()).toEqual(["Critical", "Low"]);
+      // Both are Low by path now; what still tells them apart is the stated reason.
+      expect(findings.map((finding) => finding.severity)).toEqual(["Low", "Low"]);
+      expect(findings.filter((finding) => finding.evidence.includes("Down-ranked from Critical with source-bound provenance"))).toHaveLength(1);
+      expect(findings.filter((finding) => finding.evidence.includes("Reclassified from Critical (GitLab #1715)"))).toHaveLength(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -269,9 +280,10 @@ describe("parseGitleaksFindings", () => {
       const matched = text.split("`")[1]!;
       const raw: GitleaksResult = { RuleID: "private-key", File: path, StartLine: text.slice(0, text.indexOf("-----BEGIN")).split("\n").length, Match: matched };
       const [finding] = parseGitleaksFindings([raw], "source");
-      expect(finding?.severity).not.toBe("Low");
+      expect(finding?.severity).toBe("Low");
       expect(finding?.precisionTier).toBe("review");
       expect(finding?.evidence).toContain("provenance was not proved");
+      expect(finding?.evidence).not.toContain("Down-ranked from Critical with source-bound provenance");
       expect(finding?.fix).not.toContain("No rotation");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -287,7 +299,8 @@ describe("parseGitleaksFindings", () => {
       const rows = [committed, generated.split("`")[1]!].map((Match) => ({ RuleID: "private-key", File: path, Match, StartLine: text.slice(0, text.indexOf(Match)).split("\n").length }));
       const findings = parseGitleaksFindings(rows, "source");
       expect(findings).toHaveLength(rows.length);
-      expect(findings.map((finding) => finding.severity)).toEqual(["Critical", "Low"]);
+      expect(findings.map((finding) => finding.severity)).toEqual(["Low", "Low"]);
+      expect(findings.map((finding) => finding.evidence.includes("Down-ranked from Critical with source-bound provenance"))).toEqual([false, true]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -313,7 +326,8 @@ describe("parseGitleaksFindings", () => {
       const text = readFileSync(new URL("./__fixtures__/source-precision/generated-private-key.test.ts.txt", import.meta.url), "utf8");
       writeFileSync(path, text);
       const [finding] = parseGitleaksFindings([{ RuleID: "private-key", File: path, StartLine: 9, Match: text.split("`")[1], Commit: "fixture-old-revision" }], "git-history");
-      expect(finding?.severity).not.toBe("Low");
+      expect(finding?.severity).toBe("Low");
+      expect(finding?.evidence).not.toContain("Down-ranked from Critical with source-bound provenance");
       expect(finding?.fix).not.toContain("No rotation");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -545,12 +559,27 @@ describe("test, dev-tooling and marked-placeholder credential reclassification (
     }
   });
 
-  it("keeps a committed private key Critical there (GitLab #1300), with the path context stated", () => {
-    const file = "scripts/docker/nodejs-rpm/0004-tls-CVE-2026-106069-reject-non-canonical-ip.patch";
-    const f = parseGitleaksFindings([{ RuleID: "private-key", File: file, StartLine: 162, Match: "-----BEGIN EC PRIVATE KEY-----" }], "source")[0];
+  it("lowers a committed private key there to Low like every other class, reported in full (ruling 2026-11-10; Langfuse rows)", () => {
+    for (const [file, line] of [
+      ["web/src/features/ai-gateway/server/auth/ingestionTokenVerifier.servertest.ts", 13],
+      ["scripts/docker/nodejs-rpm/0004-tls-CVE-2026-106069-reject-non-canonical-ip.patch", 162],
+    ] as const) {
+      const f = parseGitleaksFindings([{ RuleID: "private-key", File: file, StartLine: line, Match: "-----BEGIN EC PRIVATE KEY-----" }], "source")[0];
+      expect(f?.severity, file).toBe("Low");
+      expect(f?.taxonomy, file).toBe(NON_SHIPPING_CREDENTIAL_TAXONOMY);
+      expect(f?.location, file).toContain(`${file}:${line}`);
+      expect(f?.evidence, file).toContain(`Reclassified from Critical (GitLab #1715): ${file} is test, fixture, seed or dev-tooling code`);
+      expect(f?.evidence, file).toContain("rotate it if it was ever used");
+    }
+  });
+
+  it("keeps a committed private key in shipping source Critical (twin of the test-path row above)", () => {
+    const f = parseGitleaksFindings([{ RuleID: "private-key", File: "web/src/server/auth/signing-key.ts", StartLine: 4, Match: "-----BEGIN EC PRIVATE KEY-----" }], "source")[0];
     expect(f?.severity).toBe("Critical");
     expect(f?.taxonomy).toBe("Committed credential");
-    expect(f?.evidence).toContain(`${file} is test, fixture or dev-tooling code, but a committed private key keeps its severity`);
+    expect(f?.evidence).not.toContain("GitLab #1715");
+    const bundle = parseGitleaksFindings([{ RuleID: "private-key", File: "tests/chunk.js", StartLine: 4, Match: "-----BEGIN EC PRIVATE KEY-----" }], "bundle")[0];
+    expect(bundle?.severity).toBe("Critical");
   });
 
   it("downgrades a review-tier hit there too, saying it was High", () => {
