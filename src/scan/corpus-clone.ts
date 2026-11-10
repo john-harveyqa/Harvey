@@ -32,13 +32,14 @@ export class CorpusCloneError extends Error {}
 // was, so a counted-baseline diagnostic reads it as setup, not as drift.
 function pinnedFetchFailure(repo: string, commit: string, error: unknown): CorpusCloneError {
   const raw = (error as { stderr?: Buffer | string } | null)?.stderr;
-  const stderr = (raw === undefined ? "" : raw.toString()).trim().replace(/\s+/g, " ");
+  const decoded = (raw === undefined ? "" : raw.toString()).trim().replace(/\s+/g, " ");
+  const stderr = decoded.length > 400 ? `${decoded.slice(0, 400)}...` : decoded;
   const cause = /account is suspended/i.test(stderr) ? "the host reports the account that owns this repository is suspended"
     : /\b403\b/.test(stderr) ? "the host refused access (HTTP 403)"
       : /couldn't find remote ref|not our ref|did not match any/i.test(stderr) ? "the repository no longer serves this commit"
         : /\b404\b|not found/i.test(stderr) ? "the host has no such repository, or it is private (not found)"
           : "git fetch failed";
-  return new CorpusCloneError(`corpus pin ${repo}@${commit.slice(0, 8)} is not fetchable from https://github.com/${repo}: ${cause}${stderr ? ` (git said: ${stderr})` : ""}. This is a setup failure of the pin, not drift in the target.`, { cause: error });
+  return new CorpusCloneError(`corpus pin ${repo}@${commit.slice(0, 8)} is not fetchable from https://github.com/${repo}: ${cause}${stderr ? ` (git said: ${stderr})` : ""}. This is a setup failure of the pin, not drift in the target.`);
 }
 
 export function cloneAtPin(repo: string, commit: string, into: string): void {

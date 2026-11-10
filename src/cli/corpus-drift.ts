@@ -59,6 +59,7 @@ import { readRecursiveSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { SEVERITIES, type Finding } from "../findings.js";
 import { buildQuickScanReport } from "../quick-scan.js";
+import { CorpusCloneError } from "../scan/corpus-clone.js";
 import { haltIfScannerDidNotRun } from "../scan/scanner-not-run.js";
 import { runMechanicalScanDetailed } from "../scan/mechanical.js";
 import type { DetectorExecutionRecord } from "../scan/mechanical-detector-registry.js";
@@ -783,6 +784,7 @@ if (forceColdCache) {
   }
 }
 
+let pinSetupFailure: CorpusCloneError | undefined;
 for (const target of targets) {
   const targetRoot = mkdtempSync(join(tmpdir(), `harvey-${target.slug}-`));
   const dir = join(targetRoot, "checkout");
@@ -1049,7 +1051,10 @@ for (const target of targets) {
       };
       persistAdvisoryObservation();
     }
-    throw error;
+    // GitLab #1399: an unfetchable pin is a setup failure the operator reads as text; the run still
+    // stops here (continuing past it is #1876), but without a Node stack trace.
+    if (!(error instanceof CorpusCloneError)) throw error;
+    pinSetupFailure = error;
   } finally {
     for (const preparation of dependencyPreparations) releaseCorpusDependencies(preparation, keep);
     const total = (Date.now() - startedAt) / 1000;
@@ -1066,6 +1071,11 @@ for (const target of targets) {
     if (keep) console.error(`  (kept target workspace: ${targetRoot})`);
     else rmSync(targetRoot, { recursive: true, force: true });
   }
+  if (pinSetupFailure) break;
+}
+if (pinSetupFailure) {
+  console.error(`\ncorpus-drift: ${pinSetupFailure.message}`);
+  process.exit(1);
 }
 
 if (advisoryObservation) {
