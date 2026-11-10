@@ -26,6 +26,9 @@ export interface CorpusRegistryIntegrityEntry {
   sha256: string;
   targetCommit: string;
   capturedAt: string;
+  /** Present only when the capture was NOT read from the pinned lockfile: it was built from the committed
+   *  advisory payload's name@version list because the pin's tree could not be fetched (GitLab #1399). */
+  derivedFrom?: { source: "advisory-payload"; advisorySha256: string; note: string };
 }
 
 export interface CorpusRegistryIntegrityManifest {
@@ -50,6 +53,11 @@ export function parseCorpusRegistryIntegrityManifest(value: unknown): CorpusRegi
     for (const field of ["file", "sha256", "targetCommit", "capturedAt"] as const) {
       if (typeof (entry as Record<string, unknown> | null)?.[field] !== "string" || (entry as Record<string, string>)[field]!.length === 0) return bad(`entry for ${slug} has an invalid ${field}`);
     }
+    const derived = (entry as { derivedFrom?: unknown }).derivedFrom;
+    if (derived !== undefined) {
+      const fields = derived as { source?: unknown; advisorySha256?: unknown; note?: unknown } | null;
+      if (fields?.source !== "advisory-payload" || typeof fields.advisorySha256 !== "string" || !/^[a-f0-9]{64}$/.test(fields.advisorySha256) || typeof fields.note !== "string" || fields.note.length === 0) return bad(`entry for ${slug} has an invalid derivedFrom`);
+    }
   }
   return value as CorpusRegistryIntegrityManifest;
 }
@@ -68,7 +76,7 @@ export function loadCorpusRegistryIntegrity(slug: string, expectedCommit: string
   const bytes = readFileSync(path);
   const actual = createHash("sha256").update(bytes).digest("hex");
   if (actual !== entry.sha256) throw new Error(`corpus registry integrity payload for ${slug} hashes to ${actual}, not ${entry.sha256}`);
-  const label = `the corpus registry integrity capture for ${slug}`;
+  const label = `the corpus registry integrity capture for ${slug}${entry.derivedFrom ? " (built from the advisory payload's name@version list, not read from the pinned lockfile)" : ""}`;
   let snapshot;
   try {
     snapshot = parseRegistryIntegritySnapshot(JSON.parse(gunzipSync(bytes).toString("utf8")), label);
