@@ -17,8 +17,9 @@ import {
   checkPublicDirSensitive,
   declareSemgrepIntake,
   parseSemgrepFindings,
+  runCrossFileGuardListPass,
   runViteConfigExplicitPass,
-  withViteConfigExplicitPass,
+  withExplicitPassResults,
   partitionGuardTokenSuppressed,
   partitionMarkerSuppressed,
   runSemgrep,
@@ -77,7 +78,8 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep.ts", exportName: "runSemgrep" },
     { file: "src/scan/semgrep.ts", exportName: "runSemgrepPartitioned" },
     { file: "src/scan/semgrep.ts", exportName: "runViteConfigExplicitPass" },
-    { file: "src/scan/semgrep.ts", exportName: "withViteConfigExplicitPass" },
+    { file: "src/scan/semgrep.ts", exportName: "runCrossFileGuardListPass" },
+    { file: "src/scan/semgrep.ts", exportName: "withExplicitPassResults" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "canonicalizeSemgrepOutput" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "semgrepDiagnosticEvidence" },
     { file: "src/scan/auth-guard-discovery.ts", exportName: "discoverAuthGuards" },
@@ -165,8 +167,10 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
       ];
       // GitLab #1628: Semgrep's directory walk skips .mts/.cts, so a Vite config in either is read here.
       const viteExplicit = runViteConfigExplicitPass(scanDir);
+      // GitLab #1678: a guard list one file exports and another widens is not fixed, which no one-file run can see.
+      const crossFileGuardLists = runCrossFileGuardListPass(scanDir);
       const findingsFor = (rawDirectoryScan: typeof semgrep.result): Finding[] => {
-        const raw = withViteConfigExplicitPass(rawDirectoryScan, viteExplicit);
+        const raw = withExplicitPassResults(withExplicitPassResults(rawDirectoryScan, viteExplicit), crossFileGuardLists);
         // runSemgrep/runSemgrepPartitioned already crossed the strict raw binary boundary and
         // intentionally removed raw timeout telemetry. Treat their returned value as canonical;
         // parsing it as raw again rejects the deliberately absent fixpoint_timeouts field.

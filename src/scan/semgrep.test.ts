@@ -24,9 +24,10 @@ import {
   REGISTRY_PACK_FETCH_POLICY,
   runRegistrySnapshotOnFile,
   runSemgrep,
+  runCrossFileGuardListPass,
   runSemgrepPartitioned,
   runViteConfigExplicitPass,
-  withViteConfigExplicitPass,
+  withExplicitPassResults,
   semgrepExecutionPlanReceipt,
   semgrepErrorFinding,
   semgrepScopeFinding,
@@ -2628,7 +2629,7 @@ describe("runViteConfigExplicitPass (#1628)", () => {
     expect(before?.evidence).toContain("vite.config.mts");
     expect(before?.evidence).toContain("vite.config.cts");
     expect(before?.evidence).not.toContain("other.mts");
-    const merged = withViteConfigExplicitPass({ results: [], paths: { scanned: [] } }, pass);
+    const merged = withExplicitPassResults({ results: [], paths: { scanned: [] } }, pass);
     expect(merged.results).toHaveLength(1);
     expect(semgrepScopeFinding(dir, merged)).toEqual([]);
   }));
@@ -2644,7 +2645,7 @@ describe("runViteConfigExplicitPass (#1628)", () => {
     });
     const pass = runViteConfigExplicitPass(dir);
     expect(pass.scanned).toEqual([join(dir, "vite.config.mts")]);
-    const [row] = semgrepScopeFinding(dir, withViteConfigExplicitPass({ paths: { scanned: [] } }, pass));
+    const [row] = semgrepScopeFinding(dir, withExplicitPassResults({ paths: { scanned: [] } }, pass));
     expect(row?.evidence).toContain("vite.config.cts");
     expect(row?.evidence).not.toContain("vite.config.mts");
   }));
@@ -2660,6 +2661,58 @@ describe("runViteConfigExplicitPass (#1628)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+// GitLab #1678: semgrep is faked here; the rule's real reading of the scratch copy is proven by the
+// calibration scan in src/cli/quick-scan.test.ts (exported-list fixture reported once, its twin silent).
+describe("runCrossFileGuardListPass (#1678)", () => {
+  const RULE = "src.scan.rules.semgrep.harvey-jsx-prop-allowlist-admits-type";
+  function tree(plugin: string, body: (dir: string) => void): void {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-cross-file-"));
+    try {
+      writeFileSync(join(dir, "list.tsx"), 'export const FIELD_TYPES = new Set(["text"]);\nexport const C = 1;\n');
+      writeFileSync(join(dir, "plugin.ts"), plugin);
+      body(dir);
+    } finally {
+      semgrepMock.handler = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("re-runs the rule on a scratch copy of the exporter with the synthetic mutation, and reports against the original file", () => tree('import { FIELD_TYPES } from "./list";\nFIELD_TYPES.add("image");\n', (dir) => {
+    let copyText = "";
+    let argv: string[] = [];
+    semgrepMock.handler = (args) => {
+      argv = args;
+      const copy = args.at(-1)!;
+      copyText = readFileSync(copy, "utf8");
+      return JSON.stringify({ results: [
+        { check_id: RULE, path: copy, start: { line: 2, col: 1 } },
+        { check_id: RULE, path: copy, start: { line: 99, col: 1 } },
+        { check_id: "src.scan.rules.semgrep.harvey-other", path: copy, start: { line: 1, col: 1 } },
+      ] });
+    };
+    const pass = runCrossFileGuardListPass(dir);
+    expect(copyText).toContain('FIELD_TYPES.add("__harvey_cross_file_mutation__");');
+    expect(argv).toEqual(expect.arrayContaining(["--x-parmap", "-j", "1"]));
+    expect(pass.results.map((r) => [relative(dir, r.path), r.start?.line])).toEqual([["list.tsx", 2]]);
+    expect(pass.scanned).toEqual([]);
+    // The original is untouched, and a result the directory scan already reported is not doubled.
+    expect(readFileSync(join(dir, "list.tsx"), "utf8")).not.toContain("__harvey_cross_file_mutation__");
+    expect(withExplicitPassResults({ results: [pass.results[0]!] }, pass).results).toHaveLength(1);
+    expect(withExplicitPassResults({ results: [] }, pass).results).toHaveLength(1);
+  }));
+
+  it("does not run semgrep when no importer mutates the exported list", () => tree('import { FIELD_TYPES } from "./list";\nexport const ok = FIELD_TYPES.has("x");\n', (dir) => {
+    semgrepMock.handler = () => { throw new Error("semgrep must not run"); };
+    expect(runCrossFileGuardListPass(dir)).toEqual({ results: [], scanned: [] });
+  }));
+
+  it("adds nothing, and never reads clean from a half-run, when semgrep fails", () => tree('import { FIELD_TYPES } from "./list";\nFIELD_TYPES.add("image");\n', (dir) => {
+    semgrepMock.handler = () => undefined;
+    semgrepMock.outputs.length = 0;
+    expect(runCrossFileGuardListPass(dir)).toEqual({ results: [], scanned: [] });
+  }));
 });
 
 // #1077: MEASURED 2026-07-25 (semgrep 1.164.0) — a file with a syntax error still appears in

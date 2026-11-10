@@ -22,7 +22,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, loadavg, tmpdir } from "node:os";
-import { basename, dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe } from "../fs-walk.js";
 import type { AbsorbedResult, Finding, ProbeIntake, Severity } from "../findings.js";
@@ -66,6 +66,7 @@ import {
   type SemgrepFamilyAssessmentReceipt,
 } from "./semgrep-family-cache.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./guard-vocabulary.js";
+import { crossFileMutatedGuardLists, type GuardListSource } from "./cross-file-guard-lists.js";
 import { canonicalizeSemgrepTime, SEMGREP_TIMEOUT_POLICY, SemgrepTimeoutTelemetryError, type SemgrepFixpointTimeout } from "./semgrep-time.js";
 import type { CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
 
@@ -2253,14 +2254,72 @@ export function runViteConfigExplicitPass(dir: string): { results: SemgrepResult
   };
 }
 
-/** Fold the explicit-target pass into the directory scan's envelope before intake and scope accounting. */
-export function withViteConfigExplicitPass(output: SemgrepOutput, pass: { results: SemgrepResult[]; scanned: string[] }): SemgrepOutput {
-  if (pass.scanned.length === 0 && pass.results.length === 0) return output;
+type ExplicitPass = { results: SemgrepResult[]; scanned: string[] };
+
+/**
+ * Fold an explicit-target pass into the directory scan's envelope before intake and scope accounting.
+ * A result the directory scan already reported (same rule, path and span) is not added a second time.
+ */
+export function withExplicitPassResults(output: SemgrepOutput, pass: ExplicitPass): SemgrepOutput {
+  const key = (result: SemgrepResult): string => [result.check_id, result.path, result.start?.line, result.start?.col].join("\0");
+  const seen = new Set((output.results ?? []).map(key));
+  const added = pass.results.filter((result) => !seen.has(key(result)));
+  if (pass.scanned.length === 0 && added.length === 0) return output;
   return {
     ...output,
-    results: [...(output.results ?? []), ...pass.results],
+    results: [...(output.results ?? []), ...added],
     paths: { ...output.paths, scanned: [...(output.paths?.scanned ?? []), ...pass.scanned] },
   };
+}
+
+// GitLab #1678: a guard list exported by one file and widened by another. Each exporting file is copied
+// to a scratch directory with a synthetic `NAME.add(...)` appended, which is the rule's own "not a fixed
+// list" arm, and the one rule is re-run on the copy. A result that sits inside the original file is
+// reported against the original path; one on the appended line (there are none for this rule, whose sink
+// is the spread) is dropped. The run is single-threaded: the pinned prefix's note on taint losses under
+// parallel workers applies to a taint rule here as it does to the main scan.
+const GUARD_LIST_RULE = "harvey-jsx-prop-allowlist-admits-type";
+const CROSS_FILE_MUTATION_MARKER = "__harvey_cross_file_mutation__";
+const CROSS_FILE_SOURCE_BYTES = 1_000_000;
+
+export function runCrossFileGuardListPass(dir: string): ExplicitPass {
+  const sources: GuardListSource[] = [];
+  for (const file of analysableFiles(dir)) {
+    const stats = statSafe(file);
+    if (!stats?.isFile() || stats.size > CROSS_FILE_SOURCE_BYTES) continue;
+    try {
+      sources.push({ path: relative(dir, file).split(sep).join("/"), text: readFileSync(file, "utf8") });
+    } catch {
+      continue;
+    }
+  }
+  const affected = crossFileMutatedGuardLists(sources);
+  if (affected.size === 0) return { results: [], scanned: [] };
+  const scratch = mkdtempSync(join(tmpdir(), "harvey-cross-file-guard-"));
+  try {
+    const copies = [...affected].map(([path, names], index) => {
+      const copy = join(scratch, String(index), basename(path));
+      mkdirSync(dirname(copy), { recursive: true });
+      const original = sources.find((source) => source.path === path)!.text;
+      writeFileSync(copy, `${original}\n${names.map((name) => `${name}.add("${CROSS_FILE_MUTATION_MARKER}");`).join("\n")}\n`);
+      return { copy, original: join(dir, ...path.split("/")), lines: original.split("\n").length };
+    });
+    const run = execSemgrep([
+      "--x-parmap", "-j", "1", "--config", join(CUSTOM_RULES, "xss.yml"), "--metrics=off",
+      "--disable-version-check", "--disable-nosem", "--timeout", "0", "--json", "--quiet", ...copies.map((entry) => entry.copy),
+    ]);
+    if ("failure" in run) return { results: [], scanned: [] };
+    const parsed = parseEnvelope(run.out);
+    if (parsed.failure) return { results: [], scanned: [] };
+    const results = (parsed.result.results ?? []).flatMap((result) => {
+      const entry = copies.find((candidate) => candidate.copy === result.path);
+      if (!entry || !result.check_id.endsWith(GUARD_LIST_RULE) || (result.start?.line ?? 0) > entry.lines) return [];
+      return [{ ...result, path: entry.original }];
+    });
+    return { results, scanned: [] };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }
 
 // GitLab #1551: the probe's own conservation check, and the receipt the ledger re-checks. `received`

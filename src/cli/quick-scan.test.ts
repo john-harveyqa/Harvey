@@ -156,10 +156,11 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-allowlist-admits-
     }
     // GitLab #1546: the inline-literal loop copy names `type`, so this rule must carry it.
     expect(hit.get("prop-spread-allowlist-input-type-loop-inline.tsx")).toBe(2);
-    // GitLab #1550 MEASURED GAP: a list exported here and mutated by another module reads as fixed.
-    // The corpus row P-OWASP-REACT-PROP-ALLOWLIST-INPUT-TYPE-EXPORTED-LIST carries the falsifier; when
-    // a cross-file mechanism reports it (GitLab #1678), this expectation flips to 1.
-    expect(hit.get("prop-spread-allowlist-input-type-exported-list.tsx")).toBeUndefined();
+    // GitLab #1550 planted a list exported here and mutated by another module (it read as fixed);
+    // GitLab #1678's cross-file pass (runCrossFileGuardListPass) reports it once, and still spares the
+    // twin whose importer only reads the exported list.
+    expect(hit.get("prop-spread-allowlist-input-type-exported-list.tsx")).toBe(1);
+    expect(hit.get("prop-spread-allowlist-input-type-exported-list-unmutated.tsx")).toBeUndefined();
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   // GitLab #1547: object-rest destructuring carries the source's taint, except where the

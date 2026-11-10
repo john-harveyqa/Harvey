@@ -1977,7 +1977,9 @@ rules:
   #    non-null assertion (`L!.add(v)`, `L![i] = v`, `Object.assign(L!, ...)`, `L!?.add(v)`):
   #    Semgrep does not match the bare-name pattern against it (MEASURED 2026-10-23, the round-4
   #    verifier's n01:17,23,29,35 and g02:27 were silent). Semgrep is single-file, so a list this
-  #    file exports and another module mutates is not seen either (GitLab #1550).
+  #    file exports and another module mutates is found by src/scan/cross-file-guard-lists.ts, which
+  #    runCrossFileGuardListPass (src/scan/semgrep.ts) turns into a re-run of this rule on the
+  #    exporting file with a synthetic mutation of that list appended (GitLab #1550, #1678).
   #  - A switch is a fixed list only over string or number literal case labels, or `Obj.Member`
   #    where this file declares Obj as an enum or as an `as const` or Object.freeze'd object of
   #    literals (GitLab #1552): a label read off the request (`case search.get("t"):`), a parameter,
@@ -2102,11 +2104,16 @@ rules:
       the input in both ternary arms, a guard placed inside a try block, and an object literal that
       also holds a nested object or function body. A copy made by any other call (structuredClone(x))
       handed to a helper, and a list stored in an object literal or array declared with let or var,
-      are NOT read either: the exit or list is taken as a constraint. A list that
-      another module mutates is not seen
-      as mutated: Semgrep reads one file
-      at a time, so a guard list that this file exports and a file that imports it mutates
-      (LIST.add("image") there) is still read as fixed here. A constant spread after the caller's
+      are NOT read either: the exit or list is taken as a constraint. Semgrep reads one file at a
+      time, so a guard list that this file exports and another file widens (LIST.add("image") there)
+      is found by a separate pre-scan of the whole scan (GitLab #1678) and read as not fixed: the
+      list is an exported const array or Set, and the other file imports it (under its own name, an
+      import alias or a namespace import) and calls add, push, unshift, splice, fill or copyWithin on
+      it, assigns an index of it, or passes it as the first argument of Object.assign. That
+      pre-scan does NOT follow a list re-exported through a barrel file or loaded with require, one
+      the importing file hands to another function or copies, an import written through a path alias
+      whose tail does not name the exporting file, or a mutation in a file the scan does not
+      contain; the guard it clears there is still read as fixed. A constant spread after the caller's
       object is read as fixed unless this file, after its declaration, does one of these to it: assigns
       or deletes a property or an index (C.p = v, C[k] = v, delete C.p, delete C[k]); copies it into a
       plain variable (x = C, also through a cast, a non-null !, satisfies, || or ?? with C on either
