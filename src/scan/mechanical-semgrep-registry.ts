@@ -17,6 +17,8 @@ import {
   checkPublicDirSensitive,
   declareSemgrepIntake,
   parseSemgrepFindings,
+  runViteConfigExplicitPass,
+  withViteConfigExplicitPass,
   partitionGuardTokenSuppressed,
   partitionMarkerSuppressed,
   runSemgrep,
@@ -74,6 +76,8 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/semgrep-registry-input.ts", exportName: "materializeSemgrepRegistryExecution" },
     { file: "src/scan/semgrep.ts", exportName: "runSemgrep" },
     { file: "src/scan/semgrep.ts", exportName: "runSemgrepPartitioned" },
+    { file: "src/scan/semgrep.ts", exportName: "runViteConfigExplicitPass" },
+    { file: "src/scan/semgrep.ts", exportName: "withViteConfigExplicitPass" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "canonicalizeSemgrepOutput" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "semgrepDiagnosticEvidence" },
     { file: "src/scan/auth-guard-discovery.ts", exportName: "discoverAuthGuards" },
@@ -159,7 +163,10 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
         ...discoverAuthGuards(context.loadedSources.filter((file) => !NON_PRODUCT.test(file.path))),
         ...(authGuards ?? []),
       ];
-      const findingsFor = (raw: typeof semgrep.result): Finding[] => {
+      // GitLab #1628: Semgrep's directory walk skips .mts/.cts, so a Vite config in either is read here.
+      const viteExplicit = runViteConfigExplicitPass(scanDir);
+      const findingsFor = (rawDirectoryScan: typeof semgrep.result): Finding[] => {
+        const raw = withViteConfigExplicitPass(rawDirectoryScan, viteExplicit);
         // runSemgrep/runSemgrepPartitioned already crossed the strict raw binary boundary and
         // intentionally removed raw timeout telemetry. Treat their returned value as canonical;
         // parsing it as raw again rejects the deliberately absent fixpoint_timeouts field.

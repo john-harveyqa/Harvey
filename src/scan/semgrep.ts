@@ -22,7 +22,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, loadavg, tmpdir } from "node:os";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe } from "../fs-walk.js";
 import type { AbsorbedResult, Finding, ProbeIntake, Severity } from "../findings.js";
@@ -2207,17 +2207,60 @@ export function semgrepSuppressionFinding(suppressed: SemgrepResult[], dir: stri
 // surface the same way instead of reading as "scanned and clean".
 const SEMGREP_ANALYSABLE = /\.(js|jsx|mjs|cjs|ts|tsx)$/;
 const SCOPE_SKIP_DIR = /^(node_modules|\.git)$/;
+// GitLab #1628: Semgrep's directory walk does not parse .mts/.cts, but an explicit target with
+// --scan-unknown-extensions is read (MEASURED 2026-11-09, semgrep 1.173.0, .mts and .cts both).
+// A Vite config in either extension is therefore read by `runViteConfigExplicitPass`, and counted
+// in SEM-SCOPE-00 when that pass did not read it.
+const VITE_CONFIG_EXPLICIT = /^vite\.config.*\.[mc]ts$/;
+const VITE_CONFIG_RULE = "harvey-vite-config-env-exposure";
 
 function analysableFiles(dir: string): string[] {
   const out: string[] = [];
   for (const entry of readEntriesSafe(dir).entries) {
     if (entry.isDirectory) {
       if (!SCOPE_SKIP_DIR.test(entry.name)) out.push(...analysableFiles(join(dir, entry.name)));
-    } else if (SEMGREP_ANALYSABLE.test(entry.name)) {
+    } else if (SEMGREP_ANALYSABLE.test(entry.name) || VITE_CONFIG_EXPLICIT.test(entry.name)) {
       out.push(join(dir, entry.name));
     }
   }
   return out;
+}
+
+function viteConfigExplicitTargets(dir: string): string[] {
+  return analysableFiles(dir).filter((file) => VITE_CONFIG_EXPLICIT.test(basename(file)));
+}
+
+/**
+ * Read `vite.config*.mts`/`.cts` through an explicit-target Semgrep run and return only the Vite rule's
+ * results. A failed run adds nothing to `scanned`, so SEM-SCOPE-00 names the files it did not read.
+ */
+export function runViteConfigExplicitPass(dir: string): { results: SemgrepResult[]; scanned: string[] } {
+  const targets = viteConfigExplicitTargets(dir);
+  if (targets.length === 0) return { results: [], scanned: [] };
+  const run = execSemgrep([
+    "--config", join(CUSTOM_RULES, "secrets.yml"), "--scan-unknown-extensions", "--metrics=off",
+    "--disable-version-check", "--disable-nosem", "--timeout", "0", "--json", "--quiet", ...targets,
+  ]);
+  if ("failure" in run) return { results: [], scanned: [] };
+  const parsed = parseEnvelope(run.out);
+  if (parsed.failure) return { results: [], scanned: [] };
+  const scanned = (parsed.result.paths?.scanned ?? []).filter((path) => targets.includes(path));
+  // A file that errored did not complete: leave it out of `scanned` so it is disclosed, not read as clean.
+  const errored = new Set((parsed.result.errors ?? []).flatMap((error) => error.path ? [error.path] : []));
+  return {
+    results: (parsed.result.results ?? []).filter((result) => result.check_id.endsWith(VITE_CONFIG_RULE) && targets.includes(result.path)),
+    scanned: scanned.filter((path) => !errored.has(path)),
+  };
+}
+
+/** Fold the explicit-target pass into the directory scan's envelope before intake and scope accounting. */
+export function withViteConfigExplicitPass(output: SemgrepOutput, pass: { results: SemgrepResult[]; scanned: string[] }): SemgrepOutput {
+  if (pass.scanned.length === 0 && pass.results.length === 0) return output;
+  return {
+    ...output,
+    results: [...(output.results ?? []), ...pass.results],
+    paths: { ...output.paths, scanned: [...(output.paths?.scanned ?? []), ...pass.scanned] },
+  };
 }
 
 // GitLab #1551: the probe's own conservation check, and the receipt the ledger re-checks. `received`

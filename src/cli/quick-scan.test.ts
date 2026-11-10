@@ -397,3 +397,23 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-jsx-prop-spread-injection:
     expect(hit.filter((l) => l.startsWith("prop-spread-allowlist-input-type-loop-inline.tsx"))).toEqual([]);
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
+
+// GitLab #1628 — Semgrep's directory walk skips .mts/.cts, so these configs reach the scan only through
+// runViteConfigExplicitPass. Driven through the real calibration scan: the unit test in
+// src/scan/semgrep.test.ts proves the pass, this proves its result survives intake into the delivered
+// findings (a miss reads as clean).
+describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-vite-config-env-exposure reads .mts and .cts configs (#1628)", () => {
+  it("reports both exposures in a .mts and a .cts config, and stays silent on the .mts benign twin", async () => {
+    const findings = JSON.parse(await calibrationFindings()) as { taxonomy: string; location: string }[];
+    const counts = new Map<string, number>();
+    for (const f of findings.filter((row) => row.taxonomy.includes("vite-config-env-exposure"))) {
+      const file = (f.location.split("/").pop() ?? f.location).replace(/:\d+(:\d+)?$/, "");
+      counts.set(file, (counts.get(file) ?? 0) + 1);
+    }
+    expect(counts.get("vite.config-esm.mts")).toBe(2);
+    expect(counts.get("vite.config-cjs.cts")).toBe(2);
+    expect(counts.get("vite.config-esm-public.mts")).toBeUndefined();
+    // The directory-scan positive is unchanged.
+    expect(counts.get("vite.config.ts")).toBe(2);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+});

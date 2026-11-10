@@ -25,6 +25,8 @@ import {
   runRegistrySnapshotOnFile,
   runSemgrep,
   runSemgrepPartitioned,
+  runViteConfigExplicitPass,
+  withViteConfigExplicitPass,
   semgrepExecutionPlanReceipt,
   semgrepErrorFinding,
   semgrepScopeFinding,
@@ -2581,6 +2583,80 @@ describe("semgrepScopeFinding (#1066)", () => {
 
       expect(semgrepScopeFinding(dir, { paths: { scanned: [join(dir, "app.ts"), join(dir, "vendor", "lib.js")] } })).toEqual([]);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// GitLab #1628: a directory walk never lists .mts/.cts, so the explicit-target pass is the only reader
+// and SEM-SCOPE-00 is the only disclosure of a config it did not read. semgrep is faked in this file;
+// the real binary's reading of these files is proven end to end by the calibration scan in
+// src/cli/quick-scan.test.ts ("reads .mts and .cts configs").
+describe("runViteConfigExplicitPass (#1628)", () => {
+  const RULE = "src.scan.rules.semgrep.harvey-vite-config-env-exposure";
+  function withTree<T>(body: (dir: string) => T): T {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-vite-explicit-"));
+    try {
+      writeFileSync(join(dir, "vite.config.mts"), "x\n");
+      writeFileSync(join(dir, "vite.config.cts"), "x\n");
+      writeFileSync(join(dir, "other.mts"), "x\n");
+      return body(dir);
+    } finally {
+      semgrepMock.handler = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("passes only the .mts/.cts Vite configs as explicit targets, keeps only the Vite rule's results, and clears them from SEM-SCOPE-00", () => withTree((dir) => {
+    let argv: string[] = [];
+    semgrepMock.handler = (args) => {
+      argv = args;
+      return JSON.stringify({
+        results: [
+          { check_id: RULE, path: join(dir, "vite.config.mts"), start: { line: 3 } },
+          { check_id: "src.scan.rules.semgrep.harvey-other-secrets-rule", path: join(dir, "vite.config.cts"), start: { line: 4 } },
+        ],
+        errors: [],
+        paths: { scanned: [join(dir, "vite.config.mts"), join(dir, "vite.config.cts")] },
+      });
+    };
+    const pass = runViteConfigExplicitPass(dir);
+    expect(argv).toContain("--scan-unknown-extensions");
+    expect(argv.slice(argv.indexOf("--quiet") + 1).map((path) => relative(dir, path)).sort()).toEqual(["vite.config.cts", "vite.config.mts"]);
+    expect(pass.results.map((r) => r.check_id)).toEqual([RULE]);
+    const [before] = semgrepScopeFinding(dir, { paths: { scanned: [] } });
+    expect(before?.evidence).toContain("vite.config.mts");
+    expect(before?.evidence).toContain("vite.config.cts");
+    expect(before?.evidence).not.toContain("other.mts");
+    const merged = withViteConfigExplicitPass({ results: [], paths: { scanned: [] } }, pass);
+    expect(merged.results).toHaveLength(1);
+    expect(semgrepScopeFinding(dir, merged)).toEqual([]);
+  }));
+
+  it("leaves a config it could not read to SEM-SCOPE-00: a failed run, or a file that errored, is never read as clean", () => withTree((dir) => {
+    semgrepMock.handler = () => undefined;
+    semgrepMock.outputs.length = 0;
+    expect(runViteConfigExplicitPass(dir)).toEqual({ results: [], scanned: [] });
+    semgrepMock.handler = () => JSON.stringify({
+      results: [],
+      errors: [{ path: join(dir, "vite.config.cts"), type: "SyntaxError" }],
+      paths: { scanned: [join(dir, "vite.config.mts"), join(dir, "vite.config.cts")] },
+    });
+    const pass = runViteConfigExplicitPass(dir);
+    expect(pass.scanned).toEqual([join(dir, "vite.config.mts")]);
+    const [row] = semgrepScopeFinding(dir, withViteConfigExplicitPass({ paths: { scanned: [] } }, pass));
+    expect(row?.evidence).toContain("vite.config.cts");
+    expect(row?.evidence).not.toContain("vite.config.mts");
+  }));
+
+  it("does not spawn semgrep when the tree has no .mts/.cts Vite config", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-vite-explicit-none-"));
+    try {
+      writeFileSync(join(dir, "vite.config.ts"), "x\n");
+      semgrepMock.handler = () => { throw new Error("semgrep must not run"); };
+      expect(runViteConfigExplicitPass(dir)).toEqual({ results: [], scanned: [] });
+    } finally {
+      semgrepMock.handler = undefined;
       rmSync(dir, { recursive: true, force: true });
     }
   });
