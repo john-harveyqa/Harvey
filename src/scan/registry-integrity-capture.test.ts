@@ -3,7 +3,7 @@ import type { OsvScanResult } from "./dependencies.js";
 import { RegistryIntegrityAbort, type RegistryIntegritySource } from "./registry-integrity.js";
 import { captureRegistryIntegrityFromAdvisoryPayload } from "./registry-integrity-capture.js";
 
-// GitLab #1399/#1556: a capture for a pin whose tree cannot be fetched is built from the advisory
+// GitLab #1399/#1556: a capture for a pin whose tree is not fetchable is built from the advisory
 // payload's package list. No test here touches the network: the registry is a parameter.
 function registry(answers: Record<string, string | null | Error>): RegistryIntegritySource & { asked: string[] } {
   const asked: string[] = [];

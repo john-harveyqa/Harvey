@@ -53,11 +53,11 @@ function osvNpmIdentities(result: OsvScanResult): string[] {
 }
 
 /**
- * GitLab #1556 fallback for a pin whose tree cannot be fetched (GitLab #1399): ask the registry about
+ * GitLab #1556 fallback for a pin whose tree is not fetchable (GitLab #1399): ask the registry about
  * every npm name@version a committed advisory payload lists, instead of the lockfile's integrity-bearing
  * entries. It is a superset of what a clone-built capture holds (git and tarball dependencies have no
- * integrity hash, so the registry answers null for them), which cannot make a replay abort for want of an
- * answer; it cannot show whether a lockfile's own hashes match, so the caller records where it came from.
+ * integrity hash, so the registry answers null for them), which never makes a replay abort for want of an
+ * answer; it does not show whether a lockfile's own hashes match, so the caller records where it came from.
  */
 export async function captureRegistryIntegrityFromAdvisoryPayload(
   result: OsvScanResult,

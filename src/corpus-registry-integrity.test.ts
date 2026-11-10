@@ -25,7 +25,7 @@ const PIN = "a".repeat(40);
 // MEASURED 2026-11-10 (GitLab #1399, operator ruling 2026-11-10): the two pins' repositories under the
 // suspended jharvieux GitHub account answer "Your account is suspended" and their original upstreams
 // (flori-ai-kr/web, joshcoolman/effective) answer HTTP 404 to an anonymous request, with no
-// Software Heritage origin and no Wayback snapshot, so the pinned trees cannot be fetched. Their
+// Software Heritage origin and no Wayback snapshot, so neither pinned tree is fetchable. Their
 // captures are built from the committed advisory payload's name@version list, and the manifest says
 // so (`derivedFrom`). Falsifier for the blocker: `tools/corpus-pin-fetch-falsifier.sh <owner/repo> <pin>`
 // exits 0 once a pin is fetchable again; recapture that target from its clone (no flag), which drops

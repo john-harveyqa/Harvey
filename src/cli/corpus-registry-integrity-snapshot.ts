@@ -26,7 +26,7 @@ import { loadCorpusAdvisorySnapshot } from "../corpus-advisory-snapshot.js";
 assertKnownFlags(["--target", "--out", "--from-advisory-payload"]);
 const outDir = arg("--out") ?? CORPUS_REGISTRY_INTEGRITY_DIR;
 const onlyTarget = arg("--target");
-// GitLab #1399/#1556: for a pin whose tree cannot be fetched, build the capture from the committed
+// GitLab #1399/#1556: for a pin whose tree is not fetchable, build the capture from the committed
 // advisory payload's name@version list. One named target only, so it is never the default for a
 // reachable pin, and the manifest entry says it was built this way.
 const fromAdvisoryPayload = process.argv.includes("--from-advisory-payload");
