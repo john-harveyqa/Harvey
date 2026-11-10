@@ -1,6 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // GitLab #410: /api/scan emails this file as an attachment, so it has to be inside that
+  // function's bundle and not only in the static output. Naming it here means packaging does not
+  // rest on the file tracer recognising how boundaries.ts builds the path.
+  // assert-sample-pdf-bundle.mjs fails the build when the traced bundle lacks it.
+  outputFileTracingIncludes: { "/api/scan": ["./public/harvey-sample-report.pdf"] },
   webpack(config) {
     // Root scanner modules use Node ESM's emitted `.js` specifiers while their checked-in
     // sources are TypeScript. Keep the real JavaScript extension as the fallback so the same
