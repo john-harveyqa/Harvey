@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import ts from "typescript";
@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { inspectCorpusDependencyInputs, prepareCorpusDependencies, releaseCorpusDependencies, type DependencyPreparationResult } from "./corpus-dependency-preparation.js";
 import { runCorpusScanner } from "./corpus-scanner-runner.js";
-import { readNamesSafe } from "./fs-walk.js";
+import { readNamesSafe, readRecursiveSafe } from "./fs-walk.js";
 import type { CorpusInstallationPolicy } from "./scan/external-corpus.js";
 
 // Execute both shipping propagation boundaries without starting unrelated corpus scanners.
@@ -268,7 +268,7 @@ process.argv = [process.execPath, entry, ...process.argv.slice(3)]; require(entr
   // rewrite itself before pnpm fails on the checksum (MEASURED 2026-10-30, GitLab #1650).
   it("refuses an operator install whose pnpmfile setting names an absent file Node resolves elsewhere, leaving the target unmodified (#1650)", async () => {
     const f = fixture("install-extres-rewrite", { "pnpm-workspace.yaml": "pnpmfile: hooks/x.cjs\n", "hooks/x.cjs.js": ORIGINAL_CJS });
-    const tree = () => Object.fromEntries(readdirSync(f.targetDir, { recursive: true, encoding: "utf8" }).sort().map((path) => [path, lstatSync(join(f.targetDir, path)).isFile() ? readFileSync(join(f.targetDir, path), "utf8") : "directory"]));
+    const tree = () => Object.fromEntries(readRecursiveSafe(f.targetDir).sort().map((path) => [path, lstatSync(join(f.targetDir, path)).isFile() ? readFileSync(join(f.targetDir, path), "utf8") : "directory"]));
     const before = tree();
     const result = await prepareCorpusDependencies({ ...f, installationPolicy: f.policy }); preparations.push(result);
     expect(tree()).toEqual(before);

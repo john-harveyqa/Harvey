@@ -183,7 +183,7 @@ interface PnpmfileShape {
 
 const MODULE_EXTENSION = /\.(?:[cm]?js|json)$/;
 
-/** Why a normalised target-relative module path cannot be held as an install input, else undefined. */
+/** Why a normalised target-relative module path is not holdable as an install input, else undefined. */
 function heldPathProblem(root: string, path: string, skip: SkipMatcher): string | undefined {
   if (path === "." || path === ".." || path.startsWith("../")) return "resolves outside the target";
   let dir = root;
@@ -1234,7 +1234,7 @@ export async function prepareCorpusDependencies(options: DependencyPreparationOp
           throw new Error(`target pnpmfile settings or imports name code no install-input snapshot can hold: ${pnpmfiles.uncovered.join("; ")}`);
         }
         if ([...pnpmfiles.configured].every((path) => snapshot!.pnpmfiles.has(path))) {
-          if (pnpmfiles.unread.length > 0) throw new Error(`target pnpmfile modules were held but not captured, so their imports cannot be followed: ${pnpmfiles.unread.join(", ")}`);
+          if (pnpmfiles.unread.length > 0) throw new Error(`target pnpmfile modules were held but not captured, so their imports are not followed: ${pnpmfiles.unread.join(", ")}`);
           break;
         }
         snapshot.pnpmfiles = pnpmfiles.configured;
