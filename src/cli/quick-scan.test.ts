@@ -10,6 +10,10 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { buildHtml } from "../../report-template/render.mjs";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { validateFindings, type Finding } from "../findings.js";
+import { toSarif } from "../sarif.js";
 import { CALIBRATION, CLI, MECHANICAL_BINARIES_PRESENT, QUICK_SCAN_TEST_TIMEOUT_MS, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
 const { dirs, run, cleanup } = createQuickScanTestHarness();
@@ -416,5 +420,34 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("harvey-vite-config-env-exposure r
     expect(counts.get("vite.config-esm-public.mts")).toBeUndefined();
     // The directory-scan positive is unchanged.
     expect(counts.get("vite.config.ts")).toBe(2);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+});
+
+// GitLab #1708 — the seam: Semgrep's own scan of the calibration tree, through the shipping probe, to the
+// validated, rendered and SARIF deliverables. A trace dropped anywhere between fails here.
+describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("Semgrep taint trace and source snippet reach the delivered report (#1708)", () => {
+  it("carries a taint-mode finding's trace and excerpt from the real scan into the report HTML, the SARIF and a validated document", async () => {
+    const findings = JSON.parse(await calibrationFindings()) as Finding[];
+    const hit = findings.find((f) => f.taxonomy.endsWith("harvey-lib-code-injection") && f.location.endsWith("request-formdata-eval.ts:3"));
+    expect(hit?.taintTrace).toEqual({
+      source: { line: 1, text: "export async function evaluateRequestForm(request: Request) {" },
+      intermediates: [{ line: 2, text: "const formData = await request.formData();" }],
+      sink: { line: 3, text: expect.stringContaining("eval(") },
+    });
+    expect(hit?.sourceSnippet).toMatchObject({ highlight: 3 });
+    // Every taint-mode finding carries a snippet; a registry or pattern rule never carries a trace.
+    expect(findings.filter((f) => f.taintTrace && !f.sourceSnippet)).toEqual([]);
+    // The whole scan, not the one row: conservation (GitLab #1551) recounts every carrier of the probe's batch.
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, findings, {
+      client: "Taint trace seam", subtitle: "Client report", date: "2026-11-09", commit: "abc1234", auditor: "Harvey", confidential: true, overallHealth: 0,
+      tenantIsolation: "Not assessed", authModel: "Not assessed", headline: "Trace", scope: "calibration", methodology: "real scan to report", outOfScope: "none",
+    }, [], {});
+    expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
+    const html = buildHtml(document);
+    expect(html).toContain("Taint trace");
+    expect(html).toContain("const formData = await request.formData();");
+    const sarif = JSON.stringify(toSarif(document.findings, { coverage: [] }, {}));
+    expect(sarif).toContain("codeFlows");
+    expect(sarif).toContain("intermediate: const formData = await request.formData();");
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });

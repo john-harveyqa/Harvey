@@ -25,7 +25,7 @@ import { availableParallelism, loadavg, tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe } from "../fs-walk.js";
-import type { AbsorbedResult, Finding, ProbeIntake, Severity } from "../findings.js";
+import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, TaintTrace } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
@@ -74,6 +74,7 @@ import type { CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
 // The whole custom-rule directory is loaded as one --config; each security batch adds its own
 // `<batch>.yml` here (no shared file → conflict-free parallel batches).
 const CUSTOM_RULES = new URL("./rules/semgrep/", import.meta.url).pathname;
+export const semgrepCustomRulesDir = (): string => CUSTOM_RULES;
 
 // The maintained registry packs every real engagement scan fetches (runSemgrep below).
 export const REGISTRY_PACKS = ["p/typescript", "p/react", "p/nextjs", "p/owasp-top-ten", "p/secrets", "p/security-audit"] as const;
@@ -429,6 +430,9 @@ export function materializeRegistryPacks(cacheDir: string, mode: "refresh" | "re
 export interface SemgrepResult {
   check_id: string;
   path: string;
+  // GitLab #1708: Harvey-side evidence attached AFTER the scan by src/scan/semgrep-evidence.ts. Never part of
+  // Semgrep's own envelope, so the strict raw-output boundary does not see it.
+  harvey?: { taintTrace?: TaintTrace; sourceSnippet?: SourceSnippet };
   // col/offset (#1517): foldSubsumedResults keys on the matched span, not the line. offset is a
   // UTF-8 byte offset into the file.
   start?: { line?: number; col?: number; offset?: number };
@@ -769,7 +773,12 @@ export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
       owasp: strList(meta?.owasp),
       references,
     });
-    return absorbedHere ? { ...finding, absorbed: absorbedHere } : finding;
+    const withEvidence: Finding = {
+      ...finding,
+      ...(r.harvey?.taintTrace ? { taintTrace: r.harvey.taintTrace } : {}),
+      ...(r.harvey?.sourceSnippet ? { sourceSnippet: r.harvey.sourceSnippet } : {}),
+    };
+    return absorbedHere ? { ...withEvidence, absorbed: absorbedHere } : withEvidence;
   });
 }
 
