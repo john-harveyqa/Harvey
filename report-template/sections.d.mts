@@ -8,7 +8,7 @@ import type { ReadinessConservationLedger } from "../src/readiness-conservation.
 import type { ReadinessBuiltBundleDocumentV1 } from "../src/audit-built-bundle-evidence.js";
 import type { BuiltBundlePopulationNameV1 } from "../src/audit-built-bundle-delivery.js";
 import type { JourneyCoverageV1 } from "../src/journey-grade-schema.js";
-import type { JourneyCoverageLedger } from "../src/journey-coverage-delivery.js";
+import type { journeyCoverageLedger } from "../src/journey-coverage-delivery.js";
 
 export declare const DRAFT_NOTICE: string;
 export declare const DRAFT_TERMS: [string, string][];
@@ -21,7 +21,7 @@ export declare function testQualityBlock(data: FindingsDocument): string;
 export declare function journeyCoverageSection(coverage: JourneyCoverageV1 | undefined, ledger: CoverageRow[] | undefined): string;
 export declare function reconcileJourneyCoverageHtml(coverage: JourneyCoverageV1 | undefined, ledger: CoverageRow[] | undefined, html: string): {
   ok: boolean;
-  ledger: JourneyCoverageLedger | null;
+  ledger: ReturnType<typeof journeyCoverageLedger> | null;
   errors: string[];
 };
 export declare function derivedScopeLimits(coverage: CoverageRow[] | undefined): string;

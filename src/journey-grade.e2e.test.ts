@@ -5,19 +5,20 @@
 // production grade-journeys entry point converts the bytes that run wrote, the real M8 probe reads
 // that grade through runAudit, the assembler builds the engagement document and the renderer builds
 // the report. The receipt is the conservation ledger at each of the two delivery seams.
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { reconcileJourneyCoverageHtml } from "../report-template/sections.mjs";
-import { journeyScratch, materializeJourneyFixture, removeJourneyScratch } from "./__tests__/journey-grade-fixtures.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { main as gradeJourneysCli } from "./cli/grade-journeys.js";
 import { main as runJourneys } from "./cli/run-journeys.js";
 import { validateFindings, type ReportMeta } from "./findings.js";
+import { readEntriesSafe } from "./fs-walk.js";
 import { journeyCoverageAssemblyLedger } from "./journey-coverage-delivery.js";
 import { parseJourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
@@ -31,7 +32,29 @@ const meta: ReportMeta = {
   tenantIsolation: "Verified", authModel: "Supabase", headline: "Partial audit", scope: "the app repo at abc1234", methodology: "ten modules", outOfScope: "infrastructure",
 };
 
-afterAll(removeJourneyScratch);
+const temporary: string[] = [];
+afterAll(() => { for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+function scratch(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), `harvey-journey-grade-e2e-${prefix}-`));
+  temporary.push(dir);
+  return dir;
+}
+
+/** Copy a fixture, restore its real file names and give it this repository's installed Playwright. */
+function materialize(fixture: string): string {
+  const dir = scratch(fixture);
+  cpSync(join(REPO_ROOT, "src", "__fixtures__", "journey-run", fixture), dir, { recursive: true });
+  const walk = (directory: string): void => {
+    for (const entry of readEntriesSafe(directory).entries) {
+      if (entry.isDirectory) walk(entry.path);
+      else if (entry.name.endsWith(".txt")) renameSync(entry.path, entry.path.slice(0, -4));
+    }
+  };
+  walk(dir);
+  symlinkSync(join(REPO_ROOT, "node_modules"), join(dir, "node_modules"), "dir");
+  return dir;
+}
 
 async function quietly<T>(run: () => Promise<T>): Promise<T> {
   const original = console.error;
@@ -41,9 +64,8 @@ async function quietly<T>(run: () => Promise<T>): Promise<T> {
 
 describe("journey grade — real runner to rendered report (GitLab #1160 criterion 8)", () => {
   it("failing fixture: the executed run's verdicts reach the report with their status, reason and evidence, and both ledgers balance", async () => {
-    const target = materializeJourneyFixture("failing");
-    symlinkSync(join(REPO_ROOT, "node_modules"), join(target, "node_modules"), "dir");
-    const work = journeyScratch("receipt");
+    const target = materialize("failing");
+    const work = scratch("receipt");
     const runDir = join(work, "run");
     const gradePath = join(work, "journey-grade.json");
 

@@ -125,7 +125,7 @@ import {
 import { discloseReadinessSetupFailure, executeBoundReadinessPlan, parseReadinessAuthorizations } from "../audit-readiness-run.js";
 import { captureSourceSentinel, type SourceSentinelV1 } from "../disposable-target.js";
 import { baselineLedger, conservationLedger, formatBaselineLedger, formatLedger } from "../conservation-ledger.js";
-import { journeyCoverageAssemblyLedger } from "../journey-coverage-delivery.js";
+import { journeyCoverageAssemblyLedger, planJourneyCoverageDelivery } from "../journey-coverage-delivery.js";
 import { buildExecutionPlan, formatExecutionPlan } from "../audit-plan.js";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage } from "../audit-coverage.js";
 import { applyBaseline } from "../audit-diff.js";
@@ -714,6 +714,10 @@ if (findingsOut || sarifOut) {
     process.exit(1);
   }
   console.log(`JOURNEY LEDGER PASS — ${Object.entries(journeyLedger.populations).map(([name, count]) => `${name} ${count.delivered}/${count.produced}`).join(", ")}${journeyCoverage?.state === "not-assessed" ? ` (journey tier not assessed: ${journeyCoverage.reasonCode})` : ""}`);
+  if (doc.journeyCoverage?.state === "graded") {
+    const plan = planJourneyCoverageDelivery(doc.journeyCoverage);
+    console.log(`Journey Coverage report rows: ${doc.journeyCoverage.journeys.length} client-confirmed journey(s), ${plan.confirmed.length + plan.candidates.length} test(s) listed row by row, ${plan.dispositions.length} further unconfirmed candidate(s) counted in ${plan.rollups.length} group(s); journey tier ${doc.journeyCoverage.tier.execution}`);
+  }
 
   // Compare full documents so provenance can distinguish source changes from checkpoints,
   // changed tools/scope and unknown evidence before reporting new or resolved findings.

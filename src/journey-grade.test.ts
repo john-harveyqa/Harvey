@@ -1,34 +1,102 @@
-// M8 Journey Coverage grading (GitLab #1160): the converter, its controls and its tier verdict.
-// The delivery seam (document, report, conservation) is journey-coverage-delivery.test.ts; the
-// executed-run receipt is journey-grade.e2e.test.ts.
+// M8 Journey Coverage grading (GitLab #1160): the converter and its controls, the tier verdict and
+// its effect on the real M8 probe, and the delivery seam from the probe to the rendered report.
+//
+// Every artifact here starts from the production seams: real discovery over a Harvey-owned fixture
+// and the real runner in its plan-only mode, which starts no target process. `withVerdicts` then
+// rewrites named test rows to an executed state and recomputes the artifact's own arithmetic, so a
+// status mapping can be driven row by row; journey-grade.e2e.test.ts covers the same path from a
+// run that executed.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { journeyScratch, materializeJourneyFixture, planOnlyJourneyRun, removeJourneyScratch, withVerdicts, type JourneyRunFixture } from "./__tests__/journey-grade-fixtures.js";
+import { buildHtml } from "../report-template/render.mjs";
+import { journeyCoverageSection, reconcileJourneyCoverageHtml } from "../report-template/sections.mjs";
+import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { detectTestIntentFindings } from "./detectors/test-intent.js";
-import type { Finding } from "./findings.js";
-import { JOURNEY_GRADE_STATUSES, JOURNEY_QUALITY_DIMENSIONS, JOURNEY_QUALITY_OWNERSHIP, WEAK_ASSERTION_TAXONOMIES, journeyCoverageNotAssessed, validateJourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
+import { validateFindings, type Finding, type FindingsDocument, type ReportMeta } from "./findings.js";
+import { readEntriesSafe } from "./fs-walk.js";
+import { JOURNEY_CANDIDATE_ROW_CAP, JOURNEY_COVERAGE_POPULATIONS, journeyCoverageAssemblyLedger, journeyCoverageJson, journeyCoverageLedger, journeyCoveragePopulations, journeyCoverageUnit, planJourneyCoverageDelivery } from "./journey-coverage-delivery.js";
+import { discoverJourneyInventory } from "./journey-discovery.js";
+import { JOURNEY_GRADE_STATUSES, JOURNEY_QUALITY_DIMENSIONS, JOURNEY_QUALITY_OWNERSHIP, WEAK_ASSERTION_TAXONOMIES, journeyCoverageNotAssessed, validateJourneyCoverageV1, type JourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
 import { JourneyGradeInputError, gradeJourneys, journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
-import { sha256Text } from "./journey-run-schema.js";
+import { executeJourneyRun } from "./journey-run.js";
+import { emptyEvidence, emptyHealthCounts, sha256Text, validateJourneyRunArtifactV1, type JourneyHealthEvidence, type JourneyHealthState, type JourneyRunArtifactV1, type JourneyRunReason } from "./journey-run-schema.js";
+import { serializeJourneyInventoryV1, type JourneyInventoryV1 } from "./journey-schema.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const temporary: string[] = [];
 
-let failing: JourneyRunFixture;
-let multi: JourneyRunFixture;
-let empty: JourneyRunFixture;
+function scratch(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), `harvey-journey-grade-${prefix}-`));
+  temporary.push(dir);
+  return dir;
+}
 
-beforeAll(async () => {
-  failing = await planOnlyJourneyRun(materializeJourneyFixture("failing"));
-  multi = await planOnlyJourneyRun(materializeJourneyFixture("multi-project"));
-  const bare = journeyScratch("no-suite");
-  writeFileSync(join(bare, "package.json"), `${JSON.stringify({ name: "no-e2e", private: true })}\n`);
-  empty = await planOnlyJourneyRun(bare);
-});
-afterAll(removeJourneyScratch);
+/** Copy a fixture and restore its real file names; the tree keeps `.txt` suffixes so this repo's own tooling ignores it. */
+function materialize(fixture: string): string {
+  const dir = scratch(fixture);
+  cpSync(join(REPO_ROOT, "src", "__fixtures__", "journey-run", fixture), dir, { recursive: true });
+  const walk = (directory: string): void => {
+    for (const entry of readEntriesSafe(directory).entries) {
+      if (entry.isDirectory) walk(entry.path);
+      else if (entry.name.endsWith(".txt")) renameSync(entry.path, entry.path.slice(0, -4));
+    }
+  };
+  walk(dir);
+  return dir;
+}
 
-const grade = (fixture: JourneyRunFixture, extra: { confirmationText?: string; testIntentText?: string } = {}): JourneyGradeV1 =>
+interface RunFixture { inventory: JourneyInventoryV1; inventoryText: string; run: JourneyRunArtifactV1; runText: string }
+
+/** Real discovery plus the real runner with no authorization: every suite is planned and none is started. */
+async function planOnly(target: string): Promise<RunFixture> {
+  const inventory = discoverJourneyInventory(target);
+  const inventoryText = serializeJourneyInventoryV1(inventory);
+  const { artifact } = await executeJourneyRun({ inventory, inventoryText, root: target, outDir: scratch("run"), authorization: { status: "absent" }, environment: {}, repeatEach: 1, timeoutMs: 5_000 });
+  return { inventory, inventoryText, run: artifact, runText: `${JSON.stringify(artifact, null, 2)}\n` };
+}
+
+interface Verdict { health: JourneyHealthState; evidence?: Partial<JourneyHealthEvidence>; reason?: JourneyRunReason }
+
+/** Rewrite the named test rows, recompute the summary and conservation blocks, and hold the result to the runner's own validator. */
+function withVerdicts(fixture: RunFixture, verdicts: Readonly<Record<string, Verdict>>): RunFixture {
+  const run = structuredClone(fixture.run);
+  for (const row of run.tests) {
+    const verdict = verdicts[row.id];
+    if (!verdict) continue;
+    const executed = verdict.health === "passing" || verdict.health === "failing" || verdict.health === "flaky";
+    row.health = verdict.health;
+    row.reason = executed ? null : verdict.reason ?? row.reason;
+    row.evidence = executed
+      ? { ...emptyEvidence(), denominator: 1, passed: verdict.health === "passing" ? 1 : 0, failed: verdict.health === "failing" ? 1 : 0, mechanism: "single-run", ...verdict.evidence }
+      : { ...emptyEvidence(), ...verdict.evidence };
+  }
+  const counts = emptyHealthCounts();
+  for (const row of run.tests) counts[row.health] += 1;
+  run.summary.tests = counts;
+  run.conservation.tests.bound = run.tests.filter((row) => row.taskId !== null && row.reason?.reasonCode !== "not-observed" && (row.health === "passing" || row.health === "failing" || row.health === "flaky")).length;
+  run.conservation.tests.notObserved = run.tests.filter((row) => row.reason?.reasonCode === "not-observed").length;
+  const problems = validateJourneyRunArtifactV1(run, fixture.inventory);
+  if (problems.length > 0) throw new Error(`withVerdicts produced an artifact the runner's validator refuses:\n${problems.join("\n")}`);
+  return { ...fixture, run, runText: `${JSON.stringify(run, null, 2)}\n` };
+}
+
+/** The run a real execution leaves behind when every test reached a verdict: the grant bound and the task settled. */
+function settled(fixture: RunFixture): RunFixture {
+  const run = structuredClone(fixture.run);
+  run.authorization = { status: "bound", sha256: "c".repeat(64), taskAuthorizations: 1, admittedOrigins: 0, approvedEnvNames: [] };
+  run.tasks[0]!.healthReason = null;
+  run.tasks[0]!.health = "failing";
+  return { ...fixture, run, runText: JSON.stringify(run) };
+}
+
+const grade = (fixture: RunFixture, extra: { confirmationText?: string; testIntentText?: string } = {}): JourneyGradeV1 =>
   gradeJourneys({ inventoryText: fixture.inventoryText, runText: fixture.runText, ...extra });
 
 const refusal = (run: () => unknown): string[] => {
@@ -39,11 +107,53 @@ const refusal = (run: () => unknown): string[] => {
   return [];
 };
 
-const confirmation = (fixture: JourneyRunFixture, journeys: { id: string; title: string; testIds: string[] }[], over: Record<string, unknown> = {}): string =>
+const confirmation = (fixture: RunFixture, journeys: { id: string; title: string; testIds: string[] }[], over: Record<string, unknown> = {}): string =>
   JSON.stringify({ schemaVersion: 1, kind: "harvey-journey-confirmation", inventorySha256: sha256Text(fixture.inventoryText), confirmedBy: "Dana Ortiz, Head of Product", confirmedAt: "2026-11-09T15:00:00.000Z", source: "signed journey worksheet, engagement kickoff", journeys, ...over });
 
 const weakFinding = (location: string, taxonomy = "M8 — Snapshot-only test", id = "M8-07"): Finding =>
   ({ id, title: "weak", severity: "Medium", confidence: "Likely", category: "Test quality", taxonomy, location, status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 4, safety: 5 });
+
+const meta: ReportMeta = {
+  client: "Acme", subtitle: "Q4 audit", date: "2026-11-10", commit: "abc1234", auditor: "Harvey", confidential: true, overallHealth: 7,
+  tenantIsolation: "Verified", authModel: "Supabase", headline: "Partial audit", scope: "the app repo at abc1234", methodology: "ten modules", outOfScope: "infrastructure",
+};
+const env = { connected: false, dynamic: false, llm: false };
+const recorded: ModuleCoverage[] = [{ module: "M8", status: "partial", detail: "pnpm mutation-scan /target [examined 42 source files]", reason: "journey tier partial" }];
+const assemble = (coverage?: JourneyCoverageV1): FindingsDocument =>
+  assembleEngagementDocument(recorded, env, [], meta, undefined, undefined, undefined, undefined, undefined, undefined, coverage);
+const section = (html: string): string => /<section class="journey-coverage"[\s\S]*?<\/section>/.exec(html)![0];
+const reconcile = (coverage: JourneyCoverageV1 | undefined, html: string) => reconcileJourneyCoverageHtml(coverage, assemble(coverage).coverage, html);
+const escaped = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+let failing: RunFixture;
+let multi: RunFixture;
+let empty: RunFixture;
+/** Two client-confirmed journeys over the failing fixture: one mapped to a failing test, one mapped to nothing. */
+let confirmed: JourneyGradeV1;
+/** Thirty unconfirmed candidates, three of them failing: more than the report lists row by row. */
+let many: JourneyGradeV1;
+
+beforeAll(async () => {
+  failing = await planOnly(materialize("failing"));
+  multi = await planOnly(materialize("multi-project"));
+  const bare = scratch("no-suite");
+  writeFileSync(join(bare, "package.json"), `${JSON.stringify({ name: "no-e2e", private: true })}\n`);
+  empty = await planOnly(bare);
+
+  const [first, second] = failing.inventory.tests;
+  const executed = withVerdicts(failing, { [first!.id]: { health: "failing" }, [second!.id]: { health: "passing" } });
+  confirmed = grade(executed, { testIntentText: "[]", confirmationText: confirmation(executed, [{ id: "checkout", title: "Checkout", testIds: [first!.id] }, { id: "refund", title: "Refund an order", testIds: [] }]) });
+
+  const wideTarget = scratch("many");
+  mkdirSync(join(wideTarget, "e2e"), { recursive: true });
+  writeFileSync(join(wideTarget, "package.json"), `${JSON.stringify({ name: "many", private: true, scripts: { "test:e2e": "playwright test" }, devDependencies: { "@playwright/test": "1.61.1" } })}\n`);
+  writeFileSync(join(wideTarget, "package-lock.json"), `${JSON.stringify({ name: "many", lockfileVersion: 3, requires: true, packages: {} })}\n`);
+  writeFileSync(join(wideTarget, "playwright.config.ts"), "import { defineConfig } from '@playwright/test';\nexport default defineConfig({ testDir: './e2e' });\n");
+  writeFileSync(join(wideTarget, "e2e", "many.spec.ts"), `import { test, expect } from '@playwright/test';\n${Array.from({ length: 30 }, (_, index) => `test('case ${String(index).padStart(2, "0")}', () => { expect(${index}).toBe(${index}); });`).join("\n")}\n`);
+  const wide = await planOnly(wideTarget);
+  many = grade(withVerdicts(wide, Object.fromEntries(wide.inventory.tests.slice(-3).map((test) => [test.id, { health: "failing" as const }]))));
+});
+afterAll(() => { for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 describe("conversion conserves the discovery and run populations (#1160 criterion 1)", () => {
   it("closes every inventory suite, project and test, every run task and every blocker on exactly one graded row", () => {
@@ -257,7 +367,7 @@ describe("journey evidence links to the owning producer instead of redefining it
   });
 
   it("links the real test-intent detector's output for a real discovered test, and the detector stays silent where the grader says it does", async () => {
-    const target = journeyScratch("weak");
+    const target = scratch("weak");
     const spec = (importLine: string): string => `${importLine}\n\ntest('checkout completes', async ({ page }) => {\n  await page.goto('/checkout');\n});\n`;
     mkdirSync(join(target, "e2e"), { recursive: true });
     writeFileSync(join(target, "package.json"), `${JSON.stringify({ name: "weak", private: true, scripts: { "test:e2e": "playwright test" }, devDependencies: { "@playwright/test": "1.61.1" } })}\n`);
@@ -265,7 +375,7 @@ describe("journey evidence links to the owning producer instead of redefining it
     // The spec takes `test` from a local fixtures module, the shape the assertion-free class does evaluate.
     writeFileSync(join(target, "e2e", "fixtures.ts"), "export { test, expect } from '@playwright/test';\n");
     writeFileSync(join(target, "e2e", "checkout.spec.ts"), spec("import { test } from './fixtures';"));
-    const fixture = await planOnlyJourneyRun(target);
+    const fixture = await planOnly(target);
     const [test] = fixture.inventory.tests;
     expect(test, "discovery lists the spec's one test").toBeDefined();
     const path = "e2e/checkout.spec.ts";
@@ -290,15 +400,15 @@ describe("journey evidence links to the owning producer instead of redefining it
       catch (error) { return (error as { status: number }).status; }
     };
     expect(exit(REPO_ROOT)).toBe(1);
-    const owned = journeyScratch("owned");
+    const owned = scratch("owned");
     mkdirSync(join(owned, "src"));
     writeFileSync(join(owned, "src", "journey-grade-schema.ts"), readFileSync(join(REPO_ROOT, "src", "journey-grade-schema.ts"), "utf8").replace('"fixed-waits": { owner: "unowned"', '"fixed-waits": { owner: "journey source reader"'));
     expect(exit(owned)).toBe(0);
-    const unchanged = journeyScratch("unchanged");
+    const unchanged = scratch("unchanged");
     mkdirSync(join(unchanged, "src"));
     copyFileSync(join(REPO_ROOT, "src", "journey-grade-schema.ts"), join(unchanged, "src", "journey-grade-schema.ts"));
     expect(exit(unchanged)).toBe(1);
-    expect(exit(journeyScratch("missing"))).toBe(127);
+    expect(exit(scratch("missing"))).toBe(127);
   });
 });
 
@@ -318,13 +428,7 @@ describe("the journey tier's verdict feeds M8's degradation (#1160 criterion 4)"
 
   it("a run where every test reached a verdict is complete and adds nothing to M8, failing tests included", () => {
     const [first, second] = failing.inventory.tests;
-    const fixture = withVerdicts(failing, { [first!.id]: { health: "passing" }, [second!.id]: { health: "failing" } });
-    // Bind the authorization and settle the task, as a run that executed would: the blockers are the plan-only run's.
-    const run = structuredClone(fixture.run);
-    run.authorization = { status: "bound", sha256: "c".repeat(64), taskAuthorizations: 1, admittedOrigins: 0, approvedEnvNames: [] };
-    run.tasks[0]!.healthReason = null;
-    run.tasks[0]!.health = "failing";
-    const graded = gradeJourneys({ inventoryText: fixture.inventoryText, runText: JSON.stringify(run) });
+    const graded = grade(settled(withVerdicts(failing, { [first!.id]: { health: "passing" }, [second!.id]: { health: "failing" } })));
     expect(graded.blockers.filter((row) => row.degradesTier)).toEqual([]);
     expect(graded.tier).toMatchObject({ execution: "complete", reasons: [] });
     expect(journeyTierVerdict(graded)).toEqual({ scope: "journey tier graded 2 discovered end-to-end test(s) in 1 suite(s), 2 with a run verdict" });
@@ -349,6 +453,13 @@ describe("the journey tier's verdict feeds M8's degradation (#1160 criterion 4)"
     expect(journeyTierVerdict(graded)).toEqual({ scope: `journey tier examined ${empty.inventory.summary.workspaces} workspace(s) and discovered no end-to-end suite` });
   });
 
+  it("the committed clean-run grade other probe doubles read is what the grader produces for an empty package", () => {
+    const committed = JSON.parse(readFileSync(join(REPO_ROOT, "src", "__fixtures__", "journey-grade", "no-suite.grade.json"), "utf8")) as JourneyGradeV1;
+    const fresh = grade(empty);
+    // The run artifact carries its own timestamps, so its digest is the one field two runs differ in.
+    expect({ ...committed, inputs: { ...committed.inputs, runSha256: fresh.inputs.runSha256 } }).toEqual(fresh);
+  });
+
   it("a tier that produced no grade always degrades M8, with its reason, provenance and falsifier", () => {
     const verdict = journeyTierVerdict(journeyCoverageNotAssessed("journey-grader-failed", "The journey grader exited non-zero (exit code 1)", "MEASURED", "pnpm grade-journeys --target /t"));
     expect(verdict.note).toBe("journey tier not assessed (journey-grader-failed): The journey grader exited non-zero (exit code 1) [MEASURED; falsifier: pnpm grade-journeys --target /t]");
@@ -358,6 +469,124 @@ describe("the journey tier's verdict feeds M8's degradation (#1160 criterion 4)"
     const graded = structuredClone(grade(failing));
     graded.tier = { ...graded.tier, execution: "complete", reasons: [] };
     expect(validateJourneyCoverageV1(graded)).toContain("journeyCoverage.tier.execution: complete while a test, blocker or confirmation is unresolved");
+  });
+});
+
+// The real M8 probe inside the real runAudit; the other nine modules are stubs, so every M8 status
+// below is the probe's own. A no-suite mutation verdict is M8's one unconditional `ran` (#754), so
+// any partial is the journey tier's doing.
+describe("M8's journey tier degrades the module and always delivers its record (#1160 criterion 4)", () => {
+  type Child = { ok: boolean; output: string };
+  const mutationRan = { finding: { id: "M8-00" }, moduleRecord: { status: "partial" as const, noSuite: true, note: "No automated test suite found." } };
+  const staticRan: Child = { ok: true, output: "loaded 42 source files (30 product source, 2 config, 10 test/story) from /target\nidentified 40 source files across the polyglot inventory" };
+  const others: ModuleRunner[] = AUDIT_MODULES.filter((module) => module !== "M8").map((module) => ({ module, producers: [], run: () => ({ status: "ran" as const, detail: `stub ${module}` }) }));
+  const m8Runner = AUDIT_RUNNERS.find((runner) => runner.module === "M8")!;
+  const noSuite = (): Child => ({ ok: true, output: JSON.stringify(grade(empty)) });
+  const m8Ctx = (journey: Child, over: Partial<RunContext> = {}): RunContext => {
+    const written = new Map<string, string>();
+    const exec: RunContext["exec"] = over.exec ?? (async (_command, argv) => (argv.includes("grade-journeys") ? journey : argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(mutationRan) } : staticRan));
+    return {
+      targetDir: "/target", env, exists: () => true, captureDir: "/capture", readFindings: () => [], ...over,
+      // grade-journeys writes its grade to --out; the double keeps it in memory under that path.
+      exec: async (command, argv, options) => {
+        const result = await exec(command, argv, options);
+        const at = argv.indexOf("--out");
+        if (!argv.includes("grade-journeys") || !result.ok || !result.output || at < 0) return result;
+        written.set(argv[at + 1]!, result.output);
+        return { ...result, output: "" };
+      },
+      readArtifact: (path) => (written.has(path) ? JSON.parse(written.get(path)!) : path.endsWith("M8.json") ? mutationRan : undefined),
+    };
+  };
+  const m8Of = async (context: RunContext) => {
+    const result = await runAudit([...others, m8Runner], context);
+    return { m8: result.recorded.find((row) => row.module === "M8")!, coverage: result.journeyCoverage, result };
+  };
+
+  it("no end-to-end suite: M8 reads ran and the journey record says nothing was there to run", async () => {
+    const { m8, coverage } = await m8Of(m8Ctx(noSuite()));
+    expect(m8.status).toBe("ran");
+    expect(coverage).toMatchObject({ state: "graded", tier: { execution: "no-suites", reasons: [] } });
+  });
+
+  it("suites discovered and not run: M8 is partial, never ran, with the count, the reason and the falsifier", async () => {
+    const unrun = grade(failing);
+    const { m8, coverage } = await m8Of(m8Ctx({ ok: true, output: JSON.stringify(unrun) }));
+    expect(m8.status).toBe("partial");
+    expect(m8.reason).toContain("journey tier not run: 2 of 2 discovered end-to-end test(s) have no run verdict");
+    expect(m8.reason).toContain(`[falsifier: ${unrun.tier.reasons[0]!.falsifier}]`);
+    // This run captured the test-intent tier's findings (none), so the record says they were consumed.
+    expect(coverage).toMatchObject({
+      state: "graded", tier: unrun.tier, ledger: unrun.ledger, blockers: unrun.blockers, inputs: { testIntent: { state: "consumed", findings: 0, linked: 0 } },
+      tests: unrun.tests.map((row) => ({ id: row.id, status: row.status, runHealth: row.runHealth, reason: row.reason })),
+    });
+  });
+
+  it("every discovered test reached a verdict: the journey tier adds nothing, failing tests included", async () => {
+    const [first, second] = failing.inventory.tests;
+    const complete = grade(settled(withVerdicts(failing, { [first!.id]: { health: "failing" }, [second!.id]: { health: "passing" } })));
+    const { m8, coverage } = await m8Of(m8Ctx({ ok: true, output: JSON.stringify(complete) }));
+    expect(m8.status).toBe("ran");
+    expect(coverage).toMatchObject({ tier: { execution: "complete" }, tests: [{ status: "failing" }, { status: "passing" }] });
+  });
+
+  it("a grader that failed: M8 is partial and a not-assessed record carries how it failed", async () => {
+    const { m8, coverage } = await m8Of(m8Ctx({ ok: false, output: "Journey grading failed: Journey grade inputs refused:\nartifact.schemaVersion: expected 1" }));
+    expect(m8.status).toBe("partial");
+    expect(m8.reason).toMatch(/journey tier not assessed \(journey-grader-failed\): The journey grader exited non-zero: .*artifact\.schemaVersion: expected 1 \[MEASURED; falsifier: pnpm grade-journeys --target \/target --run-out \/capture\/M8-journey-run --out \/capture\/M8-journeys\.json\]/s);
+    expect(coverage).toMatchObject({ state: "not-assessed", reasonCode: "journey-grader-failed", provenance: "MEASURED" });
+  });
+
+  it("a grader that exited 0 and left no valid grade: M8 is partial, never clean", async () => {
+    for (const output of ["", JSON.stringify({ schemaVersion: 1, kind: "harvey-journey-grade", state: "graded" }), JSON.stringify({ schemaVersion: 1, kind: "harvey-journey-grade", state: "not-assessed", reasonCode: "x", reason: "y", provenance: "MEASURED", falsifier: "z" })]) {
+      const { m8, coverage } = await m8Of(m8Ctx({ ok: true, output }));
+      expect(m8.status, output.slice(0, 40)).toBe("partial");
+      expect(m8.reason).toContain("journey tier not assessed (journey-grade-unreadable)");
+      expect(coverage).toMatchObject({ state: "not-assessed", reasonCode: "journey-grade-unreadable" });
+    }
+  });
+
+  it("the other two tiers blocked: the journey record is still delivered, and graded tests make M8 partial rather than unassessed", async () => {
+    const blocked = (journey: Child): RunContext => m8Ctx(journey, { exec: async (_command, argv) => (argv.includes("grade-journeys") ? journey : { ok: false, output: "crash" }) });
+    const none = await m8Of(blocked(noSuite()));
+    expect(none.m8.status).toBe("requires-live-run");
+    expect(none.coverage).toMatchObject({ state: "graded", tier: { execution: "no-suites" } });
+    const unrun = grade(failing);
+    const some = await m8Of(blocked({ ok: true, output: JSON.stringify(unrun) }));
+    expect(some.m8.status).toBe("partial");
+    expect(some.m8.detail).toBe("pnpm grade-journeys (journey tier) [examined 2 discovered end-to-end tests (journey tier)]");
+    expect(some.m8.reason).toContain("mutation tier blocked and the test-intent tier could not scan either");
+    expect(some.m8.reason).toContain("journey tier not run: 2 of 2");
+    expect(some.coverage).toEqual(unrun);
+  });
+
+  it("starts a target process only under a grant: the default is a plan-only run, and each input is passed only when named", async () => {
+    const seen: string[][] = [];
+    const record = (over: Partial<RunContext>) => m8Ctx(noSuite(), {
+      exec: async (_command, argv) => { if (argv.includes("grade-journeys")) seen.push(argv); return argv.includes("grade-journeys") ? noSuite() : argv.includes("mutation-scan") ? { ok: true, output: JSON.stringify(mutationRan) } : staticRan; },
+      ...over,
+    });
+    await m8Of(record({}));
+    await m8Of(record({ journey: { authorizationPath: "/grants/journeys.json", confirmationPath: "/client/journeys.json" } }));
+    await m8Of(record({ journey: { runDir: "/runs/2026-11-10" } }));
+    expect(seen).toEqual([
+      ["grade-journeys", "--target", "/target", "--run-out", "/capture/M8-journey-run", "--out", "/capture/M8-journeys.json"],
+      ["grade-journeys", "--target", "/target", "--run-out", "/capture/M8-journey-run", "--authorization", "/grants/journeys.json", "--confirmation", "/client/journeys.json", "--out", "/capture/M8-journeys.json"],
+      ["grade-journeys", "--run", "/runs/2026-11-10", "--out", "/capture/M8-journeys.json"],
+    ]);
+  });
+
+  it("links the test-intent tier's own captured findings: a passing test with a weak-assertion finding at its line is weakly asserted", async () => {
+    const [first, second] = failing.inventory.tests;
+    const passed = grade(withVerdicts(failing, { [first!.id]: { health: "passing" }, [second!.id]: { health: "passing" } }));
+    const finding = weakFinding(`${first!.location.path}:${first!.location.line}`);
+    const { coverage, result } = await m8Of(m8Ctx({ ok: true, output: JSON.stringify(passed) }, { readFindings: (path) => (path.endsWith("M8-static.json") ? [finding] : []) }));
+    if (coverage?.state !== "graded") throw new Error("expected a grade");
+    expect(coverage.inputs.testIntent).toMatchObject({ state: "consumed", findings: 1, linked: 1 });
+    expect(coverage.tests.find((row) => row.id === first!.id)).toMatchObject({ status: "weakly-asserted", quality: { assertions: { refs: [`M8-07 (M8 — Snapshot-only test) at ${finding.location}`] } } });
+    expect(coverage.tests.find((row) => row.id === second!.id)).toMatchObject({ status: "passing" });
+    // The linked finding is the same row M8 delivers as a finding: one signal, one definition.
+    expect(result.findingsByModule.M8?.filter((row) => row.id === "M8-07")).toHaveLength(1);
   });
 });
 
@@ -371,21 +600,15 @@ describe("a journey grade is not Functional Proof (#1160 criterion 7)", () => {
   });
 
   it("carries no Functional Proof contract field and no finding severity or taxonomy", () => {
-    const [first] = failing.inventory.tests;
-    const fixture = withVerdicts(failing, { [first!.id]: { health: "failing" } });
-    const graded = grade(fixture, { confirmationText: confirmation(fixture, [{ id: "checkout", title: "Checkout", testIds: [first!.id] }]), testIntentText: "[]" });
     const keys = new Set<string>();
     const walk = (value: unknown): void => {
       if (Array.isArray(value)) value.forEach(walk);
       else if (value && typeof value === "object") for (const [key, nested] of Object.entries(value)) { keys.add(key); walk(nested); }
     };
-    walk(graded);
-    for (const key of ["severity", "taxonomy", "approval", "businessIntent", "mutationAuthority", "steps", "assertions"]) {
-      // `assertions` is a quality dimension name here, the one overlap; every other Functional Proof field must be absent.
-      if (key === "assertions") continue;
-      expect(keys.has(key), `journey grade carries ${key}`).toBe(false);
-    }
-    expect(JSON.stringify(graded)).not.toContain("FunctionalJourneyV1");
+    walk(confirmed);
+    // `assertions` is also a quality dimension name here, so it is the one Functional Proof field name not checked.
+    for (const key of ["severity", "taxonomy", "approval", "businessIntent", "mutationAuthority", "steps"]) expect(keys.has(key), `journey grade carries ${key}`).toBe(false);
+    expect(JSON.stringify(confirmed)).not.toContain("FunctionalJourneyV1");
   });
 
   it("the grader and its delivery modules import nothing from the Functional Proof tree, and the reverse", () => {
@@ -395,5 +618,192 @@ describe("a journey grade is not Functional Proof (#1160 criterion 7)", () => {
     for (const file of ["src/functional-proof/journey-schema.ts", "src/cli/functional-proof-plan.ts"]) {
       expect(readFileSync(join(REPO_ROOT, file), "utf8"), file).not.toMatch(/from "[^"]*journey-(?:grade|coverage)/);
     }
+  });
+
+  it("the report says so, and the reconciliation fails without that statement", () => {
+    const html = buildHtml(assemble(confirmed));
+    expect(section(html)).toContain("It is not Functional Proof: a passing row says the client's test passed in this run, and does not say Harvey independently proved that the application journey works.");
+    const stripped = html.replace(/<p data-journey-subject>[\s\S]*?<\/p>/, "");
+    expect(reconcile(confirmed, stripped).errors).toContain("journey coverage: the statement that this assesses the client's tests and is not an independent proof did not reach the section");
+  });
+});
+
+describe("probe -> assembled document (#1160 criterion 5)", () => {
+  it("the assembler carries the journey record unchanged and admission accepts the document", () => {
+    const doc = assemble(confirmed);
+    expect(doc.journeyCoverage).toEqual(confirmed);
+    expect(validateFindings(doc)).toEqual({ ok: true, errors: [] });
+    const ledger = journeyCoverageAssemblyLedger(confirmed, doc.journeyCoverage);
+    expect(ledger).toMatchObject({ ok: true, errors: [], populations: { journeys: { produced: 2, delivered: 2, accountedFor: 0 }, tests: { produced: 2, delivered: 2, accountedFor: 0 } } });
+    expect(JSON.parse(JSON.stringify(doc)).journeyCoverage, "the JSON export keeps the record").toEqual(confirmed);
+  });
+
+  it("seeded loss: a document assembled without the record fails the ledger, naming every lost row", () => {
+    const ledger = journeyCoverageAssemblyLedger(confirmed, assemble().journeyCoverage);
+    expect(ledger.ok).toBe(false);
+    expect(ledger.errors).toContain("journey coverage: produced by the M8 probe and absent from the assembled document");
+    for (const row of [...confirmed.journeys, ...confirmed.tests, ...confirmed.suites, ...confirmed.blockers]) expect(ledger.errors.join("\n")).toContain(`missing ${row.id}`);
+    expect(ledger.populations.tests).toEqual({ produced: 2, delivered: 0, accountedFor: 0 });
+  });
+
+  it("seeded loss: one dropped row, one changed reason and one invented row each fail by identity", () => {
+    const dropped = structuredClone(confirmed);
+    const [lost] = dropped.blockers.splice(0, 1);
+    expect(journeyCoverageAssemblyLedger(confirmed, dropped).errors).toContain(`blockers: missing ${lost!.id}`);
+    const reworded = structuredClone(confirmed);
+    reworded.journeys.find((row) => row.id === "refund")!.reason!.reason = "No test covers this.";
+    expect(journeyCoverageAssemblyLedger(confirmed, reworded).errors).toContain("journeys: changed delivered content refund");
+    const invented = structuredClone(confirmed);
+    invented.reportOnlyTests.push({ id: "journey-report-only:ffff", taskId: confirmed.repetitions[0]!.taskId, path: "e2e/x.spec.ts", titlePath: ["x"], projectName: "", runHealth: "passing" });
+    expect(journeyCoverageAssemblyLedger(confirmed, invented).errors).toContain("reportOnlyTests: invented journey-report-only:ffff");
+  });
+
+  it("seeded loss: a not-assessed disclosure that fails to arrive is a loss too", () => {
+    const gap = journeyCoverageNotAssessed("journey-grader-failed", "The journey grader exited non-zero (exit code 1)", "MEASURED", "pnpm grade-journeys --target /t");
+    expect(journeyCoverageAssemblyLedger(gap, assemble(gap).journeyCoverage).ok).toBe(true);
+    expect(journeyCoverageAssemblyLedger(gap, undefined).errors).toEqual(["journey coverage: produced by the M8 probe and absent from the assembled document"]);
+  });
+
+  it("the assembler and admission refuse a malformed record instead of rendering a blank section", () => {
+    const broken = structuredClone(confirmed) as unknown as { ledger: { ok: boolean } };
+    broken.ledger.ok = false;
+    expect(() => assemble(broken as unknown as JourneyCoverageV1)).toThrow(/journeyCoverage\.ledger\.ok: a grade whose populations do not conserve is refused/);
+    expect(validateFindings({ ...assemble(confirmed), journeyCoverage: broken }).errors).toContain("journeyCoverage.ledger.ok: a grade whose populations do not conserve is refused");
+    expect(() => buildHtml({ ...assemble(confirmed), journeyCoverage: broken as unknown as JourneyCoverageV1 })).toThrow(/Invalid journey coverage/);
+  });
+});
+
+describe("assembled document -> rendered report (#1160 criterion 5)", () => {
+  it("renders every status with its original reason and falsifier, and the rendered rows reconcile with the record", () => {
+    const html = buildHtml(assemble(confirmed));
+    const body = section(html);
+    const failed = confirmed.tests.find((row) => row.status === "failing")!;
+    expect(body).toContain("Checkout: Failing (client-confirmed)");
+    expect(body).toContain("Refund an order: Absent (client-confirmed)");
+    expect(body).toContain(`${failed.titlePath.join(" › ")}: Failing (client-confirmed)`);
+    expect(body).toContain("The client confirmed this journey and mapped no discovered test to it.");
+    for (const blocker of confirmed.blockers) { expect(body).toContain(blocker.reasonCode); expect(body).toContain(escaped(blocker.falsifier)); }
+    // "No Cypress suite here" blocked nothing, so it is not listed as a reason a test has no verdict.
+    const blocked = body.slice(body.indexOf("<h3>Blockers</h3>"), body.indexOf("<h3>Where there was nothing to run</h3>"));
+    const nothing = body.slice(body.indexOf("<h3>Where there was nothing to run</h3>"), body.indexOf("<h3>Repetitions and order</h3>"));
+    expect(blocked).toContain("Blocker from authorization: authorization-absent");
+    expect(blocked).not.toContain("absent-suite");
+    expect(nothing).toContain("Nothing to run (discovery): absent-suite");
+    expect(nothing).not.toContain("Blocker from");
+    const check = reconcile(confirmed, html);
+    expect(check.errors).toEqual([]);
+    expect(check.ledger?.populations).toEqual(Object.fromEntries(Object.entries(journeyCoveragePopulations(confirmed)).map(([name, units]) => [name, { produced: units.length, delivered: units.length, accountedFor: 0 }])));
+  });
+
+  it("keeps unconfirmed candidates visibly apart from client-confirmed journeys", () => {
+    const body = section(buildHtml(assemble(confirmed)));
+    const candidate = confirmed.tests.find((row) => row.criticality === "unconfirmed")!;
+    expect(body).toContain(`${candidate.titlePath.join(" › ")}: Passing (unconfirmed candidate)`);
+    const candidates = body.slice(body.indexOf("<h3>Unconfirmed candidate journeys</h3>"), body.indexOf("<h3>Suites and projects</h3>"));
+    expect(candidates).toContain(`data-journey-id="${candidate.id}"`);
+    expect(candidates).toContain("Their criticality is not confirmed.");
+    expect(candidates).not.toContain("(client-confirmed)");
+    expect(candidates).not.toMatch(/: Absent/);
+    const mapped = body.slice(body.indexOf("<h3>Tests mapped to a client-confirmed journey</h3>"), body.indexOf("<h3>Unconfirmed candidate journeys</h3>"));
+    expect(mapped).not.toContain(`data-journey-id="${candidate.id}"`);
+  });
+
+  it("seeded loss: removing one rendered row fails the reconciliation by identity and breaks the accounting", () => {
+    const html = buildHtml(assemble(confirmed));
+    const failed = confirmed.tests.find((row) => row.status === "failing")!;
+    const without = html.replace(new RegExp(`<article data-journey-population="tests" data-journey-id="${failed.id}">[\\s\\S]*?</article>`), "");
+    expect(without).not.toBe(html);
+    const check = reconcile(confirmed, without);
+    expect(check.ok).toBe(false);
+    expect(check.errors).toContain(`tests: missing ${failed.id}`);
+    expect(check.errors).toContain("journey accounting: declared totals differ from the actual rendered rows");
+  });
+
+  it("seeded loss: the renderer refuses to return a report whose journey section is short one row of the record", () => {
+    // buildHtml reads the record once to render and once to reconcile. Handing it a record short one
+    // blocker for the render stands in for a section that dropped that row.
+    const short = structuredClone(confirmed);
+    const [lost] = short.blockers.splice(0, 1);
+    short.ledger.blockers = { input: short.blockers.length, graded: short.blockers.length };
+    let reads = 0;
+    const doc = { ...assemble(confirmed) };
+    Object.defineProperty(doc, "journeyCoverage", { enumerable: true, get: () => (reads++ === 0 ? short : confirmed) });
+    expect(() => buildHtml(doc)).toThrow(new RegExp(`Invalid rendered journey coverage: .*blockers: missing ${lost!.id}`));
+    expect(reads).toBe(2);
+  });
+
+  it("seeded loss: a reworded reason, a softened heading, a duplicated row and a dropped summary each fail", () => {
+    const html = buildHtml(assemble(confirmed));
+    const absent = confirmed.journeys.find((row) => row.id === "refund")!;
+    expect(reconcile(confirmed, html.replace(absent.reason!.reason, "No test covers this.")).errors).toContain("journeys: changed delivered content refund");
+    expect(reconcile(confirmed, html.replace("Checkout: Failing (client-confirmed)", "Checkout: Passing (client-confirmed)")).errors).toContain("journeys checkout: the visible status heading differs from the row");
+    const row = new RegExp(`<article data-journey-population="journeys" data-journey-id="refund">[\\s\\S]*?</article>`).exec(html)![0];
+    expect(reconcile(confirmed, html.replace(row, row + row)).errors).toContain("delivered.journeys: duplicate refund");
+    expect(reconcile(confirmed, html.replace(/<article data-journey-summary>[\s\S]*?<\/article>/, "")).errors).toContain("journey summary: missing or duplicated region");
+  });
+
+  it("groups unconfirmed candidates beyond the cap, worst state first, and accounts for every grouped row", () => {
+    const plan = planJourneyCoverageDelivery(many);
+    expect(many.tests).toHaveLength(30);
+    expect(plan.candidates).toHaveLength(JOURNEY_CANDIDATE_ROW_CAP);
+    expect(plan.candidates.slice(0, 3).map((row) => row.status), "the three failing candidates are rows, never grouped").toEqual(["failing", "failing", "failing"]);
+    expect(plan.rollups.map((row) => row.count)).toEqual([5]);
+    expect(plan.dispositions).toHaveLength(5);
+    const html = buildHtml(assemble(many));
+    const check = reconcile(many, html);
+    expect(check.errors).toEqual([]);
+    expect(check.ledger?.populations.tests).toEqual({ produced: 30, delivered: 25, accountedFor: 5 });
+    const [group] = plan.rollups;
+    expect(section(html)).toContain(`5 further unconfirmed candidate(s): ${group!.status === "present-unrun" ? "Present, not run" : "Not assessed"}`);
+    expect(section(html)).toContain(escaped(group!.reason!));
+    // Without its group, a grouped row is in neither column.
+    const ungrouped = reconcile(many, html.replace(/<article data-journey-rollup="[^"]*">[\s\S]*?<\/article>/, ""));
+    expect(ungrouped.errors).toContain(`tests: missing ${plan.dispositions[0]!.id}`);
+    expect(ungrouped.errors).toContain("journey coverage: missing, invented or out-of-section rollup group");
+  });
+
+  it("a tier that produced no grade renders its reason, provenance and falsifier, and claims no rows", () => {
+    const gap = journeyCoverageNotAssessed("journey-grader-failed", "The journey grader exited non-zero (exit code 1): Journey grading failed", "MEASURED", "pnpm grade-journeys --target /t --run-out /c/M8-journey-run --out /c/M8-journeys.json");
+    const html = buildHtml(assemble(gap));
+    const body = section(html);
+    expect(body).toContain("Journey Coverage was not assessed. The journey grader exited non-zero (exit code 1): Journey grading failed (journey-grader-failed) Provenance: MEASURED. What would change this: pnpm grade-journeys --target /t --run-out /c/M8-journey-run --out /c/M8-journeys.json");
+    expect(body).not.toContain("data-journey-population");
+    expect(reconcile(gap, html)).toEqual({ ok: true, ledger: null, errors: [] });
+    expect(reconcile(gap, html.replace("exited non-zero (exit code 1)", "ran")).errors).toContain("journey coverage: the not-assessed reason, provenance or falsifier did not reach the section");
+  });
+
+  it("a document with an M8 row and no record says the journey evidence was not assessed; one with no ledger renders nothing", () => {
+    const legacy = assemble();
+    expect(legacy.journeyCoverage).toBeUndefined();
+    expect(section(buildHtml(legacy))).toContain("This document carries no Journey Coverage record, so the client's end-to-end journey evidence was not assessed for it. (journey-coverage-field-absent)");
+    expect(journeyCoverageSection(undefined, undefined)).toBe("");
+    expect(buildHtml({ meta, findings: [] })).not.toContain('journey-coverage" data-journey-version');
+    expect(reconcileJourneyCoverageHtml(undefined, undefined, "<html></html>")).toEqual({ ok: true, ledger: null, errors: [] });
+  });
+});
+
+describe("the delivery ledger's arithmetic (#1160 criterion 5)", () => {
+  it("covers every row population the grade carries, so a new population cannot ship outside the ledger", () => {
+    const rowFields = Object.entries(confirmed).filter(([, value]) => Array.isArray(value)).map(([name]) => name).sort();
+    expect(rowFields).toEqual([...JOURNEY_COVERAGE_POPULATIONS].sort());
+    expect(Object.keys(journeyCoveragePopulations(confirmed)).sort()).toEqual(rowFields);
+  });
+
+  it("a row's digest is its content, whatever order its keys are written in", () => {
+    expect(journeyCoverageJson({ b: 1, a: [{ d: 2, c: 3 }] })).toBe('{"a":[{"c":3,"d":2}],"b":1}');
+    expect(journeyCoverageUnit("x", { b: 1, a: 2 })).toEqual(journeyCoverageUnit("x", { a: 2, b: 1 }));
+    expect(journeyCoverageUnit("x", { a: 2, b: 1 }).sha256).not.toBe(journeyCoverageUnit("x", { a: 2, b: 2 }).sha256);
+  });
+
+  it("a grouped row counts exactly once: delivered and grouped, grouped but never produced, and grouped with other content all fail", () => {
+    const produced = journeyCoveragePopulations(many);
+    const plan = planJourneyCoverageDelivery(many);
+    const grouped = new Set(plan.dispositions.map((row) => row.id));
+    const delivered = { ...produced, tests: produced.tests.filter((unit) => !grouped.has(unit.id)) };
+    expect(journeyCoverageLedger(produced, delivered, plan.dispositions)).toMatchObject({ ok: true, populations: { tests: { produced: 30, delivered: 25, accountedFor: 5 } } });
+    const [first] = plan.dispositions;
+    expect(journeyCoverageLedger(produced, produced, plan.dispositions).errors).toContain(`tests: multiply accounted for ${first!.id}`);
+    expect(journeyCoverageLedger(produced, delivered, [...plan.dispositions, { ...first!, id: "journey-test:never-produced" }]).errors).toContain("tests: unproduced disposition journey-test:never-produced");
+    expect(journeyCoverageLedger(produced, delivered, [{ ...first!, sha256: "0".repeat(64) }, ...plan.dispositions.slice(1)]).errors).toContain(`tests: changed rolled-up content ${first!.id}`);
   });
 });

@@ -132,7 +132,7 @@ export type JourneyTestIntentInputV1 =
   | { state: "consumed"; sha256: string; findings: number; linked: number }
   | { state: "absent"; reason: string; falsifier: string };
 
-export interface JourneyPopulationCount { input: number; graded: number }
+interface JourneyPopulationCount { input: number; graded: number }
 
 export interface JourneyConversionLedgerV1 {
   suites: JourneyPopulationCount;

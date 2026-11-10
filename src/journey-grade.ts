@@ -30,7 +30,7 @@ import {
 import { sha256Text, validateJourneyRunArtifactV1, type JourneyHealthState, type JourneyRunArtifactV1, type JourneyRunReason, type JourneyRunTaskV1 } from "./journey-run-schema.js";
 import { parseJourneyInventoryV1, type JourneyInventoryV1, type JourneyTest } from "./journey-schema.js";
 
-export interface JourneyGradeInput {
+interface JourneyGradeInput {
   /** The exact bytes of the run directory's inventory.json and journey-run.json. */
   inventoryText: string;
   runText: string;

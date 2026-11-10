@@ -10,15 +10,15 @@ import { createHash } from "node:crypto";
 import type { JourneyCoverageV1, JourneyGradeV1, JourneyGradedTestV1, JourneyTestStatus } from "./journey-grade-schema.js";
 
 export const JOURNEY_COVERAGE_POPULATIONS = ["journeys", "tests", "suites", "projects", "blockers", "repetitions", "reportOnlyTests"] as const;
-export type JourneyCoveragePopulation = (typeof JOURNEY_COVERAGE_POPULATIONS)[number];
+type JourneyCoveragePopulation = (typeof JOURNEY_COVERAGE_POPULATIONS)[number];
 
 /** Unconfirmed candidates rendered row by row. Confirmed journeys and their tests are never rolled up. */
 export const JOURNEY_CANDIDATE_ROW_CAP = 25;
 
-export interface JourneyCoverageUnit { id: string; sha256: string }
-export type JourneyCoveragePopulations = Record<JourneyCoveragePopulation, JourneyCoverageUnit[]>;
+interface JourneyCoverageUnit { id: string; sha256: string }
+type JourneyCoveragePopulations = Record<JourneyCoveragePopulation, JourneyCoverageUnit[]>;
 
-export interface JourneyCoverageRollupV1 {
+interface JourneyCoverageRollupV1 {
   id: string;
   status: JourneyTestStatus;
   reasonCode: string | null;
@@ -29,13 +29,13 @@ export interface JourneyCoverageRollupV1 {
   idsSha256: string;
 }
 
-export interface JourneyCoverageDisposition extends JourneyCoverageUnit {
+interface JourneyCoverageDisposition extends JourneyCoverageUnit {
   population: "tests";
   disposition: "rolled-up";
   rollupId: string;
 }
 
-export interface JourneyCoverageLedger {
+interface JourneyCoverageLedger {
   schemaVersion: 1;
   kind: "harvey-journey-coverage-conservation";
   ok: boolean;
