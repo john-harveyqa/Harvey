@@ -3,7 +3,9 @@ import type { Finding, PrecisionTier, Severity } from "./findings.js";
 import { MODULES } from "./audit-coverage.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { CI_PIPELINE_CATEGORY, CORS_BARE_WILDCARD_TAXONOMY, POSTMESSAGE_WILDCARD_TAXONOMY } from "./scan/semgrep.js";
-import { DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
+import { DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY, parseGitleaksFindings } from "./scan/secrets.js";
+import { toSarif } from "./sarif.js";
+import { buildHtml } from "../report-template/render.mjs";
 import {
   buildQuickScanReport,
   computeGrade,
@@ -339,6 +341,48 @@ describe("test, dev-tooling and marked-placeholder credentials do not grade (#17
     const report = buildQuickScanReport([finding("real-key", "Critical", "high", { taxonomy: "Committed credential" }), toolingCred("GL-1")]);
     expect(report.grade).toBe("F");
     expect(report.sample?.id).toBe("real-key");
+  });
+});
+
+// GitLab #1715, operator ruling 2026-11-10 ("both halves Low"): the Langfuse committed private keys in
+// test code follow the same rule, and the Low severity must survive to the client's HTML and SARIF, not
+// only to the finding. A committed key in shipping source stays Critical in the same documents.
+describe("a committed private key in test code reaches the deliverable at Low and does not grade (#1715)", () => {
+  const testKey = "web/src/features/ai-gateway/server/auth/ingestionTokenVerifier.servertest.ts";
+  const shippingKey = "web/src/server/auth/signing-key.ts";
+  const meta = {
+    client: "Acme", subtitle: "q", date: "2026-11-10", commit: "abc1234", auditor: "Harvey", confidential: true,
+    overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+  };
+  const badges = (html: string) => [...html.matchAll(/<span class="badge" style="background:[^"]*">([^<]*)<\/span>/g)].map((m) => m[1]!).filter((b) => ["Critical", "High", "Medium", "Low"].includes(b)).sort();
+  const keyRow = (file: string, line: number) =>
+    parseGitleaksFindings([{ RuleID: "private-key", Description: "Private Key", File: file, StartLine: line, Match: "-----BEGIN EC PRIVATE KEY-----" }], "source");
+
+  it("is Low and informational in the report, Low in the HTML and in the SARIF result properties, with the reason in each", () => {
+    const findings = keyRow(testKey, 13);
+    const report = buildQuickScanReport(findings);
+    expect(report.grade).toBe("A");
+    expect(report.total).toBe(0);
+    expect(report.informational.map((f) => f.severity)).toEqual(["Low"]);
+    const html = buildHtml({ meta, findings });
+    expect(html).toContain(`${testKey}:13`);
+    expect(html).toContain("Reclassified from Critical (GitLab #1715)");
+    expect(html).toContain("rotate it if it was ever used");
+    expect(badges(html)).toEqual(["Low"]);
+    const sarif = toSarif(findings, { coverage: [] }) as { runs: { results: { properties: { severity: string }; message: { text: string } }[] }[] };
+    const result = sarif.runs[0]!.results[0]!;
+    expect(result.properties.severity).toBe("Low");
+    expect(result.message.text).toContain("Reclassified from Critical (GitLab #1715)");
+  });
+
+  it("the shipping-source twin is Critical in the grade and the SARIF properties", () => {
+    const findings = [...keyRow(testKey, 13), ...keyRow(shippingKey, 4)];
+    const report = buildQuickScanReport(findings);
+    expect(report.grade).toBe("F");
+    expect(report.sample?.location).toContain(shippingKey);
+    const sarif = toSarif(findings, { coverage: [] }) as { runs: { results: { properties: { severity: string } }[] }[] };
+    expect(sarif.runs[0]!.results.map((r) => r.properties.severity).sort()).toEqual(["Critical", "Low"]);
+    expect(badges(buildHtml({ meta, findings }))).toEqual(["Critical", "Low"]);
   });
 });
 

@@ -93,9 +93,10 @@ export const DOC_CONTEXT_CREDENTIAL_TAXONOMY = "Committed credential — docs/ex
 // replace (`# CHANGEME`), as compose files and env templates do. Such a gitleaks hit is reported in
 // full at Low with the reason stated and routed non-grading, never dropped. TruffleHog VERIFIED hits
 // stay Critical in either context, on #934's reasoning: a live credential is a live credential.
-// A committed `private-key` match is not lowered by path context: GitLab #1300 (GitHub #2130) pins a
-// committed PEM in a test file at Critical unless its runtime generation is proved, and whether
-// path context alone may lower it is an operator question recorded on GitLab #1715.
+// A committed `private-key` match follows the same rule (operator ruling 2026-11-10 on GitLab #1715,
+// "both halves Low"): GitLab #1300's requirement is that a real committed credential in a test file
+// stays reportable, and a Low row reported in full with its reason meets it. Only a key proved to be
+// generated at test time is down-ranked with its own provenance sentence.
 export const NON_SHIPPING_CREDENTIAL_TAXONOMY = "Committed credential — test, dev-tooling or marked-placeholder context";
 // Anchored (fix round of GitLab #1715): the marker is the FIRST word of the line's comment (`# CHANGEME`,
 // `// example`), not any word anywhere in it (`// see example in README`, an `example.com` host), or
@@ -536,9 +537,7 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
       // #1715: a built bundle ships by definition, so only the source tree is classified.
       const relPath = root !== undefined ? relative(root, r.File) : relativizeScanScope(r.File);
       // Docs and examples stay under #934 at every tier (its review-tier rows keep their taxonomy).
-      const nonShippingPath = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && isNonShippingPath(relPath);
-      const nonShipping = nonShippingPath && r.RuleID !== "private-key";
-      const committedKeyInTooling = nonShippingPath && high && r.RuleID === "private-key";
+      const nonShipping = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && isNonShippingPath(relPath);
       const marker = !generatedPrivateKeyFixture && !docContext && !nonShipping ? placeholderMarker(matchedLine(r, lines), r.Secret ?? r.Match) : undefined;
       const contextual = nonShipping || marker !== undefined;
       const was = high ? "Critical" : "High";
@@ -557,13 +556,11 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
           : docContext
             ? `${evidence} Reclassified from Critical (GitLab #546): the file sits in documentation/example-deployment content (docs, contrib, an example/sample file, or a *.dev.yml compose), where a credential-format match is overwhelmingly a shipped placeholder/default, not an application secret.`
             : nonShipping
-            ? `${evidence} Reclassified from ${was} (GitLab #1715): ${relPath} is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that.`
+            ? `${evidence} Reclassified from ${was} (GitLab #1715): ${relPath} is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that.${r.RuleID !== "private-key" ? "" : unresolvedKeyTemplate ? " The matched source contains template interpolation, but its exact generated-key provenance was not proved; confirm whether any committed credential contributes to the value." : " This is a committed private key: confirm it is a throwaway test key and rotate it if it was ever used."}`
             : marker !== undefined
             ? `${evidence} Reclassified from ${was} (GitLab #1715): the matched line marks the value as a placeholder to replace ("${marker}"), so it is a shipped default, not an application secret.`
             : unresolvedKeyTemplate
               ? `${evidence} The matched source contains template interpolation, but its exact generated-key provenance was not proved; retain exposure review and confirm whether any committed credential contributes to the value.`
-              : committedKeyInTooling
-              ? `${evidence} ${relPath} is test, fixture or dev-tooling code, but a committed private key keeps its severity unless it is proved to be generated at test time: confirm it is a throwaway test key and rotate it if it was ever used.`
               : evidence,
         impact: generatedPrivateKeyFixture
           ? "A private-key-shaped value generated at test runtime from an ephemeral keypair, not a committed deployable credential. Confirm the dataflow remains generated and nonproduction."
