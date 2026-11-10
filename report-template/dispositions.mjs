@@ -54,7 +54,9 @@ function canonical(value) {
 export function contentIdentity(f) {
   const body = { ...f, severity: f.dataClass?.escalatedFrom ?? f.severity };
   // `intake` (GitLab #1551) is a per-scan accounting digest, so it would rekey every finding on a re-scan.
-  for (const key of ["id", "origin", "assessment", "baselineStatus", "baselineReason", "lowConfidenceMatch", "onHotspot", "hotspotRank", "dataClass", "_bftb", "_linked", "intake"]) delete body[key];
+  // `taintTrace` and `sourceSnippet` (GitLab #1708) quote the target's source around the finding, so an unrelated
+  // edit to a neighbouring line would otherwise turn a persistent finding into a resolved one and a new one.
+  for (const key of ["id", "origin", "assessment", "baselineStatus", "baselineReason", "lowConfidenceMatch", "onHotspot", "hotspotRank", "dataClass", "_bftb", "_linked", "intake", "taintTrace", "sourceSnippet"]) delete body[key];
   return createHash("sha256").update(JSON.stringify(canonical(body))).digest("hex");
 }
 

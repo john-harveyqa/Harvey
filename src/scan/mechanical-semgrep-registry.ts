@@ -5,6 +5,7 @@ import type { Finding } from "../findings.js";
 import { NON_PRODUCT } from "../detectors/load-sources.js";
 import { discoverAuthGuards } from "./auth-guard-discovery.js";
 import { checkHostingConfigHeaders } from "./hosting-headers.js";
+import { annotateSemgrepResults } from "./semgrep-evidence.js";
 import { canonicalizeSemgrepOutput, semgrepDiagnosticEvidence, type SemgrepDiagnosticEvidence } from "./semgrep-family-cache.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
 import type { MechanicalPhaseCacheOptions } from "./mechanical-phase-cache.js";
@@ -17,6 +18,10 @@ import {
   checkPublicDirSensitive,
   declareSemgrepIntake,
   parseSemgrepFindings,
+  crossFileGuardListUnreadFinding,
+  runCrossFileGuardListPass,
+  runViteConfigExplicitPass,
+  withExplicitPassResults,
   partitionGuardTokenSuppressed,
   partitionMarkerSuppressed,
   runSemgrep,
@@ -74,6 +79,11 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/semgrep-registry-input.ts", exportName: "materializeSemgrepRegistryExecution" },
     { file: "src/scan/semgrep.ts", exportName: "runSemgrep" },
     { file: "src/scan/semgrep.ts", exportName: "runSemgrepPartitioned" },
+    { file: "src/scan/semgrep.ts", exportName: "runViteConfigExplicitPass" },
+    { file: "src/scan/semgrep.ts", exportName: "runCrossFileGuardListPass" },
+    { file: "src/scan/semgrep.ts", exportName: "crossFileGuardListUnreadFinding" },
+    { file: "src/scan/semgrep-evidence.ts", exportName: "annotateSemgrepResults" },
+    { file: "src/scan/semgrep.ts", exportName: "withExplicitPassResults" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "canonicalizeSemgrepOutput" },
     { file: "src/scan/semgrep-family-cache.ts", exportName: "semgrepDiagnosticEvidence" },
     { file: "src/scan/auth-guard-discovery.ts", exportName: "discoverAuthGuards" },
@@ -159,7 +169,21 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
         ...discoverAuthGuards(context.loadedSources.filter((file) => !NON_PRODUCT.test(file.path))),
         ...(authGuards ?? []),
       ];
-      const findingsFor = (raw: typeof semgrep.result): Finding[] => {
+      // GitLab #1628: Semgrep's directory walk skips .mts/.cts, so a Vite config in either is read here.
+      const viteExplicit = runViteConfigExplicitPass(scanDir);
+      // GitLab #1678: a guard list one file exports and another widens is not fixed, which no one-file run can see.
+      const crossFileGuardLists = runCrossFileGuardListPass(scanDir);
+      // GitLab #1708: the snippet and taint trace are read from the target once per distinct result, so the
+      // verify-mode second pass does not re-run Semgrep for the same matches.
+      const annotated = new Map<string, ReturnType<typeof annotateSemgrepResults>[number]>();
+      const resultKey = (result: { check_id: string; path: string; start?: { line?: number; col?: number } }): string => [result.check_id, result.path, result.start?.line, result.start?.col].join("\0");
+      const annotate = (results: Parameters<typeof annotateSemgrepResults>[1]): ReturnType<typeof annotateSemgrepResults> => {
+        const missing = results.filter((result) => !annotated.has(resultKey(result)));
+        annotateSemgrepResults(scanDir, missing).forEach((result, index) => annotated.set(resultKey(missing[index]!), result));
+        return results.map((result) => annotated.get(resultKey(result))!);
+      };
+      const findingsFor = (rawDirectoryScan: typeof semgrep.result): Finding[] => {
+        const raw = withExplicitPassResults(withExplicitPassResults(rawDirectoryScan, viteExplicit), crossFileGuardLists);
         // runSemgrep/runSemgrepPartitioned already crossed the strict raw binary boundary and
         // intentionally removed raw timeout telemetry. Treat their returned value as canonical;
         // parsing it as raw again rejects the deliberately absent fixpoint_timeouts field.
@@ -171,8 +195,9 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
         const { reported: guardCleared } = partitionGuardTokenSuppressed(output, projectGuards);
         const { reported, suppressed } = partitionMarkerSuppressed({ results: guardCleared });
         return [
-          ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: reported }), semgrepSuppressionFinding(suppressed, scanDir)),
-          ...semgrepScopeFinding(scanDir, output),
+          ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: annotate(reported) }), semgrepSuppressionFinding(suppressed, scanDir)),
+          ...semgrepScopeFinding(scanDir, output, viteExplicit.scanned),
+          ...crossFileGuardListUnreadFinding(crossFileGuardLists.unread ?? []),
           ...semgrepErrorFinding(scanDir, output),
         ];
       };

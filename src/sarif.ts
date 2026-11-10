@@ -374,9 +374,28 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
               physicalLocation: {
                 artifactLocation: { uri: uri! },
                 ...(parsed.startLine
-                  ? { region: { startLine: parsed.startLine, ...(parsed.startColumn ? { startColumn: parsed.startColumn } : {}), ...(parsed.endLine ? { endLine: parsed.endLine } : {}) } }
+                  ? { region: { startLine: parsed.startLine, ...(parsed.startColumn ? { startColumn: parsed.startColumn } : {}), ...(parsed.endLine ? { endLine: parsed.endLine } : {}), ...(f.sourceSnippet ? { snippet: { text: f.sourceSnippet.lines[f.sourceSnippet.highlight - f.sourceSnippet.startLine] ?? "" } } : {}) } }
                   : {}),
               },
+            }],
+          }
+        : {}),
+      // GitLab #1708: the taint path as a SARIF code flow, one thread-flow location per step, in order.
+      ...(parsed && f.taintTrace
+        ? {
+            codeFlows: [{
+              threadFlows: [{
+                locations: [
+                  { step: "source", ...f.taintTrace.source },
+                  ...f.taintTrace.intermediates.map((entry) => ({ step: "intermediate", ...entry })),
+                  { step: "sink", ...f.taintTrace.sink },
+                ].map(({ step, line, text }) => ({
+                  location: {
+                    physicalLocation: { artifactLocation: { uri: uri! }, region: { startLine: line, snippet: { text } } },
+                    message: { text: `${step}: ${text}` },
+                  },
+                })),
+              }],
             }],
           }
         : {}),

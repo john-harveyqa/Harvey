@@ -252,6 +252,71 @@ describe("#824 paid-tier / content gate", () => {
       });
     });
 
+    // GitLab #1759, measured by the fourth verifier of MR !158. Each of these three guards was green
+    // under its mutation: `body === undefined || mentionsClass(...)`, a Jira flatten joined with "" and
+    // a fetch fixture that ignored URL and method.
+    it("a legacy ticket whose body reads back undefined files its own ticket and appends nothing", async () => {
+      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef });
+      tracker.readBody = async () => undefined;
+      const res = await fileFindings(tracker, [proven("NO-RATE-LIMIT")], opts);
+      expect(res.created).toHaveLength(1);
+      expect(res.legacyMatched).toHaveLength(0);
+      expect(calls.filter((c) => c.op === "updateStory")).toHaveLength(0);
+    });
+
+    describe.each(["jira", "azure", "linear"] as const)("an empty %s description", (name) => {
+      it("reads back undefined through the real adapter, so the row files its own ticket", async () => {
+        const fetchImpl: typeof fetch = async () => {
+          if (name === "linear") return Response.json({ data: { issue: null } });
+          if (name === "jira") return Response.json({ fields: { description: null } });
+          return Response.json({ fields: {} });
+        };
+        const real = name === "linear" ? new LinearTracker({ apiKey: "fixture-token", teamId: "T", fetchImpl })
+          : name === "jira" ? new JiraTracker({ baseUrl: "https://fixture.test", email: "fixture@example.test", apiToken: "fixture-token", projectKey: "P", fetchImpl })
+            : new AzureDevOpsTracker({ orgUrl: "https://dev.azure.com/fixture", project: "P", pat: "fixture-token", fetchImpl });
+        expect(await real.readBody!("LEGACY-1")).toBeUndefined();
+        const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef });
+        tracker.readBody = (id) => real.readBody!(id);
+        const res = await fileFindings(tracker, [proven("NO-RATE-LIMIT")], opts);
+        expect(res.created).toHaveLength(1);
+        expect(res.legacyMatched).toHaveLength(0);
+        expect(calls.filter((c) => c.op === "updateStory")).toHaveLength(0);
+      });
+    });
+
+    it("a Jira description whose two classes sit in adjacent blocks with no whitespace between them matches both", async () => {
+      const paragraph = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+      const fetchImpl: typeof fetch = async () => Response.json({ fields: { description: { type: "doc", version: 1, content: [paragraph("NO-RATE-LIMIT"), paragraph("MISSING-AUTH-SWEEP")] } } });
+      const real = new JiraTracker({ baseUrl: "https://fixture.test", email: "fixture@example.test", apiToken: "fixture-token", projectKey: "P", fetchImpl });
+      const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef });
+      tracker.readBody = (id) => real.readBody!(id);
+      const res = await fileFindings(tracker, [proven("NO-RATE-LIMIT"), proven("MISSING-AUTH-SWEEP")], opts);
+      expect(res.created).toHaveLength(0);
+      expect(res.legacyMatched).toHaveLength(2);
+      expect(calls.filter((c) => c.op === "updateStory")).toHaveLength(1);
+    });
+
+    describe.each(["jira", "azure", "linear"] as const)("the %s readBody request", (name) => {
+      it("has the URL, method and query of the read appendBody makes before it writes", async () => {
+        const requests: { url: string; method: string; body: string }[] = [];
+        const fetchImpl: typeof fetch = async (input, init) => {
+          const body = typeof init?.body === "string" ? init.body : "";
+          requests.push({ url: String(input), method: init?.method ?? "GET", body: name === "linear" ? (JSON.parse(body) as { query: string }).query : "" });
+          if (name === "linear") return Response.json({ data: { issue: { description: "existing" }, issueUpdate: { success: true } } });
+          if (name === "jira") return Response.json({ fields: { description: { type: "doc", version: 1, content: [{ type: "paragraph", content: [{ type: "text", text: "existing" }] }] } } });
+          return Response.json({ fields: { "System.Description": "existing" } });
+        };
+        const real = name === "linear" ? new LinearTracker({ apiKey: "fixture-token", teamId: "T", fetchImpl })
+          : name === "jira" ? new JiraTracker({ baseUrl: "https://fixture.test", email: "fixture@example.test", apiToken: "fixture-token", projectKey: "P", fetchImpl })
+            : new AzureDevOpsTracker({ orgUrl: "https://dev.azure.com/fixture", project: "P", pat: "fixture-token", fetchImpl });
+        await real.readBody!("LEGACY-1");
+        expect(requests).toHaveLength(1);
+        await real.updateStory("LEGACY-1", { appendBody: "appended note" });
+        expect(requests.length).toBeGreaterThan(1);
+        expect(requests[1]).toEqual(requests[0]);
+      });
+    });
+
     it("a class the legacy ticket's own body does not name files its own ticket and leaves that ticket untouched", async () => {
       const { tracker, calls } = fakeTracker({ [FROZEN_LEGACY_MARKER]: legacyRef }, { "LEGACY-1": legacyBody("NO-RATE-LIMIT") });
       const res = await fileFindings(tracker, [proven("MISSING-AUTH-SWEEP")], opts);

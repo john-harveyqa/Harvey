@@ -322,6 +322,11 @@ export function redactDependencyRange(range: string): string {
   return projected;
 }
 
+/** Bounds the validator and the scanner share, so a stored trace or excerpt is always admissible. */
+export const TRACE_TEXT_LIMIT = 300;
+export const TRACE_STEP_LIMIT = 12;
+export const SNIPPET_LINE_LIMIT = 9;
+
 // GitLab #1551: a producer result a probe folded or withheld INSIDE the probe instead of emitting it,
 // declared on the finding that absorbed it (the finding it was folded into, or the disclosure row
 // that names it) so the conservation ledger (src/conservation-ledger.ts) counts it as produced and
@@ -346,6 +351,29 @@ export interface ProbeIntake {
   batch: string;
   received: number;
   fromResult: boolean;
+}
+
+// GitLab #1708: the source-to-sink path a taint-mode Semgrep rule found, so a reviewer (or a maintainer
+// reading a disclosure) sees why the line was flagged without redoing the analysis. Each step is a line of
+// the same file the finding is in, with its text as the scanner read it (redacted by the existing secret
+// redaction before it is stored). Absent for every finding that is not a taint-mode match.
+export interface TaintTraceStep {
+  line: number;
+  text: string;
+}
+
+export interface TaintTrace {
+  source: TaintTraceStep;
+  intermediates: TaintTraceStep[];
+  sink: TaintTraceStep;
+}
+
+// GitLab #1708: a bounded excerpt of the target source around `location`, read at scan time. `lines[0]`
+// is line `startLine`; `highlight` is the 1-based line number of the finding itself.
+export interface SourceSnippet {
+  startLine: number;
+  highlight: number;
+  lines: string[];
 }
 
 /** GitLab #1449: the vulnerable functions one OSV record names, in one module of the package. */
@@ -380,6 +408,8 @@ export interface Finding {
   origin?: { contentKey: string; occurrenceKey: string; producerId: string };
   absorbed?: AbsorbedResult[];
   intake?: ProbeIntake;
+  taintTrace?: TaintTrace;
+  sourceSnippet?: SourceSnippet;
   baselineReason?: string;
   id: string;
   title: string;
@@ -1157,6 +1187,19 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
       || typeof f.intake.batch !== "string" || !f.intake.batch.trim() || !Number.isSafeInteger(f.intake.received) || (f.intake.received as number) < 1
       || typeof f.intake.fromResult !== "boolean")) {
       errors.push(`${at}.intake: expected { producer, batch, received: a positive integer, fromResult: boolean }`);
+    }
+    const traceStep = (step: unknown): boolean => isRecord(step) && Number.isSafeInteger(step.line) && (step.line as number) >= 1
+      && typeof step.text === "string" && step.text.length <= TRACE_TEXT_LIMIT;
+    if (f.taintTrace !== undefined && (!isRecord(f.taintTrace) || !traceStep(f.taintTrace.source) || !traceStep(f.taintTrace.sink)
+      || !Array.isArray(f.taintTrace.intermediates) || f.taintTrace.intermediates.length > TRACE_STEP_LIMIT || !f.taintTrace.intermediates.every(traceStep))) {
+      errors.push(`${at}.taintTrace: expected { source, intermediates (at most ${TRACE_STEP_LIMIT}), sink } where each step is { line: a positive integer, text: a string of at most ${TRACE_TEXT_LIMIT} characters }`);
+    }
+    if (f.sourceSnippet !== undefined && (!isRecord(f.sourceSnippet) || !Number.isSafeInteger(f.sourceSnippet.startLine) || (f.sourceSnippet.startLine as number) < 1
+      || !Number.isSafeInteger(f.sourceSnippet.highlight) || !Array.isArray(f.sourceSnippet.lines) || f.sourceSnippet.lines.length < 1
+      || f.sourceSnippet.lines.length > SNIPPET_LINE_LIMIT || !f.sourceSnippet.lines.every((line: unknown) => typeof line === "string" && line.length <= TRACE_TEXT_LIMIT)
+      || (f.sourceSnippet.highlight as number) < (f.sourceSnippet.startLine as number)
+      || (f.sourceSnippet.highlight as number) >= (f.sourceSnippet.startLine as number) + f.sourceSnippet.lines.length)) {
+      errors.push(`${at}.sourceSnippet: expected { startLine, highlight: a line inside the excerpt, lines: 1-${SNIPPET_LINE_LIMIT} strings of at most ${TRACE_TEXT_LIMIT} characters }`);
     }
     if (f.onHotspot !== undefined && typeof f.onHotspot !== "boolean") {
       errors.push(`${at}.onHotspot: expected boolean`);

@@ -64,6 +64,10 @@
       "testFile": "src/cli/quick-scan.test.ts",
       "weightSeconds": 183,
       "paths": [
+        "report-template/render.mjs",
+        "src/audit-report.ts",
+        "src/findings.ts",
+        "src/sarif.ts",
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
         "src/quick-scan-dependency-rollup.ts",

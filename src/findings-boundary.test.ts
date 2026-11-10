@@ -65,6 +65,8 @@ function maximalFinding(): Finding {
     reviewFlagOnly: true, reviewFlagColumns: ["users.email"], suggestedFix: { diff: "--- a\n+++ b\n@@\n-x\n+y\n", verified: false },
     absorbed: [{ ruleId: "harvey-x", location: "src/a.ts:1", disposition: "deduped", reason: "folded into this finding", by: "boundary-fixture" }],
     intake: { producer: "boundary-fixture", batch: "b1", received: 2, fromResult: true },
+    taintTrace: { source: { line: 1, text: "const id = req.query.id;" }, intermediates: [{ line: 2, text: "const q = id;" }], sink: { line: 3, text: "return db.query(q);" } },
+    sourceSnippet: { startLine: 1, highlight: 2, lines: ["const id = req.query.id;", "const q = id;", "return db.query(q);"] },
   } as unknown as Finding;
   const key = contentIdentity(finding);
   return { ...finding, origin: { contentKey: key, occurrenceKey: `${key}:1`, producerId: "boundary-fixture" } };

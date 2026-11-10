@@ -141,6 +141,31 @@ function suggestedFixBlock(f) {
   </div>`;
 }
 
+// GitLab #1708: why the line was flagged. `taintTrace` is the source -> intermediate variables -> sink path
+// a taint-mode rule found; `sourceSnippet` is the few lines of the target around the finding. Both were
+// read from the target at scan time and redacted before they were stored, so this only formats them; a
+// finding that carries neither renders exactly as before.
+function traceBlock(f) {
+  const trace = f.taintTrace;
+  if (!trace) return "";
+  const row = (label, step) => `<li><span class="tl">${label}</span> <code>${esc(f.location.replace(/:\d+(?::\d+)?$/, ""))}:${esc(step.line)}</code> <code class="tt">${esc(step.text)}</code></li>`;
+  return `<div class="kv trace"><b>Taint trace</b> (source to sink, as the scanner read it)<ol>${[
+    row("Source", trace.source),
+    ...trace.intermediates.map((step) => row("Via", step)),
+    row("Sink", trace.sink),
+  ].join("")}</ol></div>`;
+}
+
+function snippetBlock(f) {
+  const snippet = f.sourceSnippet;
+  if (!snippet) return "";
+  const rows = snippet.lines.map((line, i) => {
+    const number = snippet.startLine + i;
+    return `<span class="sl${number === snippet.highlight ? " hit" : ""}">${esc(String(number).padStart(4, " "))}  ${esc(line)}</span>`;
+  }).join("\n");
+  return `<div class="kv"><b>Source</b> around <code>${esc(f.location)}</code> (excerpt read at scan time)<pre class="snip">${rows}</pre></div>`;
+}
+
 function findingCard(f) {
   const s = bftb(f);
   const sc = SEV[f.severity]?.c ?? "#64748b";
@@ -160,6 +185,8 @@ function findingCard(f) {
     ${cweOwaspLine(f)}
     ${f.dataClass ? `<div class="kv"><b>Data class</b> ${esc(f.dataClass.reason)}</div>` : ""}
     <div class="kv"><b>Evidence</b> ${esc(f.evidence)}</div>
+    ${traceBlock(f)}
+    ${snippetBlock(f)}
     <div class="kv"><b>Disposition</b> ${esc(f.assessment.reason)} Review: ${esc(f.assessment.reviewStatus)}. Source: ${esc(f.assessment.sourceScope)} / ${esc(f.assessment.evidenceKind)}. Scanner confidence: ${esc(f.confidence)}.</div>
     ${f.assessment.review ? `<div class="kv"><b>Review evidence</b> ${esc(f.assessment.review.reviewer)}: ${esc(f.assessment.review.evidence.join("; "))}</div>` : ""}
     ${f.assessment.supersededBy ? `<div class="kv"><b>Replaced by</b> ${esc(f.assessment.supersededBy.artifact)} — ${esc(f.assessment.supersededBy.reason)}</div>` : ""}
@@ -699,6 +726,11 @@ export function buildHtml(data, validationContext = {}) {
   .sfix .cu{color:#075985;font-weight:700;font-size:11px;margin-bottom:5px}
   .sfix .diff{background:#0f172a;color:#e2e8f0;border-radius:5px;padding:8px 10px;margin:0;font-size:10px;line-height:1.45;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
   .sfix .sfv{color:#475569;font-size:10.5px;font-style:italic;margin-top:5px}
+  .trace ol{margin:4px 0 2px 18px;padding:0;font-size:10.5px}
+  .trace .tl{display:inline-block;min-width:38px;color:#475569;font-weight:700}
+  .trace .tt{background:#f1f5f9;padding:0 3px;border-radius:3px}
+  .snip{background:#0f172a;color:#e2e8f0;border-radius:5px;padding:8px 10px;margin:4px 0 2px;font-size:10px;line-height:1.45;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
+  .snip .hit{background:#7c2d12;display:inline-block;width:100%}
   .group{border:1px solid var(--line);border-left:4px solid #64748b;border-radius:8px;padding:10px 12px;margin:14px 0}
   .group-head{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:4px}
   .group-title{font-weight:800;font-size:13px}
