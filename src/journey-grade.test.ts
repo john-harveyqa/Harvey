@@ -837,6 +837,9 @@ describe("assembled document -> rendered report (#1160 criterion 5)", () => {
     expect(blocked).not.toContain("absent-suite");
     expect(nothing).toContain("Nothing to run (discovery): absent-suite");
     expect(nothing).not.toContain("Blocker from");
+    // A group with no rows states it: this record has no test the framework reported outside discovery.
+    expect(body.slice(body.indexOf("<h3>Tests the framework reported that discovery did not list</h3>"), body.indexOf("<h3>Who owns each evidence dimension</h3>"))).toContain("<p data-journey-empty>None in this run.</p>");
+    expect(blocked).not.toContain("data-journey-empty");
     const check = reconcile(confirmed, html);
     expect(check.errors).toEqual([]);
     expect(check.ledger?.populations).toEqual(Object.fromEntries(Object.entries(journeyCoveragePopulations(confirmed)).map(([name, units]) => [name, { produced: units.length, delivered: units.length, accountedFor: 0 }])));

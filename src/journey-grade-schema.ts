@@ -24,16 +24,16 @@ export type JourneyQualityDimension = (typeof JOURNEY_QUALITY_DIMENSIONS)[number
 
 /** Which producer owns each dimension's signal. The grader links to the owner's output; it defines no detector of its own. */
 export const JOURNEY_QUALITY_OWNERSHIP: Readonly<Record<JourneyQualityDimension, { owner: string; source: string }>> = Object.freeze({
-  assertions: { owner: "M8 test-intent detectors", source: "src/detectors findings of a class JOURNEY_TEST_INTENT_CLASSES links, located inside the test's own call" },
+  assertions: { owner: "M8 test-intent detectors", source: "weak-assertion findings located inside the test's own body" },
   selectors: { owner: "unowned", source: "no producer reads a journey test's selectors" },
   "fixed-waits": { owner: "unowned", source: "no producer reads a journey test's fixed waits" },
-  retries: { owner: "journey runner", source: "src/journey-run-report.ts per-test result counts and mechanism" },
-  "state-isolation": { owner: "journey runner", source: "src/journey-run-schema.ts task shuffle request and observed order" },
+  retries: { owner: "journey runner", source: "per-test result counts and the repetition or retry mechanism" },
+  "state-isolation": { owner: "journey runner", source: "the seeded shuffled-order request and the order the run observed" },
   "seed-cleanup": { owner: "unowned", source: "no producer reads a journey test's setup and teardown hooks" },
-  personas: { owner: "journey discovery", source: "src/journey-discovery.ts roles and personas read from title paths and fixture names" },
+  personas: { owner: "journey discovery", source: "roles and personas read from title paths and fixture names" },
   "error-paths": { owner: "unowned", source: "no producer reads whether a journey test covers a denial or error path" },
-  artifacts: { owner: "journey runner", source: "src/journey-run.ts retained framework artifacts and machine report" },
-  "ci-invocation": { owner: "journey discovery", source: "src/journey-run-plan.ts CI commands bound to the suite" },
+  artifacts: { owner: "journey runner", source: "retained framework artifacts and the machine report" },
+  "ci-invocation": { owner: "journey discovery", source: "CI commands bound to the suite" },
 });
 
 /**

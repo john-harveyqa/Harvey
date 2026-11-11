@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { validateFindings, type FindingsDocument } from "./findings.js";
+import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
   captureSample, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, sampleOutputs, sampleProblems,
@@ -225,7 +226,7 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
   });
 
   it("refuses to capture from a document that is not this target's run, or lacks a selected row", () => {
-    const run = { meta: document.meta, findings: capture.rows.map((row) => row.finding), coverage: capture.coverage, auditContext: { target: { id: "/audited/targets/calibration", revision: capture.target.revision }, engagementId: "fresh:test", producerVersions: {} }, conservation: { produced: 16, unaccounted: 0 } } as unknown as FindingsDocument;
+    const run = { meta: document.meta, findings: capture.rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage, auditContext: { target: { id: "/audited/targets/calibration", revision: capture.target.revision }, engagementId: "fresh:test", producerVersions: {} }, conservation: { produced: 16, unaccounted: 0 } } as unknown as FindingsDocument;
     const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/targets/calibration", readTargetFile: targetFile };
     const recaptured = captureSample(manifest, run, source);
     expect(recaptured.rows.map((row) => [row.sha256, row.files])).toEqual(capture.rows.map((row) => [row.sha256, row.files]));
@@ -233,6 +234,20 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     expect(() => captureSample(manifest, { ...run, findings: run.findings.slice(1) }, source)).toThrow("matches 0 rows of the run");
     expect(() => captureSample(manifest, { ...run, findings: [...run.findings, run.findings[0]!] }, source)).toThrow("matches 2 rows of the run");
     expect(() => captureSample(manifest, { meta: document.meta, findings: [] }, source)).toThrow("not a run-audit --findings-out document");
+    // A run-audit document always carries M8's Journey Coverage record; one without it predates the journey tier.
+    expect(recaptured.journeyCoverage).toEqual(capture.journeyCoverage);
+    expect(() => captureSample(manifest, { ...run, journeyCoverage: undefined }, source)).toThrow("Journey Coverage record");
+  });
+
+  it("shows the run's own Journey Coverage record, never a notice that none was assessed", () => {
+    // Calibration has no end-to-end suite, so the real run's record is a complete "nothing to run".
+    expect(capture.journeyCoverage).toMatchObject({ state: "graded", tier: { execution: "no-suites", reasons: [] }, tests: [], journeys: [] });
+    expect(document.journeyCoverage).toEqual(capture.journeyCoverage);
+    const { journeyCoverage: _record, ...withoutRecord } = capture;
+    expect(problems(manifest, withoutRecord as SampleCapture)).toContain("capture: the source run's Journey Coverage record is missing; re-run the audit and capture again");
+    // The record is public text like every other part of the sample.
+    const local = journeyCoverageNotAssessed("journey-grader-failed", "The journey grader exited non-zero", "MEASURED", "pnpm grade-journeys --target /Users/someone/targets/calibration");
+    expect(problems(manifest, { ...capture, journeyCoverage: local }).join("\n")).toMatch(/sample\.findings\.journeyCoverage\.falsifier: public text carries a local filesystem path/);
   });
 });
 
@@ -260,6 +275,9 @@ describe("the committed PDF is the render of the committed document", () => {
     expect(pdfProblems(without(document.findings[4]!.title), document)).toEqual([`the PDF does not carry finding ${document.findings[4]!.id}`]);
     expect(pdfProblems(`${rendered.text} CONFIDENTIAL`, document)).toEqual(["the PDF is marked confidential, and a public sample is not"]);
     expect(pdfProblems(without(document.legalTerms!.text.split("\n")[0]!), document)).toEqual(["the PDF does not carry the synthetic-source notice"]);
+    // The Journey Coverage section is part of the render: a PDF made before the record existed is refused.
+    expect(pdfProblems(without("Journey Coverage (M8)"), document)).toEqual(["the PDF does not carry the Journey Coverage section"]);
+    expect(pdfProblems(without(document.journeyCoverage!.state === "graded" ? document.journeyCoverage!.blockers[0]!.falsifier : ""), document)).toContain(`the PDF does not carry journey observation ${document.journeyCoverage!.state === "graded" ? document.journeyCoverage!.blockers[0]!.reasonCode : ""}`);
     expect(pdfProblems("", document).length).toBeGreaterThan(document.findings.length);
   });
 });

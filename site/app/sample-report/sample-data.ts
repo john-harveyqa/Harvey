@@ -30,7 +30,7 @@ export const sampleMeta = {
   "subtitle": "Synthetic multi-tenant Supabase / Next.js app written by Harvey, with defects planted on purpose",
   "verdict": "Not ready, by design",
   "headline": "This is a synthetic app Harvey wrote to test itself, so it fails on purpose. A source-only run found planted defects in every module that can run from source, and each module that could not fully run says why.",
-  "date": "2026-11-10"
+  "date": "2026-11-11"
 };
 
 export const sampleSource = {
