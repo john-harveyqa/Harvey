@@ -17,19 +17,18 @@
 
 import "./sync-stdio.js";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { FindingsDocument } from "../findings.js";
 import { validateFindings } from "../findings.js";
 import {
-  captureSample, pdfProblems, pdfReceipt, readPdfText, sampleOutputs, sampleProblems,
+  captureSample, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, sampleOutputs, sampleProblems,
   SAMPLE_FILES, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "../sample-report.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const at = (path: string) => join(ROOT, path);
 const json = <T>(path: string): T => JSON.parse(readFileSync(at(path), "utf8")) as T;
-const readTargetFile = (path: string) => (existsSync(at(`targets/calibration/${path}`)) ? readFileSync(at(`targets/calibration/${path}`)) : undefined);
 const fail = (problems: string[], verdict: string): never => {
   for (const problem of problems) console.error(`✗ ${problem}`);
   console.error(verdict);
@@ -38,6 +37,7 @@ const fail = (problems: string[], verdict: string): never => {
 
 const [command, argument] = process.argv.slice(2);
 const manifest = json<SampleManifest>(SAMPLE_FILES.manifest);
+const evidence = sampleEvidence(ROOT);
 
 if (command === "capture") {
   if (!argument) fail([], "usage: sample-report.ts capture <engagement.json from run-audit --findings-out>");
@@ -45,7 +45,7 @@ if (command === "capture") {
   const capture = captureSample(manifest, JSON.parse(bytes.toString("utf8")) as FindingsDocument, {
     engagementSha256: createHash("sha256").update(bytes).digest("hex"),
     targetDir: realpathSync(at("targets/calibration")),
-    readTargetFile,
+    readTargetFile: evidence.readTargetFile,
   });
   writeFileSync(at(SAMPLE_FILES.capture), `${JSON.stringify(capture, null, 2)}\n`);
   console.log(`captured ${capture.rows.length} row(s) of ${capture.engagement.findings} from ${argument} -> ${SAMPLE_FILES.capture}`);
@@ -53,7 +53,7 @@ if (command === "capture") {
 }
 
 const capture = json<SampleCapture>(SAMPLE_FILES.capture);
-const problems = sampleProblems(manifest, capture, { answerKey: readFileSync(at(SAMPLE_FILES.answerKey), "utf8"), readTargetFile });
+const problems = sampleProblems(manifest, capture, evidence);
 if (problems.length) fail(problems, "REFUSED: the sample is not bound to the synthetic target as it stands; nothing was written.");
 const outputs = sampleOutputs(manifest, capture);
 const admission = validateFindings(JSON.parse(outputs.findings));

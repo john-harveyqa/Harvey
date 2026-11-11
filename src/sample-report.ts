@@ -18,13 +18,17 @@
 // fully run, because the pipeline's own wording cites Harvey's internal tracker, which is private.
 // Every reworded string is still held to the public-text check below.
 //
-// The synthetic target is the whole source. Nothing here reads a client engagement document.
+// The synthetic target is the whole source. An engagement document is opened for one thing only,
+// its client's name, so that a sample carrying one is refused (sampleEvidence).
 
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { findingModule } from "../report-template/dispositions.mjs";
 import { CALIBRATION_PLANTS } from "./audit-conservation.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
 import type { CoverageRow, CoverageStatus, Finding, FindingAssessment, FindingsDocument } from "./findings.js";
+import { readEntriesSafe } from "./fs-walk.js";
 
 export const SAMPLE_FILES = {
   manifest: "report-template/sample-manifest.json",
@@ -176,8 +180,26 @@ interface SampleEvidence {
   answerKey: string;
   /** Contents of a target-relative file as committed now. */
   readTargetFile: (path: string) => Uint8Array | undefined;
-  /** Names that must never appear: every client an engagement document in this repository names. */
-  clientIdentities?: readonly string[];
+  /** Names that must never appear: every client an engagement document in this repository names. Required, so a caller that leaves them out does not compile. */
+  clientIdentities: readonly string[];
+}
+
+/** What the checks read from the checkout at `root`. The generator builds its evidence here and nowhere else. */
+export function sampleEvidence(root: string): SampleEvidence {
+  const target = join(root, TARGET);
+  const reports = join(root, "report-template");
+  // An engagement document is opened for its client's name and nothing else. One that names no
+  // client would leave a name unchecked, so it stops the run instead of being skipped.
+  const clientIdentities = readEntriesSafe(reports).entries.map((entry) => entry.name).filter((name) => /^findings\..+\.json$/.test(name)).sort().map((name) => {
+    const client = (JSON.parse(readFileSync(join(reports, name), "utf8")) as { meta?: { client?: unknown } }).meta?.client;
+    if (typeof client !== "string" || !client.trim()) throw new Error(`report-template/${name} names no client in meta.client, so the sample's client-name check would skip it`);
+    return client;
+  });
+  return {
+    answerKey: readFileSync(join(root, SAMPLE_FILES.answerKey), "utf8"),
+    readTargetFile: (path) => (existsSync(join(target, path)) ? readFileSync(join(target, path)) : undefined),
+    clientIdentities,
+  };
 }
 
 /** Every reason the sample is not what it claims to be. Empty means it may be generated. */
@@ -245,7 +267,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   const outputs = { findings: buildSampleDocument(manifest, capture), web: webModel(manifest, capture) };
   for (const { at, text } of publicStrings(outputs, "sample")) {
     for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${JSON.stringify(text.slice(0, 160))}`);
-    for (const identity of evidence.clientIdentities ?? []) {
+    for (const identity of evidence.clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: public text names the client engagement "${identity}"`);
     }
   }

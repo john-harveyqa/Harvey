@@ -140,11 +140,14 @@ export default function SampleReportClient() {
 
         <section>
           <div className="wrap sec-head">
-            <span className="eyebrow">Findings · all ten modules</span>
-            <h2>Every finding, with the fix.</h2>
+            <span className="eyebrow">Findings · module by module</span>
+            <h2>
+              {sampleSource.findingsShown} of the run&apos;s {sampleSource.findingsInRun.toLocaleString("en-US")} findings,
+              each with its fix.
+            </h2>
             <p>
-              Grouped by module, in module order, because the ten modules carry equal weight. The PDF orders the same
-              findings by severity and adds the action plan.
+              A selection, grouped by module in module order, because the ten modules carry equal weight. The PDF
+              orders the same findings by severity and adds the action plan.
             </p>
           </div>
           <div className="wrap">

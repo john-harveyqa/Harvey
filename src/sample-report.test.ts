@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { validateFindings, type FindingsDocument } from "./findings.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  captureSample, pdfProblems, pdfReceipt, readPdfText, sampleOutputs, sampleProblems,
+  captureSample, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, sampleOutputs, sampleProblems,
   SAMPLE_FILES, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -26,11 +29,13 @@ const capture = json<SampleCapture>(SAMPLE_FILES.capture);
 const document = json<FindingsDocument>(SAMPLE_FILES.findings);
 const answerKey = text(SAMPLE_FILES.answerKey);
 // Every client an engagement document in this repository names. Read for the name only: the sample
-// must not carry one, and a hand-kept list would miss the next engagement.
+// must not carry one, and a hand-kept list would miss the next engagement. Derived here on its own,
+// so it can be held against what the generator loads.
 const clientIdentities = readEntriesSafe(new URL("report-template", ROOT).pathname).entries.map((entry) => entry.name)
   .filter((name) => /^findings\..+\.json$/.test(name))
   .map((name) => json<FindingsDocument>(`report-template/${name}`).meta.client);
-const evidence = { answerKey, readTargetFile: targetFile, clientIdentities };
+// The evidence src/cli/sample-report.ts itself loads: a check that passes here is one it enforces.
+const evidence = sampleEvidence(fileURLToPath(ROOT));
 const problems = (m: SampleManifest = manifest, c: SampleCapture = capture, e = evidence) => sampleProblems(m, c, e);
 
 describe("the sample report is generated, not written", () => {
@@ -191,6 +196,32 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     expect(problems(client)).toEqual(expect.arrayContaining([expect.stringContaining(`names the client engagement "${clientIdentities[0]}"`)]));
     // The verbatim coverage reasons are why the manifest rewords them: the run's own wording cites the tracker.
     expect(capture.coverage.some((row) => /#\d{2,5}\b/.test(row.reason ?? ""))).toBe(true);
+  });
+
+  it("loads every client's name into the generator's own evidence, so generate and check refuse one", () => {
+    expect([...evidence.clientIdentities].sort()).toEqual([...clientIdentities].sort());
+    const naming = clone(manifest);
+    naming.presentation.subtitle = `Prepared for ${clientIdentities[0]}`;
+    expect(sampleProblems(naming, capture, sampleEvidence(fileURLToPath(ROOT)))).toEqual(expect.arrayContaining([expect.stringContaining(`names the client engagement "${clientIdentities[0]}"`)]));
+
+    const root = mkdtempSync(join(tmpdir(), "harvey-sample-evidence-"));
+    try {
+      mkdirSync(join(root, "targets/calibration"), { recursive: true });
+      mkdirSync(join(root, "report-template"));
+      writeFileSync(join(root, SAMPLE_FILES.answerKey), "| P-1 | `a.ts` |\n");
+      writeFileSync(join(root, "targets/calibration/a.ts"), "export {};\n");
+      writeFileSync(join(root, "report-template/findings.acme.json"), JSON.stringify({ meta: { client: "Acme Robotics" } }));
+      // The sample's own document is not an engagement document, whatever client it names.
+      writeFileSync(join(root, SAMPLE_FILES.findings), JSON.stringify({ meta: { client: "Harvey calibration app (sample)" } }));
+      const loaded = sampleEvidence(root);
+      expect(loaded.clientIdentities).toEqual(["Acme Robotics"]);
+      expect(loaded.answerKey).toContain("P-1");
+      expect(Buffer.from(loaded.readTargetFile("a.ts")!).toString()).toBe("export {};\n");
+      expect(loaded.readTargetFile("missing.ts")).toBeUndefined();
+      // A document that names no client would leave one name unchecked, so loading stops.
+      writeFileSync(join(root, "report-template/findings.blank.json"), JSON.stringify({ meta: {} }));
+      expect(() => sampleEvidence(root)).toThrow("findings.blank.json names no client");
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it("refuses to capture from a document that is not this target's run, or lacks a selected row", () => {
