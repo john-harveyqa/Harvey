@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
@@ -349,11 +349,14 @@ describe("runAudit findings capture (#312/#420)", () => {
 // above which exercises M8's no-test-suite ("partial") branch.
 describe("M8 captures findings from a real Stryker run (#435)", () => {
   it("reads the mutation-scan --out artifact's `findings` array and reports ran with findings", async () => {
+    // GitLab #1160: M8 also has a journey tier. Its clean run (no end-to-end suite) is supplied so
+    // the verdict asserted here is the mutation tier's.
+    const journeyGrade: unknown = JSON.parse(readFileSync(join(import.meta.dirname, "__fixtures__", "journey-grade", "no-suite.grade.json"), "utf8"));
     const realRunCtx = ctx({
       exec: async (_c, argv) => ({ ok: true, output: argv.includes("detect-static") ? "loaded 42 source files (30 product source, 2 config, 10 test/story) from /target" : "" }),
       captureDir: "/cap",
       readFindings: () => [],
-      readArtifact: (p) => (basename(p, ".json") === "M8" ? { summary: { overall: {} }, reportRows: [], findings: [finding("M8-DENIAL")] } : undefined),
+      readArtifact: (p) => (basename(p, ".json") === "M8" ? { summary: { overall: {} }, reportRows: [], findings: [finding("M8-DENIAL")] } : basename(p, ".json") === "M8-journeys" ? journeyGrade : undefined),
     });
     const { recorded, findings } = await runAudit(AUDIT_RUNNERS, realRunCtx);
     expect(recorded.find((r) => r.module === "M8")?.status).toBe("ran");

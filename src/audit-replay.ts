@@ -736,13 +736,14 @@ export async function replayAuditBundle(dir: string, target: string, options: Au
         ];
         if (!scopes.some((scope) => scope.workspace === workspace && scope.wholeModule)) reasons.push("Only the explicitly listed surfaces were assessed; full module coverage is unverified [ASSUMED; falsifier: record a complete module scope assessment]");
         const instance = workspace !== "." ? { instance: workspace } : {};
-        if (!outcomes.some(({ outcome }) => outcome.status !== "requires-live-run")) return { kind: "not-assessed", reason: reasons.join("; "), provenance: "MEASURED", falsifier: `record missing ${module} evidence for ${workspace}`, findings, ...instance };
+        const journeyCoverage = outcomes.flatMap(({ outcome }) => (outcome.journeyCoverage ? [outcome.journeyCoverage] : [])).at(-1);
+        if (!outcomes.some(({ outcome }) => outcome.status !== "requires-live-run")) return { kind: "not-assessed", reason: reasons.join("; "), provenance: "MEASURED", falsifier: `record missing ${module} evidence for ${workspace}`, findings, ...instance, ...(journeyCoverage ? { journeyCoverage } : {}) };
         const detail = outcomes.map(({ receipt, outcome }) => `${receipt.scope.tier}/${receipt.scope.surface} — ${outcome.status === "requires-live-run" ? "not assessed" : outcome.detail} [receipt ${receipt.id}; producer ${receipt.producer.name}@${receipt.producer.version}; ${receipt.generatedAt}]`).join("; ");
         const measured = outcomes.filter(({ outcome }) => outcome.status !== "requires-live-run");
         const hotspots = measured.flatMap(({ outcome }) => outcome.status !== "requires-live-run" ? outcome.hotspots ?? [] : []);
         const maps = measured.flatMap(({ outcome }) => outcome.status !== "requires-live-run" && outcome.dataMap ? [outcome.dataMap] : []);
         const quality = testQualityByScope.filter((row) => row.scope.module === module && row.scope.workspace === workspace).at(-1)?.testQuality;
-        return { kind: "examined", unitsExamined: selected.length, scope: "bound owning-run receipts (original examined units are stated per surface)", detail, findings, ...instance, ...(reasons.length ? { reason: reasons.join("; ") } : {}), ...(hotspots.length ? { hotspots } : {}), ...(maps.length ? { dataMap: Object.assign({}, ...maps) } : {}), ...(quality ? { testQuality: quality } : {}) };
+        return { kind: "examined", unitsExamined: selected.length, scope: "bound owning-run receipts (original examined units are stated per surface)", detail, findings, ...instance, ...(reasons.length ? { reason: reasons.join("; ") } : {}), ...(hotspots.length ? { hotspots } : {}), ...(maps.length ? { dataMap: Object.assign({}, ...maps) } : {}), ...(quality ? { testQuality: quality } : {}), ...(journeyCoverage ? { journeyCoverage } : {}) };
       });
     },
   }));

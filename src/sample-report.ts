@@ -9,8 +9,9 @@
 //                                          each module that did not fully run
 //   report-template/sample-capture.json    machine-written by `capture`: the selected rows exactly
 //                                          as a real `run-audit targets/calibration` run emitted
-//                                          them, that run's coverage ledger, and the digests that
-//                                          tie each row to the committed synthetic target file
+//                                          them, that run's coverage ledger and M8 Journey Coverage
+//                                          record, and the digests that tie each row to the
+//                                          committed synthetic target file
 //
 // What the manifest may NOT do is the point of the design. It has no field for a severity, a
 // location, a module or a coverage status: those come from the capture or the row is refused. It
@@ -29,6 +30,7 @@ import { CALIBRATION_PLANTS } from "./audit-conservation.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
 import type { CoverageRow, CoverageStatus, Finding, FindingAssessment, FindingsDocument } from "./findings.js";
 import { readEntriesSafe } from "./fs-walk.js";
+import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
 
 export const SAMPLE_FILES = {
   manifest: "report-template/sample-manifest.json",
@@ -88,6 +90,8 @@ export interface SampleCapture {
   target: { path: typeof TARGET; revision: string };
   engagement: { sha256: string; findings: number; produced: number; unaccounted: number };
   coverage: CoverageRow[];
+  /** The run's M8 Journey Coverage record as run-audit assembled it (GitLab #1160). The manifest has no field for it. */
+  journeyCoverage: JourneyCoverageV1;
   rows: CapturedRow[];
 }
 
@@ -130,7 +134,7 @@ export function captureSample(
   const problems: string[] = [];
   const context = engagement.auditContext;
   const ledger = engagement.conservation;
-  if (!context || !engagement.coverage || !ledger) throw new Error("not a run-audit --findings-out document: it carries no auditContext, coverage ledger or conservation ledger");
+  if (!context || !engagement.coverage || !ledger || !engagement.journeyCoverage) throw new Error("not a run-audit --findings-out document: it carries no auditContext, coverage ledger, conservation ledger or Journey Coverage record");
   if (context.target.id !== source.targetDir) problems.push(`the run audited ${context.target.id}, not ${source.targetDir}`);
   const rows = manifest.selection.flatMap((selector): CapturedRow[] => {
     const finding = selectRow(selector, engagement.findings);
@@ -156,6 +160,7 @@ export function captureSample(
     engagement: { sha256: source.engagementSha256, findings: engagement.findings.length, produced: ledger.produced, unaccounted: ledger.unaccounted },
     // The ledger names the audited directory by its absolute path on the machine that ran it.
     coverage: engagement.coverage.map((row) => JSON.parse(JSON.stringify(row).split(source.targetDir).join(TARGET)) as CoverageRow),
+    journeyCoverage: JSON.parse(JSON.stringify(engagement.journeyCoverage).split(source.targetDir).join(TARGET)) as JourneyCoverageV1,
     rows,
   };
 }
@@ -211,6 +216,9 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     problems.push(`coverage: the capture must carry exactly one row per module ${AUDIT_MODULES.join(", ")}, in order; it carries ${capture.coverage.map((row) => row.module).join(", ")}`);
   }
   if (capture.engagement.unaccounted !== 0) problems.push(`capture: the source run left ${capture.engagement.unaccounted} finding(s) unaccounted for`);
+  // Every run-audit document carries the record, so a capture without one predates it: a sample
+  // rendered from it would say journey evidence was not assessed, which is not what the run found.
+  if (!capture.journeyCoverage) problems.push("capture: the source run's Journey Coverage record is missing; re-run the audit and capture again");
   for (const module of AUDIT_MODULES) {
     const reason = manifest.coverageReasons[module]?.trim();
     const ran = statusOf.get(module) === "ran";
@@ -325,6 +333,7 @@ function buildSampleDocument(manifest: SampleManifest, capture: SampleCapture): 
     },
     findings,
     coverage: sampleCoverage(manifest, capture),
+    ...(capture.journeyCoverage ? { journeyCoverage: capture.journeyCoverage } : {}),
     legalTerms: { text: p.legalTerms },
   };
 }
@@ -423,6 +432,18 @@ export function pdfReceipt(findingsJson: string, pdf: Uint8Array, pages: number)
   return { schemaVersion: 1, findingsSha256: sha256(findingsJson), pdfSha256: sha256(pdf), pdfBytes: pdf.byteLength, pages };
 }
 
+/** What the Journey Coverage section of a render of this record must say, whichever state the record is in. */
+function journeyCoverageText(record: JourneyCoverageV1 | undefined): [string, string][] {
+  if (!record) return [];
+  if (record.state === "not-assessed") return [["the Journey Coverage section", "Journey Coverage (M8)"], ["the reason Journey Coverage was not assessed", record.reason]];
+  return [
+    ["the Journey Coverage section", "Journey Coverage (M8)"],
+    ["the journey tier's state", record.tier.execution],
+    ...record.journeys.map((row): [string, string] => [`journey ${row.id}`, row.title]),
+    ...record.blockers.flatMap((row): [string, string][] => [[`journey observation ${row.reasonCode}`, row.falsifier], [`the reason of journey observation ${row.reasonCode}`, row.reason]]),
+  ];
+}
+
 /** Why a PDF is not the render of this document. Text is compared with whitespace removed: a PDF wraps lines. */
 export function pdfProblems(text: string, document: FindingsDocument): string[] {
   const compact = (value: string) => value.normalize("NFKC").replace(/\s+/g, "");
@@ -433,6 +454,7 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ["the audited target", document.meta.commit],
     ...document.findings.map((f): [string, string] => [`finding ${f.id}`, f.title]),
     ...(document.coverage ?? []).flatMap((row): [string, string][] => (row.reason ? [[`the ${row.module} coverage reason`, row.reason]] : [])),
+    ...journeyCoverageText(document.journeyCoverage),
   ];
   const problems = required.filter(([, value]) => !value || !haystack.includes(compact(value))).map(([what]) => `the PDF does not carry ${what}`);
   for (const module of AUDIT_MODULES) if (!new RegExp(`${module}(?!\\d)`).test(haystack)) problems.push(`the PDF does not name ${module}`);

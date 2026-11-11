@@ -201,7 +201,7 @@ export interface JourneyInventoryV1 {
   };
 }
 
-const FRAMEWORK_BY_ADAPTER: Readonly<Record<JourneyAdapterId, JourneyAdapterDefinition["framework"]>> = Object.freeze({
+export const FRAMEWORK_BY_ADAPTER: Readonly<Record<JourneyAdapterId, JourneyAdapterDefinition["framework"]>> = Object.freeze({
   cypress: "Cypress",
   playwright: "Playwright",
   "vitest-browser": "Vitest Browser",

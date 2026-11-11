@@ -73,7 +73,7 @@ export async function deliverAuditReplay(options: {
   };
   const validationContext = { expectedBuiltBundle: replay.builtBundle };
   let doc: FindingsDocument & { auditEvidence: AuditEvidenceReconciliation & { retentionIntegrity: typeof replay.retentionIntegrity; builtBundleRetention?: typeof replay.builtBundleRetention }; conservation: ReturnType<typeof conservationLedger> } = {
-    ...assembleEngagementDocument(result.recorded, env, result.findings, meta, result.hotspots, result.dataMap, result.testQuality, undefined, replay.readiness, replay.builtBundle),
+    ...assembleEngagementDocument(result.recorded, env, result.findings, meta, result.hotspots, result.dataMap, result.testQuality, undefined, replay.readiness, replay.builtBundle, result.journeyCoverage),
     auditEvidence: { ...evidence, retentionIntegrity: replay.retentionIntegrity, ...(replay.builtBundleRetention ? { builtBundleRetention: replay.builtBundleRetention } : {}) },
     conservation: conservationLedger([], []),
     auditContext,

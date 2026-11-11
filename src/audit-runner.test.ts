@@ -77,6 +77,11 @@ const quickScanOutput = (files = 400): string => {
   });
 };
 
+// GitLab #1160: the journey tier's clean run (a target with no end-to-end suite), so the baseline
+// double leaves M8's verdict to the other tiers. src/journey-grade.test.ts holds this file to what
+// the real grader produces, and covers the journey tier's own effect on M8.
+const NO_SUITE_JOURNEY_GRADE = readFileSync(join(import.meta.dirname, "__fixtures__", "journey-grade", "no-suite.grade.json"), "utf8");
+
 // A tool run that produced real, positive evidence for whichever CLI the probe shelled out to.
 // #350: exit 0 is no longer enough — a probe reads the tool's OUTPUT, so the "everything ran
 // cleanly" baseline must emit the evidence a clean run actually prints (a knip-clean Finding[], a
@@ -85,6 +90,7 @@ const cleanOutput = (argv: string[]): string => {
   const cmd = argv.join(" ");
   if (cmd.includes("quality-scan")) return "[]"; // Finding[] with no M5-00 → knip ran clean
   if (cmd.includes("mutation-scan")) return JSON.stringify({ summary: { overall: {} }, reportRows: [] });
+  if (cmd.includes("grade-journeys")) return NO_SUITE_JOURNEY_GRADE;
   if (cmd.includes("detect-static")) {
     const population = (module: "M5" | "M6") => JSON.stringify({
       schema: 1,
@@ -130,8 +136,9 @@ const quickScanWritesReport = (context: RunContext): RunContext => {
   const exec: RunContext["exec"] = async (command, argv, opts) => {
     const result = await context.exec(command, argv, opts);
     const at = argv.indexOf("--out");
-    // An empty stdout is a double that already wrote the file itself.
-    if (!argv.includes("quick-scan") || at < 0 || !result.ok || !result.output) return result;
+    // An empty stdout is a double that already wrote the file itself. grade-journeys writes its
+    // grade to --out the same way (GitLab #1160), so its double is moved to the file too.
+    if (!(argv.includes("quick-scan") || argv.includes("grade-journeys")) || at < 0 || !result.ok || !result.output) return result;
     reports.set(argv[at + 1]!, result.output);
     return { ...result, output: "" };
   };

@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "producer": {
     "command": "tools/harvey-tsx src/cli/run-audit.ts targets/calibration --findings-out <engagement.json>",
-    "capturedAt": "2026-11-10",
-    "engagementId": "fresh:15b71c05-c41b-499e-ad94-f596a4caf20e",
+    "capturedAt": "2026-11-11",
+    "engagementId": "fresh:1f22a177-cfa0-4abf-b45f-2fc259a8ec07",
     "versions": {
-      "engine": "0045f7d88d33b7cffb8597a209f6486255c7ba1736b5034b0ae05538f4f1a5f8",
+      "engine": "f5daece1758943d0e6f8752e75a4d3eca3007a376e605fd7a56ec731341bd337",
       "node": "v24.19.0",
       "launcher:pnpm": "5a6a67de6b065f577f32a9a5da80cb5cfedfabe0fe9bc9ec84120832b64b7d48"
     }
@@ -15,7 +15,7 @@
     "revision": "content:9fa95c375e57b763abfa0c8e777cbe24b81adf06e147026040caad6728122ba9"
   },
   "engagement": {
-    "sha256": "334b4a58f05fab1fd3df5a19ced1253bae7939ba7971edb6a334f0a3f12a446d",
+    "sha256": "826848e74517d8ab20c921b6118ddfcaad9a77e35b9c34fdd0883d06691eebb6",
     "findings": 1957,
     "produced": 1963,
     "unaccounted": 0
@@ -88,6 +88,154 @@
       "detail": "pnpm pii-classify --schema targets/calibration/supabase/migrations [examined 223 database columns (parsed from schema DDL)]"
     }
   ],
+  "journeyCoverage": {
+    "schemaVersion": 1,
+    "kind": "harvey-journey-grade",
+    "state": "graded",
+    "inputs": {
+      "inventorySha256": "dad1aa020f00307390e756a6ee6738b5e6c232945bc58dc7877941f2292ccfbc",
+      "runSha256": "ae49f1a02bffbe01167412c38e3a6251511c0a283999266b57c652f6bc9ef127",
+      "run": {
+        "startedAt": "2026-11-11T09:55:23.448Z",
+        "endedAt": "2026-11-11T09:55:23.449Z"
+      },
+      "testIntent": {
+        "state": "consumed",
+        "sha256": "e19ca32b57b2b40f1b5a329602db689a57001c220b3cb6ac5b38f2a4e8f8f202",
+        "findings": 6,
+        "linked": 0
+      }
+    },
+    "confirmation": {
+      "state": "absent",
+      "reason": "No client confirmation was supplied, so every discovered test is an unconfirmed candidate and no journey can be called absent.",
+      "falsifier": "Have the client confirm its journeys in a harvey-journey-confirmation file bound to inventory dad1aa020f00307390e756a6ee6738b5e6c232945bc58dc7877941f2292ccfbc and rerun with --confirmation."
+    },
+    "subject": {
+      "assesses": "client-existing-tests",
+      "independentProof": false
+    },
+    "tier": {
+      "execution": "no-suites",
+      "examinedUnits": [
+        {
+          "subject": "workspaces",
+          "count": 1
+        },
+        {
+          "subject": "suites",
+          "count": 0
+        },
+        {
+          "subject": "projects",
+          "count": 0
+        },
+        {
+          "subject": "tests",
+          "count": 0
+        },
+        {
+          "subject": "tests-with-verdict",
+          "count": 0
+        },
+        {
+          "subject": "confirmed-journeys",
+          "count": 0
+        }
+      ],
+      "reasons": []
+    },
+    "journeys": [],
+    "tests": [],
+    "suites": [],
+    "projects": [],
+    "blockers": [
+      {
+        "id": "journey-blocker:14549f7d663bd449dd089489",
+        "source": "discovery",
+        "subject": "suite in workspace:root (cypress)",
+        "reasonCode": "absent-suite",
+        "reason": "Discovery looked for a Cypress end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
+        "falsifier": "Add a registered Cypress config in this workspace, then rerun discovery.",
+        "population": 1,
+        "degradesTier": false
+      },
+      {
+        "id": "journey-blocker:7d4612b2e10dc9b5394b3b73",
+        "source": "discovery",
+        "subject": "suite in workspace:root (playwright)",
+        "reasonCode": "absent-suite",
+        "reason": "Discovery looked for a Playwright end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
+        "falsifier": "Add a registered Playwright config in this workspace, then rerun discovery.",
+        "population": 1,
+        "degradesTier": false
+      },
+      {
+        "id": "journey-blocker:2fcfc9ba75b28150b2359680",
+        "source": "discovery",
+        "subject": "suite in workspace:root (vitest-browser)",
+        "reasonCode": "absent-suite",
+        "reason": "Discovery looked for a Vitest Browser end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
+        "falsifier": "Add a registered Vitest Browser config in this workspace, then rerun discovery.",
+        "population": 1,
+        "degradesTier": false
+      },
+      {
+        "id": "journey-blocker:2c5dabbfedb3361f8285419e",
+        "source": "discovery",
+        "subject": "suite in workspace:root (webdriverio)",
+        "reasonCode": "absent-suite",
+        "reason": "Discovery looked for a WebdriverIO end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
+        "falsifier": "Add a registered WebdriverIO config in this workspace, then rerun discovery.",
+        "population": 1,
+        "degradesTier": false
+      },
+      {
+        "id": "journey-blocker:9955a345adc89478bd378b77",
+        "source": "authorization",
+        "subject": "journey run authorization",
+        "reasonCode": "authorization-absent",
+        "reason": "No operator authorization file was supplied; every planned task is reported not-assessed and no target process was started.",
+        "falsifier": "Write a JourneyRunAuthorizationV1 file with inventorySha256 dad1aa020f00307390e756a6ee6738b5e6c232945bc58dc7877941f2292ccfbc and one taskAuthorization per suite, then rerun with --authorization <file>.",
+        "population": 1,
+        "degradesTier": false
+      }
+    ],
+    "repetitions": [],
+    "reportOnlyTests": [],
+    "ledger": {
+      "suites": {
+        "input": 0,
+        "graded": 0
+      },
+      "projects": {
+        "input": 0,
+        "graded": 0
+      },
+      "tests": {
+        "input": 0,
+        "graded": 0
+      },
+      "repetitions": {
+        "input": 0,
+        "graded": 0
+      },
+      "blockers": {
+        "input": 5,
+        "graded": 5
+      },
+      "reportOnlyTests": {
+        "input": 0,
+        "graded": 0
+      },
+      "ok": true,
+      "problems": []
+    }
+  },
   "rows": [
     {
       "module": "M1",

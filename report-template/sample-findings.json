@@ -2,7 +2,7 @@
   "meta": {
     "client": "Harvey calibration app (sample)",
     "subtitle": "Synthetic multi-tenant Supabase / Next.js app written by Harvey, with defects planted on purpose",
-    "date": "2026-11-10",
+    "date": "2026-11-11",
     "commit": "targets/calibration at content:9fa95c375e57",
     "auditor": "Harvey (harvey-qa.com)",
     "confidential": false,
@@ -11,7 +11,7 @@
     "authModel": "Supabase Auth with row-level security keyed on a tenant_id column. Several policies and routes are broken on purpose.",
     "headline": "This is a synthetic app Harvey wrote to test itself, so it fails on purpose. A source-only run found planted defects in every module that can run from source, and each module that could not fully run says why.",
     "scope": "targets/calibration in the Harvey repository: a synthetic Supabase / Next.js app Harvey wrote to test its own scanners, with defects planted on purpose. No client code.",
-    "methodology": "A source-only Harvey audit: the mechanical and static tier of each module that has one, with no database connection, no running app and no LLM review. Source run: tools/harvey-tsx src/cli/run-audit.ts targets/calibration --findings-out <engagement.json>, on 2026-11-10, against targets/calibration at content:9fa95c375e57b763abfa0c8e777cbe24b81adf06e147026040caad6728122ba9. That run produced 1957 findings; this sample shows 16 of them, chosen by report-template/sample-manifest.json. Module statuses are the run's own.",
+    "methodology": "A source-only Harvey audit: the mechanical and static tier of each module that has one, with no database connection, no running app and no LLM review. Source run: tools/harvey-tsx src/cli/run-audit.ts targets/calibration --findings-out <engagement.json>, on 2026-11-11, against targets/calibration at content:9fa95c375e57b763abfa0c8e777cbe24b81adf06e147026040caad6728122ba9. That run produced 1957 findings; this sample shows 16 of them, chosen by report-template/sample-manifest.json. Module statuses are the run's own.",
     "outOfScope": "Everything that needs more than source: the live pen-test, the connected-database tiers, the LLM review tiers, the mutation run and the Lighthouse pass. Each is listed under Module coverage with its reason."
   },
   "findings": [
@@ -534,6 +534,154 @@
       "detail": "pnpm pii-classify --schema targets/calibration/supabase/migrations [examined 223 database columns (parsed from schema DDL)]"
     }
   ],
+  "journeyCoverage": {
+    "schemaVersion": 1,
+    "kind": "harvey-journey-grade",
+    "state": "graded",
+    "inputs": {
+      "inventorySha256": "dad1aa020f00307390e756a6ee6738b5e6c232945bc58dc7877941f2292ccfbc",
+      "runSha256": "ae49f1a02bffbe01167412c38e3a6251511c0a283999266b57c652f6bc9ef127",
+      "run": {
+        "startedAt": "2026-11-11T09:55:23.448Z",
+        "endedAt": "2026-11-11T09:55:23.449Z"
+      },
+      "testIntent": {
+        "state": "consumed",
+        "sha256": "e19ca32b57b2b40f1b5a329602db689a57001c220b3cb6ac5b38f2a4e8f8f202",
+        "findings": 6,
+        "linked": 0
+      }
+    },
+    "confirmation": {
+      "state": "absent",
+      "reason": "No client confirmation was supplied, so every discovered test is an unconfirmed candidate and no journey can be called absent.",
+      "falsifier": "Have the client confirm its journeys in a harvey-journey-confirmation file bound to inventory dad1aa020f00307390e756a6ee6738b5e6c232945bc58dc7877941f2292ccfbc and rerun with --confirmation."
+    },
+    "subject": {
+      "assesses": "client-existing-tests",
+      "independentProof": false
+    },
+    "tier": {
+      "execution": "no-suites",
+      "examinedUnits": [
+        {
+          "subject": "workspaces",
+          "count": 1
+        },
+        {
+          "subject": "suites",
+          "count": 0
+        },
+        {
+          "subject": "projects",
+          "count": 0
+        },
+        {
+          "subject": "tests",
+          "count": 0
+        },
+        {
+          "subject": "tests-with-verdict",
+          "count": 0
+        },
+        {
+          "subject": "confirmed-journeys",
+          "count": 0
+        }
+      ],
+      "reasons": []
+    },
+    "journeys": [],
+    "tests": [],
+    "suites": [],
+    "projects": [],
+    "blockers": [
+      {
+        "id": "journey-blocker:14549f7d663bd449dd089489",
+        "source": "discovery",
+        "subject": "suite in workspace:root (cypress)",
+        "reasonCode": "absent-suite",
+        "reason": "Discovery looked for a Cypress end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
+        "falsifier": "Add a registered Cypress config in this workspace, then rerun discovery.",
+        "population": 1,
+        "degradesTier": false
+      },
+      {
+        "id": "journey-blocker:7d4612b2e10dc9b5394b3b73",
+        "source": "discovery",
+        "subject": "suite in workspace:root (playwright)",
+        "reasonCode": "absent-suite",
+        "reason": "Discovery looked for a Playwright end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
+        "falsifier": "Add a registered Playwright config in this workspace, then rerun discovery.",
+        "population": 1,
+        "degradesTier": false
+      },
+      {
+        "id": "journey-blocker:2fcfc9ba75b28150b2359680",
+        "source": "discovery",
+        "subject": "suite in workspace:root (vitest-browser)",
+        "reasonCode": "absent-suite",
+        "reason": "Discovery looked for a Vitest Browser end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
+        "falsifier": "Add a registered Vitest Browser config in this workspace, then rerun discovery.",
+        "population": 1,
+        "degradesTier": false
+      },
+      {
+        "id": "journey-blocker:2c5dabbfedb3361f8285419e",
+        "source": "discovery",
+        "subject": "suite in workspace:root (webdriverio)",
+        "reasonCode": "absent-suite",
+        "reason": "Discovery looked for a WebdriverIO end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
+        "falsifier": "Add a registered WebdriverIO config in this workspace, then rerun discovery.",
+        "population": 1,
+        "degradesTier": false
+      },
+      {
+        "id": "journey-blocker:9955a345adc89478bd378b77",
+        "source": "authorization",
+        "subject": "journey run authorization",
+        "reasonCode": "authorization-absent",
+        "reason": "No operator authorization file was supplied; every planned task is reported not-assessed and no target process was started.",
+        "falsifier": "Write a JourneyRunAuthorizationV1 file with inventorySha256 dad1aa020f00307390e756a6ee6738b5e6c232945bc58dc7877941f2292ccfbc and one taskAuthorization per suite, then rerun with --authorization <file>.",
+        "population": 1,
+        "degradesTier": false
+      }
+    ],
+    "repetitions": [],
+    "reportOnlyTests": [],
+    "ledger": {
+      "suites": {
+        "input": 0,
+        "graded": 0
+      },
+      "projects": {
+        "input": 0,
+        "graded": 0
+      },
+      "tests": {
+        "input": 0,
+        "graded": 0
+      },
+      "repetitions": {
+        "input": 0,
+        "graded": 0
+      },
+      "blockers": {
+        "input": 5,
+        "graded": 5
+      },
+      "reportOnlyTests": {
+        "input": 0,
+        "graded": 0
+      },
+      "ok": true,
+      "problems": []
+    }
+  },
   "legalTerms": {
     "text": "SAMPLE REPORT: SYNTHETIC EXAMPLES GENERATED BY HARVEY.\n\nThe code audited here is a synthetic application that Harvey wrote to test its own scanners, with defects planted on purpose. The findings are real output of Harvey's audit pipeline run against that synthetic code. This document is not a client engagement, it describes no client's code, and it is not evidence about any live or deployed system.\n\nIt illustrates the format and depth of a Harvey audit report. It is not a professional-services deliverable and it creates no engagement relationship, warranty or liability of any kind between Harvey and the reader. A real engagement's report carries that engagement's own terms in this section."
   }

@@ -1,0 +1,158 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-journey-grade",
+  "state": "graded",
+  "inputs": {
+    "inventorySha256": "8134a21ddac8f40c6c65a09780619e25ea81bd6c3f8bb38c398583a76ae1b993",
+    "runSha256": "13f40b86fb9f5e18b6217304dd8b727ea422597dff53bbbc07df13815961feac",
+    "run": {
+      "startedAt": "2026-11-11T09:49:56.053Z",
+      "endedAt": "2026-11-11T09:49:56.054Z"
+    },
+    "testIntent": {
+      "state": "absent",
+      "reason": "The test-intent tier's findings were not supplied to the grader, so no assertion finding could be linked to this test.",
+      "falsifier": "Rerun grade-journeys with --test-intent pointing at the detect-static findings file for this target, or run the audit with a findings capture."
+    }
+  },
+  "confirmation": {
+    "state": "absent",
+    "reason": "No client confirmation was supplied, so every discovered test is an unconfirmed candidate and no journey can be called absent.",
+    "falsifier": "Have the client confirm its journeys in a harvey-journey-confirmation file bound to inventory 8134a21ddac8f40c6c65a09780619e25ea81bd6c3f8bb38c398583a76ae1b993 and rerun with --confirmation."
+  },
+  "subject": {
+    "assesses": "client-existing-tests",
+    "independentProof": false
+  },
+  "tier": {
+    "execution": "no-suites",
+    "examinedUnits": [
+      {
+        "subject": "workspaces",
+        "count": 1
+      },
+      {
+        "subject": "suites",
+        "count": 0
+      },
+      {
+        "subject": "projects",
+        "count": 0
+      },
+      {
+        "subject": "tests",
+        "count": 0
+      },
+      {
+        "subject": "tests-with-verdict",
+        "count": 0
+      },
+      {
+        "subject": "confirmed-journeys",
+        "count": 0
+      }
+    ],
+    "reasons": []
+  },
+  "journeys": [],
+  "tests": [],
+  "suites": [],
+  "projects": [],
+  "blockers": [
+    {
+      "id": "journey-blocker:3353883b5ebfc67b8f13a3ce",
+      "source": "discovery",
+      "subject": "scripts",
+      "reasonCode": "package-manager-unresolved",
+      "reason": "Discovery could not tell which package manager the repository uses (missing-evidence), so no command to run a suite could be formed.",
+      "discoveryScope": "repository package-manager evidence (missing-evidence)",
+      "falsifier": "Add one consistent supported lockfile or exact packageManager declaration, then rerun discovery.",
+      "population": 1,
+      "degradesTier": false
+    },
+    {
+      "id": "journey-blocker:14549f7d663bd449dd089489",
+      "source": "discovery",
+      "subject": "suite in workspace:root (cypress)",
+      "reasonCode": "absent-suite",
+      "reason": "Discovery looked for a Cypress end-to-end suite in the repository root and found none.",
+      "discoveryScope": ".",
+      "falsifier": "Add a registered Cypress config in this workspace, then rerun discovery.",
+      "population": 1,
+      "degradesTier": false
+    },
+    {
+      "id": "journey-blocker:7d4612b2e10dc9b5394b3b73",
+      "source": "discovery",
+      "subject": "suite in workspace:root (playwright)",
+      "reasonCode": "absent-suite",
+      "reason": "Discovery looked for a Playwright end-to-end suite in the repository root and found none.",
+      "discoveryScope": ".",
+      "falsifier": "Add a registered Playwright config in this workspace, then rerun discovery.",
+      "population": 1,
+      "degradesTier": false
+    },
+    {
+      "id": "journey-blocker:2fcfc9ba75b28150b2359680",
+      "source": "discovery",
+      "subject": "suite in workspace:root (vitest-browser)",
+      "reasonCode": "absent-suite",
+      "reason": "Discovery looked for a Vitest Browser end-to-end suite in the repository root and found none.",
+      "discoveryScope": ".",
+      "falsifier": "Add a registered Vitest Browser config in this workspace, then rerun discovery.",
+      "population": 1,
+      "degradesTier": false
+    },
+    {
+      "id": "journey-blocker:2c5dabbfedb3361f8285419e",
+      "source": "discovery",
+      "subject": "suite in workspace:root (webdriverio)",
+      "reasonCode": "absent-suite",
+      "reason": "Discovery looked for a WebdriverIO end-to-end suite in the repository root and found none.",
+      "discoveryScope": ".",
+      "falsifier": "Add a registered WebdriverIO config in this workspace, then rerun discovery.",
+      "population": 1,
+      "degradesTier": false
+    },
+    {
+      "id": "journey-blocker:9955a345adc89478bd378b77",
+      "source": "authorization",
+      "subject": "journey run authorization",
+      "reasonCode": "authorization-absent",
+      "reason": "No operator authorization file was supplied; every planned task is reported not-assessed and no target process was started.",
+      "falsifier": "Write a JourneyRunAuthorizationV1 file with inventorySha256 8134a21ddac8f40c6c65a09780619e25ea81bd6c3f8bb38c398583a76ae1b993 and one taskAuthorization per suite, then rerun with --authorization <file>.",
+      "population": 1,
+      "degradesTier": false
+    }
+  ],
+  "repetitions": [],
+  "reportOnlyTests": [],
+  "ledger": {
+    "suites": {
+      "input": 0,
+      "graded": 0
+    },
+    "projects": {
+      "input": 0,
+      "graded": 0
+    },
+    "tests": {
+      "input": 0,
+      "graded": 0
+    },
+    "repetitions": {
+      "input": 0,
+      "graded": 0
+    },
+    "blockers": {
+      "input": 6,
+      "graded": 6
+    },
+    "reportOnlyTests": {
+      "input": 0,
+      "graded": 0
+    },
+    "ok": true,
+    "problems": []
+  }
+}

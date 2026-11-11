@@ -1,3 +1,4 @@
+import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -285,15 +286,32 @@ describe("bound audit replay", () => {
     expect(replay.evidence.missing.map((scope) => scope.module)).toEqual(expect.arrayContaining(["M2", "M5"]));
   });
 
+  // GitLab #1160: a retained M8 result that is not a whole-module assessment is rebuilt from its
+  // receipts rather than returned as-is, and the journey tier's record has to survive that rebuild.
+  it.each(["examined", "not-assessed"] as const)("carries M8's journey record through the rebuilt-from-receipts path for a retained %s result", async (kind) => {
+    const f = fixture();
+    const journeyGap = journeyCoverageNotAssessed("journey-grader-failed", "MERGED_JOURNEY_GAP the journey grader exited non-zero", "MEASURED", "pnpm grade-journeys --target /fixture");
+    f.scopes[7]!.wholeModule = false;
+    f.passes[7]!.result = kind === "examined"
+      ? { kind: "examined", unitsExamined: 12, scope: "source files", detail: "pnpm mutation-scan /fixture", findings: [], journeyCoverage: journeyGap }
+      : { kind: "not-assessed", reason: "mutation tier blocked", provenance: "MEASURED", falsifier: "pnpm mutation-scan /fixture", journeyCoverage: journeyGap };
+    writeAuditReplayBundle(f.bundle, { binding: createAuditReplayBinding(f.target, f.binding.effectiveConfig), scopes: f.scopes, passes: f.passes, meta, now: f.now });
+    const replay = await replayAuditBundle(f.bundle, f.target, { now: f.now });
+    expect(replay.result.recorded.find((row) => row.module === "M8")?.status).toBe(kind === "examined" ? "partial" : "requires-live-run");
+    expect(replay.result.journeyCoverage).toEqual(journeyGap);
+  });
+
   it("reconciles M3, current M8 scores, credential history and 403 detail through JSON to HTML", async () => {
     const f = fixture();
+    // GitLab #1160: the current M8 receipt also carries the journey tier's record; replay must deliver it.
+    const journeyGap = journeyCoverageNotAssessed("journey-grader-failed", "REPLAYED_JOURNEY_GAP the journey grader exited non-zero", "MEASURED", "pnpm grade-journeys --target /fixture --run-out /capture/M8-journey-run");
     const m3 = { module: "M3" as const, workspace: ".", tier: "trend", surface: "history-window", wholeModule: false };
     f.scopes.push(m3);
     f.passes.push({ ...f.passes[2]!, scope: m3, result: { kind: "examined", unitsExamined: 26, scope: "degraded files", detail: "52-day trend window", findings: [finding("M3-TREND-00", "M3")] } });
     f.passes[6]!.result = { ...(f.passes[6]!.result as Examined), reason: "STALE_NO_CREDENTIALS" };
     f.passes.push({ ...f.passes[6]!, generatedAt: new Date(f.now - 1000).toISOString(), result: { kind: "examined", unitsExamined: 2, scope: "connected projects", detail: "Credentials supplied; authenticated advisor call attempted", reason: "HTTP 403 project abc permission denied [TRIED; raw receipt advisor.stderr; falsifier: rerun advisors with project.read permission]", findings: [finding("M7-CONNECTED-FAILURE", "M7")] } });
     f.passes[7]!.result = { ...(f.passes[7]!.result as Examined), testQuality: quality(29.4), reason: "STALE_MUTATION_FAILED" };
-    f.passes.push({ ...f.passes[7]!, generatedAt: new Date(f.now - 1000).toISOString(), result: { kind: "examined", unitsExamined: 54022, scope: "valid mutants", detail: "Current mutation receipt", reason: "15 configured files missing; line coverage unavailable [MEASURED; falsifier: rerun complete configured scope]", findings: [finding("M8-CURRENT", "M8")], testQuality: quality(39.7) } });
+    f.passes.push({ ...f.passes[7]!, generatedAt: new Date(f.now - 1000).toISOString(), result: { kind: "examined", unitsExamined: 54022, scope: "valid mutants", detail: "Current mutation receipt", reason: "15 configured files missing; line coverage unavailable [MEASURED; falsifier: rerun complete configured scope]", findings: [finding("M8-CURRENT", "M8")], testQuality: quality(39.7), journeyCoverage: journeyGap } });
     f.write();
     const json = join(f.root, "findings.json"), html = join(f.root, "report.html"), ledger = join(f.root, "conservation.json");
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut: json, htmlOut: html, conservationOut: ledger });
@@ -302,6 +320,8 @@ describe("bound audit replay", () => {
     expect(doc.findings.filter((row) => row.id === "M3-TREND-00")).toHaveLength(1);
     expect(rendered).toContain("M3-TREND-00");
     expect(doc.testQuality?.mutationScore).toBe(39.7);
+    expect(doc.journeyCoverage).toEqual(journeyGap);
+    expect(rendered).toContain("Journey Coverage was not assessed. REPLAYED_JOURNEY_GAP the journey grader exited non-zero (journey-grader-failed)");
     expect(rendered).toContain("39.7"); expect(rendered).toContain("58.6"); expect(rendered).toContain("724 configured files; 709 reported; 15 missing");
     expect(rendered).not.toContain("STALE_NO_CREDENTIALS"); expect(rendered).not.toContain("STALE_MUTATION_FAILED");
     expect(rendered).toContain("HTTP 403 project abc permission denied"); expect(rendered).toContain("rerun advisors with project.read permission");
