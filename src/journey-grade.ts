@@ -29,7 +29,7 @@ import {
   type JourneyTierV1,
 } from "./journey-grade-schema.js";
 import { sha256Text, validateJourneyRunArtifactV1, type JourneyHealthState, type JourneyRunArtifactV1, type JourneyRunReason, type JourneyRunTaskV1 } from "./journey-run-schema.js";
-import { parseJourneyInventoryV1, type JourneyInventoryV1, type JourneyLocation, type JourneyTest } from "./journey-schema.js";
+import { FRAMEWORK_BY_ADAPTER, parseJourneyInventoryV1, type JourneyInventoryV1, type JourneyLocation, type JourneyNotAssessedReason, type JourneyObservation, type JourneyTest } from "./journey-schema.js";
 
 /** A target file's text as it is now, by repository-relative path; undefined when it is not readable. */
 type SourceReader = (path: string) => string | undefined;
@@ -100,6 +100,35 @@ function confirmationState(text: string | undefined, inventory: JourneyInventory
   return { confirmation, state: { state: "bound", sha256: sha256Text(text), confirmedBy: confirmation.confirmedBy, confirmedAt: confirmation.confirmedAt, source: confirmation.source, journeys: confirmation.journeys.length } };
 }
 
+type DiscoveryGap = Extract<JourneyObservation, { status: "not-assessed" }>;
+
+/**
+ * Discovery records why it did not assess something as a code and a scope: a workspace directory
+ * ("." at the repository root), a config path or a glob. Printed as a reason, "." tells a client
+ * nothing. Each code gets the sentence that says what was looked for and where; the record is
+ * keyed by discovery's own reason type, so a new code does not compile until it has one.
+ */
+const DISCOVERY_REASON: Record<JourneyNotAssessedReason, (row: DiscoveryGap, framework: string, where: string) => string> = {
+  "absent-suite": (_row, framework, where) => `Discovery looked for a ${framework} end-to-end suite in ${where} and found none.`,
+  "unsupported-framework": (row, _framework, where) => `Discovery found ${row.scope} in ${where}, a config for a test framework Harvey has no end-to-end adapter for, so no suite was read from it.`,
+  "unreadable-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} could not be read as source, so no suite was read from it.`,
+  "generated-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} is a generated file, so no suite was read from it.`,
+  "malformed-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} could not be parsed, so no suite was read from it.`,
+  "dynamic-config": (row, framework, where) => `The ${framework} config ${row.scope} in ${where} is computed when it runs, so its suite could not be read without executing it.`,
+  "zero-tests": (row, framework, where) => `Discovery read the ${framework} config ${row.scope} in ${where} and found no test with a literal title under it.`,
+  "missing-script": (row, framework, where) => `The ${framework} suite configured by ${row.scope} in ${where} has no package script that runs it, so there is no declared command to run.`,
+  "package-manager-unresolved": (row) => `Discovery could not tell which package manager the repository uses (${/\(([^)]+)\)\s*$/.exec(row.scope)?.[1] ?? row.scope}), so no command to run a suite could be formed.`,
+  // The scope is the manifest itself when it could not be read, and a glob when the glob matched nothing.
+  "workspace-inventory-incomplete": (row) => (row.provenance.some((evidence) => evidence.path === row.scope)
+    ? `The workspace manifest ${row.scope} could not be read, so discovery could not list that workspace's end-to-end suites.`
+    : `The workspace pattern ${row.scope} declared in ${row.provenance[0]?.path ?? "the workspace manifest"} matched no package in the repository, so discovery could not list the workspaces it names.`),
+};
+
+function discoveryReason(row: DiscoveryGap): string {
+  const where = row.workspaceId === undefined || row.workspaceId === "workspace:root" ? "the repository root" : `the workspace ${row.workspaceId.slice("workspace:".length)}`;
+  return DISCOVERY_REASON[row.reason](row, row.adapterId ? FRAMEWORK_BY_ADAPTER[row.adapterId] : "end-to-end", where);
+}
+
 function taskSource(task: JourneyRunTaskV1): JourneyBlockerV1["source"] {
   if (task.execution !== null) return "execution";
   return task.status === "rejected" ? "plan" : "admission";
@@ -133,10 +162,12 @@ function testEndLine(text: string, location: JourneyLocation, title: string): nu
   return source.getLineAndCharacterOfPosition(found.getEnd()).line + 1;
 }
 
-/** `unread` is why the test's body could not be read, when it could not. */
-function assertionCell(linked: readonly Finding[], adapterId: string, unread: string | undefined): JourneyQualityCell {
+/** `unread` is why the test's body could not be read, when it could not; `stale` when that is because the file changed since discovery. */
+function assertionCell(linked: readonly Finding[], adapterId: string, unread: string | undefined, stale: boolean): JourneyQualityCell {
   const classes = [...new Set(linked.map((finding) => finding.taxonomy))].join("; ");
   const refs = linked.map((finding) => `${finding.id} (${finding.taxonomy}) at ${finding.location}`);
+  // The recorded line may now hold another test or another test's body, so nothing on it is this test's.
+  if (stale) return { status: "not-assessed", reason: `The test's body could not be read (${unread}), so no test-intent finding is attributed to this test: the line it was discovered on may now belong to other code.`, falsifier: "Rerun discovery and the run on the tree as it is now, then regrade." };
   if (unread !== undefined) {
     // Without the body only the declaration line can be matched, and that is never a clean result.
     if (linked.length === 0) return { status: "not-assessed", reason: `The test's body could not be read (${unread}), so a test-intent finding located inside it could not be attributed to this test; none is located at its declaration line.`, falsifier: "Regrade with the target's source readable: pass --target <dir> to grade-journeys, or grade through run-audit against the checkout the run was made from." };
@@ -221,7 +252,8 @@ function tierOf(inventory: JourneyInventoryV1, tests: readonly JourneyGradedTest
     { subject: "tests-with-verdict", count: verdicts },
     { subject: "confirmed-journeys", count: journeys.length },
   ];
-  const reasons: JourneyTierV1["reasons"] = blockers.filter((row) => row.degradesTier).map((row) => ({ reasonCode: row.reasonCode, reason: `${row.subject}: ${row.reason}`, falsifier: row.falsifier, population: row.population }));
+  // A discovery reason already says what and where; a run reason is prefixed with the task it belongs to.
+  const reasons: JourneyTierV1["reasons"] = blockers.filter((row) => row.degradesTier).map((row) => ({ reasonCode: row.reasonCode, reason: row.source === "discovery" ? row.reason : `${row.subject}: ${row.reason}`, falsifier: row.falsifier, population: row.population }));
   // A test can lack a verdict with no task-level blocker above it (skipped by the suite, or never
   // observed in a report that otherwise parsed); those reasons are the tests' own.
   const covered = new Set(reasons.map((row) => `${row.reasonCode}\0${row.falsifier}`));
@@ -284,7 +316,7 @@ export function gradeJourneys(input: JourneyGradeInput): JourneyGradeV1 {
   const blockers: JourneyBlockerV1[] = discoveryBlockers.map((row) => ({
     id: `journey-blocker:${journeyRowDigest(["discovery", JSON.stringify(row)])}`, source: "discovery" as const,
     subject: `${row.subject}${row.workspaceId ? ` in ${row.workspaceId}` : ""}${row.adapterId ? ` (${row.adapterId})` : ""}`,
-    reasonCode: row.reason, reason: row.scope, falsifier: row.falsifier, population: row.populationCount,
+    reasonCode: row.reason, reason: discoveryReason(row), discoveryScope: row.scope, falsifier: row.falsifier, population: row.populationCount,
     // A workspace with no suite had nothing to assess. An unresolved package manager blocks RUNNING a
     // suite, so with no suite discovered it blocked nothing. Every other discovery gap may hide a suite.
     degradesTier: row.reason === "absent-suite" ? false : row.reason === "package-manager-unresolved" ? inventory.suites.length > 0 : true,
@@ -364,9 +396,11 @@ export function linkTestIntentFindings(grade: JourneyGradeV1, findings: readonly
     const text = textOf(path);
     const endLine = text === undefined ? undefined : testEndLine(text, test.location, test.titlePath.at(-1) ?? "");
     const unread = endLine !== undefined ? undefined : text === undefined ? `${path} is not readable from the graded target` : `the discovered test no longer starts at ${path}:${line}:${column}`;
-    const linked = (weak.get(path) ?? []).filter((entry) => (endLine === undefined ? entry.line === line : entry.line >= line && entry.line <= endLine)).map((entry) => entry.finding);
+    // Readable but not where discovery found it: the file changed, and the old declaration line is not evidence.
+    const stale = text !== undefined && endLine === undefined;
+    const linked = stale ? [] : (weak.get(path) ?? []).filter((entry) => (endLine === undefined ? entry.line === line : entry.line >= line && entry.line <= endLine)).map((entry) => entry.finding);
     linkedCount += linked.length;
-    const quality = { ...test.quality, assertions: assertionCell(linked, adapterBySuite.get(test.suiteId) ?? "", unread) };
+    const quality = { ...test.quality, assertions: assertionCell(linked, adapterBySuite.get(test.suiteId) ?? "", unread, stale) };
     if (test.runHealth !== "passing") return { ...test, quality };
     // A passing run carries no runner reason, so the grader's own is the only one this row can hold.
     if (linked.length === 0) return { ...test, status: "passing", reason: null, quality };
@@ -410,10 +444,12 @@ export function journeyTierVerdict(coverage: JourneyCoverageV1): { scope: string
   const [first] = coverage.tier.reasons;
   const more = coverage.tier.reasons.length - 1;
   // With nothing discovered there is no count to give; the reason is what blocked discovery.
-  const lead = coverage.tier.execution === "discovery-blocked"
-    ? `journey tier blocked at discovery: no end-to-end test was discovered, and discovery could not assess ${first!.reason} (${first!.reasonCode})`
-    : total === 0
-      ? `journey tier partial: no end-to-end test was discovered; ${first!.reasonCode} — ${first!.reason}`
-      : `journey tier ${coverage.tier.execution === "not-run" ? "not run" : "partial"}: ${total - count("tests-with-verdict")} of ${total} discovered end-to-end test(s) have no run verdict; ${first!.reasonCode} — ${first!.reason}`;
-  return { scope, note: `${lead} [falsifier: ${first!.falsifier}]${more > 0 ? `; ${more} further reason(s) are listed in the Journey Coverage section` : ""}` };
+  const further = more > 0 ? `; ${more} further reason(s) are listed in the Journey Coverage section` : "";
+  if (coverage.tier.execution === "discovery-blocked") {
+    return { scope, note: `journey tier blocked at discovery: no end-to-end test was discovered. ${first!.reason} [${first!.reasonCode}; falsifier: ${first!.falsifier}]${further}` };
+  }
+  const lead = total === 0
+    ? `journey tier partial: no end-to-end test was discovered; ${first!.reasonCode} — ${first!.reason}`
+    : `journey tier ${coverage.tier.execution === "not-run" ? "not run" : "partial"}: ${total - count("tests-with-verdict")} of ${total} discovered end-to-end test(s) have no run verdict; ${first!.reasonCode} — ${first!.reason}`;
+  return { scope, note: `${lead} [falsifier: ${first!.falsifier}]${further}` };
 }

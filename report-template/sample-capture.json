@@ -3,9 +3,9 @@
   "producer": {
     "command": "tools/harvey-tsx src/cli/run-audit.ts targets/calibration --findings-out <engagement.json>",
     "capturedAt": "2026-11-11",
-    "engagementId": "fresh:7d7000a6-13c5-4db4-aac1-ce76e6992096",
+    "engagementId": "fresh:1f22a177-cfa0-4abf-b45f-2fc259a8ec07",
     "versions": {
-      "engine": "6d455f050465f735bc9dcc4f6a257ce1fe799bfead37c8750eb08c0bac1f339f",
+      "engine": "f5daece1758943d0e6f8752e75a4d3eca3007a376e605fd7a56ec731341bd337",
       "node": "v24.19.0",
       "launcher:pnpm": "5a6a67de6b065f577f32a9a5da80cb5cfedfabe0fe9bc9ec84120832b64b7d48"
     }
@@ -15,7 +15,7 @@
     "revision": "content:9fa95c375e57b763abfa0c8e777cbe24b81adf06e147026040caad6728122ba9"
   },
   "engagement": {
-    "sha256": "33f48a18cc63659bcb9f3952e6020481cb6dd615de83123b7aaa7e4221ccef98",
+    "sha256": "826848e74517d8ab20c921b6118ddfcaad9a77e35b9c34fdd0883d06691eebb6",
     "findings": 1957,
     "produced": 1963,
     "unaccounted": 0
@@ -94,10 +94,10 @@
     "state": "graded",
     "inputs": {
       "inventorySha256": "dad1aa020f00307390e756a6ee6738b5e6c232945bc58dc7877941f2292ccfbc",
-      "runSha256": "03a5922279717316d4edb872e6bd8f08ab0df9cd18f032042a2961fab0798138",
+      "runSha256": "ae49f1a02bffbe01167412c38e3a6251511c0a283999266b57c652f6bc9ef127",
       "run": {
-        "startedAt": "2026-11-11T09:13:39.684Z",
-        "endedAt": "2026-11-11T09:13:39.686Z"
+        "startedAt": "2026-11-11T09:55:23.448Z",
+        "endedAt": "2026-11-11T09:55:23.449Z"
       },
       "testIntent": {
         "state": "consumed",
@@ -155,7 +155,8 @@
         "source": "discovery",
         "subject": "suite in workspace:root (cypress)",
         "reasonCode": "absent-suite",
-        "reason": ".",
+        "reason": "Discovery looked for a Cypress end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
         "falsifier": "Add a registered Cypress config in this workspace, then rerun discovery.",
         "population": 1,
         "degradesTier": false
@@ -165,7 +166,8 @@
         "source": "discovery",
         "subject": "suite in workspace:root (playwright)",
         "reasonCode": "absent-suite",
-        "reason": ".",
+        "reason": "Discovery looked for a Playwright end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
         "falsifier": "Add a registered Playwright config in this workspace, then rerun discovery.",
         "population": 1,
         "degradesTier": false
@@ -175,7 +177,8 @@
         "source": "discovery",
         "subject": "suite in workspace:root (vitest-browser)",
         "reasonCode": "absent-suite",
-        "reason": ".",
+        "reason": "Discovery looked for a Vitest Browser end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
         "falsifier": "Add a registered Vitest Browser config in this workspace, then rerun discovery.",
         "population": 1,
         "degradesTier": false
@@ -185,7 +188,8 @@
         "source": "discovery",
         "subject": "suite in workspace:root (webdriverio)",
         "reasonCode": "absent-suite",
-        "reason": ".",
+        "reason": "Discovery looked for a WebdriverIO end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
         "falsifier": "Add a registered WebdriverIO config in this workspace, then rerun discovery.",
         "population": 1,
         "degradesTier": false

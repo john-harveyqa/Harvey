@@ -4,10 +4,10 @@
   "state": "graded",
   "inputs": {
     "inventorySha256": "8134a21ddac8f40c6c65a09780619e25ea81bd6c3f8bb38c398583a76ae1b993",
-    "runSha256": "e913ff0290bf5a948b224cca22974177e31911f4a89af79ec807a1ddd3611339",
+    "runSha256": "13f40b86fb9f5e18b6217304dd8b727ea422597dff53bbbc07df13815961feac",
     "run": {
-      "startedAt": "2026-11-10T22:38:06.707Z",
-      "endedAt": "2026-11-10T22:38:06.709Z"
+      "startedAt": "2026-11-11T09:49:56.053Z",
+      "endedAt": "2026-11-11T09:49:56.054Z"
     },
     "testIntent": {
       "state": "absent",
@@ -64,7 +64,8 @@
       "source": "discovery",
       "subject": "scripts",
       "reasonCode": "package-manager-unresolved",
-      "reason": "repository package-manager evidence (missing-evidence)",
+      "reason": "Discovery could not tell which package manager the repository uses (missing-evidence), so no command to run a suite could be formed.",
+      "discoveryScope": "repository package-manager evidence (missing-evidence)",
       "falsifier": "Add one consistent supported lockfile or exact packageManager declaration, then rerun discovery.",
       "population": 1,
       "degradesTier": false
@@ -74,7 +75,8 @@
       "source": "discovery",
       "subject": "suite in workspace:root (cypress)",
       "reasonCode": "absent-suite",
-      "reason": ".",
+      "reason": "Discovery looked for a Cypress end-to-end suite in the repository root and found none.",
+      "discoveryScope": ".",
       "falsifier": "Add a registered Cypress config in this workspace, then rerun discovery.",
       "population": 1,
       "degradesTier": false
@@ -84,7 +86,8 @@
       "source": "discovery",
       "subject": "suite in workspace:root (playwright)",
       "reasonCode": "absent-suite",
-      "reason": ".",
+      "reason": "Discovery looked for a Playwright end-to-end suite in the repository root and found none.",
+      "discoveryScope": ".",
       "falsifier": "Add a registered Playwright config in this workspace, then rerun discovery.",
       "population": 1,
       "degradesTier": false
@@ -94,7 +97,8 @@
       "source": "discovery",
       "subject": "suite in workspace:root (vitest-browser)",
       "reasonCode": "absent-suite",
-      "reason": ".",
+      "reason": "Discovery looked for a Vitest Browser end-to-end suite in the repository root and found none.",
+      "discoveryScope": ".",
       "falsifier": "Add a registered Vitest Browser config in this workspace, then rerun discovery.",
       "population": 1,
       "degradesTier": false
@@ -104,7 +108,8 @@
       "source": "discovery",
       "subject": "suite in workspace:root (webdriverio)",
       "reasonCode": "absent-suite",
-      "reason": ".",
+      "reason": "Discovery looked for a WebdriverIO end-to-end suite in the repository root and found none.",
+      "discoveryScope": ".",
       "falsifier": "Add a registered WebdriverIO config in this workspace, then rerun discovery.",
       "population": 1,
       "degradesTier": false

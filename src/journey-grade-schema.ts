@@ -112,8 +112,13 @@ export interface JourneyBlockerV1 {
   /** What the blocker covers, in the producer's own terms: a workspace, a config path, a task id. */
   subject: string;
   reasonCode: string;
-  /** The producer's own text. Discovery states a scope rather than a sentence, and that is what is kept. */
+  /**
+   * A sentence a reader can act on. The runner's reasons are sentences and are kept as written.
+   * Discovery records a code and a scope, not a sentence, so its reason is composed from them here.
+   */
   reason: string;
+  /** Discovery's own scope, verbatim: a workspace directory ("." is the repository root), a config path or a glob. Only on a discovery row. */
+  discoveryScope?: string;
   falsifier: string;
   population: number;
   /** False only where the blocker blocked nothing: a workspace with no suite, or a run prerequisite when no suite exists to run. */
@@ -374,8 +379,10 @@ export function validateJourneyCoverageV1(value: unknown): string[] {
   const blockers = uniqueIds(value.blockers, "journeyCoverage.blockers", problems);
   blockers.forEach((row, index) => {
     const at = `journeyCoverage.blockers[${index}]`;
-    exactKeys(row, ["id", "source", "subject", "reasonCode", "reason", "falsifier", "population", "degradesTier"], at, problems);
-    for (const key of ["subject", "reasonCode", "reason", "falsifier"]) if (!text(row[key])) problems.push(`${at}.${key}: expected non-empty string`);
+    exactKeys(row, ["id", "source", "subject", "reasonCode", "reason", ...(row.source === "discovery" ? ["discoveryScope"] : []), "falsifier", "population", "degradesTier"], at, problems);
+    for (const key of ["subject", "reasonCode", "reason", "falsifier", ...(row.source === "discovery" ? ["discoveryScope"] : [])]) if (!text(row[key])) problems.push(`${at}.${key}: expected non-empty string`);
+    // A reason is read by a client. A path, a glob, a code or "." on its own tells them nothing.
+    if (text(row.reason) && (!/\S\s+\S+\s+\S/.test(row.reason) || row.reason === row.discoveryScope)) problems.push(`${at}.reason: expected a sentence a reader can act on, not a bare path or code`);
     if (!Number.isInteger(row.population) || (row.population as number) < 1) problems.push(`${at}.population: expected positive integer`);
   });
   const repetitions = Array.isArray(value.repetitions) ? value.repetitions.filter(isObject) : [];

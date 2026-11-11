@@ -440,7 +440,7 @@ function journeyCoverageText(record: JourneyCoverageV1 | undefined): [string, st
     ["the Journey Coverage section", "Journey Coverage (M8)"],
     ["the journey tier's state", record.tier.execution],
     ...record.journeys.map((row): [string, string] => [`journey ${row.id}`, row.title]),
-    ...record.blockers.map((row): [string, string] => [`journey observation ${row.reasonCode}`, row.falsifier]),
+    ...record.blockers.flatMap((row): [string, string][] => [[`journey observation ${row.reasonCode}`, row.falsifier], [`the reason of journey observation ${row.reasonCode}`, row.reason]]),
   ];
 }
 

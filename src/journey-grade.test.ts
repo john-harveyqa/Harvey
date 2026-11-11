@@ -29,7 +29,7 @@ import { JOURNEY_GRADE_STATUSES, JOURNEY_QUALITY_DIMENSIONS, JOURNEY_QUALITY_OWN
 import { JourneyGradeInputError, gradeJourneys, journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
 import { executeJourneyRun } from "./journey-run.js";
 import { emptyEvidence, emptyHealthCounts, sha256Text, validateJourneyRunArtifactV1, type JourneyHealthEvidence, type JourneyHealthState, type JourneyRunArtifactV1, type JourneyRunReason } from "./journey-run-schema.js";
-import { serializeJourneyInventoryV1, type JourneyInventoryV1 } from "./journey-schema.js";
+import { serializeJourneyInventoryV1, type JourneyInventoryV1, type JourneyNotAssessedReason, type JourneyObservation } from "./journey-schema.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const temporary: string[] = [];
@@ -57,8 +57,7 @@ function materialize(fixture: string): string {
 interface RunFixture { target: string; inventory: JourneyInventoryV1; inventoryText: string; run: JourneyRunArtifactV1; runText: string }
 
 /** Real discovery plus the real runner with no authorization: every suite is planned and none is started. */
-async function planOnly(target: string): Promise<RunFixture> {
-  const inventory = discoverJourneyInventory(target);
+async function planOnly(target: string, inventory: JourneyInventoryV1 = discoverJourneyInventory(target)): Promise<RunFixture> {
   const inventoryText = serializeJourneyInventoryV1(inventory);
   const { artifact } = await executeJourneyRun({ inventory, inventoryText, root: target, outDir: scratch("run"), authorization: { status: "absent" }, environment: {}, repeatEach: 1, timeoutMs: 5_000 });
   return { target, inventory, inventoryText, run: artifact, runText: `${JSON.stringify(artifact, null, 2)}\n` };
@@ -230,6 +229,51 @@ describe("conversion conserves the discovery and run populations (#1160 criterio
     const unbound = structuredClone(graded) as unknown as { inputs: { runSha256: string } };
     unbound.inputs.runSha256 = "unknown";
     expect(validateJourneyCoverageV1(unbound)).toContain("journeyCoverage.inputs.runSha256: expected sha256");
+  });
+
+  it("every discovery blocker's reason is a sentence a client can read, never a bare path or '.', with the producer's scope kept beside it", async () => {
+    // One observation per discovery reason code on top of a real inventory, in the repository root and
+    // in a workspace, so every sentence is exercised. The record makes a new code a compile error here.
+    const scopes = {
+      "absent-suite": "packages/web", "dynamic-config": "playwright.config.ts", "generated-config": "generated/playwright.config.ts",
+      "malformed-config": "cypress.config.js", "missing-script": "wdio.conf.js", "package-manager-unresolved": "repository package-manager evidence (conflicting-evidence)",
+      "unreadable-config": "vitest.config.ts", "unsupported-framework": "karma.conf.js", "workspace-inventory-incomplete": "packages/*", "zero-tests": "playwright.config.ts",
+    } satisfies Record<JourneyNotAssessedReason, string>;
+    const adapters: Partial<Record<JourneyNotAssessedReason, "cypress" | "playwright" | "vitest-browser" | "webdriverio">> = {
+      "absent-suite": "cypress", "dynamic-config": "playwright", "generated-config": "playwright", "malformed-config": "cypress", "missing-script": "webdriverio", "unreadable-config": "vitest-browser", "zero-tests": "playwright",
+    };
+    const inventory = structuredClone(empty.inventory);
+    inventory.workspaceIds = [...inventory.workspaceIds, "workspace:packages/web" as const].sort();
+    const added = (Object.keys(scopes) as JourneyNotAssessedReason[]).map((reason): JourneyObservation => ({
+      status: "not-assessed", subject: reason === "workspace-inventory-incomplete" ? "workspace" : "suite", reason, populationCount: 1, unitsExamined: 0, scope: scopes[reason],
+      ...(reason === "workspace-inventory-incomplete" || reason === "package-manager-unresolved" ? {} : { workspaceId: reason === "absent-suite" ? "workspace:packages/web" as const : "workspace:root" as const }),
+      ...(adapters[reason] ? { adapterId: adapters[reason] } : {}),
+      provenance: [{ kind: reason === "workspace-inventory-incomplete" ? "workspace-manifest" as const : "config" as const, path: "package.json" }],
+      falsifier: `Resolve the ${reason} observation, then rerun discovery.`,
+    }));
+    inventory.observations = [...inventory.observations.filter((row) => row.status !== "not-assessed" || row.reason !== "package-manager-unresolved"), ...added].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    inventory.summary = { ...inventory.summary, workspaces: inventory.workspaceIds.length, notAssessedRows: inventory.observations.filter((row) => row.status === "not-assessed").length };
+    const graded = grade(await planOnly(empty.target, inventory));
+    const discovered = graded.blockers.filter((row) => row.source === "discovery");
+    expect([...new Set(discovered.map((row) => row.reasonCode))].sort()).toEqual(Object.keys(scopes).sort());
+    // The scope each observation stated is carried verbatim, and only discovery rows have one.
+    expect(discovered.map((row) => row.discoveryScope).sort()).toEqual(inventory.observations.flatMap((row) => (row.status === "not-assessed" ? [row.scope] : [])).sort());
+    expect(graded.blockers.filter((row) => row.source !== "discovery").every((row) => !("discoveryScope" in row))).toBe(true);
+    for (const row of discovered) {
+      expect(row.reason, `${row.reasonCode}: a sentence, not a path`).toMatch(/^[A-Z][^\n]* [^\n]* [^\n]* [^\n]*\.$/);
+      expect(row.reason, row.reasonCode).not.toBe(row.discoveryScope);
+      expect(typeof row.discoveryScope === "string" && row.discoveryScope.length > 0, `${row.reasonCode}: the producer's scope is kept`).toBe(true);
+    }
+    const reasonOf = (code: JourneyNotAssessedReason, scope: string) => discovered.find((row) => row.reasonCode === code && row.discoveryScope === scope)?.reason;
+    // The repository root is named as such; a workspace is named by its directory.
+    expect(reasonOf("absent-suite", ".")).toBe("Discovery looked for a Cypress end-to-end suite in the repository root and found none.");
+    expect(reasonOf("absent-suite", "packages/web")).toBe("Discovery looked for a Cypress end-to-end suite in the workspace packages/web and found none.");
+    expect(reasonOf("unsupported-framework", "karma.conf.js")).toBe("Discovery found karma.conf.js in the repository root, a config for a test framework Harvey has no end-to-end adapter for, so no suite was read from it.");
+    expect(reasonOf("workspace-inventory-incomplete", "packages/*")).toBe("The workspace pattern packages/* declared in package.json matched no package in the repository, so discovery could not list the workspaces it names.");
+    // The artifact itself refuses a reason that is only a scope.
+    const bare = structuredClone(graded);
+    bare.blockers.find((row) => row.source === "discovery")!.reason = ".";
+    expect(validateJourneyCoverageV1(bare).join("\n")).toMatch(/journeyCoverage\.blockers\[\d+\]\.reason: expected a sentence a reader can act on, not a bare path or code/);
   });
 
   it("carries each run task's repetition and shuffle request verbatim", () => {
@@ -470,6 +514,27 @@ describe("journey evidence links to the owning producer instead of redefining it
     }
   });
 
+  it("a finding on a stale declaration line is not linked: the line now belongs to another test's body", () => {
+    const { fixture, path } = inBody;
+    // After discovery, three lines were added inside the first test. It still starts at line 3, but its
+    // tautology now sits on line 8, which is where the inventory says the SECOND test starts.
+    const edited = readFileSync(join(fixture.target, path), "utf8").replace("  const url = page.url();\n", "  const url = page.url();\n  // one\n  // two\n  // three\n");
+    const file = [{ path, text: edited }];
+    const findings = [...detectTestIntentFindings(file), ...detectM8VacuousAssertionFindings(file)];
+    expect(findings.map((finding) => [finding.taxonomy, finding.location]).sort()).toEqual([
+      ["M8 — Production-independent assertion", `${path}:16`],
+      ["M8 — Tautological assertion", `${path}:8`],
+    ]);
+    const graded = grade(fixture, { testIntentText: JSON.stringify(findings), readSource: (name) => (name === path ? edited : undefined) });
+    const row = (line: number) => graded.tests.find((test) => test.location.line === line)!;
+    // The first test is still where discovery found it, so its body is read and the tautology is its own.
+    expect(row(3)).toMatchObject({ status: "weakly-asserted", quality: { assertions: { status: "examined", refs: [expect.stringContaining(`(M8 — Tautological assertion) at ${path}:8`)] } } });
+    // The second test moved. Line 8 is no longer its declaration, so the finding there is not its evidence.
+    expect(row(8)).toMatchObject({ status: "passing", reason: null, quality: { assertions: { status: "not-assessed", reason: expect.stringContaining(`the discovered test no longer starts at ${path}:8:1`) } } });
+    expect(row(12)).toMatchObject({ status: "passing", quality: { assertions: { status: "not-assessed" } } });
+    expect(graded.inputs.testIntent).toMatchObject({ findings: 2, linked: 1 });
+  });
+
   it("a test whose call is no longer at the discovered position is not read as clean", () => {
     const { fixture, path, findings } = inBody;
     // The file gained two lines above the tests after discovery, so no test call starts where the inventory says.
@@ -576,9 +641,9 @@ describe("the journey tier's verdict feeds M8's degradation (#1160 criterion 4)"
     writeFileSync(join(karma, "karma.conf.js"), "module.exports = (config) => config.set({ frameworks: ['jasmine'] });\n");
     const unsupported = grade(await planOnly(karma));
     expect(unsupported.tests).toEqual([]);
-    expect(unsupported.tier).toMatchObject({ execution: "discovery-blocked", reasons: [{ reasonCode: "unsupported-framework", reason: "suite in workspace:root: karma.conf.js", falsifier: "Register a production adapter for this config family and rerun discovery." }] });
+    expect(unsupported.tier).toMatchObject({ execution: "discovery-blocked", reasons: [{ reasonCode: "unsupported-framework", reason: "Discovery found karma.conf.js in the repository root, a config for a test framework Harvey has no end-to-end adapter for, so no suite was read from it.", falsifier: "Register a production adapter for this config family and rerun discovery." }] });
     const note = journeyTierVerdict(unsupported).note!;
-    expect(note).toBe("journey tier blocked at discovery: no end-to-end test was discovered, and discovery could not assess suite in workspace:root: karma.conf.js (unsupported-framework) [falsifier: Register a production adapter for this config family and rerun discovery.]");
+    expect(note).toBe("journey tier blocked at discovery: no end-to-end test was discovered. Discovery found karma.conf.js in the repository root, a config for a test framework Harvey has no end-to-end adapter for, so no suite was read from it. [unsupported-framework; falsifier: Register a production adapter for this config family and rerun discovery.]");
     expect(note).not.toContain("0 of 0");
 
     const broken = scratch("broken-workspace");
@@ -590,7 +655,7 @@ describe("the journey tier's verdict feeds M8's degradation (#1160 criterion 4)"
     expect(unreadable.tests).toEqual([]);
     expect(unreadable.tier.execution).toBe("discovery-blocked");
     expect(unreadable.tier.reasons.map((row) => row.reasonCode)).toContain("workspace-inventory-incomplete");
-    expect(journeyTierVerdict(unreadable).note).toMatch(/^journey tier blocked at discovery: no end-to-end test was discovered, and discovery could not assess workspace: packages\/app\/package\.json \(workspace-inventory-incomplete\) \[falsifier: Restore a readable JSON manifest at this path, then rerun discovery\.\]/);
+    expect(journeyTierVerdict(unreadable).note).toMatch(/^journey tier blocked at discovery: no end-to-end test was discovered\. The workspace manifest packages\/app\/package\.json could not be read, so discovery could not list that workspace's end-to-end suites\. \[workspace-inventory-incomplete; falsifier: Restore a readable JSON manifest at this path, then rerun discovery\.\]/);
     expect(journeyTierVerdict(unreadable).note).not.toContain("0 of 0");
   });
 
@@ -849,6 +914,10 @@ describe("assembled document -> rendered report (#1160 criterion 5)", () => {
     expect(blocked).not.toContain("absent-suite");
     expect(nothing).toContain("Nothing to run (discovery): absent-suite");
     expect(nothing).not.toContain("Blocker from");
+    // The reason a reader sees is a sentence; discovery's raw scope is kept beside it under its own label.
+    expect(nothing).toContain("Discovery looked for a Cypress end-to-end suite in the repository root and found none.");
+    expect(nothing).toContain("<dt>discovery Scope</dt>");
+    expect(nothing).not.toMatch(/<dt>reason<\/dt><dd><span[^>]*>\.<\/span>/);
     // A group with no rows states it: this record has no test the framework reported outside discovery.
     expect(body.slice(body.indexOf("<h3>Tests the framework reported that discovery did not list</h3>"), body.indexOf("<h3>Who owns each evidence dimension</h3>"))).toContain("<p data-journey-empty>None in this run.</p>");
     expect(blocked).not.toContain("data-journey-empty");

@@ -243,6 +243,10 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     // Calibration has no end-to-end suite, so the real run's record is a complete "nothing to run".
     expect(capture.journeyCoverage).toMatchObject({ state: "graded", tier: { execution: "no-suites", reasons: [] }, tests: [], journeys: [] });
     expect(document.journeyCoverage).toEqual(capture.journeyCoverage);
+    // What a reader of the public sample is told is a sentence, with discovery's raw scope beside it.
+    if (capture.journeyCoverage.state !== "graded") throw new Error("the calibration run grades its journey tier");
+    for (const row of capture.journeyCoverage.blockers) expect(row.reason, row.reasonCode).toMatch(/^[A-Z].* .* .*\.$/);
+    expect(capture.journeyCoverage.blockers.map((row) => [row.reason, row.discoveryScope])).toContainEqual(["Discovery looked for a Cypress end-to-end suite in the repository root and found none.", "."]);
     const withoutRecord: Partial<SampleCapture> = { ...capture };
     delete withoutRecord.journeyCoverage;
     expect(problems(manifest, withoutRecord as SampleCapture)).toContain("capture: the source run's Journey Coverage record is missing; re-run the audit and capture again");
@@ -279,6 +283,9 @@ describe("the committed PDF is the render of the committed document", () => {
     // The Journey Coverage section is part of the render: a PDF made before the record existed is refused.
     expect(pdfProblems(without("Journey Coverage (M8)"), document)).toEqual(["the PDF does not carry the Journey Coverage section"]);
     expect(pdfProblems(without(document.journeyCoverage!.state === "graded" ? document.journeyCoverage!.blockers[0]!.falsifier : ""), document)).toContain(`the PDF does not carry journey observation ${document.journeyCoverage!.state === "graded" ? document.journeyCoverage!.blockers[0]!.reasonCode : ""}`);
+    // So is its reason sentence: a PDF that shows discovery's bare scope in its place is refused.
+    const blocker = document.journeyCoverage!.state === "graded" ? document.journeyCoverage!.blockers[0]! : undefined;
+    expect(pdfProblems(without(blocker!.reason), document)).toContain(`the PDF does not carry the reason of journey observation ${blocker!.reasonCode}`);
     expect(pdfProblems("", document).length).toBeGreaterThan(document.findings.length);
   });
 });

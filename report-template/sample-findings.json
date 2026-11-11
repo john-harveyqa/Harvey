@@ -540,10 +540,10 @@
     "state": "graded",
     "inputs": {
       "inventorySha256": "dad1aa020f00307390e756a6ee6738b5e6c232945bc58dc7877941f2292ccfbc",
-      "runSha256": "03a5922279717316d4edb872e6bd8f08ab0df9cd18f032042a2961fab0798138",
+      "runSha256": "ae49f1a02bffbe01167412c38e3a6251511c0a283999266b57c652f6bc9ef127",
       "run": {
-        "startedAt": "2026-11-11T09:13:39.684Z",
-        "endedAt": "2026-11-11T09:13:39.686Z"
+        "startedAt": "2026-11-11T09:55:23.448Z",
+        "endedAt": "2026-11-11T09:55:23.449Z"
       },
       "testIntent": {
         "state": "consumed",
@@ -601,7 +601,8 @@
         "source": "discovery",
         "subject": "suite in workspace:root (cypress)",
         "reasonCode": "absent-suite",
-        "reason": ".",
+        "reason": "Discovery looked for a Cypress end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
         "falsifier": "Add a registered Cypress config in this workspace, then rerun discovery.",
         "population": 1,
         "degradesTier": false
@@ -611,7 +612,8 @@
         "source": "discovery",
         "subject": "suite in workspace:root (playwright)",
         "reasonCode": "absent-suite",
-        "reason": ".",
+        "reason": "Discovery looked for a Playwright end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
         "falsifier": "Add a registered Playwright config in this workspace, then rerun discovery.",
         "population": 1,
         "degradesTier": false
@@ -621,7 +623,8 @@
         "source": "discovery",
         "subject": "suite in workspace:root (vitest-browser)",
         "reasonCode": "absent-suite",
-        "reason": ".",
+        "reason": "Discovery looked for a Vitest Browser end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
         "falsifier": "Add a registered Vitest Browser config in this workspace, then rerun discovery.",
         "population": 1,
         "degradesTier": false
@@ -631,7 +634,8 @@
         "source": "discovery",
         "subject": "suite in workspace:root (webdriverio)",
         "reasonCode": "absent-suite",
-        "reason": ".",
+        "reason": "Discovery looked for a WebdriverIO end-to-end suite in the repository root and found none.",
+        "discoveryScope": ".",
         "falsifier": "Add a registered WebdriverIO config in this workspace, then rerun discovery.",
         "population": 1,
         "degradesTier": false
