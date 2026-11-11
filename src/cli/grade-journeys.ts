@@ -40,9 +40,17 @@ export async function main(argv: string[] = process.argv, environment: Readonly<
   const runDir = resolve(runFlag ?? runOut!);
   const confirmation = arg("--confirmation", argv);
   const testIntent = arg("--test-intent", argv);
+  const runText = readInput(join(runDir, "journey-run.json"), "run artifact");
+  // Test bodies are read from --target, or from the checkout the run recorded when it still exists.
+  let sourceRoot = target;
+  if (sourceRoot === undefined) {
+    try { const root = (JSON.parse(runText) as { target?: { root?: unknown } }).target?.root; if (typeof root === "string") sourceRoot = root; }
+    catch { sourceRoot = undefined; }
+  }
   const grade = gradeJourneys({
     inventoryText: readInput(join(runDir, "inventory.json"), "inventory"),
-    runText: readInput(join(runDir, "journey-run.json"), "run artifact"),
+    runText,
+    readSource: (path) => { if (sourceRoot === undefined) return undefined; try { return readFileSync(join(resolve(sourceRoot), path), "utf8"); } catch { return undefined; } },
     ...(confirmation === undefined ? {} : { confirmationText: readInput(confirmation, "confirmation") }),
     ...(testIntent === undefined ? {} : { testIntentText: readInput(testIntent, "test-intent findings") }),
   });

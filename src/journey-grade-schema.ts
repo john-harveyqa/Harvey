@@ -24,7 +24,7 @@ export type JourneyQualityDimension = (typeof JOURNEY_QUALITY_DIMENSIONS)[number
 
 /** Which producer owns each dimension's signal. The grader links to the owner's output; it defines no detector of its own. */
 export const JOURNEY_QUALITY_OWNERSHIP: Readonly<Record<JourneyQualityDimension, { owner: string; source: string }>> = Object.freeze({
-  assertions: { owner: "M8 test-intent detectors", source: "src/detectors/test-intent.ts findings located at the test's own line" },
+  assertions: { owner: "M8 test-intent detectors", source: "src/detectors findings of a class JOURNEY_TEST_INTENT_CLASSES links, located inside the test's own call" },
   selectors: { owner: "unowned", source: "no producer reads a journey test's selectors" },
   "fixed-waits": { owner: "unowned", source: "no producer reads a journey test's fixed waits" },
   retries: { owner: "journey runner", source: "src/journey-run-report.ts per-test result counts and mechanism" },
@@ -36,14 +36,30 @@ export const JOURNEY_QUALITY_OWNERSHIP: Readonly<Record<JourneyQualityDimension,
   "ci-invocation": { owner: "journey discovery", source: "src/journey-run-plan.ts CI commands bound to the suite" },
 });
 
-/** Test-intent classes located at the test call itself, so a finding binds to one discovered test by exact path and line. */
-export const WEAK_ASSERTION_TAXONOMIES: readonly string[] = [
-  "M8 — Assertion-free test",
-  "M8 — Snapshot-only test",
-  "M8 — Call-count-only test",
-  "M8 — Asserts response shape, not business values",
-  "M8 — Tenant-isolation test mocks the DB client",
-];
+/**
+ * Every static M8 test-intent class the detectors can emit, and what the grader does with a finding
+ * of it. `in-test-body` classes say one test's assertions are weak, and are located on the test call
+ * or on an assertion inside it, so a finding binds to the discovered test whose call contains its
+ * line. The rest are about a file or about product source; attributing one to a single journey test
+ * would be the grader's inference, so they stay findings of their own and are named, not linked.
+ * journey-grade.test.ts holds this table to the detectors' exported class registries.
+ */
+export const JOURNEY_TEST_INTENT_CLASSES: Readonly<Record<string, { link: "in-test-body" } | { link: "none"; why: string }>> = Object.freeze({
+  "M8 — Assertion-free test": { link: "in-test-body" },
+  "M8 — Tautological assertion": { link: "in-test-body" },
+  "M8 — Snapshot-only test": { link: "in-test-body" },
+  "M8 — Call-count-only test": { link: "in-test-body" },
+  "M8 — Asserts response shape, not business values": { link: "in-test-body" },
+  "M8 — Tenant-isolation test mocks the DB client": { link: "in-test-body" },
+  "M8 — Production-independent assertion": { link: "in-test-body" },
+  "M8 — Mock of the subject under test": { link: "none", why: "located at a module-level mock call, which belongs to the file and not to one test" },
+  "M8 — Happy-path-only tests on security-critical code": { link: "none", why: "located at a product source file, not at a test" },
+  "M8 — Unrestored vi.spyOn": { link: "none", why: "a test-isolation defect of the file, not a weakness in one test's assertions" },
+  "M8 — In-source testing coverage-crediting": { link: "none", why: "located in product source that carries in-source tests, not in a journey test" },
+  "M8 — vi.hoisted misuse": { link: "none", why: "a mock-setup defect of the file, not a weakness in one test's assertions" },
+});
+
+export const WEAK_ASSERTION_TAXONOMIES: readonly string[] = Object.entries(JOURNEY_TEST_INTENT_CLASSES).filter(([, entry]) => entry.link === "in-test-body").map(([taxonomy]) => taxonomy);
 
 export type JourneyQualityCell =
   | { status: "examined"; observation: string; refs: string[] }
@@ -146,8 +162,12 @@ export interface JourneyConversionLedgerV1 {
 }
 
 export interface JourneyTierV1 {
-  /** `no-suites`: discovery examined the workspaces and found nothing to run. `complete`: every test reached a verdict. */
-  execution: "complete" | "partial" | "not-run" | "no-suites";
+  /**
+   * `no-suites`: discovery examined the workspaces and found nothing to run. `complete`: every test
+   * reached a verdict. `discovery-blocked`: no test was discovered and discovery met something it
+   * could not read, so "nothing found" is not established.
+   */
+  execution: "complete" | "partial" | "not-run" | "no-suites" | "discovery-blocked";
   examinedUnits: { subject: "workspaces" | "suites" | "projects" | "tests" | "tests-with-verdict" | "confirmed-journeys"; count: number }[];
   /** Why the tier is short of complete. Empty exactly when `execution` is `complete` or `no-suites`. */
   reasons: { reasonCode: string; reason: string; falsifier: string; population: number }[];
@@ -377,12 +397,13 @@ export function validateJourneyCoverageV1(value: unknown): string[] {
 
   const tier = isObject(value.tier) ? value.tier : {};
   const reasons = Array.isArray(tier.reasons) ? tier.reasons : [];
-  if (!["complete", "partial", "not-run", "no-suites"].includes(String(tier.execution))) problems.push("journeyCoverage.tier.execution: unsupported state");
+  if (!["complete", "partial", "not-run", "no-suites", "discovery-blocked"].includes(String(tier.execution))) problems.push("journeyCoverage.tier.execution: unsupported state");
   const settled = tier.execution === "complete" || tier.execution === "no-suites";
   if (settled !== (reasons.length === 0)) problems.push("journeyCoverage.tier.reasons: a tier short of complete states why, and a complete one states nothing");
   const unverdicted = tests.filter((row) => row.status === "present-unrun" || row.status === "not-assessed").length;
   if (tier.execution === "complete" && (unverdicted > 0 || blockers.some((row) => row.degradesTier === true) || confirmation.state === "invalid")) problems.push("journeyCoverage.tier.execution: complete while a test, blocker or confirmation is unresolved");
-  if (tier.execution === "no-suites" && tests.length > 0) problems.push("journeyCoverage.tier.execution: no-suites while tests were discovered");
+  if ((tier.execution === "no-suites" || tier.execution === "discovery-blocked") && tests.length > 0) problems.push(`journeyCoverage.tier.execution: ${String(tier.execution)} while tests were discovered`);
+  if (tier.execution === "discovery-blocked" && !blockers.some((row) => row.source === "discovery" && row.degradesTier === true)) problems.push("journeyCoverage.tier.execution: discovery-blocked without a discovery blocker");
   return problems;
 }
 

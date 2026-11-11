@@ -1555,7 +1555,10 @@ const journeyTier = async (ctx: RunContext, testIntent: Finding[] | undefined): 
   } finally {
     if (!ctx.captureDir) rmSync(dir, { recursive: true, force: true });
   }
-  if (coverage.state === "graded" && testIntent) coverage = linkTestIntentFindings(coverage, testIntent, createHash("sha256").update(JSON.stringify(testIntent)).digest("hex"));
+  if (coverage.state === "graded" && testIntent) {
+    const readSource = (path: string): string | undefined => { try { return readFileSync(join(ctx.targetDir, path), "utf8"); } catch { return undefined; } };
+    coverage = linkTestIntentFindings(coverage, testIntent, createHash("sha256").update(JSON.stringify(testIntent)).digest("hex"), readSource);
+  }
   const { note } = journeyTierVerdict(coverage);
   return { coverage, ...(note ? { note } : {}) };
 };

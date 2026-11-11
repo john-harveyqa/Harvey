@@ -18,12 +18,14 @@ import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
-import { detectTestIntentFindings } from "./detectors/test-intent.js";
+import { detectM8VacuousAssertionFindings, M8_VACUOUS_ASSERTION_PATH_SCOPE_CLASSES } from "./detectors/m8-vacuous-assertion.js";
+import { detectTestIntentFindings, TEST_INTENT_PATH_SCOPE_CLASSES } from "./detectors/test-intent.js";
+import { VITEST_INTENT_PATH_SCOPE_CLASSES } from "./detectors/vitest-intent.js";
 import { validateFindings, type Finding, type FindingsDocument, type ReportMeta } from "./findings.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import { JOURNEY_CANDIDATE_ROW_CAP, JOURNEY_COVERAGE_POPULATIONS, journeyCoverageAssemblyLedger, journeyCoverageJson, journeyCoverageLedger, journeyCoveragePopulations, journeyCoverageUnit, planJourneyCoverageDelivery } from "./journey-coverage-delivery.js";
 import { discoverJourneyInventory } from "./journey-discovery.js";
-import { JOURNEY_GRADE_STATUSES, JOURNEY_QUALITY_DIMENSIONS, JOURNEY_QUALITY_OWNERSHIP, WEAK_ASSERTION_TAXONOMIES, journeyCoverageNotAssessed, validateJourneyCoverageV1, type JourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
+import { JOURNEY_GRADE_STATUSES, JOURNEY_QUALITY_DIMENSIONS, JOURNEY_QUALITY_OWNERSHIP, JOURNEY_TEST_INTENT_CLASSES, WEAK_ASSERTION_TAXONOMIES, journeyCoverageNotAssessed, validateJourneyCoverageV1, type JourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
 import { JourneyGradeInputError, gradeJourneys, journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
 import { executeJourneyRun } from "./journey-run.js";
 import { emptyEvidence, emptyHealthCounts, sha256Text, validateJourneyRunArtifactV1, type JourneyHealthEvidence, type JourneyHealthState, type JourneyRunArtifactV1, type JourneyRunReason } from "./journey-run-schema.js";
@@ -52,15 +54,20 @@ function materialize(fixture: string): string {
   return dir;
 }
 
-interface RunFixture { inventory: JourneyInventoryV1; inventoryText: string; run: JourneyRunArtifactV1; runText: string }
+interface RunFixture { target: string; inventory: JourneyInventoryV1; inventoryText: string; run: JourneyRunArtifactV1; runText: string }
 
 /** Real discovery plus the real runner with no authorization: every suite is planned and none is started. */
 async function planOnly(target: string): Promise<RunFixture> {
   const inventory = discoverJourneyInventory(target);
   const inventoryText = serializeJourneyInventoryV1(inventory);
   const { artifact } = await executeJourneyRun({ inventory, inventoryText, root: target, outDir: scratch("run"), authorization: { status: "absent" }, environment: {}, repeatEach: 1, timeoutMs: 5_000 });
-  return { inventory, inventoryText, run: artifact, runText: `${JSON.stringify(artifact, null, 2)}\n` };
+  return { target, inventory, inventoryText, run: artifact, runText: `${JSON.stringify(artifact, null, 2)}\n` };
 }
+
+/** The target's files as they are now, which is how the M8 probe hands test source to the linker. */
+const sourceOf = (fixture: RunFixture) => (path: string): string | undefined => {
+  try { return readFileSync(join(fixture.target, path), "utf8"); } catch { return undefined; }
+};
 
 interface Verdict { health: JourneyHealthState; evidence?: Partial<JourneyHealthEvidence>; reason?: JourneyRunReason }
 
@@ -96,8 +103,8 @@ function settled(fixture: RunFixture): RunFixture {
   return { ...fixture, run, runText: JSON.stringify(run) };
 }
 
-const grade = (fixture: RunFixture, extra: { confirmationText?: string; testIntentText?: string } = {}): JourneyGradeV1 =>
-  gradeJourneys({ inventoryText: fixture.inventoryText, runText: fixture.runText, ...extra });
+const grade = (fixture: RunFixture, extra: { confirmationText?: string; testIntentText?: string; readSource?: (path: string) => string | undefined } = {}): JourneyGradeV1 =>
+  gradeJourneys({ inventoryText: fixture.inventoryText, runText: fixture.runText, readSource: sourceOf(fixture), ...extra });
 
 const refusal = (run: () => unknown): string[] => {
   try { run(); } catch (error) {
@@ -132,6 +139,8 @@ let empty: RunFixture;
 let confirmed: JourneyGradeV1;
 /** Thirty unconfirmed candidates, three of them failing: more than the report lists row by row. */
 let many: JourneyGradeV1;
+/** Three passing Playwright tests in one file; the real detectors report a finding inside the first and the third. */
+let inBody: { fixture: RunFixture; path: string; findings: Finding[] };
 
 beforeAll(async () => {
   failing = await planOnly(materialize("failing"));
@@ -152,6 +161,36 @@ beforeAll(async () => {
   writeFileSync(join(wideTarget, "e2e", "many.spec.ts"), `import { test, expect } from '@playwright/test';\n${Array.from({ length: 30 }, (_, index) => `test('case ${String(index).padStart(2, "0")}', () => { expect(${index}).toBe(${index}); });`).join("\n")}\n`);
   const wide = await planOnly(wideTarget);
   many = grade(withVerdicts(wide, Object.fromEntries(wide.inventory.tests.slice(-3).map((test) => [test.id, { health: "failing" as const }]))));
+
+  const bodyTarget = scratch("in-body");
+  const path = "e2e/checkout.spec.ts";
+  mkdirSync(join(bodyTarget, "e2e"), { recursive: true });
+  writeFileSync(join(bodyTarget, "package.json"), `${JSON.stringify({ name: "in-body", private: true, scripts: { "test:e2e": "playwright test" }, devDependencies: { "@playwright/test": "1.61.1" } })}\n`);
+  writeFileSync(join(bodyTarget, "package-lock.json"), `${JSON.stringify({ name: "in-body", lockfileVersion: 3, requires: true, packages: {} })}\n`);
+  writeFileSync(join(bodyTarget, "playwright.config.ts"), "import { defineConfig } from '@playwright/test';\nexport default defineConfig({ testDir: './e2e' });\n");
+  writeFileSync(join(bodyTarget, path), [
+    "import { test, expect } from '@playwright/test';", // 1
+    "",
+    "test('url is stable', async ({ page }) => {", // 3
+    "  const url = page.url();",
+    "  expect(url).toBe(url);", // 5: the tautology the test-intent tier reports
+    "});",
+    "",
+    "test('title is shown', async ({ page }) => {", // 8
+    "  await expect(page).toHaveTitle('Checkout');",
+    "});",
+    "",
+    "test('always true', async () => {", // 12
+    "  expect(true).toBe(true);", // 13: an assertion that observes no production behaviour
+    "});",
+    "",
+  ].join("\n"));
+  const planned = await planOnly(bodyTarget);
+  const file = [{ path, text: readFileSync(join(bodyTarget, path), "utf8") }];
+  inBody = {
+    path, findings: [...detectTestIntentFindings(file), ...detectM8VacuousAssertionFindings(file)],
+    fixture: withVerdicts(planned, Object.fromEntries(planned.inventory.tests.map((test) => [test.id, { health: "passing" as const }]))),
+  };
 });
 afterAll(() => { for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
@@ -401,6 +440,61 @@ describe("journey evidence links to the owning producer instead of redefining it
     expect(detectTestIntentFindings([{ path, text: spec("import { test } from '@playwright/test';") }])).toEqual([]);
   });
 
+  it("links a finding located anywhere inside the test's body, and never one that belongs to another test in the same file", () => {
+    const { fixture, path, findings } = inBody;
+    const at = (line: number) => fixture.inventory.tests.find((test) => test.location.line === line)!;
+    expect([at(3), at(8), at(12)].every(Boolean), "discovery lists the three tests at their declaration lines").toBe(true);
+    // The detectors' own output: both findings sit inside a body, not on a declaration line.
+    expect(findings.map((finding) => [finding.taxonomy, finding.location]).sort()).toEqual([
+      ["M8 — Production-independent assertion", `${path}:13`],
+      ["M8 — Tautological assertion", `${path}:5`],
+    ]);
+    const graded = grade(fixture, { testIntentText: JSON.stringify(findings) });
+    const row = (line: number) => graded.tests.find((test) => test.id === at(line).id)!;
+    expect(row(3)).toMatchObject({ status: "weakly-asserted", quality: { assertions: { status: "examined", refs: [expect.stringContaining(`(M8 — Tautological assertion) at ${path}:5`)] } } });
+    expect(row(12)).toMatchObject({ status: "weakly-asserted", quality: { assertions: { status: "examined", refs: [expect.stringContaining(`(M8 — Production-independent assertion) at ${path}:13`)] } } });
+    // The test between them has neither finding: a finding inside another test's body is not its own.
+    expect(row(8)).toMatchObject({ status: "passing", reason: null, quality: { assertions: { status: "examined", observation: expect.stringContaining("No test-intent finding is located inside this test."), refs: [] } } });
+    expect(graded.inputs.testIntent).toMatchObject({ state: "consumed", findings: 2, linked: 2 });
+  });
+
+  it("a test whose call is no longer at the discovered position is not read as clean", () => {
+    const { fixture, path, findings } = inBody;
+    // The file gained two lines above the tests after discovery, so no test call starts where the inventory says.
+    const moved = (file: string) => (file === path ? `// edited after discovery\n\n${readFileSync(join(fixture.target, path), "utf8")}` : undefined);
+    const graded = grade(fixture, { testIntentText: JSON.stringify(findings), readSource: moved });
+    const first = graded.tests.find((test) => test.location.line === 3)!;
+    expect(first.status).toBe("passing");
+    expect(first.quality.assertions).toMatchObject({ status: "not-assessed", reason: expect.stringContaining(`the discovered test no longer starts at ${path}:3:1`) });
+    // Same position, another test: a call is there, but it is not the one discovery recorded.
+    const renamed = (file: string) => (file === path ? readFileSync(join(fixture.target, path), "utf8").replace("'url is stable'", "'renamed after discovery'") : undefined);
+    const regraded = grade(fixture, { testIntentText: JSON.stringify(findings), readSource: renamed });
+    expect(regraded.tests.find((test) => test.location.line === 3)).toMatchObject({ status: "passing", quality: { assertions: { status: "not-assessed" } } });
+    expect(regraded.tests.find((test) => test.location.line === 12)).toMatchObject({ status: "weakly-asserted" });
+  });
+
+  it("when the test's source is not readable the cell says the body was not read, and still links a declaration-line finding", () => {
+    const [first, second] = failing.inventory.tests;
+    const executed = withVerdicts(failing, { [first!.id]: { health: "passing" }, [second!.id]: { health: "passing" } });
+    const graded = grade(executed, { testIntentText: JSON.stringify([weakFinding(`${first!.location.path}:${first!.location.line}`)]), readSource: () => undefined });
+    const linked = graded.tests.find((test) => test.id === first!.id)!;
+    expect(linked.status).toBe("weakly-asserted");
+    expect(linked.quality.assertions).toMatchObject({ status: "examined", observation: expect.stringContaining("The test's body could not be read (e2e/failing.spec.ts is not readable from the graded target)"), refs: [`M8-07 (M8 — Snapshot-only test) at ${first!.location.path}:${first!.location.line}`] });
+    // No finding at the declaration line and no body to read: the cell is not a clean "nothing found".
+    const unread = graded.tests.find((test) => test.id === second!.id)!;
+    expect(unread.status).toBe("passing");
+    expect(unread.quality.assertions).toMatchObject({ status: "not-assessed", reason: expect.stringContaining("could not be read") });
+  });
+
+  it("classifies every static M8 test-intent class the detectors can emit as linked inside a test body or not attributable to one test", () => {
+    const emitted = [...TEST_INTENT_PATH_SCOPE_CLASSES, ...VITEST_INTENT_PATH_SCOPE_CLASSES, ...M8_VACUOUS_ASSERTION_PATH_SCOPE_CLASSES].map((entry) => entry.classId).sort();
+    expect(emitted.every((taxonomy) => taxonomy.startsWith("M8 — "))).toBe(true);
+    expect(Object.keys(JOURNEY_TEST_INTENT_CLASSES).sort()).toEqual(emitted);
+    expect([...WEAK_ASSERTION_TAXONOMIES].sort()).toEqual(Object.entries(JOURNEY_TEST_INTENT_CLASSES).filter(([, entry]) => entry.link === "in-test-body").map(([taxonomy]) => taxonomy).sort());
+    expect(WEAK_ASSERTION_TAXONOMIES).toEqual(expect.arrayContaining(["M8 — Tautological assertion", "M8 — Production-independent assertion"]));
+    for (const entry of Object.values(JOURNEY_TEST_INTENT_CLASSES)) if (entry.link === "none") expect(entry.why.length).toBeGreaterThan(20);
+  });
+
   it("an unowned dimension's falsifier exits 1 while it is unowned, 0 once a producer owns it, and 127 when it cannot look", () => {
     const [first] = failing.inventory.tests;
     const cell = grade(failing).tests.find((test) => test.id === first!.id)!.quality["fixed-waits"];
@@ -461,6 +555,31 @@ describe("the journey tier's verdict feeds M8's degradation (#1160 criterion 4)"
     expect(graded.blockers.find((row) => row.reasonCode === "package-manager-unresolved")).toMatchObject({ degradesTier: false });
     expect(graded.blockers.every((row) => !row.degradesTier)).toBe(true);
     expect(journeyTierVerdict(graded)).toEqual({ scope: `journey tier examined ${empty.inventory.summary.workspaces} workspace(s) and discovered no end-to-end suite` });
+  });
+
+  it("when nothing was discovered because discovery was blocked, the reason names what blocked it, not a count of zero tests", async () => {
+    const karma = scratch("karma");
+    writeFileSync(join(karma, "package.json"), `${JSON.stringify({ name: "karma-only", private: true })}\n`);
+    writeFileSync(join(karma, "package-lock.json"), `${JSON.stringify({ name: "karma-only", lockfileVersion: 3, requires: true, packages: {} })}\n`);
+    writeFileSync(join(karma, "karma.conf.js"), "module.exports = (config) => config.set({ frameworks: ['jasmine'] });\n");
+    const unsupported = grade(await planOnly(karma));
+    expect(unsupported.tests).toEqual([]);
+    expect(unsupported.tier).toMatchObject({ execution: "discovery-blocked", reasons: [{ reasonCode: "unsupported-framework", reason: "suite in workspace:root: karma.conf.js", falsifier: "Register a production adapter for this config family and rerun discovery." }] });
+    const note = journeyTierVerdict(unsupported).note!;
+    expect(note).toBe("journey tier blocked at discovery: no end-to-end test was discovered, and discovery could not assess suite in workspace:root: karma.conf.js (unsupported-framework) [falsifier: Register a production adapter for this config family and rerun discovery.]");
+    expect(note).not.toContain("0 of 0");
+
+    const broken = scratch("broken-workspace");
+    mkdirSync(join(broken, "packages", "app"), { recursive: true });
+    writeFileSync(join(broken, "package.json"), `${JSON.stringify({ name: "mono", private: true, workspaces: ["packages/*"] })}\n`);
+    writeFileSync(join(broken, "package-lock.json"), `${JSON.stringify({ name: "mono", lockfileVersion: 3, requires: true, packages: {} })}\n`);
+    writeFileSync(join(broken, "packages", "app", "package.json"), "{ not json");
+    const unreadable = grade(await planOnly(broken));
+    expect(unreadable.tests).toEqual([]);
+    expect(unreadable.tier.execution).toBe("discovery-blocked");
+    expect(unreadable.tier.reasons.map((row) => row.reasonCode)).toContain("workspace-inventory-incomplete");
+    expect(journeyTierVerdict(unreadable).note).toMatch(/^journey tier blocked at discovery: no end-to-end test was discovered, and discovery could not assess workspace: packages\/app\/package\.json \(workspace-inventory-incomplete\) \[falsifier: Restore a readable JSON manifest at this path, then rerun discovery\.\]/);
+    expect(journeyTierVerdict(unreadable).note).not.toContain("0 of 0");
   });
 
   it("the committed clean-run grade other probe doubles read is what the grader produces for an empty package", () => {
@@ -586,6 +705,21 @@ describe("M8's journey tier degrades the module and always delivers its record (
     ]);
   });
 
+  it("reads the target's test source, so a finding inside a test body is linked to that test and to no other", async () => {
+    const { fixture, path, findings } = inBody;
+    const ungraded = grade(fixture);
+    const { m8, coverage, result } = await m8Of(m8Ctx({ ok: true, output: JSON.stringify(ungraded) }, { targetDir: fixture.target, readFindings: (file) => (file.endsWith("M8-static.json") ? findings : []) }));
+    if (coverage?.state !== "graded") throw new Error("expected a grade");
+    const statusAt = (line: number) => coverage.tests.find((test) => test.location.line === line)!.status;
+    expect([statusAt(3), statusAt(8), statusAt(12)]).toEqual(["weakly-asserted", "passing", "weakly-asserted"]);
+    expect(coverage.inputs.testIntent).toMatchObject({ state: "consumed", findings: 2, linked: 2 });
+    expect(coverage.tests.find((test) => test.location.line === 3)!.quality.assertions).toMatchObject({ refs: [expect.stringContaining(`(M8 — Tautological assertion) at ${path}:5`)] });
+    // The tautology is delivered once as an M8 finding and named once on the journey row.
+    expect(result.findingsByModule.M8?.filter((row) => row.taxonomy === "M8 — Tautological assertion")).toHaveLength(1);
+    // The plan-only fixture has unresolved blockers, so M8 stays partial for the journey tier's own reason.
+    expect(m8.status).toBe("partial");
+  });
+
   it("links the test-intent tier's own captured findings: a passing test with a weak-assertion finding at its line is weakly asserted", async () => {
     const [first, second] = failing.inventory.tests;
     const passed = grade(withVerdicts(failing, { [first!.id]: { health: "passing" }, [second!.id]: { health: "passing" } }));
@@ -648,7 +782,10 @@ describe("probe -> assembled document (#1160 criterion 5)", () => {
     expect(JSON.parse(JSON.stringify(doc)).journeyCoverage, "the JSON export keeps the record").toEqual(confirmed);
   });
 
-  it("seeded loss: a document assembled without the record fails the ledger, naming every lost row", () => {
+  it("dropped-at-assembly control: the real assembler's document balances the ledger, and one assembled without the record fails it naming every lost row", () => {
+    // Direction 1 is the production seam: this line fails when the assembler stops carrying the record.
+    expect(journeyCoverageAssemblyLedger(confirmed, assemble(confirmed).journeyCoverage)).toMatchObject({ ok: true, errors: [] });
+    // Direction 2 is the seeded loss: the ledger itself notices a record that did not arrive.
     const ledger = journeyCoverageAssemblyLedger(confirmed, assemble().journeyCoverage);
     expect(ledger.ok).toBe(false);
     expect(ledger.errors).toContain("journey coverage: produced by the M8 probe and absent from the assembled document");

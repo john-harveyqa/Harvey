@@ -237,12 +237,12 @@ function dependencyCheck(root: string, cwd: string, adapterId: JourneySuite["ada
       packages.push({ name, version, path: relative });
     }
   }
-  const nearest = posix.join(cwd === "." ? "" : cwd, "node_modules", profile.dependencyPackages[0]!, "package.json");
   return {
     status: packages.length > 0 ? "installed" : "missing",
     packages,
     checked,
-    falsifier: `test -f ${nearest} || test -f node_modules/${profile.dependencyPackages[0]}/package.json`,
+    // Exits 0 exactly when the check above would find a package: any one manifest it looked for.
+    falsifier: [...new Set(checked)].map((path) => `test -f '${path.replace(/'/g, "'\\''")}'`).join(" || "),
     readinessStageId: `stage:${workspaceId}:install`,
   };
 }

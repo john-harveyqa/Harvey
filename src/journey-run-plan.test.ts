@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -83,10 +84,22 @@ describe("journey execution planner", () => {
   });
 
   it("rejects a suite whose framework is declared but not installed and points at the readiness install stage", () => {
-    const { plan: result } = plan(target({ installed: false }));
+    const root = target({ installed: false });
+    const { plan: result } = plan(root);
     const task = result.tasks[0]!;
     expect(task.status).toBe("rejected");
-    expect(task.rejection).toMatchObject({ reasonCode: "dependencies-not-installed", falsifier: "test -f node_modules/@playwright/test/package.json || test -f node_modules/@playwright/test/package.json" });
+    expect(task.rejection).toMatchObject({ reasonCode: "dependencies-not-installed", falsifier: "test -f 'node_modules/@playwright/test/package.json' || test -f 'node_modules/playwright/package.json'" });
+    // The falsifier is the planner's own predicate: it exits 0 exactly when the planner would find a package.
+    const exits = (): number => {
+      try { execFileSync("sh", ["-c", task.rejection!.falsifier], { cwd: root, stdio: "ignore" }); return 0; }
+      catch (error) { return (error as { status: number }).status; }
+    };
+    expect(exits()).toBe(1);
+    // Installing only the SECOND package the planner accepts clears the blocker, and the falsifier agrees.
+    mkdirSync(join(root, "node_modules", "playwright"), { recursive: true });
+    writeFileSync(join(root, "node_modules", "playwright", "package.json"), JSON.stringify({ name: "playwright", version: "1.61.1" }));
+    expect(exits()).toBe(0);
+    expect(plan(root).plan.tasks[0]!.dependencies.status).toBe("installed");
     expect(task.dependencies).toMatchObject({ status: "missing", packages: [], readinessStageId: "stage:workspace:root:install" });
     expect(task.dependencies.checked).toContain("node_modules/playwright/package.json");
     expect(task.argv).toEqual(["npm", "run", "test:e2e", "--", "--reporter=json"]);

@@ -5,6 +5,7 @@
 // reading a single row: a drifted schema, a duplicated or lost identity, or an unsupported adapter is
 // refused here rather than recounted into a smaller population. Nothing is re-discovered and nothing
 // is re-run. Every status it writes is a function of the run's own state and the client's mapping.
+import ts from "typescript";
 import type { Finding } from "./findings.js";
 import {
   JOURNEY_QUALITY_OWNERSHIP,
@@ -28,7 +29,10 @@ import {
   type JourneyTierV1,
 } from "./journey-grade-schema.js";
 import { sha256Text, validateJourneyRunArtifactV1, type JourneyHealthState, type JourneyRunArtifactV1, type JourneyRunReason, type JourneyRunTaskV1 } from "./journey-run-schema.js";
-import { parseJourneyInventoryV1, type JourneyInventoryV1, type JourneyTest } from "./journey-schema.js";
+import { parseJourneyInventoryV1, type JourneyInventoryV1, type JourneyLocation, type JourneyTest } from "./journey-schema.js";
+
+/** A target file's text as it is now, by repository-relative path; undefined when it is not readable. */
+type SourceReader = (path: string) => string | undefined;
 
 interface JourneyGradeInput {
   /** The exact bytes of the run directory's inventory.json and journey-run.json. */
@@ -38,6 +42,8 @@ interface JourneyGradeInput {
   confirmationText?: string;
   /** The detect-static findings file's bytes, when the test-intent tier's output was supplied. */
   testIntentText?: string;
+  /** Reads the target's test files, so a finding inside a test's body can be bound to that test. */
+  readSource?: SourceReader;
 }
 
 /** The inputs were refused. The grader never recomputes a population to make an input fit. */
@@ -105,11 +111,41 @@ const TEST_INTENT_ABSENT: Extract<JourneyTestIntentInputV1, { state: "absent" }>
   falsifier: "Rerun grade-journeys with --test-intent pointing at the detect-static findings file for this target, or run the audit with a findings capture.",
 };
 
-function assertionCell(linked: readonly Finding[], adapterId: string): JourneyQualityCell {
+/**
+ * The last line of the test call discovery recorded at `location`. Discovery took that position from
+ * the start of the call in the same parse, so the outermost call starting there is the test. A file
+ * with no call of that title at that position has changed since discovery, and yields nothing.
+ */
+function testEndLine(text: string, location: JourneyLocation, title: string): number | undefined {
+  const source = ts.createSourceFile(location.path, text, ts.ScriptTarget.Latest, true, location.path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  if (location.line > source.getLineStarts().length) return undefined;
+  const start = source.getPositionOfLineAndCharacter(location.line - 1, location.column - 1);
+  let found: ts.CallExpression | undefined;
+  const visit = (node: ts.Node): void => {
+    if (found || start < node.getStart(source) || start >= node.getEnd()) return;
+    if (ts.isCallExpression(node) && node.getStart(source) === start) { found = node; return; }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  // A different call at the same position means the file was edited; its range is not this test's.
+  const [named] = found?.arguments ?? [];
+  if (!found || !named || !ts.isStringLiteralLike(named) || named.text !== title) return undefined;
+  return source.getLineAndCharacterOfPosition(found.getEnd()).line + 1;
+}
+
+/** `unread` is why the test's body could not be read, when it could not. */
+function assertionCell(linked: readonly Finding[], adapterId: string, unread: string | undefined): JourneyQualityCell {
+  const classes = [...new Set(linked.map((finding) => finding.taxonomy))].join("; ");
+  const refs = linked.map((finding) => `${finding.id} (${finding.taxonomy}) at ${finding.location}`);
+  if (unread !== undefined) {
+    // Without the body only the declaration line can be matched, and that is never a clean result.
+    if (linked.length === 0) return { status: "not-assessed", reason: `The test's body could not be read (${unread}), so a test-intent finding located inside it could not be attributed to this test; none is located at its declaration line.`, falsifier: "Regrade with the target's source readable: pass --target <dir> to grade-journeys, or grade through run-audit against the checkout the run was made from." };
+    return { status: "examined", observation: `${linked.length} test-intent finding(s) are located at this test's declaration line: ${classes}. The test's body could not be read (${unread}), so a finding located inside the body is not attributed here.`, refs };
+  }
   return {
     status: "examined",
-    observation: `${linked.length === 0 ? "No test-intent finding is located at this test." : `${linked.length} test-intent finding(s) are located at this test: ${[...new Set(linked.map((finding) => finding.taxonomy))].join("; ")}.`}${adapterId === "playwright" ? " The assertion-free class stays silent on a file that imports the Playwright test module directly, so for such a file no finding here is not evidence of assertions." : ""}`,
-    refs: linked.map((finding) => `${finding.id} (${finding.taxonomy}) at ${finding.location}`),
+    observation: `${linked.length === 0 ? "No test-intent finding is located inside this test." : `${linked.length} test-intent finding(s) are located inside this test: ${classes}.`}${adapterId === "playwright" ? " The assertion-free class stays silent on a file that imports the Playwright test module directly, so for such a file no finding here is not evidence of assertions." : ""}`,
+    refs,
   };
 }
 
@@ -200,7 +236,10 @@ function tierOf(inventory: JourneyInventoryV1, tests: readonly JourneyGradedTest
   }
   for (const { reason, population } of own.values()) reasons.push({ reasonCode: reason.reasonCode, reason: reason.reason, falsifier: reason.falsifier, population });
   if (confirmation.state === "invalid") reasons.push({ reasonCode: "confirmation-invalid", reason: `The client confirmation file was refused, so no journey was graded against it: ${confirmation.problems.join("; ")}`, falsifier: confirmation.falsifier, population: 1 });
-  const execution: JourneyTierV1["execution"] = reasons.length === 0 ? (tests.length === 0 ? "no-suites" : "complete") : run.summary.tasks.executed === 0 ? "not-run" : "partial";
+  // No test and a discovery gap is its own state: "not run" would say there was something to run.
+  const blockedAtDiscovery = tests.length === 0 && blockers.some((row) => row.source === "discovery" && row.degradesTier);
+  const execution: JourneyTierV1["execution"] = reasons.length === 0 ? (tests.length === 0 ? "no-suites" : "complete")
+    : blockedAtDiscovery ? "discovery-blocked" : run.summary.tasks.executed === 0 && tests.length > 0 ? "not-run" : "partial";
   return { execution, examinedUnits, reasons };
 }
 
@@ -295,27 +334,39 @@ export function gradeJourneys(input: JourneyGradeInput): JourneyGradeV1 {
   };
   const problems = validateJourneyCoverageV1(grade);
   if (problems.length > 0) throw new Error(`Journey grading produced an invalid artifact:\n${problems.join("\n")}`);
-  return input.testIntentText === undefined ? grade : linkTestIntentFindings(grade, readFindings(input.testIntentText), sha256Text(input.testIntentText));
+  return input.testIntentText === undefined ? grade : linkTestIntentFindings(grade, readFindings(input.testIntentText), sha256Text(input.testIntentText), input.readSource);
 }
 
 /**
- * Bind the test-intent tier's findings to the graded tests they are located at. A passing test
- * with a weak-assertion finding at its own line becomes `weakly-asserted`; nothing else changes
- * state. The findings are the detectors' own output, linked by exact path and line, so the grader
- * neither re-detects a class nor disagrees with one.
+ * Bind the test-intent tier's findings to the graded tests they are located in. A passing test with
+ * a weak-assertion finding inside its call becomes `weakly-asserted`; nothing else changes state.
+ * The findings are the detectors' own output, so the grader neither re-detects a class nor disagrees
+ * with one. A finding belongs to a test when its line falls inside that test's call, read from the
+ * target's source; where the source is not readable only the declaration line can be matched, and
+ * the cell says the body was not read.
  */
-export function linkTestIntentFindings(grade: JourneyGradeV1, findings: readonly Finding[], sha256: string): JourneyGradeV1 {
-  const weak = new Map<string, Finding[]>();
+export function linkTestIntentFindings(grade: JourneyGradeV1, findings: readonly Finding[], sha256: string, readSource: SourceReader = () => undefined): JourneyGradeV1 {
+  const weak = new Map<string, { line: number; finding: Finding }[]>();
   for (const finding of findings) {
-    if (!WEAK_ASSERTION_TAXONOMIES.includes(finding.taxonomy)) continue;
-    weak.set(finding.location, [...(weak.get(finding.location) ?? []), finding]);
+    const at = /^(.+):(\d+)$/.exec(finding.location);
+    if (!at || !WEAK_ASSERTION_TAXONOMIES.includes(finding.taxonomy)) continue;
+    weak.set(at[1]!, [...(weak.get(at[1]!) ?? []), { line: Number(at[2]), finding }]);
   }
+  const texts = new Map<string, string | undefined>();
+  const textOf = (path: string): string | undefined => {
+    if (!texts.has(path)) texts.set(path, readSource(path));
+    return texts.get(path);
+  };
   const adapterBySuite = new Map(grade.suites.map((suite) => [suite.suiteId as string, suite.adapterId]));
   let linkedCount = 0;
   const tests = grade.tests.map((test): JourneyGradedTestV1 => {
-    const linked = weak.get(`${test.location.path}:${test.location.line}`) ?? [];
+    const { path, line, column } = test.location;
+    const text = textOf(path);
+    const endLine = text === undefined ? undefined : testEndLine(text, test.location, test.titlePath.at(-1) ?? "");
+    const unread = endLine !== undefined ? undefined : text === undefined ? `${path} is not readable from the graded target` : `the discovered test no longer starts at ${path}:${line}:${column}`;
+    const linked = (weak.get(path) ?? []).filter((entry) => (endLine === undefined ? entry.line === line : entry.line >= line && entry.line <= endLine)).map((entry) => entry.finding);
     linkedCount += linked.length;
-    const quality = { ...test.quality, assertions: assertionCell(linked, adapterBySuite.get(test.suiteId) ?? "") };
+    const quality = { ...test.quality, assertions: assertionCell(linked, adapterBySuite.get(test.suiteId) ?? "", unread) };
     if (test.runHealth !== "passing") return { ...test, quality };
     // A passing run carries no runner reason, so the grader's own is the only one this row can hold.
     if (linked.length === 0) return { ...test, status: "passing", reason: null, quality };
@@ -349,14 +400,20 @@ export function journeyTierVerdict(coverage: JourneyCoverageV1): { scope: string
     return { scope: "journey tier not assessed", note: `journey tier not assessed (${coverage.reasonCode}): ${coverage.reason} [${coverage.provenance}; falsifier: ${coverage.falsifier}]` };
   }
   const count = (subject: JourneyTierV1["examinedUnits"][number]["subject"]): number => coverage.tier.examinedUnits.find((unit) => unit.subject === subject)?.count ?? 0;
+  const total = count("tests");
   const scope = coverage.tier.execution === "no-suites"
     ? `journey tier examined ${count("workspaces")} workspace(s) and discovered no end-to-end suite`
-    : `journey tier graded ${count("tests")} discovered end-to-end test(s) in ${count("suites")} suite(s), ${count("tests-with-verdict")} with a run verdict`;
+    : total === 0
+      ? `journey tier examined ${count("workspaces")} workspace(s) and discovered no end-to-end test`
+      : `journey tier graded ${total} discovered end-to-end test(s) in ${count("suites")} suite(s), ${count("tests-with-verdict")} with a run verdict`;
   if (coverage.tier.reasons.length === 0) return { scope };
   const [first] = coverage.tier.reasons;
   const more = coverage.tier.reasons.length - 1;
-  return {
-    scope,
-    note: `journey tier ${coverage.tier.execution === "not-run" ? "not run" : "partial"}: ${count("tests") - count("tests-with-verdict")} of ${count("tests")} discovered end-to-end test(s) have no run verdict; ${first!.reasonCode} — ${first!.reason} [falsifier: ${first!.falsifier}]${more > 0 ? `; ${more} further reason(s) are listed in the Journey Coverage section` : ""}`,
-  };
+  // With nothing discovered there is no count to give; the reason is what blocked discovery.
+  const lead = coverage.tier.execution === "discovery-blocked"
+    ? `journey tier blocked at discovery: no end-to-end test was discovered, and discovery could not assess ${first!.reason} (${first!.reasonCode})`
+    : total === 0
+      ? `journey tier partial: no end-to-end test was discovered; ${first!.reasonCode} — ${first!.reason}`
+      : `journey tier ${coverage.tier.execution === "not-run" ? "not run" : "partial"}: ${total - count("tests-with-verdict")} of ${total} discovered end-to-end test(s) have no run verdict; ${first!.reasonCode} — ${first!.reason}`;
+  return { scope, note: `${lead} [falsifier: ${first!.falsifier}]${more > 0 ? `; ${more} further reason(s) are listed in the Journey Coverage section` : ""}` };
 }
