@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
 import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
-import { builtBundleSection, draftTermsBadge, esc, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationPill, testQualityBlock } from "./sections.mjs";
+import { builtBundleSection, draftTermsBadge, esc, footerLabel, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationPill, testQualityBlock } from "./sections.mjs";
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, populationSummary, prepareFindings } from "./dispositions.mjs";
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
@@ -519,7 +519,7 @@ function reviewFlagSection(items) {
     <td>${x.reviewFlagColumns.map(esc).join(", ")}</td>
     <td>${x.reviewFlagOnly ? "No" : findingLink(x, "Yes — see finding details")}</td></tr>`).join("");
   return `<h2>Review for nested PII</h2>
-    <div style="font-size:11px;color:var(--muted);margin-bottom:8px">JSON/JSONB container column(s) whose name suggests they may hold nested PII (#377) — flagged for review, not asserted as classified PII, and excluded from the severity counts and action plan.</div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:8px">JSON/JSONB container column(s) whose name suggests they may hold nested PII — flagged for review, not asserted as classified PII, and excluded from the severity counts and action plan.</div>
     <table class="cov"><tr><th>Table</th><th>Column(s) to review</th><th>Also holds asserted PII?</th></tr>${rows}</table>`;
 }
 
@@ -911,7 +911,7 @@ export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, va
       path: pdfPath, format: "A4", printBackground: true,
       margin: { top: "0", bottom: "26px", left: "0", right: "0" },
       displayHeaderFooter: true, headerTemplate: "<div></div>",
-      footerTemplate: `<div style="width:100%;font-size:8px;color:#94a3b8;padding:0 54px;display:flex;justify-content:space-between"><span>${esc(data.meta.client)} — Confidential</span><span class="pageNumber"></span></div>`,
+      footerTemplate: `<div style="width:100%;font-size:8px;color:#94a3b8;padding:0 54px;display:flex;justify-content:space-between"><span>${footerLabel(data.meta)}</span><span class="pageNumber"></span></div>`,
     });
     if (screenshotPath) {
       await page.setViewportSize({ width: 880, height: 1100 });

@@ -36,7 +36,7 @@ export default function DataHandling() {
               and trust needs specifics. Here is exactly what each tier can touch, what we keep, and how to get it
               deleted.
             </p>
-            <p className="policy-meta">Last updated: 2026-07-22</p>
+            <p className="policy-meta">Last updated: 2026-11-10</p>
           </div>
         </div>
 
@@ -103,6 +103,12 @@ export default function DataHandling() {
                   <b>Your contact details and what you told us</b> (email, repo, any context) when you request a scan —
                   to run the scan and get the report back to you.
                 </li>
+                <li>
+                  <b>Your email address when you ask for the sample report PDF</b> — used once, to email you that PDF.
+                  We keep a record of the request (your address and when you asked) so we can help if the PDF does
+                  not arrive. Asking for the PDF does not add you to a mailing list, and we do not use the address to
+                  contact you about anything else.
+                </li>
               </ul>
               <p>
                 We do not use your code or data to train models, we do not sell it, and we do not share it with any third
@@ -133,7 +139,8 @@ export default function DataHandling() {
 
               <h2>Where it lives</h2>
               <p>
-                Scan requests are delivered to us by email through <b>Resend</b>, our transactional email provider. The
+                Scan requests and sample-report PDF requests are delivered by email through <b>Resend</b>, our
+                transactional email provider, which processes the address to send the message. The
                 audit itself runs on controlled machines under our operator&apos;s direct control. The list of
                 sub-processors is small and will be published here as it is finalized; today it is the email provider
                 (Resend) and the site host (Vercel). We will not add a sub-processor that receives your code or data
