@@ -243,7 +243,8 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     // Calibration has no end-to-end suite, so the real run's record is a complete "nothing to run".
     expect(capture.journeyCoverage).toMatchObject({ state: "graded", tier: { execution: "no-suites", reasons: [] }, tests: [], journeys: [] });
     expect(document.journeyCoverage).toEqual(capture.journeyCoverage);
-    const { journeyCoverage: _record, ...withoutRecord } = capture;
+    const withoutRecord: Partial<SampleCapture> = { ...capture };
+    delete withoutRecord.journeyCoverage;
     expect(problems(manifest, withoutRecord as SampleCapture)).toContain("capture: the source run's Journey Coverage record is missing; re-run the audit and capture again");
     // The record is public text like every other part of the sample.
     const local = journeyCoverageNotAssessed("journey-grader-failed", "The journey grader exited non-zero", "MEASURED", "pnpm grade-journeys --target /Users/someone/targets/calibration");

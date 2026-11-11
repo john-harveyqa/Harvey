@@ -458,6 +458,18 @@ describe("journey evidence links to the owning producer instead of redefining it
     expect(graded.inputs.testIntent).toMatchObject({ state: "consumed", findings: 2, linked: 2 });
   });
 
+  it("reads the body of every discovered test for each of the four adapters, so body linking is not Playwright-only", async () => {
+    for (const [name, adapter] of [["failing", "playwright"], ["cypress", "cypress"], ["webdriverio", "webdriverio"], ["vitest-browser", "vitest-browser"]] as const) {
+      const fixture = await planOnly(materialize(name));
+      expect(fixture.inventory.suites.map((suite) => suite.adapterId), name).toContain(adapter);
+      expect(fixture.inventory.tests.length, name).toBeGreaterThan(0);
+      // "inside this test" is the wording of a body that was read; an unread body is not-assessed.
+      for (const test of grade(fixture, { testIntentText: "[]" }).tests) {
+        expect(test.quality.assertions, `${name}: ${test.titlePath.join(" › ")}`).toMatchObject({ status: "examined", observation: expect.stringContaining("No test-intent finding is located inside this test.") });
+      }
+    }
+  });
+
   it("a test whose call is no longer at the discovered position is not read as clean", () => {
     const { fixture, path, findings } = inBody;
     // The file gained two lines above the tests after discovery, so no test call starts where the inventory says.
