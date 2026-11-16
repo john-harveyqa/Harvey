@@ -1,47 +1,171 @@
 import "./sync-stdio.js";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { blobId, parseUnifiedDiff, policyPaths, securityGuardPaths, securityScope, type FileDiff } from "../review-scope.js";
-import { assertKnownFlags } from "./args.js";
+import { isFocusedLocalVerificationPath } from "../local-verify.js";
+import { blobId, parseUnifiedDiff, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, TIER_REVIEWS, type Binding, type FileDiff, type Git, type Review, type Tier, type TreeReader } from "../review-scope.js";
+import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
-// GitLab #1920. Run from a checkout of the MR's HEAD:
+// GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
+//
 //   git diff --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts
-//   tools/harvey-tsx src/cli/review-scope.ts --list
-// Prints JSON `{ securityPass, matches: [{ path, reason }] }`. Exit 0 either way: the answer is the
-// JSON, not the status. Exit 1 when stdin is empty (a base equal to the head, or a pipe that failed),
-// or when a changed file in this checkout is not the diff's head version: both must not read as "no
-// security pass needed". The policy and every changed file are read from this checkout, so the
-// blob-id check is what ties the answer to the head being reviewed.
-// Exit 2 on any other argument: a `--base <sha>` passed in place of the pipe would otherwise be ignored.
-assertKnownFlags(["--list"]);
-try {
-  if (process.argv.includes("--list")) {
-    console.log(JSON.stringify(Object.fromEntries(securityGuardPaths()), null, 2));
-  } else {
-    const diff = readFileSync(0, "utf8");
-    if (!diff.trim()) throw new Error("review-scope: empty diff on stdin; pipe `git diff --unified=0 <base>...<head>` into it");
-    const root = fileURLToPath(new URL("../../", import.meta.url));
-    const files = parseUnifiedDiff(diff);
-    const sources = new Map<FileDiff, string>();
-    const notHead: string[] = [];
-    for (const file of files) {
-      if (!file.postImage || file.symlink) continue;
-      let bytes: Buffer;
-      try {
-        bytes = readFileSync(join(root, file.path));
-      } catch {
-        notHead.push(`${file.path} (missing)`);
-        continue;
-      }
-      if (blobId(bytes).startsWith(file.postImage)) sources.set(file, bytes.toString("utf8"));
-      else notHead.push(file.path);
+//     Run from a checkout of the MR's head. Prints JSON `{ tier, reviews, paths, securityPass, matches }`:
+//     the tier, the reviews it takes, each changed path's tier and reason, and the security trigger.
+//     Exit 0 whatever the tier: the answer is the JSON.
+//
+//   git diff --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> [--main <ref>] [--verdict <file>]...
+//     The check before merge, and the record for the sweep ledger. Each --verdict is a reviewer's JSON
+//     (`pass`, `reviewed_head_sha`); the operator's sign-off is recorded the same way, as
+//     `{"pass": "operator", "reviewed_head_sha": "<sha>", "sign_off": "<their words>"}`. Prints the
+//     tier, the reviews it requires, each verdict's binding to --head (`exact`, `rebase-identical` or
+//     `stale`) and the reviews still missing. Exit 0 when every required review has a verdict bound to
+//     --head, 1 when not (the JSON still prints, so a refusal can be recorded). It checks presence and
+//     binding, not the verdicts' content. --main (default origin/main) is the base a rebase moved.
+//
+//   tools/harvey-tsx src/cli/review-scope.ts history [--merges <n>] [--main <ref>]
+//     The tier and security trigger of each of the last n (default 30) first-parent merges of --main,
+//     each computed from that merge's own tree, and the review agents each rule would have run.
+//
+// `--list` prints the fixed guard paths. Exit 1 when stdin is empty (a base equal to the head, or a
+// pipe that failed) or a changed file in this checkout is not the diff's head version: neither may
+// read as "no review needed". Exit 2 on an argument the mode does not read.
+const MODES = ["tier", "gate", "history"] as const;
+const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list"], gate: ["--head", "--main", "--verdict"], history: ["--merges", "--main"] };
+const ALL_FLAGS = [...new Set(Object.values(MODE_FLAGS).flat())];
+assertKnownFlags(ALL_FLAGS, undefined, { positionals: 1, repeatable: ["--verdict"] });
+const mode = positionalArgs(ALL_FLAGS)[0] ?? "tier";
+const usage = (message: string): never => {
+  console.error(`review-scope: ${message}`);
+  process.exit(2);
+};
+if (!MODES.includes(mode as (typeof MODES)[number])) usage(`unknown mode "${mode}"; modes: ${MODES.join(", ")}`);
+const stray = ALL_FLAGS.filter((flag) => process.argv.includes(flag) && !MODE_FLAGS[mode as (typeof MODES)[number]].includes(flag));
+if (stray.length > 0) usage(`${stray.join(", ")} ${stray.length === 1 ? "is" : "are"} not read in ${mode} mode`);
+
+const ROOT = fileURLToPath(new URL("../../", import.meta.url));
+const SHA = /^[0-9a-f]{40}$/;
+const REF = /^[A-Za-z0-9][\w./-]*$/;
+
+// Read-only git queries of this repository. Every argument is a literal, a 40-hex sha, a ref matching
+// REF (no leading dash), or `<sha>:<path>` for a path git itself listed in a diff of that sha.
+const git: Git = (args) => {
+  const run = spawnSync("git", args, { cwd: ROOT, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 });
+  return run.status === 0 ? run.stdout : undefined;
+};
+
+const AGENTS: readonly Review[] = ["defect", "security", "acceptance"];
+const agentCount = (reviews: readonly Review[]): number => reviews.filter((r) => AGENTS.includes(r)).length;
+// The defect and security reviews run side by side; the acceptance verifier runs after them.
+const peakAgents = (reviews: readonly Review[]): number => Math.max(reviews.filter((r) => r === "defect" || r === "security").length, reviews.includes("acceptance") ? 1 : 0);
+
+/** Tier and security trigger for a diff on stdin, read against this checkout after checking it is the diff's head. */
+function checkoutAnswer() {
+  const diff = readFileSync(0, "utf8");
+  if (!diff.trim()) throw new Error("review-scope: empty diff on stdin; pipe `git diff --unified=0 <base>...<head>` into it");
+  const files = parseUnifiedDiff(diff);
+  const sources = new Map<FileDiff, string>();
+  const notHead: string[] = [];
+  for (const file of files) {
+    if (!file.postImage || file.symlink) continue;
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(join(ROOT, file.path));
+    } catch {
+      notHead.push(`${file.path} (missing)`);
+      continue;
     }
-    if (notHead.length > 0) throw new Error(`review-scope: this checkout is not the diff's head; differing: ${notHead.join(", ")}. Run it from a checkout of the MR's head sha.`);
-    const policy: unknown = JSON.parse(readFileSync(join(root, "src", "secret-spawn-policy.json"), "utf8"));
-    const matches = securityScope(files, policyPaths(policy), (file) => sources.get(file));
-    console.log(JSON.stringify({ securityPass: matches.length > 0, matches }, null, 2));
+    if (blobId(bytes).startsWith(file.postImage)) sources.set(file, bytes.toString("utf8"));
+    else notHead.push(file.path);
   }
+  if (notHead.length > 0) throw new Error(`review-scope: this checkout is not the diff's head; differing: ${notHead.join(", ")}. Run it from a checkout of the MR's head sha.`);
+  const reader: TreeReader = {
+    read: (path) => {
+      try {
+        return readFileSync(join(ROOT, path), "utf8");
+      } catch {
+        return undefined;
+      }
+    },
+    list: (dir) => readdirSync(join(ROOT, dir)),
+  };
+  return answer(files, reader, (file) => sources.get(file));
+}
+
+function answer(files: FileDiff[], reader: TreeReader, headSource: (file: FileDiff) => string | undefined) {
+  const inputs = tierInputs(reader);
+  const matches = securityScope(files, inputs.spawnPolicyPaths, headSource);
+  return { ...riskTier(files, matches, inputs, isFocusedLocalVerificationPath), securityPass: matches.length > 0, matches };
+}
+
+function verdictValues(): string[] {
+  return process.argv.flatMap((token, i) => (token === "--verdict" && process.argv[i + 1] !== undefined ? [process.argv[i + 1]!] : []));
+}
+
+function gate() {
+  const head = arg("--head") ?? usage("gate needs --head <the MR's 40-character head sha>");
+  if (!SHA.test(head)) usage(`--head must be a full 40-character sha, not "${head}"`);
+  const main = arg("--main") ?? "origin/main";
+  if (!REF.test(main)) usage(`--main is not a ref name: "${main}"`);
+  const checkout = git(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
+  if (checkout !== head) throw new Error(`review-scope: this checkout is at ${checkout ?? "an unreadable HEAD"}, not --head ${head}`);
+  const result = checkoutAnswer();
+  const reviews = verdictValues().map((file) => {
+    const verdict = JSON.parse(readFileSync(file, "utf8")) as { pass?: unknown; reviewed_head_sha?: unknown; verdict?: unknown };
+    const pass = typeof verdict.pass === "string" ? verdict.pass : "";
+    const sha = typeof verdict.reviewed_head_sha === "string" ? verdict.reviewed_head_sha : "";
+    const bound: Binding = !(TIER_REVIEWS.high as readonly string[]).includes(pass)
+      ? { binding: "stale", detail: `"pass" is ${JSON.stringify(verdict.pass)}, not one of ${TIER_REVIEWS.high.join(", ")}` }
+      : !SHA.test(sha)
+        ? { binding: "stale", detail: "no 40-character reviewed_head_sha" }
+        : reviewBinding(sha, head, main, git);
+    return { pass, file, reviewed_head_sha: sha, ...bound, ...(typeof verdict.verdict === "string" ? { verdict: verdict.verdict } : {}) };
+  });
+  const missing = result.reviews.filter((review) => !reviews.some((r) => r.pass === review && r.binding !== "stale"));
+  console.log(JSON.stringify({ head_sha: head, tier: result.tier, reviews_required: result.reviews, reviews, missing, ok: missing.length === 0, paths: result.paths, securityPass: result.securityPass, matches: result.matches }, null, 2));
+  if (missing.length > 0) process.exitCode = 1;
+}
+
+function history() {
+  const count = Number(arg("--merges") ?? "30");
+  if (!Number.isInteger(count) || count < 1 || count > 1000) usage(`--merges must be a whole number from 1 to 1000`);
+  const main = arg("--main") ?? "origin/main";
+  if (!REF.test(main)) usage(`--main is not a ref name: "${main}"`);
+  const log = git(["log", "--first-parent", "--merges", `-n${count}`, "--format=%H%x09%s", main]);
+  if (log === undefined) throw new Error(`review-scope: git log of ${main} failed`);
+  const rows = log.split("\n").filter(Boolean).map((line) => {
+    const [merge, subject] = line.split("\t") as [string, string];
+    const diff = git(["diff", "--unified=0", `${merge}^1`, merge]);
+    if (diff === undefined) throw new Error(`review-scope: git diff of ${merge} failed`);
+    const reader: TreeReader = {
+      read: (path) => git(["show", `${merge}:${path}`]),
+      list: (dir) => (git(["ls-tree", "--name-only", `${merge}:${dir}`]) ?? "").split("\n").filter(Boolean),
+    };
+    const files = parseUnifiedDiff(diff);
+    const result = answer(files, reader, (file) => (file.postImage && !file.symlink ? reader.read(file.path) : undefined));
+    return { merge, subject, tier: result.tier, reviews: result.reviews, securityPass: result.securityPass, reasons: result.paths.filter((p) => p.tier === result.tier).map((p) => `${p.path}: ${p.reason}`) };
+  });
+  const tiers: Record<Tier, number> = { low: 0, medium: 0, high: 0 };
+  rows.forEach((row) => tiers[row.tier]++);
+  // The rule GitLab #1920 left in CLAUDE.md: the acceptance verifier on every MR, defect and security when the trigger fires.
+  const triggerRule = (row: (typeof rows)[number]): Review[] => (row.securityPass ? ["defect", "security", "acceptance"] : ["acceptance"]);
+  const summary = {
+    merges: rows.length,
+    main,
+    tiers,
+    securityPass: rows.filter((r) => r.securityPass).length,
+    reviewAgents: { securityTriggerRule: rows.reduce((n, r) => n + agentCount(triggerRule(r)), 0), tierRule: rows.reduce((n, r) => n + agentCount(r.reviews), 0) },
+    peakConcurrentAgentsPerMr: { securityTriggerRule: Math.max(0, ...rows.map((r) => peakAgents(triggerRule(r)))), tierRule: Math.max(0, ...rows.map((r) => peakAgents(r.reviews))) },
+    operatorSignOffs: rows.filter((r) => r.reviews.includes("operator")).length,
+  };
+  console.log(JSON.stringify({ summary, rows }, null, 2));
+}
+
+try {
+  if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries(securityGuardPaths()), null, 2));
+  else if (mode === "gate") gate();
+  else if (mode === "history") history();
+  else console.log(JSON.stringify(checkoutAnswer(), null, 2));
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;

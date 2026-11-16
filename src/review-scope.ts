@@ -2,9 +2,10 @@
 // (`.claude/agents/security-reviewer.md`) on top of the defect review. A prose trigger ("run it when
 // the change touches credential handling") is a judgement a busy supervisor skips; this one is a
 // command whose answer, and the reason for it, can be quoted in the review record.
+// GitLab #1921 builds the MR's risk tier (which reviews it takes) on that trigger, below.
 //
-// Input is `git diff --unified=0 <base>...<head>` text on stdin, so this module starts no child
-// process of its own and needs no `src/secret-spawn-policy.json` row.
+// Input is parsed `git diff --unified=0` text and file contents the caller supplies, so this module
+// starts no child process of its own; `src/cli/review-scope.ts` runs git.
 
 import { createHash } from "node:crypto";
 
@@ -30,6 +31,14 @@ const SENSITIVE_LINE: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bredact\w*|\bsafeNativeDiagnostic\b|\bcredentialSecretsFrom\w+/i, "a redaction call or rule"],
   [/\bNODE_OPTIONS\b|\bNODE_DEBUG\w*\b|\bexecArgv\b/, "Node launch options"],
   [/\bHARVEY_[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL)\w*\b|\b(?:authorization|bearer)\b/i, "a credential value"],
+  // GitLab #1927: a credential env mapping or credential-named key under any name, not only HARVEY_
+  // (`SERVICE_ROLE_KEY: "serviceKey"` at src/pentest/targets.ts:76 passed unseen). Read from the changed
+  // line itself, in SCREAMING_SNAKE (`SUPABASE_JWT_SECRET`, `GITLAB_TOKEN`) or camelCase (`serviceKey`,
+  // `accessToken`) form. A bare `KEY` suffix is left out: `CACHE_KEY` and `sortKey` name no secret.
+  [
+    /\b(?:[A-Z][A-Z0-9]*_)*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|(?:API|SERVICE|ROLE|ANON|PRIVATE|SECRET|ACCESS|AUTH|SIGNING|ENCRYPTION|CLIENT|MASTER|SESSION)_KEY)S?\b|\b(?:api|service|serviceRole|anon|private|secret|access|auth|signing|encryption|client|master|session)Key\b|\b[a-z][A-Za-z0-9]*(?:Token|Secret|Password|Passwd)\b/,
+    "a credential-named key or environment mapping",
+  ],
 ];
 
 // A declaration whose name says it redacts or scrubs: a function, a const/let/var, or a class or
@@ -44,8 +53,8 @@ export function securityGuardPaths(): ReadonlyMap<string, string> {
   return GUARD_PATHS;
 }
 
-/** One file's change: its head path (or a deletion's old path), a rename's old path, changed lines, and the head blob id. */
-export type FileDiff = { path: string; oldPath?: string; lines: string[]; postImage?: string; symlink: boolean };
+/** One file's change: its head path (or a deletion's old path), a rename's old path, changed lines (all, then added and removed), and the head blob id. */
+export type FileDiff = { path: string; oldPath?: string; lines: string[]; added: string[]; removed: string[]; postImage?: string; symlink: boolean };
 
 /** Undo git's C-style path quoting (`"x\tb"`, octal UTF-8 bytes); an unquoted path is returned as is. */
 function unquote(token: string): string {
@@ -90,14 +99,25 @@ function headerPaths(rest: string): [string, string] {
 export function parseUnifiedDiff(diff: string): FileDiff[] {
   const files: FileDiff[] = [];
   let current: FileDiff | undefined;
+  // Inside a hunk, a removed `-- x` or added `++ x` line reads as `--- x`/`+++ x`: content, not a header.
+  let inHunk = false;
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
       const [oldPath, path] = headerPaths(line.slice("diff --git ".length));
-      current = { path, lines: [], symlink: false, ...(oldPath !== path ? { oldPath } : {}) };
+      current = { path, lines: [], added: [], removed: [], symlink: false, ...(oldPath !== path ? { oldPath } : {}) };
       files.push(current);
+      inHunk = false;
       continue;
     }
     if (!current) continue;
+    if (line.startsWith("@@")) inHunk = true;
+    else if (inHunk) {
+      if (line.startsWith("+") || line.startsWith("-")) {
+        current.lines.push(line.slice(1));
+        (line.startsWith("+") ? current.added : current.removed).push(line.slice(1));
+      }
+      continue;
+    }
     const index = /^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: (\d+))?$/.exec(line);
     if (index) {
       if (!/^0+$/.test(index[2]!)) current.postImage = index[2];
@@ -109,7 +129,6 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
       const old = pathToken(line.slice(4), "a/");
       if (old && old !== current.path) current.oldPath = old;
     } else if (line.startsWith("+++ ")) current.path = pathToken(line.slice(4), "b/") ?? current.path;
-    else if (line.startsWith("+") || line.startsWith("-")) current.lines.push(line.slice(1));
   }
   return files;
 }
@@ -159,4 +178,175 @@ export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: Read
 /** Git's blob id of a file's bytes, to check a checkout against a diff's `index` line. */
 export function blobId(bytes: Buffer): string {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+// ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
+// The operator-approved table (ruling on GitLab #1921, 2026-11-16): Low is Markdown only or a generated
+// baseline that only decreases, and takes the required pipeline only; Medium is everything else and
+// takes the acceptance verifier; High takes the defect review, the security pass, the acceptance
+// verifier and a plain-language operator sign-off. Low is granted only by a positive match, so a path
+// no rule recognises is Medium: a new kind of file costs a review instead of skipping one.
+
+export type Tier = "low" | "medium" | "high";
+export type Review = "defect" | "security" | "acceptance" | "operator";
+export const TIER_REVIEWS: Readonly<Record<Tier, readonly Review[]>> = {
+  low: [],
+  medium: ["acceptance"],
+  high: ["defect", "security", "acceptance", "operator"],
+};
+const TIER_RANK: Readonly<Record<Tier, number>> = { low: 0, medium: 1, high: 2 };
+
+/** Read a file of the tree under review (undefined when absent), and list a directory's file names. */
+export type TreeReader = { read(path: string): string | undefined; list(dir: string): string[] };
+
+/** What the tier rule reads from the tree under review, rather than from a list kept in this file. */
+type TierInputs = {
+  spawnPolicyPaths: ReadonlySet<string>;
+  /** Backticked paths and globs of CLAUDE.md's "Sensitive paths" bullets, outside the baseline bullet. */
+  sensitive: readonly string[];
+  /** The baselines that bullet names as decreasing without authorization. */
+  namedBaselines: ReadonlySet<string>;
+  /** Each `src/` module a `report-template/*.mjs` file imports or loads, mapped to the first file that does. */
+  rendererModules: ReadonlyMap<string, string>;
+};
+
+// The code that computes the tier, and the prose set the Low rule reuses: a change here can lower every
+// later MR's review, so it takes the heaviest one itself.
+const TIER_RULE_PATHS: ReadonlyMap<string, string> = new Map([
+  ["src/review-scope.ts", "the review-tier and security-trigger rule itself"],
+  ["src/cli/review-scope.ts", "the review-tier CLI and the review-binding gate"],
+  ["src/local-verify.ts", "the prose path set the Low tier reuses"],
+]);
+
+/** The backticked tokens of the bullets of CLAUDE.md's "Sensitive paths" section. Throws when it has none. */
+function sensitivePathInputs(claudeMd: string): Pick<TierInputs, "sensitive" | "namedBaselines"> {
+  const section = /^## Sensitive paths[ \t]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(claudeMd)?.[1] ?? "";
+  const sensitive: string[] = [];
+  const namedBaselines = new Set<string>();
+  for (const bullet of section.split("\n").filter((line) => line.startsWith("- "))) {
+    const tokens = [...bullet.matchAll(/`([^`]+)`/g)].map((m) => m[1]!);
+    if (/^- baseline files\b/i.test(bullet)) tokens.forEach((t) => namedBaselines.add(t));
+    else sensitive.push(...tokens);
+  }
+  if (sensitive.length === 0) throw new Error('review-scope: CLAUDE.md has no "## Sensitive paths" bullets to read the High tier from');
+  return { sensitive, namedBaselines };
+}
+
+function rendererModules(reader: TreeReader): Map<string, string> {
+  const modules = new Map<string, string>();
+  for (const name of reader.list("report-template").filter((n) => n.endsWith(".mjs")).sort()) {
+    const loader = `report-template/${name}`;
+    for (const m of (reader.read(loader) ?? "").matchAll(/(?:\bloadTs\(\s*|\bfrom\s+|\bimport\(\s*)["']\.\.\/(src\/[^"']+)["']/g)) {
+      if (!modules.has(m[1]!)) modules.set(m[1]!, loader);
+    }
+  }
+  if (modules.size === 0) throw new Error("review-scope: no report-template/*.mjs file loads a src/ module; the renderer moved or the tree is unreadable");
+  return modules;
+}
+
+export function tierInputs(reader: TreeReader): TierInputs {
+  const claudeMd = reader.read("CLAUDE.md");
+  const policy = reader.read("src/secret-spawn-policy.json");
+  if (claudeMd === undefined || policy === undefined) throw new Error("review-scope: CLAUDE.md or src/secret-spawn-policy.json is missing from the tree under review");
+  return { spawnPolicyPaths: policyPaths(JSON.parse(policy)), ...sensitivePathInputs(claudeMd), rendererModules: rendererModules(reader) };
+}
+
+function globMatches(glob: string, path: string): boolean {
+  const pattern = glob
+    .split(/(\*\*\/|\*\*|\*)/)
+    .map((part) => (part === "**/" ? "(?:.*/)?" : part === "**" ? ".*" : part === "*" ? "[^/]*" : part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")))
+    .join("");
+  return new RegExp(`^${pattern}$`).test(path);
+}
+
+// A baseline outside the test fixtures: `targets/` and `__fixtures__/` hold test inputs, not ratchets.
+const isBaseline = (path: string): boolean => /(?:^|[/.-])baseline\.json$/.test(path) && !/^targets\/|(?:^|\/)__fixtures__\//.test(path);
+
+/** Every added line is a removed line again (only a trailing comma moved), and at least one line is gone. */
+function onlyRemovesRows(file: FileDiff): boolean {
+  const norm = (line: string): string => line.trim().replace(/,$/, "");
+  const left = new Map<string, number>();
+  for (const line of file.removed) left.set(norm(line), (left.get(norm(line)) ?? 0) + 1);
+  for (const line of file.added) {
+    const count = left.get(norm(line)) ?? 0;
+    if (count === 0) return false;
+    left.set(norm(line), count - 1);
+  }
+  return file.removed.length > file.added.length;
+}
+
+type PathTier = { path: string; tier: Tier; reason: string };
+
+function pathTier(path: string, file: FileDiff, inputs: TierInputs, focusedProse: (path: string) => boolean): Omit<PathTier, "path"> {
+  const tierRule = TIER_RULE_PATHS.get(path);
+  if (tierRule) return { tier: "high", reason: tierRule };
+  if (path === ".gitlab-ci.yml" || path.startsWith("ci/gitlab/")) return { tier: "high", reason: "the CI pipeline definition or a script it runs" };
+  if (isBaseline(path)) {
+    if (!onlyRemovesRows(file)) return { tier: "high", reason: "a baseline edit other than a pure decrease (CLAUDE.md, Sensitive paths: an increase, a hand edit or a format change needs authorization)" };
+    return inputs.namedBaselines.has(path)
+      ? { tier: "low", reason: "a generated baseline that only decreases" }
+      : { tier: "medium", reason: "a baseline that only loses rows, not one CLAUDE.md names as tightened by a decrease" };
+  }
+  if (path.endsWith(".md") && focusedProse(path) && !file.symlink) return { tier: "low", reason: "Markdown on the focused prose path" };
+  const sensitive = inputs.sensitive.find((glob) => globMatches(glob, path));
+  if (sensitive) return { tier: "high", reason: `a sensitive path (\`${sensitive}\`, CLAUDE.md)` };
+  if (path.startsWith("report-template/")) return { tier: "high", reason: "the client report renderer or its data" };
+  const loader = inputs.rendererModules.get(path);
+  if (loader) return { tier: "high", reason: `a module the client report renderer loads (\`${loader}\`)` };
+  return { tier: "medium", reason: "no Low or High rule matched (the default)" };
+}
+
+/**
+ * The MR's tier: the highest tier of any changed path (both paths of a rename), with each path's reason.
+ * `security` is `securityScope`'s answer for the same files; a file it matched is High.
+ */
+export function riskTier(files: readonly FileDiff[], security: readonly SecurityMatch[], inputs: TierInputs, focusedProse: (path: string) => boolean): { tier: Tier; reviews: readonly Review[]; paths: PathTier[] } {
+  if (files.length === 0) throw new Error("review-scope: no changed file to set a tier from");
+  const paths: PathTier[] = [];
+  for (const file of files) {
+    const match = security.find((m) => m.path === file.path || m.path === file.oldPath);
+    for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
+      // Markdown executes nothing, so text in it that reads like a spawn, a redactor or a credential is
+      // prose about one (SESSION.md naming a bearer header). Only a guard or spawn-policy path is High by name.
+      const prose = path.endsWith(".md") && !GUARD_PATHS.has(path) && !inputs.spawnPolicyPaths.has(path);
+      paths.push({ path, ...(match && !prose ? { tier: "high" as const, reason: `security pass: ${match.reason}` } : pathTier(path, file, inputs, focusedProse)) });
+    }
+  }
+  const tier = paths.reduce<Tier>((max, p) => (TIER_RANK[p.tier] > TIER_RANK[max] ? p.tier : max), "low");
+  return { tier, reviews: TIER_REVIEWS[tier], paths };
+}
+
+// ---- review binding (GitLab #1921) ---------------------------------------------------------------
+// A verdict binds to the head it names. A new commit on the branch unbinds it. A rebase changes the sha
+// without changing the work: Harvey merges semi-linearly, so every branch is rebased whenever main moves,
+// and unbinding on that would re-run every review per merge. So a rebased head stays bound when
+// `git range-diff <old base>..<reviewed> <new base>..<head>` pairs every commit as `=` (identical patch
+// and message) and lists no other. Main's new commits are then not reviewed work: the required pipeline,
+// which runs on the rebased head, is what checks the two together. A conflict resolution, a dropped or
+// added commit, or a hunk whose context moved shows as `!`, `<` or `>`, and the review runs again.
+
+/** Runs a read-only git query in the repository under review; undefined when git exits non-zero. */
+export type Git = (args: readonly string[]) => string | undefined;
+export type Binding = { binding: "exact" | "rebase-identical" | "stale"; detail: string };
+
+/** True when range-diff output pairs at least one commit and pairs every commit as identical (`=`). */
+function rangeDiffIdentical(output: string): boolean {
+  const lines = output.split("\n").filter((line) => line.trim() !== "");
+  return lines.length > 0 && lines.every((line) => /^\s*\d+:\s+[0-9a-f]+ = +\d+:\s+[0-9a-f]+ /.test(line));
+}
+
+/** Whether a verdict on `reviewed` still binds to `head`; `main` is the branch a rebase moved the base along. */
+export function reviewBinding(reviewed: string, head: string, main: string, git: Git): Binding {
+  if (reviewed === head) return { binding: "exact", detail: "the verdict names the head" };
+  if (git(["cat-file", "-e", `${reviewed}^{commit}`]) === undefined) return { binding: "stale", detail: "the reviewed sha is not a commit in this repository" };
+  if (git(["merge-base", "--is-ancestor", reviewed, head]) !== undefined) return { binding: "stale", detail: "the branch has commits since the reviewed head" };
+  const oldBase = git(["merge-base", reviewed, main])?.trim();
+  const newBase = git(["merge-base", head, main])?.trim();
+  if (!oldBase || !newBase) return { binding: "stale", detail: `no merge base with ${main}` };
+  const range = [`${oldBase}..${reviewed}`, `${newBase}..${head}`];
+  const output = git(["range-diff", "--no-color", ...range]);
+  if (output === undefined) return { binding: "stale", detail: "git range-diff failed" };
+  return rangeDiffIdentical(output)
+    ? { binding: "rebase-identical", detail: `git range-diff ${range.join(" ")}: every commit identical` }
+    : { binding: "stale", detail: `git range-diff ${range.join(" ")}: the rebase changed, added or dropped a commit` };
 }
