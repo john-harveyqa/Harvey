@@ -1869,5 +1869,20 @@
     "approvedAt": "2026-11-16",
     "appliedAt": "2026-11-16",
     "appliedHash": "93e91bcbde48bceffa50f2e70d16d64a138526e236c479075c812a6504c025ee"
+  },
+  {
+    "id": "DD-0120",
+    "file": "CLAUDE.md",
+    "anchor": "",
+    "recommended": "",
+    "claim": "adopted existing content as the approved baseline: GitLab #1920 criterion 5: Roles bullet for the defect and security reviewers (opt-in form) and the Sweep open issues row (operator-approved exact text 2026-11-16)",
+    "provenance": "MEASURED 2026-11-16 — sha256 of CLAUDE.md as committed",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-16",
+    "status": "adopted",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-16",
+    "appliedAt": "2026-11-16",
+    "appliedHash": "689e07cb1553f0337a1a91f4649cc299b9db07b7da1781aeed903b5271c79be1"
   }
 ]
