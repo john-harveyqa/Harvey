@@ -7,7 +7,6 @@ The forge is GitLab (`gitlab.com/harvieux-enterprises-group/Harvey`): use `glab`
 Ported from `jharvieux/atc` (`docs/runbooks/`) on 2026-07-01. They reference ATC's tooling (`pnpm check:*`, `slop-check`, agents) — those gates live in ATC, not here. In this repo they serve as **reference material for the audit modules**:
 
 - `slop-detection.md` — the three-layer slop-detection approach. Methodology behind M5 (slop/dead code).
-- `pr-self-review.md` — self-review procedure; feeds M6 (simplification/reuse) recommendations.
 - `flaky-test-policy.md` — flaky-test policy; reference for M8 (test quality) recommendations.
 
 The fourth ported runbook, the **D-091 catalog** of 20 recurring bug classes, moved to `briefs/anti-patterns.md`
@@ -23,6 +22,7 @@ These runbooks describe Harvey's own engagement and repository operations:
 - `connected-access-hardening.md` — DRAFT: least-privilege, revocable, auditable read-only DB access for a paid connected-tier engagement.
 - `m2-pentest-ops.md` — operational guide for the M2 probe kit (`src/pentest/`, `src/cli/pentest.ts`).
 - `dry-run-calibration.md` — the 2026-07-08 dry-run report against `targets/calibration` (#34).
+- `pr-self-review.md` — the merge request self-review checklist for changes to this repository (rewritten for Harvey on 2026-11-16, GitLab #1925).
 - `false-decline-audit.md` — how to audit this repo for false declines (#1548): the populations with the
   commands that measure them, the zero-population finding for PR reviews, why a naive vocabulary grep
   over-counts, and the unaudited remainder.

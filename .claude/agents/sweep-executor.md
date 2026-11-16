@@ -80,6 +80,8 @@ glab mr create --target-branch main --title "<summary>" --description-file <scra
 
 Write every scratch file (the MR body, edit scripts) under an executor-unique directory, `<scratchpad>/<your-agent-id>/`: never at the scratchpad root, never under a generic name, and never inside the worktree (an untracked file fails `pnpm validate:env-census`).
 
+Fill the template's Risk and How to revert sections: what the change can break and who would notice, and how to undo it, including anything a revert leaves behind.
+
 Never pass the body inline with `--description`. Delegated executors open MRs and never merge.
 
 ## En-route problems: fix inline by default

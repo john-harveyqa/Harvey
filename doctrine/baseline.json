@@ -75,14 +75,14 @@
     "at": "2026-11-06"
   },
   "docs/runbooks/pr-self-review.md": {
-    "sha": "0990e6b64d3d3ae692577520e40a6e64375395821e0a91b09082664b71704ad6",
-    "entryId": "DD-0019",
-    "at": "2026-10-18"
+    "sha": "e5cea81e431c9f5d0705524b8e32109746ac2e361a8917a2461760e58c3a83a7",
+    "entryId": "DD-0118",
+    "at": "2026-11-16"
   },
   "docs/runbooks/README.md": {
-    "sha": "9f63d2b50c329a1405bd33b0e700d8d4af21434ff60baa1cbbcf9a4175fada90",
-    "entryId": "DD-0043",
-    "at": "2026-10-27"
+    "sha": "93e91bcbde48bceffa50f2e70d16d64a138526e236c479075c812a6504c025ee",
+    "entryId": "DD-0119",
+    "at": "2026-11-16"
   },
   "docs/runbooks/slop-detection.md": {
     "sha": "b3e69a264050871afcec855e47c40c12bb812eb9e9df792657722a52fc4a7627",
