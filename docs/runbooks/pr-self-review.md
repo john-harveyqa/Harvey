@@ -10,7 +10,7 @@ pnpm verify:changed              # the path-sensitive gate against the merge bas
 git diff origin/main...HEAD      # read the whole diff once, against the list below
 ```
 
-`pnpm verify:changed` runs the steps `CLAUDE.md` lists under "Verification" (typecheck, lint, the selected light-suite tests, knip, the test-only-export ratchet, precision, doctrine and the environment census). It stops at the first failing step: after fixing a failure, run the steps that were skipped before reporting the gate.
+`pnpm verify:changed` picks its depth from the change set. A change made only of root operating Markdown, `docs/**/*.md` or `.codex/agents/*.toml` takes the focused path: a whitespace check, a TOML parse and four test files. Any other change runs the full step list `CLAUDE.md` gives under "Verification" (typecheck, lint, the selected light-suite tests, knip, the test-only-export ratchet, precision, doctrine and the environment census). The full chain stops at the first failing step: after fixing a failure, run the steps that were skipped before reporting the gate.
 
 ## Diff-read checklist
 
