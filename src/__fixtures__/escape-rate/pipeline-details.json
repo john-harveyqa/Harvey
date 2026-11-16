@@ -1,0 +1,13 @@
+{
+  "3034074852": { "finished_at": "2026-11-05T22:05:08.102Z", "failedJobs": [
+    { "name": "policy:disclosure-and-conditional-scans", "failure_reason": "runner_system_failure" },
+    { "name": "light:site-build", "failure_reason": "runner_system_failure" },
+    { "name": "light:delivery", "failure_reason": "runner_system_failure" },
+    { "name": "light:verify", "failure_reason": "runner_system_failure" },
+    { "name": "ci:migration-contract", "failure_reason": "runner_system_failure" }
+  ] },
+  "3033050216": { "finished_at": "2026-11-05T17:28:28.761Z", "failedJobs": [ { "name": "light:site-build", "failure_reason": "script_failure" } ] },
+  "3033239064": { "finished_at": "2026-11-05T18:13:45.688Z", "failedJobs": [] },
+  "3041898027": { "finished_at": "2026-11-08T12:36:04.713Z", "failedJobs": [ { "name": "light:verify", "failure_reason": "script_failure" } ] },
+  "3047016607": { "finished_at": "2026-11-09T21:38:45.956Z", "failedJobs": [] }
+}

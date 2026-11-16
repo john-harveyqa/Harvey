@@ -4,39 +4,66 @@
 //
 // RED HOURS. Only pipelines with ref=main AND source=push count (GitLab #1858): schedule runs such
 // as dependency:renovate carry no verify job and read as green main. Pipelines are ordered by the
-// time they finished (the API's updated_at; a terminal pipeline is not touched afterwards). A
+// time they finished: `finished_at` when the caller has read it (the list endpoint omits it, and
+// one request per pipeline is an N+1, so the CLI reads it only for the pipelines that bound an
+// interval), else the list's `updated_at` (a terminal pipeline is not touched afterwards; MEASURED
+// 2026-11-16 on pipeline 3041898027: the two differ by 10 ms). A
 // `failed` push pipeline starts a red interval at its finish time when main is not already red;
 // the next `success` push pipeline ends it at its own finish time. `canceled` and `skipped`
 // pipelines ran no verdict, so they neither start nor end red; they are counted, not hidden.
 // Pipelines still running do not end red either. A red interval still open at the window's end is
 // clipped to the end (or now) and flagged. Intervals are clipped to the window, and the caller
 // should fetch a lookback before the window so main's state at its start is known.
+//
+// INFRASTRUCTURE FAILURES. A `failed` push pipeline whose failed jobs ALL carry an infrastructure
+// `failure_reason` (INFRA_REASONS) says nothing about the code on main, so it is not red: it
+// neither starts nor ends an interval and is reported separately with its reasons. A failed
+// pipeline with no readable failed job, or any job that failed for another reason, counts as red.
 
 const PUSH_SOURCE = "push";
 const CHECKS = ["pipeline", "acceptance-verifier", "defect-review", "none"] as const;
 type Check = (typeof CHECKS)[number];
 
-export interface PipelineRow { id: number; ref: string; source: string; status: string; created_at: string; updated_at: string }
+export interface PipelineRow {
+  id: number; ref: string; source: string; status: string; created_at: string; updated_at: string;
+  /** Read per pipeline by collectEscapeReport; absent from the list endpoint. */
+  finished_at?: string | null;
+  /** `failure_reason` of each failed job, read by collectEscapeReport for failed pipelines only. */
+  failure_reasons?: string[];
+}
 interface RedInterval { start: string; end: string; hours: number; openAtEnd: boolean; failedPipelineId: number; recoveredByPipelineId: number | null }
 interface RedReport {
   hours: number;
   intervals: RedInterval[];
   pushPipelines: number;
   excluded: { notMainPush: number; canceledOrSkipped: number; inProgress: number };
+  infraFailures: { id: number; reasons: string[] }[];
 }
+
+// GitLab job failure_reason values that describe the runner, scheduler or quota rather than the
+// code under test. job_execution_timeout and script_failure are NOT here: a hang or a failing
+// script is a code signal.
+const INFRA_REASONS = new Set([
+  "runner_system_failure", "stuck_or_timeout_failure", "stuck_pending_no_matching_runners", "no_matching_runners", "runner_unsupported",
+  "scheduler_failure", "data_integrity_failure", "api_failure", "job_token_expired", "ci_quota_exceeded", "failed_to_pull_image",
+]);
+const infraOnly = (reasons: readonly string[] | undefined): boolean => !!reasons && reasons.length > 0 && reasons.every((r) => INFRA_REASONS.has(r));
 
 const TERMINAL_NO_VERDICT = new Set(["canceled", "cancelled", "skipped", "manual"]);
 const hoursBetween = (a: number, b: number): number => (b - a) / 3_600_000;
 
 export function computeRed(rows: readonly PipelineRow[], windowStart: Date, windowEnd: Date, now: Date, ref = "main"): RedReport {
   const excluded = { notMainPush: 0, canceledOrSkipped: 0, inProgress: 0 };
+  const infraFailures: { id: number; reasons: string[] }[] = [];
   const verdicts: { id: number; at: number; ok: boolean }[] = [];
   let pushPipelines = 0;
   for (const row of rows) {
     if (row.ref !== ref || row.source !== PUSH_SOURCE) { excluded.notMainPush++; continue; }
     pushPipelines++;
-    if (row.status === "success") verdicts.push({ id: row.id, at: Date.parse(row.updated_at), ok: true });
-    else if (row.status === "failed") verdicts.push({ id: row.id, at: Date.parse(row.updated_at), ok: false });
+    const at = Date.parse(row.finished_at ?? row.updated_at);
+    if (row.status === "success") verdicts.push({ id: row.id, at, ok: true });
+    else if (row.status === "failed" && infraOnly(row.failure_reasons)) infraFailures.push({ id: row.id, reasons: [...new Set(row.failure_reasons)] });
+    else if (row.status === "failed") verdicts.push({ id: row.id, at, ok: false });
     else if (TERMINAL_NO_VERDICT.has(row.status)) excluded.canceledOrSkipped++;
     else excluded.inProgress++;
   }
@@ -55,7 +82,7 @@ export function computeRed(rows: readonly PipelineRow[], windowStart: Date, wind
     else if (v.ok && open) { close(open.at, v.at, false, open.id, v.id); open = undefined; }
   }
   if (open) close(open.at, hi, true, open.id, null);
-  return { hours: intervals.reduce((n, i) => n + i.hours, 0), intervals, pushPipelines, excluded };
+  return { hours: intervals.reduce((n, i) => n + i.hours, 0), intervals, pushPipelines, excluded, infraFailures };
 }
 
 // Trace convention on a bug issue (description or any note), one per line, line-anchored:
@@ -88,7 +115,7 @@ export function parseTrace(texts: readonly string[]): Trace {
   return trace;
 }
 
-export interface BugIssue { iid: number; title: string; texts: string[] }
+interface BugIssue { iid: number; title: string; texts: string[] }
 interface BugReport {
   bugIssues: number;
   traced: number;
@@ -115,6 +142,52 @@ export function summarizeBugs(issues: readonly BugIssue[], mrMerged: (iid: numbe
   return report;
 }
 
+export interface EscapeSource {
+  /** One GitLab REST GET (`projects/:id/...`); throws an error naming the HTTP status on failure. */
+  api(path: string): unknown;
+  /** Merge commits on the first-parent line of `ref` in the window. */
+  mergeCount(since: Date, until: Date, ref: string): number;
+}
+
+const PAGE = 100;
+const LOOKBACK_MS = 7 * 86_400_000;
+
+function allPages<T>(src: EscapeSource, path: string): T[] {
+  const out: T[] = [];
+  for (let page = 1; ; page++) {
+    const rows = src.api(`${path}${path.includes("?") ? "&" : "?"}per_page=${PAGE}&page=${page}`) as T[];
+    out.push(...rows);
+    if (rows.length < PAGE) return out;
+  }
+}
+
+/** Reads everything the report needs through `src`, so the shipping path is testable from recorded responses. */
+export function collectEscapeReport(src: EscapeSource, since: Date, until: Date, now: Date, ref: string): EscapeReport {
+  const pipelines = allPages<PipelineRow>(src, `projects/:id/pipelines?ref=main&source=push&updated_after=${new Date(since.getTime() - LOOKBACK_MS).toISOString()}&updated_before=${until.toISOString()}`);
+  for (const row of pipelines) {
+    if (row.status === "failed") row.failure_reasons = allPages<{ failure_reason: string | null }>(src, `projects/:id/pipelines/${row.id}/jobs?scope[]=failed`).map((j) => j.failure_reason ?? "unknown");
+  }
+  const byId = new Map(pipelines.map((p) => [p.id, p]));
+  for (const interval of computeRed(pipelines, since, until, now).intervals) {
+    for (const id of [interval.failedPipelineId, interval.recoveredByPipelineId]) {
+      const row = id === null ? undefined : byId.get(id);
+      if (row) row.finished_at = (src.api(`projects/:id/pipelines/${row.id}`) as { finished_at: string | null }).finished_at;
+    }
+  }
+  const issues = allPages<{ iid: number; title: string; description: string | null }>(src, `projects/:id/issues?labels=bug&scope=all&created_after=${since.toISOString()}&created_before=${until.toISOString()}`);
+  const bugs: BugIssue[] = issues.map((i) => {
+    const notes = allPages<{ body: string; system: boolean }>(src, `projects/:id/issues/${i.iid}/notes?sort=asc&order_by=created_at`).filter((n) => !n.system).map((n) => n.body);
+    return { iid: i.iid, title: i.title, texts: [i.description ?? "", ...notes] };
+  });
+  const merged = new Map<number, boolean>();
+  for (const bug of bugs) {
+    const iid = parseTrace(bug.texts).introducedBy;
+    if (typeof iid !== "number" || merged.has(iid)) continue;
+    try { merged.set(iid, (src.api(`projects/:id/merge_requests/${iid}`) as { state: string }).state === "merged"); } catch (e) { if (!/404/.test(String(e))) throw e; merged.set(iid, false); }
+  }
+  return buildEscapeReport({ pipelines, mergeCount: src.mergeCount(since, until, ref), bugs, mrMerged: (iid) => merged.get(iid) === true }, since, until, now, ref);
+}
+
 interface EscapeData { pipelines: PipelineRow[]; mergeCount: number; bugs: BugIssue[]; mrMerged: (iid: number) => boolean }
 interface EscapeReport { since: string; until: string; ref: string; mergeCount: number; red: RedReport; bugs: BugReport }
 
@@ -127,6 +200,7 @@ export function formatEscapeReport(r: EscapeReport): string[] {
     `Escape rate ${r.since} .. ${r.until} on ${r.ref}`,
     `  main red: ${r.red.hours.toFixed(1)} h over ${r.red.intervals.length} interval(s), from ${r.red.pushPipelines} source=push pipeline(s) (excluded: ${r.red.excluded.notMainPush} not main push, ${r.red.excluded.canceledOrSkipped} canceled/skipped, ${r.red.excluded.inProgress} still running)`,
   ];
+  if (r.red.infraFailures.length) lines.push(`  infrastructure-only failures, not counted as red: ${r.red.infraFailures.map((f) => `${f.id} (${f.reasons.join(", ")})`).join("; ")}`);
   for (const i of r.red.intervals) lines.push(`    ${i.start} .. ${i.end} ${i.hours.toFixed(1)} h, first failed pipeline ${i.failedPipelineId}, ${i.recoveredByPipelineId === null ? "STILL RED at window end" : `recovered by pipeline ${i.recoveredByPipelineId}`}`);
   lines.push(`  merges: ${r.mergeCount}`);
   const b = r.bugs;

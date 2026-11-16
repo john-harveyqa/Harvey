@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { buildEscapeReport, computeRed, formatEscapeReport, parseTrace, summarizeBugs, type PipelineRow } from "./escape-rate.js";
+import { buildEscapeReport, collectEscapeReport, computeRed, formatEscapeReport, parseTrace, summarizeBugs, type EscapeSource, type PipelineRow } from "./escape-rate.js";
 
 // Recorded GitLab API rows (glab api projects/:id/pipelines, 2026-11-16), trimmed to the fields read.
 // push-pipelines.json spans the 2026-11-08/09 red range of GitLab #1856/#1857; schedule-pipelines.json
@@ -8,6 +8,10 @@ import { buildEscapeReport, computeRed, formatEscapeReport, parseTrace, summariz
 const load = (name: string): PipelineRow[] => JSON.parse(readFileSync(new URL(`./__fixtures__/escape-rate/${name}`, import.meta.url), "utf8")) as PipelineRow[];
 const push = load("push-pipelines.json");
 const schedule = load("schedule-pipelines.json");
+const infraWindow = load("push-pipelines-infra.json");
+const readJson = (name: string): unknown => JSON.parse(readFileSync(new URL(`./__fixtures__/escape-rate/${name}`, import.meta.url), "utf8"));
+const details = readJson("pipeline-details.json") as Record<string, { finished_at: string; failedJobs: { name: string; failure_reason: string }[] }>;
+const withReasons = (rows: PipelineRow[]): PipelineRow[] => rows.map((r) => (r.status === "failed" ? { ...r, failure_reasons: (details[String(r.id)]?.failedJobs ?? []).map((j) => j.failure_reason) } : r));
 const d = (s: string): Date => new Date(s);
 const NOW = d("2026-11-16T00:00:00Z");
 
@@ -98,5 +102,76 @@ describe("summarizeBugs and the assembled report", () => {
     expect(text).toContain("traced to a merged change: 2");
     expect(text).toContain("#1856 introduced by !188, should have been caught by: pipeline");
     expect(text).not.toContain("STILL RED");
+  });
+});
+
+describe("infrastructure failures", () => {
+  const win = [d("2026-11-05T12:00:00Z"), d("2026-11-06T00:00:00Z")] as const;
+
+  it("does not count a push pipeline that failed only on runner_system_failure as red, and reports it", () => {
+    const red = computeRed(withReasons(infraWindow), win[0], win[1], NOW);
+    expect(red.intervals.map((i) => i.failedPipelineId)).toEqual([3033050216]);
+    expect(red.hours).toBeCloseTo(0.76, 1);
+    expect(red.infraFailures).toEqual([{ id: 3034074852, reasons: ["runner_system_failure"] }]);
+  });
+
+  it("counts a failure with any code reason, or no readable failed job, as red", () => {
+    const row = (id: number, at: string, reasons: string[]): PipelineRow => ({ id, ref: "main", source: "push", status: "failed", created_at: at, updated_at: at, failure_reasons: reasons });
+    const ok: PipelineRow = { id: 9, ref: "main", source: "push", status: "success", created_at: "2026-11-01T05:00:00Z", updated_at: "2026-11-01T05:00:00Z" };
+    expect(computeRed([row(1, "2026-11-01T01:00:00Z", ["runner_system_failure", "script_failure"]), ok], d("2026-11-01T00:00:00Z"), d("2026-11-02T00:00:00Z"), NOW).hours).toBeCloseTo(4, 5);
+    expect(computeRed([row(2, "2026-11-01T01:00:00Z", []), ok], d("2026-11-01T00:00:00Z"), d("2026-11-02T00:00:00Z"), NOW).hours).toBeCloseTo(4, 5);
+  });
+
+  it("prefers finished_at over updated_at for an interval boundary", () => {
+    const rows = withReasons(infraWindow).map((r) => (r.id === 3033050216 ? { ...r, finished_at: details["3033050216"]?.finished_at ?? null } : r));
+    expect(computeRed(rows, win[0], win[1], NOW).intervals[0]?.start).toBe("2026-11-05T17:28:28.761Z");
+  });
+});
+
+describe("collectEscapeReport (the shipping path, from recorded responses)", () => {
+  const notes = readJson("issue-1856-notes.json") as { id: number; body: string; system: boolean }[];
+  const calls: string[] = [];
+  const source = (mergeArgs: unknown[]): EscapeSource => ({
+    api(path) {
+      calls.push(path);
+      const page = /[?&]page=(\d+)/.exec(path)?.[1];
+      if (path.startsWith("projects/:id/pipelines?")) return page === "1" ? infraWindow : [];
+      const jobs = /pipelines\/(\d+)\/jobs\?scope\[\]=failed/.exec(path);
+      if (jobs) return page === "1" ? details[jobs[1] ?? ""]?.failedJobs ?? [] : [];
+      const detail = /pipelines\/(\d+)$/.exec(path);
+      if (detail) return { finished_at: details[detail[1] ?? ""]?.finished_at ?? null };
+      if (path.startsWith("projects/:id/issues?")) return page === "1" ? [{ iid: 1856, title: "a", description: "## What is wrong" }, { iid: 1900, title: "b", description: "Introduced-by: !150" }] : [];
+      if (/issues\/1856\/notes/.test(path)) {
+        // The API honours sort=; a client that forgets it receives newest first.
+        const ordered = [...notes, { id: 1, system: false, body: "Should-have-caught: acceptance-verifier" }, { id: 2, system: true, body: "Introduced-by: !7" }];
+        return page === "1" ? (path.includes("sort=asc") ? ordered : [...ordered].reverse()) : [];
+      }
+      if (/issues\/\d+\/notes/.test(path)) return [];
+      if (path.endsWith("merge_requests/188")) return { state: "merged" };
+      throw new Error(`glab: 404 Not Found (${path})`);
+    },
+    mergeCount: (...args) => { mergeArgs.push(...args); return 42; },
+  });
+  const run = (): ReturnType<typeof collectEscapeReport> => (calls.length = 0, collectEscapeReport(source([]), d("2026-11-05T12:00:00Z"), d("2026-11-06T00:00:00Z"), NOW, "origin/main"));
+
+  it("reads system notes out, notes oldest first, and resolves the introducing MR", () => {
+    const r = run();
+    expect(r.bugs.tracedIssues).toEqual([{ iid: 1856, mr: 188, shouldHaveCaught: "acceptance-verifier" }]);
+    expect(r.bugs.notFromMergedChange).toEqual([1900]);
+  });
+
+  it("reads failure reasons for failed pipelines only, and finished_at only for interval boundaries", () => {
+    const r = run();
+    expect(calls.filter((c) => /\/jobs\?/.test(c)).map((c) => /pipelines\/(\d+)/.exec(c)?.[1]).sort()).toEqual(["3033050216", "3034074852"]);
+    expect(calls.filter((c) => /pipelines\/\d+$/.test(c)).length).toBeLessThanOrEqual(2);
+    expect(r.red.intervals[0]?.start).toBe("2026-11-05T17:28:28.761Z");
+    expect(r.red.infraFailures.map((f) => f.id)).toEqual([3034074852]);
+  });
+
+  it("passes the ref and window to the merge counter", () => {
+    const args: unknown[] = [];
+    const r = collectEscapeReport(source(args), d("2026-11-05T12:00:00Z"), d("2026-11-06T00:00:00Z"), NOW, "origin/main");
+    expect(r.mergeCount).toBe(42);
+    expect(args[2]).toBe("origin/main");
   });
 });
