@@ -1884,5 +1884,20 @@
     "approvedAt": "2026-11-16",
     "appliedAt": "2026-11-16",
     "appliedHash": "689e07cb1553f0337a1a91f4649cc299b9db07b7da1781aeed903b5271c79be1"
+  },
+  {
+    "id": "DD-0121",
+    "file": "CLAUDE.md",
+    "anchor": "",
+    "recommended": "",
+    "claim": "adopted existing content as the approved baseline: GitLab #1922 criterion 4: Verification paragraph naming the escape-rate command and the bug trace lines (operator-approved exact text 2026-11-16), on top of the #1920 Roles bullet",
+    "provenance": "MEASURED 2026-11-16 — sha256 of CLAUDE.md as committed",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-16",
+    "status": "adopted",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-16",
+    "appliedAt": "2026-11-16",
+    "appliedHash": "8fab1d56db271548e0400a198aaf3d1685b815b467d5ccb191903e48228cc433"
   }
 ]

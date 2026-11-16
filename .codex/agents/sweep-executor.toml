@@ -86,6 +86,8 @@ Reserve `follow_ups` for items failing one of those four, and name **which one**
 
 **File before you report.** A follow-up exists once it has an issue number and not before. For each surviving follow-up, search for a duplicate, create the issue (`glab issue create`), put its number in the `follow_ups` entry, and add a `follow-up: #N` line to the MR description. A title-only entry is a reported follow-up, not a filed one, and nothing reads the report: one sweep reported eight and filed zero of them, including the finding that became GitLab #1024 (GitLab #1048).
 
+**Trace every bug issue you file** (GitLab #1922). When the defect came from a merged change, put two line-anchored lines in the issue body: `Introduced-by: !<merge request iid>` (or `Introduced-by: none` when no merged change introduced it) and `Should-have-caught: pipeline|acceptance-verifier|defect-review|none` (`none` means no check existed). Determine the introducing MR from `git log`/`git blame`, not from memory. `tools/harvey-tsx src/cli/escape-rate.ts` counts these lines at run time, so a missing one leaves the bug in its untraced list.
+
 ## Return value
 
 ```json

@@ -1,0 +1,104 @@
+[
+  {
+    "id": 4195958883,
+    "system": true,
+    "created_at": "2026-11-09T19:37:53.225Z",
+    "body": "set status to **To do**"
+  },
+  {
+    "id": 4196015409,
+    "system": true,
+    "created_at": "2026-11-09T19:46:57.761Z",
+    "body": "mentioned in issue #1857"
+  },
+  {
+    "id": 4196036873,
+    "system": true,
+    "created_at": "2026-11-09T19:50:56.636Z",
+    "body": "mentioned in issue #1858"
+  },
+  {
+    "id": 4196037220,
+    "system": false,
+    "created_at": "2026-11-09T19:51:00.355Z",
+    "body": "Correction to the range in the description: main's push pipelines have been red since e52e6b633 (!185, 2026-11-08 12:36Z), two merges before !188. In those first two runs every test passed and the job"
+  },
+  {
+    "id": 4196224147,
+    "system": true,
+    "created_at": "2026-11-09T20:18:56.847Z",
+    "body": "mentioned in commit 86d509b7965fb64a3d994e23a1fe12204fc12a6b"
+  },
+  {
+    "id": 4196224361,
+    "system": true,
+    "created_at": "2026-11-09T20:18:58.899Z",
+    "body": "mentioned in merge request !215"
+  },
+  {
+    "id": 4196352772,
+    "system": true,
+    "created_at": "2026-11-09T20:38:58.753Z",
+    "body": "mentioned in commit 700bacb4bf3bbcf02c3a05cb9ae748f777fb2524"
+  },
+  {
+    "id": 4196503164,
+    "system": false,
+    "created_at": "2026-11-09T21:01:59.255Z",
+    "body": "Main post-merge pipeline 3046787431 (merge of !211, 1109a9b67, 2026-11-09): light:verify failed on exactly these two tests and nothing else (531 files passed; runner peak 2.71x cores). Log: ~/.cache/c"
+  },
+  {
+    "id": 4196590804,
+    "system": true,
+    "created_at": "2026-11-09T21:15:42.324Z",
+    "body": "mentioned in commit df0c36971ecaccf6207e4ce2a8fbc245e4329323"
+  },
+  {
+    "id": 4196595966,
+    "system": false,
+    "created_at": "2026-11-09T21:16:19.918Z",
+    "body": "!215 merged as df0c36971 (2026-11-09 21:5xZ; MR pipeline 3046893500 green; independent verifier MERGE after a second round that made both new tests pass in the traced venue). The post-merge measuremen"
+  },
+  {
+    "id": 4196854814,
+    "system": false,
+    "created_at": "2026-11-09T21:39:44.896Z",
+    "body": "Closed on the post-merge measurement of !215 (merge df0c36971). Independent verifier (opus) MERGE after two rounds.\n- Criterion 1 MET: tools/pii-classify.mjs assessmentFailureLines prefers the first f"
+  },
+  {
+    "id": 4196854871,
+    "system": true,
+    "created_at": "2026-11-09T21:39:46.213Z",
+    "body": "set status to **Done**"
+  },
+  {
+    "id": 4212099774,
+    "system": true,
+    "created_at": "2026-11-11T16:08:27.603Z",
+    "body": "mentioned in issue #1922"
+  },
+  {
+    "id": 4246592314,
+    "system": false,
+    "created_at": "2026-11-16T16:46:20.482Z",
+    "body": "Trace for GitLab #1922 (escape-rate). Evidence: red from !188 (merge fe42879f2, 2026-11-08 14:20Z); tracer-only, so the MR pipeline could not see it.\n\nIntroduced-by: !188\nShould-have-caught: pipeline"
+  },
+  {
+    "id": 4246866295,
+    "system": true,
+    "created_at": "2026-11-16T17:17:56.908Z",
+    "body": "mentioned in merge request !243"
+  },
+  {
+    "id": 4246877886,
+    "system": true,
+    "created_at": "2026-11-16T17:19:25.053Z",
+    "body": "mentioned in commit 41ac2cb95bb9fc194342e986f2fdcfcc4bc0368e"
+  },
+  {
+    "id": 4246878678,
+    "system": true,
+    "created_at": "2026-11-16T17:19:30.313Z",
+    "body": "mentioned in merge request !244"
+  }
+]
