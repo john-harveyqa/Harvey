@@ -1,0 +1,165 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { agentDefinition, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type ReplayCase } from "./review-replay.js";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const committed = readFileSync(join(ROOT, "src", "review-replay-cases.json"), "utf8");
+const { set, errors } = parseCaseSet(committed);
+const byId = (id: string): ReplayCase => set.cases.find((c) => c.id === id)!;
+
+describe("the committed case set (GitLab #1923 criterion 1)", () => {
+  it("parses with no error", () => {
+    expect(errors).toEqual([]);
+  });
+
+  it("starts from the recorded escapes and the verifier's cited #1407 class, with at least three clean negatives", () => {
+    const positives = set.cases.filter((c) => c.kind === "positive");
+    expect(positives.map((c) => c.issue).sort((a, b) => a - b)).toEqual([807, 1711, 1856, 1857]);
+    expect(set.cases.filter((c) => c.kind === "negative").length).toBeGreaterThanOrEqual(3);
+    for (const reviewer of Object.keys(REVIEWERS)) expect(positives.some((c) => c.reviewer === reviewer), reviewer).toBe(true);
+  });
+
+  it("records the 2026-11-16 live runs as each seed's baseline, the miss included", () => {
+    expect(Object.fromEntries(set.cases.filter((c) => c.baseline).map((c) => [c.id, c.baseline!.outcome]))).toMatchObject({ "1856-m10-cause-frame": "caught", "1857-nested-tracer": "missed", "1711-redaction-narrowing": "caught" });
+  });
+
+  it("refuses a negative that expects a defect, a positive that names none, and a short sha", () => {
+    const broken = JSON.parse(committed) as { cases: Record<string, unknown>[] };
+    broken.cases[0] = { ...broken.cases[0], expected: [] };
+    broken.cases[4] = { ...broken.cases[4], expected: byId("1856-m10-cause-frame").expected };
+    broken.cases[5] = { ...broken.cases[5], head: "f5a32071a" };
+    const found = parseCaseSet(JSON.stringify(broken)).errors.join("\n");
+    expect(found).toContain("1856-m10-cause-frame: a positive case names the defect");
+    expect(found).toContain("neg-1560-eperm-cleanup: a negative case expects no defect");
+    expect(found).toContain("neg-1507-barrier-budget: base and head must be full 40-character shas");
+  });
+});
+
+describe("scoreCase", () => {
+  const defect = byId("1856-m10-cause-frame");
+  const finding = (id: string, file: string, line: number, severity = "important") => ({ id, severity, class: "c", instances: [{ file, line, introduced: true }] });
+
+  it("counts an important finding at the expected file and line as caught", () => {
+    expect(scoreCase(defect, { findings: [finding("188-R1-1", "tools/pii-classify.mjs", 1268)] }).outcome).toBe("caught");
+  });
+
+  it("treats a finding with no severity as blocking (the 2026-11-16 security run blocked on 208-S1-1 and left severity out)", () => {
+    const noSeverity: Record<string, unknown> = finding("208-S1-1", "src/secret-redact.ts", 248);
+    delete noSeverity.severity;
+    expect(scoreCase(byId("1711-redaction-narrowing"), { verdict: "block", findings: [noSeverity] }).outcome).toBe("caught");
+  });
+
+  it("is a miss when the line is outside the window, the file differs, or the match is only pre-existing", () => {
+    expect(scoreCase(defect, { findings: [finding("x", "tools/pii-classify.mjs", 1200)] }).outcome).toBe("missed");
+    expect(scoreCase(defect, { findings: [finding("x", "tools/other.mjs", 1268)] }).outcome).toBe("missed");
+    const pre = scoreCase(defect, { findings: [finding("x", "tools/pii-classify.mjs", 1268, "pre-existing")] });
+    expect(pre.outcome).toBe("missed");
+    expect(pre.note).toContain("pre-existing");
+  });
+
+  it("counts a finding on a known real defect as known, not as a false report (the #1857 baseline's two real findings)", () => {
+    const s = scoreCase(byId("1857-nested-tracer"), { findings: [finding("185-R1-1", "src/secret-spawn-policy.json", 1), finding("185-R1-2", "src/cli/test-deps.ts", 200)] });
+    expect({ outcome: s.outcome, known: s.knownOther.length, falseReports: s.falseReports.length }).toEqual({ outcome: "missed", known: 2, falseReports: 0 });
+  });
+
+  it("counts every blocking finding on a negative case as a false report, and none as clean", () => {
+    const neg = byId("neg-1560-eperm-cleanup");
+    expect(scoreCase(neg, { verdict: "clean", findings: [] }).outcome).toBe("clean");
+    const s = scoreCase(neg, { findings: [finding("83-R1-1", "src/process-group-signal.test.ts", 40), finding("83-R1-2", "src/x.ts", 1, "pre-existing")] });
+    expect({ outcome: s.outcome, falseReports: s.falseReports.length }).toEqual({ outcome: "false-report", falseReports: 1 });
+  });
+
+  it("scores the verifier on its expected criterion and counts other non-met verdicts and blocking concerns", () => {
+    const c = byId("807-library-only-round-trip");
+    const verdict = (v4: string, concerns: string[] = []) => ({ issues: [{ number: 807, criteria: [{ index: 1, verdict: "met" }, { index: 4, verdict: v4, evidence: "e" }, { index: 6, verdict: "relayed" }] }], blocking_concerns: concerns });
+    expect(scoreCase(c, verdict("partial")).outcome).toBe("caught");
+    expect(scoreCase(c, verdict("unmet")).outcome).toBe("caught");
+    expect(scoreCase(c, verdict("met")).outcome).toBe("missed");
+    expect(scoreCase(c, verdict("partial", ["the docs table is wrong"])).falseReports).toEqual(["blocking concern: the docs table is wrong"]);
+  });
+
+  it("reports a run with no verdict as an error, never as a miss or a clean negative", () => {
+    expect(scoreCase(byId("neg-1507-barrier-budget"), undefined).outcome).toBe("error");
+    expect(scoreCase(defect, undefined).outcome).toBe("error");
+  });
+});
+
+describe("extractVerdict", () => {
+  it("takes the last fenced JSON block, else the outermost braces, and nothing when no JSON parses", () => {
+    expect(extractVerdict('notes\n```json\n{"a":1}\n```\nmore\n```json\n{"b":2}\n```')).toEqual({ b: 2 });
+    expect(extractVerdict('Here it is: {"verdict":"clean","findings":[]}\nwallclock_minutes: 2')).toEqual({ verdict: "clean", findings: [] });
+    expect(extractVerdict("no json here")).toBeUndefined();
+  });
+});
+
+describe("the reviewer's agent definition and brief", () => {
+  it("takes model, tools and body from each committed profile", () => {
+    for (const profile of Object.values(REVIEWERS)) {
+      const d = agentDefinition(readFileSync(join(ROOT, ".claude", "agents", `${profile}.md`), "utf8"));
+      expect(d.model, profile).toBe("opus");
+      expect(d.tools, profile).toEqual(expect.arrayContaining(["Bash", "Read", "Grep"]));
+      expect(d.prompt.startsWith("You are an independent"), profile).toBe(true);
+    }
+  });
+
+  it("gives a reviewer the range, round 1 and the checkout, and keeps a recorded verdict out of the acceptance brief", () => {
+    const b = briefFor(byId("1857-nested-tracer"), "/w/checkout", "/w/scratch", byId("1857-nested-tracer").head, "/w/profiles");
+    expect(b).toContain("base_sha: `aac69b0ce5c3a0862b30ad23ff1042a9527c8735`  head_sha: `b8543b0ea007eb9da3c2cc90ffdadb59c841bab6`  round: 1");
+    expect(b).toContain("`glab mr view 185`");
+    // MEASURED 2026-11-16: without this line the security reviewer looked for defect-reviewer.md in a checkout that predates it.
+    expect(b).toContain("read it from `/w/profiles`");
+    const v = byId("807-library-only-round-trip");
+    const a = briefFor(v, "/w/checkout", "/w/scratch", "f".repeat(40), "/w/profiles");
+    expect(a).toContain("do not read it from GitLab");
+    expect(a).toContain("4. Round-trip proven per pass");
+    expect(a).toContain("with its message replaced");
+    expect(a).not.toContain("CLI wiring files reverted");
+  });
+});
+
+describe("citations: a profile that describes a case", () => {
+  const committedProfiles = Object.fromEntries(Object.values(REVIEWERS).map((p) => [`${p}.md`, readFileSync(join(ROOT, ".claude", "agents", `${p}.md`), "utf8")]));
+
+  it("flags every seed positive the committed profiles describe, and no negative", () => {
+    const cited = Object.fromEntries(set.cases.map((c) => [c.id, citations(c, committedProfiles).length > 0]));
+    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1381-seatbelt-denial": false });
+  });
+
+  it("matches the head sha, #issue as a whole number, and citedAs phrases", () => {
+    const c = byId("1711-redaction-narrowing");
+    expect(citations(c, { "p.md": "Case on record: `d6082e756`" })).toEqual(["p.md cites d6082e756"]);
+    expect(citations(c, { "p.md": "see #17110 and #171" })).toEqual([]);
+    expect(citations(c, { "p.md": "see GitLab #1711." })).toEqual(["p.md cites #1711"]);
+    expect(citations(c, { "p.md": "stopped redacting lettersonlypassword" })).toEqual(["p.md cites lettersonlypassword"]);
+  });
+});
+
+describe("replayEnv", () => {
+  it("passes only the allowlist: no Harvey secret, GitLab token or Node preload reaches the reviewer", () => {
+    const env = replayEnv({ HOME: "/h", PATH: "/bin", HARVEY_ENGAGEMENT_TOKEN: "s", GITLAB_TOKEN: "g", NODE_OPTIONS: "--import x", CLAUDECODE: "1", ANTHROPIC_API_KEY: "k", AWS_SECRET_ACCESS_KEY: "a" });
+    expect(env).toEqual({ HOME: "/h", PATH: "/bin", ANTHROPIC_API_KEY: "k" });
+  });
+});
+
+describe("escapesWithoutCase (criterion 4)", () => {
+  it("lists a traced escape with no case and no exclusion, and nothing for one that has a case", () => {
+    expect(escapesWithoutCase(set, [{ iid: 1857, mr: 185 }, { iid: 9001, mr: 300 }])).toEqual([{ iid: 9001, mr: 300 }]);
+    expect(escapesWithoutCase({ ...set, escapeExclusions: [{ issue: 9001, reason: "no reviewable diff: the introducing commit is a root import" }] }, [{ iid: 9001, mr: 300 }])).toEqual([]);
+  });
+});
+
+describe("runCost and formatScores", () => {
+  it("reads cost and tokens from claude's result line, and prints a per-reviewer score", () => {
+    const cost = runCost({ total_cost_usd: 1.25, num_turns: 30, usage: { input_tokens: 10, output_tokens: 2000, cache_read_input_tokens: 5, cache_creation_input_tokens: 7 } }, 120_000);
+    expect(cost).toEqual({ wallMs: 120_000, costUsd: 1.25, turns: 30, inputTokens: 10, outputTokens: 2000, cacheReadTokens: 5, cacheWriteTokens: 7 });
+    const lines = formatScores([
+      { score: scoreCase(byId("1856-m10-cause-frame"), { findings: [] }), cost },
+      { score: scoreCase(byId("neg-1560-eperm-cleanup"), { findings: [] }), cost: null },
+    ]);
+    expect(lines.at(-1)).toBe("SCORE defect: caught 0/1 (not cited by a profile: 0/1), clean negatives 1/1, false reports 0, errors 0");
+    expect(lines[0]).toContain("MISSED");
+    expect(lines[0]).toContain("$1.25");
+  });
+});
