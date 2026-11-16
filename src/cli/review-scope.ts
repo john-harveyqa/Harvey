@@ -1,6 +1,7 @@
 import "./sync-stdio.js";
 import { readFileSync } from "node:fs";
 import { policyPaths, securityGuardPaths, securityScope } from "../review-scope.js";
+import { assertKnownFlags } from "./args.js";
 
 // GitLab #1920. Usage:
 //   git diff --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts
@@ -8,6 +9,8 @@ import { policyPaths, securityGuardPaths, securityScope } from "../review-scope.
 // Prints JSON `{ securityPass, matches: [{ path, reason }] }`. Exit 0 either way: the answer is the
 // JSON, not the status. Exit 1 when stdin is empty, because an empty diff is a wrong invocation (a
 // base equal to the head, or a pipe that failed) and must not read as "no security pass needed".
+// Exit 2 on any other argument: a `--base <sha>` passed in place of the pipe would otherwise be ignored.
+assertKnownFlags(["--list"]);
 try {
   if (process.argv.includes("--list")) {
     console.log(JSON.stringify(Object.fromEntries(securityGuardPaths()), null, 2));

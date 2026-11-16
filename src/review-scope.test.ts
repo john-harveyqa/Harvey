@@ -47,7 +47,14 @@ describe("securityScope (GitLab #1920)", () => {
 });
 
 describe("the review CLI is the trigger the profiles name (GitLab #1920)", () => {
-  const cli = (input: string) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "review-scope.ts")], { cwd: ROOT, input, encoding: "utf8" });
+  const cli = (input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(ROOT, "src", "cli", "review-scope.ts"), ...args], { cwd: ROOT, input, encoding: "utf8" });
+
+  it("refuses an argument it does not read instead of ignoring it", () => {
+    const run = cli(diffOf("src/secret-redact.ts", "+x"), "--base", "HEAD~1");
+    expect(run.status).toBe(2);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("Unrecognized flag: --base");
+  });
 
   it("reads a diff on stdin and answers with JSON", () => {
     const run = cli(diffOf("src/secret-redact.ts", "-  return out;", "+  return out.trim();"));
