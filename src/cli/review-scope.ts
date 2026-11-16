@@ -5,19 +5,21 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readNamesSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
-import { blobId, parseUnifiedDiff, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, TIER_REVIEWS, type Binding, type FileDiff, type Git, type Review, type Tier, type TreeReader } from "../review-scope.js";
+import { blobId, parseUnifiedDiff, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type Binding, type FileDiff, type Git, type Review, type Tier, type TreeReader } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
 //
 //   git diff --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts
-//     Run from a checkout of the MR's head. Prints JSON `{ tier, reviews, paths, securityPass, matches }`:
+//     Run from a checkout of the MR's head. Prints JSON `{ tier, reviews, operatorSignoff, paths, securityPass, matches }`:
 //     the tier, the reviews it takes, each changed path's tier and reason, and the security trigger.
-//     Exit 0 whatever the tier: the answer is the JSON.
+//     Also `operatorSignoff` (required or not-required) and the paths that require it. Exit 0 whatever
+//     the tier: the answer is the JSON.
 //
 //   git diff --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> [--main <ref>] [--verdict <file>]...
-//     The check before merge, and the record for the sweep ledger. Each --verdict is a reviewer's JSON
-//     (`pass`, `reviewed_head_sha`); the operator's sign-off is recorded the same way, as
+//     The check before merge, and the record for the sweep ledger. `operatorSignoff` says whether the
+//     operator's sign-off is required, and `operatorSignoffReasons` which paths require it. Each --verdict
+//     is a reviewer's JSON (`pass`, `reviewed_head_sha`); the operator's sign-off is recorded the same way, as
 //     `{"pass": "operator", "reviewed_head_sha": "<sha>", "sign_off": "<their words>"}`. Prints the
 //     tier, the reviews it requires, each verdict's binding to --head (`exact`, `rebase-identical` or
 //     `stale`) and the reviews still missing. Exit 0 when every required review has a verdict bound to
@@ -56,6 +58,7 @@ const git: Git = (args) => {
 };
 
 const AGENTS: readonly Review[] = ["defect", "security", "acceptance"];
+const REVIEWS: readonly Review[] = [...AGENTS, "operator"];
 const agentCount = (reviews: readonly Review[]): number => reviews.filter((r) => AGENTS.includes(r)).length;
 // The defect and security reviews run side by side; the acceptance verifier runs after them.
 const peakAgents = (reviews: readonly Review[]): number => Math.max(reviews.filter((r) => r === "defect" || r === "security").length, reviews.includes("acceptance") ? 1 : 0);
@@ -96,7 +99,7 @@ function checkoutAnswer() {
 function answer(files: FileDiff[], reader: TreeReader, headSource: (file: FileDiff) => string | undefined) {
   const inputs = tierInputs(reader);
   const matches = securityScope(files, inputs.spawnPolicyPaths, headSource);
-  return { ...riskTier(files, matches, inputs, isFocusedLocalVerificationPath), securityPass: matches.length > 0, matches };
+  return { ...riskTier(files, inputs, headSource, isFocusedLocalVerificationPath), securityPass: matches.length > 0, matches };
 }
 
 function verdictValues(): string[] {
@@ -115,15 +118,15 @@ function gate() {
     const verdict = JSON.parse(readFileSync(file, "utf8")) as { pass?: unknown; reviewed_head_sha?: unknown; verdict?: unknown };
     const pass = typeof verdict.pass === "string" ? verdict.pass : "";
     const sha = typeof verdict.reviewed_head_sha === "string" ? verdict.reviewed_head_sha : "";
-    const bound: Binding = !(TIER_REVIEWS.high as readonly string[]).includes(pass)
-      ? { binding: "stale", detail: `"pass" is ${JSON.stringify(verdict.pass)}, not one of ${TIER_REVIEWS.high.join(", ")}` }
+    const bound: Binding = !(REVIEWS as readonly string[]).includes(pass)
+      ? { binding: "stale", detail: `"pass" is ${JSON.stringify(verdict.pass)}, not one of ${REVIEWS.join(", ")}` }
       : !SHA.test(sha)
         ? { binding: "stale", detail: "no 40-character reviewed_head_sha" }
         : reviewBinding(sha, head, main, git);
     return { pass, file, reviewed_head_sha: sha, ...bound, ...(typeof verdict.verdict === "string" ? { verdict: verdict.verdict } : {}) };
   });
   const missing = result.reviews.filter((review) => !reviews.some((r) => r.pass === review && r.binding !== "stale"));
-  console.log(JSON.stringify({ head_sha: head, tier: result.tier, reviews_required: result.reviews, reviews, missing, ok: missing.length === 0, paths: result.paths, securityPass: result.securityPass, matches: result.matches }, null, 2));
+  console.log(JSON.stringify({ head_sha: head, tier: result.tier, reviews_required: result.reviews, operatorSignoff: result.operatorSignoff, operatorSignoffReasons: result.operatorSignoffReasons, reviews, missing, ok: missing.length === 0, paths: result.paths, securityPass: result.securityPass, matches: result.matches }, null, 2));
   if (missing.length > 0) process.exitCode = 1;
 }
 
@@ -144,7 +147,7 @@ function history() {
     };
     const files = parseUnifiedDiff(diff);
     const result = answer(files, reader, (file) => (file.postImage && !file.symlink ? reader.read(file.path) : undefined));
-    return { merge, subject, tier: result.tier, reviews: result.reviews, securityPass: result.securityPass, reasons: result.paths.filter((p) => p.tier === result.tier).map((p) => `${p.path}: ${p.reason}`) };
+    return { merge, subject, tier: result.tier, reviews: result.reviews, operatorSignoff: result.operatorSignoff, securityPass: result.securityPass, reasons: result.paths.filter((p) => p.tier === result.tier).map((p) => `${p.path}: ${p.reason}`) };
   });
   const tiers: Record<Tier, number> = { low: 0, medium: 0, high: 0 };
   rows.forEach((row) => tiers[row.tier]++);

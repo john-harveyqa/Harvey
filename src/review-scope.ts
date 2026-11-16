@@ -149,30 +149,31 @@ export function policyPaths(policy: unknown): Set<string> {
   return paths;
 }
 
+type SecurityKind = "guard" | "policy" | "redactor" | "child-process" | "line";
+type SecurityReason = SecurityMatch & { kind: SecurityKind };
+
+/** Every reason one changed file is in the security pass's scope, strongest first. */
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined): SecurityReason[] {
+  const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
+  const reasons: SecurityReason[] = [];
+  const guardPath = paths.find((p) => GUARD_PATHS.has(p));
+  if (guardPath) reasons.push({ kind: "guard", path: guardPath, reason: GUARD_PATHS.get(guardPath)! });
+  if (paths.some((p) => spawnPolicyPaths.has(p))) reasons.push({ kind: "policy", path: file.path, reason: "an input of an audited child-process policy row" });
+  const redactor = source === undefined ? undefined : REDACTOR_DECLARATION.exec(source);
+  if (redactor) reasons.push({ kind: "redactor", path: file.path, reason: `declares the redactor \`${redactor[1] ?? redactor[2]}\`` });
+  SENSITIVE_LINE.forEach(([pattern, label], i) => {
+    if (file.lines.some((l) => pattern.test(l))) reasons.push({ kind: i === 0 ? "child-process" : "line", path: file.path, reason: `changes ${label}` });
+  });
+  return reasons;
+}
+
 /**
  * Which changed files put this diff in the security pass's scope, and why. Empty means not in scope.
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
 export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined): SecurityMatch[] {
-  const matches: SecurityMatch[] = [];
-  for (const file of files) {
-    const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
-    const guardPath = paths.find((p) => GUARD_PATHS.has(p));
-    const policyInput = paths.some((p) => spawnPolicyPaths.has(p));
-    const source = headSource(file);
-    const redactor = source === undefined ? undefined : REDACTOR_DECLARATION.exec(source);
-    const line = SENSITIVE_LINE.find(([pattern]) => file.lines.some((l) => pattern.test(l)))?.[1];
-    const reason = guardPath
-      ? GUARD_PATHS.get(guardPath)
-      : policyInput
-        ? "an input of an audited child-process policy row"
-        : redactor
-          ? `declares the redactor \`${redactor[1] ?? redactor[2]}\``
-          : line && `changes ${line}`;
-    if (reason) matches.push({ path: guardPath ?? file.path, reason });
-  }
-  return matches;
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file)).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 /** Git's blob id of a file's bytes, to check a checkout against a diff's `index` line. */
@@ -183,16 +184,20 @@ export function blobId(bytes: Buffer): string {
 // ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
 // The operator-approved table (ruling on GitLab #1921, 2026-11-16): Low is Markdown only or a generated
 // baseline that only decreases, and takes the required pipeline only; Medium is everything else and
-// takes the acceptance verifier; High takes the defect review, the security pass, the acceptance
-// verifier and a plain-language operator sign-off. Low is granted only by a positive match, so a path
-// no rule recognises is Medium: a new kind of file costs a review instead of skipping one.
+// takes the acceptance verifier; High takes the defect review, the security pass and the acceptance
+// verifier. Low is granted only by a positive match, so a path no rule recognises is Medium: a new kind
+// of file costs a review instead of skipping one.
+//
+// The operator's plain-language sign-off is a separate question (ruling on GitLab #1929, 2026-11-16,
+// "narrow both"): it is required only for the CI pipeline, database migrations, the client report and
+// finding schema, and the launch and redaction guard files themselves, whatever the tier.
 
 export type Tier = "low" | "medium" | "high";
 export type Review = "defect" | "security" | "acceptance" | "operator";
-export const TIER_REVIEWS: Readonly<Record<Tier, readonly Review[]>> = {
+const TIER_REVIEWS: Readonly<Record<Tier, readonly Review[]>> = {
   low: [],
   medium: ["acceptance"],
-  high: ["defect", "security", "acceptance", "operator"],
+  high: ["defect", "security", "acceptance"],
 };
 const TIER_RANK: Readonly<Record<Tier, number>> = { low: 0, medium: 1, high: 2 };
 
@@ -296,24 +301,91 @@ function pathTier(path: string, file: FileDiff, inputs: TierInputs, focusedProse
   return { tier: "medium", reason: "no Low or High rule matched (the default)" };
 }
 
+// GitLab #1929 (3): what does not make a path High. The spawn policy re-stamped with nothing but new
+// fingerprint values records no new judgement about a child process, so neither the policy file nor
+// the call sites and inputs it names are High for that (their changed lines still are, by the line
+// rules). Any other policy change (a row added or removed, an argv source, reason or disposition
+// rewritten, a call key moved) leaves them all High.
+const SPAWN_POLICY = "src/secret-spawn-policy.json";
+const FINGERPRINT_LINE = /^\s*"(?:sourceSha256|reviewedSourceSha256)": "[0-9a-f]{64}",?$/;
+const fingerprintsOnly = (file: FileDiff): boolean =>
+  !file.oldPath && file.added.length > 0 && file.added.length === file.removed.length && file.lines.every((line) => FINGERPRINT_LINE.test(line));
+
+// GitLab #1929 (3): a test or fixture file's spawn line is High only when the same change passes a child
+// an environment or strips one: a changed line in that file naming an identifier that ends in `env`
+// (`env:`, `process.env`, `childEnv`, `delete cleanEnv.NODE_OPTIONS`). A test's spawn with no environment
+// in the change inherits the runner's, which the launch guards already cover. The test-file shapes are
+// the ones src/secret-spawn-guard.test.ts leaves out of the spawn policy (TEST_FILE, OMIT_DIRECTORIES).
+const TEST_SOURCE_FILE = /\.(?:test|spec|test-d|spec-d)\.[cm]?[jt]sx?$/;
+const TEST_SOURCE_DIRECTORIES = new Set(["__tests__", "tests", "__fixtures__", "fixtures", "test-fixtures"]);
+const isTestSource = (path: string): boolean => TEST_SOURCE_FILE.test(path) || path.split("/").slice(0, -1).some((dir) => TEST_SOURCE_DIRECTORIES.has(dir));
+const ENVIRONMENT_LINE = /\b[\w$]*env\b/i;
+
+// The doctrine gate's approval baseline (BASELINE_PATH in src/doctrine.ts). Medium, not High: every row
+// records an operator approval of exact text, and `pnpm validate:doctrine`, a required pipeline step,
+// resolves each row back to its approving entry in doctrine/queue.json, so a row with no approval fails
+// the pipeline. What is left to check is that the entry is the one the MR claims, which is the
+// acceptance verifier's work.
+const DOCTRINE_BASELINE = "doctrine/baseline.json";
+
+// GitLab #1929 (2): the launch and redaction guards whose change needs the operator's sign-off. The
+// audited spawn policy and its guard test are spawn-policy work, which the ruling left out.
+const SIGN_OFF_GUARDS: ReadonlySet<string> = new Set([...GUARD_PATHS.keys()].filter((p) => p !== SPAWN_POLICY && p !== "src/secret-spawn-guard.test.ts"));
+
+function signOffReason(path: string, inputs: TierInputs): string | undefined {
+  if (path === ".gitlab-ci.yml" || path.startsWith("ci/gitlab/") || globMatches(".github/workflows/**", path)) return "the CI pipeline";
+  if (globMatches("supabase/migrations/**", path)) return "a database migration";
+  if (path.startsWith("report-template/") && !path.endsWith(".md")) return "the client report renderer or its data";
+  const loader = inputs.rendererModules.get(path);
+  if (loader) return `the client report or finding schema (a module \`${loader}\` loads)`;
+  if (SIGN_OFF_GUARDS.has(path)) return `a launch or redaction guard: ${GUARD_PATHS.get(path)}`;
+  return undefined;
+}
+
+/** Whether a security reason makes its path High, or the reason it does not. */
+function securityHigh(reason: SecurityReason, path: string, file: FileDiff, policyRuleChanged: boolean): true | string {
+  // Markdown executes nothing, so text in it that reads like a spawn, a redactor or a credential is
+  // prose about one (SESSION.md naming a bearer header). Only a guard or spawn-policy path is High by name.
+  if (path.endsWith(".md") && reason.kind !== "guard" && reason.kind !== "policy") return "prose";
+  if (reason.kind === "guard" && reason.path === SPAWN_POLICY && !policyRuleChanged) return "a spawn-policy re-stamp: only fingerprint values changed";
+  if (reason.kind === "policy" && !policyRuleChanged) return "a spawn-policy input whose policy rows changed only their fingerprints";
+  if (reason.kind === "child-process" && isTestSource(path) && !file.lines.some((line) => ENVIRONMENT_LINE.test(line))) return "a test's child-process call that neither passes nor strips an environment";
+  return true;
+}
+
 /**
- * The MR's tier: the highest tier of any changed path (both paths of a rename), with each path's reason.
- * `security` is `securityScope`'s answer for the same files; a file it matched is High.
+ * The MR's tier: the highest tier of any changed path (both paths of a rename), with each path's reason,
+ * and whether the operator's sign-off is required, with the paths that require it.
+ * `headSource` returns a changed file's content at the diff's head, as for `securityScope`.
  */
-export function riskTier(files: readonly FileDiff[], security: readonly SecurityMatch[], inputs: TierInputs, focusedProse: (path: string) => boolean): { tier: Tier; reviews: readonly Review[]; paths: PathTier[] } {
+export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean) {
   if (files.length === 0) throw new Error("review-scope: no changed file to set a tier from");
+  const policyFile = files.find((f) => f.path === SPAWN_POLICY || f.oldPath === SPAWN_POLICY);
+  const policyRuleChanged = policyFile !== undefined && !fingerprintsOnly(policyFile);
   const paths: PathTier[] = [];
+  const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
-    const match = security.find((m) => m.path === file.path || m.path === file.oldPath);
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file));
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
-      // Markdown executes nothing, so text in it that reads like a spawn, a redactor or a credential is
-      // prose about one (SESSION.md naming a bearer header). Only a guard or spawn-policy path is High by name.
-      const prose = path.endsWith(".md") && !GUARD_PATHS.has(path) && !inputs.spawnPolicyPaths.has(path);
-      paths.push({ path, ...(match && !prose ? { tier: "high" as const, reason: `security pass: ${match.reason}` } : pathTier(path, file, inputs, focusedProse)) });
+      const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, policyRuleChanged) }));
+      const high = verdicts.find((v) => v.high === true);
+      const own = path === DOCTRINE_BASELINE ? { tier: "medium" as const, reason: "the doctrine approval baseline: each row is an operator approval the pipeline's doctrine gate resolves" } : pathTier(path, file, inputs, focusedProse);
+      const demoted = verdicts.find((v) => v.high !== true && v.high !== "prose");
+      paths.push({
+        path,
+        ...(high
+          ? { tier: "high" as const, reason: `security pass: ${high.reason.reason}` }
+          : demoted && TIER_RANK[own.tier] < TIER_RANK.high
+            ? { tier: "medium" as const, reason: demoted.high as string }
+            : own),
+      });
+      const signOffFor = signOffReason(path, inputs);
+      if (signOffFor) signOff.push({ path, reason: signOffFor });
     }
   }
   const tier = paths.reduce<Tier>((max, p) => (TIER_RANK[p.tier] > TIER_RANK[max] ? p.tier : max), "low");
-  return { tier, reviews: TIER_REVIEWS[tier], paths };
+  const reviews: Review[] = [...TIER_REVIEWS[tier], ...(signOff.length > 0 ? (["operator"] as const) : [])];
+  return { tier, reviews, operatorSignoff: signOff.length > 0 ? ("required" as const) : ("not-required" as const), operatorSignoffReasons: signOff, paths };
 }
 
 // ---- review binding (GitLab #1921) ---------------------------------------------------------------
