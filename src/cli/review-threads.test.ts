@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 
-// The seam the library tests cannot reach: the CLI's own command dispatch (GitLab #1924). A fake
+// The seam the library tests do not reach: the CLI's own command dispatch (GitLab #1924). A fake
 // `glab` first on PATH records every call; GETs answer `[]`, writes answer `{}`.
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const scratch = mkdtempSync(join(tmpdir(), "review-threads-cli-"));
