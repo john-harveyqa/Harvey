@@ -1,0 +1,177 @@
+// Reviewer findings as merge-request threads (GitLab #1924). Reviewer agents are read-only and return
+// a JSON verdict; the supervisor posts each blocking finding as a resolvable discussion, and a thread
+// is answered by a reply whose `Resolution:` line uses the fixed vocabulary below, so answers can be
+// counted. Two verdict shapes are accepted: the acceptance verifier's `blocking_concerns`, and the
+// defect/security reviewers' `findings` with stable ids (`<mr>-R<round>-<n>`, `-S` for security).
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+export const RESOLUTIONS = ["fixed", "wrong", "intentional", "not-material"] as const;
+export type Resolution = (typeof RESOLUTIONS)[number];
+
+export interface ReviewFinding { id: string; source: string; title: string; body: string }
+
+export interface GlabApi {
+  get(path: string): unknown;
+  send(method: "POST" | "PUT", path: string, body: unknown): unknown;
+}
+
+const MARKER_RE = /<!--\s*harvey-review-finding:\s*(\S+?)\s*-->/;
+const RESOLUTION_RE = new RegExp(`^\\s*Resolution:\\s*(${RESOLUTIONS.join("|")})\\b[ \\t]*(.*)$`, "im");
+
+export const markerFor = (id: string): string => `<!-- harvey-review-finding: ${id} -->`;
+
+const hash8 = (s: string): string => createHash("sha256").update(s.trim()).digest("hex").slice(0, 8);
+
+const str = (v: unknown): string => (typeof v === "string" ? v : JSON.stringify(v));
+
+// An acceptance-verifier concern has no id, so its id is a content hash: the same concern reported
+// again by a later verdict maps to the same thread instead of a duplicate.
+export function parseVerdict(raw: unknown): ReviewFinding[] {
+  if (typeof raw !== "object" || raw === null) throw new Error("verdict is not a JSON object");
+  const v = raw as Record<string, unknown>;
+  const mr = v.mr;
+  if (typeof mr !== "number") throw new Error("verdict has no numeric `mr`");
+  const out: ReviewFinding[] = [];
+  if (Array.isArray(v.findings)) {
+    const pass = typeof v.pass === "string" ? v.pass : "defect";
+    for (const f of v.findings as Record<string, unknown>[]) {
+      if (f.severity === "pre-existing") continue; // reported so it gets an issue; never blocks this MR
+      if (typeof f.id !== "string" || !/^\d+-R\d+-S?\d+$/.test(f.id)) throw new Error(`finding without a stable id: ${JSON.stringify(f).slice(0, 120)}`);
+      const instances = Array.isArray(f.instances) ? (f.instances as { file: string; line: number }[]).map((i) => `${i.file}:${i.line}`).join(", ") : "";
+      const body = [`**${str(f.class)}**`, "", str(f.why), instances ? `\nInstances: ${instances}` : "", f.fix ? `\nFix: ${str(f.fix)}` : "", f.confirmation ? `\nConfirmation: ${str(f.confirmation)}` : ""].join("\n").trim();
+      out.push({ id: f.id, source: `${pass}-reviewer`, title: str(f.class), body });
+    }
+  }
+  if (Array.isArray(v.blocking_concerns)) {
+    for (const c of v.blocking_concerns) {
+      const text = str(c);
+      const id = `${mr}-V-${hash8(text)}`;
+      out.push({ id, source: "acceptance-verifier", title: text.slice(0, 80), body: text });
+    }
+  }
+  const seen = new Set<string>();
+  for (const f of out) { if (seen.has(f.id)) throw new Error(`duplicate finding id ${f.id}`); seen.add(f.id); }
+  return out;
+}
+
+export function threadBody(f: ReviewFinding): string {
+  return [
+    markerFor(f.id),
+    `**Review finding ${f.id}** (${f.source})`,
+    "",
+    f.body,
+    "",
+    `Answer by fixing it, or reply with one line \`Resolution: ${RESOLUTIONS.join("|")}\` and a reason, then resolve the thread.`,
+  ].join("\n");
+}
+
+interface Note { body?: string; system?: boolean; created_at?: string }
+export interface Discussion { id: string; notes: Note[] }
+
+export function findingIdOf(d: Discussion): string | undefined {
+  return MARKER_RE.exec(d.notes[0]?.body ?? "")?.[1];
+}
+
+export function planPosts(findings: ReviewFinding[], existing: Discussion[]): { post: ReviewFinding[]; skipped: string[] } {
+  const have = new Set(existing.map(findingIdOf).filter((x): x is string => x !== undefined));
+  return { post: findings.filter((f) => !have.has(f.id)), skipped: findings.filter((f) => have.has(f.id)).map((f) => f.id) };
+}
+
+export type Answer = Resolution | "open" | "resolved-without-reason";
+
+export interface ThreadRow { mrIid: number; id: string; createdAt: string; answer: Answer }
+
+// A thread is answered by its LAST human reply carrying a Resolution line. A resolved thread with no
+// such reply is counted separately: it is the gap the fixed vocabulary exists to close.
+export function classifyThread(d: Discussion, resolved: boolean): Answer {
+  for (const n of [...d.notes.slice(1)].reverse()) {
+    if (n.system) continue;
+    const m = RESOLUTION_RE.exec(n.body ?? "");
+    if (m) return m[1]!.toLowerCase() as Resolution;
+  }
+  return resolved ? "resolved-without-reason" : "open";
+}
+
+export function countAnswers(rows: ThreadRow[], since: Date, until: Date): { total: number; byAnswer: Record<Answer, number>; threads: ThreadRow[] } {
+  const byAnswer: Record<Answer, number> = { fixed: 0, wrong: 0, intentional: 0, "not-material": 0, open: 0, "resolved-without-reason": 0 };
+  const threads = rows.filter((r) => { const t = Date.parse(r.createdAt); return t >= since.getTime() && t < until.getTime(); });
+  for (const r of threads) byAnswer[r.answer]++;
+  return { total: threads.length, byAnswer, threads };
+}
+
+export function formatCounts(c: ReturnType<typeof countAnswers>, since: Date, until: Date): string[] {
+  const lines = [`review findings ${since.toISOString()} .. ${until.toISOString()}: ${c.total} thread(s)`];
+  for (const [k, n] of Object.entries(c.byAnswer)) lines.push(`  ${k}: ${n}`);
+  const noisy = c.byAnswer.wrong + c.byAnswer["not-material"];
+  const answered = c.total - c.byAnswer.open - c.byAnswer["resolved-without-reason"];
+  lines.push(answered > 0 ? `  noise (wrong + not-material) of answered: ${noisy}/${answered}` : "  noise: no answered threads in range");
+  return lines;
+}
+
+const ALLOWED_PATH = /^projects\/:id\/merge_requests(\/\d+\/discussions(\/[0-9a-f]+(\/notes)?)?)?(\?[\w=&.:%-]*)?$/;
+
+// The body travels in a JSON file given to `--input`, never in `-f`/`-F`: glab substitutes `:id`
+// style placeholders inside field values, so prose such as "the :id route" would be rewritten.
+export function createGlabApi(bin = "glab"): GlabApi {
+  const run = (args: string[]): unknown => {
+    const out = execFileSync(bin, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    return out.trim() === "" ? null : JSON.parse(out);
+  };
+  return {
+    get(path) {
+      if (!ALLOWED_PATH.test(path)) throw new Error(`refusing unexpected API path ${path}`);
+      return run(["api", path]);
+    },
+    send(method, path, body) {
+      if (!ALLOWED_PATH.test(path)) throw new Error(`refusing unexpected API path ${path}`);
+      const dir = mkdtempSync(join(tmpdir(), "review-threads-"));
+      try {
+        const file = join(dir, "body.json");
+        writeFileSync(file, JSON.stringify(body));
+        return run(["api", "--method", method, "-H", "Content-Type: application/json", "--input", file, path]);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    },
+  };
+}
+
+export function listDiscussions(api: GlabApi, mr: number): { d: Discussion; resolved: boolean }[] {
+  const out: { d: Discussion; resolved: boolean }[] = [];
+  for (let page = 1; ; page++) {
+    const rows = api.get(`projects/:id/merge_requests/${mr}/discussions?per_page=100&page=${page}`) as { id: string; notes: (Note & { resolvable?: boolean; resolved?: boolean })[] }[];
+    for (const r of rows) out.push({ d: { id: r.id, notes: r.notes }, resolved: r.notes.some((n) => n.resolvable) && r.notes.filter((n) => n.resolvable).every((n) => n.resolved) });
+    if (rows.length < 100) return out;
+  }
+}
+
+export function postFindings(api: GlabApi, mr: number, findings: ReviewFinding[], dryRun: boolean): { posted: string[]; skipped: string[] } {
+  const { post, skipped } = planPosts(findings, listDiscussions(api, mr).map((x) => x.d));
+  if (!dryRun) for (const f of post) api.send("POST", `projects/:id/merge_requests/${mr}/discussions`, { body: threadBody(f) });
+  return { posted: post.map((f) => f.id), skipped };
+}
+
+export function resolveFinding(api: GlabApi, mr: number, id: string, reason: Resolution, text: string): void {
+  const hit = listDiscussions(api, mr).find((x) => findingIdOf(x.d) === id);
+  if (!hit) throw new Error(`no thread for finding ${id} on !${mr}`);
+  api.send("POST", `projects/:id/merge_requests/${mr}/discussions/${hit.d.id}/notes`, { body: `Resolution: ${reason} ${text}`.trim() });
+  api.send("PUT", `projects/:id/merge_requests/${mr}/discussions/${hit.d.id}?resolved=true`, {});
+}
+
+export function mrsUpdatedSince(api: GlabApi, since: Date): number[] {
+  const out: number[] = [];
+  for (let page = 1; ; page++) {
+    const rows = api.get(`projects/:id/merge_requests?state=all&updated_after=${since.toISOString()}&per_page=100&page=${page}`) as { iid: number }[];
+    out.push(...rows.map((r) => r.iid));
+    if (rows.length < 100) return out;
+  }
+}
+
+export function collectRows(api: GlabApi, mrs: number[]): ThreadRow[] {
+  return mrs.flatMap((mr) => listDiscussions(api, mr).flatMap(({ d, resolved }) => {
+    const id = findingIdOf(d);
+    return id ? [{ mrIid: mr, id, createdAt: d.notes[0]?.created_at ?? "", answer: classifyThread(d, resolved) }] : [];
+  }));
+}
