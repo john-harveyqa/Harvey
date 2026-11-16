@@ -6,7 +6,7 @@
 // Input is `git diff --unified=0 <base>...<head>` text on stdin, so this module starts no child
 // process of its own and needs no `src/secret-spawn-policy.json` row.
 
-export type SecurityMatch = { path: string; reason: string };
+type SecurityMatch ={ path: string; reason: string };
 
 // The launch, environment and redaction guards themselves, and the audited spawn policy with its guard.
 const GUARD_PATHS: ReadonlyMap<string, string> = new Map([
