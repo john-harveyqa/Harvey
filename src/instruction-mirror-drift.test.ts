@@ -31,6 +31,10 @@ const CLAUDE_ONLY: ReadonlyArray<readonly [string, string]> = [
     "the reviewer profiles exist only in .claude/agents so far; their Codex counterparts are GitLab #1926",
   ],
   [
+    "Defect escapes (GitLab #1922): `tools/harvey-tsx src/cli/escape-rate.ts --days 7` reports the hours `main` spent red on push pipelines, infrastructure-only failures separately, the merges in the window, and the bug issues traced to a merged change. A bug issue traces through two lines on the issue: `Introduced-by: !N` and `Should-have-caught: pipeline|acceptance-verifier|defect-review|none`. File them with every bug that a merged change introduced. The sweep reads this figure at start and in its summary.",
+    "operator-approved for CLAUDE.md 2026-11-16; its AGENTS.md mirror needs its own approved wording and is tracked by GitLab #1926",
+  ],
+  [
     "Model-tier labels `haiku`, `sonnet`, `opus`, and `fable` on issues map natively to the Claude models of those names; no translation is needed. `haiku` = mechanical or small, `sonnet` = standard implementation (the default for unlabeled issues), `opus` = design-heavy or security-sensitive, `fable` = hardest architecture or product-shape reasoning. Claude agent profiles live in `.claude/agents/`; the `.codex/agents/*.toml` files are Codex's.",
     "Claude maps tier labels natively; Codex maps them by responsibility",
   ],
