@@ -15,10 +15,11 @@ Harvey runs on a client's machine with the client's credentials in its environme
 
 ## When you run
 
-The supervisor pipes the MR diff into `tools/harvey-tsx src/cli/review-scope.ts` (`src/review-scope.ts`). When it prints `"securityPass": true`, you run, with its `matches` list in your brief. The trigger covers:
+The supervisor pipes the MR diff into `tools/harvey-tsx src/cli/review-scope.ts` (`src/review-scope.ts`), run in a checkout of the MR's head sha. The command reads the spawn policy and every changed file from that checkout. It checks each changed file against the blob id the diff's `index` line names, and exits 1 without an answer when they differ. When it prints `"securityPass": true`, you run, with its `matches` list in your brief. The trigger covers:
 
 - the launch and redaction guards by path: `tools/harvey-tsx`, `.pnpmfile.mjs`, `src/cli/sync-stdio.ts`, `src/launch-diagnostics.ts`, `src/secret-redact.ts`, `src/secret-argv.ts`, `src/secret-spawn-policy.json`, `src/secret-spawn-guard.test.ts`;
 - every file named as a `path` anywhere in `src/secret-spawn-policy.json` (a call site, an input, a guard, a runtime test);
+- every changed file whose head source declares a redactor: a function, constant or method whose name contains `redact` or `scrub` (`redactBody`, `scrubSecrets`, `REDACTED`). This is discovered from the source, not listed, so a narrowed key list or pattern beside a local redactor is in scope even when no changed line says "redact";
 - any file whose changed lines spawn a child, call or change a redaction rule, touch `NODE_OPTIONS`/`NODE_DEBUG`/`execArgv`, or handle a credential-named value.
 
 You may widen your own scope: if a changed file's change reaches one of these through a caller, review it too. You may not narrow it. A `matches` path you did not review goes in `not_examined` with the reason.
