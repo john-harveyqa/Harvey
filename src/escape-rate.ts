@@ -12,13 +12,13 @@
 // clipped to the end (or now) and flagged. Intervals are clipped to the window, and the caller
 // should fetch a lookback before the window so main's state at its start is known.
 
-export const PUSH_SOURCE = "push";
-export const CHECKS = ["pipeline", "acceptance-verifier", "defect-review", "none"] as const;
-export type Check = (typeof CHECKS)[number];
+const PUSH_SOURCE = "push";
+const CHECKS = ["pipeline", "acceptance-verifier", "defect-review", "none"] as const;
+type Check = (typeof CHECKS)[number];
 
 export interface PipelineRow { id: number; ref: string; source: string; status: string; created_at: string; updated_at: string }
-export interface RedInterval { start: string; end: string; hours: number; openAtEnd: boolean; failedPipelineId: number; recoveredByPipelineId: number | null }
-export interface RedReport {
+interface RedInterval { start: string; end: string; hours: number; openAtEnd: boolean; failedPipelineId: number; recoveredByPipelineId: number | null }
+interface RedReport {
   hours: number;
   intervals: RedInterval[];
   pushPipelines: number;
@@ -62,7 +62,7 @@ export function computeRed(rows: readonly PipelineRow[], windowStart: Date, wind
 //   Introduced-by: !<merge request iid>    or    Introduced-by: none
 //   Should-have-caught: pipeline | acceptance-verifier | defect-review | none
 // Later text wins over earlier (description first, then notes oldest to newest).
-export interface Trace { introducedBy?: number | "none"; shouldHaveCaught?: Check; malformed: string[] }
+interface Trace { introducedBy?: number | "none"; shouldHaveCaught?: Check; malformed: string[] }
 
 export function parseTrace(texts: readonly string[]): Trace {
   const trace: Trace = { malformed: [] };
@@ -89,7 +89,7 @@ export function parseTrace(texts: readonly string[]): Trace {
 }
 
 export interface BugIssue { iid: number; title: string; texts: string[] }
-export interface BugReport {
+interface BugReport {
   bugIssues: number;
   traced: number;
   byCheck: Record<Check | "unrecorded", number>;
@@ -115,8 +115,8 @@ export function summarizeBugs(issues: readonly BugIssue[], mrMerged: (iid: numbe
   return report;
 }
 
-export interface EscapeData { pipelines: PipelineRow[]; mergeCount: number; bugs: BugIssue[]; mrMerged: (iid: number) => boolean }
-export interface EscapeReport { since: string; until: string; ref: string; mergeCount: number; red: RedReport; bugs: BugReport }
+interface EscapeData { pipelines: PipelineRow[]; mergeCount: number; bugs: BugIssue[]; mrMerged: (iid: number) => boolean }
+interface EscapeReport { since: string; until: string; ref: string; mergeCount: number; red: RedReport; bugs: BugReport }
 
 export function buildEscapeReport(data: EscapeData, since: Date, until: Date, now: Date, ref: string): EscapeReport {
   return { since: since.toISOString(), until: until.toISOString(), ref, mergeCount: data.mergeCount, red: computeRed(data.pipelines, since, until, now), bugs: summarizeBugs(data.bugs, data.mrMerged) };
