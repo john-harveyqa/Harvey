@@ -1,0 +1,16 @@
+[
+  {
+    "id": "8f78a23e351fb176f3980172fa1dc4a020c10451",
+    "resolvable": true,
+    "resolved": false,
+    "notes": [
+      {
+        "body": "<!-- harvey-review-finding: 245-R1-1 -->\n**Review finding 245-R1-1** (defect-reviewer)\n\n**Throwaway live proof: placeholder prose stays literal**\n\nThis text mentions :id and :repo and :namespace; it must arrive unexpanded.\n\nInstances: src/review-threads.ts:1\n\nFix: none, throwaway\n\nConfirmation: live round trip\n\nAnswer by fixing it, or reply with one line `Resolution: fixed|wrong|intentional|not-material` and a reason, then resolve the thread.",
+        "system": false,
+        "created_at": "2026-11-16T17:23:52.426Z",
+        "resolvable": true,
+        "resolved": false
+      }
+    ]
+  }
+]

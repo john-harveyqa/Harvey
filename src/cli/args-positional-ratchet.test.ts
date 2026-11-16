@@ -26,6 +26,7 @@ const POSITIONAL_OPT_IN: Record<string, string> = {
   "dynamic-validate.ts": "takes the target dir or repo URL as its one positional argument",
   "discover-journeys.ts": "documents `discover-journeys <target>` and refuses a second positional",
   "validate-render-fidelity.ts": "takes the findings.json path as its first argument",
+  "review-threads.ts": "takes a command word (`plan`, `post`, `resolve` or `count`) as its first argument",
 };
 
 // CLIs whose assertKnownFlags call sits behind a mode flag.
@@ -157,7 +158,7 @@ describe("every src/cli consumer of args.ts refuses a stray positional (#1567)",
     expect({ code, refused: refusal(stderr, "stray-positional-path") }).toEqual({ code: 2, refused: true });
   });
 
-  it.concurrent.each(["corpus-m8.ts", "discover-journeys.ts", "dynamic-validate.ts", "validate-render-fidelity.ts"])("%s allows its documented positional and refuses a SECOND one", async (file) => {
+  it.concurrent.each(["corpus-m8.ts", "discover-journeys.ts", "dynamic-validate.ts", "review-threads.ts", "validate-render-fidelity.ts"])("%s allows its documented positional and refuses a SECOND one", async (file) => {
     const { code, stderr } = await run(file, ["first-positional", "second-positional"]);
     expect({ code, refused: refusal(stderr, "second-positional") }).toEqual({ code: 2, refused: true });
     expect(stderr).not.toContain("first-positional,");
