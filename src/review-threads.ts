@@ -12,7 +12,7 @@ import { join } from "node:path";
 export const RESOLUTIONS = ["fixed", "wrong", "intentional", "not-material"] as const;
 export type Resolution = (typeof RESOLUTIONS)[number];
 
-export interface ReviewFinding { id: string; source: string; title: string; body: string }
+interface ReviewFinding { id: string; source: string; title: string; body: string }
 
 export interface GlabApi {
   get(path: string): unknown;
@@ -22,7 +22,7 @@ export interface GlabApi {
 const MARKER_RE = /<!--\s*harvey-review-finding:\s*(\S+?)\s*-->/;
 const RESOLUTION_RE = new RegExp(`^\\s*Resolution:\\s*(${RESOLUTIONS.join("|")})\\b[ \\t]*(.*)$`, "im");
 
-export const markerFor = (id: string): string => `<!-- harvey-review-finding: ${id} -->`;
+const markerFor = (id: string): string => `<!-- harvey-review-finding: ${id} -->`;
 
 const hash8 = (s: string): string => createHash("sha256").update(s.trim()).digest("hex").slice(0, 8);
 
@@ -81,9 +81,9 @@ export function planPosts(findings: ReviewFinding[], existing: Discussion[]): { 
   return { post: findings.filter((f) => !have.has(f.id)), skipped: findings.filter((f) => have.has(f.id)).map((f) => f.id) };
 }
 
-export type Answer = Resolution | "open" | "resolved-without-reason";
+type Answer = Resolution | "open" | "resolved-without-reason";
 
-export interface ThreadRow { mrIid: number; id: string; createdAt: string; answer: Answer }
+interface ThreadRow { mrIid: number; id: string; createdAt: string; answer: Answer }
 
 // A thread is answered by its LAST human reply carrying a Resolution line. A resolved thread with no
 // such reply is counted separately: it is the gap the fixed vocabulary exists to close.
@@ -138,7 +138,7 @@ export function createGlabApi(bin = "glab"): GlabApi {
   };
 }
 
-export function listDiscussions(api: GlabApi, mr: number): { d: Discussion; resolved: boolean }[] {
+function listDiscussions(api: GlabApi, mr: number): { d: Discussion; resolved: boolean }[] {
   const out: { d: Discussion; resolved: boolean }[] = [];
   for (let page = 1; ; page++) {
     const rows = api.get(`projects/:id/merge_requests/${mr}/discussions?per_page=100&page=${page}`) as { id: string; notes: (Note & { resolvable?: boolean; resolved?: boolean })[] }[];
