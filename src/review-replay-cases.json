@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "about": "Replayable review cases (GitLab #1923). Each case is a commit range a reviewer profile is run on, with the defect it must report (positive) or none (negative). Run with tools/harvey-tsx src/cli/review-replay.ts; numbers below marked #N are GitLab iids, GitHub-era numbers say so.",
-  "escapesSince": "2026-11-16T00:00:00Z",
+  "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [],
   "notReplayable": [
     {

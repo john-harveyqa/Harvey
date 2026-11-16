@@ -152,9 +152,9 @@ if (process.argv.includes("--escapes")) {
     process.exit(1);
   }
   const missing = escapesWithoutCase(set, traced);
-  if (process.argv.includes("--json")) console.log(JSON.stringify({ since: since.toISOString(), traced: traced.length, missing }, null, 2));
+  if (process.argv.includes("--json")) console.log(JSON.stringify({ since: since.toISOString(), traced, missing }, null, 2));
   else {
-    console.log(`traced escapes since ${since.toISOString()}: ${traced.length}; without a replay case: ${missing.length}`);
+    console.log(`traced escapes since ${since.toISOString()}: ${traced.length} (${traced.map((t) => `#${t.iid} !${t.mr}`).join(", ")}); without a replay case: ${missing.length}`);
     for (const m of missing) console.log(`  #${m.iid} introduced by !${m.mr}: add a case to ${casesPath} (or an escapeExclusions entry with its reason)`);
   }
   process.exit(missing.length ? 1 : 0);
