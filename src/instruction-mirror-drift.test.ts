@@ -23,8 +23,12 @@ const CLAUDE_ONLY: ReadonlyArray<readonly [string, string]> = [
     "self-reference and cross-pointer to the other file",
   ],
   [
-    "| Sweep open issues | `.claude/agents/` (`sweep-executor`, `acceptance-verifier`) and the user-level issue-sweep skill; its GitHub commands need a GitLab adapter |",
+    "| Sweep open issues | `.claude/agents/` (`sweep-executor`, `acceptance-verifier`, `defect-reviewer`, `security-reviewer`) and the user-level issue-sweep skill; its GitHub commands need a GitLab adapter |",
     "Claude uses .claude/agents; Codex uses .codex/agents",
+  ],
+  [
+    "- **Defect and security reviewers** (`.claude/agents/defect-reviewer.md`, `security-reviewer.md`): read-only, each in a context separate from the executor and the acceptance verifier. The defect review runs on request, and on every MR the security trigger flags, after the executor opens it and before the acceptance verifier. The security review runs as well when `tools/harvey-tsx src/cli/review-scope.ts`, run from the MR's head checkout on its diff, prints `securityPass: true`. At most three rounds per MR; rounds after the first read only the new diff. A finding blocks the merge only after a separate confirm pass agrees. A reviewer that runs a test file uses about as much memory as one light test-running agent (peak 1.25 GB, MEASURED 2026-11-16), so it counts against the two-agent cap. GitLab #1921 will replace this rule with path-based risk tiers.",
+    "the reviewer profiles exist only in .claude/agents so far; their Codex counterparts are GitLab #1926",
   ],
   [
     "Model-tier labels `haiku`, `sonnet`, `opus`, and `fable` on issues map natively to the Claude models of those names; no translation is needed. `haiku` = mechanical or small, `sonnet` = standard implementation (the default for unlabeled issues), `opus` = design-heavy or security-sensitive, `fable` = hardest architecture or product-shape reasoning. Claude agent profiles live in `.claude/agents/`; the `.codex/agents/*.toml` files are Codex's.",
