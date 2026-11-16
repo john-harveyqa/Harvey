@@ -123,10 +123,10 @@ describe("parseUnifiedDiff (GitLab #1920)", () => {
       "diff --git a/link b/link", "new file mode 120000", "index 0000000..4444444", "--- /dev/null", "+++ b/link", "",
     ].join("\n");
     expect(parseUnifiedDiff(diff)).toEqual([
-      { path: "src/café.ts", oldPath: "src/x\tb.ts", lines: ["a", "b"], added: ["b"], removed: ["a"], postImage: "def5678", symlink: false },
-      { path: "src/with space.ts", lines: ["c"], added: ["c"], removed: [], postImage: "2222222", symlink: false },
-      { path: "gone.ts", lines: [], added: [], removed: [], symlink: false },
-      { path: "link", lines: [], added: [], removed: [], postImage: "4444444", symlink: true },
+      { path: "src/café.ts", oldPath: "src/x\tb.ts", lines: ["a", "b"], added: ["b"], removed: ["a"], touched: [1], postImage: "def5678", symlink: false },
+      { path: "src/with space.ts", lines: ["c"], added: ["c"], removed: [], touched: [1], postImage: "2222222", symlink: false },
+      { path: "gone.ts", lines: [], added: [], removed: [], touched: [], symlink: false },
+      { path: "link", lines: [], added: [], removed: [], touched: [], postImage: "4444444", symlink: true },
     ]);
   });
 });
@@ -174,10 +174,12 @@ const fsReader: TreeReader = {
   list: (dir) => readNamesSafe(join(ROOT, dir)),
 };
 const INPUTS = tierInputs(fsReader);
-const tierWith = (inputs: ReturnType<typeof tierInputs>, diff: string) => {
+const tierWith = (inputs: ReturnType<typeof tierInputs>, diff: string, source: (file: FileDiff) => string | undefined = noSource) => {
   const files = parseUnifiedDiff(diff);
-  return riskTier(files, inputs, noSource, isFocusedLocalVerificationPath);
+  return riskTier(files, inputs, source, isFocusedLocalVerificationPath);
 };
+/** This checkout's content of each changed file, as the CLI reads it from the head. */
+const checkoutSource = (file: FileDiff): string | undefined => fsReader.read(file.path);
 const tierOf = (diff: string) => tierWith(INPUTS, diff);
 const renameOf = (from: string, to: string): string => [`diff --git a/${from} b/${to}`, "similarity index 100%", `rename from ${from}`, `rename to ${to}`, ""].join("\n");
 
@@ -256,7 +258,7 @@ describe("riskTier (GitLab #1921)", () => {
   it("reads a removed `-- ` or added `++ ` line inside a hunk as content, not as a file header", () => {
     const path = "supabase/migrations/20261116000000_planted.sql";
     const diff = [`diff --git a/${path} b/${path}`, "index 1111111..2222222 100644", `--- a/${path}`, `+++ b/${path}`, "@@ -1 +1 @@", "--- a removed SQL comment", "+++ an added line", ""].join("\n");
-    expect(parseUnifiedDiff(diff)).toEqual([{ path, lines: ["-- a removed SQL comment", "++ an added line"], added: ["++ an added line"], removed: ["-- a removed SQL comment"], postImage: "2222222", symlink: false }]);
+    expect(parseUnifiedDiff(diff)).toEqual([{ path, lines: ["-- a removed SQL comment", "++ an added line"], added: ["++ an added line"], removed: ["-- a removed SQL comment"], touched: [1], postImage: "2222222", symlink: false }]);
     expect(tierOf(diff).tier).toBe("high");
   });
 });
@@ -269,7 +271,7 @@ const CALL_SITE = [...POLICY].find((p) => p.startsWith("src/cli/") && !p.endsWit
 
 describe("narrowed High tier (GitLab #1929, option 3)", () => {
   it("puts a spawn-policy change that only re-stamps fingerprints at Medium, with the file it re-stamps", () => {
-    expect(tierOf(restamp + diffOf(CALL_SITE, "+const total = a + b;"))).toMatchObject({
+    expect(tierWith(INPUTS, restamp + diffOf(CALL_SITE, "+const total = a + b;"), checkoutSource)).toMatchObject({
       tier: "medium",
       paths: [{ path: "src/secret-spawn-policy.json", tier: "medium", reason: "a spawn-policy re-stamp: only fingerprint values changed" }, { path: CALL_SITE, tier: "medium", reason: "a spawn-policy input whose policy rows changed only their fingerprints" }],
     });
@@ -280,8 +282,34 @@ describe("narrowed High tier (GitLab #1929, option 3)", () => {
     expect(tierOf(diffOf("src/secret-spawn-policy.json", `-      "reviewedSourceSha256": "${sha("a")}",`, `+      "reviewedSourceSha256": "${sha("b")}",`, '+      "disposition": "no-target-secret",')).tier).toBe("high");
   });
 
+  // The #1929 verifier's repros at src/scan/supabase-splinter.ts: both re-stamp the policy and nothing else.
+  const SPLINTER = "src/scan/supabase-splinter.ts";
+  const splinterLines = read(SPLINTER).split("\n");
+  const lineOf = (text: string): number => splinterLines.findIndex((l) => l.includes(text)) + 1;
+  const at = (n: number, ...changed: string[]): string =>
+    [`diff --git a/${SPLINTER} b/${SPLINTER}`, `--- a/${SPLINTER}`, `+++ b/${SPLINTER}`, `@@ -${n} +${n - (changed.every((c) => c.startsWith("-")) ? 1 : 0)},${changed.filter((c) => c.startsWith("+")).length} @@`, ...changed, ""].join("\n");
+
+  it("keeps a deleted assertNoSecretInArgv call High: a changed line naming a guard's export is a security line", () => {
+    const n = lineOf('assertNoSecretInArgv("runSplinter"');
+    expect(POLICY.has(SPLINTER)).toBe(true);
+    expect(INPUTS.guardExports.get("assertNoSecretInArgv")).toBe("src/secret-argv.ts");
+    expect(tierWith(INPUTS, restamp + at(n, `-${splinterLines[n - 1]}`), checkoutSource)).toMatchObject({ tier: "high", paths: [{}, { path: SPLINTER, tier: "high" }] });
+    expect(tierOf(diffOf("src/scan/unlisted-file.ts", `-${splinterLines[n - 1]}`))).toMatchObject({ tier: "high", paths: [{ reason: "security pass: changes a use of `assertNoSecretInArgv` (`src/secret-argv.ts`)" }] });
+  });
+
+  it("keeps a re-stamped argv change High when it sits in a function that spawns", () => {
+    const n = lineOf("const argv = [conninfo, ");
+    const old = splinterLines[n - 1]!;
+    const result = tierWith(INPUTS, restamp + at(n, `-${old}`, `+${old.replace("[conninfo, ", "[connectionString, ")}`), checkoutSource);
+    expect(result).toMatchObject({ tier: "high", paths: [{}, { path: SPLINTER, reason: "security pass: an input of an audited child-process policy row" }] });
+  });
+
+  it("still demotes a re-stamped change outside every spawning or guard-calling function", () => {
+    expect(tierWith(INPUTS, restamp + at(1, `-${splinterLines[0]}`, `+${splinterLines[0]} `), checkoutSource)).toMatchObject({ tier: "medium" });
+  });
+
   it("keeps a re-stamped file's own spawn line High", () => {
-    expect(tierOf(restamp + diffOf(CALL_SITE, '+const r = spawnSync("git", ["log"]);'))).toMatchObject({ tier: "high", paths: [{}, { path: CALL_SITE, reason: "security pass: changes a child-process call" }] });
+    expect(tierWith(INPUTS, restamp + diffOf(CALL_SITE, '+const r = spawnSync("git", ["log"]);'), checkoutSource)).toMatchObject({ tier: "high", paths: [{}, { path: CALL_SITE, reason: "security pass: changes a child-process call" }] });
   });
 
   it.each([
@@ -290,6 +318,7 @@ describe("narrowed High tier (GitLab #1929, option 3)", () => {
     ["src/planted.test.ts", ['+const r = spawnSync("node", ["x"], {', "+  env: { ...process.env, PLANTED: \"1\" },"], "high"],
     ["src/planted.test.ts", ['+const r = spawnSync("node", ["x"], { env: childEnv });'], "high"],
     ["src/planted.test.ts", ["+delete cleanEnv.PLANTED;", '+spawn("node", ["x"]);'], "high"],
+    ["src/planted.test.ts", ["+const options = withEnvironment(childEnvironment);", '+const r = spawnSync("node", ["x"], options);'], "high"],
     ["src/planted-module.ts", ['+const r = spawnSync("node", ["x"], { encoding: "utf8" });'], "high"],
   ])("tiers %s's spawn change %j at %s: a test's spawn is High only when the change passes or strips an environment", (path, lines, tier) => {
     expect(tierOf(diffOf(path, ...lines)).tier).toBe(tier);
@@ -301,6 +330,14 @@ describe("narrowed High tier (GitLab #1929, option 3)", () => {
     expect(/^const TEST_SOURCE_FILE = (\/.+\/);$/m.exec(mine)?.[1]).toBe(/^const TEST_FILE = (\/.+\/);$/m.exec(guard)?.[1]);
     const dirs = (source: string, name: string) => JSON.parse(`[${new RegExp(`^const ${name} = new Set\\(\\[(.+)\\]\\);$`, "m").exec(source)?.[1] ?? ""}]`) as string[];
     expect(dirs(mine, "TEST_SOURCE_DIRECTORIES").sort()).toEqual(dirs(guard, "OMIT_DIRECTORIES").filter((d) => d !== "node_modules").sort());
+  });
+
+  it("covers the finding-document matrix and other modules the renderer reaches through its imports", () => {
+    expect(INPUTS.rendererModules.has("src/findings-boundary.ts")).toBe(true);
+    for (const path of ["src/findings-boundary.ts", "src/audit-completeness.ts"]) {
+      expect(tierOf(diffOf(path, "+const total = 1;")), path).toMatchObject({ tier: "high", operatorSignoff: "required", operatorSignoffReasons: [{ path, reason: expect.stringContaining(" via src/") }] });
+    }
+    expect([...INPUTS.rendererModules.keys()].filter((p) => /^src\/(?:scan|detectors|pentest)\//.test(p) && INPUTS.rendererModules.get(p)!.includes(" via "))).toEqual([]);
   });
 
   it("puts an approved-wording edit of the doctrine baseline at Medium, the path src/doctrine.ts names", () => {
