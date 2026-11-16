@@ -108,6 +108,19 @@ describe("answers", () => {
   });
 });
 
+describe("recorded GitLab discussions (!245 throwaway round trip, 2026-11-16)", () => {
+  const load = (name: string): unknown => JSON.parse(readFileSync(new URL(`./__fixtures__/review-threads/${name}`, import.meta.url), "utf8"));
+  const apiOf = (name: string): GlabApi => ({ get: () => load(name), send: () => null });
+  it("reads a posted thread as open, and the same thread after a Resolution reply and resolve as answered", () => {
+    expect(collectRows(apiOf("discussions-open.json"), [245]).map((r) => r.answer)).toEqual(["open"]);
+    expect(collectRows(apiOf("discussions-answered.json"), [245])).toEqual([{ mrIid: 245, id: "245-R1-1", createdAt: "2026-11-16T17:23:52.426Z", answer: "not-material" }]);
+  });
+  it("does not re-post a finding whose posted thread is in the recorded response", () => {
+    const f = parseVerdict({ mr: 245, findings: [{ id: "245-R1-1", class: "c", severity: "important", why: "w" }] });
+    expect(postFindings(apiOf("discussions-open.json"), 245, f, false)).toEqual({ posted: [], skipped: ["245-R1-1"] });
+  });
+});
+
 describe("createGlabApi placeholder safety", () => {
   it("passes the body through a JSON --input file, never a -f/-F field that glab would expand", () => {
     const dir = mkdtempSync(join(tmpdir(), "fake-glab-"));
