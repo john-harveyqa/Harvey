@@ -2,7 +2,7 @@
 // a JSON verdict; the supervisor posts each blocking finding as a resolvable discussion, and a thread
 // is answered by a reply whose `Resolution:` line uses the fixed vocabulary below, so answers can be
 // counted. Two verdict shapes are accepted: the acceptance verifier's `blocking_concerns`, and the
-// defect/security reviewers' `findings` with stable ids (`<mr>-R<round>-<n>`, `-S` for security).
+// defect/security reviewers' `findings` with stable ids (`<mr>-R<round>-<n>`, `<mr>-S<round>-<n>` for security).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -40,7 +40,7 @@ export function parseVerdict(raw: unknown): ReviewFinding[] {
     const pass = typeof v.pass === "string" ? v.pass : "defect";
     for (const f of v.findings as Record<string, unknown>[]) {
       if (f.severity === "pre-existing") continue; // reported so it gets an issue; never blocks this MR
-      if (typeof f.id !== "string" || !/^\d+-R\d+-S?\d+$/.test(f.id)) throw new Error(`finding without a stable id: ${JSON.stringify(f).slice(0, 120)}`);
+      if (typeof f.id !== "string" || !/^\d+-[RS]\d+-\d+$/.test(f.id)) throw new Error(`finding without a stable id: ${JSON.stringify(f).slice(0, 120)}`);
       const instances = Array.isArray(f.instances) ? (f.instances as { file: string; line: number }[]).map((i) => `${i.file}:${i.line}`).join(", ") : "";
       const body = [`**${str(f.class)}**`, "", str(f.why), instances ? `\nInstances: ${instances}` : "", f.fix ? `\nFix: ${str(f.fix)}` : "", f.confirmation ? `\nConfirmation: ${str(f.confirmation)}` : ""].join("\n").trim();
       out.push({ id: f.id, source: `${pass}-reviewer`, title: str(f.class), body });
@@ -65,7 +65,7 @@ export function threadBody(f: ReviewFinding): string {
     "",
     f.body,
     "",
-    `Answer by fixing it, or reply with one line \`Resolution: ${RESOLUTIONS.join("|")}\` and a reason, then resolve the thread.`,
+    `Answer by replying with one line \`Resolution: ${RESOLUTIONS.join("|")}\` and a reason (a fix: \`Resolution: fixed <commit sha>\`), then resolve the thread. A fix alone is not counted: a thread resolved without that line is tallied as resolved-without-reason.`,
   ].join("\n");
 }
 

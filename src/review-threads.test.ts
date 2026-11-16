@@ -11,7 +11,7 @@ const defectVerdict = {
     { id: "1920-R1-2", class: "old defect", severity: "pre-existing", why: "was there", instances: [] },
   ],
 };
-const securityVerdict = { mr: 1920, pass: "security", findings: [{ id: "1920-R1-S1", class: "token in argv", severity: "important", why: "leaks", instances: [] }] };
+const securityVerdict = { mr: 1920, pass: "security", findings: [{ id: "1920-S1-1", class: "token in argv", severity: "important", why: "leaks", instances: [] }] };
 const verifierVerdict = { mr: 7, issues: [], blocking_concerns: ["criterion 2 evidence names a file that does not exist", { text: "object-shaped concern" }], non_blocking_notes: ["nit"] };
 
 describe("parseVerdict", () => {
@@ -21,7 +21,7 @@ describe("parseVerdict", () => {
     expect(f[0]!.body).toContain("src/x.ts:42");
   });
   it("reads security ids and acceptance-verifier concerns, giving the latter a content-hash id", () => {
-    expect(parseVerdict(securityVerdict)[0]!.id).toBe("1920-R1-S1");
+    expect(parseVerdict(securityVerdict)[0]!.id).toBe("1920-S1-1");
     const v = parseVerdict(verifierVerdict);
     expect(v).toHaveLength(2);
     expect(v[0]!.id).toMatch(/^7-V-[0-9a-f]{8}$/);
@@ -64,8 +64,8 @@ describe("posting", () => {
   });
   it("planPosts keys on the hidden marker only", () => {
     const fnd = parseVerdict(securityVerdict);
-    expect(planPosts(fnd, [{ id: "d", notes: [{ body: "1920-R1-S1 mentioned in prose" }] }]).post).toHaveLength(1);
-    expect(findingIdOf({ id: "d", notes: [{ body: threadBody(fnd[0]!) }] })).toBe("1920-R1-S1");
+    expect(planPosts(fnd, [{ id: "d", notes: [{ body: "1920-S1-1 mentioned in prose" }] }]).post).toHaveLength(1);
+    expect(findingIdOf({ id: "d", notes: [{ body: threadBody(fnd[0]!) }] })).toBe("1920-S1-1");
   });
 });
 

@@ -44,6 +44,6 @@ try {
     else for (const line of formatCounts(c, since, until)) console.log(line);
   } else bad("expected a command: plan | post | resolve | count");
 } catch (e) {
-  console.error(`review-threads: GitLab call failed: ${e instanceof Error ? e.message : String(e)}`);
+  console.error(`review-threads: ${e instanceof Error ? e.message : String(e)}`);
   process.exit(1);
 }
