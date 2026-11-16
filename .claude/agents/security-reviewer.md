@@ -1,6 +1,6 @@
 ---
 name: security-reviewer
-description: Independent security review of one merge request (MR) whose diff touches credential handling, child-process spawning, Node launch options or redaction - the launch guards (tools/harvey-tsx, .pnpmfile.mjs, src/cli/sync-stdio.ts), the audited spawn policy (src/secret-spawn-policy.json and its inputs) and the redaction code. Read-only; returns a strict JSON verdict that can block on its own. Runs alongside defect-reviewer, in its own context, whenever review-scope prints securityPass true; same three-round cap.
+description: Independent security review of one merge request (MR) whose diff touches credential handling, child-process spawning, Node launch options or redaction - the launch guards (tools/harvey-tsx, .pnpmfile.mjs, src/cli/sync-stdio.ts), the audited spawn policy (src/secret-spawn-policy.json and its inputs) and the redaction code. Read-only; returns a strict JSON verdict that can block on its own. Runs alongside defect-reviewer, in its own context, whenever review-scope puts the MR at the High risk tier ("tier": "high"); same three-round cap.
 tools: Bash, Read, Glob, Grep
 model: opus
 ---
@@ -15,7 +15,7 @@ Harvey runs on a client's machine with the client's credentials in its environme
 
 ## When you run
 
-The supervisor pipes the MR diff into `tools/harvey-tsx src/cli/review-scope.ts` (`src/review-scope.ts`), run in a checkout of the MR's head sha. The command reads the spawn policy and every changed file from that checkout. It checks each changed file against the blob id the diff's `index` line names, and exits 1 without an answer when they differ. When it prints `"securityPass": true`, you run, with its `matches` list in your brief. The trigger covers:
+The supervisor pipes the MR diff into `tools/harvey-tsx src/cli/review-scope.ts` (`src/review-scope.ts`), run in a checkout of the MR's head sha. The command reads the spawn policy and every changed file from that checkout. It checks each changed file against the blob id the diff's `index` line names, and exits 1 without an answer when they differ. When it prints `"tier": "high"` (GitLab #1921, #1929), you run, with its `paths` and `matches` lists in your brief. Its `securityPass` is the trigger below; the tier adds the CI pipeline, the Sensitive paths, the client report and finding schema, and any changed line of a non-test file the spawn policy names. The trigger covers:
 
 - the launch and redaction guards by path: `tools/harvey-tsx`, `.pnpmfile.mjs`, `src/cli/sync-stdio.ts`, `src/launch-diagnostics.ts`, `src/secret-redact.ts`, `src/secret-argv.ts`, `src/secret-spawn-policy.json`, `src/secret-spawn-guard.test.ts`;
 - every file named as a `path` anywhere in `src/secret-spawn-policy.json` (a call site, an input, a guard, a runtime test);

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -115,6 +115,34 @@ describe("the credential-name rule (GitLab #1927)", () => {
 });
 
 describe("parseUnifiedDiff (GitLab #1920)", () => {
+  it.each(["../../../../etc/hosts", "/etc/hosts", "src/../../outside.ts"])("refuses a diff path outside the repository: %s (!246 review 246-S1-3)", (path) => {
+    expect(() => parseUnifiedDiff([`diff --git a/x b/x`, "index 1111111..2222222 100644", "--- a/x", `+++ b/${path}`, ""].join("\n"))).toThrow(/outside the repository/);
+  });
+
+  it("reads the exact paths of a real git diff with a spaced and a tab-quoted name (GitLab #1933)", () => {
+    const repo = mkdtempSync(join(tmpdir(), "review-paths-"));
+    try {
+      const git = (...args: string[]): string => {
+        const r = spawnSync("git", ["-C", repo, "-c", "user.name=Path fixture", "-c", "user.email=paths@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" });
+        if (r.status !== 0) throw new Error(r.stderr);
+        return r.stdout;
+      };
+      const spaced = "docs x.md";
+      const tabbed = "dir with space/tab\tname.md";
+      git("init", "-q");
+      mkdirSync(join(repo, "dir with space"));
+      for (const path of [spaced, tabbed]) writeFileSync(join(repo, path), "one\n");
+      git("add", ".");
+      git("commit", "-qm", "base");
+      for (const path of [spaced, tabbed]) writeFileSync(join(repo, path), "two\n");
+      const diff = git("diff", "--unified=0");
+      expect(diff).toContain(`+++ b/${spaced}\t`);
+      expect(parseUnifiedDiff(diff).map((f) => [f.path, f.oldPath]).sort()).toEqual([[spaced, undefined], [tabbed, undefined]].sort());
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   it("reads quoted, spaced, renamed and deleted paths, and the head blob id", () => {
     const diff = [
       'diff --git "a/src/x\\tb.ts" "b/src/caf\\303\\251.ts"', "similarity index 90%", 'rename from "src/x\\tb.ts"', 'rename to "src/caf\\303\\251.ts"', "index abc1234..def5678 100644", "@@ -1 +1 @@", "-a", "+b",
@@ -123,10 +151,10 @@ describe("parseUnifiedDiff (GitLab #1920)", () => {
       "diff --git a/link b/link", "new file mode 120000", "index 0000000..4444444", "--- /dev/null", "+++ b/link", "",
     ].join("\n");
     expect(parseUnifiedDiff(diff)).toEqual([
-      { path: "src/café.ts", oldPath: "src/x\tb.ts", lines: ["a", "b"], added: ["b"], removed: ["a"], touched: [1], postImage: "def5678", symlink: false },
-      { path: "src/with space.ts", lines: ["c"], added: ["c"], removed: [], touched: [1], postImage: "2222222", symlink: false },
-      { path: "gone.ts", lines: [], added: [], removed: [], touched: [], symlink: false },
-      { path: "link", lines: [], added: [], removed: [], touched: [], postImage: "4444444", symlink: true },
+      { path: "src/café.ts", oldPath: "src/x\tb.ts", lines: ["a", "b"], added: ["b"], removed: ["a"], postImage: "def5678", symlink: false },
+      { path: "src/with space.ts", lines: ["c"], added: ["c"], removed: [], postImage: "2222222", symlink: false },
+      { path: "gone.ts", lines: [], added: [], removed: [], symlink: false },
+      { path: "link", lines: [], added: [], removed: [], postImage: "4444444", symlink: true },
     ]);
   });
 });
@@ -192,8 +220,13 @@ describe("riskTier (GitLab #1921)", () => {
   );
 
   it("is Low only when every changed path is: one unknown path beside Markdown makes it Medium", () => {
-    expect(tierOf(diffOf("README.md", "+prose") + diffOf("docs/design/x.md", "+prose") + diffOf("CLAUDE.md", "+prose"))).toMatchObject({ tier: "low", reviews: [] });
-    expect(tierOf(diffOf("docs/design/x.md", "+prose") + diffOf("zz-planted/x.cfg", "+a")).tier).toBe("medium");
+    expect(tierOf(diffOf("SESSION.md", "+prose") + diffOf("MODULES.md", "+prose"))).toMatchObject({ tier: "low", reviews: [] });
+    expect(tierOf(diffOf("SESSION.md", "+prose") + diffOf("zz-planted/x.cfg", "+a")).tier).toBe("medium");
+  });
+
+  // Operator ruling on GitLab #1921 (note 4249312881), from !246 review 246-R1-5.
+  it.each(["CLAUDE.md", "AGENTS.md", "README.md", "docs/design/planted.md", "docs/runbooks/planted.md"])("puts a docs-only edit to the Sensitive path %s at Medium", (path) => {
+    expect(tierOf(diffOf(path, "+prose"))).toMatchObject({ tier: "medium", reviews: ["acceptance"], paths: [{ path, reason: expect.stringMatching(/^Markdown on a sensitive path \(`/) }] });
   });
 
   it("keeps Markdown Low when its text reads like a credential, and a code file with the same line High", () => {
@@ -232,7 +265,7 @@ describe("riskTier (GitLab #1921)", () => {
     expect(read("src/findings.ts")).toContain("export function validateFindings(");
     expect(tierOf(diffOf("src/findings.ts", "+const total = 1;"))).toMatchObject({ tier: "high", paths: [{ reason: expect.stringMatching(/^a module the client report renderer loads \(`report-template\/\w+\.mjs`\)$/) }] });
     const planted: TreeReader = {
-      read: (path) => (path === "report-template/zz-planted.mjs" ? 'const { x } = await loadTs("../src/planted-module.ts", import.meta.url);\n' : fsReader.read(path)),
+      read: (path) => (path === "report-template/zz-planted.mjs" ? 'const { x } = await loadTs("../src/planted-module.ts", import.meta.url);\n' : path === "src/planted-module.ts" ? "export const x = 1;\n" : fsReader.read(path)),
       list: (dir) => [...fsReader.list(dir), ...(dir === "report-template" ? ["zz-planted.mjs"] : [])],
     };
     expect(tierWith(tierInputs(planted), diffOf("src/planted-module.ts", "+x")).tier).toBe("high");
@@ -258,7 +291,7 @@ describe("riskTier (GitLab #1921)", () => {
   it("reads a removed `-- ` or added `++ ` line inside a hunk as content, not as a file header", () => {
     const path = "supabase/migrations/20261116000000_planted.sql";
     const diff = [`diff --git a/${path} b/${path}`, "index 1111111..2222222 100644", `--- a/${path}`, `+++ b/${path}`, "@@ -1 +1 @@", "--- a removed SQL comment", "+++ an added line", ""].join("\n");
-    expect(parseUnifiedDiff(diff)).toEqual([{ path, lines: ["-- a removed SQL comment", "++ an added line"], added: ["++ an added line"], removed: ["-- a removed SQL comment"], touched: [1], postImage: "2222222", symlink: false }]);
+    expect(parseUnifiedDiff(diff)).toEqual([{ path, lines: ["-- a removed SQL comment", "++ an added line"], added: ["++ an added line"], removed: ["-- a removed SQL comment"], postImage: "2222222", symlink: false }]);
     expect(tierOf(diff).tier).toBe("high");
   });
 });
@@ -270,11 +303,36 @@ const rewritten = diffOf("src/secret-spawn-policy.json", '-      "reason": "the 
 const CALL_SITE = [...POLICY].find((p) => p.startsWith("src/cli/") && !p.endsWith(".test.ts") && !securityGuardPaths().has(p) && !INPUTS.rendererModules.has(p))!;
 
 describe("narrowed High tier (GitLab #1929, option 3)", () => {
-  it("puts a spawn-policy change that only re-stamps fingerprints at Medium, with the file it re-stamps", () => {
-    expect(tierWith(INPUTS, restamp + diffOf(CALL_SITE, "+const total = a + b;"), checkoutSource)).toMatchObject({
-      tier: "medium",
-      paths: [{ path: "src/secret-spawn-policy.json", tier: "medium", reason: "a spawn-policy re-stamp: only fingerprint values changed" }, { path: CALL_SITE, tier: "medium", reason: "a spawn-policy input whose policy rows changed only their fingerprints" }],
+  it("puts a spawn-policy change that only re-stamps fingerprints at Medium when no file it names changed", () => {
+    expect(tierOf(restamp)).toMatchObject({ tier: "medium", paths: [{ path: "src/secret-spawn-policy.json", reason: "a spawn-policy re-stamp: only fingerprint values changed, and no file the policy names" }] });
+    expect(tierOf(restamp + diffOf("src/planted.test.ts", '+spawn("node", ["x"]);')).tier).toBe("medium");
+  });
+
+  // !246 review 246-S1-1, failing closed: any changed line of a non-test file the policy names is High.
+  it("keeps any change to a non-test file the spawn policy names High, re-stamp or not", () => {
+    expect(tierWith(INPUTS, restamp + diffOf(CALL_SITE, "+// a comment"), checkoutSource)).toMatchObject({
+      tier: "high",
+      paths: [{ path: "src/secret-spawn-policy.json", tier: "high" }, { path: CALL_SITE, tier: "high", reason: "security pass: an input of an audited child-process policy row" }],
     });
+  });
+
+  const lineEdit = (path: string, find: string, replace: (line: string) => string): string => {
+    const lines = read(path).split("\n");
+    const n = lines.findIndex((l) => l.includes(find)) + 1;
+    expect(n, `${path}: ${find}`).toBeGreaterThan(0);
+    return [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, `@@ -${n} +${n} @@`, `-${lines[n - 1]}`, `+${replace(lines[n - 1]!)}`, ""].join("\n");
+  };
+  it.each([
+    ["src/lighthouse.ts", ': ["run", "start", "--", "-p", String(port)]', (l: string) => l.replace("String(port)]", 'String(port), process.env.SUPABASE_DB_URL ?? ""]')],
+    ["src/cli/validate-acceptance.ts", '"issue", "view", String(issue), ...where,', (l: string) => l.replace("...where,", '...where, process.env.GITLAB_HOST ?? "",')],
+    ["src/history-publication-inspection.ts", "const env = { PATH: process.env.PATH", (l: string) => l.replace("const env = { PATH:", "const env = { ...process.env, PATH:")],
+    ["src/history-publication-inspection.ts", 'version = (await run(pin.path, ["version"]', (l: string) => l.replace('["version"]', '["version", dir]')],
+    ["src/fix/execute.ts", 'await execFileAsync("git", ["-C", cwd, ...args]', (l: string) => l.replace("...args]", '...args, process.env.GIT_DIR ?? ""]')],
+  ])("keeps the !246 review's repro in %s High, with and without a policy re-stamp", (path, find, replace) => {
+    expect(POLICY.has(path), path).toBe(true);
+    const edit = lineEdit(path, find, replace);
+    expect(tierWith(INPUTS, edit, checkoutSource).tier).toBe("high");
+    expect(tierWith(INPUTS, restamp + edit, checkoutSource)).toMatchObject({ tier: "high", paths: [{ tier: "high" }, { path, tier: "high" }] });
   });
 
   it("keeps any other spawn-policy change High, and the files the policy names with it", () => {
@@ -297,19 +355,15 @@ describe("narrowed High tier (GitLab #1929, option 3)", () => {
     expect(tierOf(diffOf("src/scan/unlisted-file.ts", `-${splinterLines[n - 1]}`))).toMatchObject({ tier: "high", paths: [{ reason: "security pass: changes a use of `assertNoSecretInArgv` (`src/secret-argv.ts`)" }] });
   });
 
-  it("keeps a re-stamped argv change High when it sits in a function that spawns", () => {
+  it("keeps a re-stamped argv change High", () => {
     const n = lineOf("const argv = [conninfo, ");
     const old = splinterLines[n - 1]!;
     const result = tierWith(INPUTS, restamp + at(n, `-${old}`, `+${old.replace("[conninfo, ", "[connectionString, ")}`), checkoutSource);
-    expect(result).toMatchObject({ tier: "high", paths: [{}, { path: SPLINTER, reason: "security pass: an input of an audited child-process policy row" }] });
-  });
-
-  it("still demotes a re-stamped change outside every spawning or guard-calling function", () => {
-    expect(tierWith(INPUTS, restamp + at(1, `-${splinterLines[0]}`, `+${splinterLines[0]} `), checkoutSource)).toMatchObject({ tier: "medium" });
+    expect(result).toMatchObject({ tier: "high", paths: [{}, { path: SPLINTER, tier: "high" }] });
   });
 
   it("keeps a re-stamped file's own spawn line High", () => {
-    expect(tierWith(INPUTS, restamp + diffOf(CALL_SITE, '+const r = spawnSync("git", ["log"]);'), checkoutSource)).toMatchObject({ tier: "high", paths: [{}, { path: CALL_SITE, reason: "security pass: changes a child-process call" }] });
+    expect(tierWith(INPUTS, restamp + diffOf(CALL_SITE, '+const r = spawnSync("git", ["log"]);'), checkoutSource)).toMatchObject({ tier: "high", paths: [{}, { path: CALL_SITE, tier: "high" }] });
   });
 
   it.each([
@@ -337,7 +391,23 @@ describe("narrowed High tier (GitLab #1929, option 3)", () => {
     for (const path of ["src/findings-boundary.ts", "src/audit-completeness.ts"]) {
       expect(tierOf(diffOf(path, "+const total = 1;")), path).toMatchObject({ tier: "high", operatorSignoff: "required", operatorSignoffReasons: [{ path, reason: expect.stringContaining(" via src/") }] });
     }
-    expect([...INPUTS.rendererModules.keys()].filter((p) => /^src\/(?:scan|detectors|pentest)\//.test(p) && INPUTS.rendererModules.get(p)!.includes(" via "))).toEqual([]);
+  });
+
+  // !246 review 246-R1-4: a type-position import() (findings.ts types `conservation` from it) and a
+  // helper under src/scan that sets a client-visible CWE are both in; finding producers are not.
+  it.each([
+    ["src/conservation-ledger.ts", "via src/findings.ts"],
+    ["src/scan/supabase-advisor-cwe.ts", "via src/cwe-map.ts"],
+  ])("reaches %s through the renderer's imports, with sign-off required", (path, via) => {
+    expect(INPUTS.rendererModules.get(path)).toContain(via);
+    expect(tierOf(diffOf(path, "+const total = 1;"))).toMatchObject({ tier: "high", operatorSignoff: "required", operatorSignoffReasons: [{ path }] });
+  });
+
+  it("stops at finding producers, which reach the document only through validateFindings", () => {
+    for (const producer of ["src/scan/semgrep.ts", "src/scan/dependencies.ts"]) {
+      expect(read(producer), producer).toMatch(/\)\s*:\s*(?:Promise<\s*)?(?:readonly\s+)?Finding\[\]/);
+      expect(INPUTS.rendererModules.has(producer), producer).toBe(false);
+    }
   });
 
   it("puts an approved-wording edit of the doctrine baseline at Medium, the path src/doctrine.ts names", () => {
@@ -438,29 +508,36 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     writeFileSync(file, JSON.stringify({ pass, reviewed_head_sha: sha, verdict: "clean" }));
     return file;
   };
-  const gate = (diff: string, ...files: string[]) => cli(diff, "gate", "--head", head, ...files.flatMap((f) => ["--verdict", f]));
+  // The gate diffs HEAD against --main itself (!246 review 246-R1-1); HEAD~1 gives it a real one-commit MR.
+  const parent = spawnSync("git", ["rev-parse", "HEAD~1"], { cwd: ROOT, encoding: "utf8" }).stdout.trim();
+  const fullDiff = spawnSync("git", ["diff", "--unified=0", `${parent}...${head}`], { cwd: ROOT, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 }).stdout;
+  const gate = (input: string, ...files: string[]) => cli(input, "gate", "--head", head, "--main", parent, ...files.flatMap((f) => ["--verdict", f]));
   const highDiff = headDiffOf("src/secret-redact.ts", "+x");
 
-  it("passes a High MR only when all four reviews name its head, and records each", () => {
-    const run = gate(highDiff, verdict("defect"), verdict("security"), verdict("acceptance"), verdict("operator"));
-    expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(run.stdout)).toMatchObject({ head_sha: head, tier: "high", reviews_required: ["defect", "security", "acceptance", "operator"], operatorSignoff: "required", operatorSignoffReasons: [{ path: "src/secret-redact.ts" }], missing: [], ok: true, reviews: [{ pass: "defect", binding: "exact", verdict: "clean" }, {}, {}, {}] });
+  it("computes the MR's full diff itself, and refuses a narrowed diff piped in", () => {
+    for (const narrowed of [highDiff, headDiffOf("MODULES.md", "+prose")]) {
+      const run = gate(narrowed);
+      expect(run.status).toBe(1);
+      expect(run.stdout).toBe("");
+      expect(run.stderr).toContain("is not the MR's full diff");
+    }
+    const own = gate("");
+    expect(own.stderr).not.toContain("not the MR's full diff");
+    expect(JSON.parse(gate(fullDiff).stdout)).toEqual(JSON.parse(own.stdout));
   });
 
-  it("refuses, and still prints the record, when a review is missing or names another head", () => {
-    const run = gate(highDiff, verdict("defect"), verdict("security"), verdict("acceptance", "0".repeat(40)));
-    expect(run.status).toBe(1);
-    expect(JSON.parse(run.stdout)).toMatchObject({ ok: false, missing: ["acceptance", "operator"], reviews: [{}, {}, { pass: "acceptance", binding: "stale" }] });
-  });
-
-  it("requires no review for a Low MR", () => {
-    const run = gate(headDiffOf("MODULES.md", "+prose"));
-    expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(run.stdout)).toMatchObject({ tier: "low", reviews_required: [], ok: true });
+  it("passes only when every review the tier requires names the head, and records each", () => {
+    const required = (JSON.parse(gate("").stdout) as { reviews_required: string[] }).reviews_required;
+    const all = gate("", ...required.map((pass) => verdict(pass)));
+    expect(all.status, all.stderr).toBe(0);
+    expect(JSON.parse(all.stdout)).toMatchObject({ head_sha: head, missing: [], ok: true, reviews: required.map((pass) => ({ pass, binding: "exact", verdict: "clean" })) });
+    const stale = gate("", ...required.slice(1).map((pass) => verdict(pass)), verdict("acceptance", "0".repeat(40)));
+    expect(JSON.parse(stale.stdout)).toMatchObject({ ok: required.length === 0, reviews: expect.arrayContaining([expect.objectContaining({ pass: "acceptance", binding: "stale" })]) });
+    expect(stale.status).toBe(required.length === 0 ? 0 : 1);
   });
 
   it("refuses to gate a checkout that is not --head, and a flag the mode does not read", () => {
-    const run = cli(highDiff, "gate", "--head", "f".repeat(40));
+    const run = cli("", "gate", "--head", "f".repeat(40));
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("this checkout is at");
     expect(cli(highDiff, "--head", head).status).toBe(2);

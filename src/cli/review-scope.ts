@@ -16,8 +16,9 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     Also `operatorSignoff` (required or not-required) and the paths that require it. Exit 0 whatever
 //     the tier: the answer is the JSON.
 //
-//   git diff --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> [--main <ref>] [--verdict <file>]...
-//     The check before merge, and the record for the sweep ledger. `operatorSignoff` says whether the
+//   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> [--main <ref>] [--verdict <file>]...
+//     The check before merge, and the record for the sweep ledger. It computes the MR's diff itself
+//     (`git diff --unified=0 $(git merge-base <main> <head>)...<head>`) and refuses a piped diff that differs. `operatorSignoff` says whether the
 //     operator's sign-off is required, and `operatorSignoffReasons` which paths require it. Each --verdict
 //     is a reviewer's JSON (`pass`, `reviewed_head_sha`); the operator's sign-off is recorded the same way, as
 //     `{"pass": "operator", "reviewed_head_sha": "<sha>", "sign_off": "<their words>"}`. Prints the
@@ -63,9 +64,8 @@ const agentCount = (reviews: readonly Review[]): number => reviews.filter((r) =>
 // The defect and security reviews run side by side; the acceptance verifier runs after them.
 const peakAgents = (reviews: readonly Review[]): number => Math.max(reviews.filter((r) => r === "defect" || r === "security").length, reviews.includes("acceptance") ? 1 : 0);
 
-/** Tier and security trigger for a diff on stdin, read against this checkout after checking it is the diff's head. */
-function checkoutAnswer() {
-  const diff = readFileSync(0, "utf8");
+/** Tier and security trigger for a diff, read against this checkout after checking it is the diff's head. */
+function checkoutAnswer(diff: string) {
   if (!diff.trim()) throw new Error("review-scope: empty diff on stdin; pipe `git diff --unified=0 <base>...<head>` into it");
   const files = parseUnifiedDiff(diff);
   const sources = new Map<FileDiff, string>();
@@ -113,7 +113,17 @@ function gate() {
   if (!REF.test(main)) usage(`--main is not a ref name: "${main}"`);
   const checkout = git(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (checkout !== head) throw new Error(`review-scope: this checkout is at ${checkout ?? "an unreadable HEAD"}, not --head ${head}`);
-  const result = checkoutAnswer();
+  // !246 review 246-R1-1: the gate computes the MR's full diff itself. A caller's pathspec-narrowed or
+  // incremental diff would set a lower tier than the MR's, so a piped diff must be byte-equal to it.
+  const base = git(["merge-base", main, head])?.trim();
+  if (!base) throw new Error(`review-scope: no merge base of ${main} and ${head}`);
+  const diff = git(["diff", "--unified=0", `${base}...${head}`]);
+  if (diff === undefined) throw new Error(`review-scope: git diff ${base}...${head} failed`);
+  if (!process.stdin.isTTY) {
+    const piped = readFileSync(0, "utf8");
+    if (piped !== "" && piped !== diff) throw new Error(`review-scope: the diff on stdin is not the MR's full diff (git diff --unified=0 ${base}...${head}); the gate computes it, so pipe nothing`);
+  }
+  const result = checkoutAnswer(diff);
   const reviews = verdictValues().map((file) => {
     const verdict = JSON.parse(readFileSync(file, "utf8")) as { pass?: unknown; reviewed_head_sha?: unknown; verdict?: unknown };
     const pass = typeof verdict.pass === "string" ? verdict.pass : "";
@@ -169,7 +179,7 @@ try {
   if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries(securityGuardPaths()), null, 2));
   else if (mode === "gate") gate();
   else if (mode === "history") history();
-  else console.log(JSON.stringify(checkoutAnswer(), null, 2));
+  else console.log(JSON.stringify(checkoutAnswer(readFileSync(0, "utf8")), null, 2));
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
