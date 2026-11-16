@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
+import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
 import { blobId, parseUnifiedDiff, policyPaths, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TreeReader } from "./review-scope.js";
 
@@ -170,7 +171,7 @@ describe("the review CLI is the trigger the profiles name (GitLab #1920)", () =>
 // GitLab #1921: the risk tier, read from the same tree the CLI reads.
 const fsReader: TreeReader = {
   read: (path) => (existsSync(join(ROOT, path)) ? read(path) : undefined),
-  list: (dir) => readdirSync(join(ROOT, dir)),
+  list: (dir) => readNamesSafe(join(ROOT, dir)),
 };
 const INPUTS = tierInputs(fsReader);
 const tierWith = (inputs: ReturnType<typeof tierInputs>, diff: string) => {

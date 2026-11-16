@@ -1,8 +1,9 @@
 import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { readNamesSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
 import { blobId, parseUnifiedDiff, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, TIER_REVIEWS, type Binding, type FileDiff, type Git, type Review, type Tier, type TreeReader } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
@@ -87,7 +88,7 @@ function checkoutAnswer() {
         return undefined;
       }
     },
-    list: (dir) => readdirSync(join(ROOT, dir)),
+    list: (dir) => readNamesSafe(join(ROOT, dir)),
   };
   return answer(files, reader, (file) => sources.get(file));
 }
