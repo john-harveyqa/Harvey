@@ -6,9 +6,10 @@ a comment. Issue autoclose is disabled project-wide, and pre-migration `#N` numb
 numbers, so a keyword can close an unrelated GitLab issue. Refer to issues as `refs #N`, using the
 GitLab iid. The supervisor closes issues explicitly after an independent acceptance check.
 
-ACCEPTANCE CHECK: none runs on GitLab yet. `ci/gitlab/migration-map.json` marks `acceptance.yml`
-as blocked (the GitLab adapter is tracked in #1385), and `pnpm validate-acceptance` still reads
-GitHub APIs: do NOT run it. The grammar below is a convention read by the independent acceptance
+ACCEPTANCE CHECK: no issue-acceptance check runs on GitLab yet (the delivery jobs that check the
+report PDF are a different thing). `ci/gitlab/migration-map.json` marks `acceptance.yml` as blocked
+(the GitLab adapter is tracked in #1385), and `pnpm validate-acceptance` still calls `gh`: do NOT
+run it. The grammar below is a convention read by the independent acceptance
 verifier, not by CI.
 
 DISPOSITIONS: one line per criterion the issue states, numbered positionally by the bullets of its
@@ -35,7 +36,15 @@ as a comment, the ACCEPTANCE line does not. Post the question, not the ACCEPTANC
 criterion is never mapped twice.
 -->
 
+RISK AND REVERT: say what the change can break and who would notice (a client report, a gate, a
+scan's scope, a credential path), and how to undo it: normally `git revert -m 1 <merge sha>`, plus
+anything a revert leaves behind (a regenerated artifact, a project setting, an issue note).
+
 ## What changed
+
+## Risk
+
+## How to revert
 
 ## Verification
 
