@@ -1,6 +1,6 @@
 import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readNamesSafe, statSafe } from "../fs-walk.js";
@@ -70,7 +70,7 @@ const agentCount = (reviews: readonly Review[]): number => reviews.filter((r) =>
 const peakAgents = (reviews: readonly Review[]): number => Math.max(reviews.filter((r) => r === "defect" || r === "security").length, reviews.includes("acceptance") ? 1 : 0);
 
 /** Tier and security trigger for a diff, read against this checkout after checking it is the diff's head. */
-function checkoutAnswer(diff: string, root: string = ROOT) {
+function checkoutAnswer(diff: string) {
   if (!diff.trim()) throw new Error("review-scope: empty diff on stdin; pipe `git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head>` into it");
   const files = parseUnifiedDiff(diff);
   const sources = new Map<FileDiff, string>();
@@ -79,7 +79,7 @@ function checkoutAnswer(diff: string, root: string = ROOT) {
     if (!file.postImage || file.symlink) continue;
     let bytes: Buffer;
     try {
-      bytes = readFileSync(join(root, file.path));
+      bytes = readFileSync(join(ROOT, file.path));
     } catch {
       notHead.push(`${file.path} (missing)`);
       continue;
@@ -91,14 +91,28 @@ function checkoutAnswer(diff: string, root: string = ROOT) {
   const reader: TreeReader = {
     read: (path) => {
       try {
-        return readFileSync(join(root, path), "utf8");
+        return readFileSync(join(ROOT, path), "utf8");
       } catch {
         return undefined;
       }
     },
-    list: (dir) => readNamesSafe(join(root, dir)),
+    list: (dir) => readNamesSafe(join(ROOT, dir)),
   };
   return answer(files, reader, (file) => sources.get(file));
+}
+
+/** Read files of one commit, not of a working tree that may differ from it. */
+function commitReader(gitFn: Git, sha: string): TreeReader {
+  return {
+    read: (path) => gitFn(["show", `${sha}:${path}`]),
+    list: (dir) => (gitFn(["ls-tree", "--name-only", `${sha}:${dir}`]) ?? "").split("\n").filter(Boolean),
+  };
+}
+
+/** Tier and security trigger for a diff, every input read from the commit `sha`. */
+function commitAnswer(diff: string, gitFn: Git, sha: string) {
+  const reader = commitReader(gitFn, sha);
+  return answer(parseUnifiedDiff(diff), reader, (file) => (file.postImage && !file.symlink ? reader.read(file.path) : undefined));
 }
 
 function answer(files: FileDiff[], reader: TreeReader, headSource: (file: FileDiff) => string | undefined) {
@@ -127,6 +141,10 @@ function gate() {
   const root = resolve(arg("--repo") ?? ROOT);
   if (!statSafe(root)?.isDirectory()) usage(`--repo is not a directory: ${root}`);
   const repoGit = gitIn(root);
+  // !246 review 246-S3-1: a directory inside a repository answers git with the outer repository, and
+  // its own files would never be read; refuse it rather than gate the wrong tree.
+  const top = repoGit(["rev-parse", "--show-toplevel"])?.trim();
+  if (!top || realpathSync(top) !== realpathSync(root)) throw new Error(`review-scope: --repo ${root} is not the top of its repository (${top ?? "no repository"}); gate the repository's root`);
   const checkout = repoGit(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (checkout !== head) throw new Error(`review-scope: this checkout is at ${checkout ?? "an unreadable HEAD"}, not --head ${head}`);
   // !246 review 246-R1-1: the gate computes the MR's full diff itself. A caller's pathspec-narrowed or
@@ -140,7 +158,9 @@ function gate() {
     const piped = readFileSync(0, "utf8");
     if (piped !== "" && piped !== diff) throw new Error(`review-scope: the diff on stdin is not the MR's full diff (git diff --text --no-ext-diff --no-textconv --unified=0 ${base}...${head}); the gate computes it, so pipe nothing`);
   }
-  const result = checkoutAnswer(diff, root);
+  // !246 review 246-S3-1: every tier input (the spawn policy, CLAUDE.md, the renderer, the guards and
+  // each changed file) is read from the head commit, so an uncommitted edit changes nothing.
+  const result = commitAnswer(diff, repoGit, head);
   const reviews = verdictValues().map((file) => {
     const verdict = JSON.parse(readFileSync(file, "utf8")) as { pass?: unknown; reviewed_head_sha?: unknown; verdict?: unknown };
     const pass = typeof verdict.pass === "string" ? verdict.pass : "";
@@ -169,12 +189,7 @@ function history() {
     const [merge, subject] = line.split("\t") as [string, string];
     const diff = git([...DIFF, `${merge}^1`, merge]);
     if (diff === undefined) throw new Error(`review-scope: git diff of ${merge} failed`);
-    const reader: TreeReader = {
-      read: (path) => git(["show", `${merge}:${path}`]),
-      list: (dir) => (git(["ls-tree", "--name-only", `${merge}:${dir}`]) ?? "").split("\n").filter(Boolean),
-    };
-    const files = parseUnifiedDiff(diff);
-    const result = answer(files, reader, (file) => (file.postImage && !file.symlink ? reader.read(file.path) : undefined));
+    const result = commitAnswer(diff, git, merge);
     return { merge, subject, tier: result.tier, reviews: result.reviews, operatorSignoff: result.operatorSignoff, securityPass: result.securityPass, reasons: result.paths.filter((p) => p.tier === result.tier).map((p) => `${p.path}: ${p.reason}`) };
   });
   const tiers: Record<Tier, number> = { low: 0, medium: 0, high: 0 };

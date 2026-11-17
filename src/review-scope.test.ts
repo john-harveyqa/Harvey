@@ -415,27 +415,35 @@ describe("narrowed High tier (GitLab #1929, option 3)", () => {
     expect(tierOf(diffOf("src/scan/supabase-advisor-cwe.ts", "+const total = 1;"))).toMatchObject({ tier: "high", operatorSignoff: "required", operatorSignoffReasons: [{ path: "src/scan/supabase-advisor-cwe.ts" }] });
   });
 
-  it("leaves out modules no renderer binding reaches: conservation-ledger.ts is named only by a type validateFindings does not use", () => {
+  // !246 review 246-R3-1: the renderer imports no types, yet renders the document the schema types.
+  it("seeds the walk from the schema's FindingsDocument and Finding, so conservation-ledger.ts needs sign-off", () => {
     expect(read("src/findings.ts")).toContain('typeof import("./conservation-ledger.js").conservationLedger');
-    expect(INPUTS.rendererModules.has("src/conservation-ledger.ts")).toBe(false);
+    expect(INPUTS.rendererModules.get("src/conservation-ledger.ts")).toBe("report-template/render.mjs via src/findings.ts");
+    expect(tierWith(INPUTS, diffOf("src/conservation-ledger.ts", "+const total = 1;"), checkoutSource)).toMatchObject({ tier: "high", operatorSignoff: "required", operatorSignoffReasons: [{ path: "src/conservation-ledger.ts" }] });
+  });
+
+  it("leaves process and filesystem infrastructure out of the walk", () => {
     for (const infrastructure of ["src/process-group-cpu.ts", "src/guard-mutation-process.ts", "src/fs-walk.ts", "src/scan/scan-scope.ts"]) {
       expect(INPUTS.rendererModules.has(infrastructure), infrastructure).toBe(false);
     }
     expect(tierWith(INPUTS, diffOf("src/process-group-cpu.ts", "+// a comment"), checkoutSource)).toMatchObject({ operatorSignoff: "not-required" });
   });
 
-  it("treats a spawn-policy path the renderer loads as a leaf: High by the policy, no sign-off", () => {
-    const leaf = "src/scan/built-bundle-secrets.ts";
-    expect(read("report-template/sections.mjs")).toContain(`loadTs("../${leaf}"`);
-    expect(POLICY.has(leaf)).toBe(true);
-    expect(INPUTS.rendererModules.has(leaf)).toBe(false);
-    expect(tierWith(INPUTS, diffOf(leaf, "+// a comment"), checkoutSource)).toMatchObject({ tier: "high", operatorSignoff: "not-required" });
+  // !246 review 246-R3-2: a spawn-policy path is a leaf only when the walk reaches it through src/; one
+  // the renderer loads itself is rendered (sections.mjs renders BUILT_BUNDLE_SCAN_LIMITS).
+  it("keeps a spawn-policy path the renderer loads directly in the walk, with sign-off required", () => {
+    const loaded = "src/scan/built-bundle-secrets.ts";
+    expect(read("report-template/sections.mjs")).toContain(`loadTs("../${loaded}"`);
+    expect(POLICY.has(loaded)).toBe(true);
+    expect(INPUTS.rendererModules.get(loaded)).toBe("report-template/sections.mjs");
+    expect(tierWith(INPUTS, diffOf(loaded, "+// a comment"), checkoutSource)).toMatchObject({ tier: "high", operatorSignoff: "required", operatorSignoffReasons: [{ path: loaded }] });
   });
 
   it("reaches a symbol through a type-position import(), and only the symbols a reached declaration uses", () => {
     const files: Record<string, string> = {
       "report-template/zz.mjs": 'const { render } = await loadTs("../src/zz-a.ts", import.meta.url);\n',
-      "src/zz-a.ts": 'import { used, unused } from "./zz-b.js";\nimport { LABEL } from "./scan/zz-producer.js";\nexport function render(x: ReturnType<typeof import("./zz-c.js").shape>) { return used(x) && LABEL; }\nexport function other() { return unused(); }\n',
+      "src/zz-a.ts": 'import { used, unused } from "./zz-b.js";\nimport { helper } from "./zz-e.js";\nimport { serveCommand } from "./lighthouse.js";\nimport { LABEL } from "./scan/zz-producer.js";\nexport function render(x: ReturnType<typeof import("./zz-c.js").shape>) { return used(x) && LABEL && serveCommand; }\nexport function other() { return unused() + helper; }\n',
+      "src/zz-e.ts": "export const helper = 1;\n",
       "src/zz-b.ts": 'export const used = (x: unknown) => x;\nexport const unused = () => 1;\n',
       "src/zz-c.ts": "export function shape() { return 1; }\n",
       "src/zz-d.ts": "export const never = 1;\n",
@@ -443,7 +451,10 @@ describe("narrowed High tier (GitLab #1929, option 3)", () => {
     };
     const reader: TreeReader = { read: (path) => files[path] ?? fsReader.read(path), list: (d) => (d === "report-template" ? ["zz.mjs"] : fsReader.list(d)) };
     const walked = tierInputs(reader).rendererModules;
-    // zz-producer.ts declares a function returning Finding[]: a finding producer, which the walk does not enter.
+    // zz-e.ts is imported, but only by other(), which nothing the renderer uses reaches. zz-producer.ts
+    // declares a function returning Finding[], a finding producer the walk does not enter. lighthouse.ts is
+    // a spawn-policy path reached through src/: a leaf, High by the policy rule, with no sign-off.
+    expect(POLICY.has("src/lighthouse.ts")).toBe(true);
     expect([...walked.keys()].sort()).toEqual(["src/zz-a.ts", "src/zz-b.ts", "src/zz-c.ts"]);
     expect(walked.get("src/zz-c.ts")).toBe("report-template/zz.mjs via src/zz-a.ts");
   });
@@ -650,6 +661,37 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     const forgotten = cli("", "gate", "--repo", repo, "--head", low, "--main", base);
     expect(forgotten.status).toBe(2);
     expect(forgotten.stderr).toContain("gate needs --closes");
+  });
+
+  // !246 review 246-S3-1: every tier input comes from the head commit, and only a repository's top is gated.
+  it("reads the spawn policy from the head commit, not from an edited working tree", () => {
+    const named = commit({ "src/lighthouse.ts": "export const x = 1;\n" });
+    expect(POLICY.has("src/lighthouse.ts")).toBe(true);
+    const policy = join(repo, "src/secret-spawn-policy.json");
+    const committed = readFileSync(policy, "utf8");
+    try {
+      git("checkout", "-q", "--detach", named);
+      writeFileSync(policy, committed.replaceAll('"src/lighthouse.ts"', '"src/not-lighthouse.ts"'));
+      const run = cli("", "gate", "--repo", repo, "--head", named, "--main", base, "--closes", "none");
+      expect(run.status).toBe(1);
+      expect(record(run)).toMatchObject({ tier: "high", paths: [{ path: "src/lighthouse.ts", tier: "high", reason: "security pass: an input of an audited child-process policy row" }] });
+    } finally {
+      writeFileSync(policy, committed);
+    }
+  });
+
+  it("refuses a --repo that is a directory inside a repository, not its top", () => {
+    const nested = join(repo, "nested");
+    mkdirSync(nested, { recursive: true });
+    try {
+      git("checkout", "-q", "--detach", high);
+      const run = cli("", "gate", "--repo", nested, "--head", high, "--main", base, "--closes", "none", ...["defect", "security", "acceptance"].flatMap((pass) => ["--verdict", verdict(pass, high)]));
+      expect(run.status).toBe(1);
+      expect(run.stdout).toBe("");
+      expect(run.stderr).toContain("is not the top of its repository");
+    } finally {
+      rmSync(nested, { recursive: true, force: true });
+    }
   });
 
   it("says when the merge request changes nothing, instead of blaming an empty pipe", () => {

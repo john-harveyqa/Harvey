@@ -290,6 +290,7 @@ function sensitivePathInputs(claudeMd: string): Pick<TierInputs, "sensitive" | "
 // Names are matched by identifier text, so a local that shadows a top-level name over-includes: the
 // walk is an upper bound on what the renderer reaches, never a lower one.
 const PRODUCER_DIRECTORY = /^src\/(?:scan|detectors|pentest)\//;
+const FINDING_SCHEMA = "src/findings.ts";
 const FINDING_PRODUCER = /\)\s*:\s*(?:Promise<\s*)?(?:readonly\s+)?Finding\[\]/;
 
 type Wanted = { module: string; name: string };
@@ -422,6 +423,11 @@ function rendererModules(reader: TreeReader, spawnPolicyPaths: ReadonlySet<strin
     const loader = `report-template/${name}`;
     for (const seed of rendererSeeds(loader, reader.read(loader) ?? "")) queue.push({ ...seed, via: loader });
   }
+  // !246 review 246-R3-1: the renderer, being JavaScript, imports no types, yet it renders the document
+  // the finding schema's types describe (`conservation` is typed from src/conservation-ledger.ts). So the
+  // schema's document and finding declarations are seeds too, through whichever file loads the schema.
+  const schemaLoader = queue.find((seed) => seed.module === FINDING_SCHEMA)?.via;
+  if (schemaLoader) for (const name of ["FindingsDocument", "Finding"]) queue.push({ module: FINDING_SCHEMA, name, via: schemaLoader });
   if (queue.length === 0) throw new Error("review-scope: no report-template/*.mjs file loads a src/ module; the renderer moved or the tree is unreadable");
   const reachNode = (module: string, node: ts.Node, shape: ModuleShape): void => {
     const { names, imported } = mentions(module, node);
@@ -439,7 +445,8 @@ function rendererModules(reader: TreeReader, spawnPolicyPaths: ReadonlySet<strin
     done.add(key);
     const shape = shapeOf(module);
     if (!shape || (PRODUCER_DIRECTORY.test(module) && FINDING_PRODUCER.test(reader.read(module)!) && !via.startsWith("report-template/"))) continue;
-    if (spawnPolicyPaths.has(module) && !isTestSource(module)) continue;
+    // A module the renderer loads itself is rendered even when the policy names it (246-R3-2).
+    if (spawnPolicyPaths.has(module) && !isTestSource(module) && !via.startsWith("report-template/")) continue;
     if (!modules.has(module)) {
       modules.set(module, via.startsWith("report-template/") ? via : `${modules.get(via)?.split(" via ")[0] ?? via} via ${via}`);
       for (const statement of shape.sideEffects) reachNode(module, statement, shape);
