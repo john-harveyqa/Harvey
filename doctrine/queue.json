@@ -1914,5 +1914,20 @@
     "approvedAt": "2026-11-17",
     "appliedAt": "2026-11-17",
     "appliedHash": "d9f4156886c6484e79290afbac9167f3290416087bb83fa3f98da3a3e82cc793"
+  },
+  {
+    "id": "DD-0123",
+    "file": "CLAUDE.md",
+    "anchor": "",
+    "recommended": "",
+    "claim": "adopted existing content as the approved baseline: GitLab #1921 criterion 5: 'F1' risk-tier reviewers bullet (operator-approved exact text 2026-11-16, #1921 note 4249825269 and approval note 4250556752)",
+    "provenance": "MEASURED 2026-11-17 — sha256 of CLAUDE.md as committed",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-17",
+    "status": "adopted",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-17",
+    "appliedAt": "2026-11-17",
+    "appliedHash": "f497d31724f3c7dc0ac99ba20c63488e55ee07a8d2c3eb431bdb35a4ce8fa2f2"
   }
 ]
