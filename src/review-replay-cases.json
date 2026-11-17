@@ -150,7 +150,16 @@
           "class": "round-trip tests call buildM3PassArtifact/buildM6PassArtifact and a hand-copied writeFileSync, never the CLI entry points, so they pass with all three src/cli wiring files reverted (the #1407 class the verifier profile cites; GitHub #1407 is GitLab #839)"
         }
       ],
-      "known": [],
+      "known": [
+        {
+          "file": "src/cli/m6-agreement.ts",
+          "note": "Real, and still on main: --target is written unresolved, so findFreshPass (src/audit-pass-artifact.ts:108) never accepts a relative target that run-audit resolves (src/cli/run-audit.ts:280). Found by the 2026-11-16 replay run of this case and filed as GitLab #1935."
+        },
+        {
+          "file": "docs/design/coverage-guard-status.md",
+          "note": "Criterion 6 judged partial because no CLAUDE.md relay is visible. The replay gives no pull-request body (GitHub PR #1381's body is not retrievable), so on the evidence supplied a partial is the correct reading, not a false report. The 2026-07-27 verifier, which had the PR, did not flag it."
+        }
+      ],
       "citedAs": [
         "#1407"
       ],
@@ -176,8 +185,12 @@
       "expected": [],
       "known": [],
       "citedAs": [],
-      "provenance": "Clean since 2026-10-27: 11 of its 12 added lines in src/process-group-signal.test.ts are still blamed to it on main (2026-11-16); the twelfth moved in 99659b734, a helper extraction (zombieGroup to src/cli/process-group-zombie-test-support.ts), not a fix. No issue names the commit or the file other than #1560 itself.",
-      "baseline": null
+      "provenance": "Clean since 2026-10-27: 11 of its 12 added lines in src/process-group-signal.test.ts are still blamed to it on main (2026-11-16); the twelfth moved in 99659b734, a helper extraction (zombieGroup to src/cli/process-group-zombie-test-support.ts), not a fix. No issue names the commit or the file other than #1560 itself. Also a negative for the acceptance verifier: an independent verifier recorded both #1560 criteria met on 2026-10-27 (the closing note on #1560: criterion 1 at src/process-group-signal.test.ts:10-12, criterion 2 by a revert that failed 3 of 3), and the change is the whole of !83.",
+      "baseline": null,
+      "intent": "GitLab #1560 as filed, title '[tests] process-group-signal afterEach cleanup throws EPERM on a darwin zombie-only group it is still reaping'. Its description, verbatim (the GitLab copy also carries the closing verdict, which is withheld here):\n\n## Problem (MEASURED 2026-10-26)\n`src/process-group-signal.test.ts:8-12` cleans up spawned group leaders in `afterEach` with `process.kill(-pid, \"SIGKILL\")`, tolerating only `ESRCH`. On darwin, a group whose only remaining members are zombies answers **`EPERM`**. That is exactly the behaviour the \"darwin zombie-only groups answer EPERM\" test exercises (#1333/#1389). So when the group is still being reaped at cleanup time, the hook throws `Error: kill EPERM` and fails the test, even though the test body passed.\n\nObserved in a full local `pnpm verify` at peak load 9.08x cores. Log: `~/.cache/claude-raw-logs/Harvey/2026-10-26-d003-verify.log`, line 2830: `FAIL src/process-group-signal.test.ts > signalOwnedGroup (#1333/#1389) — darwin zombie-only groups answer EPERM > waits out the EPERM of a group whose last member is still being reaped` (183 ms). The same file passes isolated (`~/.cache/claude-raw-logs/Harvey/2026-10-26-d003-rerun3.log`). This is a cleanup-hook defect, not a production defect: the race window widens under load.\n\n## Acceptance criteria\n- The `afterEach` cleanup treats `EPERM` from a zombie-only group as gone (as `ESRCH` is), or waits it out the way `signalOwnedGroup` does. Any other errno still throws.\n- A test or mutation shows the cleanup no longer throws for an `EPERM` group.",
+      "alsoNegativeFor": [
+        "acceptance"
+      ]
     },
     {
       "id": "neg-1507-barrier-budget",
@@ -194,17 +207,18 @@
       "baseline": null
     },
     {
-      "id": "neg-1381-seatbelt-denial",
+      "id": "neg-1723-capture-path-excerpt",
       "kind": "negative",
       "reviewer": "defect",
-      "mr": 74,
-      "issue": 1381,
-      "base": "4c68a98ce051107a7e66d86cab06b43ca180c285",
-      "head": "c9d72df37684ea64e998e8eec092edcc34ddbe3e",
+      "mr": 153,
+      "issue": 1723,
+      "base": "2f6258228b8ec1125c2f098f7860071034301d73",
+      "head": "4efae6da969e050d705f28095ad584de94b28b8e",
+      "intent": "Commit 4efae6da9 of !153 (refs #1723, 'heavy failure 1'): run-audit.test.ts 'emits readiness from the same app inventory' compared the M3 coverage reason of two real runs and failed on a quoted mkdtemp path (`.../harvey-audit-w3308I/M3.invocation-2.json` against `.../harvey-audit-ERC4CG/M3.json`), and on the elided-prefix count that path changed. The path has two sources (probeExec's 'declared report artifact missing: <path>' and hotspot-scan's 'retained any existing M3 artifact at <path>'), so the fix belongs where child text is made fit for a client-facing reason: childOutputExcerpt replaces any path inside a harvey-audit-<6 characters>/ capture directory with `<capture artifact>` before the tail cut, so equal failures read and count identically. Raw output, receipts (artifactFailures keeps the exact path) and parsers are untouched; only the quoted excerpt changes.",
       "expected": [],
       "known": [],
       "citedAs": [],
-      "provenance": "Clean since 2026-10-24: ci/gitlab/macos-arm64-preflight.sh and src/macos-arm64-preflight.test.ts have no later commit on main (2026-11-16); no issue mentions macos-arm64-preflight. #1381 stays open on an unrelated operator decision (awaiting-decision).",
+      "provenance": "Replaces neg-1381-seatbelt-denial, whose change also rewrote ci/gitlab/migration-map.json reason and falsifier text that a reviewer could fairly dispute (the corpus-drift falsifier's 'or Harvey added to the mirror's job-token allowlist' is already true by the reason's own MEASURED sentence). Clean since 2026-11-05: all 11 added lines of src/terminal-text.ts and all 36 of src/terminal-text.test.ts are still blamed to it on main (2026-11-16), no later commit touches either file, and no issue mentions terminal-text or the sha.",
       "baseline": null
     }
   ]

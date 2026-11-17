@@ -29,9 +29,9 @@ import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
 import { readBugIssues, summarizeBugs } from "../escape-rate.js";
 import { signalOwnedGroup } from "../process-group-signal.js";
-import { agentDefinition, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
+import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
 
-const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--json"] as const;
+const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--json"] as const;
 assertKnownFlags(FLAGS, process.argv.slice(2), { repeatable: ["--case"] });
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -42,7 +42,16 @@ if (errors.length) { for (const e of errors) console.error(`invalid case set ${c
 const wanted = process.argv.flatMap((a, i) => (a === "--case" ? [process.argv[i + 1] ?? ""] : []));
 const unknownCase = wanted.filter((id) => !set.cases.some((c) => c.id === id));
 if (unknownCase.length) { console.error(`no such case: ${unknownCase.join(", ")}; known: ${set.cases.map((c) => c.id).join(", ")}`); process.exit(2); }
-const selected = wanted.length ? set.cases.filter((c) => wanted.includes(c.id)) : set.cases;
+const reviewerFlag = arg("--reviewer");
+/** With --reviewer, each case runs under that reviewer: a named case must be recorded as clean for it, and with no --case only such cases are selected. */
+let selected: ReplayCase[] = [];
+try {
+  selected = (wanted.length ? set.cases.filter((c) => wanted.includes(c.id)) : set.cases)
+    .filter((c) => wanted.length || reviewerFlag === undefined || c.reviewer === reviewerFlag || (c.alsoNegativeFor ?? []).some((r) => r === reviewerFlag))
+    .map((c) => asReviewer(c, reviewerFlag));
+} catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(2); }
+/** File stem for a case's transcript and score: the id, plus the reviewer when it is not the case's own. */
+const stem = (c: ReplayCase): string => (set.cases.find((x) => x.id === c.id)?.reviewer === c.reviewer ? c.id : `${c.id}.${c.reviewer}`);
 
 const number = (flag: string, fallback: number): number => {
   const value = Number(arg(flag) ?? fallback);
@@ -127,8 +136,8 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
     const started = Date.now();
     const run = await runReviewer(args, checkout, timeoutMs);
     const wallMs = Date.now() - started;
-    writeFileSync(join(out, `${c.id}.stream.jsonl`), run.stdout);
-    if (run.stderr) writeFileSync(join(out, `${c.id}.stderr.txt`), run.stderr);
+    writeFileSync(join(out, `${stem(c)}.stream.jsonl`), run.stdout);
+    if (run.stderr) writeFileSync(join(out, `${stem(c)}.stderr.txt`), run.stderr);
     const row = scoreTranscript(c, run.stdout, wallMs);
     if (row.score.outcome === "error") row.score.note = `${row.score.note}; exit ${run.status}${run.timedOut ? ", timed out" : ""}`;
     return row;
@@ -164,7 +173,12 @@ const rescore = arg("--rescore");
 if (rescore) {
   const dir = resolve(rescore);
   const rows = selected.flatMap((c) => {
-    try { return [scoreTranscript(c, readFileSync(join(dir, `${c.id}.stream.jsonl`), "utf8"))]; } catch { return []; }
+    let stream: string;
+    try { stream = readFileSync(join(dir, `${stem(c)}.stream.jsonl`), "utf8"); } catch { return []; }
+    const row = scoreTranscript(c, stream);
+    // Beside the run's own <stem>.score.json, which keeps what the scorer said at run time.
+    writeFileSync(join(dir, `${stem(c)}.rescored.json`), JSON.stringify(row, null, 2));
+    return [row];
   });
   if (rows.length === 0) { console.error(`no <case id>.stream.jsonl for the selected cases in ${dir}`); process.exit(1); }
   for (const line of formatScores(rows)) console.log(line);
@@ -194,7 +208,7 @@ if (process.argv.includes("--execute")) {
       if (stopRequested) { console.error(`stopped by a signal before ${c.id}; no further case runs`); break; }
       console.log(`running ${c.id} (${c.reviewer}) ...`);
       const row = await execute(c, work, out, timeoutMs, budget);
-      writeFileSync(join(out, `${c.id}.score.json`), JSON.stringify(row, null, 2));
+      writeFileSync(join(out, `${stem(c)}.score.json`), JSON.stringify(row, null, 2));
       rows.push(row);
     }
   } finally { rmSync(work, { recursive: true, force: true }); }

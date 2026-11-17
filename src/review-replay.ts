@@ -27,6 +27,19 @@ export interface ReplayCase {
   id: string; kind: "positive" | "negative"; reviewer: Reviewer; mr: number | null; issue: number;
   base: string; head: string; headMessage?: string; intent?: string;
   expected: Expected[]; known: Known[]; citedAs: string[]; provenance: string; baseline: Baseline | null;
+  /** Other reviewers this negative is also clean for; its provenance says why. */
+  alsoNegativeFor?: Reviewer[];
+}
+
+/**
+ * The case as run under `reviewer`. A positive runs only under its own reviewer (its expected defect is
+ * shaped for that reviewer's output); a negative also under each reviewer in `alsoNegativeFor`.
+ */
+export function asReviewer(c: ReplayCase, reviewer: string | undefined): ReplayCase {
+  if (reviewer === undefined || reviewer === c.reviewer) return c;
+  if (!(reviewer in REVIEWERS)) throw new Error(`no such reviewer: ${reviewer}; known: ${Object.keys(REVIEWERS).join(", ")}`);
+  if (c.kind !== "negative" || !(c.alsoNegativeFor ?? []).includes(reviewer as Reviewer)) throw new Error(`case ${c.id} is not recorded as clean for the ${reviewer} reviewer (its alsoNegativeFor)`);
+  return { ...c, reviewer: reviewer as Reviewer };
 }
 interface CaseSet { escapesSince: string; escapeExclusions: { issue: number; reason: string }[]; cases: ReplayCase[] }
 
@@ -53,6 +66,7 @@ export function parseCaseSet(text: string): { set: CaseSet; errors: string[] } {
     if (!Number.isInteger(c.issue)) errors.push(`${at}: issue must be the GitLab iid that recorded it`);
     if (c.mr !== null && !Number.isInteger(c.mr)) errors.push(`${at}: mr must be a merge request iid or null`);
     if (c.reviewer === "acceptance" && c.mr === null && !c.intent) errors.push(`${at}: an acceptance case with no GitLab merge request needs intent text`);
+    if (c.alsoNegativeFor !== undefined && (c.kind !== "negative" || !Array.isArray(c.alsoNegativeFor) || c.alsoNegativeFor.some((r) => !(r in REVIEWERS) || r === c.reviewer))) errors.push(`${at}: alsoNegativeFor lists other reviewers, on a negative case only`);
     if (!Array.isArray(c.expected) || !Array.isArray(c.known) || !Array.isArray(c.citedAs)) errors.push(`${at}: expected, known and citedAs must be arrays`);
     else if (c.kind === "positive" && c.expected.length === 0) errors.push(`${at}: a positive case names the defect a reviewer must report`);
     else if (c.kind === "negative" && c.expected.length > 0) errors.push(`${at}: a negative case expects no defect`);
@@ -176,7 +190,8 @@ export function scoreCase(c: ReplayCase, verdict: Record<string, unknown> | unde
     }
   }
   for (const r of reports) {
-    const known = c.known.find((k) => r.files.includes(k.file) || mentions(r.text, k.file)) ?? c.expected.find((e) => r.files.includes(e.file));
+    // A verifier's blocking concern carries no file list, so it restates an expected or known defect when its text names that file.
+    const known = c.known.find((k) => r.files.includes(k.file) || mentions(r.text, k.file)) ?? c.expected.find((e) => r.files.includes(e.file) || mentions(r.text, e.file));
     if (known) score.knownOther.push(r.text);
     else score.falseReports.push(r.text);
   }

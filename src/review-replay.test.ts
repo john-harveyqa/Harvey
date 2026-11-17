@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { agentDefinition, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type ReplayCase } from "./review-replay.js";
+import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type ReplayCase } from "./review-replay.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const committed = readFileSync(join(ROOT, "src", "review-replay-cases.json"), "utf8");
@@ -34,6 +34,30 @@ describe("the committed case set (GitLab #1923 criterion 1)", () => {
     expect(found).toContain("1856-m10-cause-frame: a positive case names the defect");
     expect(found).toContain("neg-1560-eperm-cleanup: a negative case expects no defect");
     expect(found).toContain("neg-1507-barrier-budget: base and head must be full 40-character shas");
+  });
+});
+
+describe("asReviewer: a negative scored on another reviewer", () => {
+  it("gives the acceptance verifier a clean negative, so its false-report count has a population", () => {
+    const negatives = set.cases.filter((c) => c.kind === "negative");
+    expect(negatives.filter((c) => c.reviewer === "acceptance" || (c.alsoNegativeFor ?? []).includes("acceptance")).map((c) => c.id)).toEqual(["neg-1560-eperm-cleanup"]);
+    const asVerifier = asReviewer(byId("neg-1560-eperm-cleanup"), "acceptance");
+    expect(asVerifier.reviewer).toBe("acceptance");
+    expect(scoreCase(asVerifier, { issues: [{ number: 1560, criteria: [{ index: 1, verdict: "met" }, { index: 2, verdict: "partial", evidence: "e" }] }] }).outcome).toBe("false-report");
+    expect(briefFor(asVerifier, "/c", "/s", asVerifier.head, "/p")).toContain("verify GitLab issue #1560 (its intent is given below");
+  });
+
+  it("refuses a positive under another reviewer, and a negative not recorded as clean for it", () => {
+    expect(() => asReviewer(byId("1856-m10-cause-frame"), "security")).toThrow("not recorded as clean");
+    expect(() => asReviewer(byId("neg-1507-barrier-budget"), "acceptance")).toThrow("not recorded as clean");
+    expect(() => asReviewer(byId("neg-1560-eperm-cleanup"), "nobody")).toThrow("no such reviewer");
+    expect(asReviewer(byId("neg-1560-eperm-cleanup"), undefined)).toBe(byId("neg-1560-eperm-cleanup"));
+  });
+
+  it("rejects alsoNegativeFor on a positive case", () => {
+    const broken = JSON.parse(committed) as { cases: Record<string, unknown>[] };
+    broken.cases[0] = { ...broken.cases[0], alsoNegativeFor: ["security"] };
+    expect(parseCaseSet(JSON.stringify(broken)).errors.join("\n")).toContain("1856-m10-cause-frame: alsoNegativeFor lists other reviewers, on a negative case only");
   });
 });
 
@@ -124,7 +148,7 @@ describe("citations: a profile that describes a case", () => {
 
   it("flags every seed positive the committed profiles describe, and no negative", () => {
     const cited = Object.fromEntries(set.cases.map((c) => [c.id, citations(c, committedProfiles).length > 0]));
-    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1381-seatbelt-denial": false });
+    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1723-capture-path-excerpt": false });
   });
 
   it("matches the head sha, #issue as a whole number, and citedAs phrases", () => {
