@@ -1,24 +1,25 @@
 import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readNamesSafe } from "../fs-walk.js";
+import { readNamesSafe, statSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
 import { blobId, parseUnifiedDiff, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type Binding, type FileDiff, type Git, type Review, type Tier, type TreeReader } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
 //
-//   git diff --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts
+//   git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts
 //     Run from a checkout of the MR's head. Prints JSON `{ tier, reviews, operatorSignoff, paths, securityPass, matches }`:
 //     the tier, the reviews it takes, each changed path's tier and reason, and the security trigger.
 //     Also `operatorSignoff` (required or not-required) and the paths that require it. Exit 0 whatever
 //     the tier: the answer is the JSON.
 //
-//   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> [--main <ref>] [--verdict <file>]...
+//   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> [--main <ref>] [--repo <dir>] [--verdict <file>]...
 //     The check before merge, and the record for the sweep ledger. It computes the MR's diff itself
-//     (`git diff --unified=0 $(git merge-base <main> <head>)...<head>`) and refuses a piped diff that differs. `operatorSignoff` says whether the
+//     (`git diff --text --no-ext-diff --no-textconv --unified=0 $(git merge-base <main> <head>)...<head>`)
+//     and refuses a piped diff that differs. --repo gates another checkout (default: this one). `operatorSignoff` says whether the
 //     operator's sign-off is required, and `operatorSignoffReasons` which paths require it. Each --verdict
 //     is a reviewer's JSON (`pass`, `reviewed_head_sha`); the operator's sign-off is recorded the same way, as
 //     `{"pass": "operator", "reviewed_head_sha": "<sha>", "sign_off": "<their words>"}`. Prints the
@@ -35,7 +36,7 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 // pipe that failed) or a changed file in this checkout is not the diff's head version: neither may
 // read as "no review needed". Exit 2 on an argument the mode does not read.
 const MODES = ["tier", "gate", "history"] as const;
-const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list"], gate: ["--head", "--main", "--verdict"], history: ["--merges", "--main"] };
+const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list"], gate: ["--head", "--main", "--verdict", "--repo"], history: ["--merges", "--main"] };
 const ALL_FLAGS = [...new Set(Object.values(MODE_FLAGS).flat())];
 assertKnownFlags(ALL_FLAGS, undefined, { positionals: 1, repeatable: ["--verdict"] });
 const mode = positionalArgs(ALL_FLAGS)[0] ?? "tier";
@@ -48,15 +49,19 @@ const stray = ALL_FLAGS.filter((flag) => process.argv.includes(flag) && !MODE_FL
 if (stray.length > 0) usage(`${stray.join(", ")} ${stray.length === 1 ? "is" : "are"} not read in ${mode} mode`);
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
+// !246 review 246-S2-1: every diff the CLI runs reads each file as text, whatever the MR's .gitattributes
+// or a NUL byte say, and runs no external diff or textconv driver the head could configure.
+const DIFF = ["diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0"] as const;
 const SHA = /^[0-9a-f]{40}$/;
 const REF = /^[A-Za-z0-9][\w./-]*$/;
 
 // Read-only git queries of this repository. Every argument is a literal, a 40-hex sha, a ref matching
 // REF (no leading dash), or `<sha>:<path>` for a path git itself listed in a diff of that sha.
-const git: Git = (args) => {
-  const run = spawnSync("git", args, { cwd: ROOT, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 });
+const gitIn = (cwd: string): Git => (args) => {
+  const run = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 });
   return run.status === 0 ? run.stdout : undefined;
 };
+const git = gitIn(ROOT);
 
 const AGENTS: readonly Review[] = ["defect", "security", "acceptance"];
 const REVIEWS: readonly Review[] = [...AGENTS, "operator"];
@@ -65,8 +70,8 @@ const agentCount = (reviews: readonly Review[]): number => reviews.filter((r) =>
 const peakAgents = (reviews: readonly Review[]): number => Math.max(reviews.filter((r) => r === "defect" || r === "security").length, reviews.includes("acceptance") ? 1 : 0);
 
 /** Tier and security trigger for a diff, read against this checkout after checking it is the diff's head. */
-function checkoutAnswer(diff: string) {
-  if (!diff.trim()) throw new Error("review-scope: empty diff on stdin; pipe `git diff --unified=0 <base>...<head>` into it");
+function checkoutAnswer(diff: string, root: string = ROOT) {
+  if (!diff.trim()) throw new Error("review-scope: empty diff on stdin; pipe `git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head>` into it");
   const files = parseUnifiedDiff(diff);
   const sources = new Map<FileDiff, string>();
   const notHead: string[] = [];
@@ -74,7 +79,7 @@ function checkoutAnswer(diff: string) {
     if (!file.postImage || file.symlink) continue;
     let bytes: Buffer;
     try {
-      bytes = readFileSync(join(ROOT, file.path));
+      bytes = readFileSync(join(root, file.path));
     } catch {
       notHead.push(`${file.path} (missing)`);
       continue;
@@ -86,12 +91,12 @@ function checkoutAnswer(diff: string) {
   const reader: TreeReader = {
     read: (path) => {
       try {
-        return readFileSync(join(ROOT, path), "utf8");
+        return readFileSync(join(root, path), "utf8");
       } catch {
         return undefined;
       }
     },
-    list: (dir) => readNamesSafe(join(ROOT, dir)),
+    list: (dir) => readNamesSafe(join(root, dir)),
   };
   return answer(files, reader, (file) => sources.get(file));
 }
@@ -111,19 +116,24 @@ function gate() {
   if (!SHA.test(head)) usage(`--head must be a full 40-character sha, not "${head}"`);
   const main = arg("--main") ?? "origin/main";
   if (!REF.test(main)) usage(`--main is not a ref name: "${main}"`);
-  const checkout = git(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
+  // --repo: the checkout to gate, by default this one. Tests gate a fixture repository they build.
+  const root = resolve(arg("--repo") ?? ROOT);
+  if (!statSafe(root)?.isDirectory()) usage(`--repo is not a directory: ${root}`);
+  const repoGit = gitIn(root);
+  const checkout = repoGit(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (checkout !== head) throw new Error(`review-scope: this checkout is at ${checkout ?? "an unreadable HEAD"}, not --head ${head}`);
   // !246 review 246-R1-1: the gate computes the MR's full diff itself. A caller's pathspec-narrowed or
   // incremental diff would set a lower tier than the MR's, so a piped diff must be byte-equal to it.
-  const base = git(["merge-base", main, head])?.trim();
+  const base = repoGit(["merge-base", main, head])?.trim();
   if (!base) throw new Error(`review-scope: no merge base of ${main} and ${head}`);
-  const diff = git(["diff", "--unified=0", `${base}...${head}`]);
+  const diff = repoGit([...DIFF, `${base}...${head}`]);
   if (diff === undefined) throw new Error(`review-scope: git diff ${base}...${head} failed`);
+  if (!diff.trim()) throw new Error(`review-scope: ${base}...${head} changes nothing, so there is no merge request diff to gate`);
   if (!process.stdin.isTTY) {
     const piped = readFileSync(0, "utf8");
-    if (piped !== "" && piped !== diff) throw new Error(`review-scope: the diff on stdin is not the MR's full diff (git diff --unified=0 ${base}...${head}); the gate computes it, so pipe nothing`);
+    if (piped !== "" && piped !== diff) throw new Error(`review-scope: the diff on stdin is not the MR's full diff (git diff --text --no-ext-diff --no-textconv --unified=0 ${base}...${head}); the gate computes it, so pipe nothing`);
   }
-  const result = checkoutAnswer(diff);
+  const result = checkoutAnswer(diff, root);
   const reviews = verdictValues().map((file) => {
     const verdict = JSON.parse(readFileSync(file, "utf8")) as { pass?: unknown; reviewed_head_sha?: unknown; verdict?: unknown };
     const pass = typeof verdict.pass === "string" ? verdict.pass : "";
@@ -132,7 +142,7 @@ function gate() {
       ? { binding: "stale", detail: `"pass" is ${JSON.stringify(verdict.pass)}, not one of ${REVIEWS.join(", ")}` }
       : !SHA.test(sha)
         ? { binding: "stale", detail: "no 40-character reviewed_head_sha" }
-        : reviewBinding(sha, head, main, git);
+        : reviewBinding(sha, head, main, repoGit);
     return { pass, file, reviewed_head_sha: sha, ...bound, ...(typeof verdict.verdict === "string" ? { verdict: verdict.verdict } : {}) };
   });
   const missing = result.reviews.filter((review) => !reviews.some((r) => r.pass === review && r.binding !== "stale"));
@@ -149,7 +159,7 @@ function history() {
   if (log === undefined) throw new Error(`review-scope: git log of ${main} failed`);
   const rows = log.split("\n").filter(Boolean).map((line) => {
     const [merge, subject] = line.split("\t") as [string, string];
-    const diff = git(["diff", "--unified=0", `${merge}^1`, merge]);
+    const diff = git([...DIFF, `${merge}^1`, merge]);
     if (diff === undefined) throw new Error(`review-scope: git diff of ${merge} failed`);
     const reader: TreeReader = {
       read: (path) => git(["show", `${merge}:${path}`]),

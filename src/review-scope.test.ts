@@ -119,6 +119,22 @@ describe("parseUnifiedDiff (GitLab #1920)", () => {
     expect(() => parseUnifiedDiff([`diff --git a/x b/x`, "index 1111111..2222222 100644", "--- a/x", `+++ b/${path}`, ""].join("\n"))).toThrow(/outside the repository/);
   });
 
+  // !246 review 246-S2-1: a change the diff does not show as lines is unreadable, and High.
+  it("marks a binary or line-less change unreadable, and puts it at High", () => {
+    const entry = (path: string, ...body: string[]): string => [`diff --git a/${path} b/${path}`, ...body, ""].join("\n");
+    // No `index` line: the binary markers alone must mark these.
+    const binary = entry("src/zz.ts", "Binary files a/src/zz.ts and b/src/zz.ts differ");
+    const patch = entry("src/zz.ts", "GIT binary patch", "literal 4", "zcmZ>");
+    const lineless = entry("src/zz.ts", "index 1111111..2222222 100644");
+    const emptyNew = entry("src/zz.ts", "new file mode 100644", "index 0000000..e69de29");
+    for (const diff of [binary, patch, lineless]) {
+      expect(parseUnifiedDiff(diff)[0]!.unreadable, diff).toBe(true);
+      expect(tierOf(diff)).toMatchObject({ tier: "high", paths: [{ reason: "a change the diff shows as binary or without lines, so no line rule read it" }] });
+    }
+    expect(parseUnifiedDiff(emptyNew)[0]!.unreadable).toBeUndefined();
+    expect(tierOf(emptyNew).tier).toBe("medium");
+  });
+
   it("reads the exact paths of a real git diff with a spaced and a tab-quoted name (GitLab #1933)", () => {
     const repo = mkdtempSync(join(tmpdir(), "review-paths-"));
     try {
@@ -386,21 +402,50 @@ describe("narrowed High tier (GitLab #1929, option 3)", () => {
     expect(dirs(mine, "TEST_SOURCE_DIRECTORIES").sort()).toEqual(dirs(guard, "OMIT_DIRECTORIES").filter((d) => d !== "node_modules").sort());
   });
 
-  it("covers the finding-document matrix and other modules the renderer reaches through its imports", () => {
+  it("covers the finding-document matrix and the modules the renderer's bindings reach", () => {
     expect(INPUTS.rendererModules.has("src/findings-boundary.ts")).toBe(true);
     for (const path of ["src/findings-boundary.ts", "src/audit-completeness.ts"]) {
       expect(tierOf(diffOf(path, "+const total = 1;")), path).toMatchObject({ tier: "high", operatorSignoff: "required", operatorSignoffReasons: [{ path, reason: expect.stringContaining(" via src/") }] });
     }
   });
 
-  // !246 review 246-R1-4: a type-position import() (findings.ts types `conservation` from it) and a
-  // helper under src/scan that sets a client-visible CWE are both in; finding producers are not.
-  it.each([
-    ["src/conservation-ledger.ts", "via src/findings.ts"],
-    ["src/scan/supabase-advisor-cwe.ts", "via src/cwe-map.ts"],
-  ])("reaches %s through the renderer's imports, with sign-off required", (path, via) => {
-    expect(INPUTS.rendererModules.get(path)).toContain(via);
-    expect(tierOf(diffOf(path, "+const total = 1;"))).toMatchObject({ tier: "high", operatorSignoff: "required", operatorSignoffReasons: [{ path }] });
+  // !246 review 246-R2-2: the walk follows the symbols the renderer uses, not whole modules.
+  it("reaches src/scan/supabase-advisor-cwe.ts through cwe-map's CWE decision, with sign-off required", () => {
+    expect(INPUTS.rendererModules.get("src/scan/supabase-advisor-cwe.ts")).toContain("via src/cwe-map.ts");
+    expect(tierOf(diffOf("src/scan/supabase-advisor-cwe.ts", "+const total = 1;"))).toMatchObject({ tier: "high", operatorSignoff: "required", operatorSignoffReasons: [{ path: "src/scan/supabase-advisor-cwe.ts" }] });
+  });
+
+  it("leaves out modules no renderer binding reaches: conservation-ledger.ts is named only by a type validateFindings does not use", () => {
+    expect(read("src/findings.ts")).toContain('typeof import("./conservation-ledger.js").conservationLedger');
+    expect(INPUTS.rendererModules.has("src/conservation-ledger.ts")).toBe(false);
+    for (const infrastructure of ["src/process-group-cpu.ts", "src/guard-mutation-process.ts", "src/fs-walk.ts", "src/scan/scan-scope.ts"]) {
+      expect(INPUTS.rendererModules.has(infrastructure), infrastructure).toBe(false);
+    }
+    expect(tierWith(INPUTS, diffOf("src/process-group-cpu.ts", "+// a comment"), checkoutSource)).toMatchObject({ operatorSignoff: "not-required" });
+  });
+
+  it("treats a spawn-policy path the renderer loads as a leaf: High by the policy, no sign-off", () => {
+    const leaf = "src/scan/built-bundle-secrets.ts";
+    expect(read("report-template/sections.mjs")).toContain(`loadTs("../${leaf}"`);
+    expect(POLICY.has(leaf)).toBe(true);
+    expect(INPUTS.rendererModules.has(leaf)).toBe(false);
+    expect(tierWith(INPUTS, diffOf(leaf, "+// a comment"), checkoutSource)).toMatchObject({ tier: "high", operatorSignoff: "not-required" });
+  });
+
+  it("reaches a symbol through a type-position import(), and only the symbols a reached declaration uses", () => {
+    const files: Record<string, string> = {
+      "report-template/zz.mjs": 'const { render } = await loadTs("../src/zz-a.ts", import.meta.url);\n',
+      "src/zz-a.ts": 'import { used, unused } from "./zz-b.js";\nimport { LABEL } from "./scan/zz-producer.js";\nexport function render(x: ReturnType<typeof import("./zz-c.js").shape>) { return used(x) && LABEL; }\nexport function other() { return unused(); }\n',
+      "src/zz-b.ts": 'export const used = (x: unknown) => x;\nexport const unused = () => 1;\n',
+      "src/zz-c.ts": "export function shape() { return 1; }\n",
+      "src/zz-d.ts": "export const never = 1;\n",
+      "src/scan/zz-producer.ts": 'import type { Finding } from "../findings.js";\nexport const LABEL = "x";\nexport function scan(): Finding[] { return []; }\n',
+    };
+    const reader: TreeReader = { read: (path) => files[path] ?? fsReader.read(path), list: (d) => (d === "report-template" ? ["zz.mjs"] : fsReader.list(d)) };
+    const walked = tierInputs(reader).rendererModules;
+    // zz-producer.ts declares a function returning Finding[]: a finding producer, which the walk does not enter.
+    expect([...walked.keys()].sort()).toEqual(["src/zz-a.ts", "src/zz-b.ts", "src/zz-c.ts"]);
+    expect(walked.get("src/zz-c.ts")).toBe("report-template/zz.mjs via src/zz-a.ts");
   });
 
   it("stops at finding producers, which reach the document only through validateFindings", () => {
@@ -500,47 +545,102 @@ describe("reviewBinding (GitLab #1921)", () => {
 });
 
 describe("the review gate and history, through the CLI (GitLab #1921)", () => {
-  const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" }).stdout.trim();
+  // !246 review 246-R2-3: the gate runs against a fixture repository this test builds (`--repo`), not
+  // against this checkout's HEAD, so a dirty tree or an empty HEAD commit says nothing about the gate.
+  const repo = mkdtempSync(join(tmpdir(), "review-gate-repo-"));
   const dir = mkdtempSync(join(tmpdir(), "review-gate-"));
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
-  const verdict = (pass: string, sha = head): string => {
+  afterAll(() => {
+    rmSync(repo, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const git = (...args: string[]): string => {
+    const r = spawnSync("git", ["-C", repo, "-c", "user.name=Gate fixture", "-c", "user.email=gate@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const put = (path: string, text: string | Buffer): void => {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    writeFileSync(join(repo, path), text);
+  };
+  // What the tier rule reads: CLAUDE.md, the spawn policy, the guards and the renderer.
+  git("init", "-q", "-b", "main");
+  for (const path of ["CLAUDE.md", "src/secret-spawn-policy.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)]) put(path, read(path));
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  const SPAWN = 'execFileSync("curl", ["-d", String(process.env.PROBE_VALUE)]);\n';
+  const commit = (files: Record<string, string | Buffer>): string => {
+    git("checkout", "-q", "--detach", base);
+    for (const [path, text] of Object.entries(files)) put(path, text);
+    git("add", ".");
+    git("commit", "-q", "--allow-empty", "-m", "change");
+    return git("rev-parse", "HEAD");
+  };
+  const high = commit({ "src/zz-probe.ts": SPAWN });
+  const low = commit({ "MODULES.md": "prose\n" });
+  const attributed = commit({ ".gitattributes": "src/zz-probe.ts -diff\n", "src/zz-probe.ts": SPAWN });
+  const nul = commit({ "src/zz-nul.ts": Buffer.concat([Buffer.from("// a comment with a NUL byte: "), Buffer.from([0]), Buffer.from("\n" + SPAWN)]) });
+  const empty = commit({});
+  const verdict = (pass: string, sha: string): string => {
     const file = join(dir, `${pass}-${sha.slice(0, 7)}.json`);
     writeFileSync(file, JSON.stringify({ pass, reviewed_head_sha: sha, verdict: "clean" }));
     return file;
   };
-  // The gate diffs HEAD against --main itself (!246 review 246-R1-1); HEAD~1 gives it a real one-commit MR.
-  const parent = spawnSync("git", ["rev-parse", "HEAD~1"], { cwd: ROOT, encoding: "utf8" }).stdout.trim();
-  const fullDiff = spawnSync("git", ["diff", "--unified=0", `${parent}...${head}`], { cwd: ROOT, encoding: "utf8", maxBuffer: 512 * 1024 * 1024 }).stdout;
-  const gate = (input: string, ...files: string[]) => cli(input, "gate", "--head", head, "--main", parent, ...files.flatMap((f) => ["--verdict", f]));
-  const highDiff = headDiffOf("src/secret-redact.ts", "+x");
+  const gate = (sha: string, input = "", ...files: string[]) => {
+    git("checkout", "-q", "--detach", sha);
+    return cli(input, "gate", "--repo", repo, "--head", sha, "--main", base, ...files.flatMap((f) => ["--verdict", f]));
+  };
+  const record = (run: ReturnType<typeof gate>) => JSON.parse(run.stdout) as { tier: string; reviews_required: string[]; missing: string[]; ok: boolean; paths: { path: string; reason: string }[]; reviews: { pass: string; binding: string }[] };
 
   it("computes the MR's full diff itself, and refuses a narrowed diff piped in", () => {
-    for (const narrowed of [highDiff, headDiffOf("MODULES.md", "+prose")]) {
-      const run = gate(narrowed);
-      expect(run.status).toBe(1);
-      expect(run.stdout).toBe("");
-      expect(run.stderr).toContain("is not the MR's full diff");
-    }
-    const own = gate("");
-    expect(own.stderr).not.toContain("not the MR's full diff");
-    expect(JSON.parse(gate(fullDiff).stdout)).toEqual(JSON.parse(own.stdout));
+    const narrowed = gate(high, diffOf("MODULES.md", "+prose"));
+    expect(narrowed.status).toBe(1);
+    expect(narrowed.stdout).toBe("");
+    expect(narrowed.stderr).toContain("is not the MR's full diff");
+    const own = gate(high);
+    expect(own.status).toBe(1);
+    git("checkout", "-q", "--detach", high);
+    const full = gate(high, git("diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", `${base}...${high}`) + "\n");
+    expect(full.status).toBe(1);
+    expect(record(full)).toEqual(record(own));
+    expect(record(own)).toMatchObject({ tier: "high", reviews_required: ["defect", "security", "acceptance"], missing: ["defect", "security", "acceptance"], ok: false });
   });
 
   it("passes only when every review the tier requires names the head, and records each", () => {
-    const required = (JSON.parse(gate("").stdout) as { reviews_required: string[] }).reviews_required;
-    const all = gate("", ...required.map((pass) => verdict(pass)));
+    const all = gate(high, "", verdict("defect", high), verdict("security", high), verdict("acceptance", high));
     expect(all.status, all.stderr).toBe(0);
-    expect(JSON.parse(all.stdout)).toMatchObject({ head_sha: head, missing: [], ok: true, reviews: required.map((pass) => ({ pass, binding: "exact", verdict: "clean" })) });
-    const stale = gate("", ...required.slice(1).map((pass) => verdict(pass)), verdict("acceptance", "0".repeat(40)));
-    expect(JSON.parse(stale.stdout)).toMatchObject({ ok: required.length === 0, reviews: expect.arrayContaining([expect.objectContaining({ pass: "acceptance", binding: "stale" })]) });
-    expect(stale.status).toBe(required.length === 0 ? 0 : 1);
+    expect(record(all)).toMatchObject({ missing: [], ok: true, reviews: [{ pass: "defect", binding: "exact" }, { pass: "security", binding: "exact" }, { pass: "acceptance", binding: "exact" }] });
+    const stale = gate(high, "", verdict("defect", high), verdict("security", high), verdict("acceptance", low));
+    expect(stale.status).toBe(1);
+    expect(record(stale)).toMatchObject({ missing: ["acceptance"], ok: false, reviews: [{}, {}, { pass: "acceptance", binding: "stale" }] });
+    const lowRun = gate(low);
+    expect(lowRun.status, lowRun.stderr).toBe(0);
+    expect(record(lowRun)).toMatchObject({ tier: "low", reviews_required: [], ok: true });
+  });
+
+  // !246 review 246-S2-1: the MR's own .gitattributes, or one NUL byte, made git print the spawn as binary.
+  it.each([
+    ["a -diff attribute", () => attributed, "src/zz-probe.ts"],
+    ["a NUL byte in a comment", () => nul, "src/zz-nul.ts"],
+  ])("reads the spawn line beside %s as text, and gates it High", (_label, sha, path) => {
+    const run = gate(sha());
+    expect(run.status).toBe(1);
+    expect(record(run)).toMatchObject({ tier: "high", paths: expect.arrayContaining([{ path, tier: "high", reason: "security pass: changes a child-process call" }]) });
+  });
+
+  it("says when the merge request changes nothing, instead of blaming an empty pipe", () => {
+    const run = gate(empty);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("changes nothing, so there is no merge request diff to gate");
   });
 
   it("refuses to gate a checkout that is not --head, and a flag the mode does not read", () => {
-    const run = cli("", "gate", "--head", "f".repeat(40));
+    git("checkout", "-q", "--detach", low);
+    const run = cli("", "gate", "--repo", repo, "--head", high, "--main", base);
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("this checkout is at");
-    expect(cli(highDiff, "--head", head).status).toBe(2);
+    expect(cli("", "--head", high).status).toBe(2);
     expect(cli("", "history", "--merges", "0").status).toBe(2);
   });
 
@@ -574,6 +674,10 @@ describe("the review profiles (GitLab #1920)", () => {
       expect(schema, path).toContain('"reviewed_head_sha": "<');
     }
     expect(read(PROFILES.security)).toContain('`"pass": "security"`');
+  });
+
+  it("tell the supervisor to diff every file as text, whatever the MR's .gitattributes say (!246 review 246-S2-1)", () => {
+    for (const path of Object.values(PROFILES)) expect(read(path), path).toContain("git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head>");
   });
 
   it("list exactly the guard paths the trigger uses, and each path exists", () => {

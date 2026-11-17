@@ -55,8 +55,12 @@ export function securityGuardPaths(): ReadonlyMap<string, string> {
   return GUARD_PATHS;
 }
 
-/** One file's change: its head path (or a deletion's old path), a rename's old path, changed lines (all, then added and removed), and the head blob id. */
-export type FileDiff = { path: string; oldPath?: string; lines: string[]; added: string[]; removed: string[]; postImage?: string; symlink: boolean };
+/**
+ * One file's change: its head path (or a deletion's old path), a rename's old path, changed lines (all,
+ * then added and removed), and the head blob id. `unreadable` marks a change whose lines the diff does
+ * not show: git printed it as binary, or it names a non-empty head blob with no hunk.
+ */
+export type FileDiff = { path: string; oldPath?: string; lines: string[]; added: string[]; removed: string[]; postImage?: string; symlink: boolean; unreadable?: true };
 
 /** Undo git's C-style path quoting (`"x\tb"`, octal UTF-8 bytes); an unquoted path is returned as is. */
 function unquote(token: string): string {
@@ -98,6 +102,8 @@ function headerPaths(rest: string): [string, string] {
   return split < 0 ? [rest.slice(2), rest.slice(2)] : [rest.slice(2, split), rest.slice(split + 3)];
 }
 
+// Git's id of the empty blob: a new empty file has a head blob and, rightly, no hunk.
+const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 const headerToken = (raw: string): string => (raw.startsWith('"') ? raw : raw.replace(/\t$/, ""));
 
 /** Parse `git diff` text into one entry per changed file. */
@@ -106,6 +112,7 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
   let current: FileDiff | undefined;
   // Inside a hunk, a removed `-- x` or added `++ x` line reads as `--- x`/`+++ x`: content, not a header.
   let inHunk = false;
+  const hunks = new Set<FileDiff>();
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
       const [oldPath, path] = headerPaths(line.slice("diff --git ".length));
@@ -115,7 +122,10 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
       continue;
     }
     if (!current) continue;
-    if (line.startsWith("@@")) inHunk = true;
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      hunks.add(current);
+    }
     else if (inHunk) {
       if (line.startsWith("+") || line.startsWith("-")) {
         current.lines.push(line.slice(1));
@@ -123,6 +133,9 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
       }
       continue;
     }
+    // !246 review 246-S2-1: a `-diff` or `binary` attribute, or one NUL byte, makes git print the change
+    // as binary, and then no line rule sees it.
+    if (/^Binary files .* differ$/.test(line) || line === "GIT binary patch") current.unreadable = true;
     const index = /^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: (\d+))?$/.exec(line);
     if (index) {
       if (!/^0+$/.test(index[2]!)) current.postImage = index[2];
@@ -137,6 +150,7 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
       if (old && old !== current.path) current.oldPath = old;
     } else if (line.startsWith("+++ ")) current.path = pathToken(headerToken(line.slice(4)), "b/") ?? current.path;
   }
+  for (const file of files) if (file.postImage && !file.symlink && !hunks.has(file) && !EMPTY_BLOB.startsWith(file.postImage)) file.unreadable = true;
   // !246 review 246-S1-3: a path that is absolute or climbs out of the repository is refused, so nothing
   // outside the checkout is read or given a tier.
   for (const file of files) {
@@ -260,56 +274,188 @@ function sensitivePathInputs(claudeMd: string): Pick<TierInputs, "sensitive" | "
   return { sensitive, namedBaselines };
 }
 
-// The client report and finding schema, as code (GitLab #1929 review, !246 review 246-R1-4): every `src/`
-// module a `report-template/*.mjs` file loads, then every `src/` module those reach, transitively. Module
-// specifiers are read with the TypeScript parser: `import`/`export ... from` (type-only included),
-// type-position `import("./x.js")`, and dynamic `import()` or `loadTs()` with a literal argument.
-// Bound: the walk stops at a finding producer, a module under `src/scan/`, `src/detectors/` or
-// `src/pentest/` that declares a function returning `Finding[]`, unless the renderer loads it directly.
-// A producer's findings reach the document only through `validateFindings` (src/findings.ts, inside the
-// walk), which render.mjs runs on every document. Helpers in those directories that a walked module uses
-// for the document itself (`src/scan/supabase-advisor-cwe.ts` sets every SB-ADV finding's CWE) are walked.
+// The client report and finding schema, as code (!246 reviews 246-R1-4 and 246-R2-2). A symbol-level walk
+// from what the renderer actually uses, read with the TypeScript parser:
+// - Seeds: the names each `report-template/*.mjs` file destructures from `loadTs("../src/x.ts")` (or
+//   imports from `../src/`); a load that is not destructured seeds every export of the module.
+// - In a reached module, a name reaches its top-level declaration, and the declaration reaches the
+//   top-level names it mentions (types included, so `typeof import("./x.js").y` reaches `y` in x). An
+//   import, re-export or `export *` is followed only when a reached declaration uses it. A module's
+//   top-level statements that declare nothing (side effects) are reached with the module.
+// - Bounds: a finding producer (a module under `src/scan/`, `src/detectors/` or `src/pentest/` that
+//   declares a function returning `Finding[]`) is not entered; its findings reach the document through
+//   `validateFindings`, which is walked. A non-test spawn-policy path is a leaf: it is High through the
+//   policy rule already, never renders, and is not traversed, so process and filesystem infrastructure
+//   does not join the operator's sign-off set (the #1929 ruling names only the report and schema).
+// Names are matched by identifier text, so a local that shadows a top-level name over-includes: the
+// walk is an upper bound on what the renderer reaches, never a lower one.
 const PRODUCER_DIRECTORY = /^src\/(?:scan|detectors|pentest)\//;
 const FINDING_PRODUCER = /\)\s*:\s*(?:Promise<\s*)?(?:readonly\s+)?Finding\[\]/;
 
-/** Every literal module specifier one source file names, read with the TypeScript parser. */
-function moduleSpecifiers(path: string, source: string): string[] {
-  const specifiers: string[] = [];
-  const literal = (node: ts.Node | undefined): void => {
-    if (node && ts.isStringLiteralLike(node)) specifiers.push(node.text);
-  };
-  const visit = (node: ts.Node): void => {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) literal(node.moduleSpecifier);
-    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) literal(node.argument.literal);
-    else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "loadTs"))) literal(node.arguments[0]);
-    ts.forEachChild(node, visit);
-  };
-  visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true));
-  return specifiers;
+type Wanted = { module: string; name: string };
+type ModuleShape = {
+  declarations: Map<string, ts.Node[]>;
+  /** Local name -> where it was imported from (`*` for a namespace import). */
+  imports: Map<string, Wanted>;
+  /** Exported name -> local name, or a module and name it re-exports. */
+  exports: Map<string, string | Wanted>;
+  starExports: string[];
+  sideEffects: ts.Node[];
+};
+
+function resolveSpecifier(from: string, specifier: string): string | undefined {
+  if (!specifier.startsWith("./") && !specifier.startsWith("../")) return undefined;
+  const target = posix.normalize(posix.join(posix.dirname(from), specifier)).replace(/\.js$/, ".ts");
+  return target.startsWith("src/") ? target : undefined;
 }
 
-function rendererModules(reader: TreeReader): Map<string, string> {
+function moduleShape(path: string, source: string): ModuleShape {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+  const shape: ModuleShape = { declarations: new Map(), imports: new Map(), exports: new Map(), starExports: [], sideEffects: [] };
+  const declare = (name: string, node: ts.Node): void => {
+    shape.declarations.set(name, [...(shape.declarations.get(name) ?? []), node]);
+  };
+  const exported = (node: ts.Node): boolean => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+  const bindingNames = (name: ts.BindingName): string[] =>
+    ts.isIdentifier(name) ? [name.text] : name.elements.flatMap((e) => (ts.isOmittedExpression(e) ? [] : bindingNames(e.name)));
+  for (const statement of file.statements) {
+    if (ts.isImportDeclaration(statement)) {
+      const target = ts.isStringLiteral(statement.moduleSpecifier) ? resolveSpecifier(path, statement.moduleSpecifier.text) : undefined;
+      const clause = statement.importClause;
+      if (!target || !clause) continue;
+      if (clause.name) shape.imports.set(clause.name.text, { module: target, name: "default" });
+      const bindings = clause.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) shape.imports.set(bindings.name.text, { module: target, name: "*" });
+      else if (bindings) for (const element of bindings.elements) shape.imports.set(element.name.text, { module: target, name: (element.propertyName ?? element.name).text });
+    } else if (ts.isExportDeclaration(statement)) {
+      const target = statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier) ? resolveSpecifier(path, statement.moduleSpecifier.text) : undefined;
+      if (statement.moduleSpecifier && !target) continue;
+      if (!statement.exportClause) {
+        if (target) shape.starExports.push(target);
+      } else if (ts.isNamedExports(statement.exportClause)) {
+        for (const element of statement.exportClause.elements) {
+          const local = (element.propertyName ?? element.name).text;
+          shape.exports.set(element.name.text, target ? { module: target, name: local } : local);
+        }
+      } else if (target) shape.exports.set(statement.exportClause.name.text, { module: target, name: "*" });
+    } else if (ts.isExportAssignment(statement)) {
+      declare("default", statement);
+      shape.exports.set("default", "default");
+    } else if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        for (const name of bindingNames(declaration.name)) {
+          declare(name, declaration);
+          if (exported(statement)) shape.exports.set(name, name);
+        }
+      }
+    } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) && statement.name) {
+      declare(statement.name.text, statement);
+      const isDefault = (ts.getModifiers(statement as ts.HasModifiers) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+      if (exported(statement)) shape.exports.set(isDefault ? "default" : statement.name.text, statement.name.text);
+    } else shape.sideEffects.push(statement);
+  }
+  return shape;
+}
+
+/** The names a node mentions, and the modules and names its type-position or dynamic `import()`s reach. */
+function mentions(path: string, node: ts.Node): { names: Set<string>; imported: Wanted[] } {
+  const names = new Set<string>();
+  const imported: Wanted[] = [];
+  const visit = (n: ts.Node): void => {
+    if (ts.isIdentifier(n)) {
+      const parent = n.parent;
+      const isMemberName =
+        (ts.isPropertyAccessExpression(parent) && parent.name === n) ||
+        ((ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) || ts.isPropertyDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isMethodSignature(parent)) && parent.name === n) ||
+        (ts.isQualifiedName(parent) && parent.right === n);
+      if (!isMemberName) names.add(n.text);
+    } else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument) && ts.isStringLiteral(n.argument.literal)) {
+      const target = resolveSpecifier(path, n.argument.literal.text);
+      const qualifier = n.qualifier ? (ts.isIdentifier(n.qualifier) ? n.qualifier.text : n.qualifier.left.getText()) : "*";
+      if (target) imported.push({ module: target, name: qualifier });
+    } else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0])) {
+      const target = resolveSpecifier(path, n.arguments[0].text);
+      if (target) imported.push({ module: target, name: "*" });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return { names, imported };
+}
+
+/** What each `report-template/*.mjs` file takes from `src/`: destructured `loadTs` names, or every export. */
+function rendererSeeds(path: string, source: string): Wanted[] {
+  const seeds: Wanted[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "loadTs" && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
+      const target = resolveSpecifier(path, node.arguments[0].text);
+      let holder: ts.Node = node.parent;
+      while (ts.isAwaitExpression(holder) || ts.isParenthesizedExpression(holder)) holder = holder.parent;
+      if (target && ts.isVariableDeclaration(holder) && ts.isObjectBindingPattern(holder.name)) {
+        for (const element of holder.name.elements) seeds.push({ module: target, name: (element.propertyName ?? element.name).getText() });
+      } else if (target) seeds.push({ module: target, name: "*" });
+    } else if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const target = resolveSpecifier(path, node.moduleSpecifier.text);
+      const bindings = node.importClause?.namedBindings;
+      if (target && bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) seeds.push({ module: target, name: (element.propertyName ?? element.name).text });
+      else if (target) seeds.push({ module: target, name: "*" });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
+  return seeds;
+}
+
+function rendererModules(reader: TreeReader, spawnPolicyPaths: ReadonlySet<string>): Map<string, string> {
   const modules = new Map<string, string>();
-  const queue: string[] = [];
-  const edges = (from: string): string[] =>
-    moduleSpecifiers(from, reader.read(from) ?? "")
-      .filter((spec) => spec.startsWith("./") || spec.startsWith("../"))
-      .map((spec) => posix.normalize(posix.join(posix.dirname(from), spec)).replace(/\.js$/, ".ts"))
-      .filter((target) => target.startsWith("src/") && reader.read(target) !== undefined);
+  const shapes = new Map<string, ModuleShape | undefined>();
+  const done = new Set<string>();
+  const queue: (Wanted & { via: string })[] = [];
+  const shapeOf = (module: string): ModuleShape | undefined => {
+    if (!shapes.has(module)) {
+      const source = reader.read(module);
+      shapes.set(module, source === undefined ? undefined : moduleShape(module, source));
+    }
+    return shapes.get(module);
+  };
   for (const name of reader.list("report-template").filter((n) => n.endsWith(".mjs")).sort()) {
     const loader = `report-template/${name}`;
-    for (const target of edges(loader)) {
-      if (modules.has(target)) continue;
-      modules.set(target, loader);
-      queue.push(target);
-    }
+    for (const seed of rendererSeeds(loader, reader.read(loader) ?? "")) queue.push({ ...seed, via: loader });
   }
-  if (modules.size === 0) throw new Error("review-scope: no report-template/*.mjs file loads a src/ module; the renderer moved or the tree is unreadable");
-  for (let module = queue.shift(); module !== undefined; module = queue.shift()) {
-    for (const target of edges(module)) {
-      if (modules.has(target) || (PRODUCER_DIRECTORY.test(target) && FINDING_PRODUCER.test(reader.read(target)!))) continue;
-      modules.set(target, `${modules.get(module)!.split(" via ")[0]} via ${module}`);
-      queue.push(target);
+  if (queue.length === 0) throw new Error("review-scope: no report-template/*.mjs file loads a src/ module; the renderer moved or the tree is unreadable");
+  const reachNode = (module: string, node: ts.Node, shape: ModuleShape): void => {
+    const { names, imported } = mentions(module, node);
+    for (const name of names) {
+      if (shape.declarations.has(name)) queue.push({ module, name, via: module });
+      const from = shape.imports.get(name);
+      if (from) queue.push({ ...from, via: module });
+    }
+    for (const target of imported) queue.push({ ...target, via: module });
+  };
+  for (let item = queue.shift(); item !== undefined; item = queue.shift()) {
+    const { module, name, via } = item;
+    const key = `${module}#${name}`;
+    if (done.has(key)) continue;
+    done.add(key);
+    const shape = shapeOf(module);
+    if (!shape || (PRODUCER_DIRECTORY.test(module) && FINDING_PRODUCER.test(reader.read(module)!) && !via.startsWith("report-template/"))) continue;
+    if (spawnPolicyPaths.has(module) && !isTestSource(module)) continue;
+    if (!modules.has(module)) {
+      modules.set(module, via.startsWith("report-template/") ? via : `${modules.get(via)?.split(" via ")[0] ?? via} via ${via}`);
+      for (const statement of shape.sideEffects) reachNode(module, statement, shape);
+    }
+    const names = name === "*" ? [...shape.exports.keys()] : [name];
+    if (name === "*") for (const star of shape.starExports) queue.push({ module: star, name: "*", via: module });
+    for (const wanted of names) {
+      const target = shape.exports.get(wanted);
+      const local = typeof target === "string" ? target : target === undefined ? wanted : undefined;
+      if (target !== undefined && typeof target !== "string") queue.push({ ...target, via: module });
+      for (const node of local === undefined ? [] : shape.declarations.get(local) ?? []) reachNode(module, node, shape);
+      if (local !== undefined && !shape.declarations.has(local)) {
+        const from = shape.imports.get(local);
+        if (from) queue.push({ ...from, via: module });
+        else if (name !== "*") for (const star of shape.starExports) queue.push({ module: star, name: wanted, via: module });
+      }
     }
   }
   return modules;
@@ -334,7 +480,8 @@ export function tierInputs(reader: TreeReader): TierInputs {
   const claudeMd = reader.read("CLAUDE.md");
   const policy = reader.read("src/secret-spawn-policy.json");
   if (claudeMd === undefined || policy === undefined) throw new Error("review-scope: CLAUDE.md or src/secret-spawn-policy.json is missing from the tree under review");
-  return { spawnPolicyPaths: policyPaths(JSON.parse(policy)), ...sensitivePathInputs(claudeMd), rendererModules: rendererModules(reader), guardExports: guardExports(reader) };
+  const spawnPolicyPaths = policyPaths(JSON.parse(policy));
+  return { spawnPolicyPaths, ...sensitivePathInputs(claudeMd), rendererModules: rendererModules(reader, spawnPolicyPaths), guardExports: guardExports(reader) };
 }
 
 function globMatches(glob: string, path: string): boolean {
@@ -452,6 +599,12 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
       const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
       const high = verdicts.find((v) => v.high === true);
+      if (file.unreadable) {
+        paths.push({ path, tier: "high", reason: "a change the diff shows as binary or without lines, so no line rule read it" });
+        const signOffFor = signOffReason(path, inputs);
+        if (signOffFor) signOff.push({ path, reason: signOffFor });
+        continue;
+      }
       const own = path === DOCTRINE_BASELINE ? { tier: "medium" as const, reason: "the doctrine approval baseline: each row is an operator approval the pipeline's doctrine gate resolves" } : pathTier(path, file, inputs, focusedProse);
       const demoted = verdicts.find((v) => v.high !== true && v.high !== "prose");
       paths.push({

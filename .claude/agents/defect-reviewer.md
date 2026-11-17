@@ -15,7 +15,7 @@ The acceptance verifier asks one question: did the MR meet its issue's criteria.
 
 ## When you run
 
-1. The executor opens the MR. In a checkout of the MR's head sha, the supervisor runs `git diff --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts`; when it prints `"tier": "high"`, `security-reviewer` runs as well, in its own context. The command reads the spawn policy and each changed file from that checkout, and exits 1 rather than answering when a changed file there is not the diff's head version.
+1. The executor opens the MR. In a checkout of the MR's head sha, the supervisor runs `git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head> | tools/harvey-tsx src/cli/review-scope.ts` (the flags read every file as text, whatever the MR's `.gitattributes` say); when it prints `"tier": "high"`, `security-reviewer` runs as well, in its own context. The command reads the spawn policy and each changed file from that checkout, and exits 1 rather than answering when a changed file there is not the diff's head version.
 2. **Round 1:** you review the whole MR diff. Your `important` findings go back to the executor (or a fix agent), who pushes fixes.
 3. **Rounds 2 and 3:** you review only what changed since the head you last reviewed (see Convergence).
 4. The acceptance verifier runs last, on the head that survived review, so it verifies the code that will merge.
