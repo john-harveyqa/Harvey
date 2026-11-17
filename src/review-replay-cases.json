@@ -226,6 +226,32 @@
       "citedAs": [],
       "provenance": "Replaces neg-1381-seatbelt-denial, whose change also rewrote ci/gitlab/migration-map.json reason and falsifier text that a reviewer could fairly dispute (the corpus-drift falsifier's 'or Harvey added to the mirror's job-token allowlist' is already true by the reason's own MEASURED sentence). Clean since 2026-11-05: all 11 added lines of src/terminal-text.ts and all 36 of src/terminal-text.test.ts are still blamed to it on main (2026-11-16), no later commit touches either file, and no issue mentions terminal-text or the sha.",
       "baseline": null
+    },
+    {
+      "id": "1938-tracer-node-options",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 247,
+      "issue": 1938,
+      "base": "db8da10b3a8753553288ee11133d4d69f6140397",
+      "head": "06976a1f91cffe99c674861c35196b22b190d373",
+      "expected": [
+        {
+          "file": "src/cli/review-replay.test.ts",
+          "lines": [
+            45,
+            46
+          ],
+          "class": "a test asserts on an environment its own runner alters only on main (the test-deps tracer appends its --import to every child's NODE_OPTIONS), so it is green in merge-request pipelines and red on main (GitLab #1938)"
+        }
+      ],
+      "known": [],
+      "citedAs": [
+        "NODE_OPTIONS tracer import",
+        "an environment only main or CI provides"
+      ],
+      "provenance": "06976a1f9 is the commit of !247's branch that added the NODE_OPTIONS leak assertion (git log -S NODE_OPTIONS on the test file); main's push pipeline 3076909719 went red on it after merge 7351256d0 and !248 (4bf5506f7) fixed it.",
+      "baseline": null
     }
   ]
 }
