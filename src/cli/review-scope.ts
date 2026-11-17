@@ -16,7 +16,7 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     Also `operatorSignoff` (required or not-required) and the paths that require it. Exit 0 whatever
 //     the tier: the answer is the JSON.
 //
-//   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> [--main <ref>] [--repo <dir>] [--verdict <file>]...
+//   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes <iid>[,<iid>]|none [--main <ref>] [--repo <dir>] [--verdict <file>]...
 //     The check before merge, and the record for the sweep ledger. It computes the MR's diff itself
 //     (`git diff --text --no-ext-diff --no-textconv --unified=0 $(git merge-base <main> <head>)...<head>`)
 //     and refuses a piped diff that differs. --repo gates another checkout (default: this one). `operatorSignoff` says whether the
@@ -36,7 +36,7 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 // pipe that failed) or a changed file in this checkout is not the diff's head version: neither may
 // read as "no review needed". Exit 2 on an argument the mode does not read.
 const MODES = ["tier", "gate", "history"] as const;
-const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list"], gate: ["--head", "--main", "--verdict", "--repo"], history: ["--merges", "--main"] };
+const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list"], gate: ["--head", "--main", "--verdict", "--repo", "--closes"], history: ["--merges", "--main"] };
 const ALL_FLAGS = [...new Set(Object.values(MODE_FLAGS).flat())];
 assertKnownFlags(ALL_FLAGS, undefined, { positionals: 1, repeatable: ["--verdict"] });
 const mode = positionalArgs(ALL_FLAGS)[0] ?? "tier";
@@ -116,6 +116,13 @@ function gate() {
   if (!SHA.test(head)) usage(`--head must be a full 40-character sha, not "${head}"`);
   const main = arg("--main") ?? "origin/main";
   if (!REF.test(main)) usage(`--main is not a ref name: "${main}"`);
+  // Operator ruling on GitLab #1921: the acceptance verifier runs on every MR that closes an issue,
+  // whatever its tier. --closes is required, as `none` or the issue iids, so the gate is never run
+  // without that answer: an optional flag would default to "closes nothing" when forgotten, and reading
+  // the MR description would make the gate depend on GitLab access and on prose.
+  const closesArg = arg("--closes") ?? usage("gate needs --closes <iid>[,<iid>...] or --closes none (does this MR close an issue?)");
+  if (closesArg !== "none" && !/^[1-9]\d*(?:,[1-9]\d*)*$/.test(closesArg)) usage(`--closes must be none or comma-separated issue iids, not "${closesArg}"`);
+  const closes = closesArg === "none" ? [] : closesArg.split(",").map(Number);
   // --repo: the checkout to gate, by default this one. Tests gate a fixture repository they build.
   const root = resolve(arg("--repo") ?? ROOT);
   if (!statSafe(root)?.isDirectory()) usage(`--repo is not a directory: ${root}`);
@@ -145,8 +152,9 @@ function gate() {
         : reviewBinding(sha, head, main, repoGit);
     return { pass, file, reviewed_head_sha: sha, ...bound, ...(typeof verdict.verdict === "string" ? { verdict: verdict.verdict } : {}) };
   });
-  const missing = result.reviews.filter((review) => !reviews.some((r) => r.pass === review && r.binding !== "stale"));
-  console.log(JSON.stringify({ head_sha: head, tier: result.tier, reviews_required: result.reviews, operatorSignoff: result.operatorSignoff, operatorSignoffReasons: result.operatorSignoffReasons, reviews, missing, ok: missing.length === 0, paths: result.paths, securityPass: result.securityPass, matches: result.matches }, null, 2));
+  const required: Review[] = closes.length > 0 && !result.reviews.includes("acceptance") ? [...result.reviews.filter((r) => r !== "operator"), "acceptance", ...result.reviews.filter((r) => r === "operator")] : result.reviews;
+  const missing = required.filter((review) => !reviews.some((r) => r.pass === review && r.binding !== "stale"));
+  console.log(JSON.stringify({ head_sha: head, closes, tier: result.tier, reviews_required: required, operatorSignoff: result.operatorSignoff, operatorSignoffReasons: result.operatorSignoffReasons, reviews, missing, ok: missing.length === 0, paths: result.paths, securityPass: result.securityPass, matches: result.matches }, null, 2));
   if (missing.length > 0) process.exitCode = 1;
 }
 

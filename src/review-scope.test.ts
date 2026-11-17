@@ -588,8 +588,9 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   };
   const gate = (sha: string, input = "", ...files: string[]) => {
     git("checkout", "-q", "--detach", sha);
-    return cli(input, "gate", "--repo", repo, "--head", sha, "--main", base, ...files.flatMap((f) => ["--verdict", f]));
+    return cli(input, "gate", "--repo", repo, "--head", sha, "--main", base, "--closes", closes, ...files.flatMap((f) => ["--verdict", f]));
   };
+  let closes = "none";
   const record = (run: ReturnType<typeof gate>) => JSON.parse(run.stdout) as { tier: string; reviews_required: string[]; missing: string[]; ok: boolean; paths: { path: string; reason: string }[]; reviews: { pass: string; binding: string }[] };
 
   it("computes the MR's full diff itself, and refuses a narrowed diff piped in", () => {
@@ -628,6 +629,29 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     expect(record(run)).toMatchObject({ tier: "high", paths: expect.arrayContaining([{ path, tier: "high", reason: "security pass: changes a child-process call" }]) });
   });
 
+  // Operator ruling on GitLab #1921: the acceptance verifier runs on every MR that closes an issue, Low included.
+  it("requires the acceptance verdict on a Low MR that closes an issue, and nothing on one that closes none", () => {
+    closes = "1921";
+    try {
+      const closing = gate(low);
+      expect(closing.status).toBe(1);
+      expect(record(closing)).toMatchObject({ tier: "low", reviews_required: ["acceptance"], missing: ["acceptance"], ok: false });
+      const verified = gate(low, "", verdict("acceptance", low));
+      expect(verified.status, verified.stderr).toBe(0);
+      const high3 = gate(high);
+      expect(record(high3).reviews_required).toEqual(["defect", "security", "acceptance"]);
+    } finally {
+      closes = "none";
+    }
+    const none = gate(low);
+    expect(none.status, none.stderr).toBe(0);
+    expect(record(none)).toMatchObject({ tier: "low", reviews_required: [], ok: true });
+    git("checkout", "-q", "--detach", low);
+    const forgotten = cli("", "gate", "--repo", repo, "--head", low, "--main", base);
+    expect(forgotten.status).toBe(2);
+    expect(forgotten.stderr).toContain("gate needs --closes");
+  });
+
   it("says when the merge request changes nothing, instead of blaming an empty pipe", () => {
     const run = gate(empty);
     expect(run.status).toBe(1);
@@ -637,7 +661,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
 
   it("refuses to gate a checkout that is not --head, and a flag the mode does not read", () => {
     git("checkout", "-q", "--detach", low);
-    const run = cli("", "gate", "--repo", repo, "--head", high, "--main", base);
+    const run = cli("", "gate", "--repo", repo, "--head", high, "--main", base, "--closes", "none");
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("this checkout is at");
     expect(cli("", "--head", high).status).toBe(2);
