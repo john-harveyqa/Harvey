@@ -2,11 +2,14 @@
 // (`.claude/agents/security-reviewer.md`) on top of the defect review. A prose trigger ("run it when
 // the change touches credential handling") is a judgement a busy supervisor skips; this one is a
 // command whose answer, and the reason for it, can be quoted in the review record.
+// GitLab #1921 builds the MR's risk tier (which reviews it takes) on that trigger, below.
 //
-// Input is `git diff --unified=0 <base>...<head>` text on stdin, so this module starts no child
-// process of its own and needs no `src/secret-spawn-policy.json` row.
+// Input is parsed `git diff --unified=0` text and file contents the caller supplies, so this module
+// starts no child process of its own; `src/cli/review-scope.ts` runs git.
 
 import { createHash } from "node:crypto";
+import { posix } from "node:path";
+import ts from "typescript";
 
 type SecurityMatch = { path: string; reason: string };
 
@@ -30,6 +33,14 @@ const SENSITIVE_LINE: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bredact\w*|\bsafeNativeDiagnostic\b|\bcredentialSecretsFrom\w+/i, "a redaction call or rule"],
   [/\bNODE_OPTIONS\b|\bNODE_DEBUG\w*\b|\bexecArgv\b/, "Node launch options"],
   [/\bHARVEY_[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL)\w*\b|\b(?:authorization|bearer)\b/i, "a credential value"],
+  // GitLab #1927: a credential env mapping or credential-named key under any name, not only HARVEY_
+  // (`SERVICE_ROLE_KEY: "serviceKey"` at src/pentest/targets.ts:76 passed unseen). Read from the changed
+  // line itself, in SCREAMING_SNAKE (`SUPABASE_JWT_SECRET`, `GITLAB_TOKEN`) or camelCase (`serviceKey`,
+  // `accessToken`) form. A bare `KEY` suffix is left out: `CACHE_KEY` and `sortKey` name no secret.
+  [
+    /\b(?:[A-Z][A-Z0-9]*_)*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|(?:API|SERVICE|ROLE|ANON|PRIVATE|SECRET|ACCESS|AUTH|SIGNING|ENCRYPTION|CLIENT|MASTER|SESSION)_KEY)S?\b|\b(?:api|service|serviceRole|anon|private|secret|access|auth|signing|encryption|client|master|session)Key\b|\b[a-z][A-Za-z0-9]*(?:Token|Secret|Password|Passwd)\b/,
+    "a credential-named key or environment mapping",
+  ],
 ];
 
 // A declaration whose name says it redacts or scrubs: a function, a const/let/var, or a class or
@@ -44,23 +55,28 @@ export function securityGuardPaths(): ReadonlyMap<string, string> {
   return GUARD_PATHS;
 }
 
-/** One file's change: its head path (or a deletion's old path), a rename's old path, changed lines, and the head blob id. */
-export type FileDiff = { path: string; oldPath?: string; lines: string[]; postImage?: string; symlink: boolean };
+/**
+ * One file's change: its head path (or a deletion's old path), a rename's old path, changed lines (all,
+ * then added and removed), and the head blob id. `unreadable` marks a change whose lines the diff does
+ * not show: git printed it as binary, or it names a non-empty head blob with no hunk.
+ */
+export type FileDiff = { path: string; oldPath?: string; lines: string[]; added: string[]; removed: string[]; postImage?: string; symlink: boolean; unreadable?: true };
 
 /** Undo git's C-style path quoting (`"x\tb"`, octal UTF-8 bytes); an unquoted path is returned as is. */
 function unquote(token: string): string {
   if (!token.startsWith('"')) return token;
   const escapes: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
   const bytes: number[] = [];
-  const body = token.slice(1, -1);
-  for (let i = 0; i < body.length; i++) {
-    if (body[i] !== "\\") {
-      bytes.push(...Buffer.from(body[i]!, "utf8"));
+  // GitLab #1933: the token ends at its closing quote, not at the line's last character (git may follow
+  // it with a tab).
+  for (let i = 1; i < token.length && token[i] !== '"'; i++) {
+    if (token[i] !== "\\") {
+      bytes.push(...Buffer.from(token[i]!, "utf8"));
       continue;
     }
-    const next = body[++i]!;
+    const next = token[++i]!;
     if (/[0-7]/.test(next)) {
-      bytes.push(parseInt(body.slice(i, i + 3), 8));
+      bytes.push(parseInt(token.slice(i, i + 3), 8));
       i += 2;
     } else bytes.push(escapes[next] ?? next.charCodeAt(0));
   }
@@ -86,18 +102,40 @@ function headerPaths(rest: string): [string, string] {
   return split < 0 ? [rest.slice(2), rest.slice(2)] : [rest.slice(2, split), rest.slice(split + 3)];
 }
 
+// Git's id of the empty blob: a new empty file has a head blob and, rightly, no hunk.
+const EMPTY_BLOB = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+const headerToken = (raw: string): string => (raw.startsWith('"') ? raw : raw.replace(/\t$/, ""));
+
 /** Parse `git diff` text into one entry per changed file. */
 export function parseUnifiedDiff(diff: string): FileDiff[] {
   const files: FileDiff[] = [];
   let current: FileDiff | undefined;
+  // Inside a hunk, a removed `-- x` or added `++ x` line reads as `--- x`/`+++ x`: content, not a header.
+  let inHunk = false;
+  const hunks = new Set<FileDiff>();
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
       const [oldPath, path] = headerPaths(line.slice("diff --git ".length));
-      current = { path, lines: [], symlink: false, ...(oldPath !== path ? { oldPath } : {}) };
+      current = { path, lines: [], added: [], removed: [], symlink: false, ...(oldPath !== path ? { oldPath } : {}) };
       files.push(current);
+      inHunk = false;
       continue;
     }
     if (!current) continue;
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      hunks.add(current);
+    }
+    else if (inHunk) {
+      if (line.startsWith("+") || line.startsWith("-")) {
+        current.lines.push(line.slice(1));
+        (line.startsWith("+") ? current.added : current.removed).push(line.slice(1));
+      }
+      continue;
+    }
+    // !246 review 246-S2-1: a `-diff` or `binary` attribute, or one NUL byte, makes git print the change
+    // as binary, and then no line rule sees it.
+    if (/^Binary files .* differ$/.test(line) || line === "GIT binary patch") current.unreadable = true;
     const index = /^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: (\d+))?$/.exec(line);
     if (index) {
       if (!/^0+$/.test(index[2]!)) current.postImage = index[2];
@@ -105,11 +143,20 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
     } else if (/^(?:new file mode|deleted file mode|new mode) 120000$/.test(line)) current.symlink = true;
     else if (line.startsWith("rename from ")) current.oldPath = pathToken(line.slice("rename from ".length), "");
     else if (line.startsWith("rename to ")) current.path = pathToken(line.slice("rename to ".length), "") ?? current.path;
+    // GitLab #1933: git ends a `---`/`+++` path that holds a space with a tab, which is not part of the path.
+    // A quoted path is followed by that tab too; `unquote` stops at the closing quote instead.
     else if (line.startsWith("--- ")) {
-      const old = pathToken(line.slice(4), "a/");
+      const old = pathToken(headerToken(line.slice(4)), "a/");
       if (old && old !== current.path) current.oldPath = old;
-    } else if (line.startsWith("+++ ")) current.path = pathToken(line.slice(4), "b/") ?? current.path;
-    else if (line.startsWith("+") || line.startsWith("-")) current.lines.push(line.slice(1));
+    } else if (line.startsWith("+++ ")) current.path = pathToken(headerToken(line.slice(4)), "b/") ?? current.path;
+  }
+  for (const file of files) if (file.postImage && !file.symlink && !hunks.has(file) && !EMPTY_BLOB.startsWith(file.postImage)) file.unreadable = true;
+  // !246 review 246-S1-3: a path that is absolute or climbs out of the repository is refused, so nothing
+  // outside the checkout is read or given a tier.
+  for (const file of files) {
+    for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
+      if (path === "" || posix.isAbsolute(path) || posix.normalize(path).split("/")[0] === "..") throw new Error(`review-scope: refusing a diff path outside the repository: ${JSON.stringify(path)}`);
+    }
   }
   return files;
 }
@@ -130,33 +177,491 @@ export function policyPaths(policy: unknown): Set<string> {
   return paths;
 }
 
+type SecurityKind = "guard" | "policy" | "redactor" | "child-process" | "line";
+type SecurityReason = SecurityMatch & { kind: SecurityKind };
+
+/** Every reason one changed file is in the security pass's scope, strongest first. */
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map()): SecurityReason[] {
+  const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
+  const reasons: SecurityReason[] = [];
+  const guardPath = paths.find((p) => GUARD_PATHS.has(p));
+  if (guardPath) reasons.push({ kind: "guard", path: guardPath, reason: GUARD_PATHS.get(guardPath)! });
+  if (paths.some((p) => spawnPolicyPaths.has(p))) reasons.push({ kind: "policy", path: file.path, reason: "an input of an audited child-process policy row" });
+  const redactor = source === undefined ? undefined : REDACTOR_DECLARATION.exec(source);
+  if (redactor) reasons.push({ kind: "redactor", path: file.path, reason: `declares the redactor \`${redactor[1] ?? redactor[2]}\`` });
+  SENSITIVE_LINE.forEach(([pattern, label], i) => {
+    if (file.lines.some((l) => pattern.test(l))) reasons.push({ kind: i === 0 ? "child-process" : "line", path: file.path, reason: `changes ${label}` });
+  });
+  for (const [name, module] of guardExports) {
+    const named = new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
+    if (module !== file.path && file.lines.some((l) => named.test(l))) {
+      reasons.push({ kind: "line", path: file.path, reason: `changes a use of \`${name}\` (\`${module}\`)` });
+      break;
+    }
+  }
+  return reasons;
+}
+
 /**
  * Which changed files put this diff in the security pass's scope, and why. Empty means not in scope.
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
 export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined): SecurityMatch[] {
-  const matches: SecurityMatch[] = [];
-  for (const file of files) {
-    const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
-    const guardPath = paths.find((p) => GUARD_PATHS.has(p));
-    const policyInput = paths.some((p) => spawnPolicyPaths.has(p));
-    const source = headSource(file);
-    const redactor = source === undefined ? undefined : REDACTOR_DECLARATION.exec(source);
-    const line = SENSITIVE_LINE.find(([pattern]) => file.lines.some((l) => pattern.test(l)))?.[1];
-    const reason = guardPath
-      ? GUARD_PATHS.get(guardPath)
-      : policyInput
-        ? "an input of an audited child-process policy row"
-        : redactor
-          ? `declares the redactor \`${redactor[1] ?? redactor[2]}\``
-          : line && `changes ${line}`;
-    if (reason) matches.push({ path: guardPath ?? file.path, reason });
-  }
-  return matches;
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file)).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 /** Git's blob id of a file's bytes, to check a checkout against a diff's `index` line. */
 export function blobId(bytes: Buffer): string {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+// ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
+// The operator-approved table (ruling on GitLab #1921, 2026-11-16): Low is Markdown only or a generated
+// baseline that only decreases, and takes the required pipeline only; Medium is everything else and
+// takes the acceptance verifier; High takes the defect review, the security pass and the acceptance
+// verifier. Low is granted only by a positive match, so a path no rule recognises is Medium: a new kind
+// of file costs a review instead of skipping one.
+//
+// The operator's plain-language sign-off is a separate question (ruling on GitLab #1929, 2026-11-16,
+// "narrow both"): it is required only for the CI pipeline, database migrations, the client report and
+// finding schema, and the launch and redaction guard files themselves, whatever the tier.
+
+export type Tier = "low" | "medium" | "high";
+export type Review = "defect" | "security" | "acceptance" | "operator";
+const TIER_REVIEWS: Readonly<Record<Tier, readonly Review[]>> = {
+  low: [],
+  medium: ["acceptance"],
+  high: ["defect", "security", "acceptance"],
+};
+const TIER_RANK: Readonly<Record<Tier, number>> = { low: 0, medium: 1, high: 2 };
+
+/** Read a file of the tree under review (undefined when absent), and list a directory's file names. */
+export type TreeReader = { read(path: string): string | undefined; list(dir: string): string[] };
+
+/** What the tier rule reads from the tree under review, rather than from a list kept in this file. */
+type TierInputs = {
+  spawnPolicyPaths: ReadonlySet<string>;
+  /** Backticked paths and globs of CLAUDE.md's "Sensitive paths" bullets, outside the baseline bullet. */
+  sensitive: readonly string[];
+  /** The baselines that bullet names as decreasing without authorization. */
+  namedBaselines: ReadonlySet<string>;
+  /** Each `src/` module the report renderer reaches (see `rendererModules`), mapped to how it reaches it. */
+  rendererModules: ReadonlyMap<string, string>;
+  /** Each function, class or variable a TypeScript launch or redaction guard exports, mapped to that guard. */
+  guardExports: ReadonlyMap<string, string>;
+};
+
+// The code that computes the tier, and the prose set the Low rule reuses: a change here can lower every
+// later MR's review, so it takes the heaviest one itself.
+const TIER_RULE_PATHS: ReadonlyMap<string, string> = new Map([
+  ["src/review-scope.ts", "the review-tier and security-trigger rule itself"],
+  ["src/cli/review-scope.ts", "the review-tier CLI and the review-binding gate"],
+  ["src/local-verify.ts", "the prose path set the Low tier reuses"],
+]);
+
+/** The backticked tokens of the bullets of CLAUDE.md's "Sensitive paths" section. Throws when it has none. */
+function sensitivePathInputs(claudeMd: string): Pick<TierInputs, "sensitive" | "namedBaselines"> {
+  const section = /^## Sensitive paths[ \t]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(claudeMd)?.[1] ?? "";
+  const sensitive: string[] = [];
+  const namedBaselines = new Set<string>();
+  for (const bullet of section.split("\n").filter((line) => line.startsWith("- "))) {
+    const tokens = [...bullet.matchAll(/`([^`]+)`/g)].map((m) => m[1]!);
+    if (/^- baseline files\b/i.test(bullet)) tokens.forEach((t) => namedBaselines.add(t));
+    else sensitive.push(...tokens);
+  }
+  if (sensitive.length === 0) throw new Error('review-scope: CLAUDE.md has no "## Sensitive paths" bullets to read the High tier from');
+  return { sensitive, namedBaselines };
+}
+
+// The client report and finding schema, as code (!246 reviews 246-R1-4 and 246-R2-2). A symbol-level walk
+// from what the renderer actually uses, read with the TypeScript parser:
+// - Seeds: the names each `report-template/*.mjs` file destructures from `loadTs("../src/x.ts")` (or
+//   imports from `../src/`); a load that is not destructured seeds every export of the module.
+// - In a reached module, a name reaches its top-level declaration, and the declaration reaches the
+//   top-level names it mentions (types included, so `typeof import("./x.js").y` reaches `y` in x). An
+//   import, re-export or `export *` is followed only when a reached declaration uses it. A module's
+//   top-level statements that declare nothing (side effects) are reached with the module.
+// - Bounds: a finding producer (a module under `src/scan/`, `src/detectors/` or `src/pentest/` that
+//   declares a function returning `Finding[]`) is not entered; its findings reach the document through
+//   `validateFindings`, which is walked. A non-test spawn-policy path is a leaf: it is High through the
+//   policy rule already, never renders, and is not traversed, so process and filesystem infrastructure
+//   does not join the operator's sign-off set (the #1929 ruling names only the report and schema).
+// Names are matched by identifier text, so a local that shadows a top-level name over-includes: the
+// walk is an upper bound on what the renderer reaches, never a lower one.
+const PRODUCER_DIRECTORY = /^src\/(?:scan|detectors|pentest)\//;
+const FINDING_SCHEMA = "src/findings.ts";
+const FINDING_PRODUCER = /\)\s*:\s*(?:Promise<\s*)?(?:readonly\s+)?Finding\[\]/;
+
+type Wanted = { module: string; name: string };
+type ModuleShape = {
+  declarations: Map<string, ts.Node[]>;
+  /** Local name -> where it was imported from (`*` for a namespace import). */
+  imports: Map<string, Wanted>;
+  /** Exported name -> local name, or a module and name it re-exports. */
+  exports: Map<string, string | Wanted>;
+  starExports: string[];
+  sideEffects: ts.Node[];
+};
+
+function resolveSpecifier(from: string, specifier: string): string | undefined {
+  if (!specifier.startsWith("./") && !specifier.startsWith("../")) return undefined;
+  const target = posix.normalize(posix.join(posix.dirname(from), specifier)).replace(/\.js$/, ".ts");
+  return target.startsWith("src/") ? target : undefined;
+}
+
+function moduleShape(path: string, source: string): ModuleShape {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+  const shape: ModuleShape = { declarations: new Map(), imports: new Map(), exports: new Map(), starExports: [], sideEffects: [] };
+  const declare = (name: string, node: ts.Node): void => {
+    shape.declarations.set(name, [...(shape.declarations.get(name) ?? []), node]);
+  };
+  const exported = (node: ts.Node): boolean => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+  const bindingNames = (name: ts.BindingName): string[] =>
+    ts.isIdentifier(name) ? [name.text] : name.elements.flatMap((e) => (ts.isOmittedExpression(e) ? [] : bindingNames(e.name)));
+  for (const statement of file.statements) {
+    if (ts.isImportDeclaration(statement)) {
+      const target = ts.isStringLiteral(statement.moduleSpecifier) ? resolveSpecifier(path, statement.moduleSpecifier.text) : undefined;
+      const clause = statement.importClause;
+      if (!target || !clause) continue;
+      if (clause.name) shape.imports.set(clause.name.text, { module: target, name: "default" });
+      const bindings = clause.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) shape.imports.set(bindings.name.text, { module: target, name: "*" });
+      else if (bindings) for (const element of bindings.elements) shape.imports.set(element.name.text, { module: target, name: (element.propertyName ?? element.name).text });
+    } else if (ts.isExportDeclaration(statement)) {
+      const target = statement.moduleSpecifier && ts.isStringLiteral(statement.moduleSpecifier) ? resolveSpecifier(path, statement.moduleSpecifier.text) : undefined;
+      if (statement.moduleSpecifier && !target) continue;
+      if (!statement.exportClause) {
+        if (target) shape.starExports.push(target);
+      } else if (ts.isNamedExports(statement.exportClause)) {
+        for (const element of statement.exportClause.elements) {
+          const local = (element.propertyName ?? element.name).text;
+          shape.exports.set(element.name.text, target ? { module: target, name: local } : local);
+        }
+      } else if (target) shape.exports.set(statement.exportClause.name.text, { module: target, name: "*" });
+    } else if (ts.isExportAssignment(statement)) {
+      declare("default", statement);
+      shape.exports.set("default", "default");
+    } else if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        for (const name of bindingNames(declaration.name)) {
+          declare(name, declaration);
+          if (exported(statement)) shape.exports.set(name, name);
+        }
+      }
+    } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) && statement.name) {
+      declare(statement.name.text, statement);
+      const isDefault = (ts.getModifiers(statement as ts.HasModifiers) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+      if (exported(statement)) shape.exports.set(isDefault ? "default" : statement.name.text, statement.name.text);
+    } else shape.sideEffects.push(statement);
+  }
+  return shape;
+}
+
+/** The names a node mentions, and the modules and names its type-position or dynamic `import()`s reach. */
+function mentions(path: string, node: ts.Node): { names: Set<string>; imported: Wanted[] } {
+  const names = new Set<string>();
+  const imported: Wanted[] = [];
+  const visit = (n: ts.Node): void => {
+    if (ts.isIdentifier(n)) {
+      const parent = n.parent;
+      const isMemberName =
+        (ts.isPropertyAccessExpression(parent) && parent.name === n) ||
+        ((ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent) || ts.isPropertyDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isMethodSignature(parent)) && parent.name === n) ||
+        (ts.isQualifiedName(parent) && parent.right === n);
+      if (!isMemberName) names.add(n.text);
+    } else if (ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument) && ts.isStringLiteral(n.argument.literal)) {
+      const target = resolveSpecifier(path, n.argument.literal.text);
+      const qualifier = n.qualifier ? (ts.isIdentifier(n.qualifier) ? n.qualifier.text : n.qualifier.left.getText()) : "*";
+      if (target) imported.push({ module: target, name: qualifier });
+    } else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0])) {
+      const target = resolveSpecifier(path, n.arguments[0].text);
+      if (target) imported.push({ module: target, name: "*" });
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return { names, imported };
+}
+
+/** What each `report-template/*.mjs` file takes from `src/`: destructured `loadTs` names, or every export. */
+function rendererSeeds(path: string, source: string): Wanted[] {
+  const seeds: Wanted[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "loadTs" && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
+      const target = resolveSpecifier(path, node.arguments[0].text);
+      let holder: ts.Node = node.parent;
+      while (ts.isAwaitExpression(holder) || ts.isParenthesizedExpression(holder)) holder = holder.parent;
+      if (target && ts.isVariableDeclaration(holder) && ts.isObjectBindingPattern(holder.name)) {
+        for (const element of holder.name.elements) seeds.push({ module: target, name: (element.propertyName ?? element.name).getText() });
+      } else if (target) seeds.push({ module: target, name: "*" });
+    } else if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const target = resolveSpecifier(path, node.moduleSpecifier.text);
+      const bindings = node.importClause?.namedBindings;
+      if (target && bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) seeds.push({ module: target, name: (element.propertyName ?? element.name).text });
+      else if (target) seeds.push({ module: target, name: "*" });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
+  return seeds;
+}
+
+function rendererModules(reader: TreeReader, spawnPolicyPaths: ReadonlySet<string>): Map<string, string> {
+  const modules = new Map<string, string>();
+  const shapes = new Map<string, ModuleShape | undefined>();
+  const done = new Set<string>();
+  const queue: (Wanted & { via: string })[] = [];
+  const shapeOf = (module: string): ModuleShape | undefined => {
+    if (!shapes.has(module)) {
+      const source = reader.read(module);
+      shapes.set(module, source === undefined ? undefined : moduleShape(module, source));
+    }
+    return shapes.get(module);
+  };
+  for (const name of reader.list("report-template").filter((n) => n.endsWith(".mjs")).sort()) {
+    const loader = `report-template/${name}`;
+    for (const seed of rendererSeeds(loader, reader.read(loader) ?? "")) queue.push({ ...seed, via: loader });
+  }
+  // !246 review 246-R3-1: the renderer, being JavaScript, imports no types, yet it renders the document
+  // the finding schema's types describe (`conservation` is typed from src/conservation-ledger.ts). So the
+  // schema's document and finding declarations are seeds too, through whichever file loads the schema.
+  const schemaLoader = queue.find((seed) => seed.module === FINDING_SCHEMA)?.via;
+  if (schemaLoader) for (const name of ["FindingsDocument", "Finding"]) queue.push({ module: FINDING_SCHEMA, name, via: schemaLoader });
+  if (queue.length === 0) throw new Error("review-scope: no report-template/*.mjs file loads a src/ module; the renderer moved or the tree is unreadable");
+  const reachNode = (module: string, node: ts.Node, shape: ModuleShape): void => {
+    const { names, imported } = mentions(module, node);
+    for (const name of names) {
+      if (shape.declarations.has(name)) queue.push({ module, name, via: module });
+      const from = shape.imports.get(name);
+      if (from) queue.push({ ...from, via: module });
+    }
+    for (const target of imported) queue.push({ ...target, via: module });
+  };
+  for (let item = queue.shift(); item !== undefined; item = queue.shift()) {
+    const { module, name, via } = item;
+    const key = `${module}#${name}`;
+    if (done.has(key)) continue;
+    done.add(key);
+    const shape = shapeOf(module);
+    if (!shape || (PRODUCER_DIRECTORY.test(module) && FINDING_PRODUCER.test(reader.read(module)!) && !via.startsWith("report-template/"))) continue;
+    // A module the renderer loads itself is rendered even when the policy names it (246-R3-2).
+    if (spawnPolicyPaths.has(module) && !isTestSource(module) && !via.startsWith("report-template/")) continue;
+    if (!modules.has(module)) {
+      modules.set(module, via.startsWith("report-template/") ? via : `${modules.get(via)?.split(" via ")[0] ?? via} via ${via}`);
+      for (const statement of shape.sideEffects) reachNode(module, statement, shape);
+    }
+    const names = name === "*" ? [...shape.exports.keys()] : [name];
+    if (name === "*") for (const star of shape.starExports) queue.push({ module: star, name: "*", via: module });
+    for (const wanted of names) {
+      const target = shape.exports.get(wanted);
+      const local = typeof target === "string" ? target : target === undefined ? wanted : undefined;
+      if (target !== undefined && typeof target !== "string") queue.push({ ...target, via: module });
+      for (const node of local === undefined ? [] : shape.declarations.get(local) ?? []) reachNode(module, node, shape);
+      if (local !== undefined && !shape.declarations.has(local)) {
+        const from = shape.imports.get(local);
+        if (from) queue.push({ ...from, via: module });
+        else if (name !== "*") for (const star of shape.starExports) queue.push({ module: star, name: wanted, via: module });
+      }
+    }
+  }
+  return modules;
+}
+
+// The TypeScript launch and redaction guards (GitLab #1929 review): a changed line anywhere that names
+// one of their exports (`assertNoSecretInArgv`, `splitPgPassword`, `redactSecrets`) is a security line,
+// read from the guards' own source so a new export is covered the day it lands.
+const EXPORTED_NAME = /^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm;
+
+function guardExports(reader: TreeReader): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const guard of [...GUARD_PATHS.keys()].filter((p) => p.startsWith("src/") && p.endsWith(".ts") && !p.endsWith(".test.ts"))) {
+    const source = reader.read(guard);
+    if (source === undefined) throw new Error(`review-scope: the guard ${guard} is missing from the tree under review`);
+    for (const m of source.matchAll(EXPORTED_NAME)) names.set(m[1]!, guard);
+  }
+  return names;
+}
+
+export function tierInputs(reader: TreeReader): TierInputs {
+  const claudeMd = reader.read("CLAUDE.md");
+  const policy = reader.read("src/secret-spawn-policy.json");
+  if (claudeMd === undefined || policy === undefined) throw new Error("review-scope: CLAUDE.md or src/secret-spawn-policy.json is missing from the tree under review");
+  const spawnPolicyPaths = policyPaths(JSON.parse(policy));
+  return { spawnPolicyPaths, ...sensitivePathInputs(claudeMd), rendererModules: rendererModules(reader, spawnPolicyPaths), guardExports: guardExports(reader) };
+}
+
+function globMatches(glob: string, path: string): boolean {
+  const pattern = glob
+    .split(/(\*\*\/|\*\*|\*)/)
+    .map((part) => (part === "**/" ? "(?:.*/)?" : part === "**" ? ".*" : part === "*" ? "[^/]*" : part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")))
+    .join("");
+  return new RegExp(`^${pattern}$`).test(path);
+}
+
+// A baseline outside the test fixtures: `targets/` and `__fixtures__/` hold test inputs, not ratchets.
+const isBaseline = (path: string): boolean => /(?:^|[/.-])baseline\.json$/.test(path) && !/^targets\/|(?:^|\/)__fixtures__\//.test(path);
+
+/** Every added line is a removed line again (only a trailing comma moved), and at least one line is gone. */
+function onlyRemovesRows(file: FileDiff): boolean {
+  const norm = (line: string): string => line.trim().replace(/,$/, "");
+  const left = new Map<string, number>();
+  for (const line of file.removed) left.set(norm(line), (left.get(norm(line)) ?? 0) + 1);
+  for (const line of file.added) {
+    const count = left.get(norm(line)) ?? 0;
+    if (count === 0) return false;
+    left.set(norm(line), count - 1);
+  }
+  return file.removed.length > file.added.length;
+}
+
+type PathTier = { path: string; tier: Tier; reason: string };
+
+function pathTier(path: string, file: FileDiff, inputs: TierInputs, focusedProse: (path: string) => boolean): Omit<PathTier, "path"> {
+  const tierRule = TIER_RULE_PATHS.get(path);
+  if (tierRule) return { tier: "high", reason: tierRule };
+  if (path === ".gitlab-ci.yml" || path.startsWith("ci/gitlab/")) return { tier: "high", reason: "the CI pipeline definition or a script it runs" };
+  if (isBaseline(path)) {
+    if (!onlyRemovesRows(file)) return { tier: "high", reason: "a baseline edit other than a pure decrease (CLAUDE.md, Sensitive paths: an increase, a hand edit or a format change needs authorization)" };
+    return inputs.namedBaselines.has(path)
+      ? { tier: "low", reason: "a generated baseline that only decreases" }
+      : { tier: "medium", reason: "a baseline that only loses rows, not one CLAUDE.md names as tightened by a decrease" };
+  }
+  const sensitive = inputs.sensitive.find((glob) => globMatches(glob, path));
+  // Operator ruling on GitLab #1921 (note 4249312881): a docs-only edit to a Sensitive path is Medium.
+  if (sensitive && path.endsWith(".md")) return { tier: "medium", reason: `Markdown on a sensitive path (\`${sensitive}\`, CLAUDE.md)` };
+  if (sensitive) return { tier: "high", reason: `a sensitive path (\`${sensitive}\`, CLAUDE.md)` };
+  if (path.endsWith(".md") && focusedProse(path) && !file.symlink) return { tier: "low", reason: "Markdown on the focused prose path" };
+  if (path.startsWith("report-template/")) return { tier: "high", reason: "the client report renderer or its data" };
+  const loader = inputs.rendererModules.get(path);
+  if (loader) return { tier: "high", reason: `a module the client report renderer loads (\`${loader}\`)` };
+  return { tier: "medium", reason: "no Low or High rule matched (the default)" };
+}
+
+// GitLab #1929 (3), failing closed after !246 review 246-S1-1: no line rule separates a routine edit of a
+// spawn call site or input from one that moves a credential into a child's argv, so any change to a
+// non-test file the spawn policy names is High. Only the policy file itself is demoted, and only when
+// its diff changes nothing but fingerprint values and no non-test file the policy names changed with it.
+const SPAWN_POLICY = "src/secret-spawn-policy.json";
+const FINGERPRINT_LINE = /^\s*"(?:sourceSha256|reviewedSourceSha256)": "[0-9a-f]{64}",?$/;
+const fingerprintsOnly = (file: FileDiff): boolean =>
+  !file.oldPath && file.added.length > 0 && file.added.length === file.removed.length && file.lines.every((line) => FINGERPRINT_LINE.test(line));
+
+// GitLab #1929 (3): a test or fixture file's spawn line is High only when the same change passes a child
+// an environment or strips one: a changed line in that file naming an identifier that ends in `env`
+// or `environment` (`env:`, `process.env`, `childEnv`, `childEnvironment`, `delete cleanEnv.NODE_OPTIONS`). A test's spawn with no environment
+// in the change inherits the runner's, which the launch guards already cover. The test-file shapes are
+// the ones src/secret-spawn-guard.test.ts leaves out of the spawn policy (TEST_FILE, OMIT_DIRECTORIES).
+const TEST_SOURCE_FILE = /\.(?:test|spec|test-d|spec-d)\.[cm]?[jt]sx?$/;
+const TEST_SOURCE_DIRECTORIES = new Set(["__tests__", "tests", "__fixtures__", "fixtures", "test-fixtures"]);
+const isTestSource = (path: string): boolean => TEST_SOURCE_FILE.test(path) || path.split("/").slice(0, -1).some((dir) => TEST_SOURCE_DIRECTORIES.has(dir));
+const ENVIRONMENT_LINE = /\b[\w$]*env(?:ironment)?\b/i;
+
+// The doctrine gate's approval baseline (BASELINE_PATH in src/doctrine.ts). Medium, not High: every row
+// records an operator approval of exact text, and `pnpm validate:doctrine`, a required pipeline step,
+// resolves each row back to its approving entry in doctrine/queue.json, so a row with no approval fails
+// the pipeline. What is left to check is that the entry is the one the MR claims, which is the
+// acceptance verifier's work.
+const DOCTRINE_BASELINE = "doctrine/baseline.json";
+
+// GitLab #1929 (2): the launch and redaction guards whose change needs the operator's sign-off. The
+// audited spawn policy and its guard test are spawn-policy work, which the ruling left out.
+const SIGN_OFF_GUARDS: ReadonlySet<string> = new Set([...GUARD_PATHS.keys()].filter((p) => p !== SPAWN_POLICY && p !== "src/secret-spawn-guard.test.ts"));
+
+function signOffReason(path: string, inputs: TierInputs): string | undefined {
+  if (path === ".gitlab-ci.yml" || path.startsWith("ci/gitlab/") || globMatches(".github/workflows/**", path)) return "the CI pipeline";
+  if (globMatches("supabase/migrations/**", path)) return "a database migration";
+  if (path.startsWith("report-template/") && !path.endsWith(".md")) return "the client report renderer or its data";
+  if (SIGN_OFF_GUARDS.has(path)) return `a launch or redaction guard: ${GUARD_PATHS.get(path)}`;
+  const loader = inputs.rendererModules.get(path);
+  if (loader) return `the client report or finding schema (a module \`${loader}\` loads)`;
+  return undefined;
+}
+
+/** Whether a security reason makes its path High, or the reason it does not. */
+function securityHigh(reason: SecurityReason, path: string, file: FileDiff, restampOnly: boolean): true | string {
+  // Markdown executes nothing, so text in it that reads like a spawn, a redactor or a credential is
+  // prose about one (SESSION.md naming a bearer header). Only a guard or spawn-policy path is High by name.
+  if (path.endsWith(".md") && reason.kind !== "guard" && reason.kind !== "policy") return "prose";
+  if (reason.kind === "guard" && reason.path === SPAWN_POLICY && restampOnly) return "a spawn-policy re-stamp: only fingerprint values changed, and no file the policy names";
+  if (reason.kind === "policy" && isTestSource(path)) return "a test the spawn policy names: its lines are read by the test rules";
+  if (reason.kind === "child-process" && isTestSource(path) && !file.lines.some((line) => ENVIRONMENT_LINE.test(line))) return "a test's child-process call that neither passes nor strips an environment";
+  return true;
+}
+
+/**
+ * The MR's tier: the highest tier of any changed path (both paths of a rename), with each path's reason,
+ * and whether the operator's sign-off is required, with the paths that require it.
+ * `headSource` returns a changed file's content at the diff's head, as for `securityScope`.
+ */
+export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean) {
+  if (files.length === 0) throw new Error("review-scope: no changed file to set a tier from");
+  const policyFile = files.find((f) => f.path === SPAWN_POLICY || f.oldPath === SPAWN_POLICY);
+  const namedSourceChanged = files.some((f) => [f.path, f.oldPath].some((p) => p !== undefined && p !== SPAWN_POLICY && inputs.spawnPolicyPaths.has(p) && !isTestSource(p)));
+  const restampOnly = policyFile !== undefined && fingerprintsOnly(policyFile) && !namedSourceChanged;
+  const paths: PathTier[] = [];
+  const signOff: { path: string; reason: string }[] = [];
+  for (const file of files) {
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports);
+    for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
+      const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
+      const high = verdicts.find((v) => v.high === true);
+      if (file.unreadable) {
+        paths.push({ path, tier: "high", reason: "a change the diff shows as binary or without lines, so no line rule read it" });
+        const signOffFor = signOffReason(path, inputs);
+        if (signOffFor) signOff.push({ path, reason: signOffFor });
+        continue;
+      }
+      const own = path === DOCTRINE_BASELINE ? { tier: "medium" as const, reason: "the doctrine approval baseline: each row is an operator approval the pipeline's doctrine gate resolves" } : pathTier(path, file, inputs, focusedProse);
+      const demoted = verdicts.find((v) => v.high !== true && v.high !== "prose");
+      paths.push({
+        path,
+        ...(high
+          ? { tier: "high" as const, reason: `security pass: ${high.reason.reason}` }
+          : demoted && TIER_RANK[own.tier] < TIER_RANK.high
+            ? { tier: "medium" as const, reason: demoted.high as string }
+            : own),
+      });
+      const signOffFor = signOffReason(path, inputs);
+      if (signOffFor) signOff.push({ path, reason: signOffFor });
+    }
+  }
+  const tier = paths.reduce<Tier>((max, p) => (TIER_RANK[p.tier] > TIER_RANK[max] ? p.tier : max), "low");
+  const reviews: Review[] = [...TIER_REVIEWS[tier], ...(signOff.length > 0 ? (["operator"] as const) : [])];
+  return { tier, reviews, operatorSignoff: signOff.length > 0 ? ("required" as const) : ("not-required" as const), operatorSignoffReasons: signOff, paths };
+}
+
+// ---- review binding (GitLab #1921) ---------------------------------------------------------------
+// A verdict binds to the head it names. A new commit on the branch unbinds it. A rebase changes the sha
+// without changing the work: Harvey merges semi-linearly, so every branch is rebased whenever main moves,
+// and unbinding on that would re-run every review per merge. So a rebased head stays bound when
+// `git range-diff <old base>..<reviewed> <new base>..<head>` pairs every commit as `=` (identical patch
+// and message) and lists no other. Main's new commits are then not reviewed work: the required pipeline,
+// which runs on the rebased head, is what checks the two together. A conflict resolution, a dropped or
+// added commit, or a hunk whose context moved shows as `!`, `<` or `>`, and the review runs again.
+
+/** Runs a read-only git query in the repository under review; undefined when git exits non-zero. */
+export type Git = (args: readonly string[]) => string | undefined;
+export type Binding = { binding: "exact" | "rebase-identical" | "stale"; detail: string };
+
+/** True when range-diff output pairs at least one commit and pairs every commit as identical (`=`). */
+function rangeDiffIdentical(output: string): boolean {
+  const lines = output.split("\n").filter((line) => line.trim() !== "");
+  return lines.length > 0 && lines.every((line) => /^\s*\d+:\s+[0-9a-f]+ = +\d+:\s+[0-9a-f]+ /.test(line));
+}
+
+/** Whether a verdict on `reviewed` still binds to `head`; `main` is the branch a rebase moved the base along. */
+export function reviewBinding(reviewed: string, head: string, main: string, git: Git): Binding {
+  if (reviewed === head) return { binding: "exact", detail: "the verdict names the head" };
+  if (git(["cat-file", "-e", `${reviewed}^{commit}`]) === undefined) return { binding: "stale", detail: "the reviewed sha is not a commit in this repository" };
+  if (git(["merge-base", "--is-ancestor", reviewed, head]) !== undefined) return { binding: "stale", detail: "the branch has commits since the reviewed head" };
+  const oldBase = git(["merge-base", reviewed, main])?.trim();
+  const newBase = git(["merge-base", head, main])?.trim();
+  if (!oldBase || !newBase) return { binding: "stale", detail: `no merge base with ${main}` };
+  const range = [`${oldBase}..${reviewed}`, `${newBase}..${head}`];
+  const output = git(["range-diff", "--no-color", ...range]);
+  if (output === undefined) return { binding: "stale", detail: "git range-diff failed" };
+  return rangeDiffIdentical(output)
+    ? { binding: "rebase-identical", detail: `git range-diff ${range.join(" ")}: every commit identical` }
+    : { binding: "stale", detail: `git range-diff ${range.join(" ")}: the rebase changed, added or dropped a commit` };
 }

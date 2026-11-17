@@ -27,6 +27,7 @@ const POSITIONAL_OPT_IN: Record<string, string> = {
   "discover-journeys.ts": "documents `discover-journeys <target>` and refuses a second positional",
   "validate-render-fidelity.ts": "takes the findings.json path as its first argument",
   "review-threads.ts": "takes a command word (`plan`, `post`, `resolve` or `count`) as its first argument",
+  "review-scope.ts": "takes a mode word (`gate` or `history`) as its first argument; the default mode takes none",
 };
 
 // CLIs whose assertKnownFlags call sits behind a mode flag.
@@ -145,7 +146,7 @@ describe("every src/cli consumer of args.ts refuses a stray positional (#1567)",
   });
 
   it("keeps the opt-in list equal to the CLIs that pass { positionals }", () => {
-    expect(consumers.filter((name) => /\{ positionals: \d+ \}/.test(sourceOf(name)))).toEqual(Object.keys(POSITIONAL_OPT_IN).sort());
+    expect(consumers.filter((name) => /\{ positionals: \d+[ ,]/.test(sourceOf(name)))).toEqual(Object.keys(POSITIONAL_OPT_IN).sort());
   });
 
   it.concurrent.each(consumers.filter((name) => !(name in POSITIONAL_OPT_IN)))("%s exits 2 on a stray positional, and lists what it accepts", async (file) => {

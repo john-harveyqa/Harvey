@@ -27,6 +27,8 @@ Strict JSON only:
 
 ```json
 {"mr": N,
+ "pass": "acceptance",
+ "reviewed_head_sha": "<the 40-character sha you checked out and verified>",
  "issues": [{"number": N,
              "criteria": [{"index": 1, "text": "...", "verdict": "met|partial|relayed|unmet", "evidence": "..."}],
              "overall": "met|partial|unmet"}],
@@ -35,6 +37,8 @@ Strict JSON only:
  "blocking_concerns": [],
  "non_blocking_notes": []}
 ```
+
+`reviewed_head_sha` is the commit your evidence came from (`git rev-parse HEAD` in your checkout), never one copied from the brief or the MR page. Before merge the supervisor runs `tools/harvey-tsx src/cli/review-scope.ts gate`, which refuses a verdict whose sha is not the MR's head, or a rebase of it that `git range-diff` pairs as identical: a commit pushed after you verified voids your verdict.
 
 **Number criteria positionally by the bullets in the issue's `## Acceptance` section.** If an issue has none, its bar is "the defect as described is gone" — and judge whether the MR's stated bar is faithful to the issue body, since a self-serving narrowing is the failure mode.
 
