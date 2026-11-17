@@ -67,8 +67,12 @@ describe("review-replay --execute (the shipping spawn)", () => {
   it("the child sees none of the planted Harvey, GitLab or Node values", () => {
     expect(env.PATH?.startsWith(bin)).toBe(true);
     expect(env.HOME).toBe(process.env.HOME);
-    const leaked = Object.keys(env).filter((name) => /^(HARVEY_|GITLAB_|GLAB_|NODE_OPTIONS$|CLAUDECODE$)/.test(name));
+    const leaked = Object.keys(env).filter((name) => /^(HARVEY_|GITLAB_|GLAB_|CLAUDECODE$)/.test(name));
     expect(leaked).toEqual([]);
+    // main's traced run (tools/test-deps-trace.mjs childEnv) appends its own --import to every
+    // child's NODE_OPTIONS (GitLab #1938); only what is left after that flag can be a leak.
+    const nodeOptions = (env.NODE_OPTIONS ?? "").split(/\s+/).filter((token) => token && !/^--import=\S*test-deps-trace\.mjs/.test(token));
+    expect(nodeOptions).toEqual([]);
     expect(Object.values(env).filter((v) => v.startsWith("planted-"))).toEqual([]);
   });
 
