@@ -14,7 +14,8 @@ import "./sync-stdio.js";
 // money and memory (a reviewer that runs a test file peaks near 1.2 GB, MR !243): run it on demand or
 // from a schedule, never in a merge-request pipeline, and count it against the host's two
 // test-running agents. The full stream-json transcript, the score and the run's cost are written to
-// --out (default ~/.cache/claude-raw-logs/Harvey/review-replay/<timestamp>), redacted and owner-only (0600 files in a 0700 directory).
+// --out (default ~/.cache/claude-raw-logs/Harvey/review-replay/<timestamp>), owner-only (0600 files in a 0700 directory) with the
+// child's own ANTHROPIC_* values redacted; no other credential shape is redacted (see writeCapture).
 //
 // The child gets an allowlisted environment (replayEnv): no HARVEY_*, GitLab token or NODE_OPTIONS, and
 // CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 so its own ANTHROPIC_* credentials do not reach its tool subprocesses.
@@ -30,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
 import { readBugIssues, summarizeBugs } from "../escape-rate.js";
 import { signalOwnedGroup } from "../process-group-signal.js";
-import { redactSecrets } from "../secret-redact.js";
+import { redactConfiguredSecrets, redactJsonStrings } from "../secret-redact.js";
 import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
 
 const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--json"] as const;
@@ -72,17 +73,24 @@ function glab(path: string): unknown {
 }
 
 /**
- * Evidence files (transcripts, stderr, scores) are written owner-only and redacted (review 247-S1-1). The
- * transcript holds every tool result verbatim, the directory sits under a world-readable ~/.cache, and
- * the child keeps its own ANTHROPIC_* credentials: those values are redacted wherever they appear,
- * along with the shapes redactSecrets knows. writeFileSync's mode applies only on create, so an
- * existing file is chmodded too.
+ * Evidence files are written owner-only, and the child's own kept ANTHROPIC_* values are redacted
+ * from them wherever they appear (review 247-S1-1): the transcript holds every tool result verbatim,
+ * and the directory sits under a world-readable ~/.cache. Only those exact configured values are
+ * redacted, never redactSecrets' shape rules (review 247-R2-1). The stream is JSON lines whose
+ * `result` string holds the verdict as nested JSON, and the shape rules (`password=...`, a URL's
+ * `?`/`#` tail) cross string boundaries there: on the real 1711 transcripts they broke 6 to 8 lines,
+ * and --rescore then read a verdict ending in `#note_N` as an ERROR. writeFileSync's mode applies only
+ * on create, so an existing file is chmodded too.
  */
 const keptCredentials = Object.entries(replayEnv(process.env)).filter(([name]) => name.startsWith("ANTHROPIC_")).map(([, value]) => value ?? "");
-function writePrivate(path: string, text: string): void {
-  writeFileSync(path, redactSecrets(text, keptCredentials), { mode: 0o600 });
+function writeOwnerOnly(path: string, text: string): void {
+  writeFileSync(path, text, { mode: 0o600 });
   chmodSync(path, 0o600);
 }
+/** A transcript or stderr, as captured: only the kept credential values are replaced. */
+const writeCapture = (path: string, text: string): void => writeOwnerOnly(path, redactConfiguredSecrets(text, keptCredentials));
+/** A score file this CLI builds: its parsed string values are redacted before serializing. */
+const writeScore = (path: string, value: unknown): void => writeOwnerOnly(path, JSON.stringify(redactJsonStrings(value, keptCredentials), null, 2));
 
 /** Set by a forwarded SIGINT/SIGTERM/SIGHUP: the current case ends and no further case starts. */
 let stopRequested = false;
@@ -151,8 +159,8 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
     const started = Date.now();
     const run = await runReviewer(args, checkout, timeoutMs);
     const wallMs = Date.now() - started;
-    writePrivate(join(out, `${stem(c)}.stream.jsonl`), run.stdout);
-    if (run.stderr) writePrivate(join(out, `${stem(c)}.stderr.txt`), run.stderr);
+    writeCapture(join(out, `${stem(c)}.stream.jsonl`), run.stdout);
+    if (run.stderr) writeCapture(join(out, `${stem(c)}.stderr.txt`), run.stderr);
     const row = scoreTranscript(c, run.stdout, wallMs);
     if (row.score.outcome === "error") row.score.note = `${row.score.note}; exit ${run.status}${run.timedOut ? ", timed out" : ""}`;
     return row;
@@ -192,7 +200,7 @@ if (rescore) {
     try { stream = readFileSync(join(dir, `${stem(c)}.stream.jsonl`), "utf8"); } catch { return []; }
     const row = scoreTranscript(c, stream);
     // Beside the run's own <stem>.score.json, which keeps what the scorer said at run time.
-    writePrivate(join(dir, `${stem(c)}.rescored.json`), JSON.stringify(row, null, 2));
+    writeScore(join(dir, `${stem(c)}.rescored.json`), row);
     return [row];
   });
   if (rows.length === 0) { console.error(`no <case id>.stream.jsonl for the selected cases in ${dir}`); process.exit(1); }
@@ -224,11 +232,11 @@ if (process.argv.includes("--execute")) {
       if (stopRequested) { console.error(`stopped by a signal before ${c.id}; no further case runs`); break; }
       console.log(`running ${c.id} (${c.reviewer}) ...`);
       const row = await execute(c, work, out, timeoutMs, budget);
-      writePrivate(join(out, `${stem(c)}.score.json`), JSON.stringify(row, null, 2));
+      writeScore(join(out, `${stem(c)}.score.json`), row);
       rows.push(row);
     }
   } finally { rmSync(work, { recursive: true, force: true }); }
-  writePrivate(join(out, "summary.json"), JSON.stringify(rows, null, 2));
+  writeScore(join(out, "summary.json"), rows);
   for (const line of formatScores(rows)) console.log(line);
   console.log(`transcripts and scores: ${out}`);
   process.exit(stopRequested || rows.some((r) => r.score.outcome === "error") ? 1 : 0);
