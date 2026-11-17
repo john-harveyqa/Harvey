@@ -246,7 +246,10 @@
         }
       ],
       "known": [],
-      "citedAs": [],
+      "citedAs": [
+        "NODE_OPTIONS tracer import",
+        "an environment only main or CI provides"
+      ],
       "provenance": "06976a1f9 is the commit of !247's branch that added the NODE_OPTIONS leak assertion (git log -S NODE_OPTIONS on the test file); main's push pipeline 3076909719 went red on it after merge 7351256d0 and !248 (4bf5506f7) fixed it.",
       "baseline": null
     }
