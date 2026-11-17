@@ -21,7 +21,12 @@ export const REVIEWERS = { defect: "defect-reviewer", security: "security-review
 type Reviewer = keyof typeof REVIEWERS;
 
 interface Expected { file: string; lines?: [number, number]; issue?: number; criterion?: number; class: string }
-interface Known { file: string; note: string }
+/**
+ * A report adjudicated as a real defect. `issue`/`criterion` pin a verifier's criterion-level report:
+ * when set, only that criterion's report matches. `addedAfterRun` names the run whose output led to the
+ * entry, so a reader can tell a known list written before any run from one written to explain a run.
+ */
+interface Known { file: string; note: string; issue?: number; criterion?: number; addedAfterRun?: string }
 interface Baseline { date: string; outcome: "caught" | "missed" | "clean" | "false-report"; finding: string | null; harness: string; evidence: string; wallMinutes: number | null }
 export interface ReplayCase {
   id: string; kind: "positive" | "negative"; reviewer: Reviewer; mr: number | null; issue: number;
@@ -73,6 +78,11 @@ export function parseCaseSet(text: string): { set: CaseSet; errors: string[] } {
     for (const e of Array.isArray(c.expected) ? c.expected : []) {
       if (typeof e.file !== "string" || typeof e.class !== "string" || e.class.length < 20) errors.push(`${at}: each expected defect names a file and its class`);
       if (c.reviewer === "acceptance" ? !(Number.isInteger(e.issue) && Number.isInteger(e.criterion)) : !(Array.isArray(e.lines) && e.lines.length === 2 && e.lines[0] <= e.lines[1])) errors.push(`${at}: expected ${c.reviewer === "acceptance" ? "issue and criterion" : "lines [first, last]"}`);
+    }
+    for (const k of Array.isArray(c.known) ? c.known : []) {
+      if (typeof k.file !== "string" || typeof k.note !== "string" || k.note.length < 30) errors.push(`${at}: each known defect names a file and says why it is real`);
+      if (k.addedAfterRun !== undefined && (typeof k.addedAfterRun !== "string" || !/^\d{4}-\d{2}-\d{2} /.test(k.addedAfterRun))) errors.push(`${at}: addedAfterRun starts with the run's date and names the run`);
+      if (k.criterion !== undefined && (c.reviewer !== "acceptance" || !Number.isInteger(k.criterion))) errors.push(`${at}: a known entry pins a criterion only on an acceptance case`);
     }
     if (typeof c.provenance !== "string" || c.provenance.length < 40) errors.push(`${at}: provenance must say why the case is what it claims (for a negative: why it is clean)`);
     if (c.baseline !== null && (typeof c.baseline !== "object" || !OUTCOMES.includes(c.baseline.outcome) || !c.baseline.evidence)) errors.push(`${at}: baseline needs an outcome and its evidence`);
@@ -151,7 +161,8 @@ export function extractVerdict(text: string): Record<string, unknown> | undefine
   return undefined;
 }
 
-interface Report { text: string; files: string[] }
+/** `criterion` is set for a verifier's criterion-level report, `concern` for a verifier's blocking concern. */
+interface Report { text: string; files: string[]; criterion?: { issue: number; index: number }; concern?: boolean }
 export interface CaseScore { id: string; reviewer: Reviewer; kind: ReplayCase["kind"]; outcome: "caught" | "missed" | "clean" | "false-report" | "error"; matched: string[]; knownOther: string[]; falseReports: string[]; cited: string[]; note?: string }
 
 const TOLERANCE = 5;
@@ -174,10 +185,10 @@ export function scoreCase(c: ReplayCase, verdict: Record<string, unknown> | unde
         if (v !== "partial" && v !== "unmet") continue;
         const hit = c.expected.some((e) => e.issue === issue.number && e.criterion === crit.index);
         if (hit) score.matched.push(label);
-        else reports.push({ text: `${label}: ${String(crit.evidence ?? "")}`, files: [] });
+        else reports.push({ text: `${label}: ${String(crit.evidence ?? "")}`, files: [], criterion: { issue: Number(issue.number), index: Number(crit.index) } });
       }
     }
-    for (const concern of Array.isArray(verdict.blocking_concerns) ? verdict.blocking_concerns : []) reports.push({ text: `blocking concern: ${typeof concern === "string" ? concern : JSON.stringify(concern)}`, files: [] });
+    for (const concern of Array.isArray(verdict.blocking_concerns) ? verdict.blocking_concerns : []) reports.push({ text: `blocking concern: ${typeof concern === "string" ? concern : JSON.stringify(concern)}`, files: [], concern: true });
   } else {
     for (const f of asArray(verdict.findings)) {
       const instances = asArray(f.instances).map((i) => ({ file: String(i.file), line: Number(i.line) }));
@@ -190,8 +201,16 @@ export function scoreCase(c: ReplayCase, verdict: Record<string, unknown> | unde
     }
   }
   for (const r of reports) {
-    // A verifier's blocking concern carries no file list, so it restates an expected or known defect when its text names that file.
-    const known = c.known.find((k) => r.files.includes(k.file) || mentions(r.text, k.file)) ?? c.expected.find((e) => r.files.includes(e.file) || mentions(r.text, e.file));
+    // A criterion-level report is about one criterion: it matches only a known entry pinned to that criterion
+    // (or an unpinned one whose file it names), and never the expected defect by naming its file: the
+    // expected criterion already matched above, so another criterion naming that file is a different claim.
+    // A blocking concern has no criterion and no file list, so naming an expected or known file is what
+    // makes it a restatement.
+    const knownMatch = (k: Known): boolean => {
+      if (r.criterion && k.criterion !== undefined) return k.criterion === r.criterion.index && (k.issue === undefined || k.issue === r.criterion.issue);
+      return r.files.includes(k.file) || mentions(r.text, k.file);
+    };
+    const known = c.known.find(knownMatch) ?? c.expected.find((e) => r.files.includes(e.file) || (r.concern === true && mentions(r.text, e.file)));
     if (known) score.knownOther.push(r.text);
     else score.falseReports.push(r.text);
   }

@@ -153,11 +153,17 @@
       "known": [
         {
           "file": "src/cli/m6-agreement.ts",
-          "note": "Real, and still on main: --target is written unresolved, so findFreshPass (src/audit-pass-artifact.ts:108) never accepts a relative target that run-audit resolves (src/cli/run-audit.ts:280). Found by the 2026-11-16 replay run of this case and filed as GitLab #1935."
+          "note": "Real, and still on main: --target is written unresolved, so findFreshPass (src/audit-pass-artifact.ts:108) never accepts a relative target that run-audit resolves (src/cli/run-audit.ts:280). Found by the 2026-11-16 replay run of this case and filed as GitLab #1935.",
+          "issue": 807,
+          "criterion": 3,
+          "addedAfterRun": "2026-11-16 review-replay/2026-11-16-807-verifier (run-time score: CAUGHT with 5 false reports; this entry was written afterwards to adjudicate them)"
         },
         {
           "file": "docs/design/coverage-guard-status.md",
-          "note": "Criterion 6 judged partial because no CLAUDE.md relay is visible. The replay gives no pull-request body (GitHub PR #1381's body is not retrievable), so on the evidence supplied a partial is the correct reading, not a false report. The 2026-07-27 verifier, which had the PR, did not flag it."
+          "note": "Criterion 6 judged partial because no CLAUDE.md relay is visible. The replay gives no pull-request body (GitHub PR #1381's body is not retrievable), so on the evidence supplied a partial is the correct reading, not a false report. The 2026-07-27 verifier, which had the PR, did not flag it.",
+          "issue": 807,
+          "criterion": 6,
+          "addedAfterRun": "2026-11-16 review-replay/2026-11-16-807-verifier (run-time score: CAUGHT with 5 false reports; this entry was written afterwards to adjudicate them)"
         }
       ],
       "citedAs": [

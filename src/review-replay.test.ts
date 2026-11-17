@@ -104,6 +104,24 @@ describe("scoreCase", () => {
     expect(scoreCase(c, verdict("partial", ["the docs table is wrong"])).falseReports).toEqual(["blocking concern: the docs table is wrong"]);
   });
 
+  it("absorbs a blocking concern that restates the expected defect, but not a fabricated criterion-level report naming its file", () => {
+    const c = byId("807-library-only-round-trip");
+    const v = (extra: Record<string, unknown>) => ({ issues: [{ number: 807, criteria: [{ index: 4, verdict: "unmet", evidence: "e" }, ...(extra.criteria as unknown[] ?? [])] }], blocking_concerns: extra.concerns ?? [] });
+    const restated = scoreCase(c, v({ concerns: ["Criterion 4 unmet: src/m6-agreement.test.ts re-implements the write it claims to cover"] }));
+    expect({ known: restated.knownOther.length, falseReports: restated.falseReports }).toEqual({ known: 1, falseReports: [] });
+    // The re-verifier's counter-example (2026-11-16): a criterion that is not the expected one, naming the expected file.
+    const fabricated = scoreCase(c, v({ criteria: [{ index: 1, verdict: "unmet", evidence: "src/m6-agreement.test.ts does not exist in the tree" }] }));
+    expect({ known: fabricated.knownOther.length, falseReports: fabricated.falseReports.length }).toEqual({ known: 0, falseReports: 1 });
+  });
+
+  it("matches a pinned known entry only on its own criterion", () => {
+    const c = byId("807-library-only-round-trip");
+    const v = (index: number, evidence: string) => ({ issues: [{ number: 807, criteria: [{ index: 4, verdict: "unmet" }, { index, verdict: "partial", evidence }] }] });
+    expect(scoreCase(c, v(3, "the CLI writes target verbatim")).knownOther).toHaveLength(1);
+    expect(scoreCase(c, v(2, "src/cli/m6-agreement.ts is wrong somehow")).falseReports).toHaveLength(1);
+    expect(c.known.every((k) => k.addedAfterRun?.startsWith("2026-11-16 "))).toBe(true);
+  });
+
   it("reports a run with no verdict as an error, never as a miss or a clean negative", () => {
     expect(scoreCase(byId("neg-1507-barrier-budget"), undefined).outcome).toBe("error");
     expect(scoreCase(defect, undefined).outcome).toBe("error");
