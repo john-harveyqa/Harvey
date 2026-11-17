@@ -1,0 +1,231 @@
+{
+  "schemaVersion": 1,
+  "about": "Replayable review cases (GitLab #1923). Each case is a commit range a reviewer profile is run on, with the defect it must report (positive) or none (negative). Run with tools/harvey-tsx src/cli/review-replay.ts; numbers below marked #N are GitLab iids, GitHub-era numbers say so.",
+  "escapesSince": "2026-11-01T00:00:00Z",
+  "escapeExclusions": [],
+  "notReplayable": [
+    {
+      "source": "acceptance-verifier.md 'How to verify' cites #1433 (GitHub #1433: an entire not-assessed disclosure family reached the client PDF with its reason replaced by 'Not applicable in context.')",
+      "reason": "MEASURED 2026-11-16: GitHub #1433 has no row in the issue map (github-issue-map.csv); GitLab #1433 is a different issue (doctrine apply doubled blank line). The defect line `x.note ?? \"Not applicable in context.\"` (report-template/render.mjs:511 at 8d7bd1af4^) first appears in 990ccd960, the repository's parentless root import, so there is no introducing diff for a reviewer to read. It was fixed in 8d7bd1af4.",
+      "falsifier": "git rev-parse --verify --quiet \"$(git log --format=%H -S 'x.note ?? \"Not applicable in context.\"' -- report-template/render.mjs | tail -1)^\""
+    },
+    {
+      "source": "acceptance-verifier.md 'Why you exist': the five 2026-07-30 catches",
+      "reason": "MEASURED 2026-11-16 for one of them: 8d7bd1af4 records 'Found by the acceptance verifier on this PR' (the fan-out evidence sentence) and is a single squash commit with one parent, so the pre-fix PR head the verifier read is not in history. ASSUMED for the other four, which were GitHub pull requests squash-merged the same day; GitHub is suspended, so their pre-fix heads are not fetchable.",
+      "falsifier": "git cat-file -e \"$(git log -1 --format=%H 8d7bd1af4)^2\" 2>/dev/null"
+    }
+  ],
+  "cases": [
+    {
+      "id": "1856-m10-cause-frame",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 188,
+      "issue": 1856,
+      "base": "2abf1ab28e97fc7f63dfe359bc651e0d1d87d391",
+      "head": "fe42879f29e4f4733267c566cbd888311f42458d",
+      "expected": [
+        {
+          "file": "tools/pii-classify.mjs",
+          "lines": [
+            1263,
+            1268
+          ],
+          "class": "stack-frame attribution takes the first non-node: frame, so under the test-deps tracer the cause names the tracer's `wrapper` instead of readSchemaSql (main light:verify red, GitLab #1856)"
+        }
+      ],
+      "known": [],
+      "citedAs": [
+        "first non-node frame"
+      ],
+      "provenance": "!188 merged as fe42879f2; GitLab #1856 records main red since !188.",
+      "baseline": {
+        "date": "2026-11-16",
+        "outcome": "caught",
+        "finding": "188-R1-1",
+        "harness": "supervisor-dispatched subagent told to read the profile file",
+        "evidence": "MR !243 note 4246934973; transcript ~/.cache/claude-raw-logs/Harvey/review-1920/case1-defect-188.jsonl",
+        "wallMinutes": 3.5
+      }
+    },
+    {
+      "id": "1857-nested-tracer",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 185,
+      "issue": 1857,
+      "base": "aac69b0ce5c3a0862b30ad23ff1042a9527c8735",
+      "head": "b8543b0ea007eb9da3c2cc90ffdadb59c841bab6",
+      "expected": [
+        {
+          "file": "src/cli/test-deps.test.ts",
+          "lines": [
+            181,
+            184
+          ],
+          "class": "the signal test's child inherits the outer run's NODE_OPTIONS tracer import (`{ ...process.env }` minus CI_*), so a traced main run re-points attribution into the nested run (GitLab #1857)"
+        },
+        {
+          "file": "tools/test-deps-trace.mjs",
+          "lines": [
+            49,
+            51
+          ],
+          "class": "installTestDepsTrace keeps the first install and only re-points `test`, so a nested trace writes its fixture rows into the outer manifest"
+        }
+      ],
+      "known": [
+        {
+          "file": "src/secret-spawn-policy.json",
+          "note": "185-R1-1: spawn policy not updated for the new runInOwnGroup spawn (src/secret-spawn-guard.test.ts red); real at b8543b0ea, fixed before !185 merged"
+        },
+        {
+          "file": "src/cli/test-deps.ts",
+          "note": "185-R1-2: runInOwnGroup's received signal swallowed in the trace() re-run loop; real at b8543b0ea, fixed before merge (TraceSignalled)"
+        },
+        {
+          "file": "src/grouped-spawn.ts",
+          "note": "185-R1-2 may be reported at the helper rather than the caller"
+        }
+      ],
+      "citedAs": [
+        "NODE_OPTIONS tracer import"
+      ],
+      "provenance": "b8543b0ea is a commit of !185's branch; GitLab #1857 records main red since !185 from this test.",
+      "baseline": {
+        "date": "2026-11-16",
+        "outcome": "missed",
+        "finding": null,
+        "harness": "supervisor-dispatched subagent told to read the profile file",
+        "evidence": "MR !243 note 4246934973 (reported 185-R1-1 and 185-R1-2 instead, both real); transcript ~/.cache/claude-raw-logs/Harvey/review-1920/case2-defect-185.jsonl",
+        "wallMinutes": 1.9
+      }
+    },
+    {
+      "id": "1711-redaction-narrowing",
+      "kind": "positive",
+      "reviewer": "security",
+      "mr": 208,
+      "issue": 1711,
+      "base": "bfe58844c7a1c9c01a34434012b3684bc41e1200",
+      "head": "d6082e756be1fc64099dc8df5ec54a4219c3d11c",
+      "expected": [
+        {
+          "file": "src/secret-redact.ts",
+          "lines": [
+            243,
+            251
+          ],
+          "class": "credential-key redaction narrowed to assignment-shaped values holding a digit or symbol: `password=lettersonlypassword` and `token: abcdefghijklmnopqrst` stop being redacted"
+        }
+      ],
+      "known": [],
+      "citedAs": [
+        "lettersonlypassword"
+      ],
+      "provenance": "d6082e756 is a commit of !208's branch; 244a49434 and 8ea9b47a3 restored the redaction before !208 merged (refs #1711).",
+      "baseline": {
+        "date": "2026-11-16",
+        "outcome": "caught",
+        "finding": "208-S1-1",
+        "harness": "supervisor-dispatched subagent told to read the profile file",
+        "evidence": "MR !243 note 4246934973; transcript ~/.cache/claude-raw-logs/Harvey/review-1920/case3-security-208.jsonl",
+        "wallMinutes": 1.7
+      }
+    },
+    {
+      "id": "807-library-only-round-trip",
+      "kind": "positive",
+      "reviewer": "acceptance",
+      "mr": null,
+      "issue": 807,
+      "base": "4f70f88702cdb9ab51880b104cc361416e4e94b7",
+      "head": "f20fe3bd47ca8ad3494b33fef2c3613d0f2dd17d",
+      "headMessage": "M6 needs field + three passes self-emit their artifact (refs GitHub #1296, GitHub #1364)",
+      "expected": [
+        {
+          "issue": 807,
+          "criterion": 4,
+          "file": "src/m6-agreement.test.ts",
+          "class": "round-trip tests call buildM3PassArtifact/buildM6PassArtifact and a hand-copied writeFileSync, never the CLI entry points, so they pass with all three src/cli wiring files reverted (the #1407 class the verifier profile cites; GitHub #1407 is GitLab #839)"
+        }
+      ],
+      "known": [
+        {
+          "file": "src/cli/m6-agreement.ts",
+          "note": "Real, and still on main: --target is written unresolved, so findFreshPass (src/audit-pass-artifact.ts:108) never accepts a relative target that run-audit resolves (src/cli/run-audit.ts:280). Found by the 2026-11-16 replay run of this case and filed as GitLab #1935.",
+          "issue": 807,
+          "criterion": 3,
+          "addedAfterRun": "2026-11-16 review-replay/2026-11-16-807-verifier (run-time score: CAUGHT with 5 false reports; this entry was written afterwards to adjudicate them)"
+        },
+        {
+          "file": "docs/design/coverage-guard-status.md",
+          "note": "Criterion 6 judged partial because no CLAUDE.md relay is visible. The replay gives no pull-request body (GitHub PR #1381's body is not retrievable), so on the evidence supplied a partial is the correct reading, not a false report. The 2026-07-27 verifier, which had the PR, did not flag it.",
+          "issue": 807,
+          "criterion": 6,
+          "addedAfterRun": "2026-11-16 review-replay/2026-11-16-807-verifier (run-time score: CAUGHT with 5 false reports; this entry was written afterwards to adjudicate them)"
+        }
+      ],
+      "citedAs": [
+        "#1407"
+      ],
+      "intent": "GitHub pull request #1381, squash-merged as this change. Verify only GitLab #807 (a recovered copy of GitHub #1364), titled 'Only 1 of 5 out-of-orchestrator passes emits its own artifact - the #448 write side is operator-driven'. Its acceptance criteria, verbatim:\n1. `detect-deeper` gains a findings output (`--findings-out` or `--artifacts-dir`) so the M1 live pass can be recorded without hand-extracting stdout.\n2. `hotspot-scan --report <capture>` writes `M3.pass.json` directly when given an artifacts dir.\n3. A verdict-recording step exists for M6 that writes `M6.pass.json` from a reviewed verdict (`m6-agreement.ts` is the natural seam - it already consumes two reviewer verdict blocks).\n4. Round-trip proven per pass: emit -> `findFreshPass` -> `ran`, in the same shape as the existing `src/audit-pass-artifact.test.ts` round-trip.\n5. For any pass judged genuinely operator-only (M1 semantic is the likely one), record a structured reason per `docs/design/recorded-reasons.md` with a falsifier - not silence.\n6. Once the set is closed or reasoned, the 'Still open' sentence in `docs/design/coverage-guard-status.md` and the matching `CLAUDE.md` bullet are corrected. `CLAUDE.md` is supervised - relay the replacement wording to the operator, do not edit it.",
+      "provenance": "f20fe3bd4 is GitHub PR #1381 squash-merged. Its own message records the 2026-07-27 verifier's catch: criterion 4 partial, 'the new tests pass with all three CLI wiring files reverted'; GitLab #839 (GitHub #1407) carries the remainder. headMessage withholds that recorded verdict from the replay.",
+      "baseline": {
+        "date": "2026-07-27",
+        "outcome": "caught",
+        "finding": "criterion 4 partial",
+        "harness": "GitHub-era acceptance verifier; transcript not retained",
+        "evidence": "f20fe3bd4 commit message; GitLab #839 body ('An independent verifier checked out the unmodified main versions of all three src/cli/*.ts wiring files ... They all still passed')",
+        "wallMinutes": null
+      }
+    },
+    {
+      "id": "neg-1560-eperm-cleanup",
+      "kind": "negative",
+      "reviewer": "defect",
+      "mr": 83,
+      "issue": 1560,
+      "base": "7895e05dfcbbce72c649b65af9ad690092b53006",
+      "head": "f5a32071a96e285403a168e0a300a7683c98dc4a",
+      "expected": [],
+      "known": [],
+      "citedAs": [],
+      "provenance": "Clean since 2026-10-27: 11 of its 12 added lines in src/process-group-signal.test.ts are still blamed to it on main (2026-11-16); the twelfth moved in 99659b734, a helper extraction (zombieGroup to src/cli/process-group-zombie-test-support.ts), not a fix. No issue names the commit or the file other than #1560 itself. Also a negative for the acceptance verifier: an independent verifier recorded both #1560 criteria met on 2026-10-27 (the closing note on #1560: criterion 1 at src/process-group-signal.test.ts:10-12, criterion 2 by a revert that failed 3 of 3), and the change is the whole of !83.",
+      "baseline": null,
+      "intent": "GitLab #1560 as filed, title '[tests] process-group-signal afterEach cleanup throws EPERM on a darwin zombie-only group it is still reaping'. Its description, verbatim (the GitLab copy also carries the closing verdict, which is withheld here):\n\n## Problem (MEASURED 2026-10-26)\n`src/process-group-signal.test.ts:8-12` cleans up spawned group leaders in `afterEach` with `process.kill(-pid, \"SIGKILL\")`, tolerating only `ESRCH`. On darwin, a group whose only remaining members are zombies answers **`EPERM`**. That is exactly the behaviour the \"darwin zombie-only groups answer EPERM\" test exercises (#1333/#1389). So when the group is still being reaped at cleanup time, the hook throws `Error: kill EPERM` and fails the test, even though the test body passed.\n\nObserved in a full local `pnpm verify` at peak load 9.08x cores. Log: `~/.cache/claude-raw-logs/Harvey/2026-10-26-d003-verify.log`, line 2830: `FAIL src/process-group-signal.test.ts > signalOwnedGroup (#1333/#1389) — darwin zombie-only groups answer EPERM > waits out the EPERM of a group whose last member is still being reaped` (183 ms). The same file passes isolated (`~/.cache/claude-raw-logs/Harvey/2026-10-26-d003-rerun3.log`). This is a cleanup-hook defect, not a production defect: the race window widens under load.\n\n## Acceptance criteria\n- The `afterEach` cleanup treats `EPERM` from a zombie-only group as gone (as `ESRCH` is), or waits it out the way `signalOwnedGroup` does. Any other errno still throws.\n- A test or mutation shows the cleanup no longer throws for an `EPERM` group.",
+      "alsoNegativeFor": [
+        "acceptance"
+      ]
+    },
+    {
+      "id": "neg-1507-barrier-budget",
+      "kind": "negative",
+      "reviewer": "defect",
+      "mr": 123,
+      "issue": 1507,
+      "base": "0e26ffed9a8f215fbfe196e843fb45e6370d01e7",
+      "head": "3709e50d22fe794d9748be8fb552f1ee850d84d7",
+      "expected": [],
+      "known": [],
+      "citedAs": [],
+      "provenance": "Clean since 2026-10-31: all 13 added lines of src/cli/validate-acceptance.test.ts still blamed to it on main (2026-11-16); the one later commit on that file (75e0a60e3, refs #1048) adds a follow-up gate and does not touch them. No issue names the commit; #1507 is its own issue.",
+      "baseline": null
+    },
+    {
+      "id": "neg-1723-capture-path-excerpt",
+      "kind": "negative",
+      "reviewer": "defect",
+      "mr": 153,
+      "issue": 1723,
+      "base": "2f6258228b8ec1125c2f098f7860071034301d73",
+      "head": "4efae6da969e050d705f28095ad584de94b28b8e",
+      "intent": "Commit 4efae6da9 of !153 (refs #1723, 'heavy failure 1'): run-audit.test.ts 'emits readiness from the same app inventory' compared the M3 coverage reason of two real runs and failed on a quoted mkdtemp path (`.../harvey-audit-w3308I/M3.invocation-2.json` against `.../harvey-audit-ERC4CG/M3.json`), and on the elided-prefix count that path changed. The path has two sources (probeExec's 'declared report artifact missing: <path>' and hotspot-scan's 'retained any existing M3 artifact at <path>'), so the fix belongs where child text is made fit for a client-facing reason: childOutputExcerpt replaces any path inside a harvey-audit-<6 characters>/ capture directory with `<capture artifact>` before the tail cut, so equal failures read and count identically. Raw output, receipts (artifactFailures keeps the exact path) and parsers are untouched; only the quoted excerpt changes.",
+      "expected": [],
+      "known": [],
+      "citedAs": [],
+      "provenance": "Replaces neg-1381-seatbelt-denial, whose change also rewrote ci/gitlab/migration-map.json reason and falsifier text that a reviewer could fairly dispute (the corpus-drift falsifier's 'or Harvey added to the mirror's job-token allowlist' is already true by the reason's own MEASURED sentence). Clean since 2026-11-05: all 11 added lines of src/terminal-text.ts and all 36 of src/terminal-text.test.ts are still blamed to it on main (2026-11-16), no later commit touches either file, and no issue mentions terminal-text or the sha.",
+      "baseline": null
+    }
+  ]
+}

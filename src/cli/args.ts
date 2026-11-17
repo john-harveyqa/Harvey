@@ -34,7 +34,7 @@ const VALUELESS_FLAGS = new Set([
   "--seed-violation", "--seed-dead-arm", "--residual-count", "--ts-detector-surface", "--seed-omission", "--seed-unguarded",
   "--update-residual", "--seed-drift", "--seed-unprovable", "--labels", "--seed-missing-label", "--seed-closed-tracking", "--corpus", "--execute",
   "--seed-missing-script", "--seed-broken-cadence", "--seed-unclassified", "--seed-dead-venue",
-  "--from-advisory-payload",
+  "--from-advisory-payload", "--dry-run", "--escapes",
 ]);
 
 export interface KnownFlagOptions {

@@ -1,0 +1,246 @@
+import "./sync-stdio.js";
+// Review replay (GitLab #1923): run the current reviewer profiles over the case set in
+// src/review-replay-cases.json and score caught / missed / false reports per case.
+//
+//   tools/harvey-tsx src/cli/review-replay.ts                      list the cases and their baseline
+//   tools/harvey-tsx src/cli/review-replay.ts --dry-run [--case id]   print each brief; runs nothing
+//   tools/harvey-tsx src/cli/review-replay.ts --execute --case id [--case id ...] [--out dir]
+//        [--timeout-min 30] [--max-budget-usd 15] [--profiles .claude/agents | --profiles-ref origin/main]
+//   tools/harvey-tsx src/cli/review-replay.ts --rescore <out dir> [--case id]   re-score saved transcripts
+//   tools/harvey-tsx src/cli/review-replay.ts --escapes [--since ISO]  traced escapes with no case
+//
+// --execute runs one headless `claude -p` reviewer per case, in a detached git worktree of the case's
+// head under a temporary directory, with the profile from --profiles as the session's agent. It costs
+// money and memory (a reviewer that runs a test file peaks near 1.2 GB, MR !243): run it on demand or
+// from a schedule, never in a merge-request pipeline, and count it against the host's two
+// test-running agents. The full stream-json transcript, the score and the run's cost are written to
+// --out (default ~/.cache/claude-raw-logs/Harvey/review-replay/<timestamp>), owner-only (0600 files in a 0700 directory) with the
+// child's own ANTHROPIC_* values redacted; no other credential shape is redacted (see writeCapture).
+//
+// The child gets an allowlisted environment (replayEnv): no HARVEY_*, GitLab token or NODE_OPTIONS, and
+// CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 so its own ANTHROPIC_* credentials do not reach its tool subprocesses.
+//
+// Exit: 0 every selected case ran and was scored (the score itself is a measurement, not a gate);
+// 1 a case could not run or produced no verdict, or --escapes found an escape with no case;
+// 2 bad flags or an invalid case set.
+import { spawn, spawnSync, execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { arg, assertKnownFlags } from "./args.js";
+import { readBugIssues, summarizeBugs } from "../escape-rate.js";
+import { signalOwnedGroup } from "../process-group-signal.js";
+import { redactConfiguredSecrets, redactJsonStrings } from "../secret-redact.js";
+import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
+
+const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--json"] as const;
+assertKnownFlags(FLAGS, process.argv.slice(2), { repeatable: ["--case"] });
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const casesPath = resolve(arg("--cases") ?? join(ROOT, "src", "review-replay-cases.json"));
+const { set, errors } = parseCaseSet(readFileSync(casesPath, "utf8"));
+if (errors.length) { for (const e of errors) console.error(`invalid case set ${casesPath}: ${e}`); process.exit(2); }
+
+const wanted = process.argv.flatMap((a, i) => (a === "--case" ? [process.argv[i + 1] ?? ""] : []));
+const unknownCase = wanted.filter((id) => !set.cases.some((c) => c.id === id));
+if (unknownCase.length) { console.error(`no such case: ${unknownCase.join(", ")}; known: ${set.cases.map((c) => c.id).join(", ")}`); process.exit(2); }
+const reviewerFlag = arg("--reviewer");
+/** With --reviewer, each case runs under that reviewer: a named case must be recorded as clean for it, and with no --case only such cases are selected. */
+let selected: ReplayCase[] = [];
+try {
+  selected = (wanted.length ? set.cases.filter((c) => wanted.includes(c.id)) : set.cases)
+    .filter((c) => wanted.length || reviewerFlag === undefined || c.reviewer === reviewerFlag || (c.alsoNegativeFor ?? []).some((r) => r === reviewerFlag))
+    .map((c) => asReviewer(c, reviewerFlag));
+} catch (e) { console.error(e instanceof Error ? e.message : String(e)); process.exit(2); }
+/** File stem for a case's transcript and score: the id, plus the reviewer when it is not the case's own. */
+const stem = (c: ReplayCase): string => (set.cases.find((x) => x.id === c.id)?.reviewer === c.reviewer ? c.id : `${c.id}.${c.reviewer}`);
+
+const number = (flag: string, fallback: number): number => {
+  const value = Number(arg(flag) ?? fallback);
+  if (!Number.isFinite(value) || value <= 0) { console.error(`${flag}: not a positive number: ${arg(flag)}`); process.exit(2); }
+  return value;
+};
+
+function git(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): string {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...replayEnv(process.env), ...extraEnv } });
+  if (r.status !== 0) throw new Error(`git ${args[0]} failed (${r.status}): ${(r.stderr ?? "").trim().slice(0, 400)}`);
+  return r.stdout.trim();
+}
+
+function glab(path: string): unknown {
+  return JSON.parse(execFileSync("glab", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+}
+
+/**
+ * Evidence files are written owner-only, and the child's own kept ANTHROPIC_* values are redacted
+ * from them wherever they appear (review 247-S1-1): the transcript holds every tool result verbatim,
+ * and the directory sits under a world-readable ~/.cache. Only those exact configured values are
+ * redacted, never redactSecrets' shape rules (review 247-R2-1). The stream is JSON lines whose
+ * `result` string holds the verdict as nested JSON, and the shape rules (`password=...`, a URL's
+ * `?`/`#` tail) cross string boundaries there: on the real 1711 transcripts they broke 6 to 8 lines,
+ * and --rescore then read a verdict ending in `#note_N` as an ERROR. writeFileSync's mode applies only
+ * on create, so an existing file is chmodded too.
+ */
+const keptCredentials = Object.entries(replayEnv(process.env)).filter(([name]) => name.startsWith("ANTHROPIC_")).map(([, value]) => value ?? "");
+function writeOwnerOnly(path: string, text: string): void {
+  writeFileSync(path, text, { mode: 0o600 });
+  chmodSync(path, 0o600);
+}
+/** A transcript or stderr, as captured: only the kept credential values are replaced. */
+const writeCapture = (path: string, text: string): void => writeOwnerOnly(path, redactConfiguredSecrets(text, keptCredentials));
+/** A score file this CLI builds: its parsed string values are redacted before serializing. */
+const writeScore = (path: string, value: unknown): void => writeOwnerOnly(path, JSON.stringify(redactJsonStrings(value, keptCredentials), null, 2));
+
+/** Set by a forwarded SIGINT/SIGTERM/SIGHUP: the current case ends and no further case starts. */
+let stopRequested = false;
+
+/** Run the reviewer as the leader of its own process group; the group is ended on timeout, on a forwarded signal, and after the leader exits. */
+function runReviewer(args: string[], cwd: string, timeoutMs: number): Promise<{ stdout: string; stderr: string; status: number | null; timedOut: boolean }> {
+  return new Promise((done, fail) => {
+    const child = spawn("claude", args, { cwd, env: replayEnv(process.env), detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "", timedOut = false;
+    child.stdout.on("data", (chunk: Buffer) => { stdout += chunk; });
+    child.stderr.on("data", (chunk: Buffer) => { stderr += chunk; });
+    const end = (signal: NodeJS.Signals): void => { if (child.pid) signalOwnedGroup(child.pid, signal).catch(() => undefined); };
+    const timer = setTimeout(() => { timedOut = true; end("SIGTERM"); setTimeout(() => end("SIGKILL"), 10_000).unref(); }, timeoutMs);
+    const forward = (signal: NodeJS.Signals) => (): void => { stopRequested = true; end(signal); setTimeout(() => end("SIGKILL"), 10_000).unref(); };
+    const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((s) => [s, forward(s)] as const);
+    for (const [s, h] of handlers) process.on(s, h);
+    const settle = (): void => { clearTimeout(timer); for (const [s, h] of handlers) process.off(s, h); end("SIGKILL"); };
+    child.once("error", (e) => { settle(); fail(e); });
+    child.once("close", (status) => { settle(); done({ stdout, stderr, status, timedOut }); });
+  });
+}
+
+const profilesRef = arg("--profiles-ref");
+if (profilesRef && arg("--profiles")) { console.error("pass --profiles or --profiles-ref, not both"); process.exit(2); }
+if (profilesRef?.startsWith("-")) { console.error(`--profiles-ref: not a git ref: ${profilesRef}`); process.exit(2); }
+const profilesDir = resolve(arg("--profiles") ?? join(ROOT, ".claude", "agents"));
+/** The reviewer profiles under test, by file name: from --profiles-ref's commit (the "before" score), else from a directory. */
+let profiles: Record<string, string> = {};
+try {
+  profiles = Object.fromEntries(Object.values(REVIEWERS).map((p) => [`${p}.md`, profilesRef ? git(["show", `${profilesRef}:.claude/agents/${p}.md`], ROOT) : readFileSync(join(profilesDir, `${p}.md`), "utf8")]));
+} catch (e) {
+  console.error(`could not read the reviewer profiles under test from ${profilesRef ?? profilesDir}: ${e instanceof Error ? e.message : String(e)}`);
+  process.exit(2);
+}
+
+function profileFor(c: ReplayCase): { name: string; definition: ReturnType<typeof agentDefinition> } {
+  return { name: `replay-${REVIEWERS[c.reviewer]}`, definition: agentDefinition(profiles[`${REVIEWERS[c.reviewer]}.md`]!) };
+}
+
+/** Score one saved stream-json transcript; `wallMs` defaults to the duration claude itself reported. */
+function scoreTranscript(c: ReplayCase, stream: string, wallMs?: number): { score: CaseScore; cost: ReturnType<typeof runCost> } {
+  const result = stream.split("\n").filter((l) => l.startsWith("{")).map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return undefined; } }).filter((r) => r?.type === "result").pop();
+  const text = typeof result?.result === "string" ? result.result : "";
+  const score = scoreCase(c, extractVerdict(text, c.reviewer).verdict, text, citations(c, profiles));
+  if (score.outcome === "error" && result?.is_error) score.note = `${score.note}; ${String(result.subtype)}`;
+  return { score, cost: runCost(result, wallMs ?? (typeof result?.duration_ms === "number" ? result.duration_ms : 0)) };
+}
+
+async function execute(c: ReplayCase, work: string, out: string, timeoutMs: number, budget: number): Promise<{ score: CaseScore; cost: ReturnType<typeof runCost> | null }> {
+  const dir = join(work, c.id), checkout = join(dir, "checkout"), scratch = join(dir, "scratch"), underTest = join(dir, "profiles");
+  mkdirSync(scratch, { recursive: true });
+  mkdirSync(underTest);
+  for (const [file, text] of Object.entries(profiles)) writeFileSync(join(underTest, file), text);
+  let added = false;
+  try {
+    for (const sha of [c.base, c.head]) git(["cat-file", "-e", `${sha}^{commit}`], ROOT);
+    const fixed = { GIT_AUTHOR_NAME: "review-replay", GIT_AUTHOR_EMAIL: "review-replay@example.invalid", GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_NAME: "review-replay", GIT_COMMITTER_EMAIL: "review-replay@example.invalid", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" };
+    const head = c.headMessage ? git(["commit-tree", `${c.head}^{tree}`, "-p", c.base, "-m", c.headMessage], ROOT, fixed) : c.head;
+    git(["worktree", "add", "--detach", checkout, head], ROOT);
+    added = true;
+    const { name, definition } = profileFor(c);
+    const agents = join(dir, "agents.json");
+    writeFileSync(agents, JSON.stringify({ [name]: definition }));
+    const args = ["-p", briefFor(c, checkout, scratch, head, underTest), "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--agents", agents, "--agent", name,
+      "--permission-mode", "dontAsk", "--allowedTools", definition.tools.join(","), "--add-dir", scratch, underTest, "--max-budget-usd", String(budget)];
+    const started = Date.now();
+    const run = await runReviewer(args, checkout, timeoutMs);
+    const wallMs = Date.now() - started;
+    writeCapture(join(out, `${stem(c)}.stream.jsonl`), run.stdout);
+    if (run.stderr) writeCapture(join(out, `${stem(c)}.stderr.txt`), run.stderr);
+    const row = scoreTranscript(c, run.stdout, wallMs);
+    if (row.score.outcome === "error") row.score.note = `${row.score.note}; exit ${run.status}${run.timedOut ? ", timed out" : ""}`;
+    return row;
+  } catch (e) {
+    return { score: { id: c.id, reviewer: c.reviewer, kind: c.kind, outcome: "error", matched: [], knownOther: [], falseReports: [], cited: citations(c, profiles), note: e instanceof Error ? e.message : String(e) }, cost: null };
+  } finally {
+    if (added) { try { git(["worktree", "remove", "--force", checkout], ROOT); } catch (e) { console.error(`could not remove worktree ${checkout}: ${String(e)}`); } }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+if (process.argv.includes("--escapes")) {
+  const since = new Date(arg("--since") ?? set.escapesSince);
+  if (Number.isNaN(since.getTime())) { console.error(`--since: not a date: ${arg("--since")}`); process.exit(2); }
+  let traced: { iid: number; mr: number }[];
+  try {
+    const { bugs, mrMerged } = readBugIssues({ api: glab }, since, new Date());
+    traced = summarizeBugs(bugs, mrMerged).tracedIssues;
+  } catch (e) {
+    console.error(`review-replay --escapes: could not read GitLab, so nothing is reported: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+  const missing = escapesWithoutCase(set, traced);
+  if (process.argv.includes("--json")) console.log(JSON.stringify({ since: since.toISOString(), traced, missing }, null, 2));
+  else {
+    console.log(`traced escapes since ${since.toISOString()}: ${traced.length} (${traced.map((t) => `#${t.iid} !${t.mr}`).join(", ")}); without a replay case: ${missing.length}`);
+    for (const m of missing) console.log(`  #${m.iid} introduced by !${m.mr} (${m.reason}): add a positive case to ${casesPath} (or an escapeExclusions entry with its reason)`);
+  }
+  process.exit(missing.length ? 1 : 0);
+}
+
+const rescore = arg("--rescore");
+if (rescore) {
+  const dir = resolve(rescore);
+  const rows = selected.flatMap((c) => {
+    let stream: string;
+    try { stream = readFileSync(join(dir, `${stem(c)}.stream.jsonl`), "utf8"); } catch { return []; }
+    const row = scoreTranscript(c, stream);
+    // Beside the run's own <stem>.score.json, which keeps what the scorer said at run time.
+    writeScore(join(dir, `${stem(c)}.rescored.json`), row);
+    return [row];
+  });
+  if (rows.length === 0) { console.error(`no <case id>.stream.jsonl for the selected cases in ${dir}`); process.exit(1); }
+  for (const line of formatScores(rows)) console.log(line);
+  process.exit(rows.some((r) => r.score.outcome === "error") ? 1 : 0);
+}
+
+if (process.argv.includes("--dry-run")) {
+  for (const c of selected) {
+    const { name, definition } = profileFor(c);
+    console.log(`=== ${c.id} (${c.kind}, ${c.reviewer}): claude -p <brief> --agent ${name} --model ${definition.model} --allowedTools ${definition.tools.join(",")}`);
+    console.log(briefFor(c, "<checkout>", "<scratch>", c.headMessage ? "<replay commit>" : c.head, "<profiles under test>"));
+    const cited = citations(c, profiles);
+    if (cited.length) console.log(`(cited by the profiles under test: ${cited.join(", ")})`);
+  }
+  process.exit(0);
+}
+
+if (process.argv.includes("--execute")) {
+  if (!wanted.length) { console.error("--execute needs at least one --case: a full run is scheduled deliberately, not by default"); process.exit(2); }
+  const timeoutMs = number("--timeout-min", 30) * 60_000, budget = number("--max-budget-usd", 15);
+  const out = resolve(arg("--out") ?? join(homedir(), ".cache", "claude-raw-logs", "Harvey", "review-replay", new Date().toISOString().replace(/[:.]/g, "-")));
+  mkdirSync(out, { recursive: true, mode: 0o700 });
+  chmodSync(out, 0o700);
+  const work = mkdtempSync(join(tmpdir(), "harvey-review-replay-"));
+  const rows: { score: CaseScore; cost: ReturnType<typeof runCost> | null }[] = [];
+  try {
+    for (const c of selected) {
+      if (stopRequested) { console.error(`stopped by a signal before ${c.id}; no further case runs`); break; }
+      console.log(`running ${c.id} (${c.reviewer}) ...`);
+      const row = await execute(c, work, out, timeoutMs, budget);
+      writeScore(join(out, `${stem(c)}.score.json`), row);
+      rows.push(row);
+    }
+  } finally { rmSync(work, { recursive: true, force: true }); }
+  writeScore(join(out, "summary.json"), rows);
+  for (const line of formatScores(rows)) console.log(line);
+  console.log(`transcripts and scores: ${out}`);
+  process.exit(stopRequested || rows.some((r) => r.score.outcome === "error") ? 1 : 0);
+}
+
+if (process.argv.includes("--json")) console.log(JSON.stringify(selected, null, 2));
+else for (const c of selected) console.log(`${c.id}  ${c.kind} ${c.reviewer}  #${c.issue}${c.mr ? ` !${c.mr}` : ""}  ${c.base.slice(0, 9)}..${c.head.slice(0, 9)}  baseline: ${c.baseline ? `${c.baseline.outcome} (${c.baseline.date})` : "none yet"}`);

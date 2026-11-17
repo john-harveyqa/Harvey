@@ -36,6 +36,14 @@ as a comment, the ACCEPTANCE line does not. Post the question, not the ACCEPTANC
 criterion is never mapped twice.
 -->
 
+REVIEW REPLAY (GitLab #1923): a change to any file in `.claude/agents/` states the review-replay
+score before and after. For a reviewer profile (acceptance-verifier, defect-reviewer,
+security-reviewer), run its cases from `src/review-replay-cases.json` with
+`tools/harvey-tsx src/cli/review-replay.ts --execute --case <id> --profiles-ref origin/main` (before)
+and without `--profiles-ref` (after), and paste both `SCORE` lines under a `## Review replay`
+heading. For any other file there, write "no reviewer profile changed, so the score is unchanged".
+The run spends model budget and is never part of a merge-request pipeline.
+
 RISK AND REVERT: say what the change can break and who would notice (a client report, a gate, a
 scan's scope, a credential path), and how to undo it: normally `git revert -m 1 <merge sha>`, plus
 anything a revert leaves behind (a regenerated artifact, a project setting, an issue note).

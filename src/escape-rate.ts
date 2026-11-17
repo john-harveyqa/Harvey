@@ -152,7 +152,7 @@ export interface EscapeSource {
 const PAGE = 100;
 const LOOKBACK_MS = 7 * 86_400_000;
 
-function allPages<T>(src: EscapeSource, path: string): T[] {
+function allPages<T>(src: Pick<EscapeSource, "api">, path: string): T[] {
   const out: T[] = [];
   for (let page = 1; ; page++) {
     const rows = src.api(`${path}${path.includes("?") ? "&" : "?"}per_page=${PAGE}&page=${page}`) as T[];
@@ -174,6 +174,12 @@ export function collectEscapeReport(src: EscapeSource, since: Date, until: Date,
       if (row) row.finished_at = (src.api(`projects/:id/pipelines/${row.id}`) as { finished_at: string | null }).finished_at;
     }
   }
+  const { bugs, mrMerged } = readBugIssues(src, since, until);
+  return buildEscapeReport({ pipelines, mergeCount: src.mergeCount(since, until, ref), bugs, mrMerged }, since, until, now, ref);
+}
+
+/** The `bug` issues created in the window with their non-system notes, and whether each introducing MR merged. The review replay set (GitLab #1923) reads escapes through this too. */
+export function readBugIssues(src: Pick<EscapeSource, "api">, since: Date, until: Date): { bugs: BugIssue[]; mrMerged: (iid: number) => boolean } {
   const issues = allPages<{ iid: number; title: string; description: string | null }>(src, `projects/:id/issues?labels=bug&scope=all&created_after=${since.toISOString()}&created_before=${until.toISOString()}`);
   const bugs: BugIssue[] = issues.map((i) => {
     const notes = allPages<{ body: string; system: boolean }>(src, `projects/:id/issues/${i.iid}/notes?sort=asc&order_by=created_at`).filter((n) => !n.system).map((n) => n.body);
@@ -185,7 +191,7 @@ export function collectEscapeReport(src: EscapeSource, since: Date, until: Date,
     if (typeof iid !== "number" || merged.has(iid)) continue;
     try { merged.set(iid, (src.api(`projects/:id/merge_requests/${iid}`) as { state: string }).state === "merged"); } catch (e) { if (!/404/.test(String(e))) throw e; merged.set(iid, false); }
   }
-  return buildEscapeReport({ pipelines, mergeCount: src.mergeCount(since, until, ref), bugs, mrMerged: (iid) => merged.get(iid) === true }, since, until, now, ref);
+  return { bugs, mrMerged: (iid) => merged.get(iid) === true };
 }
 
 interface EscapeData { pipelines: PipelineRow[]; mergeCount: number; bugs: BugIssue[]; mrMerged: (iid: number) => boolean }

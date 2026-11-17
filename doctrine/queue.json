@@ -1899,5 +1899,20 @@
     "approvedAt": "2026-11-16",
     "appliedAt": "2026-11-16",
     "appliedHash": "8fab1d56db271548e0400a198aaf3d1685b815b467d5ccb191903e48228cc433"
+  },
+  {
+    "id": "DD-0122",
+    "file": "CLAUDE.md",
+    "anchor": "",
+    "recommended": "",
+    "claim": "adopted existing content as the approved baseline: GitLab #1924 'E' (review-threads bullet) and GitLab #1923 'G' (escapes sentence + review-replay table row), operator-approved exact text 2026-11-16",
+    "provenance": "MEASURED 2026-11-17 — sha256 of CLAUDE.md as committed",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-17",
+    "status": "adopted",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-17",
+    "appliedAt": "2026-11-17",
+    "appliedHash": "d9f4156886c6484e79290afbac9167f3290416087bb83fa3f98da3a3e82cc793"
   }
 ]
