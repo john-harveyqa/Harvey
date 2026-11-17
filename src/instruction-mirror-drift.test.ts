@@ -27,11 +27,19 @@ const CLAUDE_ONLY: ReadonlyArray<readonly [string, string]> = [
     "Claude uses .claude/agents; Codex uses .codex/agents",
   ],
   [
+    "| Score a reviewer profile, tool or model change | `tools/harvey-tsx src/cli/review-replay.ts` (`--dry-run`, `--execute --case <id>`, `--reviewer <name>` for a negative recorded as clean for another reviewer, `--profiles-ref origin/main` for the before score, `--rescore <dir>`); cases in `src/review-replay-cases.json` |",
+    "review-replay is a Claude-side reviewer tool for now; the AGENTS.md mirror is GitLab #1926's (approved for CLAUDE.md 2026-11-16)",
+  ],
+  [
+    "- Review threads (GitLab #1924): the supervisor posts each blocking finding from a reviewer or the acceptance verifier as a thread on the MR: `tools/harvey-tsx src/cli/review-threads.ts plan --mr <iid> --verdict <file>` to preview, then `post`. Every thread is answered by a fix or a reason, then closed with `resolve --mr <iid> --id <finding id> --reason fixed|wrong|intentional|not-material --text \"<commit sha or why>\"`. A thread resolved without that reply counts as `resolved-without-reason`. `count --days 30` reports how findings were answered. The project setting `only_allow_merge_if_all_discussions_are_resolved` is on, so GitLab refuses a merge while any thread is open.",
+    "operator-approved for CLAUDE.md 2026-11-16 (GitLab #1924); its AGENTS.md mirror is GitLab #1926's",
+  ],
+  [
     "- **Defect and security reviewers** (`.claude/agents/defect-reviewer.md`, `security-reviewer.md`): read-only, each in a context separate from the executor and the acceptance verifier. The defect review runs on request, and on every MR the security trigger flags, after the executor opens it and before the acceptance verifier. The security review runs as well when `tools/harvey-tsx src/cli/review-scope.ts`, run from the MR's head checkout on its diff, prints `securityPass: true`. At most three rounds per MR; rounds after the first read only the new diff. A finding blocks the merge only after a separate confirm pass agrees. A reviewer that runs a test file uses about as much memory as one light test-running agent (peak 1.25 GB, MEASURED 2026-11-16), so it counts against the two-agent cap. GitLab #1921 will replace this rule with path-based risk tiers.",
     "the reviewer profiles exist only in .claude/agents so far; their Codex counterparts are GitLab #1926",
   ],
   [
-    "Defect escapes (GitLab #1922): `tools/harvey-tsx src/cli/escape-rate.ts --days 7` reports the hours `main` spent red on push pipelines, infrastructure-only failures separately, the merges in the window, and the bug issues traced to a merged change. A bug issue traces through two lines on the issue: `Introduced-by: !N` and `Should-have-caught: pipeline|acceptance-verifier|defect-review|none`. File them with every bug that a merged change introduced. The sweep reads this figure at start and in its summary.",
+    "Defect escapes (GitLab #1922): `tools/harvey-tsx src/cli/escape-rate.ts --days 7` reports the hours `main` spent red on push pipelines, infrastructure-only failures separately, the merges in the window, and the bug issues traced to a merged change. A bug issue traces through two lines on the issue: `Introduced-by: !N` and `Should-have-caught: pipeline|acceptance-verifier|defect-review|none`. File them with every bug that a merged change introduced. The sweep reads this figure at start and in its summary. Every traced escape also becomes a review-replay case (GitLab #1923): at sweep start, beside escape-rate, run `tools/harvey-tsx src/cli/review-replay.ts --escapes`; it exits 1 naming each traced escape with no case in `src/review-replay-cases.json` (or no recorded exclusion), and that case is added before the sweep ends.",
     "operator-approved for CLAUDE.md 2026-11-16; its AGENTS.md mirror needs its own approved wording and is tracked by GitLab #1926",
   ],
   [
