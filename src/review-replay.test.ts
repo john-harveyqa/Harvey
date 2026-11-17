@@ -16,7 +16,7 @@ describe("the committed case set (GitLab #1923 criterion 1)", () => {
 
   it("starts from the recorded escapes and the verifier's cited #1407 class, with at least three clean negatives", () => {
     const positives = set.cases.filter((c) => c.kind === "positive");
-    expect(positives.map((c) => c.issue).sort((a, b) => a - b)).toEqual([807, 1711, 1856, 1857]);
+    expect(positives.map((c) => c.issue).sort((a, b) => a - b)).toEqual([807, 1711, 1856, 1857, 1938]);
     expect(set.cases.filter((c) => c.kind === "negative").length).toBeGreaterThanOrEqual(3);
     for (const reviewer of Object.keys(REVIEWERS)) expect(positives.some((c) => c.reviewer === reviewer), reviewer).toBe(true);
   });
@@ -202,7 +202,7 @@ describe("citations: a profile that describes a case", () => {
 
   it("flags every seed positive the committed profiles describe, and no negative", () => {
     const cited = Object.fromEntries(set.cases.map((c) => [c.id, citations(c, committedProfiles).length > 0]));
-    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1723-capture-path-excerpt": false });
+    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1723-capture-path-excerpt": false, "1938-tracer-node-options": false });
   });
 
   it("matches the head sha, #issue as a whole number, and citedAs phrases", () => {
