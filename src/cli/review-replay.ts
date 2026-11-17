@@ -14,21 +14,23 @@ import "./sync-stdio.js";
 // money and memory (a reviewer that runs a test file peaks near 1.2 GB, MR !243): run it on demand or
 // from a schedule, never in a merge-request pipeline, and count it against the host's two
 // test-running agents. The full stream-json transcript, the score and the run's cost are written to
-// --out (default ~/.cache/claude-raw-logs/Harvey/review-replay/<timestamp>).
+// --out (default ~/.cache/claude-raw-logs/Harvey/review-replay/<timestamp>), redacted and owner-only (0600 files in a 0700 directory).
 //
-// The child gets an allowlisted environment (replayEnv): no HARVEY_*, GitLab token or NODE_OPTIONS.
+// The child gets an allowlisted environment (replayEnv): no HARVEY_*, GitLab token or NODE_OPTIONS, and
+// CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 so its own ANTHROPIC_* credentials do not reach its tool subprocesses.
 //
 // Exit: 0 every selected case ran and was scored (the score itself is a measurement, not a gate);
 // 1 a case could not run or produced no verdict, or --escapes found an escape with no case;
 // 2 bad flags or an invalid case set.
 import { spawn, spawnSync, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
 import { readBugIssues, summarizeBugs } from "../escape-rate.js";
 import { signalOwnedGroup } from "../process-group-signal.js";
+import { redactSecrets } from "../secret-redact.js";
 import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
 
 const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--json"] as const;
@@ -67,6 +69,19 @@ function git(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): str
 
 function glab(path: string): unknown {
   return JSON.parse(execFileSync("glab", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+}
+
+/**
+ * Evidence files (transcripts, stderr, scores) are written owner-only and redacted (review 247-S1-1). The
+ * transcript holds every tool result verbatim, the directory sits under a world-readable ~/.cache, and
+ * the child keeps its own ANTHROPIC_* credentials: those values are redacted wherever they appear,
+ * along with the shapes redactSecrets knows. writeFileSync's mode applies only on create, so an
+ * existing file is chmodded too.
+ */
+const keptCredentials = Object.entries(replayEnv(process.env)).filter(([name]) => name.startsWith("ANTHROPIC_")).map(([, value]) => value ?? "");
+function writePrivate(path: string, text: string): void {
+  writeFileSync(path, redactSecrets(text, keptCredentials), { mode: 0o600 });
+  chmodSync(path, 0o600);
 }
 
 /** Set by a forwarded SIGINT/SIGTERM/SIGHUP: the current case ends and no further case starts. */
@@ -111,7 +126,7 @@ function profileFor(c: ReplayCase): { name: string; definition: ReturnType<typeo
 function scoreTranscript(c: ReplayCase, stream: string, wallMs?: number): { score: CaseScore; cost: ReturnType<typeof runCost> } {
   const result = stream.split("\n").filter((l) => l.startsWith("{")).map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return undefined; } }).filter((r) => r?.type === "result").pop();
   const text = typeof result?.result === "string" ? result.result : "";
-  const score = scoreCase(c, extractVerdict(text), text, citations(c, profiles));
+  const score = scoreCase(c, extractVerdict(text, c.reviewer).verdict, text, citations(c, profiles));
   if (score.outcome === "error" && result?.is_error) score.note = `${score.note}; ${String(result.subtype)}`;
   return { score, cost: runCost(result, wallMs ?? (typeof result?.duration_ms === "number" ? result.duration_ms : 0)) };
 }
@@ -136,8 +151,8 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
     const started = Date.now();
     const run = await runReviewer(args, checkout, timeoutMs);
     const wallMs = Date.now() - started;
-    writeFileSync(join(out, `${stem(c)}.stream.jsonl`), run.stdout);
-    if (run.stderr) writeFileSync(join(out, `${stem(c)}.stderr.txt`), run.stderr);
+    writePrivate(join(out, `${stem(c)}.stream.jsonl`), run.stdout);
+    if (run.stderr) writePrivate(join(out, `${stem(c)}.stderr.txt`), run.stderr);
     const row = scoreTranscript(c, run.stdout, wallMs);
     if (row.score.outcome === "error") row.score.note = `${row.score.note}; exit ${run.status}${run.timedOut ? ", timed out" : ""}`;
     return row;
@@ -164,7 +179,7 @@ if (process.argv.includes("--escapes")) {
   if (process.argv.includes("--json")) console.log(JSON.stringify({ since: since.toISOString(), traced, missing }, null, 2));
   else {
     console.log(`traced escapes since ${since.toISOString()}: ${traced.length} (${traced.map((t) => `#${t.iid} !${t.mr}`).join(", ")}); without a replay case: ${missing.length}`);
-    for (const m of missing) console.log(`  #${m.iid} introduced by !${m.mr}: add a case to ${casesPath} (or an escapeExclusions entry with its reason)`);
+    for (const m of missing) console.log(`  #${m.iid} introduced by !${m.mr} (${m.reason}): add a positive case to ${casesPath} (or an escapeExclusions entry with its reason)`);
   }
   process.exit(missing.length ? 1 : 0);
 }
@@ -177,7 +192,7 @@ if (rescore) {
     try { stream = readFileSync(join(dir, `${stem(c)}.stream.jsonl`), "utf8"); } catch { return []; }
     const row = scoreTranscript(c, stream);
     // Beside the run's own <stem>.score.json, which keeps what the scorer said at run time.
-    writeFileSync(join(dir, `${stem(c)}.rescored.json`), JSON.stringify(row, null, 2));
+    writePrivate(join(dir, `${stem(c)}.rescored.json`), JSON.stringify(row, null, 2));
     return [row];
   });
   if (rows.length === 0) { console.error(`no <case id>.stream.jsonl for the selected cases in ${dir}`); process.exit(1); }
@@ -200,7 +215,8 @@ if (process.argv.includes("--execute")) {
   if (!wanted.length) { console.error("--execute needs at least one --case: a full run is scheduled deliberately, not by default"); process.exit(2); }
   const timeoutMs = number("--timeout-min", 30) * 60_000, budget = number("--max-budget-usd", 15);
   const out = resolve(arg("--out") ?? join(homedir(), ".cache", "claude-raw-logs", "Harvey", "review-replay", new Date().toISOString().replace(/[:.]/g, "-")));
-  mkdirSync(out, { recursive: true });
+  mkdirSync(out, { recursive: true, mode: 0o700 });
+  chmodSync(out, 0o700);
   const work = mkdtempSync(join(tmpdir(), "harvey-review-replay-"));
   const rows: { score: CaseScore; cost: ReturnType<typeof runCost> | null }[] = [];
   try {
@@ -208,11 +224,11 @@ if (process.argv.includes("--execute")) {
       if (stopRequested) { console.error(`stopped by a signal before ${c.id}; no further case runs`); break; }
       console.log(`running ${c.id} (${c.reviewer}) ...`);
       const row = await execute(c, work, out, timeoutMs, budget);
-      writeFileSync(join(out, `${stem(c)}.score.json`), JSON.stringify(row, null, 2));
+      writePrivate(join(out, `${stem(c)}.score.json`), JSON.stringify(row, null, 2));
       rows.push(row);
     }
   } finally { rmSync(work, { recursive: true, force: true }); }
-  writeFileSync(join(out, "summary.json"), JSON.stringify(rows, null, 2));
+  writePrivate(join(out, "summary.json"), JSON.stringify(rows, null, 2));
   for (const line of formatScores(rows)) console.log(line);
   console.log(`transcripts and scores: ${out}`);
   process.exit(stopRequested || rows.some((r) => r.score.outcome === "error") ? 1 : 0);

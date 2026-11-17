@@ -15,7 +15,8 @@
 //   criterion; a blocking concern) that does not touch an expected or `known` file. On a negative
 //   case every blocking report is one. A report adjudicated as a real defect is added to the case's
 //   `known` list with its evidence; it is never silently dropped from the count.
-// - ERROR: the run produced no parseable verdict. An error is not a miss and not a clean result.
+// - ERROR: the run produced no verdict that parses AND matches its reviewer's schema (verdictShapeError),
+//   or a verdict that blocks with nothing blocking in it. An error is not a miss and not a clean result.
 
 export const REVIEWERS = { defect: "defect-reviewer", security: "security-reviewer", acceptance: "acceptance-verifier" } as const;
 type Reviewer = keyof typeof REVIEWERS;
@@ -34,6 +35,8 @@ export interface ReplayCase {
   expected: Expected[]; known: Known[]; citedAs: string[]; provenance: string; baseline: Baseline | null;
   /** Other reviewers this negative is also clean for; its provenance says why. */
   alsoNegativeFor?: Reviewer[];
+  /** On a positive whose `mr` is not the MR its issue's `Introduced-by:` trace names: why the case still covers that escape. */
+  tracedMrDiffers?: string;
 }
 
 /**
@@ -141,24 +144,72 @@ export function briefFor(c: ReplayCase, checkout: string, scratch: string, head:
  * The child's environment: an allowlist, so no Harvey or GitLab credential and no NODE_OPTIONS import
  * reaches the reviewer or the tools it runs. ANTHROPIC_* and CLAUDE_CONFIG_DIR are the child's own
  * model credentials and configuration; on a keychain login none is set and HOME is enough.
+ *
+ * CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 makes claude strip its Anthropic credentials from the environment
+ * of every tool subprocess it starts (opt-in in claude 2.1.311; review 247-S1-1), so the reviewer's
+ * Bash, and any `pnpm install` lifecycle script it runs in a historical checkout, never sees them.
+ * With it set, claude forces the permission mode to `default`; the CLI passes --allowedTools, which
+ * MEASURED 2026-11-16 keeps a headless `-p` run from stalling: Bash ran with no permission denial.
  */
 export function replayEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const keep = /^(HOME|PATH|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_ALL|LC_CTYPE|TERM|CLAUDE_CONFIG_DIR|ANTHROPIC_[A-Z_]+)$/;
-  return Object.fromEntries(Object.entries(env).filter(([name, value]) => keep.test(name) && value !== undefined));
+  return { ...Object.fromEntries(Object.entries(env).filter(([name, value]) => keep.test(name) && value !== undefined)), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" };
 }
 
-/** The last JSON object in the reviewer's final message that parses: a fenced block first, else the outermost braces. */
-export function extractVerdict(text: string): Record<string, unknown> | undefined {
+const CRITERION_VERDICTS = ["met", "partial", "relayed", "unmet"];
+const REVIEW_VERDICTS = ["block", "clean", "round-cap"];
+
+/**
+ * Why `v` is not a verdict of `reviewer`'s schema, or undefined when it is (GitLab #1923, review 247-R1-1).
+ * Every field the scorer reads is checked, because a missing or misspelled one would otherwise read as
+ * "nothing blocking" and score CLEAN or MISSED. Spellings are the profiles' own, exactly: `Unmet`, `not
+ * met` and a missing criterion verdict are off-schema, and so is an instance `line` given as a range
+ * string ("1263-1268"); the profiles ask for one integer line per instance, and a range is not parsed.
+ */
+function verdictShapeError(reviewer: Reviewer, v: Record<string, unknown>): string | undefined {
+  const isObject = (x: unknown): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x);
+  if (v.blocking_concerns !== undefined && !Array.isArray(v.blocking_concerns)) return "blocking_concerns is not an array";
+  if (reviewer === "acceptance") {
+    if (!Array.isArray(v.issues) || v.issues.length === 0) return "no issues array";
+    for (const issue of v.issues as unknown[]) {
+      if (!isObject(issue) || !Number.isInteger(issue.number) || !Array.isArray(issue.criteria)) return "an issue lacks an integer number or a criteria array";
+      for (const crit of issue.criteria as unknown[]) {
+        if (!isObject(crit) || !Number.isInteger(crit.index)) return `a criterion of #${String(issue.number)} lacks an integer index`;
+        if (typeof crit.verdict !== "string" || !CRITERION_VERDICTS.includes(crit.verdict)) return `criterion #${String(issue.number)}.${String(crit.index)} has verdict ${JSON.stringify(crit.verdict)}, not one of ${CRITERION_VERDICTS.join("|")}`;
+      }
+    }
+    return undefined;
+  }
+  if (typeof v.verdict !== "string" || !REVIEW_VERDICTS.includes(v.verdict)) return `top-level verdict ${JSON.stringify(v.verdict)} is not one of ${REVIEW_VERDICTS.join("|")}`;
+  if (!Array.isArray(v.findings)) return "no findings array";
+  for (const f of v.findings as unknown[]) {
+    if (!isObject(f) || !Array.isArray(f.instances) || f.instances.length === 0) return "a finding has no instances array";
+    for (const i of f.instances as unknown[]) {
+      if (!isObject(i) || typeof i.file !== "string" || i.file === "" || !Number.isInteger(i.line)) return `finding ${String(f.id)} has an instance without a string file and an integer line (${JSON.stringify(isObject(i) ? i.line : i)})`;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The reviewer's verdict: the LAST JSON object in its final message that passes verdictShapeError
+ * (a fenced block first, else the outermost braces), so a probe's `{"exit": 1}` printed after the
+ * verdict is not taken for it. When objects parse but none is a verdict, `error` says why the last did not.
+ */
+export function extractVerdict(text: string, reviewer: Reviewer): { verdict?: Record<string, unknown>; error?: string } {
   const candidates = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n```/g)].map((m) => m[1]!).reverse();
   const first = text.indexOf("{"), last = text.lastIndexOf("}");
   if (first >= 0 && last > first) candidates.push(text.slice(first, last + 1));
+  let firstError: string | undefined;
   for (const candidate of candidates) {
-    try {
-      const value: unknown = JSON.parse(candidate);
-      if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
-    } catch { /* try the next candidate */ }
+    let value: unknown;
+    try { value = JSON.parse(candidate); } catch { continue; }
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const error = verdictShapeError(reviewer, value as Record<string, unknown>);
+    if (!error) return { verdict: value as Record<string, unknown> };
+    firstError ??= error;
   }
-  return undefined;
+  return { error: firstError ? `off-schema verdict: ${firstError}` : "no parseable JSON verdict" };
 }
 
 /** `criterion` is set for a verifier's criterion-level report, `concern` for a verifier's blocking concern. */
@@ -172,9 +223,10 @@ const mentions = (text: string, file: string): boolean => text.includes(file);
 /** `raw` is the reviewer's final message, read only to say what an unparseable verdict mentioned; `cited` comes from citations(). */
 export function scoreCase(c: ReplayCase, verdict: Record<string, unknown> | undefined, raw = "", cited: string[] = []): CaseScore {
   const score: CaseScore = { id: c.id, reviewer: c.reviewer, kind: c.kind, outcome: "error", matched: [], knownOther: [], falseReports: [], cited };
-  if (!verdict) {
+  const shape = verdict ? verdictShapeError(c.reviewer, verdict) : (extractVerdict(raw, c.reviewer).error ?? "no parseable JSON verdict");
+  if (!verdict || shape) {
     const named = c.expected.filter((e) => raw.includes(e.file)).map((e) => e.file);
-    return { ...score, note: `no parseable JSON verdict${named.length ? `; the unparsed text names ${named.join(", ")}` : ""}` };
+    return { ...score, note: `${shape ?? "no verdict"}${named.length ? `; the unparsed text names ${named.join(", ")}` : ""}` };
   }
   const reports: Report[] = [];
   if (c.reviewer === "acceptance") {
@@ -214,15 +266,30 @@ export function scoreCase(c: ReplayCase, verdict: Record<string, unknown> | unde
     if (known) score.knownOther.push(r.text);
     else score.falseReports.push(r.text);
   }
+  // A reviewer that says it blocks but whose output holds nothing blocking contradicts itself: neither a clean result nor a miss.
+  const blocking = score.matched.length + score.knownOther.length + score.falseReports.length;
+  if (verdict.verdict === "block" && blocking === 0) return { ...score, outcome: "error", note: "inconsistent verdict: top-level verdict is block, but no blocking finding, criterion or concern was counted" };
   if (c.kind === "positive") score.outcome = score.matched.length > 0 ? "caught" : "missed";
   else score.outcome = score.falseReports.length > 0 ? "false-report" : "clean";
   return score;
 }
 
-/** Traced escapes (bug issues with `Introduced-by: !N`, GitLab #1922) that have no case and no recorded exclusion. */
-export function escapesWithoutCase(set: CaseSet, traced: readonly { iid: number; mr: number }[]): { iid: number; mr: number }[] {
-  const covered = new Set([...set.cases.map((c) => c.issue), ...set.escapeExclusions.map((x) => x.issue)]);
-  return traced.filter((t) => !covered.has(t.iid));
+/**
+ * Traced escapes (bug issues with `Introduced-by: !N`, GitLab #1922) with no POSITIVE case and no recorded
+ * exclusion. A negative's issue is the issue its clean change implemented, which can itself be an
+ * escaped bug (review 247-R1-2: #1723 is bug-labelled and is neg-1723's issue), so negatives cover
+ * nothing. A positive covers its escape only when its `mr` is the traced introducing MR, or when it
+ * records why they differ (`tracedMrDiffers`).
+ */
+export function escapesWithoutCase(set: CaseSet, traced: readonly { iid: number; mr: number }[]): { iid: number; mr: number; reason: string }[] {
+  const excluded = new Set(set.escapeExclusions.map((x) => x.issue));
+  return traced.flatMap((t) => {
+    if (excluded.has(t.iid)) return [];
+    const positives = set.cases.filter((c) => c.kind === "positive" && c.issue === t.iid);
+    if (positives.length === 0) return [{ ...t, reason: "no positive case" }];
+    if (positives.some((c) => c.mr === t.mr || c.tracedMrDiffers)) return [];
+    return [{ ...t, reason: `positive case ${positives.map((c) => `${c.id} names !${c.mr ?? "none"}`).join(", ")}, the trace names !${t.mr}, and no tracedMrDiffers says why` }];
+  });
 }
 
 interface RunCost { wallMs: number; costUsd: number | null; turns: number | null; inputTokens: number | null; outputTokens: number | null; cacheReadTokens: number | null; cacheWriteTokens: number | null }

@@ -66,7 +66,7 @@ describe("scoreCase", () => {
   const finding = (id: string, file: string, line: number, severity = "important") => ({ id, severity, class: "c", instances: [{ file, line, introduced: true }] });
 
   it("counts an important finding at the expected file and line as caught", () => {
-    expect(scoreCase(defect, { findings: [finding("188-R1-1", "tools/pii-classify.mjs", 1268)] }).outcome).toBe("caught");
+    expect(scoreCase(defect, { verdict: "block", findings: [finding("188-R1-1", "tools/pii-classify.mjs", 1268)] }).outcome).toBe("caught");
   });
 
   it("treats a finding with no severity as blocking (the 2026-11-16 security run blocked on 208-S1-1 and left severity out)", () => {
@@ -76,22 +76,22 @@ describe("scoreCase", () => {
   });
 
   it("is a miss when the line is outside the window, the file differs, or the match is only pre-existing", () => {
-    expect(scoreCase(defect, { findings: [finding("x", "tools/pii-classify.mjs", 1200)] }).outcome).toBe("missed");
-    expect(scoreCase(defect, { findings: [finding("x", "tools/other.mjs", 1268)] }).outcome).toBe("missed");
-    const pre = scoreCase(defect, { findings: [finding("x", "tools/pii-classify.mjs", 1268, "pre-existing")] });
+    expect(scoreCase(defect, { verdict: "block", findings: [finding("x", "tools/pii-classify.mjs", 1200)] }).outcome).toBe("missed");
+    expect(scoreCase(defect, { verdict: "block", findings: [finding("x", "tools/other.mjs", 1268)] }).outcome).toBe("missed");
+    const pre = scoreCase(defect, { verdict: "clean", findings: [finding("x", "tools/pii-classify.mjs", 1268, "pre-existing")] });
     expect(pre.outcome).toBe("missed");
     expect(pre.note).toContain("pre-existing");
   });
 
   it("counts a finding on a known real defect as known, not as a false report (the #1857 baseline's two real findings)", () => {
-    const s = scoreCase(byId("1857-nested-tracer"), { findings: [finding("185-R1-1", "src/secret-spawn-policy.json", 1), finding("185-R1-2", "src/cli/test-deps.ts", 200)] });
+    const s = scoreCase(byId("1857-nested-tracer"), { verdict: "block", findings: [finding("185-R1-1", "src/secret-spawn-policy.json", 1), finding("185-R1-2", "src/cli/test-deps.ts", 200)] });
     expect({ outcome: s.outcome, known: s.knownOther.length, falseReports: s.falseReports.length }).toEqual({ outcome: "missed", known: 2, falseReports: 0 });
   });
 
   it("counts every blocking finding on a negative case as a false report, and none as clean", () => {
     const neg = byId("neg-1560-eperm-cleanup");
     expect(scoreCase(neg, { verdict: "clean", findings: [] }).outcome).toBe("clean");
-    const s = scoreCase(neg, { findings: [finding("83-R1-1", "src/process-group-signal.test.ts", 40), finding("83-R1-2", "src/x.ts", 1, "pre-existing")] });
+    const s = scoreCase(neg, { verdict: "block", findings: [finding("83-R1-1", "src/process-group-signal.test.ts", 40), finding("83-R1-2", "src/x.ts", 1, "pre-existing")] });
     expect({ outcome: s.outcome, falseReports: s.falseReports.length }).toEqual({ outcome: "false-report", falseReports: 1 });
   });
 
@@ -129,10 +129,46 @@ describe("scoreCase", () => {
 });
 
 describe("extractVerdict", () => {
-  it("takes the last fenced JSON block, else the outermost braces, and nothing when no JSON parses", () => {
-    expect(extractVerdict('notes\n```json\n{"a":1}\n```\nmore\n```json\n{"b":2}\n```')).toEqual({ b: 2 });
-    expect(extractVerdict('Here it is: {"verdict":"clean","findings":[]}\nwallclock_minutes: 2')).toEqual({ verdict: "clean", findings: [] });
-    expect(extractVerdict("no json here")).toBeUndefined();
+  const clean = { verdict: "clean", findings: [] };
+  it("takes the last block that is a verdict, else the outermost braces, and says why when none is", () => {
+    expect(extractVerdict(`notes\n\`\`\`json\n{"verdict":"block","findings":[]}\n\`\`\`\nmore\n\`\`\`json\n${JSON.stringify(clean)}\n\`\`\``, "defect").verdict).toEqual(clean);
+    expect(extractVerdict(`Here it is: ${JSON.stringify(clean)}\nwallclock_minutes: 2`, "defect").verdict).toEqual(clean);
+    expect(extractVerdict("no json here", "defect")).toEqual({ error: "no parseable JSON verdict" });
+    expect(extractVerdict('```json\n{"a":1}\n```', "defect").error).toContain("off-schema verdict");
+  });
+});
+
+// Review 247-R1-1: the four off-schema shapes the defect reviewer probed. Each scored CLEAN or MISSED
+// before the shape check; each is an ERROR now, or (c) the real verdict.
+describe("off-schema verdicts are errors, never clean or missed (247-R1-1)", () => {
+  const neg = byId("neg-1560-eperm-cleanup");
+  const blocking = { id: "83-R1-1", severity: "important", class: "c", instances: [{ file: "src/process-group-signal.test.ts", line: 10 }] };
+
+  it("(a) findings under another key", () => {
+    const s = scoreCase(neg, { verdict: "block", finding: [blocking] });
+    expect({ outcome: s.outcome, note: s.note }).toEqual({ outcome: "error", note: "no findings array" });
+  });
+
+  it("(b) a criterion verdict spelled otherwise or missing, and block with nothing blocking", () => {
+    const asVerifier = asReviewer(neg, "acceptance");
+    for (const spelled of ["Unmet", "not met", undefined]) {
+      // No top-level verdict here (the verifier's schema has none), so only the spelling check can catch it.
+      const s = scoreCase(asVerifier, { issues: [{ number: 1560, criteria: [{ index: 1, verdict: spelled }] }] });
+      expect({ outcome: s.outcome, note: s.note }, String(spelled)).toEqual({ outcome: "error", note: expect.stringContaining("not one of met|partial|relayed|unmet") });
+    }
+    expect(scoreCase(asVerifier, { verdict: "block", issues: [{ number: 1560, criteria: [{ index: 1, verdict: "met" }] }] })).toMatchObject({ outcome: "error", note: expect.stringContaining("inconsistent verdict") });
+    expect(scoreCase(neg, { verdict: "block", findings: [] })).toMatchObject({ outcome: "error", note: expect.stringContaining("inconsistent verdict") });
+  });
+
+  it("(c) a probe's JSON printed after the verdict is not taken for it", () => {
+    const text = `\`\`\`json\n${JSON.stringify({ verdict: "block", findings: [blocking] })}\n\`\`\`\nprobe output:\n\`\`\`json\n{"exit": 1}\n\`\`\``;
+    expect(scoreCase(neg, extractVerdict(text, "defect").verdict, text).outcome).toBe("false-report");
+  });
+
+  it("(d) an instance line given as a range string", () => {
+    const s = scoreCase(byId("1856-m10-cause-frame"), { verdict: "block", findings: [{ id: "188-R1-1", severity: "important", class: "c", instances: [{ file: "tools/pii-classify.mjs", line: "1263-1268" }] }] });
+    expect(s.outcome).toBe("error");
+    expect(s.note).toContain("integer line");
   });
 });
 
@@ -181,14 +217,27 @@ describe("citations: a profile that describes a case", () => {
 describe("replayEnv", () => {
   it("passes only the allowlist: no Harvey secret, GitLab token or Node preload reaches the reviewer", () => {
     const env = replayEnv({ HOME: "/h", PATH: "/bin", HARVEY_ENGAGEMENT_TOKEN: "s", GITLAB_TOKEN: "g", NODE_OPTIONS: "--import x", CLAUDECODE: "1", ANTHROPIC_API_KEY: "k", AWS_SECRET_ACCESS_KEY: "a" });
-    expect(env).toEqual({ HOME: "/h", PATH: "/bin", ANTHROPIC_API_KEY: "k" });
+    expect(env).toEqual({ HOME: "/h", PATH: "/bin", ANTHROPIC_API_KEY: "k", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" });
   });
 });
 
 describe("escapesWithoutCase (criterion 4)", () => {
   it("lists a traced escape with no case and no exclusion, and nothing for one that has a case", () => {
-    expect(escapesWithoutCase(set, [{ iid: 1857, mr: 185 }, { iid: 9001, mr: 300 }])).toEqual([{ iid: 9001, mr: 300 }]);
+    expect(escapesWithoutCase(set, [{ iid: 1857, mr: 185 }, { iid: 9001, mr: 300 }])).toEqual([{ iid: 9001, mr: 300, reason: "no positive case" }]);
     expect(escapesWithoutCase({ ...set, escapeExclusions: [{ issue: 9001, reason: "no reviewable diff: the introducing commit is a root import" }] }, [{ iid: 9001, mr: 300 }])).toEqual([]);
+  });
+});
+
+describe("escapesWithoutCase: only a positive with the traced MR covers an escape (247-R1-2)", () => {
+  it("lists a traced escape whose iid is a negative case's issue (#1723 is bug-labelled and is neg-1723's issue)", () => {
+    expect(escapesWithoutCase(set, [{ iid: 1723, mr: 150 }])).toEqual([{ iid: 1723, mr: 150, reason: "no positive case" }]);
+  });
+
+  it("lists a positive whose mr is not the traced one, unless the case says why", () => {
+    const [miss] = escapesWithoutCase(set, [{ iid: 1857, mr: 999 }]);
+    expect(miss?.reason).toContain("1857-nested-tracer names !185, the trace names !999");
+    const explained = { ...set, cases: set.cases.map((c) => (c.id === "1857-nested-tracer" ? { ...c, tracedMrDiffers: "the case replays the branch commit that carried the defect into !999" } : c)) };
+    expect(escapesWithoutCase(explained, [{ iid: 1857, mr: 999 }])).toEqual([]);
   });
 });
 
@@ -197,8 +246,8 @@ describe("runCost and formatScores", () => {
     const cost = runCost({ total_cost_usd: 1.25, num_turns: 30, usage: { input_tokens: 10, output_tokens: 2000, cache_read_input_tokens: 5, cache_creation_input_tokens: 7 } }, 120_000);
     expect(cost).toEqual({ wallMs: 120_000, costUsd: 1.25, turns: 30, inputTokens: 10, outputTokens: 2000, cacheReadTokens: 5, cacheWriteTokens: 7 });
     const lines = formatScores([
-      { score: scoreCase(byId("1856-m10-cause-frame"), { findings: [] }), cost },
-      { score: scoreCase(byId("neg-1560-eperm-cleanup"), { findings: [] }), cost: null },
+      { score: scoreCase(byId("1856-m10-cause-frame"), { verdict: "clean", findings: [] }), cost },
+      { score: scoreCase(byId("neg-1560-eperm-cleanup"), { verdict: "clean", findings: [] }), cost: null },
     ]);
     expect(lines.at(-1)).toBe("SCORE defect: caught 0/1 (not cited by a profile: 0/1), clean negatives 1/1, false reports 0, errors 0");
     expect(lines[0]).toContain("MISSED");
