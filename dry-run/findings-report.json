@@ -3,7 +3,7 @@
     "client": "Calibration target (internal dry run — GitLab #31)",
     "subtitle": "PARTIAL — mechanical scan + M1 detect-deeper only; no live DB/Docker in this pass",
     "date": "Undated calibration snapshot",
-    "commit": "Retained target tree 869846297abb6430b9c7f3240f193f1fd1602671",
+    "commit": "Retained target tree 8bcf8b0ba7d047c57a39429c547868dc30a38d2c",
     "auditor": "Harvey dry-run harness (src/cli/dry-run.ts)",
     "confidential": false,
     "overallHealth": 0,
@@ -65296,7 +65296,7 @@
         "sourceScope": "current",
         "reason": "Rule language selection is unresolved for: c#, clojure, hcl, kt."
       },
-      "evidence": "Rule language selection is unresolved for: c#, clojure, hcl, kt. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1130 candidate path(s) for 489 owned rule(s) with unresolved language selector(s): c#, clojure, hcl, kt. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1105 more. Population SHA-256 9a4347a25a03e85c19c1769d672a8df9806a70fbb20c306ca2698053390a93dc; config SHA-256 37047aaef7a087443f86654403f7b9586ce94b3c53ceb8e81d8fb7924d2ede86. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
+      "evidence": "Rule language selection is unresolved for: c#, clojure, hcl, kt. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1131 candidate path(s) for 489 owned rule(s) with unresolved language selector(s): c#, clojure, hcl, kt. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1106 more. Population SHA-256 d08ad604447c709a7453411a476775bf9a68e616a42fb2319f39ca88fa5a69b0; config SHA-256 37047aaef7a087443f86654403f7b9586ce94b3c53ceb8e81d8fb7924d2ede86. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
       "impact": "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
       "fix": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
       "okWhen": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
@@ -65322,7 +65322,7 @@
         "sourceScope": "current",
         "reason": "Rule language selection is unresolved for: hcl."
       },
-      "evidence": "Rule language selection is unresolved for: hcl. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1130 candidate path(s) for 130 owned rule(s) with unresolved language selector(s): hcl. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1105 more. Population SHA-256 537f6845c64c0ab47e704087693d3f040e90a1826fcd96214f6abba1e89bbd37; config SHA-256 295a5bb502754a5a3749970ab26a7d2116332aaded70e56434d27b67943c1a29. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
+      "evidence": "Rule language selection is unresolved for: hcl. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1131 candidate path(s) for 130 owned rule(s) with unresolved language selector(s): hcl. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1106 more. Population SHA-256 409e7a275a6efec6764862b609cd5a5a6c9e12fdd9a27be5ef44b3e00fa58a95; config SHA-256 295a5bb502754a5a3749970ab26a7d2116332aaded70e56434d27b67943c1a29. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
       "impact": "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
       "fix": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
       "okWhen": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
@@ -132806,8 +132806,8 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "bfba1575a77fc47b62d60d49e83c4f409258dafe70be43413995f713281121ac",
-    "targetTree": "869846297abb6430b9c7f3240f193f1fd1602671",
+    "rawSha256": "9e707dfe56ffdf209b311ad513784e3e1c2115c2b0aa179a03a35b31898d5f89",
+    "targetTree": "8bcf8b0ba7d047c57a39429c547868dc30a38d2c",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"
   }
