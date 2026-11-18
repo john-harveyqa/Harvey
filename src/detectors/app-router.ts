@@ -1995,7 +1995,7 @@ const PAGES_API_FILE = /(^|\/)pages\/api\//;
 
 // GitLab #1886: a Pages Router response is built in `getServerSideProps` (`res.setHeader`) or a
 // `pages/api` handler, so those join the App Router `route.*` and `middleware.*` modules. A page that
-// exports no `getServerSideProps` cannot set a response header and is not a response-building module.
+// exports no `getServerSideProps` has no response header to set and is not a response-building module.
 function isResponseBuildingModule(path: string, sf: ts.SourceFile): boolean {
   if (RESPONSE_BUILDING_FILE.test(path) || PAGES_API_FILE.test(path)) return true;
   return PAGES_DIR_PATTERN.test(path) && exportedFunctionNamed(sf, "getServerSideProps") !== undefined;

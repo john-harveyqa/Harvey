@@ -1,7 +1,7 @@
 // GitLab #1883 to #1888: six Next.js shapes the OWASP Next.js Security Cheat Sheet corpus measured as
 // silent. Each describe block holds a positive, the safe twin the corpus names, and the near misses a
 // widened rule would trip on. The positives are asserted by TITLE and TAXONOMY, so a finding for a
-// different defect on the same file cannot stand in for the one under test.
+// different defect on the same file does not stand in for the one under test.
 
 import { describe, expect, it } from "vitest";
 import { appRouterResponseFiles, detectAppRouterFindings, type SourceInput } from "./app-router.js";
@@ -160,11 +160,11 @@ describe("#1885/#1888 whole row returned by getServerSideProps, getStaticProps o
 
 describe("#1887 getStaticProps publishing rows of a private model", () => {
   const PUBLISH = "publishes whole";
-  const stat = (read: string, orm?: TargetOrm) =>
+  const staticPage = (read: string, orm?: TargetOrm) =>
     run([src("pages/list.tsx", `import { db } from "../lib/db";\nexport async function getStaticProps() {\n  const rows = ${read};\n  return { props: { rows }, revalidate: 60 };\n}\n`)], orm);
 
   it("reports a whole-row read of a sensitive-named model, once, as a cache-audience finding rather than the ordinary row finding", () => {
-    const findings = stat(`await db.invoice.findMany({ include: { customer: true } })`);
+    const findings = staticPage(`await db.invoice.findMany({ include: { customer: true } })`);
     const hits = titled(findings, PUBLISH);
     expect(hits).toHaveLength(1);
     expect(hits[0]).toMatchObject({ taxonomy: "M9 — Cross-user cache bleed", precisionTier: "review" });
@@ -173,19 +173,19 @@ describe("#1887 getStaticProps publishing rows of a private model", () => {
   });
 
   it("reads the Supabase table name and a plural/underscored model name too", () => {
-    expect(titled(stat(`await db.from("invoices").select("*")`), PUBLISH)).toHaveLength(1);
-    expect(titled(stat(`await db.api_keys.findMany()`), PUBLISH)).toHaveLength(1);
-    expect(titled(stat(`await db.payment.findMany()`, "prisma"), PUBLISH)).toHaveLength(1);
+    expect(titled(staticPage(`await db.from("invoices").select("*")`), PUBLISH)).toHaveLength(1);
+    expect(titled(staticPage(`await db.api_keys.findMany()`), PUBLISH)).toHaveLength(1);
+    expect(titled(staticPage(`await db.payment.findMany()`, "prisma"), PUBLISH)).toHaveLength(1);
   });
 
   it("stays silent on a narrowed read of a sensitive model's public projection and on a public model", () => {
-    expect(titled(stat(`await db.invoice.findMany({ select: { id: true } })`), PUBLISH)).toEqual([]);
-    const plans = stat(`await db.plan.findMany({ where: { published: true }, select: { name: true, price: true } })`);
+    expect(titled(staticPage(`await db.invoice.findMany({ select: { id: true } })`), PUBLISH)).toEqual([]);
+    const plans = staticPage(`await db.plan.findMany({ where: { published: true }, select: { name: true, price: true } })`);
     expect(plans.filter((f) => f.location.startsWith("pages/list.tsx"))).toEqual([]);
   });
 
   it("gives a whole row of a model outside the vocabulary the ordinary props finding, not the audience one", () => {
-    const findings = stat(`await db.plan.findMany()`);
+    const findings = staticPage(`await db.plan.findMany()`);
     expect(titled(findings, PUBLISH)).toEqual([]);
     expect(titled(findings, "`getStaticProps` returns a whole database row as page props")).toHaveLength(1);
   });
