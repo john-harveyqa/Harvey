@@ -48,7 +48,8 @@ export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] 
 export function checkUnassessedAliases(aliases: readonly { path: string; reason: string }[]): Finding[] {
   if (aliases.length === 0) return [];
   const listed = [...aliases].sort((a, b) => a.path.localeCompare(b.path)).slice(0, SHOWN)
-    .map((alias) => `${encodedTargetPath(alias.path)} (${alias.reason})`)
+    // The inventory's reason quotes the name raw; a control character in it would reach the client text, so it is spelled encoded too.
+    .map((alias) => `${encodedTargetPath(alias.path)} (${alias.reason.replaceAll(alias.path, encodedTargetPath(alias.path))})`)
     .join("; ");
   const more = aliases.length > SHOWN ? `; and ${aliases.length - SHOWN} more` : "";
   return [{

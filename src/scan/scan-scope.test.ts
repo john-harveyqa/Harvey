@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { checkUnassessedAliases } from "./path-identity-coverage.js";
 import { relativizeScanScope, resolveScanScope, resolveVerifiedScanScope } from "./scan-scope.js";
 import { SourceCopyError } from "../source-copy.js";
 import { runGuardCommand } from "../guard-mutation-process.js";
@@ -87,6 +88,19 @@ describe("resolveScanScope reports the links it refused (#1829)", () => {
     writeFileSync(join(repo, "packages", "a", "src", "i.ts"), "export const b = 2;");
     expect(aliases(join(repo, "packages", "a"))).toEqual([]);
     expect(aliases(repo)).toEqual(["shared-package.json"]);
+  });
+
+  // MR !252 review, 252-R2-1: the filter that drops an inherited `../../name` gap must not also drop a real link whose
+  // NAME the identity contract refuses (a control character): that one is in the target, and nothing else names it.
+  it("a link in the target whose name holds a tab is still reported, and the row carries the encoded name", () => {
+    const { repo, outside } = target(false);
+    symlinkSync(join(outside, "package.json"), join(repo, "linked\tpackage.json"), "file");
+    const scope = resolveScanScope(repo);
+    scope.cleanup();
+    expect(scope.unassessedAliases.map((alias) => alias.path)).toEqual(["linked\tpackage.json"]);
+    const [row] = checkUnassessedAliases(scope.unassessedAliases);
+    expect(row!.evidence).toContain("linked%09package.json (");
+    expect(row!.evidence).not.toContain("\t");
   });
 
   it("a member's own link is still named, relative to the member", () => {

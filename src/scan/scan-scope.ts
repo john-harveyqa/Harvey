@@ -33,7 +33,6 @@ import {
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
 import { gitProbeRefusal, gitRefusalSummary } from "./git-probe.js";
-import { targetPathIdentityProblem } from "./target-path-identity.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
 
 const NON_GIT_EXCLUDE_FILE = /\.log$/;
@@ -76,6 +75,13 @@ function trackedFiles(dir: string): string[] {
   return out.split("\0").filter(Boolean);
 }
 
+// A gap path names a link in THIS target unless it climbs out (`../../name`, inherited from a workspace root) or is
+// absolute. Only that is dropped: a name the identity contract refuses (a tab, a leading `c:`) is a real link, and
+// checkUnassessedAliases percent-encodes it, so it must still be reported.
+function isPathInTarget(path: string): boolean {
+  return !path.startsWith("/") && !path.split("/").includes("..");
+}
+
 // Builds the scratch copy and returns it plus a cleanup callback. Callers MUST call cleanup()
 // (e.g. in a finally block) once scanning is done.
 export function resolveScanScope(dir: string): ScanScope {
@@ -97,7 +103,7 @@ export function resolveScanScope(dir: string): ScanScope {
   const trackedPaths = tracked === undefined ? undefined : new Set(tracked);
   const unassessedAliases = inventory.unresolvedConfigurations
     // A member of a non-repository workspace inherits its root's gaps, remapped to `../../name`: not a link in this target.
-    .filter((gap) => gap.kind === "source-alias" && targetPathIdentityProblem(gap.path) === undefined && (trackedPaths === undefined || trackedPaths.has(gap.path)))
+    .filter((gap) => gap.kind === "source-alias" && isPathInTarget(gap.path) && (trackedPaths === undefined || trackedPaths.has(gap.path)))
     .map(({ path, reason }) => ({ path, reason }))
     // A member's own link is found by both its inventory and its workspace root's, so one path can arrive twice.
     .filter((alias, index, all) => all.findIndex((other) => other.path === alias.path) === index);
