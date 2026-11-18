@@ -28,6 +28,7 @@ import {
 } from "../detectors/load-sources.js";
 import { readRecursiveSafe, statSafe } from "../fs-walk.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
+import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
 import { detectTargetFramework, type TargetFramework } from "./framework-detect.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
@@ -189,7 +190,6 @@ export class MechanicalScanContext {
     const inventory: SourceInput[] = [];
     const identityInputs: SourceInput[] = [];
     const unreadClassBearing: string[] = [];
-    const buildTreePath = (path: string): boolean => path.split("/").some((part) => ["node_modules", ".git", ".next", "dist", "build", "coverage"].includes(part));
     for (const path of paths) {
       const stat = statSafe(join(root, path));
       if (!stat?.isFile()) continue;
@@ -197,15 +197,15 @@ export class MechanicalScanContext {
       if (CONTEXT_IDENTITY_FILE.test(path)) identityInputs.push(frozenSource(path, readFileSync(join(root, path), "utf8")));
       if (!WALK_SOURCE.test(name) && !SOURCE_FILE.test(name) && !IDENTIFIED_SOURCE_FILE.test(name) && !CONFIG_FILE.test(name) && !SQL_FILE.test(name) && !PRISMA_SCHEMA.test(path)
         && !STYLESHEET_FILE.test(name) && !MARKUP_FILE.test(name)) {
-        if (unreadClassBearingCandidate(name) && !buildTreePath(path) && stat.size <= UNREAD_CLASS_SCAN_MAX_BYTES
+        if (unreadClassBearingCandidate(name) && !inBuildTree(path) && stat.size <= UNREAD_CLASS_SCAN_MAX_BYTES
           && carriesClassAttribute(readFileSync(join(root, path), "utf8"))) unreadClassBearing.push(path);
         continue;
       }
       inventory.push(frozenSource(path, readFileSync(join(root, path), "utf8")));
     }
     Object.freeze(inventory);
-    this.sourceFiles = Object.freeze(inventory.filter((file) => WALK_SOURCE.test(basename(file.path)) && !file.path.split("/").some((part) => ["node_modules", ".git", ".next", "dist", "build", "coverage"].includes(part))));
-    this.envSourceFiles = Object.freeze(inventory.filter((file) => SOURCE_FILE.test(basename(file.path)) && !file.path.split("/").some((part) => ["node_modules", ".git", ".next", "dist", "build", "coverage"].includes(part))));
+    this.sourceFiles = Object.freeze(inventory.filter((file) => WALK_SOURCE.test(basename(file.path)) && !inBuildTree(file.path)));
+    this.envSourceFiles = Object.freeze(inventory.filter((file) => SOURCE_FILE.test(basename(file.path)) && !inBuildTree(file.path)));
     this.loadedSources = Object.freeze(inventory.filter((file) => {
       const name = basename(file.path);
       if (hasExcludedSegment(file.path) || (!SOURCE_FILE.test(name) && !CONFIG_FILE.test(name))) return false;
@@ -217,9 +217,8 @@ export class MechanicalScanContext {
       return !SOURCE_FILE.test(name) || !isGeneratedSource(name, file.text);
     }));
     this.productSourceFiles = Object.freeze(this.identifiedSourceFiles.filter((file) => !isTestSourcePath(file.path)));
-    const buildTree = (file: SourceInput): boolean => file.path.split("/").some((part) => ["node_modules", ".git", ".next", "dist", "build", "coverage"].includes(part));
-    this.styleSheetFiles = Object.freeze(inventory.filter((file) => STYLESHEET_FILE.test(basename(file.path)) && !buildTree(file)));
-    this.markupFiles = Object.freeze(inventory.filter((file) => MARKUP_FILE.test(basename(file.path)) && !buildTree(file)));
+    this.styleSheetFiles = Object.freeze(inventory.filter((file) => STYLESHEET_FILE.test(basename(file.path)) && !inBuildTree(file.path)));
+    this.markupFiles = Object.freeze(inventory.filter((file) => MARKUP_FILE.test(basename(file.path)) && !inBuildTree(file.path)));
     this.unreadClassBearingFiles = Object.freeze(unreadClassBearing);
     const rootManifest = inventory.find((file) => file.path === "package.json");
     this.sourceAndRootManifest = Object.freeze(rootManifest ? [...this.sourceFiles, rootManifest] : [...this.sourceFiles]);

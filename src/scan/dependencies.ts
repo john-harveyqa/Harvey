@@ -35,6 +35,7 @@ import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
 import { collectDependencies, parsePackageLock, parsePnpmLock, parseYarnLock } from "../sbom.js";
 import { readRecursiveSafe } from "../fs-walk.js";
+import { inGeneratedOnlyTree } from "./build-output.js";
 import { mechanicalFinding } from "./common.js";
 import { osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
 import { lockfileArtifactSources, registryArtifactProvenance, type ArtifactEvidence, type ArtifactProvenance } from "./lockfile-artifact-source.js";
@@ -626,7 +627,7 @@ function normalizePnpmV6ForOsv(text: string): NormalizedPnpmInput {
 
 /** Inventory the already prepared target. Selection preserves OSV's precedence per directory. */
 export function inventoryOsvInputs(dir: string, paths: readonly string[] = readRecursiveSafe(dir)): OsvInputInventory {
-  const candidates = paths.filter((path) => OSV_INPUT_NAME.test(basename(path))).sort();
+  const candidates = paths.filter((path) => OSV_INPUT_NAME.test(basename(path)) && !inGeneratedOnlyTree(path)).sort();
   const bytesByPath = new Map(candidates.map((path) => [path, readFileSync(join(dir, path))]));
   const textByPath = new Map([...bytesByPath].map(([path, bytes]) => [path, bytes.toString("utf8")]));
   const selected = new Map<string, string>();
