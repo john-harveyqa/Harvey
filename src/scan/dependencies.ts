@@ -386,6 +386,25 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     source: "https://github.com/nodejs/undici/security/advisories/GHSA-mqg3-3v4r-cm32",
     repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-mqg3-3v4r-cm32",
   },
+  // GitLab #1944: ws GHSA-37g9-w4hg-h9qr, published by websockets/ws on 2026-11-12, no CVE id yet. Ranges
+  // are the repository advisory's own `vulnerable_version_range`, verbatim (MEASURED 2026-11-18,
+  // api.github.com/repos/websockets/ws/security-advisories/GHSA-37g9-w4hg-h9qr): "< 5.2.8, >= 6.0.0 < 6.2.7,
+  // >= 7.0.0 < 7.5.14, >= 8.0.0 < 8.23.0", patched 5.2.8, 6.2.7, 7.5.14 and 8.23.0; high, CVSS 3.1 7.5
+  // (network, no privileges, availability high). Kept `osv-missing`: api.osv.dev/v1/vulns/GHSA-37g9-w4hg-h9qr
+  // answered 404 on 2026-11-18, so no target's OSV pass reports it and a waiver (which must name an
+  // advisory OSV delivers) would hide a High advisory from every client. Retire once OSV serves it.
+  {
+    name: "ws",
+    ranges: [{ introduced: "0", fixed: "5.2.8" }, { introduced: "6.0.0", fixed: "6.2.7" }, { introduced: "7.0.0", fixed: "7.5.14" }, { introduced: "8.0.0", fixed: "8.23.0" }],
+    id: "GHSA-37g9-w4hg-h9qr",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Memory exhaustion denial of service via unbounded automatic pong responses (GHSA-37g9-w4hg-h9qr, CVSS 7.5): a malicious peer floods the other side with Ping frames while it stops reading, so the automatic Pong replies buffer without limit until the process is killed for lack of memory. Affects ws below 5.2.8, 6.x below 6.2.7, 7.x below 7.5.14 and 8.x below 8.23.0.",
+    fix: "Upgrade ws to >= 8.23.0 (or >= 7.5.14 on the 7.x line, >= 6.2.7 on 6.x, >= 5.2.8 on 5.x). Until then, rate-limit peers with heartbeats or set the `autoPong` option to false where available.",
+    source: "https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr",
+    repoAdvisory: "https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr",
+  },
   // GitLab #1553 retired the five High undici advisories GitLab #1503 added here as `osv-missing`
   // (CVE-2026-109383, -109829, -109855, -87018, -109869; fixed in 6.29.1, 7.30.1 and 8.12.2). OSV
   // ingested every one on 2026-10-23/27 with the same SEMVER ranges and a HIGH rating (MEASURED

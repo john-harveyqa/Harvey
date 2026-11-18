@@ -238,18 +238,29 @@ export function idConventionDrift(claim: Pick<CuratedClaim, "id">, vuln: unknown
 }
 
 // A GitHub repository advisory's `vulnerable_version_range` (">= 10.0.0  <= 15.5.27", "> 16.0.0
-// <= 16.4.0", "< 0.35.5") as bounds, or undefined when it holds a shape this does not parse.
-function repoRangeBounds(range: string): { introduced: string; exclusive: boolean; lastAffected?: string; below?: string } | undefined {
+// <= 16.4.0", "< 0.35.5") as bounds, or undefined when it holds a shape this does not parse. A
+// maintainer may state several release lines in ONE string ("< 5.2.8, >= 6.0.0 < 6.2.7, >= 7.0.0 <
+// 7.5.14", ws GHSA-37g9-w4hg-h9qr, GitLab #1944): a lower bound that follows an upper bound opens the
+// next interval, so each line is returned on its own instead of the last bounds overwriting the first.
+type RepoRangeBounds = { introduced: string; exclusive: boolean; lastAffected?: string; below?: string };
+function repoRangeBounds(range: string): RepoRangeBounds[] | undefined {
   const tokens = range.replace(/(>=|<=|>|<|=)\s+/g, "$1").split(/[\s,]+/).filter(Boolean);
-  const out: { introduced: string; exclusive: boolean; lastAffected?: string; below?: string } = { introduced: "0", exclusive: false };
+  const intervals: RepoRangeBounds[] = [];
+  let current: RepoRangeBounds = { introduced: "0", exclusive: false };
+  let closed = false;
   for (const token of tokens) {
     const m = /^(>=|<=|>|<)v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(token);
     if (!m) return undefined;
-    if (m[1] === ">=" || m[1] === ">") Object.assign(out, { introduced: m[2], exclusive: m[1] === ">" });
-    else if (m[1] === "<=") out.lastAffected = m[2];
-    else out.below = m[2];
+    if (m[1] === ">=" || m[1] === ">") {
+      if (closed) { intervals.push(current); current = { introduced: "0", exclusive: false }; closed = false; }
+      Object.assign(current, { introduced: m[2], exclusive: m[1] === ">" });
+    } else {
+      if (m[1] === "<=") current.lastAffected = m[2]; else current.below = m[2];
+      closed = true;
+    }
   }
-  return out;
+  intervals.push(current);
+  return intervals;
 }
 
 // #1499's fallback, extended by #1506: a repository advisory reaches OSV only once GitHub reviews
@@ -261,7 +272,10 @@ export function repoAdvisoryDrift(claim: CuratedClaim, advisory: unknown): strin
     candidate.package.ecosystem === "npm" && candidate.package.name === claim.pkg && typeof candidate.patched_versions === "string" &&
     candidate.patched_versions.split(",").map((value) => value.trim()).includes(claim.fixed)) as Record<string, unknown> | undefined;
   if (!entry) return `not in OSV, and the repository advisory lists no patched version ${claim.fixed} for npm/${claim.pkg}`;
-  const bounds = typeof entry.vulnerable_version_range === "string" ? repoRangeBounds(entry.vulnerable_version_range) : undefined;
+  const intervals = typeof entry.vulnerable_version_range === "string" ? repoRangeBounds(entry.vulnerable_version_range) : undefined;
+  // The claim restates one interval; compare it with the one the advisory closes at the claimed fix, or
+  // failing that opens where the claim does, so a sibling release line is never read as this claim's bounds.
+  const bounds = intervals && (intervals.find((candidate) => candidate.below === claim.fixed) ?? intervals.find((candidate) => candidate.introduced === claim.introduced) ?? intervals[0]);
   if (!bounds) return `the repository advisory's vulnerable_version_range ${JSON.stringify(entry.vulnerable_version_range)} is not a range this check parses`;
   const problems: string[] = [];
   if (bounds.introduced !== claim.introduced || bounds.exclusive !== Boolean(claim.introducedExclusive)) {
