@@ -8,6 +8,8 @@ import { assembleEngagementDocument } from "../audit-report.js";
 import { validateFindings, type DependencyReviewQueueEvidence, type Finding, type ReportMeta } from "../findings.js";
 import { toSarif } from "../sarif.js";
 import { buildDependencyReviewQueue, devOnlyIdentities, sourceScope, type AdvisoryGroup } from "./dep-review-queue.js";
+import type { SourceFile } from "./dep-reachability.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
 import { checkKnownDependencyCVEs, parseOsvFindings, type OsvVulnerability } from "./dependencies.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
 import { mechanicalFinding } from "./common.js";
@@ -87,6 +89,16 @@ function target(lock: unknown = LOCK, files: Record<string, string> = FILES): st
     writeFileSync(join(dir, path), text);
   }
   return dir;
+}
+
+// What the production caller hands the normalization phase: the shared context's product sources (GitLab #1799).
+function contextSources(root: string): readonly SourceFile[] {
+  const context = new MechanicalScanContext(root);
+  try {
+    return context.sourceFiles;
+  } finally {
+    context.dispose();
+  }
 }
 
 function rows(): Finding[] {
@@ -332,7 +344,7 @@ describe("#1450: transformed request input and a same-function options object", 
 
   it("the content-trigger ending reaches DEP-REVIEW-00 and the rendered report", () => {
     const root = target(LOCK, jwtRoute(`  const token = req.headers.get("authorization")!.split(" ")[1];\n  return jwt.verify(token, "k");`));
-    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken"]) });
     const row = findings.find((f) => f.id === "DEP-REVIEW-00")!;
     expect(row.evidence).toContain("first passes through `.split(...)`, which ends the proof");
     const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
@@ -359,7 +371,7 @@ describe("#1450: transformed request input and a same-function options object", 
 
   it("the transformation reason reaches DEP-REVIEW-00 and the rendered report", () => {
     const root = target(LOCK, axiosRoute(`req.query.p.replace(/^\\w+:\\/\\//, "")`));
-    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken"]) });
     const row = findings.find((f) => f.id === "DEP-REVIEW-00")!;
     expect(row.evidence).toContain("first passes through `.replace(...)`");
     const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
@@ -388,6 +400,124 @@ describe("#1450: transformed request input and a same-function options object", 
     const verdict = prod(jwtRoute(body), JWT);
     expect(verdict.state).toBe("unresolved");
     expect(verdict.reason).toContain("is not visible at the call");
+  });
+});
+
+// GitLab #1896: a group has one reason, and a call that passes the mitigating option used to be the only
+// site it named, which hid the unmitigated sites that decide the advisory. MEASURED on a calibration copy
+// with users-jwt changed to ?.slice(7) and users-jwt-guarded to .split(' ')[1].
+describe("#1896: the group reason names every unresolved, unmitigated site", () => {
+  const JWT = "CVE-2022-23540";
+  const MITIGATED = `export async function guarded(req: Request) {\n  return jwt.verify(req.headers.get("authorization")!, "k", { algorithms: ["HS256"] });\n}\n`;
+  const sliced = (name: string, method: string) => `export async function ${name}(req: Request) {\n  const token = req.headers.get("authorization")!${method};\n  return jwt.verify(token, "k");\n}\n`;
+  const jwtFiles = (...bodies: string[]) => ({ ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\n${bodies.join("")}` });
+  const production = (files: Record<string, string>) => group(queue(target(LOCK, files)), JWT).scopes.production;
+
+  it("a mitigated site and two unmitigated transformed sites: the reason names both transformed sites and their ending methods", () => {
+    const verdict = production(jwtFiles(MITIGATED, sliced("a", ".slice(7)"), sliced("b", `.split(" ")[1]`)));
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("passes the `algorithms` option, which is the advisory's mitigation");
+    expect(verdict.reason).toContain("2 other call(s) to the vulnerable entry point are also unresolved and not mitigated");
+    expect(verdict.reason).toContain("lib/jwt.ts:7 `jwt.verify(token, \"k\")` (request-derived input that first passes through `.slice(...)`");
+    expect(verdict.reason).toContain("(request-derived input that first passes through `.split(...)`");
+    expect(verdict.missingEvidence).toContain("the same for the 2 other call(s) named in the reason");
+  });
+
+  it("bounds the list: three sites are named and the rest are counted", () => {
+    const verdict = production(jwtFiles(MITIGATED, ...["a", "b", "c", "d", "e"].map((name) => sliced(name, ".slice(7)"))));
+    expect(verdict.reason).toContain("5 other call(s)");
+    expect(verdict.reason).toContain("; and 2 more.");
+    expect(verdict.reason.match(/first passes through `\.slice\(\.\.\.\)`/g)).toHaveLength(3);
+  });
+
+  it("a lone mitigated site, or mitigated sites only, gain no extra sentence", () => {
+    expect(production(jwtFiles(MITIGATED)).reason).not.toContain("other call(s)");
+    expect(production(jwtFiles(MITIGATED, MITIGATED.replace("guarded", "again"))).reason).not.toContain("other call(s)");
+  });
+
+  it("a site that is not the chosen one but is itself mitigated is not listed as unresolved", () => {
+    const verdict = production(jwtFiles(sliced("a", ".slice(7)"), `export async function m(req: Request) {\n  const t = req.headers.get("authorization")!.slice(7);\n  return jwt.verify(t, "k", { algorithms: ["HS256"] });\n}\n`));
+    expect(verdict.reason).not.toContain("other call(s)");
+  });
+
+  it("the unmitigated sites reach findings-report.json, the rendered HTML and SARIF through DEP-REVIEW-00", () => {
+    const root = target(LOCK, jwtFiles(MITIGATED, sliced("a", ".slice(7)"), sliced("b", `.split(" ")[1]`)));
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const needle = "2 other call(s) to the vulnerable entry point are also unresolved and not mitigated";
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
+    const written = JSON.parse(JSON.stringify(document));
+    expect(validateFindings(written).errors ?? []).toEqual([]);
+    const queued = written.findings.find((f: Finding) => f.id === "DEP-REVIEW-00") as Finding;
+    expect(queued.evidence).toContain(needle);
+    expect(queued.dependencyReviewQueue!.groups.find((g) => g.id === "GHSA-qwph-4952-7xr6")!.scopes.production.reason).toContain(needle);
+    expect(buildHtml(document)).toContain(needle);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SARIF is read as plain JSON, the way a consumer would.
+    const sarif = toSarif(findings, { coverage: [{ module: "M1", name: "Multi-tenant security", status: "ran" }] }) as any;
+    expect(JSON.stringify(sarif)).toContain(needle);
+  });
+});
+
+// MR !252 review, 252-S1-1: the "other call(s)" sentence prints a call's own text, and a call can hold a credential literal.
+describe("#1896: call text in a DEP-REVIEW-00 reason is redacted", () => {
+  const JWT = "CVE-2022-23540";
+  // Obviously fake, but shaped like a GitHub personal access token (ghp_ plus 36 characters), which redactSecrets masks.
+  const FAKE = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+  const files = {
+    ...FILES,
+    "lib/jwt.ts": `import jwt from "jsonwebtoken";
+export async function guarded(req: Request) {
+  return jwt.verify(req.headers.get("authorization")!, "k", { algorithms: ["HS256"] });
+}
+export async function leaky(req: Request) {
+  const token = req.headers.get("authorization")!.slice(7);
+  return jwt.verify(token, "${FAKE}");
+}
+`,
+  };
+
+  it("masks a credential literal at a non-chosen site in the reason, findings-report.json, the HTML and SARIF", () => {
+    const root = target(LOCK, files);
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
+    const written = JSON.stringify(document);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SARIF is read as plain JSON, the way a consumer would.
+    const sarif = JSON.stringify(toSarif(findings, { coverage: [{ module: "M1", name: "Multi-tenant security", status: "ran" }] }) as any);
+    for (const [name, text] of [["findings-report.json", written], ["HTML", buildHtml(document)], ["SARIF", sarif]] as const) {
+      expect(text, name).toContain("1 other call(s) to the vulnerable entry point are also unresolved and not mitigated");
+      expect(text, name).toContain("[REDACTED]");
+      expect(text, name).not.toContain(FAKE);
+    }
+    const reason = (JSON.parse(written).findings.find((f: Finding) => f.id === "DEP-REVIEW-00") as Finding).dependencyReviewQueue!.groups.find((g) => g.aliases.includes(JWT))!.scopes.production.reason;
+    expect(reason).toContain('jwt.verify(token, "[REDACTED]")');
+  });
+
+  it("masks the literal at the chosen site too", () => {
+    const only = { ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\nexport async function guarded(req: Request) {\n  return jwt.verify(req.headers.get("authorization")!, "${FAKE}", { algorithms: ["HS256"] });\n}\n` };
+    const reason = group(queue(target(LOCK, only)), JWT).scopes.production.reason;
+    expect(reason).not.toContain(FAKE);
+    expect(reason).toContain("[REDACTED]");
+  });
+});
+
+// MR !252 review, 252-R1-1: normalization took the context's sources, which do not skip `out/`, the directory the
+// walker it replaced skipped. Compiled output must not decide reachability or be cited in a reason.
+describe("#1799: compiled out/ output is not normalization's source population", () => {
+  const withOut = { ...FILES, "out/server.js": `const jwt = require("jsonwebtoken");\nexports.verify = (req) => jwt.verify(req.headers.authorization, "k");\n` };
+
+  it("a package imported only by out/server.js stays not imported, and no reason cites out/", () => {
+    const root = target(LOCK, withOut);
+    expect(contextSources(root).map((source) => source.path)).toContain("out/server.js");
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const jwtRow = findings.find((f) => f.id === "DEP-CVE-2022-23540")!;
+    expect(jwtRow.reachability?.files ?? []).not.toContain("out/server.js");
+    expect(JSON.stringify(findings.filter((f) => f.id === "DEP-REVIEW-00"))).not.toContain("out/server.js");
+  });
+
+  it("control: the same code under src/ is read, so the exclusion is the directory and not the file", () => {
+    const moved = { ...FILES, "src/server.js": withOut["out/server.js"] };
+    const root = target(LOCK, moved);
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken"]) });
+    expect(findings.find((f) => f.id === "DEP-CVE-2022-23540")!.reachability?.files).toContain("src/server.js");
   });
 });
 
@@ -441,7 +571,7 @@ describe("#1301: the queue reaches every export", () => {
   it("DEP-REVIEW-00 carries the unresolved count into findings, SARIF and the rendered report", () => {
     const root = target();
     const input = rows();
-    const { findings } = runRegisteredNormalizationEngines({ findings: input, scanDir: root, directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const { findings } = runRegisteredNormalizationEngines({ findings: input, scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken"]) });
     expect(findings.filter((f) => f.id !== "DEP-REVIEW-00")).toHaveLength(input.length);
     const row = findings.find((f) => f.id === "DEP-REVIEW-00")!;
     expect(row.title).toBe("Dependency advisory review queue: 2 of 4 advisory group(s) unresolved in production");
@@ -458,7 +588,8 @@ describe("#1301: the queue reaches every export", () => {
 
   // #1412: the queue as data, not only as a 36 KB sentence.
   const exported = () => {
-    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: target(), directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const root = target();
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken"]) });
     return { findings, row: findings.find((f) => f.id === "DEP-REVIEW-00")! };
   };
 
@@ -573,7 +704,8 @@ export const d = (s: string) => _.toNumber(s);
   });
 
   it("counts each source on DEP-REVIEW-00 and its structured queue", async () => {
-    const { findings } = runRegisteredNormalizationEngines({ findings: [...rows(), ...await lodashRows()], scanDir: target(LODASH_LOCK, { ...FILES, ...FILES_1449 }), directDeps: new Set(["axios", "jsonwebtoken", "lodash", "go-shim"]) });
+    const root = target(LODASH_LOCK, { ...FILES, ...FILES_1449 });
+    const { findings } = runRegisteredNormalizationEngines({ findings: [...rows(), ...await lodashRows()], scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken", "lodash", "go-shim"]) });
     const row = findings.find((f) => f.id === "DEP-REVIEW-00")!;
     expect(row.dependencyReviewQueue!.functionDataCoverage).toEqual({ advisoryGroupsWithFunctionData: 4, advisoryGroups: 7, bySource: { "harvey-curated-trigger-specs": 2, "harvey-curated-advisory-functions": 1, "osv-ecosystem-specific": 1 } });
     expect(row.evidence).toContain("Vulnerable-function data recorded for 4 of 7 advisory group(s) (Harvey's curated trigger specs: 2; functions named by the advisory's own text: 1; OSV record function data: 1)");

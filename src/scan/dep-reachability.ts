@@ -21,13 +21,8 @@
 //   • When no source files can be read at all, the status is `not-assessed` and it sorts near the
 //     TOP, not the bottom. An unmeasured row must never be presented as the least urgent one.
 
-import { readFileSync } from "node:fs";
-import { relative, sep } from "node:path";
-import { readEntriesSafe } from "../fs-walk.js";
 import type { DependencyReachability, Finding, ReachabilityStatus } from "../findings.js";
 
-const SOURCE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
-const EXCLUDED_DIR = /^(node_modules|\.next|\.git|dist|build|coverage|out)$/;
 const FILES_CITED = 3;
 
 // Sort order for the CVE list. Lower ranks first. `not-assessed` deliberately outranks both
@@ -46,21 +41,6 @@ export interface SourceFile {
   text: string;
 }
 
-export function loadScannableSources(root: string): SourceFile[] {
-  const files: SourceFile[] = [];
-  const walk = (dir: string): void => {
-    for (const { name: entry, path: full, isDirectory } of readEntriesSafe(dir).entries) {
-      if (isDirectory) {
-        if (!EXCLUDED_DIR.test(entry)) walk(full);
-      } else if (SOURCE_FILE.test(entry)) {
-        files.push({ path: relative(root, full).split(sep).join("/"), text: readFileSync(full, "utf8") });
-      }
-    }
-  };
-  walk(root);
-  return files;
-}
-
 // Every module-specifier form that brings a package's code in: static import, re-export, CJS
 // require, and dynamic import. A subpath ("lodash/merge") counts as importing "lodash".
 function importsPackage(text: string, pkg: string): boolean {
@@ -74,7 +54,7 @@ function importsPackage(text: string, pkg: string): boolean {
   return patterns.some((p) => p.test(text));
 }
 
-export function filesImporting(sources: SourceFile[], pkg: string): string[] {
+export function filesImporting(sources: readonly SourceFile[], pkg: string): string[] {
   return sources.filter((f) => importsPackage(f.text, pkg)).map((f) => f.path);
 }
 
@@ -113,11 +93,10 @@ export function classifyReachability(pkg: string, importingFiles: string[], dire
 // Attaches reachability to every Dependency CVE finding that names its package. A finding in that
 // category with no `dependency` is left alone and COUNTED, so the disclosure below can say how many
 // rows could not be ranked instead of leaving them silently unranked at the bottom of a sorted list.
-export function annotateCveReachability(findings: Finding[], scanDir: string, directDeps: Set<string>): { findings: Finding[]; unranked: number } {
+export function annotateCveReachability(findings: Finding[], sources: readonly SourceFile[], directDeps: Set<string>): { findings: Finding[]; unranked: number } {
   const needsRanking = findings.some((f) => f.category === "Dependency CVE" && f.dependency);
   if (!needsRanking) return { findings, unranked: 0 };
 
-  const sources = loadScannableSources(scanDir);
   const cache = new Map<string, DependencyReachability>();
   let unranked = 0;
 

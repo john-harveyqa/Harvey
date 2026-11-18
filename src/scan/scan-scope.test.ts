@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { checkUnassessedAliases } from "./path-identity-coverage.js";
 import { relativizeScanScope, resolveScanScope, resolveVerifiedScanScope } from "./scan-scope.js";
 import { SourceCopyError } from "../source-copy.js";
 import { runGuardCommand } from "../guard-mutation-process.js";
@@ -43,6 +44,82 @@ function tmp(prefix: string): string {
   scratches.push(dir);
   return dir;
 }
+
+// GitLab #1829: the links the copy could not hold travel with the scope, so a producer can name them.
+describe("resolveScanScope reports the links it refused (#1829)", () => {
+  function target(git: boolean): { repo: string; outside: string } {
+    const container = tmp("harvey-scope-alias-");
+    const repo = join(container, "repo");
+    const outside = join(container, "outside");
+    mkdirSync(repo);
+    mkdirSync(outside);
+    writeFileSync(join(outside, "package.json"), "{}");
+    writeFileSync(join(repo, "index.ts"), "export const x = 1;");
+    if (git) execFileSync("git", ["init", "-q", repo]);
+    return { repo, outside };
+  }
+  const aliases = (repo: string): string[] => {
+    const scope = resolveScanScope(repo);
+    scope.cleanup();
+    return scope.unassessedAliases.map((alias) => alias.path);
+  };
+
+  it("names a link that resolves outside a non-repository target, files and directories alike", () => {
+    const { repo, outside } = target(false);
+    symlinkSync(join(outside, "package.json"), join(repo, "linked.json"), "file");
+    symlinkSync(outside, join(repo, "linkedDir"), "dir");
+    expect(aliases(repo).sort()).toEqual(["linked.json", "linkedDir"]);
+  });
+
+  it("names none when every link stays inside the target", () => {
+    const { repo } = target(false);
+    mkdirSync(join(repo, "real"));
+    symlinkSync("real", join(repo, "alias"), "dir");
+    expect(aliases(repo)).toEqual([]);
+  });
+
+  // MR !252 review, 252-R1-2: a member of a non-repository workspace inherits its root's gaps, remapped to `../../name`.
+  it("a non-repository workspace member does not report a link that lives in its root", () => {
+    const { repo, outside } = target(false);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "root", workspaces: ["packages/*"] }));
+    symlinkSync(join(outside, "package.json"), join(repo, "shared-package.json"), "file");
+    mkdirSync(join(repo, "packages", "a", "src"), { recursive: true });
+    writeFileSync(join(repo, "packages", "a", "package.json"), JSON.stringify({ name: "a" }));
+    writeFileSync(join(repo, "packages", "a", "src", "i.ts"), "export const b = 2;");
+    expect(aliases(join(repo, "packages", "a"))).toEqual([]);
+    expect(aliases(repo)).toEqual(["shared-package.json"]);
+  });
+
+  // MR !252 review, 252-R2-1: the filter that drops an inherited `../../name` gap must not also drop a real link whose
+  // NAME the identity contract refuses (a control character): that one is in the target, and nothing else names it.
+  it("a link in the target whose name holds a tab is still reported, and the row carries the encoded name", () => {
+    const { repo, outside } = target(false);
+    symlinkSync(join(outside, "package.json"), join(repo, "linked\tpackage.json"), "file");
+    const scope = resolveScanScope(repo);
+    scope.cleanup();
+    expect(scope.unassessedAliases.map((alias) => alias.path)).toEqual(["linked\tpackage.json"]);
+    const [row] = checkUnassessedAliases(scope.unassessedAliases);
+    expect(row!.evidence).toContain("linked%09package.json (");
+    expect(row!.evidence).not.toContain("\t");
+  });
+
+  it("a member's own link is still named, relative to the member", () => {
+    const { repo, outside } = target(false);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "root", workspaces: ["packages/*"] }));
+    mkdirSync(join(repo, "packages", "a"), { recursive: true });
+    writeFileSync(join(repo, "packages", "a", "package.json"), JSON.stringify({ name: "a" }));
+    symlinkSync(join(outside, "package.json"), join(repo, "packages", "a", "own.json"), "file");
+    expect(aliases(join(repo, "packages", "a"))).toEqual(["own.json"]);
+  });
+
+  it("in a repository names a tracked link that leaves the tree and ignores an untracked one the copy never had", () => {
+    const { repo, outside } = target(true);
+    symlinkSync(join(outside, "package.json"), join(repo, "tracked.json"), "file");
+    symlinkSync(join(outside, "package.json"), join(repo, "untracked.json"), "file");
+    execFileSync("git", ["-C", repo, "add", "index.ts", "tracked.json"]);
+    expect(aliases(repo)).toEqual(["tracked.json"]);
+  });
+});
 
 describe("resolveScanScope — git repo target", () => {
   it("scopes to git-tracked files, excluding an untracked artifact (N-UNTRACKED-ENV intent)", () => {

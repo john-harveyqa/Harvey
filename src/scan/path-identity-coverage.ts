@@ -40,3 +40,33 @@ export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] 
     mechanical: true,
   }];
 }
+
+// GitLab #1829 — the alias half. The scan scope copies the target into a scratch directory and does not hold
+// a link that resolves outside the target (or a directory link that loops), so the copy omits it and no
+// detector, the dependency and supply-chain producers included, could see it: a `linked -> ../shared/package.json`
+// left no row at all. The scope reports each one it refused (src/scan/scan-scope.ts), and this names them.
+export function checkUnassessedAliases(aliases: readonly { path: string; reason: string }[]): Finding[] {
+  if (aliases.length === 0) return [];
+  const listed = [...aliases].sort((a, b) => a.path.localeCompare(b.path)).slice(0, SHOWN)
+    // The inventory's reason quotes the name raw; a control character in it would reach the client text, so it is spelled encoded too.
+    .map((alias) => `${encodedTargetPath(alias.path)} (${alias.reason.replaceAll(alias.path, encodedTargetPath(alias.path))})`)
+    .join("; ");
+  const more = aliases.length > SHOWN ? `; and ${aliases.length - SHOWN} more` : "";
+  return [{
+    id: "M1-ALIAS-00",
+    title: aliases.length === 1 ? "1 symbolic link that leaves the scanned tree or loops not assessed" : `${aliases.length} symbolic links that leave the scanned tree or loop not assessed`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — symbolic link outside the scanned tree not assessed",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Harvey scans a scratch copy of the target and never follows a symbolic link out of it. These links were present but not followed, so what they point to was not read by any producer: ${listed}${more}. A link to a package.json, a lockfile or a source file outside the tree is a dependency root or source the audit did not examine.`,
+    impact: "No M1-M10 detector, dependency advisory lookup or supply-chain check read the content these links point to, so an absence of findings there is not assessed, not clean.",
+    fix: "Bring the linked content inside the repository (or scan it as a target of its own) and rerun the audit; a link that loops needs the loop removed.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  }];
+}

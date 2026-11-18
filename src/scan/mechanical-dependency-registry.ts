@@ -1,6 +1,6 @@
 import type { Finding } from "../findings.js";
-import { tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, posix, sep } from "node:path";
 import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope, type DependencyRangeEdge, type LicenseScope } from "../sbom.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
@@ -121,8 +121,6 @@ interface DependencyState extends DependencyInput {
   lockfileSync: LockfileSyncUnit[];
   /** GitLab #1625: the supply-chain populations of every nested dependency root (built for the "supply" stage only). */
   nestedSupply: NestedSupply[];
-  /** GitLab #1625: nested roots the supply-chain producers did not read (they leave the scan through a symlink), disclosed in SUP-SCOPE-00. */
-  nestedSkipped: string[];
 }
 
 interface DependencyDetectorDefinition {
@@ -254,17 +252,17 @@ interface NestedSupply {
   rangeDeclarations: DeclaredDependency[];
 }
 
-function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[], rootLabels: ReadonlySet<string>): { supplies: NestedSupply[]; skipped: string[] } {
-  // A root reached through a symlink that leaves the scan is not the client's code, and workspace discovery
-  // refuses the same shape. Unlike a workspace glob, nothing else discloses it here, so it is returned in
-  // `skipped` and SUP-SCOPE-00 names it and the six producers that did not read it.
+function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[], rootLabels: ReadonlySet<string>): NestedSupply[] {
+  // A root reached through a symlink that leaves the scan is the same shape workspace discovery refuses. The scan
+  // scope's copy never holds such a link, so a scan does not reach this filter with one: M1-ALIAS-00
+  // (path-identity-coverage) names it from the scope's own report (GitLab #1829). The filter keeps a context built
+  // directly over an unscoped directory, as the snapshot CLIs and tests do, from reading outside its tree.
   const scanReal = realpathSync(input.scanDir);
   const contained = (manifest: string): boolean => {
     const real = realpathSync(join(input.scanDir, dirname(manifest)));
     return real === scanReal || real.startsWith(`${scanReal}${sep}`);
   };
-  const skipped = roots.filter((root) => !contained(root.manifest)).map((root) => root.manifest);
-  const supplies = roots.filter((root) => contained(root.manifest)).map((root): NestedSupply => {
+  return roots.filter((root) => contained(root.manifest)).map((root): NestedSupply => {
     const prefix = dirname(root.manifest);
     const at = (path: string): string => posix.join(prefix, path);
     const dir = join(input.scanDir, prefix);
@@ -279,7 +277,6 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
     const population = supplyPopulation(manifests, license, true);
     return { manifest: root.manifest, manifests, license, source: scope.source === "(none)" ? root.manifest : at(scope.source), declaredNames: population.declaredNames, allNames: population.allNames, rangeDeclarations: population.rangeDeclarations };
   });
-  return { supplies, skipped };
 }
 
 function dependencyState(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): DependencyState {
@@ -291,9 +288,9 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const lockfileSync = lockfileSyncUnits(input.scanDir, inventory);
   const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
   const curatedRoots = nestedCuratedRoots(input, lockfileLess.manifests, rootLabels);
-  const nested = stage === "supply" ? buildNestedSupply(input, curatedRoots, rootLabels) : { supplies: [], skipped: [] };
+  const nested = stage === "supply" ? buildNestedSupply(input, curatedRoots, rootLabels) : [];
   return { ...input, emittedFindings: {}, curatedRoots, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, lockfileSync,
-    nestedSupply: nested.supplies, nestedSkipped: nested.skipped };
+    nestedSupply: nested };
 }
 
 // The producers whose rows stand in for an OSV occurrence of the same advisory (curatedAdvisoryIds).
@@ -412,7 +409,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
   ] }),
   definition({ id: "dependency-slopsquat", order: 100, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkSlopsquat" }, additionalImplementations: [{ file: "src/scan/supply-chain.ts", exportName: "slopsquatCoverageFinding" }], taxonomies: ["Slopsquatted/hallucinated dependency", "Coverage — npm-registry existence check not assessed"], applicableFiles: population("declared external registry package names", ({ declaredNames }) => declaredNames), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ declaredNames, skipNetworkChecks }) => skipNetworkChecks ? [slopsquatCoverageFinding(declaredNames, NETWORK_SKIPPED_REASON)] : checkSlopsquat(declaredNames) }),
   definition({ id: "dependency-license", order: 110, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLicenseCompliance" }, taxonomies: ["Unknown/missing dependency license", "Copyleft license conflict", "Install lifecycle script (dependency)", "Coverage — dependency metadata assessment", "Coverage — dependency license not assessed"], applicableFiles: resolvedDependencies, enabled: ({ pkg }) => Boolean(pkg), invoke: ({ license, skipNetworkChecks }) => checkLicenseCompliance(license, { skipRegistry: skipNetworkChecks, cacheDir: join(tmpdir(), "harvey-dependency-metadata-v1"), emitAssessment: true }) }),
-  definition({ id: "supply-chain-scope", order: 120, implementation: { file: "src/scan/supply-chain.ts", exportName: "supplyChainScopeFinding" }, taxonomies: ["Coverage — supply-chain check scope"], applicableFiles: population("declared, workspace-internal, and resolved dependency populations", ({ declaredNames, workspaceInternalNames, license }) => [...declaredNames, ...workspaceInternalNames, ...license.candidates]), enabled: ({ pkg, license, nestedSkipped }) => Boolean(pkg) || license.rangeScopes.length > 0 || nestedSkipped.length > 0, invoke: ({ license, declared, declaredNames, workspaceInternalNames, osv, emittedFindings, nestedSkipped }) => [supplyChainScopeFinding({ skippedNestedRoots: nestedSkipped, license, treeNames: new Set(license.candidates.map((candidate) => candidate.name)).size, declaredNames: declaredNames.length, manifestDeclarations: declared.length, workspaceInternalNames, osvAssessment: osv.assessment, dependencyMetadataEvidence: emittedFindings["dependency-license"]?.find((finding) => finding.id === "SUP-METADATA-00")?.dependencyMetadataEvidence })] }),
+  definition({ id: "supply-chain-scope", order: 120, implementation: { file: "src/scan/supply-chain.ts", exportName: "supplyChainScopeFinding" }, taxonomies: ["Coverage — supply-chain check scope"], applicableFiles: population("declared, workspace-internal, and resolved dependency populations", ({ declaredNames, workspaceInternalNames, license }) => [...declaredNames, ...workspaceInternalNames, ...license.candidates]), enabled: ({ pkg, license }) => Boolean(pkg) || license.rangeScopes.length > 0, invoke: ({ license, declared, declaredNames, workspaceInternalNames, osv, emittedFindings }) => [supplyChainScopeFinding({ license, treeNames: new Set(license.candidates.map((candidate) => candidate.name)).size, declaredNames: declaredNames.length, manifestDeclarations: declared.length, workspaceInternalNames, osvAssessment: osv.assessment, dependencyMetadataEvidence: emittedFindings["dependency-license"]?.find((finding) => finding.id === "SUP-METADATA-00")?.dependencyMetadataEvidence })] }),
   definition({ id: "lockfile-sync", order: 125, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfileSync" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "lockfileSyncUnits" }], taxonomies: ["Lockfile out of sync with manifest"],
     applicableFiles: population("direct dependencies of manifests a selected lockfile covers (peerDependencies only for npm lockfile v2+ without legacy-peer-deps; pnpm and Yarn peers are not checked)", ({ lockfileSync }) => [...new Map(lockfileSync.map((unit) => [`${unit.manifest}#${unit.name}`, { manifest: unit.manifest, name: unit.name }])).values()]),
     enabled: ({ lockfileSync }) => lockfileSync.length > 0,

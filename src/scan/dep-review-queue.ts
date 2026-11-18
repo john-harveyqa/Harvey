@@ -17,12 +17,11 @@
 // The queue is delivered as one row (DEP-REVIEW-00) so its counts reach every export and the
 // rendered report; it changes no CVE row and grades nothing.
 
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import ts from "typescript";
+import { redactSecrets } from "../secret-redact.js";
 import { parse as parseYaml } from "yaml";
 import { FUNCTION_DATA_SOURCES, type DependencyReviewQueueEvidence, type Finding, type FunctionDataSource } from "../findings.js";
-import { loadScannableSources, type SourceFile } from "./dep-reachability.js";
+import type { SourceFile } from "./dep-reachability.js";
 import { curatedAdvisoryIds } from "./dependencies.js";
 
 export type Scope = "production" | "build" | "test";
@@ -479,6 +478,13 @@ function mitigationState(call: ts.CallExpression, spec: TriggerSpec, fn: ts.Func
   return options.properties.some((p) => ts.isSpreadAssignment(p) || (p.name !== undefined && ts.isComputedPropertyName(p.name))) ? "unknown" : "absent";
 }
 
+// MR !252 review (252-S1-1): a call's own text goes into client-facing DEP-REVIEW-00 reasons, and a call can hold a
+// credential literal, so it is masked once here and every reason that interpolates it inherits the masking. Redaction
+// runs on the whole text before the cut, so a token is never left half-masked by the 120-character bound.
+function callExcerpt(node: ts.Node, sf: ts.SourceFile): string {
+  return redactSecrets(node.getText(sf).replace(/\s+/g, " ")).slice(0, 120);
+}
+
 function vulnerableCalls(file: SourceFile, spec: TriggerSpec): CallSite[] {
   const sf = ts.createSourceFile(file.path, file.text, ts.ScriptTarget.Latest, true);
   const { namespaces, named } = packageBindings(sf, spec.package);
@@ -499,7 +505,7 @@ function vulnerableCalls(file: SourceFile, spec: TriggerSpec): CallSite[] {
         sites.push({
           file: file.path,
           line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
-          call: node.getText(sf).replace(/\s+/g, " ").slice(0, 120),
+          call: callExcerpt(node, sf),
           input: value && !note ? inputKind(value, fn, sf, 0, via, spec.leading ? "start" : "content") : "other",
           ...(via.method ? { transformedBy: via.method } : {}),
           mitigation: mitigationState(node, spec, fn),
@@ -524,7 +530,7 @@ function namedCalls(file: SourceFile, functions: AdvisoryFunctions): { file: str
       const callee = node.expression;
       if ((ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && namespaces.has(callee.expression.text) && functions.symbols.includes(callee.name.text))
         || (ts.isIdentifier(callee) && functions.symbols.includes(named.get(callee.text) ?? ""))) {
-        sites.push({ file: file.path, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, call: node.getText(sf).replace(/\s+/g, " ").slice(0, 120) });
+        sites.push({ file: file.path, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, call: callExcerpt(node, sf) });
       }
     }
     ts.forEachChild(node, visit);
@@ -538,7 +544,7 @@ function importsPackage(text: string, pkg: string): boolean {
   return new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)["'\`]${spec}["'\`]`).test(text);
 }
 
-function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstance[], symbolsFor: TriggerSpec | undefined, sources: SourceFile[], advisory: string, functions?: AdvisoryFunctions): ScopeVerdict {
+function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstance[], symbolsFor: TriggerSpec | undefined, sources: readonly SourceFile[], advisory: string, functions?: AdvisoryFunctions): ScopeVerdict {
   const importing = sources.filter((f) => sourceScope(f.path) === scope && packages.some((p) => importsPackage(f.text, p)));
   const importers = importing.map((f) => f.path);
   const named = packages.join(", ");
@@ -581,6 +587,28 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
   }
   const calls = importing.flatMap((f) => vulnerableCalls(f, symbolsFor));
   const position = `argument ${symbolsFor.argument + 1}${symbolsFor.properties ? ` or its ${symbolsFor.properties.join("/")} field` : ""}`;
+  // GitLab #1896: a group carries ONE reason, so the call that ranks first must not hide the others that
+  // decide it. A site that passes the mitigating option sorts above a transformed or wrapper site, and a
+  // mitigated site as the only one named told the client nothing about two unmitigated ones. Every other
+  // site that is neither proven nor mitigated is named, bounded, with the count.
+  const OTHER_SITES_SHOWN = 3;
+  const siteNote = (c: CallSite): string => {
+    const how = c.input === "transformed" ? `request-derived input that first passes through ${c.transformedBy}`
+      : c.input === "parameter" ? `a value taken from ${c.enclosing ? `\`${c.enclosing}\`'s` : "its function's"} parameter`
+      : `request-derived input; whether its options carry \`${symbolsFor.mitigation?.option ?? "the mitigating option"}\` is not visible`;
+    return `${c.file}:${c.line} \`${c.call}\` (${how})`;
+  };
+  const withOthers = (verdict: ScopeVerdict, chosen: CallSite): ScopeVerdict => {
+    const rest = calls.filter((c) => c !== chosen && c.mitigation !== "present" && (c.input === "request" || c.input === "transformed" || c.input === "parameter"));
+    if (rest.length === 0) return verdict;
+    const shown = rest.slice(0, OTHER_SITES_SHOWN).map(siteNote).join("; ");
+    const more = rest.length > OTHER_SITES_SHOWN ? `; and ${rest.length - OTHER_SITES_SHOWN} more` : "";
+    return {
+      ...verdict,
+      reason: `${verdict.reason} ${rest.length} other call(s) to the vulnerable entry point are also unresolved and not mitigated: ${shown}${more}.`,
+      ...(verdict.missingEvidence ? { missingEvidence: `${verdict.missingEvidence}; and the same for the ${rest.length} other call(s) named in the reason` } : {}),
+    };
+  };
   const request = calls.find((c) => c.input === "request" && c.mitigation === "absent");
   if (request) {
     return { state: "proven-reachable", importers, reason: `${request.file}:${request.line} calls \`${request.call}\` with request-derived input in the trigger position (${position}) in the same function${symbolsFor.mitigation ? `, without the mitigating \`${symbolsFor.mitigation.option}\` option` : ""} — the vulnerable entry point for ${advisory} (${symbolsFor.trigger}).` };
@@ -588,7 +616,7 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
   const guarded = calls.find((c) => c.input === "request");
   if (guarded && symbolsFor.mitigation) {
     const option = symbolsFor.mitigation.option;
-    return {
+    return withOthers({
       state: "unresolved", importers,
       reason: guarded.mitigation === "present"
         ? `${guarded.file}:${guarded.line} calls \`${guarded.call}\` with request-derived input in the trigger position, but passes the \`${option}\` option, which is the advisory's mitigation; it is not proven reachable.`
@@ -597,28 +625,28 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
         ? `whether the \`${option}\` list at ${guarded.file}:${guarded.line} excludes \`none\` and every algorithm the key type does not use`
         : `the contents of the options object passed at ${guarded.file}:${guarded.line} and whether it sets \`${option}\``,
       test: `Add a test that drives ${guarded.file} with ${symbolsFor.trigger} and asserts it is rejected; re-run on the fixed boundary.`,
-    };
+    }, guarded);
   }
   const transformed = calls.find((c) => c.input === "transformed");
   if (transformed) {
     const step = transformed.transformedBy;
-    return {
+    return withOthers({
       state: "unresolved", importers,
       reason: symbolsFor.leading
         ? `${transformed.file}:${transformed.line} calls \`${transformed.call}\` with request-derived input in the trigger position that first passes through ${step}, a transformation Harvey does not model and which can remove the very prefix ${advisory} needs; it is not proven reachable.`
         : `${transformed.file}:${transformed.line} calls \`${transformed.call}\` with request-derived input in the trigger position that first passes through ${step}, which ends the proof: only a literal-prefix strip such as \`.replace("Bearer ", "")\` is treated as leaving the token intact for ${advisory}, and Harvey does not model what ${step} returns; it is not proven reachable.`,
       missingEvidence: `whether the value ${step} returns at ${transformed.file}:${transformed.line} can still carry ${symbolsFor.trigger}`,
       test: `Add a test that drives ${transformed.file} with ${symbolsFor.trigger} and asserts the request is safe after the ${step} step; re-run on the fixed boundary.`,
-    };
+    }, transformed);
   }
   const wrapper = calls.find((c) => c.input === "parameter");
   if (wrapper) {
-    return {
+    return withOthers({
       state: "unresolved", importers,
       reason: `${wrapper.file}:${wrapper.line} calls \`${wrapper.call}\` with a value taken from ${wrapper.enclosing ? `\`${wrapper.enclosing}\`'s` : "its function's"} parameter — a wrapper; whether any caller passes untrusted input is not traced.`,
       missingEvidence: `the callers of ${wrapper.enclosing ? `\`${wrapper.enclosing}\`` : "the wrapper"} in ${wrapper.file} and whether any passes request-derived input`,
       test: `Add a test that calls each caller of ${wrapper.enclosing ?? "the wrapper"} with ${symbolsFor.trigger} and asserts the request stays safe; re-run on the fixed boundary.`,
-    };
+    }, wrapper);
   }
   return {
     state: "unresolved", importers,
@@ -648,7 +676,7 @@ function advisoryFunctions(advisories: string[], packages: string[], members: re
 
 const isQueueRow = (f: Finding): boolean => f.category === "Dependency CVE" && f.taxonomy === "Known-vulnerable dependency" && !!f.dependency;
 
-export function buildDependencyReviewQueue(findings: readonly Finding[], sources: SourceFile[], readLockfile: (path: string) => string | undefined): AdvisoryGroup[] {
+export function buildDependencyReviewQueue(findings: readonly Finding[], sources: readonly SourceFile[], readLockfile: (path: string) => string | undefined): AdvisoryGroup[] {
   const rows = findings.filter(isQueueRow);
   const devCache = new Map<string, Set<string> | undefined>();
   const devOnly = (source: string, identity: string): boolean | "unknown" => {
@@ -726,15 +754,13 @@ function reviewQueueExport(groups: readonly AdvisoryGroup[]): DependencyReviewQu
   };
 }
 
-export function dependencyReviewQueueFinding(findings: readonly Finding[], scanDir: string): Finding | undefined {
-  // No advisory row means no queue. Walking and reading every source file under scanDir first made a
-  // CVE-free scan pay for the whole tree (GitLab #1762: the cwe-map test pointed it at a checkout
-  // holding ~17 GB of ignored worktrees and exhausted the worker heap).
+// GitLab #1799: `sources` are the shared context's product sources, read once when the context was built; this
+// pass reads no source file itself (before, it walked scanDir a second time, and one unreadable file threw out of
+// the whole normalization phase). `readLockfile` is the only target read left and the caller guards it.
+export function dependencyReviewQueueFinding(findings: readonly Finding[], sources: readonly SourceFile[], readLockfile: (path: string) => string | undefined): Finding | undefined {
+  // No advisory row means no queue (GitLab #1762: a CVE-free scan must not pay for the tree).
   if (!findings.some(isQueueRow)) return undefined;
-  const groups = buildDependencyReviewQueue(findings, loadScannableSources(scanDir), (path) => {
-    const full = join(scanDir, path);
-    return existsSync(full) ? readFileSync(full, "utf8") : undefined;
-  });
+  const groups = buildDependencyReviewQueue(findings, sources, readLockfile);
   if (groups.length === 0) return undefined;
   const count = (scope: Scope, state: ScopeState) => groups.filter((g) => g.scopes[scope].state === state).length;
   const tally = SCOPES.map((scope) => `${scope}: ${count(scope, "proven-reachable")} proven reachable, ${count(scope, "proven-out-of-scope")} proven out of scope, ${count(scope, "unresolved")} unresolved`).join("; ");

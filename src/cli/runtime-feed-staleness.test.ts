@@ -55,7 +55,11 @@ describe("shipping runtime-feed-staleness CLI (#1503)", () => {
   // The #1498 window, now enforced here instead of in `pnpm verify` (#1503, operator ruling (c)).
   it("exits 1 once the table is past its 60-day window, and 0 on the last day inside it", async () => {
     const last = await runCli("current", plusDays(RUNTIME_TABLE_AS_OF, 60));
-    expect(last.code, last.output).toBe(0);
+    // The age check is the subject. Exit 0 is not asserted for this faked day: the "current" feed fixture records
+    // PHP 8.2's security support ending 2026-12-31, and 60 days after a table dated 2026-11-18 (GitLab #1944) is
+    // past it, so that line legitimately drifts as a support-ended-after-as-of row, a case runtime-feeds.test.ts owns.
+    expect(last.output).toContain("ok     within the window");
+    expect(last.output).not.toContain("days old");
     const stale = await runCli("current", plusDays(RUNTIME_TABLE_AS_OF, 61));
     expect(stale.output).toContain(`RUNTIME_TABLE_AS_OF=${RUNTIME_TABLE_AS_OF} is 61 days old (window 60)`);
     expect(stale.code, stale.output).toBe(1);

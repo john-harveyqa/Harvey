@@ -44,6 +44,15 @@ interface ScanScope {
   // Set when git refused to answer (e.g. dubious ownership): the scope fell back to the working
   // tree, so untracked files may be in it. Callers that emit findings must disclose it (#1663).
   gitRefusal?: string;
+  // GitLab #1829: links the scratch copy does not hold (one that resolves outside the target, or a
+  // directory link that loops). The copy omits them, so nothing downstream can see them: they travel
+  // with the scope and the configuration phase names them in M1-ALIAS-00.
+  unassessedAliases: readonly UnassessedAlias[];
+}
+
+export interface UnassessedAlias {
+  path: string;
+  reason: string;
 }
 
 // "Not a repository" is an answer. Any other git failure is a refusal: the scan still completes,
@@ -66,23 +75,39 @@ function trackedFiles(dir: string): string[] {
   return out.split("\0").filter(Boolean);
 }
 
+// A gap path names a link in THIS target unless it climbs out (`../../name`, inherited from a workspace root) or is
+// absolute. Only that is dropped: a name the identity contract refuses (a tab, a leading `c:`) is a real link, and
+// checkUnassessedAliases percent-encodes it, so it must still be reported.
+function isPathInTarget(path: string): boolean {
+  return !path.startsWith("/") && !path.split("/").includes("..");
+}
+
 // Builds the scratch copy and returns it plus a cleanup callback. Callers MUST call cleanup()
 // (e.g. in a finally block) once scanning is done.
 export function resolveScanScope(dir: string): ScanScope {
   const scratch = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
   const inventory = productSourceInventoryForTarget(dir);
   let refusal: string | undefined;
+  let tracked: string[] | undefined;
   try {
     const state = gitWorkTreeState(dir);
     refusal = state.refusal;
-    const tracked = state.workTree ? trackedFiles(dir) : undefined;
+    tracked = state.workTree ? trackedFiles(dir) : undefined;
     copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
       && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked);
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;
   }
-  return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
+  // For a repository only a tracked link was ever in scope; an untracked or ignored one the copy would have left out anyway.
+  const trackedPaths = tracked === undefined ? undefined : new Set(tracked);
+  const unassessedAliases = inventory.unresolvedConfigurations
+    // A member of a non-repository workspace inherits its root's gaps, remapped to `../../name`: not a link in this target.
+    .filter((gap) => gap.kind === "source-alias" && isPathInTarget(gap.path) && (trackedPaths === undefined || trackedPaths.has(gap.path)))
+    .map(({ path, reason }) => ({ path, reason }))
+    // A member's own link is found by both its inventory and its workspace root's, so one path can arrive twice.
+    .filter((alias, index, all) => all.findIndex((other) => other.path === alias.path) === index);
+  return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
 }
 
 export interface VerifiedScanScopePolicy {

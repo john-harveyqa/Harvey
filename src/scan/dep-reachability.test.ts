@@ -4,8 +4,19 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
 import { selectGradedFindings } from "../quick-scan.js";
-import { annotateCveReachability, byReachabilityThenSeverity, classifyReachability, filesImporting } from "./dep-reachability.js";
+import { annotateCveReachability, byReachabilityThenSeverity, classifyReachability, filesImporting, type SourceFile } from "./dep-reachability.js";
 import { mechanicalFinding } from "./common.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+
+// What the production caller hands annotateCveReachability: the shared context's product sources, read once (GitLab #1799).
+function contextSources(root: string): readonly SourceFile[] {
+  const context = new MechanicalScanContext(root);
+  try {
+    return context.sourceFiles;
+  } finally {
+    context.dispose();
+  }
+}
 
 function cve(pkg: string | undefined, id = "DEP-1"): Finding {
   return mechanicalFinding({
@@ -99,7 +110,7 @@ describe("annotating a scan's findings", () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
   it("marks a package the app imports as imported, and one it doesn't as not", () => {
-    const { findings } = annotateCveReachability([cve("axios", "A"), cve("minimist", "B")], dir, new Set(["axios", "minimist"]));
+    const { findings } = annotateCveReachability([cve("axios", "A"), cve("minimist", "B")], contextSources(dir), new Set(["axios", "minimist"]));
     expect(findings.map((f) => f.reachability?.status)).toEqual(["imported", "declared-not-imported"]);
     expect(findings[0]!.reachability?.files).toEqual(["src/app.ts"]);
   });
@@ -109,13 +120,13 @@ describe("annotating a scan's findings", () => {
       id: "S-1", title: "secret", severity: "Critical", category: "Secret exposure", taxonomy: "t",
       location: "a.ts:1", evidence: "e", impact: "i", fix: "f", precisionTier: "high",
     });
-    const { findings } = annotateCveReachability([secret, cve("axios")], dir, new Set(["axios"]));
+    const { findings } = annotateCveReachability([secret, cve("axios")], contextSources(dir), new Set(["axios"]));
     expect(findings[0]!.reachability).toBeUndefined();
     expect(findings[1]!.reachability).toBeDefined();
   });
 
   it("counts a CVE row it cannot rank instead of letting it sink silently", () => {
-    const { findings, unranked } = annotateCveReachability([cve("axios", "A"), cve(undefined, "B")], dir, new Set(["axios"]));
+    const { findings, unranked } = annotateCveReachability([cve("axios", "A"), cve(undefined, "B")], contextSources(dir), new Set(["axios"]));
     expect(unranked).toBe(1);
     expect(findings[1]!.reachability).toBeUndefined();
   });

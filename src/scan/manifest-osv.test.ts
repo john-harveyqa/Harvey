@@ -347,7 +347,7 @@ describe("manifest-osv-advisories through the production registry and renderer",
         // The curated table already delivers CVE-2022-23540 for this manifest, so the OSV row folds into it.
         expect(produced.map((f) => f.id)).toContain("DEP-CVE-2022-23540");
         expect(produced.map((f) => f.id)).not.toContain("DEP-OSVQ-GHSA-qwph-4952-7xr6-jsonwebtoken#package.json");
-        const normalized = runRegisteredNormalizationEngines({ findings: produced, scanDir: dir, directDeps: new Set(["jsonwebtoken"]) });
+        const normalized = runRegisteredNormalizationEngines({ findings: produced, scanDir: dir, sources: context.sourceFiles, directDeps: new Set(["jsonwebtoken"]) });
         const doc = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, normalized.findings, { client: "Controlled lockfile-less manifest", subtitle: "Declared-range OSV", date: "2026-10-22", commit: "b".repeat(40), auditor: "Harvey", confidential: true, overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Declared-range dependency advisories", scope: "Controlled dependency inputs", methodology: "Production registry, normalization, assembly and renderer", outOfScope: "Live deployment behavior" });
         expect(conservationLedger(normalized.findings, doc.findings).ok).toBe(true);
         const html = buildHtml(doc);
@@ -370,7 +370,7 @@ describe("manifest-osv-advisories through the production registry and renderer",
         const input = { scanDir: dir, context: second, pkg: { dependencies: { lib: "^2.0.0" } }, osv: runOsvScanner(dir), skipNetworkChecks: true, manifestAdvisories: source({ lib: [lib] }) };
         const early = await runRegisteredDependencyDetectors(input, "early");
         const supply = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
-        const normalized = runRegisteredNormalizationEngines({ findings: [...early.findings, ...supply.findings], scanDir: dir, directDeps: new Set(["lib"]) });
+        const normalized = runRegisteredNormalizationEngines({ findings: [...early.findings, ...supply.findings], scanDir: dir, sources: second.sourceFiles, directDeps: new Set(["lib"]) });
         const doc = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, normalized.findings, { client: "Controlled lockfile-less manifest", subtitle: "Declared-range OSV", date: "2026-10-22", commit: "b".repeat(40), auditor: "Harvey", confidential: true, overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Declared-range dependency advisories", scope: "Controlled dependency inputs", methodology: "Production registry, normalization, assembly and renderer", outOfScope: "Live deployment behavior" });
         const row = doc.findings.find((f: Finding) => f.id === "DEP-OSVQ-GHSA-lib0-0000-0000-lib#package.json");
         expect(row).toBeDefined();

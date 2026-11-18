@@ -9,7 +9,6 @@ import { Dir, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import type { Finding } from "./findings.js";
 import { DIRECTORY_ENTRY_LIMIT, isDirectorySafe, readEntriesSafe, readNamesBounded, readNamesVolatile, statSafe } from "./fs-walk.js";
 import { BANNED, GUARD_MODULE, UNBANNED, discoverSourceFiles, findBannedStatSites, populationDrift, readSourceFiles, unbannedPopulations } from "./fs-walk-guard.js";
 import { buildResidualScopeInventory } from "./residual-scope.js";
@@ -21,7 +20,6 @@ import { walkSourceFiles } from "./scan/common.js";
 import { measureCodebaseSize } from "./scan/codebase-size.js";
 import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { checkWebExtensionManifest } from "./scan/webext-manifest.js";
-import { annotateCveReachability } from "./scan/dep-reachability.js";
 import { checkUnreadSourceExtensions } from "./scan/ext-coverage.js";
 import { checkInfrastructureScope } from "./scan/infra-scope.js";
 import { checkUnanalysedLanguages } from "./scan/language-coverage.js";
@@ -58,8 +56,7 @@ function plantTarget(): string {
   symlinkSync("cycle-b", join(dir, "src", "cycle-a"));
   symlinkSync("cycle-a", join(dir, "src", "cycle-b"));
   // The mechanical context inventories ordered migration history, so include that surface rather
-  // than letting its walker row pass on a tree it never read. Same reason the CVE row below hands
-  // annotateCveReachability a real finding.
+  // than letting its walker row pass on a tree it never read.
   mkdirSync(join(dir, "supabase", "migrations"), { recursive: true });
   writeFileSync(join(dir, "supabase", "migrations", "001_init.sql"), "create table t (id uuid, org_id uuid);\n");
   symlinkSync("../../nowhere.sql", join(dir, "supabase", "migrations", "002_missing.sql"));
@@ -74,25 +71,6 @@ function plantTarget(): string {
   symlinkSync("./nowhere.js", join(dir, "dist", "assets", "broken.js"));
   return dir;
 }
-
-const CVE_FINDING: Finding = {
-  id: "DEP-CVE-01",
-  title: "next 14.0.0 — CVE",
-  severity: "High",
-  confidence: "Likely",
-  category: "Dependency CVE",
-  taxonomy: "Dependency CVE",
-  location: "package.json",
-  status: "Open",
-  evidence: "next@14.0.0",
-  impact: "-",
-  fix: "-",
-  dependency: "next",
-  value: 3,
-  ease: 3,
-  safety: 3,
-  mechanical: true,
-};
 
 describe("statSafe / readEntriesSafe (#1451)", () => {
   it("returns undefined for every way a committed link fails to resolve, and a Stats for one that does", () => {
@@ -130,7 +108,6 @@ const WALKERS: [name: string, run: (dir: string) => unknown][] = [
   ["detectors/asset-weight.ts scanAssetWeight — M7", (d) => scanAssetWeight(d)],
   ["scan/scan-scope.ts resolveScanScope — every module's scratch copy, non-git (zip-export) target", (d) => resolveScanScope(d).cleanup()],
   ["scan/webext-manifest.ts checkWebExtensionManifest — M1", (d) => checkWebExtensionManifest(d)],
-  ["scan/dep-reachability.ts annotateCveReachability — M1 CVE ranking", (d) => annotateCveReachability([CVE_FINDING], d, new Set(["next"]))],
   ["scan/ext-coverage.ts checkUnreadSourceExtensions — M1-EXT-00", (d) => checkUnreadSourceExtensions(d, [])],
   ["scan/infra-scope.ts checkInfrastructureScope — INFRA-SCOPE-00", (d) => checkInfrastructureScope(d)],
   ["scan/language-coverage.ts checkUnanalysedLanguages — M1-LANG-00", (d) => checkUnanalysedLanguages(d)],

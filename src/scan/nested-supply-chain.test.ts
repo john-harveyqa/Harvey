@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -100,20 +100,9 @@ describe("supply-chain producers run on every nested dependency root (GitLab #16
     ]);
   });
 
-  it("does not read a nested root reached through a symlink that leaves the scan, and discloses it", async () => {
-    const outside = mkdtempSync(join(tmpdir(), "harvey-nested-supply-outside-"));
-    try {
-      write("package.json", { name: "root", dependencies: { react: "18.2.0" } });
-      writeFileSync(join(outside, "package.json"), JSON.stringify({ name: "escaped", dependencies: { crossenv: "1.0.0" } }));
-      symlinkSync(outside, join(dir, "linked"), "dir");
-      const { findingsByDetector } = await supply();
-      expect(findingsByDetector["dependency-ioc"] ?? []).toEqual([]);
-      // Skipped is disclosed, never omitted: SUP-SCOPE-00 names the root and the six producers that did not read it.
-      const scope = findingsByDetector["supply-chain-scope"]?.find((finding) => finding.id === "SUP-SCOPE-00");
-      expect(scope?.evidence).toContain("NOT ASSESSED: 1 nested dependency root(s) (linked/package.json)");
-      expect(scope?.evidence).toContain("SUP-IOC-*, SUP-TYPO-*, SUP-UNPINNED*, SUP-NON-REGISTRY*, SUP-INSTALL-SCRIPT and SUP-INSTALL-SCRIPT-DEP");
-    } finally { rmSync(outside, { recursive: true, force: true }); }
-  });
+  // GitLab #1829: the symlink case that lived here fed the registry a context whose path list held a link that
+  // leaves the scan, which the scan scope's copy never produces, so it exercised no production path. The disclosure
+  // is M1-ALIAS-00, asserted through runMechanicalScan in src/scan/scope-alias-disclosure.test.ts.
 
   it("records each nested root's names as examined units, keyed by root", async () => {
     write("package.json", { name: "root", dependencies: { react: "18.2.0" } });

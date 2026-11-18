@@ -111,8 +111,14 @@ describe("idConventionDrift (#1527)", () => {
     expect(idConventionDrift({}, record)).toBeUndefined();
   });
 
-  it("reads the production claims' id, which is CVE-keyed today", () => {
-    expect(CURATED_CLAIMS.every((c) => c.id !== undefined && !c.id.startsWith("GHSA-"))).toBe(true);
+  // GitLab #1944: ws GHSA-37g9-w4hg-h9qr has no CVE id yet (its repository advisory's cve_id is null), so it
+  // is the one claim keyed by its GHSA; osv-staleness fails it the day OSV carries it (keptReasonDrift),
+  // and then idConventionDrift names the CVE alias.
+  it("reads the production claims' id, which is CVE-keyed today except an osv-missing advisory with no CVE yet", () => {
+    const ghsaKeyed = CURATED_CLAIMS.filter((c) => c.id?.startsWith("GHSA-"));
+    expect([...new Set(ghsaKeyed.map((c) => c.id))]).toEqual(["GHSA-37g9-w4hg-h9qr"]);
+    expect(ghsaKeyed.every((c) => c.kept === "osv-missing")).toBe(true);
+    expect(CURATED_CLAIMS.every((c) => c.id !== undefined)).toBe(true);
   });
 });
 
@@ -127,6 +133,26 @@ describe("repoAdvisoryDrift compares every bound against a repository advisory (
   it("accepts the 15.x claim and names a mutated last-affected bound", () => {
     expect(repoAdvisoryDrift(claim("GHSA-2464-fhr4-w9xw", "15.5.28"), captured.repoAdvisory)).toBeUndefined();
     expect(repoAdvisoryDrift({ ...claim("GHSA-2464-fhr4-w9xw", "15.5.28"), lastAffected: "15.5.20" }, captured.repoAdvisory)).toBe("lastAffected bound: the claim records <= 15.5.20 but the repository advisory records <= 15.5.27");
+  });
+});
+
+// GitLab #1944: the maintainers of ws wrote four release lines into ONE vulnerable_version_range string.
+// The parser used to let the last line overwrite the first, so every other claim read as drift.
+describe("repoAdvisoryDrift on a repository advisory that states several release lines in one range (#1944)", () => {
+  // The vulnerabilities entry exactly as api.github.com/repos/websockets/ws/security-advisories/GHSA-37g9-w4hg-h9qr
+  // returned it on 2026-11-18.
+  const wsAdvisory = { vulnerabilities: [{ package: { ecosystem: "npm", name: "ws" }, vulnerable_version_range: "< 5.2.8, >= 6.0.0 < 6.2.7, >= 7.0.0 < 7.5.14, >= 8.0.0 < 8.23.0", patched_versions: "5.2.8, 6.2.7, 7.5.14, 8.23.0" }] };
+  const wsClaims = CURATED_CLAIMS.filter((c) => c.advisory === "GHSA-37g9-w4hg-h9qr");
+
+  it("accepts each of the four production claims against its own release line", () => {
+    expect(wsClaims.map((c) => c.fixed)).toEqual(["5.2.8", "6.2.7", "7.5.14", "8.23.0"]);
+    for (const c of wsClaims) expect(repoAdvisoryDrift(c, wsAdvisory), c.note).toBeUndefined();
+  });
+
+  it("still names a mutated bound on one release line, and does not blame the sibling lines", () => {
+    const seven = wsClaims.find((c) => c.fixed === "7.5.14")!;
+    expect(repoAdvisoryDrift({ ...seven, introduced: "7.1.0" }, wsAdvisory)).toBe("introduced bound: the claim opens >= 7.1.0 but the repository advisory opens >= 7.0.0");
+    expect(repoAdvisoryDrift({ ...seven, lastAffected: "7.5.13" }, wsAdvisory)).toBe("lastAffected bound: the claim records <= 7.5.13 but the repository advisory records none");
   });
 });
 
