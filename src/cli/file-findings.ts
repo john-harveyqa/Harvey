@@ -24,11 +24,7 @@ import "./sync-stdio.js";
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isDirectorySafe } from "../fs-walk.js";
-import { trackerFromEnv } from "../trackers/from-env.js";
-import { JiraTracker } from "../trackers/jira.js";
-import { LinearTracker } from "../trackers/linear.js";
-import { AzureDevOpsTracker } from "../trackers/azure-devops.js";
-import type { Tracker } from "../trackers/types.js";
+import { resolveTrackerFromEnv } from "../trackers/from-env.js";
 import type { Finding } from "../findings.js";
 import { fileFindings, planTickets, ticketSummaryLine, type FileOptions, type Grouping } from "../trackers/findings-to-tickets.js";
 import { makePacer } from "../trackers/rate-limit.js";
@@ -38,30 +34,6 @@ function requireEnv(name: string): string {
   const v = process.env[name];
   if (!v) throw new Error(`${name} is required to file tickets (omit --confirm to preview without it)`);
   return v;
-}
-
-// Dispatch to the chosen adapter, mirroring epic.ts's makeTracker. Each reads its own least-
-// privilege, create-issue-scoped token from the environment.
-function makeTracker(kind: string): Tracker {
-  switch (kind) {
-    case "github":
-    case "gitlab":
-      return trackerFromEnv(kind, requireEnv);
-    case "jira":
-      return new JiraTracker({
-        baseUrl: requireEnv("JIRA_BASE_URL"), email: requireEnv("JIRA_EMAIL"),
-        apiToken: requireEnv("JIRA_API_TOKEN"), projectKey: requireEnv("JIRA_PROJECT_KEY"),
-      });
-    case "linear": {
-      // LINEAR_API_URL overrides the GraphQL endpoint (a loopback fixture in tests); unset means api.linear.app.
-      const apiUrl = process.env.LINEAR_API_URL;
-      return new LinearTracker({ apiKey: requireEnv("LINEAR_API_KEY"), teamId: requireEnv("LINEAR_TEAM_ID"), ...(apiUrl ? { apiUrl } : {}) });
-    }
-    case "azure":
-      return new AzureDevOpsTracker({ orgUrl: requireEnv("AZURE_ORG_URL"), project: requireEnv("AZURE_PROJECT"), pat: requireEnv("AZURE_PAT") });
-    default:
-      throw new Error(`unknown --tracker "${kind}" (expected github|gitlab|jira|linear|azure)`);
-  }
 }
 
 function flag(args: string[], name: string): string | undefined {
@@ -191,7 +163,11 @@ async function main(): Promise<void> {
 
   const kind = flag(args, "--tracker") ?? cfg.tracker;
   if (!kind) throw new Error("--tracker is required to file (github|gitlab|jira|linear|azure)");
-  const res = await fileFindings(makeTracker(kind), findings, opts);
+  // Each adapter reads its own least-privilege token from the environment (src/trackers/from-env.ts).
+  const { tracker, endpoint } = resolveTrackerFromEnv(kind, requireEnv);
+  // GitLab #1827: say where the token is about to go (scheme and host only) before the first request.
+  console.log(`Filing to ${endpoint}`);
+  const res = await fileFindings(tracker, findings, opts);
   const out = resolve(flag(args, "--out") ?? `${path}.tickets.json`);
   writeFileSync(out, `${JSON.stringify(res, null, 2)}\n`);
   if (res.failed.length) {

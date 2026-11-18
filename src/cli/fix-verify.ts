@@ -36,37 +36,13 @@ import { fileURLToPath } from "node:url";
 import { validateFindings, type FindingsDocument } from "../findings.js";
 import { runGate, type GateReport } from "../fix/gate.js";
 import { registryReplayFromFlags } from "../fix/detector-rerun.js";
-import { trackerFromEnv } from "../trackers/from-env.js";
-import { JiraTracker } from "../trackers/jira.js";
-import { LinearTracker } from "../trackers/linear.js";
-import { AzureDevOpsTracker } from "../trackers/azure-devops.js";
-import type { TicketWriteback } from "../trackers/types.js";
+import { resolveTrackerFromEnv } from "../trackers/from-env.js";
 import { planWriteback, writeBackVerification } from "../trackers/verify-writeback.js";
 
 function requireEnv(name: string): string {
   const v = process.env[name];
   if (!v) throw new Error(`${name} is required for ticket write-back (omit --confirm to preview without it)`);
   return v;
-}
-
-// Mirrors file-findings' makeTracker credential intake: tokens only from env, never a flag.
-function makeWriteback(kind: string): TicketWriteback {
-  switch (kind) {
-    case "github":
-    case "gitlab":
-      return trackerFromEnv(kind, requireEnv);
-    case "jira":
-      return new JiraTracker({
-        baseUrl: requireEnv("JIRA_BASE_URL"), email: requireEnv("JIRA_EMAIL"),
-        apiToken: requireEnv("JIRA_API_TOKEN"), projectKey: requireEnv("JIRA_PROJECT_KEY"),
-      });
-    case "linear":
-      return new LinearTracker({ apiKey: requireEnv("LINEAR_API_KEY"), teamId: requireEnv("LINEAR_TEAM_ID") });
-    case "azure":
-      return new AzureDevOpsTracker({ orgUrl: requireEnv("AZURE_ORG_URL"), project: requireEnv("AZURE_PROJECT"), pat: requireEnv("AZURE_PAT") });
-    default:
-      throw new Error(`unknown --tracker "${kind}" (expected github|gitlab|jira|linear|azure)`);
-  }
 }
 
 function flag(args: string[], name: string): string | undefined {
@@ -155,7 +131,11 @@ async function main(): Promise<void> {
     for (const p of actionable) console.log(`  ${p.intent === "closed" ? "close " : "reopen"} ticket of ${p.findingId} — ${p.reason}`);
   } else {
     if (!trackerKind) throw new Error("--tracker is required with --confirm (github|gitlab|jira|linear|azure)");
-    const res = await writeBackVerification(makeWriteback(trackerKind), report);
+    // Same env contract as file-findings (GitLab #1826): tokens only from env, never a flag.
+    const { tracker, endpoint } = resolveTrackerFromEnv(trackerKind, requireEnv);
+    // GitLab #1827: say where the token is about to go (scheme and host only) before the first request.
+    console.log(`\nFiling to ${endpoint}`);
+    const res = await writeBackVerification(tracker, report);
     writeFileSync(`${outPath}.writeback.json`, `${JSON.stringify(res, null, 2)}\n`);
     console.log(`\nWrite-back: closed ${res.closed}, reopened ${res.reopened}, failed ${res.failed}.`);
     for (const rec of res.records) {
