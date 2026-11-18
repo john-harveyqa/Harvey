@@ -373,6 +373,28 @@ describe("classifyLeftoverAuth", () => {
     expect(has(route(H("try { await Svc.assertAdmin(req); } catch (e) { console.log(e); }\n" + DEL)), SENSITIVE)).toBe(true);
   });
 
+  // MR !260 260-R1-1: the catch's exit is read from the syntax tree, not from its text.
+  it("still flags a swallowing catch whose only return or throw is in a comment, a string or a nested callback", () => {
+    for (const handler of [
+      "catch (e) {\n  // TODO: return 403 here\n  console.error(e);\n}",
+      "catch (e) { console.error(\"auth failed, will return later\", e); }",
+      "catch (e) { logger.error(() => { return String(e); }); }",
+      "catch (e) { const rethrow = () => { throw e; }; console.error(e); }",
+    ]) {
+      expect(has(route(H(`try { await Svc.assertAdmin(req); } ${handler}\n` + DEL)), SENSITIVE), handler).toBe(true);
+    }
+  });
+
+  it("clears a catch that really returns or throws, including from a branch of its own", () => {
+    for (const handler of [
+      "catch (e) { return res.status(403).end(); }",
+      "catch (e) { // denied\n  throw e; }",
+      "catch (e) { if (e) { return res.status(403).end(); } }",
+    ]) {
+      expect(has(route(H(`try { await Svc.assertAdmin(req); } ${handler}\n` + DEL)), SENSITIVE), handler).toBe(false);
+    }
+  });
+
   it("still flags a throwing guard whose rejection is handled away with .catch", () => {
     expect(has(route(H("await Svc.assertAdmin(req).catch(() => {});\n" + DEL)), SENSITIVE)).toBe(true);
   });

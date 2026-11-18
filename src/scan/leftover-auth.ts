@@ -271,27 +271,23 @@ function guardProblem(file: GuardFile, g: GuardCall, throws: boolean, request: s
   return undefined;
 }
 
-function hasReturn(node: ts.Node): boolean {
+// A node of this kind inside `node`, outside any nested function (whose return or await is its own).
+function containsOutsideFunctions(node: ts.Node, kind: (n: ts.Node) => boolean): boolean {
   let found = false;
   const visit = (n: ts.Node) => {
     if (found || ts.isFunctionLike(n)) return;
-    if (ts.isReturnStatement(n)) found = true;
+    if (kind(n)) found = true;
     else ts.forEachChild(n, visit);
   };
   ts.forEachChild(node, visit);
   return found;
 }
 
-function hasAwait(node: ts.Node): boolean {
-  let found = false;
-  const visit = (n: ts.Node) => {
-    if (found || ts.isFunctionLike(n)) return;
-    if (ts.isAwaitExpression(n)) found = true;
-    else ts.forEachChild(n, visit);
-  };
-  ts.forEachChild(node, visit);
-  return found;
-}
+const hasReturn = (node: ts.Node): boolean => containsOutsideFunctions(node, ts.isReturnStatement);
+const hasAwait = (node: ts.Node): boolean => containsOutsideFunctions(node, ts.isAwaitExpression);
+// GitLab !260 260-R1-1: a catch leaves the handler only through a return or throw statement of its
+// own, read from the syntax tree; the word in a comment, a string or a nested callback is not one.
+const leavesHandler = (node: ts.Node): boolean => containsOutsideFunctions(node, (n) => ts.isReturnStatement(n) || ts.isThrowStatement(n));
 
 // Scan a statement list in source order for the guard. `tail` is what follows the list in the
 // handler, which decides whether a swallowing catch is harmless.
@@ -308,7 +304,7 @@ function findGuard(file: GuardFile, stmts: readonly ts.Statement[], request: str
     if (ts.isTryStatement(stmt)) {
       const catchBody = stmt.catchClause?.block;
       const after = stmts.slice(i + 1).length === 0 && tailEmpty;
-      if (catchBody === undefined || /\b(?:return|throw)\b/.test(catchBody.getText(file.sf)) || after) {
+      if (catchBody === undefined || leavesHandler(catchBody) || after) {
         const inner = findGuard(file, stmt.tryBlock.statements, request, after);
         if (inner.guarded) return inner;
         problem ??= inner.problem;
