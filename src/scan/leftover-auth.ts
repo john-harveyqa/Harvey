@@ -153,8 +153,20 @@ function isDefault(node: ts.Node): boolean {
 }
 
 // The request handlers a route module exports: its default export (a function, a local function it
-// names, or the function a wrapper call is handed) and each HTTP-method export.
-function routeHandlers(sf: ts.SourceFile): RouteHandler[] {
+// names, or the function a wrapper call is handed), each HTTP-method export, and (GitLab !260
+// 260-R1-3) each `local as GET` / `local as default` in a local export list. A handler exported in a
+// way the file does not resolve to one of its own functions (a destructure, a re-export from another
+// module, a value that is not a function) is returned as unresolved, so the route keeps its row with
+// that reason instead of the handler being treated as absent.
+interface RouteHandlers {
+  handlers: RouteHandler[];
+  unresolved: string[];
+}
+
+const isHandlerName = (name: string): boolean => name === "default" || HTTP_METHOD.test(name);
+const handlerLabel = (name: string): string => (name === "default" ? "the default export" : name);
+
+function routeHandlers(sf: ts.SourceFile): RouteHandlers {
   const locals = new Map<string, ts.FunctionLikeDeclaration>();
   for (const stmt of sf.statements) {
     if (ts.isFunctionDeclaration(stmt) && stmt.name) locals.set(stmt.name.text, stmt);
@@ -164,17 +176,32 @@ function routeHandlers(sf: ts.SourceFile): RouteHandler[] {
     }
   }
   const handlers: RouteHandler[] = [];
-  const add = (name: string, fn: ts.FunctionLikeDeclaration | undefined) => {
-    if (fn !== undefined && !handlers.some((h) => h.fn === fn)) handlers.push({ name, fn });
+  const unresolved: string[] = [];
+  const add = (name: string, fn: ts.FunctionLikeDeclaration | undefined, how: string) => {
+    if (fn === undefined) unresolved.push(`${handlerLabel(name)} is exported ${how}, which the scan does not resolve to a function in this file, so no guard on it was read`);
+    else if (!handlers.some((h) => h.fn === fn)) handlers.push({ name: handlerLabel(name), fn });
   };
   for (const stmt of sf.statements) {
-    if (ts.isFunctionDeclaration(stmt) && isExported(stmt) && (isDefault(stmt) || (stmt.name && HTTP_METHOD.test(stmt.name.text)))) add(isDefault(stmt) ? "the default export" : (stmt.name?.text ?? ""), stmt);
-    else if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) add("the default export", functionOf(stmt.expression, locals));
+    if (ts.isFunctionDeclaration(stmt) && isExported(stmt) && (isDefault(stmt) || (stmt.name && HTTP_METHOD.test(stmt.name.text)))) add(isDefault(stmt) ? "default" : (stmt.name?.text ?? ""), stmt, "as a declaration");
+    else if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) add("default", functionOf(stmt.expression, locals), "as a value that is not a function of this file");
     else if (ts.isVariableStatement(stmt) && isExported(stmt)) for (const d of stmt.declarationList.declarations) {
-      if (ts.isIdentifier(d.name) && HTTP_METHOD.test(d.name.text)) add(d.name.text, functionOf(d.initializer, locals));
+      if (ts.isIdentifier(d.name) && HTTP_METHOD.test(d.name.text)) add(d.name.text, functionOf(d.initializer, locals), "as a value that is not a function of this file");
+      else if (ts.isObjectBindingPattern(d.name) || ts.isArrayBindingPattern(d.name)) {
+        for (const el of d.name.elements) {
+          if (ts.isBindingElement(el) && ts.isIdentifier(el.name) && HTTP_METHOD.test(el.name.text)) add(el.name.text, undefined, "by destructuring another object");
+        }
+      }
+    } else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly) {
+      const clause = stmt.exportClause;
+      if (stmt.moduleSpecifier !== undefined && clause === undefined) unresolved.push("the file re-exports every name of another module (`export *`), which may include a handler the scan does not read");
+      else if (clause !== undefined && ts.isNamedExports(clause)) for (const el of clause.elements) {
+        if (el.isTypeOnly || !isHandlerName(el.name.text)) continue;
+        if (stmt.moduleSpecifier !== undefined) add(el.name.text, undefined, "from another module");
+        else add(el.name.text, locals.get((el.propertyName ?? el.name).text), "from an export list");
+      }
     }
   }
-  return handlers;
+  return { handlers, unresolved };
 }
 
 function unwrap(expr: ts.Expression): ts.Expression {
@@ -335,7 +362,8 @@ function nestedGuardName(fn: ts.FunctionLikeDeclaration): string | undefined {
 /** Undefined when every exported handler is guarded; otherwise why the service-call guard does not clear the route (empty when no guard-shaped call exists). */
 function serviceGuardGap(path: string, content: string, authModule: AuthModuleCheck): string | undefined {
   const sf = parse(path, content);
-  const handlers = routeHandlers(sf);
+  const { handlers, unresolved } = routeHandlers(sf);
+  if (unresolved.length > 0) return unresolved[0];
   if (handlers.length === 0) return "";
   const file: GuardFile = { path, sf, imports: importBindings(sf), authModule };
   for (const h of handlers) {

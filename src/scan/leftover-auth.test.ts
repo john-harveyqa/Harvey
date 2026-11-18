@@ -527,6 +527,23 @@ describe("leftover-auth service-call guard corroboration (GitLab #1805)", () => 
     expect(row('import { AdminApiAuthService } from "@/src/admin-api/server";\n' + H(`if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n${WRITE}`))).toBeDefined();
   });
 
+  // MR !260 260-R1-3: handlers exported through an export list, a destructure or a re-export.
+  const GUARDED_GET = `${AUTH}export async function GET(request) {\n  if (!AdminApiAuthService.handleAdminAuth(request)) return new Response(null, { status: 401 });\n  return Response.json([]);\n}\n`;
+  it("flags a handler exported through an export list, a destructure, a re-export or `export *` beside a guarded GET", () => {
+    const listed = row(`${GUARDED_GET}async function remove(request) {\n  await prisma.user.deleteMany({});\n  return Response.json({ ok: true });\n}\nexport { remove as POST };\n`, "app/api/admin/users/route.ts");
+    expect(listed?.evidence).toContain("POST has no auth guard of its own");
+    expect(row(`${GUARDED_GET}import { handlers } from "@/lib/handlers";\nexport const { POST } = handlers;\n`, "app/api/admin/users/route.ts")?.evidence).toContain("POST is exported by destructuring another object");
+    expect(row(`${GUARDED_GET}export { POST } from "./post";\n`, "app/api/admin/users/route.ts")?.evidence).toContain("POST is exported from another module");
+    expect(row(`${GUARDED_GET}import { handlers } from "@/lib/handlers";\nexport const POST = handlers.POST;\n`, "app/api/admin/users/route.ts")?.evidence).toContain("POST is exported as a value that is not a function of this file");
+    expect(row(`${GUARDED_GET}export * from "./more-handlers";\n`, "app/api/admin/users/route.ts")?.evidence).toContain("re-exports every name of another module");
+  });
+
+  it("clears a guarded local handler exported through an export list, under one name or several", () => {
+    const body = `${AUTH}async function handler(request) {\n  if (!AdminApiAuthService.handleAdminAuth(request)) return new Response(null, { status: 401 });\n  await queue.enqueue({ job: "x" });\n  return Response.json({ ok: true });\n}\n`;
+    expect(row(`${body}export { handler as GET, handler as POST };\n`, "app/api/admin/users/route.ts")).toBeUndefined();
+    expect(row(`${body.replace("(request)", "(req, res)").replace("handleAdminAuth(request)", "handleAdminAuth(req, res)")}export { handler as default };\n`)).toBeUndefined();
+  });
+
   it("is invoked by the live registry with the scanned tree's resolver (the Langfuse barrel shape clears, the twin stays)", () => {
     const root = mkdtempSync(join(tmpdir(), "harvey-1805-"));
     try {
