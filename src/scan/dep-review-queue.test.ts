@@ -391,6 +391,60 @@ describe("#1450: transformed request input and a same-function options object", 
   });
 });
 
+// GitLab #1896: a group has one reason, and a call that passes the mitigating option used to be the only
+// site it named, which hid the unmitigated sites that decide the advisory. MEASURED on a calibration copy
+// with users-jwt changed to ?.slice(7) and users-jwt-guarded to .split(' ')[1].
+describe("#1896: the group reason names every unresolved, unmitigated site", () => {
+  const JWT = "CVE-2022-23540";
+  const MITIGATED = `export async function guarded(req: Request) {\n  return jwt.verify(req.headers.get("authorization")!, "k", { algorithms: ["HS256"] });\n}\n`;
+  const sliced = (name: string, method: string) => `export async function ${name}(req: Request) {\n  const token = req.headers.get("authorization")!${method};\n  return jwt.verify(token, "k");\n}\n`;
+  const jwtFiles = (...bodies: string[]) => ({ ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\n${bodies.join("")}` });
+  const production = (files: Record<string, string>) => group(queue(target(LOCK, files)), JWT).scopes.production;
+
+  it("a mitigated site and two unmitigated transformed sites: the reason names both transformed sites and their ending methods", () => {
+    const verdict = production(jwtFiles(MITIGATED, sliced("a", ".slice(7)"), sliced("b", `.split(" ")[1]`)));
+    expect(verdict.state).toBe("unresolved");
+    expect(verdict.reason).toContain("passes the `algorithms` option, which is the advisory's mitigation");
+    expect(verdict.reason).toContain("2 other call(s) to the vulnerable entry point are also unresolved and not mitigated");
+    expect(verdict.reason).toContain("lib/jwt.ts:7 `jwt.verify(token, \"k\")` (request-derived input that first passes through `.slice(...)`");
+    expect(verdict.reason).toContain("(request-derived input that first passes through `.split(...)`");
+    expect(verdict.missingEvidence).toContain("the same for the 2 other call(s) named in the reason");
+  });
+
+  it("bounds the list: three sites are named and the rest are counted", () => {
+    const verdict = production(jwtFiles(MITIGATED, ...["a", "b", "c", "d", "e"].map((name) => sliced(name, ".slice(7)"))));
+    expect(verdict.reason).toContain("5 other call(s)");
+    expect(verdict.reason).toContain("; and 2 more.");
+    expect(verdict.reason.match(/first passes through `\.slice\(\.\.\.\)`/g)).toHaveLength(3);
+  });
+
+  it("a lone mitigated site, or mitigated sites only, gain no extra sentence", () => {
+    expect(production(jwtFiles(MITIGATED)).reason).not.toContain("other call(s)");
+    expect(production(jwtFiles(MITIGATED, MITIGATED.replace("guarded", "again"))).reason).not.toContain("other call(s)");
+  });
+
+  it("a site that is not the chosen one but is itself mitigated is not listed as unresolved", () => {
+    const verdict = production(jwtFiles(sliced("a", ".slice(7)"), `export async function m(req: Request) {\n  const t = req.headers.get("authorization")!.slice(7);\n  return jwt.verify(t, "k", { algorithms: ["HS256"] });\n}\n`));
+    expect(verdict.reason).not.toContain("other call(s)");
+  });
+
+  it("the unmitigated sites reach findings-report.json, the rendered HTML and SARIF through DEP-REVIEW-00", () => {
+    const root = target(LOCK, jwtFiles(MITIGATED, sliced("a", ".slice(7)"), sliced("b", `.split(" ")[1]`)));
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const needle = "2 other call(s) to the vulnerable entry point are also unresolved and not mitigated";
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
+    const written = JSON.parse(JSON.stringify(document));
+    expect(validateFindings(written).errors ?? []).toEqual([]);
+    const queued = written.findings.find((f: Finding) => f.id === "DEP-REVIEW-00") as Finding;
+    expect(queued.evidence).toContain(needle);
+    expect(queued.dependencyReviewQueue!.groups.find((g) => g.id === "GHSA-qwph-4952-7xr6")!.scopes.production.reason).toContain(needle);
+    expect(buildHtml(document)).toContain(needle);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SARIF is read as plain JSON, the way a consumer would.
+    const sarif = toSarif(findings, { coverage: [{ module: "M1", name: "Multi-tenant security", status: "ran" }] }) as any;
+    expect(JSON.stringify(sarif)).toContain(needle);
+  });
+});
+
 describe("#1301: lockfile dev-only proof", () => {
   it("pnpm v9: walks the snapshot graph from importers' non-dev dependencies", () => {
     const lock = `lockfileVersion: '9.0'

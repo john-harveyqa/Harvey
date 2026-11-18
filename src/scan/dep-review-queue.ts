@@ -581,6 +581,28 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
   }
   const calls = importing.flatMap((f) => vulnerableCalls(f, symbolsFor));
   const position = `argument ${symbolsFor.argument + 1}${symbolsFor.properties ? ` or its ${symbolsFor.properties.join("/")} field` : ""}`;
+  // GitLab #1896: a group carries ONE reason, so the call that ranks first must not hide the others that
+  // decide it. A site that passes the mitigating option sorts above a transformed or wrapper site, and a
+  // mitigated site as the only one named told the client nothing about two unmitigated ones. Every other
+  // site that is neither proven nor mitigated is named, bounded, with the count.
+  const OTHER_SITES_SHOWN = 3;
+  const siteNote = (c: CallSite): string => {
+    const how = c.input === "transformed" ? `request-derived input that first passes through ${c.transformedBy}`
+      : c.input === "parameter" ? `a value taken from ${c.enclosing ? `\`${c.enclosing}\`'s` : "its function's"} parameter`
+      : `request-derived input; whether its options carry \`${symbolsFor.mitigation?.option ?? "the mitigating option"}\` is not visible`;
+    return `${c.file}:${c.line} \`${c.call}\` (${how})`;
+  };
+  const withOthers = (verdict: ScopeVerdict, chosen: CallSite): ScopeVerdict => {
+    const rest = calls.filter((c) => c !== chosen && c.mitigation !== "present" && (c.input === "request" || c.input === "transformed" || c.input === "parameter"));
+    if (rest.length === 0) return verdict;
+    const shown = rest.slice(0, OTHER_SITES_SHOWN).map(siteNote).join("; ");
+    const more = rest.length > OTHER_SITES_SHOWN ? `; and ${rest.length - OTHER_SITES_SHOWN} more` : "";
+    return {
+      ...verdict,
+      reason: `${verdict.reason} ${rest.length} other call(s) to the vulnerable entry point are also unresolved and not mitigated: ${shown}${more}.`,
+      ...(verdict.missingEvidence ? { missingEvidence: `${verdict.missingEvidence}; and the same for the ${rest.length} other call(s) named in the reason` } : {}),
+    };
+  };
   const request = calls.find((c) => c.input === "request" && c.mitigation === "absent");
   if (request) {
     return { state: "proven-reachable", importers, reason: `${request.file}:${request.line} calls \`${request.call}\` with request-derived input in the trigger position (${position}) in the same function${symbolsFor.mitigation ? `, without the mitigating \`${symbolsFor.mitigation.option}\` option` : ""} — the vulnerable entry point for ${advisory} (${symbolsFor.trigger}).` };
@@ -588,7 +610,7 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
   const guarded = calls.find((c) => c.input === "request");
   if (guarded && symbolsFor.mitigation) {
     const option = symbolsFor.mitigation.option;
-    return {
+    return withOthers({
       state: "unresolved", importers,
       reason: guarded.mitigation === "present"
         ? `${guarded.file}:${guarded.line} calls \`${guarded.call}\` with request-derived input in the trigger position, but passes the \`${option}\` option, which is the advisory's mitigation; it is not proven reachable.`
@@ -597,28 +619,28 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
         ? `whether the \`${option}\` list at ${guarded.file}:${guarded.line} excludes \`none\` and every algorithm the key type does not use`
         : `the contents of the options object passed at ${guarded.file}:${guarded.line} and whether it sets \`${option}\``,
       test: `Add a test that drives ${guarded.file} with ${symbolsFor.trigger} and asserts it is rejected; re-run on the fixed boundary.`,
-    };
+    }, guarded);
   }
   const transformed = calls.find((c) => c.input === "transformed");
   if (transformed) {
     const step = transformed.transformedBy;
-    return {
+    return withOthers({
       state: "unresolved", importers,
       reason: symbolsFor.leading
         ? `${transformed.file}:${transformed.line} calls \`${transformed.call}\` with request-derived input in the trigger position that first passes through ${step}, a transformation Harvey does not model and which can remove the very prefix ${advisory} needs; it is not proven reachable.`
         : `${transformed.file}:${transformed.line} calls \`${transformed.call}\` with request-derived input in the trigger position that first passes through ${step}, which ends the proof: only a literal-prefix strip such as \`.replace("Bearer ", "")\` is treated as leaving the token intact for ${advisory}, and Harvey does not model what ${step} returns; it is not proven reachable.`,
       missingEvidence: `whether the value ${step} returns at ${transformed.file}:${transformed.line} can still carry ${symbolsFor.trigger}`,
       test: `Add a test that drives ${transformed.file} with ${symbolsFor.trigger} and asserts the request is safe after the ${step} step; re-run on the fixed boundary.`,
-    };
+    }, transformed);
   }
   const wrapper = calls.find((c) => c.input === "parameter");
   if (wrapper) {
-    return {
+    return withOthers({
       state: "unresolved", importers,
       reason: `${wrapper.file}:${wrapper.line} calls \`${wrapper.call}\` with a value taken from ${wrapper.enclosing ? `\`${wrapper.enclosing}\`'s` : "its function's"} parameter — a wrapper; whether any caller passes untrusted input is not traced.`,
       missingEvidence: `the callers of ${wrapper.enclosing ? `\`${wrapper.enclosing}\`` : "the wrapper"} in ${wrapper.file} and whether any passes request-derived input`,
       test: `Add a test that calls each caller of ${wrapper.enclosing ?? "the wrapper"} with ${symbolsFor.trigger} and asserts the request stays safe; re-run on the fixed boundary.`,
-    };
+    }, wrapper);
   }
   return {
     state: "unresolved", importers,
