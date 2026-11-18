@@ -63,7 +63,8 @@ describe("which dispositions belong to which issue (#1237)", () => {
     expect(report.issues.every((i) => i.ok)).toBe(true);
     expect(report.parseErrors).toHaveLength(1);
     expect(report.ok).toBe(false);
-    expect(formatAcceptance(report).split("\n").at(-1)).toBe("✗ acceptance conservation FAILED — an issue would close with a criterion this PR did not account for.");
+    // 254-R2-1: every issue verdict is clean here, so the cause is the malformed line, not an unaccounted criterion.
+    expect(formatAcceptance(report).split("\n").at(-1)).toBe("✗ acceptance conservation FAILED — a disposition line is malformed or refused.");
   });
 
   it("an issue with no criteria and a too-short declared bar fails with the count, and an adequate bar passes", () => {

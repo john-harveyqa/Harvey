@@ -304,7 +304,7 @@ describe("the rendered gate report — the text a contributor reads when the gat
       "        ✗ UNMAPPED — no disposition. Add `ACCEPTANCE #10.4 <met|split|relayed|ruled-unmet>: <detail>`",
       "    ✓ 10.5 [met] fifth",
       "",
-      "✗ acceptance conservation FAILED — an issue would close with a criterion this PR did not account for.",
+      "✗ acceptance conservation FAILED — a disposition line is malformed or refused; and an issue would close with a criterion this PR did not account for.",
     ]);
   });
 });

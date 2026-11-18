@@ -1189,13 +1189,19 @@ export function formatAcceptance(report: AcceptanceReport): string {
 
   // The verdict names WHICH gate failed. A dead remainder reported as "a criterion this PR did not
   // account for" sends the reader to the wrong half of the gate.
-  const gate1Failed = report.parseErrors.length > 0 || report.issues.some((i) => !i.ok);
+  // 254-R2-1: Gate 1's cause is read from what failed, not from how many closes there are. A parse error names a
+  // malformed or refused line, and says "closes no issue by keyword" only when no closing reference was found
+  // OR unreadable (gate1Head above); an unaccounted criterion is claimed only when an issue verdict failed.
+  const gate1Causes = [
+    report.parseErrors.length > 0 ? `a disposition line is malformed or refused${report.closes.length === 0 && report.unresolvedCloses.length === 0 ? ", and this PR closes no issue by keyword" : ""}` : "",
+    report.issues.some((i) => !i.ok) ? "an issue would close with a criterion this PR did not account for" : "",
+  ];
   const gate2Failed = report.remainders.some((r) => !r.ok);
   out.push("");
   out.push(report.ok
     ? "✓ every acceptance bullet of every issue this PR closes is mapped, and every remainder is live."
     : `✗ acceptance conservation FAILED — ${[
-        gate1Failed ? (report.closes.length > 0 ? "an issue would close with a criterion this PR did not account for" : "a disposition line is malformed or refused, and this PR closes no issue by keyword") : "",
+        ...gate1Causes,
         gate2Failed ? "a deferral points at an issue that is closed or does not exist, which is indistinguishable in outcome from not deferring at all" : "",
       ].filter(Boolean).join("; and ")}.`);
   return out.join("\n");

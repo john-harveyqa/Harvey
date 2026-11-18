@@ -839,6 +839,38 @@ describe("Gate 2 — remainder liveness", () => {
       expect(out).not.toContain("no `remainder:` line, no `follow-up:` line and no `split` disposition");
     });
 
+    // 254-R2-1: the summary's Gate 1 cause comes from what failed, not from how many closes there are.
+    describe("the one-line summary names the cause that holds", () => {
+      const summary = (body: string, ...records: ReturnType<typeof issue>[]): string => formatAcceptance(checkAcceptance(body, lookupOf(...records))).split("\n").at(-1)!;
+      const linked = issue({ number: 5, body: "## Acceptance\n- one\n\nCarried to #6.\n" });
+      const FAILED = "✗ acceptance conservation FAILED — ";
+
+      it("(a) does not say the PR closes no issue by keyword when a closing reference was found and could not be read", () => {
+        const body = "Closes https://example.com/a/b/-/issues/5\n\nACCEPTANCE #5.1 split: #6 and #7\n";
+        const report = checkAcceptance(body, lookup);
+        expect({ closes: report.closes.length, unresolved: report.unresolvedCloses.length, parseErrors: report.parseErrors.length }).toEqual({ closes: 0, unresolved: 1, parseErrors: 1 });
+        expect(summary(body, five, issue({ number: 6 }), issue({ number: 7 }))).toBe(`${FAILED}a disposition line is malformed or refused.`);
+      });
+
+      it("(b) does not claim an unaccounted criterion when the only failure is a refused row about an issue the body does not close", () => {
+        const body = "Closes #5\n\nACCEPTANCE #5.1 split: carried to #6\nACCEPTANCE #8.1 split: #6 and #7\n";
+        const report = checkAcceptance(body, lookupOf(linked, issue({ number: 6 }), issue({ number: 7 })));
+        expect({ issuesOk: report.issues.every((i) => i.ok), parseErrors: report.parseErrors.length }).toEqual({ issuesOk: true, parseErrors: 1 });
+        expect(summary(body, linked, issue({ number: 6 }), issue({ number: 7 }))).toBe(`${FAILED}a disposition line is malformed or refused.`);
+      });
+
+      it("names both causes, joined, when a refused row and an unaccounted criterion both hold", () => {
+        const two = issue({ number: 5, body: "## Acceptance\n- one\n- two\n\nCarried to #6.\n" });
+        const body = "Closes #5\n\nACCEPTANCE #5.1 split: carried to #6\nACCEPTANCE #8.1 split: #6 and #7\n";
+        expect(summary(body, two, issue({ number: 6 }), issue({ number: 7 }))).toBe(`${FAILED}a disposition line is malformed or refused; and an issue would close with a criterion this PR did not account for.`);
+      });
+
+      it("still says 'closes no issue by keyword' when no closing reference exists at all, and 'would close' when only a criterion is missing", () => {
+        expect(summary("refs #5\n\nACCEPTANCE #5.1 split: #6 and #7\n", five, issue({ number: 6 }), issue({ number: 7 }))).toBe(`${FAILED}a disposition line is malformed or refused, and this PR closes no issue by keyword.`);
+        expect(summary("Closes #5\n", five)).toBe(`${FAILED}an issue would close with a criterion this PR did not account for.`);
+      });
+    });
+
     it("keeps the sweep's own #1772.2 row, as written in the MR body, pointing at #1957", () => {
       const row = "ACCEPTANCE #1772.2 split: the refusal half is met by `splitRemainders` in `src/acceptance-conservation.ts` (two unmarked numbers refused naming the rule, test `refuses two unmarked numbers with a message naming the rule`) and the rule is in `.gitlab/merge_request_templates/Default.md`; recording it in `.claude/agents/sweep-executor.md`, `.codex/agents/sweep-executor.toml` and the drift test is carried to #1957, which could not be done here because the two profiles are compared line for line and the Codex copy is outside the grant";
       expect(parseBody(row).remainders).toEqual([expect.objectContaining({ remainder: 1957, original: 1772 })]);
