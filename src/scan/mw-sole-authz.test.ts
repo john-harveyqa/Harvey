@@ -728,6 +728,33 @@ describe("route-local authentication is a check that runs and is used (#1701)", 
     }
   });
 
+  // MR !256 review 256-S1-1: the by-name label reaches client-facing evidence, so it is built from
+  // identifiers only. A literal in the callee chain (a connection string, a live key) never reaches it.
+  it("names a route matched by name from identifiers only, never copying a literal in the callee chain (256-S1-1)", () => {
+    const DSN = "postgres://admin:Pr0beFakePassw0rd@db.internal:5432/app";
+    const KEY = "sk_live_PROBEFAKE51HxQ9w2eZvKYlo2C0123456789";
+    const ROUTE2 = "app/admin/stripe/page.tsx";
+    const ROUTE3 = "app/admin/pools/page.tsx";
+    const ROUTE4 = "app/admin/connect/page.tsx";
+    const r = analyzeMiddlewareSoleAuthz(files({
+      "lib/repo.ts": `export class Repo { constructor(dsn) { this.dsn = dsn; } async getUser(id) { return { id }; } }`,
+      [PAGE]: page(`const u = await new Repo("${DSN}").getUser(1);\n  if (!u) notFound();`, `import { Repo } from "../../lib/repo";\nimport { notFound } from "next/navigation";`),
+      [ROUTE2]: page(`const event = new Stripe("${KEY}").webhooks.constructEvent("body", "sig", "whsec");\n  console.log(event);`, `import Stripe from "@acme/stripe-lite";`).replace("../../lib/admin", "../../../lib/admin"),
+      [ROUTE3]: page(`const u = await pools["${DSN}"].getUser(1);\n  if (!u) notFound();`, `import { notFound } from "next/navigation";\nconst pools = {};`).replace("../../lib/admin", "../../../lib/admin"),
+      [ROUTE4]: page(`const u = await connect("${DSN}").getUser(1);\n  if (!u) notFound();`, `import { notFound } from "next/navigation";\nimport { connect } from "@acme/db-lite";`).replace("../../lib/admin", "../../../lib/admin"),
+    }));
+    const out = JSON.stringify(r.findings);
+    expect(out).not.toContain(DSN);
+    expect(out).not.toContain("Pr0beFakePassw0rd");
+    expect(out).not.toContain(KEY);
+    const scope = r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence ?? "";
+    expect(scope).toContain(`\`new Repo(…).getUser\` in ${PAGE}`);
+    expect(scope).toContain(`\`new Stripe(…).webhooks.constructEvent\` in ${ROUTE2}`);
+    expect(scope).toContain(`\`pools[…].getUser\` in ${ROUTE3}`);
+    expect(scope).toContain(`\`connect(…).getUser\` in ${ROUTE4}`);
+    expect(r.census).toMatchObject({ selfAuthenticated: 4, selfAuthenticatedByName: 4 });
+  });
+
   it("keeps library session reads clear with no by-name disclosure (Clerk, Supabase, better-auth, iron-session, Lucia)", () => {
     const REDIRECT = `import { redirect } from "next/navigation";`;
     const shapes: Record<string, Record<string, string>> = {

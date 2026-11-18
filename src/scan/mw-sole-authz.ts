@@ -1979,6 +1979,20 @@ class BindingReader {
   }
 }
 
+// The by-name label for a callee, built from identifiers alone (256-S1-1): the label lands in
+// client-facing evidence, so a call, `new` or element-access segment is a fixed placeholder and no
+// argument, literal or other source text (a connection string, a live key) is ever copied.
+function calleeLabel(e0: ts.Expression): string {
+  const e = strip(e0);
+  if (ts.isIdentifier(e) || ts.isPrivateIdentifier(e)) return e.text;
+  if (e.kind === ts.SyntaxKind.ThisKeyword) return "this";
+  if (ts.isPropertyAccessExpression(e)) return `${calleeLabel(e.expression)}.${e.name.text}`;
+  if (ts.isCallExpression(e)) return `${calleeLabel(e.expression)}(…)`;
+  if (ts.isNewExpression(e)) return `new ${calleeLabel(e.expression)}(…)`;
+  if (ts.isElementAccessExpression(e)) return `${calleeLabel(e.expression)}[…]`;
+  return "(…)";
+}
+
 interface InlineCheck {
   hit: boolean;
   /** A session/verifier call the route clears on only by its name: its binding was not read. */
@@ -2005,7 +2019,7 @@ function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string
       const qualifier = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) ? callee.expression.text : undefined;
       const session = name !== undefined && ((SESSION_READ.test(name) && (resultIsConsumed(n, root) || isExportedInitializer(n))) || SESSION_ASSERT.test(name) || (name === "verify" && qualifier === "jwt"));
       if (session && (ts.isIdentifier(callee) ? binding?.kind === "library" : memberIsLibrary(callee))) hit = true;
-      else if (session) byName ??= ts.isIdentifier(callee) ? name : callee.getText(sf).replace(/[\s`]+/g, "").slice(0, 80);
+      else if (session) byName ??= ts.isIdentifier(callee) ? name : calleeLabel(callee).slice(0, 80);
     }
     if (!hit) ts.forEachChild(n, visit);
   };
