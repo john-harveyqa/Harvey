@@ -76,8 +76,8 @@ describe("shared non-shipping downgrade (GitLab #1871)", () => {
     "pages/api/scripts/sign.ts",
     "src/pages/api/test/token.ts",
     "pages/api/admin/report.test.ts",
+    "web/src/pages/api/admin/report.test.ts",
     "app/routes/fixtures/$id.tsx",
-    "app/routes/admin.test.tsx",
     "src/routes/fixtures/+server.ts",
     "server/api/seed/index.ts",
     "api/scripts/cron.ts",
@@ -126,6 +126,11 @@ describe("shared non-shipping downgrade (GitLab #1871)", () => {
   it("still lowers test, fixture and tooling code outside those three shapes", () => {
     for (const path of [
       "apps/web/src/app/api/private/[...route]/route.test.ts",
+      "app/routes/admin.test.tsx",
+      "apps/api/src/services/benchmark/benchmark.service.spec.ts",
+      "packages/app-tests/e2e/api/v2/helpers.ts",
+      "pages/api/vendor/upstream.patch",
+      "web/src/features/evals/v2/pages/EvaluatorSetupPage.clienttest.tsx",
       "src/app/components/Button.stories.tsx",
       "test/fixtures/upstream.patch",
       "scripts/deploy/push.sh",

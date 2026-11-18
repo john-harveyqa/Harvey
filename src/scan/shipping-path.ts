@@ -62,15 +62,30 @@ function isCiOrDeployConfigPath(path: string): boolean {
   return deploy !== null && !NON_SHIPPING_PATH.test(path.slice(0, deploy.index + (deploy[1] ?? "").length));
 }
 
-// The Next.js App Router serves only its convention files (`route.ts`, `page.tsx`, ...), so a test,
-// story or patch file colocated in an `app/` tree is not served by its path. Remix's `app/routes/`,
-// the Pages Router and the other route trees serve every file they hold, so there a test-named file
-// keeps the tree's answer. MEASURED 2026-11-18: lukevella/rallly's
-// `apps/web/src/app/api/private/[...route]/route.test.ts` is the one such secret row on the 17
-// local targets. No route tree serves a `.patch`/`.diff` file at all: such a file ships only when a
-// manifest applies it on install, which the caller resolves.
-const APP_ROUTER_TREE = /(^|\/)app\/(?!routes\/)/;
+// Which files a route tree serves by their path. Two cases read as test code inside one:
+//   - a test, spec, story or patch FILE, except under a project-root `pages/` tree (`pages/`,
+//     `src/pages/`, `web/src/pages/`, `apps/web/pages/`), where the Next.js Pages Router and Astro
+//     serve every module by default; a component folder named `pages` deeper in the tree
+//     (Langfuse's `web/src/features/evals/v2/pages/`) is not that. The App Router and SvelteKit serve only their
+//     convention files, and `api/`, `functions/` and `routes/` also match ordinary package folders
+//     (`apps/api/` is a NestJS backend in ghostfolio), so a test-named file there is test code.
+//     The row is still reported, at Low with its reason;
+//   - a route tree that itself sits inside a test folder (`packages/app-tests/e2e/api/v2/`).
+// MEASURED 2026-11-18 over the 17 local targets: lukevella/rallly's
+// `apps/web/src/app/api/private/[...route]/route.test.ts` was the one secret row the bare
+// FRAMEWORK_ROUTE_PATH exclusion would have raised to Critical, and documenso holds 25 files under
+// `packages/app-tests/e2e/api/`. No route tree serves a `.patch`/`.diff` file at all: such a file
+// ships only when a manifest applies it on install, which the caller resolves.
+const SERVES_EVERY_MODULE = /^(?:[^/]+\/){0,2}(?:src\/)?pages\//;
+const TEST_SEGMENT = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?utils|specs?|e2e|fixtures?)\//i;
 const PATCH_FILE = /\.(?:patch|diff)$/i;
+
+function servedByRouteTree(path: string): boolean {
+  const tree = FRAMEWORK_ROUTE_PATH.exec(path);
+  if (tree === null || PATCH_FILE.test(path)) return false;
+  if (TEST_SEGMENT.test(path.slice(0, tree.index + (tree[1] ?? "").length))) return false;
+  return !NON_SHIPPING_FILE.test(path) || SERVES_EVERY_MODULE.test(path);
+}
 
 // The non-shipping DOWNGRADE, shared by the secret producers and the Semgrep path-traversal rules
 // (GitLab #1871): does a finding in this file read at Low because the code does not ship? A path
@@ -80,7 +95,7 @@ const PATCH_FILE = /\.(?:patch|diff)$/i;
 // project's manifests (applied into the installed dependency on every install, so it ships).
 export function downgradesAsNonShipping(path: string, installTimePatch = false): boolean {
   if (installTimePatch || isCiOrDeployConfigPath(path) || !isNonShippingPath(path)) return false;
-  return !FRAMEWORK_ROUTE_PATH.test(path) || PATCH_FILE.test(path) || (APP_ROUTER_TREE.test(path) && NON_SHIPPING_FILE.test(path));
+  return !servedByRouteTree(path);
 }
 
 // The client-facing reason a row in a test- or tooling-named folder keeps its severity, or undefined
