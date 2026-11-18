@@ -28,7 +28,9 @@ import { leadingDirective, loc, parse, type SourceInput } from "../detectors/com
 import { mechanicalFinding } from "./common.js";
 
 const BROWSER_ONLY_PACKAGE = "dompurify";
-const SERVER_DOM_PACKAGE = /^(jsdom|happy-dom|linkedom)$/;
+// A server DOM package, or one that registers a DOM on the globals (GitLab !260 260-R1-5), after
+// which the global `window` the default export and a `createDOMPurify(window)` instance use exists.
+const SERVER_DOM_PACKAGE = /^(jsdom|happy-dom|linkedom|@happy-dom\/global-registrator|global-jsdom(\/register)?|jsdom-global(\/register)?)$/;
 const SERVER_ROUTE_FILE = /(^|\/)(page|layout|template|route|default|middleware)\.[cm]?[jt]sx?$/;
 
 type FunctionLike = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration;
@@ -68,13 +70,27 @@ function domPurifyBindings(sf: ts.SourceFile): SanitizerBindings {
 // (`createDOMPurify(window)`, or `ns.default(window)` through a namespace import), and the fix text
 // below recommends that form. The instance is followed when it is a `const` initialised by that call,
 // because a `let` may be reassigned to something else later; the inline
-// `createDOMPurify(window).sanitize(html)` is followed directly. Whether the instance has a DOM behind
-// it is still decided by the module's server-DOM import, as for the direct form.
+// `createDOMPurify(window).sanitize(html)` is followed directly.
+//
+// GitLab !260 260-R1-5: the instance's DOM is the factory's ARGUMENT. Only an instance built over no
+// argument or over the global `window`, `globalThis.window` or `self` is followed, and then the
+// module's server-DOM or global-registrator import decides, as for the direct form. An instance built
+// over anything else (`serverWindow` from a helper module, `new JSDOM().window` written in place) has
+// a DOM the scan did not trace, so it is not reported.
 function isFactoryCall(expr: ts.Expression, bindings: SanitizerBindings): expr is ts.CallExpression {
   if (!ts.isCallExpression(expr)) return false;
   const callee = expr.expression;
-  if (ts.isIdentifier(callee)) return bindings.objects.has(callee.text);
-  return ts.isPropertyAccessExpression(callee) && callee.name.text === "default" && ts.isIdentifier(callee.expression) && bindings.objects.has(callee.expression.text);
+  const factory = ts.isIdentifier(callee)
+    ? bindings.objects.has(callee.text)
+    : ts.isPropertyAccessExpression(callee) && callee.name.text === "default" && ts.isIdentifier(callee.expression) && bindings.objects.has(callee.expression.text);
+  return factory && builtOnTheGlobals(expr);
+}
+
+function builtOnTheGlobals(call: ts.CallExpression): boolean {
+  const [arg] = call.arguments;
+  if (arg === undefined) return true;
+  if (ts.isIdentifier(arg)) return arg.text === "window" || arg.text === "self";
+  return ts.isPropertyAccessExpression(arg) && arg.name.text === "window" && ts.isIdentifier(arg.expression) && arg.expression.text === "globalThis";
 }
 
 // The const names bound to an instance, and the names a `const { sanitize } = DOMPurify` destructure

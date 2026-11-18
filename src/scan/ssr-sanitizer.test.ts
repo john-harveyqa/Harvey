@@ -164,6 +164,23 @@ describe("ssr-sanitizer instance form (GitLab #1766)", () => {
     for (const text of [spa, jsdom, other]) expect(detectSsrSanitizerFindings([{ path: "src/c.tsx", text }])).toHaveLength(0);
   });
 
+  // MR !260 260-R1-5: the instance's DOM is the factory's argument.
+  it("stays silent for an instance built over a DOM from another module, or after a global DOM registrator", () => {
+    const crossModule = `import "server-only";\n${CREATE}import { serverWindow } from "./server-dom";\nconst purify = createDOMPurify(serverWindow);\nexport const clean = (h) => purify.sanitize(h);\n`;
+    const inline = `import "server-only";\n${CREATE}import { serverWindow } from "./server-dom";\nexport const clean = (h) => createDOMPurify(serverWindow).sanitize(h);\n`;
+    const destructured = `import "server-only";\n${CREATE}import { serverWindow } from "./server-dom";\nconst { sanitize } = createDOMPurify(serverWindow);\nexport const clean = (h) => sanitize(h);\n`;
+    const registrator = `import "server-only";\nimport { GlobalRegistrator } from "@happy-dom/global-registrator";\n${CREATE}GlobalRegistrator.register();\nconst purify = createDOMPurify(window);\nexport const clean = (h) => purify.sanitize(h);\n`;
+    const globalJsdom = `import "server-only";\nimport "global-jsdom/register";\nimport DOMPurify from "dompurify";\nexport const clean = (h) => DOMPurify.sanitize(h);\n`;
+    for (const text of [crossModule, inline, destructured, registrator, globalJsdom]) expect(detectSsrSanitizerFindings([{ path: "lib/sanitize.server.ts", text }]), text).toHaveLength(0);
+  });
+
+  it("still reports an instance built over the global window, globalThis.window or self, whatever a comment or string says about jsdom", () => {
+    for (const arg of ["window", "globalThis.window", "self", ""]) {
+      const text = `import "server-only";\n// we used to require("jsdom") here\nconst note = 'import "jsdom"';\n${CREATE}const purify = createDOMPurify(${arg});\nexport const clean = (h) => purify.sanitize(h);\n`;
+      expect(detectSsrSanitizerFindings([{ path: "lib/sanitize.server.ts", text }])[0]?.precisionTier, arg).toBe("high");
+    }
+  });
+
   it("names the call by its identifiers only, never by the scanned argument text", () => {
     const text = `${CREATE}const purify = createDOMPurify(window);\n${render('purify.sanitize("<img src=x onerror=SECRET_TOKEN_VALUE>")')}`;
     const [finding] = detectSsrSanitizerFindings([{ path: "src/article.tsx", text }]);
