@@ -1,5 +1,5 @@
 // GitLab #1945: the one definition of which directory names hold generated output, so the lists a
-// scan builds from the same tree cannot drift apart. Before this file the context's source lists
+// scan builds from the same tree stay in step. Before this file the context's source lists
 // carried four inline copies and the OSV input inventory carried none, so a Next.js build's
 // `.next/package.json` (and `.next/standalone/package.json`, a manifest with dependencies and no
 // lockfile) was inventoried as the target's own dependency input.

@@ -39,7 +39,7 @@ export const NORMALIZATION_ENGINES = Object.freeze([Object.freeze({
 })]);
 
 // The one target file this phase still reads: the lockfile whose dev-only proof the review queue wants. A lockfile
-// that cannot be read yields no proof, and every instance then says "dev status unproven" in the client row.
+// that fails to read yields no proof, and every instance then says "dev status unproven" in the client row.
 function readLockfileOrNothing(scanDir: string, path: string): string | undefined {
   try {
     return readFileSync(join(scanDir, path), "utf8");

@@ -41,7 +41,7 @@ export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] 
   }];
 }
 
-// GitLab #1829 — the alias half. The scan scope copies the target into a scratch directory and cannot hold
+// GitLab #1829 — the alias half. The scan scope copies the target into a scratch directory and does not hold
 // a link that resolves outside the target (or a directory link that loops), so the copy omits it and no
 // detector, the dependency and supply-chain producers included, could see it: a `linked -> ../shared/package.json`
 // left no row at all. The scope reports each one it refused (src/scan/scan-scope.ts), and this names them.

@@ -12,7 +12,7 @@ import { runRegisteredNormalizationEngines } from "./mechanical-normalization-re
 // GitLab #1799: with advisory rows present it still walked scanDir a second time, from disk, so ONE unreadable
 // file threw out of the whole phase and cost reachability and the review queue, undisclosed. The phase now consumes
 // the shared context's sources (read once when the context was built) and reads no source file itself. The trap is a
-// file the walk would have had to open and cannot (mode 000): a pass that never opens it proves it did not look.
+// file the walk would have had to open and may not (mode 000): a pass that never opens it proves it did not look.
 describe("normalization reads no source file of its own (#1762, #1799)", () => {
   const roots: string[] = [];
   afterEach(() => {

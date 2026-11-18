@@ -44,7 +44,7 @@ interface ScanScope {
   // Set when git refused to answer (e.g. dubious ownership): the scope fell back to the working
   // tree, so untracked files may be in it. Callers that emit findings must disclose it (#1663).
   gitRefusal?: string;
-  // GitLab #1829: links the scratch copy cannot hold (one that resolves outside the target, or a
+  // GitLab #1829: links the scratch copy does not hold (one that resolves outside the target, or a
   // directory link that loops). The copy omits them, so nothing downstream can see them: they travel
   // with the scope and the configuration phase names them in M1-ALIAS-00.
   unassessedAliases: readonly UnassessedAlias[];
