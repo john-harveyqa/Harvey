@@ -42,7 +42,11 @@ export function isNonShippingPath(path: string): boolean {
 // serverless `functions/` (Netlify, Firebase, Supabase Edge). Such a file is served by its path and
 // never calls createServer or listen, so a `docs/`, `examples/` or `seed` segment inside it does
 // not make it non-shipping: `app/docs/[slug]/page.tsx` is a deployed route (GitLab #1715 fix round).
-const FRAMEWORK_ROUTE_PATH = /(^|\/)(app|pages|routes|api|functions)\//;
+// The alternatives are ordered so `app/routes/` and `server/api/` win over `app/` and `api/`.
+const ROUTE_TREE_SEGMENT = /(^|\/)(app\/routes|server\/(?:api|routes)|app|pages|routes|api|functions)\//g;
+
+// A test, fixture or tooling folder: the directory segments of NON_SHIPPING_PATH.
+const TOOLING_FOLDER = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?utils|specs?|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?|seeds?|seeders?|scripts?)\//i;
 
 // GitLab #1871: CI and deployment configuration is ONE severity class, and that class is the producer's
 // own severity, never the non-shipping Low. The pipeline runs these files with the project's real
@@ -56,41 +60,65 @@ const CI_CONFIG_PATH =
   /^(?:\.(?:github|gitlab|circleci|buildkite|woodpecker|tekton|semaphore|harness)\/|(?:\.gitlab-ci|\.travis|\.drone|\.woodpecker|\.cirrus|\.appveyor|appveyor|bitbucket-pipelines|azure-pipelines|cloudbuild|codemagic)\.ya?ml$|Jenkinsfile$)/i;
 const DEPLOY_DIR = /(^|\/)deploy[^/]*\//i;
 
+// GitLab !260 260-R1-4: and only when no test, fixture or tooling folder sits between the deploy
+// folder and the file (`deploy/test/fixtures/fake.pem` is a test fixture).
 function isCiOrDeployConfigPath(path: string): boolean {
   if (CI_CONFIG_PATH.test(path)) return true;
   const deploy = DEPLOY_DIR.exec(path);
-  return deploy !== null && !NON_SHIPPING_PATH.test(path.slice(0, deploy.index + (deploy[1] ?? "").length));
+  if (deploy === null || NON_SHIPPING_PATH.test(path.slice(0, deploy.index + (deploy[1] ?? "").length))) return false;
+  const inside = path.slice(deploy.index + deploy[0].length);
+  return !TOOLING_FOLDER.test(inside.slice(0, inside.lastIndexOf("/") + 1));
 }
 
-// Which files a route tree serves by their path. Two cases read as test code inside one:
-//   - a test, spec, story or patch FILE, except under a project-root `pages/` tree (`pages/`,
-//     `src/pages/`, `web/src/pages/`, `apps/web/pages/`), where the Next.js Pages Router and Astro
-//     serve every module by default; a component folder named `pages` deeper in the tree
-//     (Langfuse's `web/src/features/evals/v2/pages/`) is not that. The App Router and SvelteKit serve only their
-//     convention files, and `api/`, `functions/` and `routes/` also match ordinary package folders
-//     (`apps/api/` is a NestJS backend in ghostfolio), so a test-named file there is test code.
-//     The row is still reported, at Low with its reason;
-//   - a route tree that itself sits inside a test folder (`packages/app-tests/e2e/api/v2/`).
-// MEASURED 2026-11-18 over the 17 local targets: lukevella/rallly's
-// `apps/web/src/app/api/private/[...route]/route.test.ts` was the one secret row the bare
-// FRAMEWORK_ROUTE_PATH exclusion would have raised to Critical, and documenso holds 25 files under
-// `packages/app-tests/e2e/api/`. No route tree serves a `.patch`/`.diff` file at all: such a file
-// ships only when a manifest applies it on install, which the caller resolves.
-// GitLab !260 260-R1-7: a flat-routes `routes/` tree (Remix, React Router) and Nuxt's `server/api/`
-// serve their test-named modules too. In flat routes a dot separates URL segments, so
-// `app/routes/admin.test.tsx` is the route `/admin/test` unless a config the scan does not read
-// excludes it. That naming rule comes from the Remix and React Router documentation, not from a run;
-// it is the reason the row keeps the rule's severity. SvelteKit shares `src/routes/` and serves only
-// `+` files, but the path alone does not tell the two apart, so the row is kept there too.
-const SERVES_EVERY_MODULE = /^(?:[^/]+\/){0,2}(?:src\/)?pages\/|(^|\/)routes\/|(^|\/)server\/api\//;
+// Which files a route tree serves by their path (GitLab !260 260-R1-4 and 260-R1-7). The rule, in two
+// sentences: a non-shipping file under a route tree keeps full severity when the framework serves it
+// by its path, which is a convention file of its tree (an App Router page, route or layout file, a
+// SvelteKit `+` file, a folder `route` file, a module directly in an `api/` or `functions/` folder or
+// its `<name>/index` entry, any module under a project-root `pages/` or Nuxt `server/api|routes/`)
+// or any file of a flat-routes `routes/` tree with no test, fixture or tooling folder between
+// `routes/` and the file. Everything else under a route tree (App Router non-convention files,
+// helpers deeper in `api/` or `functions/`, files below a test, fixture or tooling folder, any tree
+// that itself sits in a test folder) keeps the non-shipping Low, and `deploy*/` applies the same
+// folder check.
+//
+// Why each part: the App Router serves only its convention files, so a test, story or helper file
+// colocated in `app/` is not served (MEASURED 2026-11-18: lukevella/rallly's
+// `apps/web/src/app/api/private/[...route]/route.test.ts` is the one such secret row on the 17 local
+// targets). A flat-routes tree (Remix, React Router) serves every module and a dot separates URL
+// segments, so `app/routes/admin.test.tsx` is the route `/admin/test` unless a config the scan does
+// not read excludes it; that naming rule comes from the Remix and React Router documentation, not
+// from a run, and it is the reason the row is kept. SvelteKit shares `src/routes/` and serves only `+`
+// files, but the path does not tell the two apart, so the row is kept there too. A component folder
+// named `pages` deeper in the tree (Langfuse's `web/src/features/evals/v2/pages/`) is not a route
+// tree. An `api/` or `functions/` folder serves its entry modules; files deeper in it are helpers the
+// entries import, and the folder name also matches ordinary packages (ghostfolio's `apps/api/` is a
+// NestJS backend whose `*.spec.ts` files a first version of this rule raised to full severity,
+// MEASURED 2026-11-18 by review probe pop.mts). No route tree serves a `.patch`/`.diff` file at all:
+// such a file ships only when a manifest applies it on install, which the caller resolves.
 const TEST_SEGMENT = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?utils|specs?|e2e|fixtures?)\//i;
 const PATCH_FILE = /\.(?:patch|diff)$/i;
+const PROJECT_ROOT_PREFIX = /^(?:[^/]+\/){0,2}(?:src\/)?$/;
+const APP_ROUTER_FILE = /^(?:page|route|layout|template|default|loading|error|global-error|not-found|forbidden|unauthorized|opengraph-image|twitter-image|icon|apple-icon|sitemap|robots|manifest)\.(?:[cm]?[jt]sx?|mdx?)$/;
+const ROUTES_CONVENTION_FILE = /^(?:\+|route\.[cm]?[jt]sx?$)/;
+// A serverless function entry: a source file in a language the platforms run (not a tsconfig or fixture).
+const FUNCTION_ENTRY = /\.(?:[cm]?[jt]sx?|py|go|rb)$/;
 
 function servedByRouteTree(path: string): boolean {
-  const tree = FRAMEWORK_ROUTE_PATH.exec(path);
-  if (tree === null || PATCH_FILE.test(path)) return false;
-  if (TEST_SEGMENT.test(path.slice(0, tree.index + (tree[1] ?? "").length))) return false;
-  return !NON_SHIPPING_FILE.test(path) || SERVES_EVERY_MODULE.test(path);
+  if (PATCH_FILE.test(path)) return false;
+  for (const tree of path.matchAll(ROUTE_TREE_SEGMENT)) {
+    const kind = tree[2] ?? "";
+    const start = tree.index + (tree[1] ?? "").length;
+    if (kind === "pages" && !PROJECT_ROOT_PREFIX.test(path.slice(0, start))) continue;
+    if (TEST_SEGMENT.test(path.slice(0, start))) return false;
+    const inside = path.slice(tree.index + tree[0].length);
+    const between = inside.slice(0, inside.lastIndexOf("/") + 1);
+    const file = inside.slice(inside.lastIndexOf("/") + 1);
+    if (kind === "app") return APP_ROUTER_FILE.test(file);
+    if (kind === "pages" || kind.startsWith("server/")) return true;
+    if (kind === "api" || kind === "functions") return (between === "" && FUNCTION_ENTRY.test(file)) || (/^[^/]+\/$/.test(between) && /^index\.[cm]?[jt]sx?$/.test(file));
+    return ROUTES_CONVENTION_FILE.test(file) || !TOOLING_FOLDER.test(between);
+  }
+  return false;
 }
 
 // The non-shipping DOWNGRADE, shared by the secret producers and the Semgrep path-traversal rules

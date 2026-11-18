@@ -677,7 +677,7 @@ describe("non-shipping downgrade refusals in the secrets producer (GitLab #1871)
   const severityAt = (root: string, rel: string, rule?: string): string | undefined => parseGitleaksFindings([hit(join(root, rel), rule)], "source", root)[0]?.severity;
 
   it("reads a credential in a framework route tree at full severity, with the reason and never the credential", () => {
-    for (const file of ["app/scripts/route.ts", "src/app/fixtures/[id]/route.ts", "pages/api/scripts/sign.ts", "app/routes/fixtures/$id.tsx", "src/routes/seed/+server.ts", "server/api/fixtures/key.ts", "functions/test/hook.ts"]) {
+    for (const file of ["app/scripts/route.ts", "src/app/fixtures/[id]/route.ts", "pages/api/scripts/sign.ts", "app/routes/admin.test.tsx", "src/routes/seed/+server.ts", "server/api/fixtures/key.ts", "supabase/functions/seed/index.ts"]) {
       const [f] = parseGitleaksFindings([hit(file)], "source");
       expect(f?.severity, file).toBe("Critical");
       expect(f?.taxonomy, file).toBe("Committed credential");
@@ -698,12 +698,15 @@ describe("non-shipping downgrade refusals in the secrets producer (GitLab #1871)
   });
 
   it("reads .circleci/, .github/, .gitlab-ci.yml and deploy*/ in one class: full severity", () => {
-    const rows = [".circleci/config.yml", ".github/workflows/deploy.yml", ".github/scripts/release.sh", ".gitlab-ci.yml", ".gitlab/ci/deploy.yml", "deploy/scripts/migrate.sh", "infra/deployment/values.yaml"].map((file) => parseGitleaksFindings([hit(file)], "source")[0]);
+    const rows = [".circleci/config.yml", ".github/workflows/deploy.yml", ".github/scripts/release.sh", ".gitlab-ci.yml", ".gitlab/ci/deploy.yml", "deploy/k8s/migrate.yaml", "infra/deployment/values.yaml"].map((file) => parseGitleaksFindings([hit(file)], "source")[0]);
     expect(new Set(rows.map((f) => f?.severity))).toEqual(new Set(["Critical"]));
     expect(rows[0]?.evidence).toContain("is CI or deployment configuration");
     // Tooling or test folders ABOVE a deploy directory still read as tooling.
     expect(parseGitleaksFindings([hit("scripts/deploy/push.sh")], "source")[0]?.severity).toBe("Low");
     expect(parseGitleaksFindings([hit("test/fixtures/deploy/values.yaml")], "source")[0]?.severity).toBe("Low");
+    // ... and so do test, fixture or tooling folders BELOW one (MR !260 260-R1-4).
+    expect(parseGitleaksFindings([hit("deploy/test/fixtures/fake.pem")], "source")[0]?.severity).toBe("Low");
+    expect(parseGitleaksFindings([hit("app/api/__tests__/fixtures.ts")], "source")[0]?.severity).toBe("Low");
   });
 
   it("reads a patch-package patch at full severity, and a .patch under test/fixtures/ in the same project at Low", () => {

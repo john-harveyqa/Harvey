@@ -77,7 +77,11 @@ describe("shared non-shipping downgrade (GitLab #1871)", () => {
     "src/pages/api/test/token.ts",
     "pages/api/admin/report.test.ts",
     "web/src/pages/api/admin/report.test.ts",
-    "app/routes/fixtures/$id.tsx",
+    "app/routes/seed.test.ts",
+    "app/routes/fixtures/route.tsx",
+    "app/api/email/test/route.ts",
+    "app/api/spec/route.ts",
+    "apps/web/pages/api/foo.test.ts",
     "app/routes/admin.test.tsx",
     "app/routes/api.test.ts",
     "app/routes/files.spec.$name.tsx",
@@ -85,8 +89,8 @@ describe("shared non-shipping downgrade (GitLab #1871)", () => {
     "server/api/files.test.ts",
     "src/routes/fixtures/+server.ts",
     "server/api/seed/index.ts",
-    "api/scripts/cron.ts",
-    "functions/test/hook.ts",
+    "api/cron.test.ts",
+    "functions/hook.spec.ts",
     "supabase/functions/seed/index.ts",
   ];
   // CI and deployment configuration: one class, full severity, wherever a tooling folder sits under it.
@@ -99,9 +103,9 @@ describe("shared non-shipping downgrade (GitLab #1871)", () => {
     ".gitlab/ci/deploy.yml",
     ".buildkite/pipeline.yml",
     "bitbucket-pipelines.yml",
-    "deploy/scripts/migrate.sh",
-    "infra/deployment/test/values.yaml",
-    "deploy-staging/seed/env.sh",
+    "deploy/k8s/secret.yaml",
+    "infra/deployment/values.yaml",
+    "deploy-staging/env.sh",
   ];
 
   it.each(ROUTE_TREE)("keeps %s at full severity: a route tree serves the file by its path", (path) => {
@@ -115,7 +119,7 @@ describe("shared non-shipping downgrade (GitLab #1871)", () => {
   });
 
   it("states the CI class reason on every CI path that reads as tooling", () => {
-    for (const path of [".circleci/config.yml", ".github/scripts/release.sh", "deploy/scripts/migrate.sh", "infra/deployment/test/values.yaml"]) {
+    for (const path of [".circleci/config.yml", ".github/scripts/release.sh", ".github/workflows/tests/integration.yml"]) {
       expect(isNonShippingPath(path), path).toBe(true);
       expect(shippingDespitePath(path), path).toContain("CI or deployment configuration");
     }
@@ -133,6 +137,12 @@ describe("shared non-shipping downgrade (GitLab #1871)", () => {
       "apps/web/src/app/api/private/[...route]/route.test.ts",
       "apps/api/src/services/benchmark/benchmark.service.spec.ts",
       "packages/app-tests/e2e/api/v2/helpers.ts",
+      "app/routes/fixtures/$id.tsx",
+      "api/scripts/cron.ts",
+      "functions/test/hook.ts",
+      "deploy/scripts/migrate.sh",
+      "infra/deployment/test/values.yaml",
+      "deploy-staging/seed/env.sh",
       "pages/api/vendor/upstream.patch",
       "web/src/features/evals/v2/pages/EvaluatorSetupPage.clienttest.tsx",
       "src/app/components/Button.stories.tsx",
@@ -146,6 +156,41 @@ describe("shared non-shipping downgrade (GitLab #1871)", () => {
     ]) {
       expect(downgradesAsNonShipping(path), path).toBe(true);
       expect(shippingDespitePath(path), path).toBeUndefined();
+    }
+  });
+
+  // MR !260 260-R1-4: a test, fixture or tooling folder below a route-tree or deploy folder is test
+  // code, and the reason printed for a kept row has to be true of the file.
+  it("lowers test, fixture and tooling folders below a route-tree or deploy folder, and never prints a reason for them", () => {
+    for (const path of [
+      "app/api/__tests__/fixtures.ts",
+      "src/routes/__fixtures__/token.ts",
+      "functions/test/helpers.js",
+      "functions/scripts/seed.js",
+      "api/tests/conftest.py",
+      "api/tests/fixtures/users.json",
+      "app/src/test/java/com/acme/ApiClientTest.java",
+      "app/models/fixtures/seed_data.rb",
+      "src/app/__mocks__/stripe.ts",
+      "apps/mobile/app/src/test/resources/fixtures/keystore.properties",
+      "deploy/test/fixtures/fake.pem",
+      "packages/deployer/test/fixtures/key.ts",
+      "apps/api/tsconfig.spec.json",
+      "apps/api/src/app/portfolio/portfolio.service.spec.ts",
+      "packages/api/src/client.test.ts",
+      "packages/database/supabase/functions/post-memo/post-memo.test.ts",
+      "spec/dummy/app/config/secrets.yml",
+      "test/fixtures/app/scripts/route.ts",
+    ]) {
+      expect(downgradesAsNonShipping(path), path).toBe(true);
+      expect(shippingDespitePath(path), path).toBeUndefined();
+    }
+  });
+
+  it("keeps the files a route tree serves even below a test-named folder: convention files and project-root pages/", () => {
+    for (const path of ["app/api/email/test/route.ts", "src/routes/test/+server.ts", "supabase/functions/seed/index.ts", "pages/api/test/token.ts", "server/api/test/ping.ts"]) {
+      expect(downgradesAsNonShipping(path), path).toBe(false);
+      expect(shippingDespitePath(path), path).toContain("framework route tree");
     }
   });
 

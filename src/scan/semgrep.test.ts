@@ -704,7 +704,7 @@ describe("parseSemgrepFindings", () => {
     const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
     try {
       const fn = "export function load(p) { return fs.readFileSync(p); }\n";
-      const [ci, deploy, appTest, pagesTest, flatRouteTest] = parseSemgrepFindings({ results: [".github/scripts/release.mjs", "deploy/scripts/sync.mjs", "app/reports/[id]/route.test.ts", "pages/api/reports.test.ts", "app/routes/api.test.ts"].map((rel) => {
+      const [ci, deploy, appTest, pagesTest, flatRouteTest] = parseSemgrepFindings({ results: [".github/scripts/release.mjs", "deploy/tools/sync.mjs", "app/reports/[id]/route.test.ts", "pages/api/reports.test.ts", "app/routes/api.test.ts"].map((rel) => {
         mkdirSync(join(scope, rel, ".."), { recursive: true });
         writeFileSync(join(scope, rel), fn);
         return {
