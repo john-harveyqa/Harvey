@@ -798,10 +798,18 @@ function describeReturnedRow(hit: { name: string; field?: string }, target: stri
   return `\`${hit.name}\` (a query-result row) is returned ${hit.field ? `as the \`${hit.field}\` field of ${target}` : `as ${target}`}`;
 }
 
+// The population detectNextReturnLeaks reads: a non-client module that declares a Server Action or exports
+// `getServerSideProps`/`getStaticProps`. One predicate, used by the detector and by the path-scope selector
+// below, so the zero-population disclosure is about exactly the files the detector examined (255-R1-2).
+function isReturnLeakModule(sf: ts.SourceFile): boolean {
+  if (isAppRouterClientSource(sf)) return false;
+  return collectServerActions(sf).length > 0 || PAGES_PROPS_LOADERS.some((loader) => exportedFunctionNamed(sf, loader) !== undefined);
+}
+
 function detectNextReturnLeaks(sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
   const findings: Finding[] = [];
   for (const [path, sf] of sources) {
-    if (isAppRouterClientSource(sf)) continue;
+    if (!isReturnLeakModule(sf)) continue;
 
     for (const action of collectServerActions(sf)) {
       const body = (action.node as ts.FunctionLikeDeclaration).body;
@@ -4270,6 +4278,11 @@ export function appRouterPageLayoutFiles(files: readonly SourceInput[]): SourceI
   });
 }
 
+/** The modules detectNextReturnLeaks examines: Server Action modules and Pages Router props loaders. */
+export function appRouterReturnLeakFiles(files: readonly SourceInput[]): SourceInput[] {
+  return appRouterProductFiles(files).filter((file) => isReturnLeakModule(parse(file.path, file.text)));
+}
+
 export function appRouterResponseFiles(files: readonly SourceInput[]): SourceInput[] {
   return appRouterProductFiles(files).filter((file) => {
     const sf = parse(file.path, file.text);
@@ -4330,11 +4343,19 @@ export const APP_ROUTER_PATH_SCOPE_CLASSES: readonly PathScopedClass[] = [
   ),
   appRouterClass(
     "M1-PATHSCOPE-APP-SERVER-CLIENT-LEAK-00",
-    "M9 — Server→client data leak",
+    "M9 — Server→client data leak (Client Component props)",
     "appRouterClientRootFiles",
     appRouterClientRootFiles,
     "product modules rooted by a leading `\"use client\"` directive in an applicable Next boundary pass",
     "a full database row crossing from a server component into a Client Component",
+  ),
+  appRouterClass(
+    "M1-PATHSCOPE-APP-RETURN-LEAK-00",
+    "M9 — Server→client data leak (Server Action and Pages Router props returns)",
+    "appRouterReturnLeakFiles",
+    appRouterReturnLeakFiles,
+    "non-client product modules that declare a Server Action or export `getServerSideProps` or `getStaticProps`",
+    "a full database row returned by a Server Action or carried in the props of a Pages Router loader",
   ),
   appRouterClass(
     "M1-PATHSCOPE-APP-MISSING-SERVER-ONLY-00",
