@@ -27,6 +27,7 @@ import {
 } from "../scan/framework-detect.js";
 import type { BoundaryAdapter, M9Check, ServerMutation } from "./boundary-model.js";
 import { notAssessedCheckNote } from "./boundary-model.js";
+import { returnedRawRow, returnExpressions } from "./boundary-leak.js";
 import { callChainNames, leadingDirective, loc, parse, type NextId, type SourceInput } from "./common.js";
 import {
   AUTH_PATTERN,
@@ -487,6 +488,7 @@ export function rowNameOf(expr: ts.Expression, rawRowNames: ReadonlySet<string>)
 // `"*, plan:planId(name)"`), a computed argument, or no argument at all leaves the row raw, so this
 // can only ever suppress on evidence that is present in the source.
 function selectIsColumnNarrowed(chain: ts.Expression): boolean {
+  if (prismaArgsProject(chain)) return true;
   for (let cur: ts.Expression = chain; ; ) {
     if (ts.isCallExpression(cur)) {
       if (ts.isPropertyAccessExpression(cur.expression) && cur.expression.name.text === "select") {
@@ -504,28 +506,55 @@ function selectIsColumnNarrowed(chain: ts.Expression): boolean {
   }
 }
 
-export function collectRawRowNames(sf: ts.SourceFile): Set<string> {
+// A Prisma read narrows through its first argument: `findMany({ select: { name: true } })` projects the
+// named columns, and `omit: { passwordHash: true }` drops the ones the author named. `include` alone
+// keeps every column and adds relations, so it does not count. GitLab #1885: without this a narrowed
+// Prisma read was reported as a whole row.
+function prismaArgsProject(chain: ts.Expression): boolean {
+  if (!ts.isCallExpression(chain)) return false;
+  const arg = chain.arguments[0];
+  if (!arg || !ts.isObjectLiteralExpression(arg)) return false;
+  return arg.properties.some(
+    (p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && (p.name.text === "select" || p.name.text === "omit") && ts.isObjectLiteralExpression(p.initializer) && p.initializer.properties.length > 0,
+  );
+}
+
+// Each raw-row name with the database read it was bound from (an alias keeps its origin's read; a
+// spread copy has none). `root` may be a whole file or one function, so a name bound in one function
+// is not read as raw in another.
+function collectRawRowOrigins(root: ts.Node): Map<string, ts.CallExpression | undefined> {
+  const origins = new Map<string, ts.CallExpression | undefined>();
   const rawRowNames = new Set<string>();
+  const bind = (name: string, read: ts.CallExpression | undefined) => {
+    rawRowNames.add(name);
+    origins.set(name, read);
+  };
   const visit = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && node.initializer) {
       const init = ts.isAwaitExpression(node.initializer) ? node.initializer.expression : node.initializer;
       if (ts.isCallExpression(init) && isDbQueryChain(init) && !selectIsColumnNarrowed(init)) {
         if (ts.isIdentifier(node.name)) {
-          rawRowNames.add(node.name.text);
+          bind(node.name.text, init);
         } else if (ts.isObjectBindingPattern(node.name)) {
           for (const el of node.name.elements) {
             const propName = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : ts.isIdentifier(el.name) ? el.name.text : undefined;
-            if (propName === "data" && ts.isIdentifier(el.name)) rawRowNames.add(el.name.text);
+            if (propName === "data" && ts.isIdentifier(el.name)) bind(el.name.text, init);
           }
         }
-      } else if (ts.isIdentifier(node.name) && ((ts.isIdentifier(init) && rawRowNames.has(init.text)) || objectSpreadsRawRow(init, rawRowNames))) {
-        rawRowNames.add(node.name.text); // one-hop alias: `const dto = row` / `const dto = {...row}`
+      } else if (ts.isIdentifier(node.name) && ts.isIdentifier(init) && rawRowNames.has(init.text)) {
+        bind(node.name.text, origins.get(init.text)); // one-hop alias: `const dto = row`
+      } else if (ts.isIdentifier(node.name) && objectSpreadsRawRow(init, rawRowNames)) {
+        bind(node.name.text, undefined); // `const dto = {...row}`
       }
     }
     ts.forEachChild(node, visit);
   };
-  visit(sf);
-  return rawRowNames;
+  visit(root);
+  return origins;
+}
+
+export function collectRawRowNames(root: ts.Node): Set<string> {
+  return new Set(collectRawRowOrigins(root).keys());
 }
 
 function collectClientComponentImports(sf: ts.SourceFile, path: string, clientPaths: Set<string>, allPaths: Set<string>, aliases: PathAlias[]): Map<string, string> {
@@ -723,6 +752,190 @@ function detectServerClientLeak(sources: Map<string, ts.SourceFile>, nextId: Nex
     visit(sf);
   }
 
+  return findings;
+}
+
+// --- Whole row returned across the server→client boundary without a component ----------
+//
+// detectServerClientLeak reads a JSX prop into a Client Component. Two Next surfaces cross the same
+// boundary through a RETURN value and were not read (OWASP Next.js CS, "Control Data Crossing into
+// the Browser"; GitLab #1885, #1888): a Server Action's result is serialized to its caller, and the
+// `props` of `getServerSideProps`/`getStaticProps` are written into the page's HTML and
+// `__NEXT_DATA__`. Both reuse the Remix loader check's primitive (returnedRawRow, boundary-leak.ts).
+//
+// GitLab #1887: a `getStaticProps` page is prerendered once and served to every visitor, so a whole
+// row of a model that holds private records is private data published to the route's audience. The
+// discriminator is the model's NAME against a fixed vocabulary of transactional and credential models
+// (invoice, payment, subscription...), measured against 15 mirrored real targets in the MR that added
+// it. A narrowed read of such a model is not judged, and a model outside the vocabulary draws the
+// ordinary whole-row finding. One return draws one finding.
+const SENSITIVE_STATIC_MODEL = /^(invoice|payment|payout|billing|subscription|order|customer|transaction|credential|secret|apikey|token|patient)s?$/;
+const PAGES_PROPS_LOADERS = ["getServerSideProps", "getStaticProps"] as const;
+
+// `db.invoice.findMany(...)` names its model on the receiver, `.from("invoices")` on the chain.
+function dbReadModel(read: ts.CallExpression): string | undefined {
+  if (ts.isPropertyAccessExpression(read.expression) && ts.isPropertyAccessExpression(read.expression.expression)) {
+    return read.expression.expression.name.text;
+  }
+  for (let cur: ts.Expression = read; ts.isCallExpression(cur) || ts.isPropertyAccessExpression(cur); ) {
+    if (ts.isCallExpression(cur) && ts.isPropertyAccessExpression(cur.expression) && cur.expression.name.text === "from") return literalText(cur.arguments[0]);
+    cur = cur.expression;
+  }
+  return undefined;
+}
+
+function returnLeakFinding(
+  nextId: NextId,
+  path: string,
+  sf: ts.SourceFile,
+  node: ts.Node,
+  input: { title: string; taxonomy: "M9 — Server→client data leak" | "M9 — Cross-user cache bleed"; evidence: string; impact: string; fix: string },
+): Finding {
+  return makeFinding(nextId, { ...input, severity: "High", confidence: "Likely", category: "Security", location: loc(path, sf, node), value: 5, ease: 3, safety: 4 });
+}
+
+function describeReturnedRow(hit: { name: string; field?: string }, target: string): string {
+  return `\`${hit.name}\` (a query-result row) is returned ${hit.field ? `as the \`${hit.field}\` field of ${target}` : `as ${target}`}`;
+}
+
+function detectNextReturnLeaks(sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
+  const findings: Finding[] = [];
+  for (const [path, sf] of sources) {
+    if (isAppRouterClientSource(sf)) continue;
+
+    for (const action of collectServerActions(sf)) {
+      const body = (action.node as ts.FunctionLikeDeclaration).body;
+      if (!body) continue;
+      const rows = collectRawRowOrigins(action.node);
+      if (rows.size === 0) continue;
+      for (const ret of ts.isBlock(body) ? returnExpressions(body) : [body]) {
+        const hit = returnedRawRow(ret, new Set(rows.keys()));
+        if (!hit) continue;
+        findings.push(
+          returnLeakFinding(nextId, path, sf, ret, {
+            title: `Server Action \`${action.name}\` returns a whole database row to the client`,
+            taxonomy: "M9 — Server→client data leak",
+            evidence: `${describeReturnedRow(hit, "the Server Action's result")}. A Server Action's return value is serialized to whoever called it, so every column on the row ships to the browser.`,
+            impact: "Any column the caller does not render (password hashes, billing identifiers, internal flags, other-tenant fields) is readable in the action's response, whether or not the page shows it.",
+            fix: "Return an explicit DTO holding only the fields the caller is authorized to receive (`{ displayName: row.displayName, plan: row.plan }`), or narrow the read with `select`.",
+          }),
+        );
+        break;
+      }
+    }
+
+    for (const loader of PAGES_PROPS_LOADERS) {
+      const fn = exportedFunctionNamed(sf, loader);
+      const body = fn?.body;
+      if (!fn || !body) continue;
+      const rows = collectRawRowOrigins(fn);
+      if (rows.size === 0) continue;
+      for (const ret of ts.isBlock(body) ? returnExpressions(body) : [body]) {
+        const props = ts.isObjectLiteralExpression(ret) ? ret.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && p.name.text === "props") : undefined;
+        const hit = props && returnedRawRow(props.initializer, new Set(rows.keys()));
+        if (!hit) continue;
+        const model = rows.get(hit.name) && dbReadModel(rows.get(hit.name)!);
+        if (loader === "getStaticProps" && model !== undefined && SENSITIVE_STATIC_MODEL.test(model.toLowerCase().replace(/[_-]/g, ""))) {
+          findings.push(
+            returnLeakFinding(nextId, path, sf, ret, {
+              title: `\`getStaticProps\` publishes whole \`${model}\` rows to every visitor`,
+              taxonomy: "M9 — Cross-user cache bleed",
+              evidence: `${describeReturnedRow(hit, "the `props` of `getStaticProps`")}, read from the \`${model}\` model. The page is prerendered and served from a shared cache before any per-request authorization, so every column of every \`${model}\` row it read is visible to the first visitor of the route and to everyone after. Whether the \`${model}\` rows are meant for that whole audience is not decided here: the model name is the signal.`,
+              impact: "Private records (every customer's invoices, payments, subscriptions) are written into the page's static HTML and `__NEXT_DATA__` and served to anyone who requests the route, with no session check in the path.",
+              fix: "Read this data in `getServerSideProps` or a Server Component behind an authorization check, or publish only a purpose-built public projection (`select` the public columns of a public model). Next.js documents that `getStaticProps` data must be publicly cacheable.",
+            }),
+          );
+        } else {
+          findings.push(
+            returnLeakFinding(nextId, path, sf, ret, {
+              title: `\`${loader}\` returns a whole database row as page props`,
+              taxonomy: "M9 — Server→client data leak",
+              evidence: `${describeReturnedRow(hit, `the \`props\` of \`${loader}\``)}. Everything in \`props\` is serialized into the page's HTML and \`__NEXT_DATA__\`, so every column on the row ships to the browser.`,
+              impact: "Any column the page does not render (password hashes, billing identifiers, internal flags, other-tenant fields) is readable in view-source and the page's initial data.",
+              fix: `Build an explicit DTO holding only the fields the page renders before returning it from \`${loader}\`, or narrow the read with \`select\`.`,
+            }),
+          );
+        }
+        break;
+      }
+    }
+  }
+  return findings;
+}
+
+// --- Cache purge by a Server Action with no caller check [MED] --------------------------
+//
+// GitLab #1883. OWASP Next.js CS, "Scope Caches to Their Audiences": `revalidatePath`,
+// `revalidateTag` and `updateTag` are mutation capabilities, and a Server Action is a client-callable
+// POST endpoint. An action that purges a path or tag it took from its own parameters, with no caller
+// check, lets anyone invalidate any cache entry. Only a purge TARGET that derives from a parameter is
+// reported: a fixed `revalidatePath("/dashboard")` after a write is an ordinary use. An action that
+// also writes data without an auth check already draws the missing-authorization finding (one code
+// defect, one finding), and an AUTH_PATTERN gate in the action or a helper it calls clears it.
+const CACHE_PURGE_FUNCTIONS = new Set(["revalidatePath", "revalidateTag", "updateTag"]);
+
+function nextCachePurgeBindings(sf: ts.SourceFile): Map<string, string> {
+  const bound = new Map<string, string>();
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier) || stmt.moduleSpecifier.text !== "next/cache") continue;
+    const named = stmt.importClause?.namedBindings;
+    if (!named || !ts.isNamedImports(named)) continue;
+    for (const el of named.elements) {
+      const imported = (el.propertyName ?? el.name).text;
+      if (CACHE_PURGE_FUNCTIONS.has(imported)) bound.set(el.name.text, imported);
+    }
+  }
+  return bound;
+}
+
+function mentionsAny(expr: ts.Node, names: ReadonlySet<string>): string | undefined {
+  let hit: string | undefined;
+  const visit = (node: ts.Node) => {
+    if (hit) return;
+    if (ts.isIdentifier(node) && names.has(node.text) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) hit = node.text;
+    else ts.forEachChild(node, visit);
+  };
+  visit(expr);
+  return hit;
+}
+
+function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId: NextId, mutationsFor: (path: string, sf: ts.SourceFile) => ServerMutation[], noun: string, aliases: PathAlias[]): Finding[] {
+  const findings: Finding[] = [];
+  const gates = new GateResolver(sources, aliases);
+  for (const [path, sf] of sources) {
+    const purgers = nextCachePurgeBindings(sf);
+    if (purgers.size === 0) continue;
+    for (const action of mutationsFor(path, sf)) {
+      const text = stripLiteralsAndComments(sf, action.node);
+      if (AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node)) continue;
+      if (isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) continue;
+      const params = collectParamRootNames(action.node);
+      const clientNames = new Set([...params, ...collectDerivedClientNames(action.node, params)]);
+      for (const site of calledSites(action.node)) {
+        const purge = site.qualifier === undefined ? purgers.get(site.name) : undefined;
+        const arg = site.node.arguments[0];
+        const from = purge && arg ? mentionsAny(arg, clientNames) : undefined;
+        if (!purge || !from) continue;
+        findings.push(
+          makeFinding(nextId, {
+            title: `${noun} \`${action.name}\` purges a cache ${purge === "revalidatePath" ? "path" : "tag"} the client supplies, with no caller check`,
+            severity: "Medium",
+            confidence: "Likely",
+            category: "Security",
+            taxonomy: `M1 — ${noun} missing authorization check`,
+            location: loc(path, sf, site.node),
+            evidence: `\`${action.name}\` is a ${noun} that calls \`${purge}(${arg!.getText(sf)})\`, and \`${from}\` comes from its own parameters. No session/authority check was found in its body, or in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`,
+            impact: `${noun}s are public POST endpoints. Anyone can call this one with any ${purge === "revalidatePath" ? "path" : "tag"} and force the cached data behind it to be recomputed, repeatedly: a cache-wipe and load-amplification lever, and a way to defeat stale-while-revalidate protections.`,
+            fix: "Authenticate and authorize the caller first (`await requireUser()`), and derive the purge target from an authorized object or validate it against a constrained, application-owned set of paths and tags.",
+            value: 4,
+            ease: 4,
+            safety: 4,
+          }),
+        );
+        break;
+      }
+    }
+  }
   return findings;
 }
 
@@ -1778,9 +1991,31 @@ const CACHE_CONTROL_HEADER = /["'`]cache-control["'`]\s*[:,]\s*["'`]([^"'`]+)["'
 const SHARED_CACHE_VALUE = /\b(public|s-maxage)\b/i;
 const PRIVATE_CACHE_VALUE = /\b(private|no-store|no-cache)\b/i;
 const RESPONSE_BUILDING_FILE = /(^|\/)(route\.[cm]?[jt]sx?|middleware\.[cm]?[jt]sx?)$/;
+const PAGES_API_FILE = /(^|\/)pages\/api\//;
 
-function isAppRouterResponsePath(path: string): boolean {
-  return RESPONSE_BUILDING_FILE.test(path);
+// GitLab #1886: a Pages Router response is built in `getServerSideProps` (`res.setHeader`) or a
+// `pages/api` handler, so those join the App Router `route.*` and `middleware.*` modules. A page that
+// exports no `getServerSideProps` cannot set a response header and is not a response-building module.
+function isResponseBuildingModule(path: string, sf: ts.SourceFile): boolean {
+  if (RESPONSE_BUILDING_FILE.test(path) || PAGES_API_FILE.test(path)) return true;
+  return PAGES_DIR_PATTERN.test(path) && exportedFunctionNamed(sf, "getServerSideProps") !== undefined;
+}
+
+// A Pages Router handler resolves the caller through next-auth's `getSession`/`getToken`, iron-session
+// or `req.session`, none of which AUTH_PATTERN names, and AUTH_PATTERN is shared with checks this
+// change leaves alone.
+const PAGES_SESSION_READ = /\b(?:unstable_)?get(?:Server)?Session\s*\(|\bgetToken\s*\(|\bgetIronSession\s*\(|\bwithIronSession\b|\b(?:req|request)\.session\b|\bcurrentUser\s*\(/;
+
+function exportedFunctionNamed(sf: ts.SourceFile, name: string): ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression | undefined {
+  for (const stmt of sf.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name?.text === name && stmt.body && isModuleExport(stmt, new Set())) return stmt;
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      const init = decl.initializer;
+      if (ts.isIdentifier(decl.name) && decl.name.text === name && init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) && isModuleExport(decl, new Set())) return init;
+    }
+  }
+  return undefined;
 }
 
 function unstableCacheCalls(sf: ts.SourceFile): ts.CallExpression[] {
@@ -1816,6 +2051,21 @@ function useCacheScopes(sf: ts.SourceFile): ts.Node[] {
   return out;
 }
 
+// The names a `"use cache"` scope can be called by in its own file.
+function cachedFunctionNames(scope: ts.Node, sf: ts.SourceFile): string[] {
+  const nameOf = (fn: ts.Node): string | undefined => {
+    if (ts.isFunctionDeclaration(fn)) return fn.name?.text;
+    const decl = fn.parent;
+    return decl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) ? decl.name.text : undefined;
+  };
+  if (scope !== sf) return [nameOf(scope)].filter((n): n is string => n !== undefined);
+  return sf.statements.flatMap((stmt) => {
+    if (ts.isFunctionDeclaration(stmt)) return [nameOf(stmt)];
+    if (!ts.isVariableStatement(stmt)) return [];
+    return stmt.declarationList.declarations.map((d) => (d.initializer && (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer)) ? nameOf(d.initializer) : undefined));
+  }).filter((n): n is string => n !== undefined);
+}
+
 // Why this cached callback's result differs per user, or undefined if nothing says it does.
 function perUserCachedWork(cb: ts.FunctionExpression | ts.ArrowFunction, sf: ts.SourceFile): string | undefined {
   const param = cb.parameters.map((p) => p.name).find((n): n is ts.Identifier => ts.isIdentifier(n) && PER_USER_PARAM.test(n.text));
@@ -1824,14 +2074,113 @@ function perUserCachedWork(cb: ts.FunctionExpression | ts.ArrowFunction, sf: ts.
   return undefined;
 }
 
+// GitLab #1884: a raw cookie or bearer token is not a cache dimension. "Include only verified
+// dimensions ... Do not use a raw cookie or bearer token as a cache key" (OWASP Next.js CS). The
+// PER_USER_KEY_TOKEN test above reads a token as a per-user component, so it cleared exactly this key.
+// A key part is raw when it IS a credential read (or a name bound from one, a template or `??`/`+`
+// built from one); a call over it (`verifySession(token)`, `hash(token)`) is a derived dimension and
+// is not reported. The cookie must be named like a credential, so a `locale` cookie stays a legitimate
+// dimension. Same-file bindings only: a credential read in another module is not followed.
+const CREDENTIAL_NAME = /session|token|jwt|auth|sid|credential|bearer|access|refresh/i;
+const CREDENTIAL_HEADER = /^(authorization|x-api-key|x-auth-token|x-access-token)$/i;
+const COOKIE_RECEIVER = /(?:^|await)(?:cookies|cookiestore)$|\.cookies$/i;
+const HEADER_RECEIVER = /(?:^|await)headers$|\.headers$/i;
+
+function compactReceiver(recv: ts.Expression): string {
+  return recv.getText().replace(/[\s()?!]/g, "");
+}
+
+function literalText(node: ts.Node | undefined): string | undefined {
+  return node && (ts.isStringLiteralLike(node) || ts.isNoSubstitutionTemplateLiteral(node)) ? node.text : undefined;
+}
+
+// What a node reads from the request when it reads a credential, spelled as the source spells it.
+function credentialRead(node: ts.Node): string | undefined {
+  let recv: ts.Expression | undefined;
+  let name: string | undefined;
+  if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "get") {
+    recv = node.expression.expression;
+    name = literalText(node.arguments[0]);
+  } else if (ts.isPropertyAccessExpression(node)) {
+    recv = node.expression;
+    name = node.name.text;
+  } else if (ts.isElementAccessExpression(node)) {
+    recv = node.expression;
+    name = literalText(node.argumentExpression);
+  }
+  if (!recv || name === undefined) return undefined;
+  const key = compactReceiver(recv);
+  if ((COOKIE_RECEIVER.test(key) && CREDENTIAL_NAME.test(name)) || (HEADER_RECEIVER.test(key) && CREDENTIAL_HEADER.test(name))) return node.getText();
+  return undefined;
+}
+
+function isRawCredential(expr: ts.Expression, bound: ReadonlyMap<string, string>): string | undefined {
+  if (ts.isParenthesizedExpression(expr) || ts.isNonNullExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isAwaitExpression(expr)) return isRawCredential(expr.expression, bound);
+  const read = credentialRead(expr);
+  if (read) return read;
+  if (ts.isIdentifier(expr)) return bound.get(expr.text);
+  if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) return isRawCredential(expr.expression, bound);
+  if (ts.isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind;
+    if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.PlusToken) return isRawCredential(expr.left, bound) ?? isRawCredential(expr.right, bound);
+  }
+  if (ts.isTemplateExpression(expr)) {
+    for (const span of expr.templateSpans) {
+      const hit = isRawCredential(span.expression, bound);
+      if (hit) return hit;
+    }
+  }
+  return undefined;
+}
+
+// Names bound, in source order, from a raw credential read: `const token = (await cookies()).get("session")?.value`.
+function rawCredentialBindings(sf: ts.SourceFile): Map<string, string> {
+  const bound = new Map<string, string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name)) {
+      const hit = isRawCredential(node.initializer, bound);
+      if (hit) bound.set(node.name.text, hit);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return bound;
+}
+
+function rawCredentialKeyFinding(nextId: NextId, path: string, sf: ts.SourceFile, node: ts.Node, read: string, where: string): Finding {
+  return makeFinding(nextId, {
+    title: `Raw session credential used as a cache key`,
+    severity: "Medium",
+    confidence: "Review",
+    category: "Security",
+    taxonomy: "M9 — Cross-user cache bleed",
+    location: loc(path, sf, node),
+    evidence: `${where} takes \`${read}\`, a raw cookie or bearer credential, as a cache key part. The key then holds a live credential, and every rotation of the credential orphans the entry instead of invalidating it.`,
+    impact: "A session or bearer token written into a cache key is stored and replayed wherever the cache's keys go (the Data Cache, cache-handler storage, logs of cache activity), widening where the credential lives. The per-user separation it appears to give is also not an authorization decision: an entry keyed on a token outlives a permission change.",
+    fix: "Key the cache on verified dimensions only: resolve the session first and use the user id, tenant id and a permission version (`[\"orders\", userId, String(session.permissionVersion)]`), never the cookie or Authorization value itself.",
+    value: 4,
+    ease: 4,
+    safety: 5,
+  });
+}
+
 function detectCrossUserCacheBleed(sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
   const findings: Finding[] = [];
   const opaque: string[] = [];
 
   for (const [path, sf] of sources) {
     if (isAppRouterClientSource(sf)) continue;
+    const credentials = rawCredentialBindings(sf);
 
     for (const call of unstableCacheCalls(sf)) {
+      const keyParts = call.arguments[1];
+      for (const part of keyParts && ts.isArrayLiteralExpression(keyParts) ? keyParts.elements : []) {
+        const read = isRawCredential(part, credentials);
+        if (read) {
+          findings.push(rawCredentialKeyFinding(nextId, path, sf, part, read, "This `unstable_cache(...)` key"));
+          break;
+        }
+      }
       const cb = call.arguments[0];
       if (!cb || !(ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) {
         if (cb) opaque.push(loc(path, sf, call));
@@ -1883,8 +2232,27 @@ function detectCrossUserCacheBleed(sources: Map<string, ts.SourceFile>, nextId: 
       );
     }
 
-    if (!isAppRouterResponsePath(path)) continue;
-    if (!AUTH_PATTERN.test(sf.text) && !readsDynamicApi(sf)) continue;
+    // A `"use cache"` function is keyed on its ARGUMENTS, so a raw credential passed to it is the key.
+    if (credentials.size > 0) {
+      const cachedNames = new Set(useCacheScopes(sf).flatMap((scope) => cachedFunctionNames(scope, sf)));
+      const visitCalls = (node: ts.Node) => {
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && cachedNames.has(node.expression.text)) {
+          for (const arg of node.arguments) {
+            const read = isRawCredential(arg, credentials);
+            if (!read) continue;
+            findings.push(rawCredentialKeyFinding(nextId, path, sf, arg, read, `This call to the \`"use cache"\` function \`${node.expression.text}\``));
+            break;
+          }
+        }
+        ts.forEachChild(node, visitCalls);
+      };
+      visitCalls(sf);
+    }
+
+    if (!isResponseBuildingModule(path, sf)) continue;
+    const pagesRouter = PAGES_DIR_PATTERN.test(path) || PAGES_API_FILE.test(path);
+    const resolvesCaller = AUTH_PATTERN.test(sf.text) || readsDynamicApi(sf) || (pagesRouter && PAGES_SESSION_READ.test(stripLiteralsAndComments(sf, sf)));
+    if (!resolvesCaller) continue;
     for (const m of sf.text.matchAll(CACHE_CONTROL_HEADER)) {
       const value = m[1] ?? "";
       if (!SHARED_CACHE_VALUE.test(value) || PRIVATE_CACHE_VALUE.test(value)) continue;
@@ -3881,8 +4249,8 @@ export function appRouterPageLayoutFiles(files: readonly SourceInput[]): SourceI
 
 export function appRouterResponseFiles(files: readonly SourceInput[]): SourceInput[] {
   return appRouterProductFiles(files).filter((file) => {
-    if (!isAppRouterResponsePath(file.path)) return false;
-    return !isAppRouterClientSource(parse(file.path, file.text));
+    const sf = parse(file.path, file.text);
+    return isResponseBuildingModule(file.path, sf) && !isAppRouterClientSource(sf);
   });
 }
 
@@ -3982,7 +4350,7 @@ export const APP_ROUTER_PATH_SCOPE_CLASSES: readonly PathScopedClass[] = [
     "M9 — Cross-user cache bleed (response Cache-Control branch)",
     "appRouterResponseFiles",
     appRouterResponseFiles,
-    "server `route.*` and `middleware.*` response-building modules",
+    "server `route.*` and `middleware.*` modules, Pages API modules, and Pages Router pages that export `getServerSideProps`",
     "an authenticated response sent with shared-cache directives and no private/no-store directive",
   ),
   appRouterClass(
@@ -4097,7 +4465,12 @@ function runBoundaryPass(adapter: BoundaryAdapter, files: SourceInput[], nextId:
     ...(S.has("server-mutation-authz") || S.has("server-mutation-validation")
       ? detectServerActionAuthAndValidation(sources, nextId, ownerId.subsumedNoAuthActions, mutations, adapter.mutationNoun, collectPathAliases(files))
       : []),
+    ...(S.has("server-mutation-authz") ? detectCachePurgeWithoutAuth(sources, nextId, mutations, adapter.mutationNoun, collectPathAliases(files)) : []),
     ...ownerId.findings,
+    // Not ORM-gated like the data-layer checks above, on purpose: it reads Prisma/Drizzle row shapes
+    // (`db.user.findUnique`), the data layers the gate above would turn into a not-assessed row. The
+    // Remix/RR7/TanStack adapters read their own loader/server-function returns.
+    ...(S.has("server-client-leak") && adapter.framework === "next" ? detectNextReturnLeaks(sources, nextId) : []),
     // Not ORM-gated with the three data-layer checks above: it keys on the auth + cache signals,
     // not on Supabase call shapes, so it stays live on a Prisma/Drizzle/raw-SQL target.
     ...(S.has("cache-bleed") ? detectCrossUserCacheBleed(sources, nextId) : []),

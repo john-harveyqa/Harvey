@@ -1435,7 +1435,7 @@ describe("#848 M9 per-check corpus (live detectAppRouterFindings over the commit
   it("scoreM9Corpus reads every M9-tagged row through exactly one group and passes all of them (#1167)", () => {
     const scored = scoreM9Corpus();
     expect(scored.unassigned.map((e) => e.id), "an M9 answer-key row no group scores is fixture presence, not a measurement").toEqual([]);
-    expect(scored.groups.map((g) => g.id)).toEqual(["per-check", "ports", "authz", "rsc-boundary", "client-render-authz"]);
+    expect(scored.groups.map((g) => g.id)).toEqual(["per-check", "ports", "authz", "rsc-boundary", "owasp-nextjs", "client-render-authz"]);
     const m9Rows = CORPUS.filter((e) => e.module === "M9");
     expect(scored.rows).toHaveLength(m9Rows.length);
     expect(scored.rows.filter((r) => !r.pass).map((r) => `${r.id}: ${r.detail}`)).toEqual([]);
