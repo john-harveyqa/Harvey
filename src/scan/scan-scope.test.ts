@@ -44,6 +44,48 @@ function tmp(prefix: string): string {
   return dir;
 }
 
+// GitLab #1829: the links the copy could not hold travel with the scope, so a producer can name them.
+describe("resolveScanScope reports the links it refused (#1829)", () => {
+  function target(git: boolean): { repo: string; outside: string } {
+    const container = tmp("harvey-scope-alias-");
+    const repo = join(container, "repo");
+    const outside = join(container, "outside");
+    mkdirSync(repo);
+    mkdirSync(outside);
+    writeFileSync(join(outside, "package.json"), "{}");
+    writeFileSync(join(repo, "index.ts"), "export const x = 1;");
+    if (git) execFileSync("git", ["init", "-q", repo]);
+    return { repo, outside };
+  }
+  const aliases = (repo: string): string[] => {
+    const scope = resolveScanScope(repo);
+    scope.cleanup();
+    return scope.unassessedAliases.map((alias) => alias.path);
+  };
+
+  it("names a link that resolves outside a non-repository target, files and directories alike", () => {
+    const { repo, outside } = target(false);
+    symlinkSync(join(outside, "package.json"), join(repo, "linked.json"), "file");
+    symlinkSync(outside, join(repo, "linkedDir"), "dir");
+    expect(aliases(repo).sort()).toEqual(["linked.json", "linkedDir"]);
+  });
+
+  it("names none when every link stays inside the target", () => {
+    const { repo } = target(false);
+    mkdirSync(join(repo, "real"));
+    symlinkSync("real", join(repo, "alias"), "dir");
+    expect(aliases(repo)).toEqual([]);
+  });
+
+  it("in a repository names a tracked link that leaves the tree and ignores an untracked one the copy never had", () => {
+    const { repo, outside } = target(true);
+    symlinkSync(join(outside, "package.json"), join(repo, "tracked.json"), "file");
+    symlinkSync(join(outside, "package.json"), join(repo, "untracked.json"), "file");
+    execFileSync("git", ["-C", repo, "add", "index.ts", "tracked.json"]);
+    expect(aliases(repo)).toEqual(["tracked.json"]);
+  });
+});
+
 describe("resolveScanScope — git repo target", () => {
   it("scopes to git-tracked files, excluding an untracked artifact (N-UNTRACKED-ENV intent)", () => {
     const repo = tmp("harvey-scope-git-");

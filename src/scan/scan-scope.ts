@@ -81,17 +81,22 @@ export function resolveScanScope(dir: string): ScanScope {
   const scratch = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
   const inventory = productSourceInventoryForTarget(dir);
   let refusal: string | undefined;
+  let tracked: string[] | undefined;
   try {
     const state = gitWorkTreeState(dir);
     refusal = state.refusal;
-    const tracked = state.workTree ? trackedFiles(dir) : undefined;
+    tracked = state.workTree ? trackedFiles(dir) : undefined;
     copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
       && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked);
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;
   }
-  const unassessedAliases = inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias").map(({ path, reason }) => ({ path, reason }));
+  // For a repository only a tracked link was ever in scope; an untracked or ignored one the copy would have left out anyway.
+  const trackedPaths = tracked === undefined ? undefined : new Set(tracked);
+  const unassessedAliases = inventory.unresolvedConfigurations
+    .filter((gap) => gap.kind === "source-alias" && (trackedPaths === undefined || trackedPaths.has(gap.path)))
+    .map(({ path, reason }) => ({ path, reason }));
   return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
 }
 
