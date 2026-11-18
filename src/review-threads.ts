@@ -1,7 +1,7 @@
 // Reviewer findings as merge-request threads (GitLab #1924). Reviewer agents are read-only and return
 // a JSON verdict; the supervisor posts each blocking finding as a resolvable discussion, and a thread
 // is answered by a reply whose `Resolution:` line uses the fixed vocabulary below, so answers can be
-// counted. Two verdict shapes are accepted: the acceptance verifier's `blocking_concerns`, and the
+// counted. Two verdict shapes are accepted: the acceptance verifier's `blocking_concerns` and its partial or unmet `criteria`, and the
 // defect/security reviewers' `findings` with stable ids (`<mr>-R<round>-<n>`, `<mr>-S<round>-<n>` for security).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -51,6 +51,22 @@ export function parseVerdict(raw: unknown): ReviewFinding[] {
       const text = str(c);
       const id = `${mr}-V-${hash8(text)}`;
       out.push({ id, source: "acceptance-verifier", title: text.slice(0, 80), body: text });
+    }
+  }
+  // A partial or unmet criterion blocks the issue's close, and the acceptance verifier may leave
+  // `blocking_concerns` empty (GitLab #1936). The criterion id hashes issue and index, not the
+  // evidence, so a later verdict that rewords the evidence still maps to the same thread.
+  const concerns = Array.isArray(v.blocking_concerns) ? v.blocking_concerns.map(str) : [];
+  const issues = Array.isArray(v.issues) ? (v.issues as Record<string, unknown>[]) : [];
+  for (const issue of issues) {
+    for (const crit of Array.isArray(issue.criteria) ? (issue.criteria as Record<string, unknown>[]) : []) {
+      if (crit.verdict !== "partial" && crit.verdict !== "unmet") continue;
+      const label = `#${str(issue.number)}.${str(crit.index)}`;
+      const restated = (t: string): boolean => t.includes(label) || (issues.length === 1 && new RegExp(`\\bcriteri(?:on|a)\\s+#?${str(crit.index)}(?!\\d)`, "i").test(t));
+      if (concerns.some(restated)) continue;
+      const title = `Criterion ${label} is ${str(crit.verdict)}`;
+      const body = `**${title}**\n\n${crit.text ? `Criterion: ${str(crit.text)}\n` : ""}Evidence: ${str(crit.evidence)}`;
+      out.push({ id: `${mr}-C-${hash8(label)}`, source: "acceptance-verifier", title, body });
     }
   }
   const seen = new Set<string>();

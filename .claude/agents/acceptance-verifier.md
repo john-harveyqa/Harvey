@@ -65,6 +65,8 @@ Strict JSON only:
 - **relayed** — legitimate ONLY for the unselected arm of an explicit `or`, or where a real answerable question with proposed wording is recorded on the issue. A manufactured relay is not.
 - **unmet** — drop it from the close-set; it stays open.
 
+**Every `partial` or `unmet` criterion is either restated in `blocking_concerns` or posted from `criteria`** (GitLab #1936). `src/review-threads.ts` turns each non-met criterion into a merge-blocking MR thread, so leaving `blocking_concerns` empty still blocks. To restate a criterion, name it as `#<issue>.<index>` (for example `#1923.2`) in the concern: that is how the tool sees that the concern and the criterion are one item and posts one thread, not two.
+
 Every `follow_ups` entry in the executor report carries an issue number, and the MR description carries a matching `follow-up: #N` line that resolves to an OPEN issue; a title-only entry is an unfiled follow-up and fails the report (GitLab #1048).
 
 **A defect you find that came from a merged change gets a trace (GitLab #1922).** You file nothing, so put it in your verdict for the supervisor to carry into the bug issue: `Introduced-by: !<merge request iid>` (or `Introduced-by: none`) and `Should-have-caught: pipeline|acceptance-verifier|defect-review|none` (`none` means no check existed). Name the introducing MR from `git log` or `git blame`, not from memory. `tools/harvey-tsx src/cli/escape-rate.ts` counts those lines at run time; a bug issue without them is listed as untraced.
