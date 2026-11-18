@@ -26,6 +26,15 @@ module which cannot run lives in the repo root `AGENTS.md` and always applies.
 
 M3 runs Vitals in a writable audit-owned scratch checkout and preserves successful history in `~/.cache/harvey/vitals-history/<source-root-sha256>/store.db`. Override the cache root with `--history-cache <dir>` or `HARVEY_VITALS_HISTORY_DIR`. Existing client `.vitals/store.db` is a read-only seed when no audit cache exists; failed or empty captures do not replace successful history. `M3-AVAILABILITY-00` reports current-health, history-trend, knowledge-risk and AI-provenance availability and examined counts, with the source revision and history binding retained in the capture.
 
+M8 also grades the target's existing end-to-end suites (Journey Coverage). With no journey flag,
+run-audit plans the run and starts no target process: every discovered test is reported present and
+not run, and M8 records `partial` whenever a suite was discovered. To run the suites, plan first
+(`tools/harvey-tsx src/cli/run-journeys.ts --target <t> --out <dir>` prints the inventory digest),
+author the grant bound to that digest, and pass `--journey-authorization <file>`. To grade a run
+that already happened, pass `--journey-run <dir>` instead. Pass `--journey-confirmation <file>` when
+the client has confirmed its journeys; without it every discovered test stays an unconfirmed
+candidate and no journey can be reported absent.
+
 Source/free tier = M1(mechanical), M4, M5, M6(indicators, #267), M7(code), M8(test-intent, #372), M9, M10(schema); connected adds M1(live), M7(advisors), M10(live); dynamic = M2; paid-LLM = M1(semantic), M6(triage), M3-depth. Per-module free/paid split: `docs/free-tier-scope.md` + the `product-shape-decisions` memory.
 
 **Run modes are ONE orchestrator (`tools/harvey-tsx src/cli/run-audit.ts <t>`, aliased as `pnpm run-audit <t>`) gated by env flags, not three tools.** Every mode runs all ten modules; a tier not in scope records `requires-live-run`/`partial` with a reason, never a skip (the flags declare which environments the engagement HAS, not which modules to run).

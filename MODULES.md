@@ -144,6 +144,8 @@ Two passes, and the second is the interesting one:
    comparison that catches copy-pasted auth/tenant checks **that were then edited**. That is exactly
    the "patched one copy, missed the other" population jscpd's exact-token match *structurally
    cannot see*. Review tier, never a mechanical verdict.
+   Copies that differ only in data (message or help text, routes, entity names) are reported as
+   plain duplicates in M4's duplication class, not as diverged checks (GitLab #1804).
 
 ---
 
@@ -222,16 +224,26 @@ parent. Runs from source alone, no live DB.
 Tautological and snapshot-only tests, tests that assert WHAT not WHY, high *line* coverage masking
 low *mutation* coverage, and the precise code paths with no effective test.
 
-**Two facets:**
+**Three facets:**
 
 1. **Mutation scan** — StrykerJS injects faults (flip `>` to `>=`, negate conditionals, swap
    returns, delete statements) and reports the **mutation score** = % of mutants the suite kills.
    Surviving mutants are the blind spots, located precisely.
 2. **Tests-for-intent review** — read the high-value tests (auth, tenant isolation, payments, state
    machines) and flag the ones that would still pass if the behaviour they "cover" were broken.
+3. **Journey Coverage** — grades the client's own end-to-end suites (Playwright, Cypress,
+   WebdriverIO, Vitest Browser). Each client-confirmed journey is absent, present and not run,
+   passing, failing, flaky, weakly asserted or not assessed, and so is each discovered test except
+   that a discovered test is never absent; each status carries the run's original reason.
+   Criticality is the client's to confirm: a discovered test stays an unconfirmed candidate until a
+   confirmation file maps it to a journey. It assesses existing tests and is not Functional Proof.
+   Suites run only under an operator grant; without one the tier plans the run, reports every
+   discovered test as not run, and M8 records `partial` whenever a suite was discovered.
 
 **Run:** `pnpm detect-static <t>` (test-intent) + `pnpm mutation-scan <t> --stub-check` (pre-Stryker
-deletion survival) + `pnpm mutation-scan <t>` (full Stryker).
+deletion survival) + `pnpm mutation-scan <t>` (full Stryker) + `pnpm grade-journeys --target <t>
+--run-out <dir>` (journey tier; `run-audit` runs it and takes `--journey-authorization`,
+`--journey-run` and `--journey-confirmation`).
 
 **Run it over the whole repo.** With `coverageAnalysis: "perTest"`, `--concurrency` and
 `--incremental`, a full-repo scan is a one-time batch job, not a reason to cut scope.

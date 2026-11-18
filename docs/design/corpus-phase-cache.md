@@ -192,6 +192,17 @@ commands uses the full population. Both commands still perform normal baseline a
 validation; a successful cache comparison does not excuse a separate failed observation. This
 local path does not establish hosted equivalence or authorize foreign-run artifact reuse.
 
+The local pair above, and every snapshot-mode lane (`HARVEY_CORPUS_EXTERNAL_STATE_MODE=snapshot`,
+which `HARVEY_CURRENT_MECHANICAL_READINESS=1` requires, and `pnpm replay:current-mechanical`), read
+each target's committed advisory snapshot (`src/scan/__fixtures__/corpus-advisories/manifest.json`).
+A snapshot past its `expiresAt` stops the run at the first target, after that target's checkout and
+before its scan, with `corpus advisory snapshot for <slug> expired at <time>`
+(`loadCorpusAdvisorySnapshot`, `src/corpus-advisory-snapshot.ts`). None of these lanes produces a
+result until the snapshots are recaptured (`docs/runbooks/corpus-advisory-refresh.md`); only
+`HARVEY_CORPUS_EXTERNAL_STATE_MODE=live` skips the snapshot. To replay one target with
+`replay:current-mechanical`, pass a `--shard i/n` whose shard holds that target (the partition is
+`shardTargets` in `src/scan/corpus-shards.ts`): that CLI has no `--target` flag.
+
 Every saved transport now carries a measured payload receipt. Authoring or restoring fails if the
 tree contains any symlink, if the remeasured byte count differs, or if the payload exceeds 6 GiB.
 That ceiling prevents the rejected 8.66 GiB combined prototype shape from recurring silently; the
