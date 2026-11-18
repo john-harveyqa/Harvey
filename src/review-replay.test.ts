@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type ReplayCase } from "./review-replay.js";
+import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type ReplayCase } from "./review-replay.js";
+import { redactConfiguredSecrets } from "./secret-redact.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const committed = readFileSync(join(ROOT, "src", "review-replay-cases.json"), "utf8");
@@ -225,6 +226,23 @@ describe("replayEnv", () => {
   it("passes only the allowlist: no Harvey secret, GitLab token or Node preload reaches the reviewer", () => {
     const env = replayEnv({ HOME: "/h", PATH: "/bin", HARVEY_ENGAGEMENT_TOKEN: "s", GITLAB_TOKEN: "g", NODE_OPTIONS: "--import x", CLAUDECODE: "1", ANTHROPIC_API_KEY: "k", AWS_SECRET_ACCESS_KEY: "a" });
     expect(env).toEqual({ HOME: "/h", PATH: "/bin", ANTHROPIC_API_KEY: "k", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" });
+  });
+});
+
+describe("keptCredentialForms (GitLab #1937)", () => {
+  it("keeps each ANTHROPIC_* value and adds the form it takes inside a JSON string, once", () => {
+    const headers = "X-Fake: a\nX-Fake-2: \"b\"\\c";
+    const forms = keptCredentialForms({ PATH: "/bin", ANTHROPIC_CUSTOM_HEADERS: headers, ANTHROPIC_API_KEY: "plain-fake-key", ANTHROPIC_EMPTY: "", GITLAB_TOKEN: "not-kept" });
+    expect(forms).toEqual([headers, JSON.stringify(headers).slice(1, -1), "plain-fake-key"]);
+    expect(forms).not.toContain("not-kept");
+  });
+
+  it("redacts a multi-line value from the stream-json line that carries it escaped, which the raw value alone misses", () => {
+    const headers = "X-Fake: a\nX-Fake-2: b";
+    const line = JSON.stringify({ type: "user", tool_result: headers });
+    expect(line).not.toContain(headers);
+    expect(redactConfiguredSecrets(line, [headers])).toBe(line);
+    expect(redactConfiguredSecrets(line, keptCredentialForms({ ANTHROPIC_CUSTOM_HEADERS: headers }))).toBe('{"type":"user","tool_result":"[REDACTED]"}');
   });
 });
 
