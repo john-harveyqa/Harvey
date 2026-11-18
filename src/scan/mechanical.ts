@@ -376,7 +376,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // exploitabilityVerified (#213/#227 stands).
     const directDeps = new Set(Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies }));
     const normalized = await runPhase("normalization", findings.length, () => {
-      const result = runRegisteredNormalizationEngines({ findings, scanDir, directDeps });
+      const result = runRegisteredNormalizationEngines({ findings, scanDir, sources: context.sourceFiles, directDeps });
       return {
         findings: result.findings,
         producers: result.records,

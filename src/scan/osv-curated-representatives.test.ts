@@ -69,7 +69,7 @@ describe("OSV occurrences require emitted exact curated representatives (#2033)"
     const context = new MechanicalScanContext(dir);
     try {
       const early = await runRegisteredDependencyDetectors({ scanDir: dir, context, pkg: manifest, osv: observed, skipNetworkChecks: true }, "early");
-      const normalized = runRegisteredNormalizationEngines({ findings: early.findings, scanDir: dir, directDeps: new Set(Object.keys({ ...manifest?.dependencies, ...manifest?.devDependencies })) });
+      const normalized = runRegisteredNormalizationEngines({ findings: early.findings, scanDir: dir, sources: context.sourceFiles, directDeps: new Set(Object.keys({ ...manifest?.dependencies, ...manifest?.devDependencies })) });
       const doc = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, normalized.findings, { client: "Controlled exact dependency inputs", subtitle: "OSV representative conservation", date: "2026-09-10", commit: "a".repeat(40), auditor: "Harvey", confidential: true, overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Dependency advisory representation", scope: "Controlled dependency inputs", methodology: "Production registry, normalization, assembly and renderer", outOfScope: "Live deployment behavior" });
       expect(conservationLedger(normalized.findings, doc.findings).ok).toBe(true);
       const html = buildHtml(doc);

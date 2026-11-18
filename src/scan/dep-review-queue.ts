@@ -17,12 +17,10 @@
 // The queue is delivered as one row (DEP-REVIEW-00) so its counts reach every export and the
 // rendered report; it changes no CVE row and grades nothing.
 
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import { FUNCTION_DATA_SOURCES, type DependencyReviewQueueEvidence, type Finding, type FunctionDataSource } from "../findings.js";
-import { loadScannableSources, type SourceFile } from "./dep-reachability.js";
+import type { SourceFile } from "./dep-reachability.js";
 import { curatedAdvisoryIds } from "./dependencies.js";
 
 export type Scope = "production" | "build" | "test";
@@ -538,7 +536,7 @@ function importsPackage(text: string, pkg: string): boolean {
   return new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)["'\`]${spec}["'\`]`).test(text);
 }
 
-function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstance[], symbolsFor: TriggerSpec | undefined, sources: SourceFile[], advisory: string, functions?: AdvisoryFunctions): ScopeVerdict {
+function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstance[], symbolsFor: TriggerSpec | undefined, sources: readonly SourceFile[], advisory: string, functions?: AdvisoryFunctions): ScopeVerdict {
   const importing = sources.filter((f) => sourceScope(f.path) === scope && packages.some((p) => importsPackage(f.text, p)));
   const importers = importing.map((f) => f.path);
   const named = packages.join(", ");
@@ -670,7 +668,7 @@ function advisoryFunctions(advisories: string[], packages: string[], members: re
 
 const isQueueRow = (f: Finding): boolean => f.category === "Dependency CVE" && f.taxonomy === "Known-vulnerable dependency" && !!f.dependency;
 
-export function buildDependencyReviewQueue(findings: readonly Finding[], sources: SourceFile[], readLockfile: (path: string) => string | undefined): AdvisoryGroup[] {
+export function buildDependencyReviewQueue(findings: readonly Finding[], sources: readonly SourceFile[], readLockfile: (path: string) => string | undefined): AdvisoryGroup[] {
   const rows = findings.filter(isQueueRow);
   const devCache = new Map<string, Set<string> | undefined>();
   const devOnly = (source: string, identity: string): boolean | "unknown" => {
@@ -748,15 +746,13 @@ function reviewQueueExport(groups: readonly AdvisoryGroup[]): DependencyReviewQu
   };
 }
 
-export function dependencyReviewQueueFinding(findings: readonly Finding[], scanDir: string): Finding | undefined {
-  // No advisory row means no queue. Walking and reading every source file under scanDir first made a
-  // CVE-free scan pay for the whole tree (GitLab #1762: the cwe-map test pointed it at a checkout
-  // holding ~17 GB of ignored worktrees and exhausted the worker heap).
+// GitLab #1799: `sources` are the shared context's product sources, read once when the context was built; this
+// pass reads no source file itself (before, it walked scanDir a second time, and one unreadable file threw out of
+// the whole normalization phase). `readLockfile` is the only target read left and the caller guards it.
+export function dependencyReviewQueueFinding(findings: readonly Finding[], sources: readonly SourceFile[], readLockfile: (path: string) => string | undefined): Finding | undefined {
+  // No advisory row means no queue (GitLab #1762: a CVE-free scan must not pay for the tree).
   if (!findings.some(isQueueRow)) return undefined;
-  const groups = buildDependencyReviewQueue(findings, loadScannableSources(scanDir), (path) => {
-    const full = join(scanDir, path);
-    return existsSync(full) ? readFileSync(full, "utf8") : undefined;
-  });
+  const groups = buildDependencyReviewQueue(findings, sources, readLockfile);
   if (groups.length === 0) return undefined;
   const count = (scope: Scope, state: ScopeState) => groups.filter((g) => g.scopes[scope].state === state).length;
   const tally = SCOPES.map((scope) => `${scope}: ${count(scope, "proven-reachable")} proven reachable, ${count(scope, "proven-out-of-scope")} proven out of scope, ${count(scope, "unresolved")} unresolved`).join("; ");

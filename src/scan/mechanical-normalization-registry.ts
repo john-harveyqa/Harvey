@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { enrichFindingsCwe } from "../cwe-map.js";
 import type { Finding } from "../findings.js";
-import { annotateCveReachability, unrankedCveDisclosure } from "./dep-reachability.js";
+import { annotateCveReachability, unrankedCveDisclosure, type SourceFile } from "./dep-reachability.js";
 import { dependencyReviewQueueFinding } from "./dep-review-queue.js";
 import { producerAssurance } from "./mechanical-registry-assurance.js";
 import {
@@ -12,6 +14,8 @@ import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.
 interface NormalizationInput {
   findings: Finding[];
   scanDir: string;
+  /** The shared context's product sources (GitLab #1799): normalization reads none of its own. */
+  sources: readonly SourceFile[];
   directDeps: ReadonlySet<string>;
 }
 
@@ -34,10 +38,20 @@ export const NORMALIZATION_ENGINES = Object.freeze([Object.freeze({
   invoke: runNormalizationEngine,
 })]);
 
-function runNormalizationEngine({ findings, scanDir, directDeps }: NormalizationInput): Finding[] {
-  const ranked = annotateCveReachability(findings, scanDir, new Set(directDeps));
+// The one target file this phase still reads: the lockfile whose dev-only proof the review queue wants. A lockfile
+// that cannot be read yields no proof, and every instance then says "dev status unproven" in the client row.
+function readLockfileOrNothing(scanDir: string, path: string): string | undefined {
+  try {
+    return readFileSync(join(scanDir, path), "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function runNormalizationEngine({ findings, scanDir, sources, directDeps }: NormalizationInput): Finding[] {
+  const ranked = annotateCveReachability(findings, sources, new Set(directDeps));
   if (ranked.unranked > 0) ranked.findings.push(unrankedCveDisclosure(ranked.unranked));
-  const queue = dependencyReviewQueueFinding(ranked.findings, scanDir);
+  const queue = dependencyReviewQueueFinding(ranked.findings, sources, (path) => readLockfileOrNothing(scanDir, path));
   if (queue) ranked.findings.push(queue);
   return enrichFindingsCwe(ranked.findings);
 }

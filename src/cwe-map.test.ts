@@ -367,7 +367,7 @@ describe("#1362: pg-response-exposure CWE decision reaches normalization and SAR
     const produced = detectPgResponseExposureFindings([{ path: "lib/users.js", text: handlers[kind] }]);
     expect(produced).toHaveLength(1);
     const before = structuredClone(produced[0]!);
-    const { findings } = runRegisteredNormalizationEngines({ findings: produced, scanDir: FIXTURE_SCAN_DIR, directDeps: new Set() });
+    const { findings } = runRegisteredNormalizationEngines({ findings: produced, scanDir: FIXTURE_SCAN_DIR, sources: [], directDeps: new Set() });
     expect(findings).toHaveLength(1);
     const [f] = findings;
     expect(f!.taxonomy).toMatch(new RegExp(`\\(pg-resjson-exposure-${kind}\\)$`));
