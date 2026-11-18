@@ -760,6 +760,46 @@ describe("Gate 2 — remainder liveness", () => {
     expect(problems(body, lookupOf(original))).toEqual([expect.stringContaining("names no remainder issue")]);
   });
 
+  // GitLab #1772: an executor's detail names the original criterion before the remainder. The first `#N` of
+  // the line is not the remainder; the gate shipped reading it and graded #1469.1 against closed #1156.
+  describe("which #N of a split detail is the remainder (GitLab #1772)", () => {
+    const remaindersOf = (body: string, ...records: ReturnType<typeof issue>[]) => checkAcceptance(body, lookupOf(...records)).remainders.map((r) => r.remainder);
+    const into1469 = issue({ number: 1469, body: "## Acceptance\n- one\n\nCarried verbatim to #1659.\n" });
+
+    it("resolves the !114 line, verbatim, to the remainder and not to the original criterion's issue", () => {
+      const body = "Closes #1469\n\nACCEPTANCE #1469.1 split: (#1156.3) carried verbatim to #1659, with evidence that no manifest or runner exists\n";
+      const closedSource = issue({ number: 1156, state: "CLOSED" });
+      expect(remaindersOf(body, into1469, closedSource, issue({ number: 1659 }))).toEqual([1659]);
+      expect(checkAcceptance(body, lookupOf(into1469, closedSource, issue({ number: 1659 }))).remainders[0]).toMatchObject({ remainder: 1659, original: 1469, ok: true });
+    });
+
+    it("fails a dead remainder written after a live number: the opposite shape, a false pass under a first-number rule", () => {
+      const body = "Closes #40\n\nACCEPTANCE #40.1 split: measured with the #1093 harness, remainder GitLab #41\n";
+      expect(problems(body, lookupOf(original, issue({ number: 1093 }), issue({ number: 41, state: "CLOSED" })))).toEqual([expect.stringContaining("#41 is CLOSED")]);
+    });
+
+    it("prefers the numbers a `to`, `into`, `as`, `in` or `remainder` marks, and treats every marked number as a remainder", () => {
+      const both = issue({ number: 40, body: "## Acceptance\n- one\n\n#1803 #1804\n" });
+      expect(remaindersOf("Closes #40\n\nACCEPTANCE #40.1 split: 1 row to #1803 and 4 to #1804 (split record: #40 note 1)\n", both, issue({ number: 1803 }), issue({ number: 1804 }))).toEqual([1803, 1804]);
+      for (const marker of ["to", "into", "as", "in", "remainder", "remainder is", "remainder:", "to GitLab", "remainder GitHub"]) {
+        const marked = issue({ number: 40, body: "## Acceptance\n- one\n\n#41\n" });
+        expect(remaindersOf(`Closes #40\n\nACCEPTANCE #40.1 split: see #99 for context, ${marker} #41\n`, marked, issue({ number: 41 })), marker).toEqual([41]);
+      }
+    });
+
+    it("never reads a criterion reference, a `from` source or the split's own issue as the remainder", () => {
+      expect(remaindersOf("Closes #40\n\nACCEPTANCE #40.1 split: (#1408.3) split from #1121 criterion 7, #40 stays open, carried to remainder #41\n", issue({ number: 40, body: "## Acceptance\n- one\n\n#41\n" }), issue({ number: 41 }))).toEqual([41]);
+    });
+
+    it("refuses two unmarked numbers with a message naming the rule, and a detail whose only numbers are not remainders", () => {
+      const two = problems("Closes #40\n\nACCEPTANCE #40.1 split: the producer half is #1166 (closed) and the rendering half is #1168 (open)\n", lookupOf(original, issue({ number: 1166 }), issue({ number: 1168 })));
+      expect(two).toEqual([expect.stringMatching(/`split` names #1166, #1168 and none follows `to`, `into`, `as`, `in` or `remainder`.*`to #N` or `remainder #N`/)]);
+      expect(checkAcceptance("Closes #40\n\nACCEPTANCE #40.1 split: the producer half is #1166 and the rendering half is #1168\n", lookupOf(original, issue({ number: 1166 }), issue({ number: 1168 }))).remainders).toEqual([]);
+      const selfOnly = problems("Closes #40\n\nACCEPTANCE #40.1 split: the effective half stays relayed on #40 and (#1156.3) is carried\n", lookupOf(original));
+      expect(selfOnly).toEqual([expect.stringContaining("only issue numbers in it are criterion references")]);
+    });
+  });
+
   it("does not report a numberless split as `no split disposition` — that reads as nothing deferred", () => {
     const out = formatAcceptance(checkAcceptance("Closes #40\n\nACCEPTANCE #40.1 split: deferred for now\n", lookupOf(original)));
     expect(out).toContain("1 `split` disposition(s) name no issue number");

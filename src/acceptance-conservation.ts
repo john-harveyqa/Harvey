@@ -517,22 +517,44 @@ export function parseBody(prBody: string, repo?: string, venue: string = PR_BODY
   });
 
   for (const d of dispositions.filter((x) => x.disposition === "split")) {
-    const target = splitRemainderNumber(d.detail);
-    if (target !== undefined) remainders.push({ kind: "remainder", remainder: target, original: d.issue, line: d.line, venue });
+    for (const target of splitRemainders(d.detail, d.issue).numbers) remainders.push({ kind: "remainder", remainder: target, original: d.issue, line: d.line, venue });
   }
 
   const byRef = new Map(closes.map((c) => [`${c.repo?.toLowerCase() ?? ""}#${c.number}`, c]));
   return { closes: [...byRef.values()], unresolvedCloses, dispositions, noCriteria, remainders, parseErrors };
 }
 
-function splitRemainderNumber(detail: string): number | undefined {
+// GitLab #1772: a `split` detail names the original criterion too ("(#1156.3) carried verbatim to #1659"),
+// so its first `#N` is not the remainder. The remainder is read by these rules, and a detail they cannot
+// settle is refused rather than guessed:
+//   - `#N.m` is a criterion reference, and `from #N` names a source, so neither is a remainder; nor is
+//     the split's own issue (a split to itself defers nothing: that is `relayed`).
+//   - A `#N` right after `to`, `into`, `as`, `in` or `remainder` (optionally `GitLab`/`GitHub`/`issue`/`refs`
+//     between) is a MARKED remainder. When any is marked, every marked number is a remainder (a split into
+//     several issues names each) and unmarked ones are mentions.
+//   - With none marked, a single remaining number is the remainder; two or more are ambiguous and refused.
+const REMAINDER_MARKER = /\b(?:to|into|as|in|remainders?(?:\s+(?:is|are|issue))?)\s*:?\s*(?:(?:GitLab|GitHub|issue|refs?)\s+)*$/i;
+const SOURCE_MARKER = /\bfrom\s*(?:(?:GitLab|GitHub|issue)\s+)*$/i;
+
+function splitRemainders(detail: string, own: number): { numbers: number[]; problem?: string } {
   // Inline code is quotation just as a fenced block is. In particular, a quoted gate receipt such
-  // as `RELAY COMPLETED (#1753)` describes an old rule; it does not name the split target. Keep the
-  // first prose reference after removing complete backtick spans. An unmatched backtick removes
-  // nothing rather than hiding the rest of the disposition from the gate.
+  // as `RELAY COMPLETED (#1753)` describes an old rule; it does not name the split target. Complete
+  // backtick spans are removed; an unmatched backtick removes nothing rather than hiding the rest
+  // of the disposition from the gate.
   const assertion = detail.replace(/(`+)([\s\S]*?)\1/g, "");
-  const target = /#(\d+)/.exec(assertion);
-  return target ? Number(target[1]) : undefined;
+  const candidates = new Map<number, boolean>();
+  for (const m of assertion.matchAll(/#(\d+)(?!\d|\.\d)/g)) {
+    const number = Number(m[1]);
+    const before = assertion.slice(0, m.index);
+    if (number === own || SOURCE_MARKER.test(before)) continue;
+    candidates.set(number, (candidates.get(number) ?? false) || REMAINDER_MARKER.test(before));
+  }
+  if (!/#\d/.test(assertion)) return { numbers: [], problem: "`split` names no remainder issue — a split with no live remainder is a deletion (#1316)" };
+  if (candidates.size === 0) return { numbers: [], problem: "`split` names no remainder issue: the only issue numbers in it are criterion references (`#N.m`), the original itself or a source (`from #N`). Name the remainder as `to #N` or `remainder #N` — a split with no live remainder is a deletion (#1316)" };
+  const marked = [...candidates].filter(([, isMarked]) => isMarked).map(([number]) => number);
+  if (marked.length > 0) return { numbers: marked };
+  if (candidates.size === 1) return { numbers: [...candidates.keys()] };
+  return { numbers: [], problem: `\`split\` names ${[...candidates.keys()].map((n) => `#${n}`).join(", ")} and none follows \`to\`, \`into\`, \`as\`, \`in\` or \`remainder\`, so the gate cannot tell the remainder from a mention. Write \`to #N\` or \`remainder #N\` for the live one (GitLab #1772)` };
 }
 
 /**
@@ -967,8 +989,9 @@ function checkIssue(target: ClosingRef, parsed: ParsedBody, lookup: IssueLookup,
         verdict.problems.push(`the evidence was TRUNCATED AT A LINE BREAK — ${d.venue}, line ${d.line} is read to its end and line ${d.line + 1} ("${d.wrappedInto.slice(0, 70)}") is NOT joined to it. Put the whole disposition on one line`);
       }
     }
-    if (d.disposition === "split" && splitRemainderNumber(d.detail) === undefined) {
-      verdict.problems.push("`split` names no remainder issue — a split with no live remainder is a deletion (#1316)");
+    if (d.disposition === "split") {
+      const { problem } = splitRemainders(d.detail, issue);
+      if (problem) verdict.problems.push(problem);
     }
     if (d.disposition === "relayed") {
       // The question has to be ON THE ISSUE, not in the PR body: a PR body is archived at merge and

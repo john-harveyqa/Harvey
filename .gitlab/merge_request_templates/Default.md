@@ -22,6 +22,11 @@ and nothing in parentheses before it.
   ACCEPTANCE #<issue> no-stated-criteria: <what the bar was>   (only if the issue states none)
   follow-up: #<issue filed for work found en route>              (one line per filed follow-up)
 
+SPLIT REMAINDER: write it as `to #N` or `remainder #N` (GitLab #1772). The gate reads the number after
+`to`, `into`, `as`, `in` or `remainder` as the remainder (each one, when a split names several), else the
+only other number. `#<issue>.<n>` criterion references, `from #N` and the split's own issue are never the
+remainder, and two unmarked numbers are refused with a message naming this rule.
+
 FOLLOW-UPS: file the issue first, then write its number here. A `follow-up: #N` line is held to an
 issue that exists and is open (Gate 2, `src/acceptance-conservation.ts`); a follow-up described in
 prose with no number is the unfiled claim GitLab #1048 measured.
