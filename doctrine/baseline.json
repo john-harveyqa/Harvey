@@ -15,9 +15,9 @@
     "at": "2026-11-10"
   },
   "docs/runbooks/azure-devops-smoke.md": {
-    "sha": "a561219aaaefa8dc4c1f6545dccaba2e906cb8bc4f8b7be0b38c7faae07a781f",
-    "entryId": "DD-0036",
-    "at": "2026-10-21"
+    "sha": "9ee20560a732fa54dd368a9ecdbc0cfcd164fc7150f53e96043afd13586fa601",
+    "entryId": "DD-0129",
+    "at": "2026-11-18"
   },
   "docs/runbooks/connected-access-hardening.md": {
     "sha": "6c169c3db6e59fff2c2e938effc3ee647f13ec182ba3bc292b3843035f1d3474",
@@ -30,9 +30,9 @@
     "at": "2026-11-10"
   },
   "docs/runbooks/dry-run-calibration.md": {
-    "sha": "a3bba3709430c50d2ebadf55e22cb2c814c54157d10e2eefddc77c2c907798a7",
-    "entryId": "DD-0011",
-    "at": "2026-10-18"
+    "sha": "7b619b70d8d968f00e82a55a1745da95d3af10f47a9f248643ca6f247d1cc112",
+    "entryId": "DD-0136",
+    "at": "2026-11-18"
   },
   "docs/runbooks/engagement-access.md": {
     "sha": "72016c30aa7a5e8aaf23a1e19d8ec7497baa5ed62324abcf811daa17b6466a9f",
@@ -65,9 +65,9 @@
     "at": "2026-10-27"
   },
   "docs/runbooks/jira-smoke.md": {
-    "sha": "8d8b815fd87454774bf4661e4b1e16e043ee96adedfa09db4027a1353464eb81",
-    "entryId": "DD-0035",
-    "at": "2026-10-21"
+    "sha": "cb5a43428450e16e88d1f69aa993d3eeb8f8a257d87fea854550085231c0723e",
+    "entryId": "DD-0135",
+    "at": "2026-11-18"
   },
   "docs/runbooks/m2-pentest-ops.md": {
     "sha": "cc180ec5170b1dec57afbf3e5f256d2ab98ea499c8eeb1151f6a67204e09cafc",
