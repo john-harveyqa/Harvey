@@ -34,7 +34,7 @@ binaries on PATH (`semgrep`, `trufflehog`, `gitleaks`, `osv-scanner`). **They sc
 planted fixtures**, which is exactly the limitation #868 raises: high internal recall is not the
 same as recall against keys other people wrote (§2).
 
-### M1 mechanical MIXED corpus — `pnpm exec tsx src/cli/validate-calibration.ts`
+### M1 mechanical MIXED corpus — `tools/harvey-tsx src/cli/validate-calibration.ts`
 
 ```
 TP 239  FN 3  FP 0  TN 220 | precision 100.0%, recall 98.8%, F1 99.4%, FPR 0.0%, Youden's J 0.988
@@ -49,7 +49,7 @@ TP 239  FN 3  FP 0  TN 220 | precision 100.0%, recall 98.8%, F1 99.4%, FPR 0.0%,
 - Git-history secret gate (#129): caught (1 hit recovered from history); benign control cleared.
 - Verdict: GATE PASS.
 
-### App-layer request→sink SOURCE tier — `pnpm exec tsx src/cli/validate-source-recall.ts`
+### App-layer request→sink SOURCE tier — `tools/harvey-tsx src/cli/validate-source-recall.ts`
 
 This gate exists specifically to produce the free-tier source-detection number (#945). Re-run
 2026-07-26:

@@ -29,7 +29,7 @@ SecBench structurally cannot.
 
 ## The measured number
 
-Run: `pnpm exec tsx src/cli/validate-source-recall.ts` (needs the mechanical binaries: semgrep etc.).
+Run: `tools/harvey-tsx src/cli/validate-source-recall.ts` (needs the mechanical binaries: semgrep etc.).
 Since GitLab #1475 the gate refuses (exit 2) any Semgrep but the CI pin read from
 `ci/gitlab/install-mechanical-binaries.sh`, and exits 2 rather than scoring when the scan's Semgrep
 pass did not complete (a `SEM-00` row). The refusal message prints the venv install command.

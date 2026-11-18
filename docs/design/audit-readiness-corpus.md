@@ -17,7 +17,7 @@ or changing policy/pins without regenerating the population is refused.
 Generate the preparation file with:
 
 ```sh
-pnpm exec tsx src/cli/audit-readiness-corpus.ts prepare --out NEW_MANIFEST
+tools/harvey-tsx src/cli/audit-readiness-corpus.ts prepare --out NEW_MANIFEST
 ```
 
 Every target initially carries explicit unobserved source, toolchain, platform,
@@ -91,7 +91,7 @@ audit invocation, including failure, and preserve its log bytes at execution tim
 For `state:"delivered"`, collect actual file bytes:
 
 ```sh
-pnpm exec tsx src/cli/audit-readiness-corpus.ts collect \
+tools/harvey-tsx src/cli/audit-readiness-corpus.ts collect \
   --manifest FROZEN_MANIFEST --manifest-sha256 MANIFEST_DIGEST \
   --capture CAPTURE_JSON --capture-sha256 CAPTURE_DIGEST \
   --source-after SOURCE_SENTINEL_JSON --descriptor VALIDATION_JSON \
@@ -126,11 +126,11 @@ batch `interval`, and `attempts`. The batch interval must contain each target's
 interval, which must contain the producer interval and all retained stage work.
 
 ```sh
-pnpm exec tsx src/cli/audit-readiness-corpus.ts measure \
+tools/harvey-tsx src/cli/audit-readiness-corpus.ts measure \
   --manifest FROZEN_MANIFEST --manifest-sha256 MANIFEST_DIGEST \
   --observations OBSERVATIONS_JSON --observations-sha256 OBSERVATIONS_DIGEST \
   --out NEW_RESULT
-pnpm exec tsx src/cli/audit-readiness-corpus.ts validate \
+tools/harvey-tsx src/cli/audit-readiness-corpus.ts validate \
   --result RESULT_JSON --manifest-sha256 MANIFEST_DIGEST \
   --observations-sha256 OBSERVATIONS_DIGEST --out NEW_VALIDATED_RESULT
 ```

@@ -21,7 +21,7 @@ not span a seam.
 
 ### Invariant 4 — per-module end-to-end plant-and-assert
 
-`pnpm exec tsx src/cli/validate-conservation.ts` runs the **real** ten-module orchestrator
+`tools/harvey-tsx src/cli/validate-conservation.ts` runs the **real** ten-module orchestrator
 (`runAudit` over `AUDIT_RUNNERS`) against `targets/calibration`, assembles the **real** deliverable
 (`assembleEngagementDocument`, then `validateFindings` — a document that fails the report schema is
 not a deliverable at all), and for each module asks two questions in order:
@@ -73,7 +73,7 @@ the gate fails anyway.
 M2 drives a stood-up two-tenant Supabase stack over HTTP. This gate is offline and does not
 provision one, so `targets/calibration` carries no M2 plant. M2 is therefore listed in `UNEXERCISED`
 with a #1033 reason block — `KIND: empirical`, dated provenance, and the falsifier
-`pnpm exec tsx src/cli/validate-conservation.ts --require M2`, which exits 0 the day M2 delivers
+`tools/harvey-tsx src/cli/validate-conservation.ts --require M2`, which exits 0 the day M2 delivers
 findings from this fixture, i.e. the day the excuse stops being true.
 
 A module in **neither** `CALIBRATION_PLANTS` nor `UNEXERCISED` throws at module load. A gate that

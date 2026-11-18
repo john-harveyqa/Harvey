@@ -12,7 +12,7 @@ is still open — update it here, not there.
 findings REACHED THE DELIVERABLE.** Everything in the #1040/#1045/#1050/#1043/#1061/#1062 class
 lived in that gap: the detector worked, the finding was dropped at a producer→consumer seam, the
 ledger read clean and the run exited 0 with `COVERAGE PASS`. Closed by a second gate alongside this
-one — `pnpm exec tsx src/cli/validate-conservation.ts` runs the real ten-module orchestrator against
+one — `tools/harvey-tsx src/cli/validate-conservation.ts` runs the real ten-module orchestrator against
 `targets/calibration`, assembles the real deliverable, and asserts per module that its **planted**
 finding was both produced by that module's own probe and present in the assembled document. Zero
 findings for a planted defect is a FAIL (zero is legitimate in the field, never on the fixture), and

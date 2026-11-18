@@ -13,7 +13,7 @@ precisely-worded, Harvey-generated statistic published at a stable URL, in the f
 
 **What is built and mergeable now (this PR):** this methodology, the corpus-selection criteria, the
 anonymization + denominator rules, the responsible-disclosure and publish gate, and the aggregation
-harness (`src/corpus-aggregate.ts` + `pnpm exec tsx src/cli/corpus-aggregate.ts`) with tests over
+harness (`src/corpus-aggregate.ts` + `tools/harvey-tsx src/cli/corpus-aggregate.ts`) with tests over
 synthetic inputs.
 
 **What is deliberately NOT done here (operator-gated — see the remainder issue):** choosing and approving
@@ -87,7 +87,7 @@ above are a starting point for that approval, not a pre-approved list.
 Each app is audited with the standard orchestrator and its per-app findings written out:
 
 ```
-pnpm exec tsx src/cli/run-audit.ts <app> --findings-out corpus/<app-anon>.json [--llm --dynamic --artifacts-dir …]
+tools/harvey-tsx src/cli/run-audit.ts <app> --findings-out corpus/<app-anon>.json [--llm --dynamic --artifacts-dir …]
 ```
 
 Every engagement runs all ten modules (the coverage guard applies per app: a tier not in scope records
@@ -99,7 +99,7 @@ audit, not a security-only scanner (`harvey-full-quality-suite-not-security-only
 The per-app findings.json documents are then aggregated:
 
 ```
-pnpm exec tsx src/cli/corpus-aggregate.ts corpus/*.json --out corpus-summary.json --summary-out corpus-summary.md
+tools/harvey-tsx src/cli/corpus-aggregate.ts corpus/*.json --out corpus-summary.json --summary-out corpus-summary.md
 ```
 
 ---

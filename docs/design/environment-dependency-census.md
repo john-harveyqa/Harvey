@@ -127,11 +127,11 @@ Original normalized inventory SHA-256: `7e6922e547ebef70de82aa80f1cf8587f07913a8
 Run from the repository root with the measured generator source. Generation reads committed bytes even in a dirty checkout. Review and commit the input changes before generating a replacement inventory; generation is the owning writer of the JSON artifact.
 
 ```sh
-pnpm_config_verify_deps_before_run=false pnpm exec tsx src/cli/environment-dependency-census.ts --ref 1c07012a173cf4c0c33f06012edeb1ed7deec580 --out /private/tmp/harvey-1906-base-a.json
-pnpm_config_verify_deps_before_run=false pnpm exec tsx src/cli/environment-dependency-census.ts --ref 1c07012a173cf4c0c33f06012edeb1ed7deec580 --out /private/tmp/harvey-1906-base-b.json
+tools/harvey-tsx src/cli/environment-dependency-census.ts --ref 1c07012a173cf4c0c33f06012edeb1ed7deec580 --out /private/tmp/harvey-1906-base-a.json
+tools/harvey-tsx src/cli/environment-dependency-census.ts --ref 1c07012a173cf4c0c33f06012edeb1ed7deec580 --out /private/tmp/harvey-1906-base-b.json
 cmp /private/tmp/harvey-1906-base-a.json /private/tmp/harvey-1906-base-b.json
-pnpm_config_verify_deps_before_run=false pnpm exec tsx src/cli/environment-dependency-census.ts --ref c261a63db72d3b326799b51a44e419216ebc00e7 --out /private/tmp/harvey-1906-publication.json
-pnpm_config_verify_deps_before_run=false pnpm exec tsx src/cli/environment-dependency-census.ts --check
+tools/harvey-tsx src/cli/environment-dependency-census.ts --ref c261a63db72d3b326799b51a44e419216ebc00e7 --out /private/tmp/harvey-1906-publication.json
+tools/harvey-tsx src/cli/environment-dependency-census.ts --check
 pnpm_config_verify_deps_before_run=false pnpm exec vitest run src/environment-dependency-census.test.ts
 ```
 

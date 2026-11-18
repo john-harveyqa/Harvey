@@ -115,7 +115,7 @@ exercise `detectOrm` routing, the Prisma tenant-scope/BOLA detector (#760), M7 F
   snippet corpus. Express/Angular, so it scores generic detectors only, not M1's Supabase-specific tier.
 - **False-positive traps — correct implementations that must stay quiet.** These libraries exist to do tenant
   scoping right; an M1 tenant-scope finding on them is a precision bug, which makes them negatives for
-  `pnpm exec tsx src/cli/validate-precision.ts` (#823):
+  `tools/harvey-tsx src/cli/validate-precision.ts` (#823):
   `zenstackhq/zenstack` (MIT, Prisma access-control layer, 365 tests) ·
   `s1owjke/prisma-rls` (MIT, Prisma RLS client extension, 39 files — cheapest to run) ·
   `Errorname/prisma-multi-tenant` (MIT, stale since 2023, shape still valid).

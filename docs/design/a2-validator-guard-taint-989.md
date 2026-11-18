@@ -197,6 +197,6 @@ python3 census.py
 # 3. category breakdown of the interprocedural remainder:
 python3 interproc_class.py
 # 4. Harvey's own gates:
-pnpm exec tsx src/cli/validate-calibration.ts
-pnpm exec tsx src/cli/validate-source-recall.ts
+tools/harvey-tsx src/cli/validate-calibration.ts
+tools/harvey-tsx src/cli/validate-source-recall.ts
 ```

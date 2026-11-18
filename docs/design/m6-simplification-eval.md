@@ -358,7 +358,7 @@ from a single reviewer pass**.
    "Verdict format" section specifies: one `flag`/`spare` row per packet file, every file listed
    exactly once. An unlisted file is reported loudly as uncompared — it never defaults to
    `spare`, per the repo's silent-omission doctrine.
-3. **Mechanical comparison.** `pnpm exec tsx src/cli/m6-agreement.ts <a.json> <b.json>`
+3. **Mechanical comparison.** `tools/harvey-tsx src/cli/m6-agreement.ts <a.json> <b.json>`
    (`src/m6-agreement.ts`, tested in `m6-agreement.test.ts`) computes agreement — it is never
    eyeballed. The tool refuses passes over different targets and self-comparisons.
 4. **Routing.** Unanimous flags proceed to the existing human triage (§5) as candidate findings.

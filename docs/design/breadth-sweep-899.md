@@ -135,7 +135,7 @@ Six curated corpus targets never stress these; a 15-repo volume sweep does. What
 
 ## Reproducing
 
-Fully reproducible from the pins: `pnpm exec tsx src/cli/breadth-sweep.ts --clones-dir <dir>
+Fully reproducible from the pins: `tools/harvey-tsx src/cli/breadth-sweep.ts --clones-dir <dir>
 --timeout 1200`. The commits in `src/scan/breadth-sweep.ts` are default-branch HEAD as of
 2026-07-24; a re-run at a later HEAD is a different tree and its numbers will differ — that is
 expected for an ungraded snapshot and is exactly why there is no drift gate here.

@@ -1,6 +1,6 @@
 # Audit pass artifacts (#416)
 
-The `#229` orchestrator (`pnpm exec tsx src/cli/run-audit.ts`) derives each module's coverage
+The `#229` orchestrator (`tools/harvey-tsx src/cli/run-audit.ts`) derives each module's coverage
 status from evidence its probe gathered — never from a caller's assertion or a tier flag. But four
 modules do their real work in passes that run *outside* the orchestrator process and leave nothing
 it can observe:
@@ -133,8 +133,8 @@ only ONE pass did (`pnpm record-pass` itself is the generic manual path, not a s
 | Pass | Self-emits its own `<module>.pass.json`? |
 |---|---|
 | M2 dynamic (`pentest.ts` → `dynamic-validate.ts` / `prisma-dynamic.ts`) | **yes** (pre-#1364) |
-| M3 vitals (`pnpm exec tsx src/cli/hotspot-scan.ts --artifacts-dir <dir>`) | **yes** — writes `M3.pass.json` directly, findings + top-K hotspots + which of the three CLI tiers (full/reduced/unranked) produced them |
-| M6 verdict (`pnpm exec tsx src/cli/m6-agreement.ts a.json b.json --target <dir> --artifacts-dir <dir>`) | **yes** — writes `M6.pass.json` from the UNANIMOUS-flag verdicts only (`toM6Findings`, `src/m6-agreement.ts`); a split is never auto-promoted, it still goes to the human adjudicator the agreement report already routes it to |
+| M3 vitals (`tools/harvey-tsx src/cli/hotspot-scan.ts --artifacts-dir <dir>`) | **yes** — writes `M3.pass.json` directly, findings + top-K hotspots + which of the three CLI tiers (full/reduced/unranked) produced them |
+| M6 verdict (`tools/harvey-tsx src/cli/m6-agreement.ts a.json b.json --target <dir> --artifacts-dir <dir>`) | **yes** — writes `M6.pass.json` from the UNANIMOUS-flag verdicts only (`toM6Findings`, `src/m6-agreement.ts`); a split is never auto-promoted, it still goes to the human adjudicator the agreement report already routes it to |
 | M1 live (`pnpm detect-deeper --findings-out <file>`) | no — but no longer needs hand-extraction either: `--findings-out` writes the bare `Finding[]` `record-pass --findings` reads, so recording it is `detect-deeper --findings-out f.json` then `record-pass --module M1 --pass live --findings f.json --out <dir>`, no manual JSON surgery |
 | M1 connected Supabase (`scan.ts --supabase <ref\|local> --migrations <dir> --out f.json`) | no — recorded with `record-pass --module M1 --pass connected --findings f.json --target <dir> --out <artifacts-dir>`; `--out` already writes the bare `Finding[]`, so no hand-extraction. It shares `M1.pass.json` with the semantic and live tiers, which ACCUMULATE rather than overwrite (see "The slot accumulates" above), and recording it leaves the un-run tiers named on M1's row (#1522) |
 | M1 semantic (`/vuln-scan → /triage`) | no — see the recorded reason below |

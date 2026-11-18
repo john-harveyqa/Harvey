@@ -293,7 +293,7 @@ Sequencing rationale: B1–B2 first (highest free-count value, most deterministi
 ## 5. Out-of-scope for the FREE COUNT — currently no mechanical rule, or review-tier only
 
 > **This section is a claim about the world, and claims decay — re-measure before citing it.**
-> Run `pnpm exec tsx src/cli/validate-calibration.ts` and look for the class's corpus id before
+> Run `tools/harvey-tsx src/cli/validate-calibration.ts` and look for the class's corpus id before
 > quoting any bullet below as a reason not to build something. **Three bullets that stood here until
 > 2026-07-31 had been false for over a week** (#1375): cross-tenant RLS `USING (true)`, counter race
 > and unscoped cross-tenant `.update()` all ship review-tier rules, and the section was still

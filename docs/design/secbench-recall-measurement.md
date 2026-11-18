@@ -267,7 +267,7 @@ would have inflated recall by shrinking the denominator, the exact trap #879 war
   honesty of BOTH scorers (an installable/scanned-but-clean entry is a MISS, not dropped).
 
 No `pnpm` script alias was added — the recorded reason was that `package.json` is supervised, which is FALSE (operator ruling 2026-07-27). Invoke via
-`pnpm exec tsx src/cli/validate-secbench.ts`, the same convention as `validate-precision.ts`.
+`tools/harvey-tsx src/cli/validate-secbench.ts`, the same convention as `validate-precision.ts`.
 
 ## Reproduction (exact commands, 2026-07-24)
 
@@ -285,12 +285,12 @@ git -C SecBench.js checkout bc315621913899dcaa7613cd60948514ae63bdfe
 osv-scanner --format json -r <work> > osv-report.json     # exits 1 when vulns are found
 
 # 4. Score (semgrep run live over the clone's class dirs, or pass a precomputed --semgrep-json):
-pnpm exec tsx src/cli/validate-secbench.ts \
+tools/harvey-tsx src/cli/validate-secbench.ts \
     --dir SecBench.js --osv-report osv-report.json --lockfile-tree <work>
 
 # 5. (#946, library-internal source axis) For each entry, ACTUALLY install its target package into
 #    <libtree>/<class>/<slug>/node_modules/<pkg> (a real `npm install`, not --package-lock-only), then:
-pnpm exec tsx src/cli/validate-secbench.ts \
+tools/harvey-tsx src/cli/validate-secbench.ts \
     --dir SecBench.js --osv-report osv-report.json --lockfile-tree <work> \
     --library-source-tree <libtree>
 #    The --library-source-tree pass scans each installed target-package source with the harvey-lib-*

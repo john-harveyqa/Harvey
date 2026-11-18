@@ -1,7 +1,7 @@
 # M6 two-reviewer agreement baselines (#813)
 
 Recorded reviewer-pass verdicts in the packet's "Verdict format" schema, compared by
-`pnpm exec tsx src/cli/m6-agreement.ts <a.json> <b.json>` (protocol:
+`tools/harvey-tsx src/cli/m6-agreement.ts <a.json> <b.json>` (protocol:
 `docs/design/m6-simplification-eval.md` §3.5).
 
 The **current baseline is the 2026-07-23 run5/run6 pair** — the first genuinely-paired

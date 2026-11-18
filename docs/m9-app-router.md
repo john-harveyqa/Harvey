@@ -388,6 +388,6 @@ excluding the two disclosure rows (non-Next SPA, framework unsupported) and the 
 retry/fan-out — scope` note, which are coverage notes, not detections. Falsify by diffing the
 `taxonomy:` strings in `src/detectors/app-router.ts` against the `match:` strings in
 `src/scan/calibration/m9-*.entries.ts`. M9 appears in the per-module
-census (`pnpm exec tsx src/cli/validate-calibration.ts`), not just fixture assertions. Entries carry
+census (`tools/harvey-tsx src/cli/validate-calibration.ts`), not just fixture assertions. Entries carry
 `module: "M9"`; `validate-calibration.ts` scores only the M1 mechanical corpus, so M9 is counted in
 the census and gated by its own suite rather than that gate's headline recall number.
