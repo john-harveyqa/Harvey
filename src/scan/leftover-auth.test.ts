@@ -510,11 +510,11 @@ describe("leftover-auth service-call guard corroboration (GitLab #1805)", () => 
       { path: "src/hop/a.ts", text: 'export * from "./b";\n' },
       { path: "src/hop/b.ts", text: 'export * from "./c";\n' },
       { path: "src/hop/c.ts", text: 'export * from "./d";\n' },
-      { path: "src/hop/d.ts", text: 'export * from "../auth-deep/e";\n' },
-      { path: "src/auth-deep/e.ts", text: "export class DeepGuard { static checkAdmin(req) { return true; } }\n" },
+      { path: "src/hop/d.ts", text: 'export * from "../auth-deep";\n' },
+      { path: "src/auth-deep/index.ts", text: "export class DeepGuard { static checkAdmin(req) { return true; } }\n" },
       { path: "src/near/a.ts", text: 'export * from "./b";\n' },
-      { path: "src/near/b.ts", text: 'export { NearGuard as Guard } from "../auth-near/c";\n' },
-      { path: "src/auth-near/c.ts", text: "export class NearGuard { static checkAdmin(req) { return true; } }\n" },
+      { path: "src/near/b.ts", text: 'export { NearGuard as Guard } from "../auth-near";\n' },
+      { path: "src/auth-near/index.ts", text: "export class NearGuard { static checkAdmin(req) { return true; } }\n" },
     ];
     const check = authModuleCheck(files, collectPathAliases(files));
     const barrel = (name: string, call: string) => classifyLeftoverAuth({ path: PATH, content: `import { ${name} } from "@/src/admin-api/server";\n` + H(`if (!${call}) return;\n${WRITE}`) }, check).find((f) => f.taxonomy === SENSITIVE);
@@ -525,6 +525,52 @@ describe("leftover-auth service-call guard corroboration (GitLab #1805)", () => 
     expect(classifyLeftoverAuth({ path: PATH, content: 'import { Guard } from "@/src/near/a";\n' + H(`if (!Guard.checkAdmin(req)) return;\n${WRITE}`) }, check).some((f) => f.taxonomy === SENSITIVE)).toBe(false);
     // Without the registry's resolver the barrel specifier alone names no auth module.
     expect(row('import { AdminApiAuthService } from "@/src/admin-api/server";\n' + H(`if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n${WRITE}`))).toBeDefined();
+  });
+
+  // MR !260 260-R1-2: the word test reads the module that DEFINES the binding.
+  const routeImporting = (name: string, from: string, call: string) => ({ path: "pages/api/admin/reset.ts", text: `import { ${name} } from "${from}";\n` + H(`if (!${call}) return;\n${WRITE}`) });
+  const flaggedWith = (files: { path: string; text: string }[], stats?: { moduleVisits: number }) => {
+    const check = authModuleCheck(files, collectPathAliases(files), stats);
+    const route = files.find((f) => f.path === "pages/api/admin/reset.ts")!;
+    return classifyLeftoverAuth({ path: route.path, content: route.text }, check).some((f) => f.taxonomy === SENSITIVE);
+  };
+  it("flags a binding a barrel defines itself beside `export * from \"./session\"`, and one defined in a file under a session-named folder", () => {
+    expect(flaggedWith([
+      { path: "src/lib/index.ts", text: 'export const featureFlags = { adminDashboardEnabled: (r) => true };\nexport * from "./session";\n' },
+      { path: "src/lib/session.ts", text: "export function getSession() {}\n" },
+      routeImporting("featureFlags", "../../../src/lib", "featureFlags.adminDashboardEnabled(req)"),
+    ])).toBe(true);
+    expect(flaggedWith([
+      { path: "src/features/session-replay/stats.ts", text: "export const ReplayStats = { adminEnabled: (r) => true };\n" },
+      routeImporting("ReplayStats", "../../../src/features/session-replay/stats", "ReplayStats.adminEnabled(req)"),
+    ])).toBe(true);
+    // `export *` from a module the tree does not hold shows nothing about the name.
+    expect(flaggedWith([
+      { path: "src/lib/index.ts", text: 'export * from "./auth-missing";\n' },
+      routeImporting("Guard", "../../../src/lib", "Guard.requireAdmin(req)"),
+    ])).toBe(true);
+  });
+
+  it("clears a guard an auth module defines, reached through `export *`, an imported name exported again, or a renaming re-export", () => {
+    const authFile = { path: "src/lib/session.ts", text: "export class SessionGuard { static isAdmin(req) { return true; } }\n" };
+    expect(flaggedWith([authFile, { path: "src/lib/index.ts", text: 'export * from "./session";\n' }, routeImporting("SessionGuard", "../../../src/lib", "SessionGuard.isAdmin(req)")])).toBe(false);
+    expect(flaggedWith([authFile, { path: "src/lib/index.ts", text: 'import { SessionGuard } from "./session";\nexport { SessionGuard };\n' }, routeImporting("SessionGuard", "../../../src/lib", "SessionGuard.isAdmin(req)")])).toBe(false);
+    expect(flaggedWith([authFile, { path: "src/lib/index.ts", text: 'export { SessionGuard as Admin } from "./session";\n' }, routeImporting("Admin", "../../../src/lib", "Admin.isAdmin(req)")])).toBe(false);
+  });
+
+  it("answers a repeated question from its cache instead of re-reading the modules", () => {
+    const files = [
+      { path: "src/lib/index.ts", text: 'export * from "./a";\nexport * from "./b";\nexport * from "./session";\n' },
+      { path: "src/lib/a.ts", text: "export const A = 1;\n" },
+      { path: "src/lib/b.ts", text: "export const B = 1;\n" },
+      { path: "src/lib/session.ts", text: "export class SessionGuard { static isAdmin(req) { return true; } }\n" },
+    ];
+    const stats = { moduleVisits: 0 };
+    const check = authModuleCheck(files, collectPathAliases(files), stats);
+    expect(check("pages/api/admin/reset.ts", "../../../src/lib", "SessionGuard")).toBe(true);
+    expect(stats.moduleVisits).toBe(4);
+    for (let i = 0; i < 5; i++) check("pages/api/admin/reset.ts", "../../../src/lib", "SessionGuard");
+    expect(stats.moduleVisits).toBe(4);
   });
 
   // MR !260 260-R1-3: handlers exported through an export list, a destructure or a re-export.

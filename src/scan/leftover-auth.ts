@@ -70,40 +70,115 @@ const MAX_MODULE_VISITS = 32;
 /** Is the binding `importedName` that `fromPath` imports from `specifier` defined by an authentication module? */
 type AuthModuleCheck = (fromPath: string, specifier: string, importedName: string) => boolean;
 
-function namesAuthModule(specifier: string): boolean {
-  return specifier
+function namesAuthModule(identity: string): boolean {
+  return identity
     .split(/[^A-Za-z0-9]+/)
     .flatMap((part) => part.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(" "))
     .some((word) => AUTH_MODULE_WORD.has(word));
 }
 
-const specifierOnly: AuthModuleCheck = (_fromPath, specifier) => namesAuthModule(specifier);
+// GitLab !260 260-R1-2: the auth-word test reads the module that DEFINES the binding, never a folder
+// further up its path or a barrel that merely passes names on. That is a bare package's own name
+// (`next-auth`, `@auth/core`), or a local module's file name, or its folder when the file is an index.
+const isBarePackage = (spec: string): boolean => !/^(?:\.|\/|@\/|~\/|#)/.test(spec);
 
-// The registry's check: the specifier, else the file it resolves to in the scanned tree, else a
-// re-export of the same binding from that file (`export { X } from`, `export *`), at most
-// MAX_REEXPORT_HOPS deep and MAX_MODULE_VISITS files per question.
-export function authModuleCheck(files: readonly SourceInput[], aliases: PathAlias[]): AuthModuleCheck {
+function moduleIdentity(specOrPath: string): string {
+  if (isBarePackage(specOrPath) && !/\.[cm]?[jt]sx?$/.test(specOrPath)) {
+    const parts = specOrPath.split("/");
+    return (specOrPath.startsWith("@") ? parts.slice(0, 2) : parts.slice(0, 1)).join("/");
+  }
+  const segments = specOrPath.replace(/\.[cm]?[jt]sx?$/, "").split("/").filter((seg) => seg !== "" && seg !== "." && seg !== "..");
+  const last = segments.pop() ?? "";
+  return last === "index" ? (segments.pop() ?? "") : last;
+}
+
+// Without the scanned tree (a direct classifyLeftoverAuth caller) the specifier is the only evidence
+// of the defining module, so it is read the same way: its package name, file name or index folder.
+const specifierOnly: AuthModuleCheck = (_fromPath, specifier) => namesAuthModule(moduleIdentity(specifier));
+
+const exportedModifier = (node: ts.Node): boolean => isExported(node);
+
+// Names this module declares at top level (exported or not), and the import binding behind a name.
+function topLevelDeclares(sf: ts.SourceFile, name: string): boolean {
+  for (const stmt of sf.statements) {
+    if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt) || ts.isModuleDeclaration(stmt)) && stmt.name?.getText(sf) === name) return true;
+    if (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)) return true;
+    if (ts.isImportDeclaration(stmt) && importBindings(sf).has(name)) return true;
+  }
+  return false;
+}
+
+// Does this module itself define the export `name` (not re-export it from elsewhere)?
+function definesExport(sf: ts.SourceFile, name: string): boolean {
+  for (const stmt of sf.statements) {
+    if (name === "default" && ts.isExportAssignment(stmt) && !stmt.isExportEquals) return true;
+    if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) && exportedModifier(stmt)) {
+      if (name === "default" ? isDefault(stmt) : stmt.name?.text === name && !isDefault(stmt)) return true;
+    }
+    if (ts.isVariableStatement(stmt) && exportedModifier(stmt) && stmt.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)) return true;
+    if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier === undefined && stmt.exportClause !== undefined && ts.isNamedExports(stmt.exportClause)) {
+      const el = stmt.exportClause.elements.find((e) => e.name.text === name);
+      const local = el === undefined ? undefined : (el.propertyName ?? el.name).text;
+      if (local !== undefined && !importBindings(sf).has(local) && topLevelDeclares(sf, local)) return true;
+    }
+  }
+  return false;
+}
+
+/** Counts module files read by an authModuleCheck, so a test can pin the lookup work without timing it. */
+interface AuthModuleStats {
+  moduleVisits: number;
+}
+
+// The registry's check, through the scanned tree: resolve the import; at a file that defines the
+// binding, read that file's identity; otherwise follow the binding's own re-export (`export { X }
+// from`, an imported name exported again) and `export *` only when the file does not declare the
+// name itself, at most MAX_REEXPORT_HOPS deep and MAX_MODULE_VISITS files per question. An import
+// that resolves to no file in the tree is read by its specifier's identity, except through `export
+// *`, where nothing shows that module exports the name. Answers are cached per (file, specifier, name).
+export function authModuleCheck(files: readonly SourceInput[], aliases: PathAlias[], stats?: AuthModuleStats): AuthModuleCheck {
   const texts = new Map(files.map((f) => [f.path, f.text]));
   const paths = new Set(texts.keys());
+  const cache = new Map<string, boolean>();
   return (fromPath, specifier, importedName) => {
-    const visited = new Set<string>();
-    const follow = (from: string, spec: string, name: string, hops: number): boolean => {
-      if (namesAuthModule(spec)) return true;
-      const resolved = resolveImport(from, spec, paths, aliases);
-      if (resolved === undefined || visited.has(`${resolved}\0${name}`) || visited.size >= MAX_MODULE_VISITS) return false;
-      visited.add(`${resolved}\0${name}`);
-      if (namesAuthModule(resolved)) return true;
-      if (hops >= MAX_REEXPORT_HOPS) return false;
-      for (const stmt of parse(resolved, texts.get(resolved) ?? "").statements) {
-        if (!ts.isExportDeclaration(stmt) || stmt.moduleSpecifier === undefined || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
-        const clause = stmt.exportClause;
-        const element = clause !== undefined && ts.isNamedExports(clause) ? clause.elements.find((e) => e.name.text === name) : undefined;
-        const next = clause === undefined ? name : element !== undefined ? (element.propertyName ?? element.name).text : undefined;
-        if (next !== undefined && follow(resolved, stmt.moduleSpecifier.text, next, hops + 1)) return true;
-      }
-      return false;
+    let visits = 0;
+    const inProgress = new Set<string>();
+    const follow = (from: string, spec: string, name: string, hops: number, viaStar: boolean): boolean => {
+      const key = `${from}\0${spec}\0${name}\0${viaStar ? "*" : ""}`;
+      const cached = cache.get(key);
+      if (cached !== undefined) return cached;
+      if (inProgress.has(key)) return false;
+      inProgress.add(key);
+      const answer = ((): boolean => {
+        const resolved = resolveImport(from, spec, paths, aliases);
+        if (resolved === undefined) return !viaStar && namesAuthModule(moduleIdentity(spec));
+        if (visits >= MAX_MODULE_VISITS) return false;
+        visits++;
+        if (stats) stats.moduleVisits++;
+        if (name === "*") return namesAuthModule(moduleIdentity(resolved));
+        const sf = parse(resolved, texts.get(resolved) ?? "");
+        if (definesExport(sf, name)) return namesAuthModule(moduleIdentity(resolved));
+        if (hops >= MAX_REEXPORT_HOPS) return false;
+        const imports = importBindings(sf);
+        for (const stmt of sf.statements) {
+          if (!ts.isExportDeclaration(stmt) || stmt.isTypeOnly) continue;
+          const clause = stmt.exportClause;
+          const element = clause !== undefined && ts.isNamedExports(clause) ? clause.elements.find((e) => e.name.text === name) : undefined;
+          if (stmt.moduleSpecifier === undefined || !ts.isStringLiteral(stmt.moduleSpecifier)) {
+            const imported = element === undefined ? undefined : imports.get((element.propertyName ?? element.name).text);
+            if (imported !== undefined && follow(resolved, imported.specifier, imported.importedName, hops + 1, false)) return true;
+            continue;
+          }
+          if (element !== undefined && follow(resolved, stmt.moduleSpecifier.text, (element.propertyName ?? element.name).text, hops + 1, false)) return true;
+          if (clause === undefined && !topLevelDeclares(sf, name) && follow(resolved, stmt.moduleSpecifier.text, name, hops + 1, true)) return true;
+        }
+        return false;
+      })();
+      inProgress.delete(key);
+      cache.set(key, answer);
+      return answer;
     };
-    return follow(fromPath, specifier, importedName, 0);
+    return follow(fromPath, specifier, importedName, 0, false);
   };
 }
 
