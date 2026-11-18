@@ -34,7 +34,7 @@ interface EnvTracker {
 const origin = (url: URL): string => `${url.protocol}//${url.host}`;
 
 // Epic publishing, finding filing and fix-verify write-back share this env contract (GitLab #1826), so
-// each tracker's variables are read in one place and the CLIs cannot drift apart. The caller supplies
+// each tracker's variables are read in one place and the two CLIs stay in step. The caller supplies
 // requireEnv, so each CLI keeps its own "omit --confirm to preview" message.
 export function resolveTrackerFromEnv(kind: string, requireEnv: (name: string) => string): EnvTracker {
   switch (kind) {

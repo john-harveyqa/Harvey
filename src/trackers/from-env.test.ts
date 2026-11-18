@@ -1,7 +1,8 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readNamesSafe } from "../fs-walk.js";
 import { GitHubTracker } from "./github.js";
 import { GitLabTracker } from "./gitlab.js";
 import { checkTrackerEndpoint, resolveTrackerFromEnv, TRACKER_KINDS, trackerFromEnv } from "./from-env.js";
@@ -112,7 +113,7 @@ describe("every tracker adapter is reachable from a documented kind (GitLab #182
 
   it("the adapter classes and the kinds the factory builds are the same set", () => {
     const declared = new Set<string>();
-    for (const file of readdirSync(TRACKERS_DIR).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))) {
+    for (const file of readNamesSafe(TRACKERS_DIR).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))) {
       for (const [, abstract, name, list] of readFileSync(join(TRACKERS_DIR, file), "utf8").matchAll(ADAPTER)) {
         if (!abstract && /\b(Tracker|TicketWriteback)\b/.test(list!)) declared.add(name!);
       }
