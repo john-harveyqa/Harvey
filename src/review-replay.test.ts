@@ -16,7 +16,7 @@ describe("the committed case set (GitLab #1923 criterion 1)", () => {
 
   it("starts from the recorded escapes and the verifier's cited #1407 class, with at least three clean negatives", () => {
     const positives = set.cases.filter((c) => c.kind === "positive");
-    expect(positives.map((c) => c.issue).sort((a, b) => a - b)).toEqual([807, 1711, 1856, 1857, 1938]);
+    expect(positives.map((c) => c.issue).sort((a, b) => a - b)).toEqual([807, 1711, 1856, 1857, 1928, 1933, 1934, 1936, 1938]);
     expect(set.cases.filter((c) => c.kind === "negative").length).toBeGreaterThanOrEqual(3);
     for (const reviewer of Object.keys(REVIEWERS)) expect(positives.some((c) => c.reviewer === reviewer), reviewer).toBe(true);
   });
@@ -173,6 +173,13 @@ describe("off-schema verdicts are errors, never clean or missed (247-R1-1)", () 
 });
 
 describe("the reviewer's agent definition and brief", () => {
+  it("carries the same workspace rule in every reviewer profile: a real frozen install, never a node_modules symlink to the primary checkout (GitLab #1941)", () => {
+    const sentence = "In a scratch clone, run a real `pnpm install --frozen-lockfile` before any `pnpm exec`. Never symlink `node_modules` to the primary checkout: pnpm then tries to purge the primary checkout's modules directory, and on 2026-11-05 only `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` stopped it.";
+    for (const profile of Object.values(REVIEWERS)) {
+      expect(readFileSync(join(ROOT, ".claude", "agents", `${profile}.md`), "utf8"), profile).toContain(`## Workspace\n\n${sentence}\n`);
+    }
+  });
+
   it("takes model, tools and body from each committed profile", () => {
     for (const profile of Object.values(REVIEWERS)) {
       const d = agentDefinition(readFileSync(join(ROOT, ".claude", "agents", `${profile}.md`), "utf8"));
@@ -200,9 +207,9 @@ describe("the reviewer's agent definition and brief", () => {
 describe("citations: a profile that describes a case", () => {
   const committedProfiles = Object.fromEntries(Object.values(REVIEWERS).map((p) => [`${p}.md`, readFileSync(join(ROOT, ".claude", "agents", `${p}.md`), "utf8")]));
 
-  it("flags every seed positive the committed profiles describe, and no negative", () => {
+  it("flags each positive the committed profiles describe (1936 and 1928 by class; 1933 and 1934 are not described), and no negative", () => {
     const cited = Object.fromEntries(set.cases.map((c) => [c.id, citations(c, committedProfiles).length > 0]));
-    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1723-capture-path-excerpt": false, "1938-tracer-node-options": true });
+    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1723-capture-path-excerpt": false, "1938-tracer-node-options": true, "1933-diff-header-tab": false, "1934-trigger-redaction-alias": false, "1936-verdict-criteria-no-thread": true, "1928-escape-rate-cli-untested-infra-window": true });
   });
 
   it("matches the head sha, #issue as a whole number, and citedAs phrases", () => {

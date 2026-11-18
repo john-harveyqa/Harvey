@@ -122,6 +122,14 @@ describe("infrastructure failures", () => {
     expect(computeRed([row(2, "2026-11-01T01:00:00Z", []), ok], d("2026-11-01T00:00:00Z"), d("2026-11-02T00:00:00Z"), NOW).hours).toBeCloseTo(4, 5);
   });
 
+  it("lists an infra-only failure only when it finished inside the window, not in the lookback before it (GitLab #1928)", () => {
+    const infra = (id: number, at: string): PipelineRow => ({ id, ref: "main", source: "push", status: "failed", created_at: at, updated_at: at, failure_reasons: ["runner_system_failure"] });
+    const rows = [infra(1, "2026-11-01T11:59:59Z"), infra(2, "2026-11-01T12:00:00Z"), infra(3, "2026-11-02T00:00:00Z"), infra(4, "2026-11-02T00:00:01Z")];
+    const red = computeRed(rows, d("2026-11-01T12:00:00Z"), d("2026-11-02T00:00:00Z"), NOW);
+    expect(red.infraFailures.map((f) => f.id)).toEqual([2, 3]);
+    expect(red.pushPipelines).toBe(4);
+  });
+
   it("prefers finished_at over updated_at for an interval boundary", () => {
     const rows = withReasons(infraWindow).map((r) => (r.id === 3033050216 ? { ...r, finished_at: details["3033050216"]?.finished_at ?? null } : r));
     expect(computeRed(rows, win[0], win[1], NOW).intervals[0]?.start).toBe("2026-11-05T17:28:28.761Z");

@@ -107,6 +107,10 @@ Strict JSON only:
 - `confirm_results` is filled only in confirm mode; `findings` is then empty.
 - `not_examined` is required, and empty only when it is true. Silence about a skipped file reads as "reviewed".
 
+## Workspace
+
+In a scratch clone, run a real `pnpm install --frozen-lockfile` before any `pnpm exec`. Never symlink `node_modules` to the primary checkout: pnpm then tries to purge the primary checkout's modules directory, and on 2026-11-05 only `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` stopped it.
+
 ## Efficiency
 
 Prefer `git grep`, `git show <sha>:<path>`, and running one test file over broad exploration. Do NOT run `pnpm verify` or the full suite: CI does. Keep at most one test process running at a time; the host is a 16 GB machine shared with CI VMs and other agents. Never end your turn waiting on anything. Nobody resumes you.

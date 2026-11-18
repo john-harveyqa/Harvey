@@ -28,6 +28,30 @@ describe("parseVerdict", () => {
     expect(parseVerdict(verifierVerdict).map((x) => x.id)).toEqual(v.map((x) => x.id));
     expect(v[0]!.id).not.toBe(v[1]!.id);
   });
+  it("posts one thread per partial or unmet criterion even when blocking_concerns is empty (GitLab #1936)", () => {
+    const verdict = (evidence: string) => ({ mr: 247, issues: [{ number: 1923, criteria: [{ index: 1, verdict: "met", evidence: "ok" }, { index: 2, verdict: "unmet", evidence }, { index: 3, verdict: "partial", evidence: "half" }] }], blocking_concerns: [] });
+    const f = parseVerdict(verdict("no test"));
+    expect(f.map((x) => x.title)).toEqual(["Criterion #1923.2 is unmet", "Criterion #1923.3 is partial"]);
+    expect(f[0]!.id).toMatch(/^247-C-[0-9a-f]{8}$/);
+    expect(f[0]!.body).toContain("no test");
+    expect(parseVerdict(verdict("reworded evidence")).map((x) => x.id)).toEqual(f.map((x) => x.id));
+  });
+  it("does not duplicate a criterion that a blocking concern restates", () => {
+    const issues = [{ number: 1923, criteria: [{ index: 2, verdict: "unmet", evidence: "e" }] }];
+    expect(parseVerdict({ mr: 5, issues, blocking_concerns: ["#1923.2 has no failing test"] })).toHaveLength(1);
+    expect(parseVerdict({ mr: 5, issues, blocking_concerns: ["criterion 2: no failing test"] })).toHaveLength(1);
+    expect(parseVerdict({ mr: 5, issues, blocking_concerns: ["criterion 3: another matter"] })).toHaveLength(2);
+    const two = [...issues, { number: 1924, criteria: [{ index: 2, verdict: "unmet", evidence: "e" }] }];
+    expect(parseVerdict({ mr: 5, issues: two, blocking_concerns: ["#1923.2 has no failing test"] })).toHaveLength(2);
+    expect(parseVerdict({ mr: 5, issues: two, blocking_concerns: ["criterion 2: ambiguous across issues"] })).toHaveLength(3);
+  });
+  it("matches a restating #issue.index as a whole token: #1923.12 does not restate criterion 1, #11923.2 does not restate #1923.2 (251-R1-1)", () => {
+    const crit = (index: number) => ({ index, verdict: "unmet", evidence: "e" });
+    const twelve = parseVerdict({ mr: 5, issues: [{ number: 1923, criteria: [crit(1), crit(12)] }], blocking_concerns: ["#1923.12 has no failing test"] });
+    expect(twelve).toHaveLength(2);
+    expect(twelve.map((f) => f.title)).toContain("Criterion #1923.1 is unmet");
+    expect(parseVerdict({ mr: 5, issues: [{ number: 1923, criteria: [crit(2)] }], blocking_concerns: ["#11923.2 has no failing test"] })).toHaveLength(2);
+  });
   it("refuses a finding with no stable id rather than posting an unkeyed thread", () => {
     expect(() => parseVerdict({ mr: 1, findings: [{ class: "x", why: "y", severity: "important" }] })).toThrow(/stable id/);
   });
