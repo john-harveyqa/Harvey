@@ -372,6 +372,37 @@
       ],
       "provenance": "src/cli/escape-rate.ts arrived in 8771f3ecc and the infra list in fe49807c2, both commits of !244; 09a747f1f is the branch head as merged (0d6140db0), a rebase of the verified 47705c5a9 (not an ancestor of main). GitLab #1928 records both, found by the !244 acceptance verifier, so its trace names the acceptance verifier. This case is scored under the defect reviewer: --escapes matches a case by the recording issue, and an acceptance case verifies that issue's own criteria, so it cannot replay #1922's criteria for an escape recorded on #1928. The defect profile cites the #1407 class, so a catch is marked cited.",
       "baseline": null
+    },
+    {
+      "id": "1965-helper-presence-clears-on-data-access-name",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 179,
+      "issue": 1965,
+      "base": "6c5dd0b24473a21706e79cfa20b313fe93ee4f77",
+      "head": "0d5d61cd7263b70c3cf5916dc257c154751b903f",
+      "expected": [
+        {
+          "file": "src/scan/mw-sole-authz.ts",
+          "lines": [
+            132,
+            135
+          ],
+          "class": "HELPER_AUTH is a text match on a helper's body that includes data-access names (\\bgetUser\\b, \\bgetSession\\b, \\bgetCurrentUser\\b), so a helper that calls an app's row-reading getUser(email) and can throw clears a gated route as self-authenticated, with no by-name disclosure, while the route's own inline code judges the same name by its body (GitLab #1965)"
+        },
+        {
+          "file": "src/scan/mw-sole-authz.ts",
+          "lines": [
+            1951,
+            1951
+          ],
+          "class": "helperAuth credits a helper on HELPER_AUTH.test of its stripped body text, the presence rule #1701 removed from the route's own code, so routeAuthenticates clears a route through a local handlePOST whose only 'check' is a data read (GitLab #1965)"
+        }
+      ],
+      "known": [],
+      "citedAs": [],
+      "provenance": "!179 (GitLab #1701) split route clearing: the route's own code became a structural check (checksInline, BindingReader: 'a data-access getUser(id) is not a session read'), but helpers kept the GitHub-era #1439 presence-plus-deny text match, added as HELPER_AUTH in dd53217d8 and extended in 0d5d61cd7, both commits of !179; 0d5d61cd7 is !179's branch head as merged (3bcd043b7, first parent 6c5dd0b24). Found by the #1788 executor on 2026-11-18 and reproduced on the #1788 branch head (~/.cache/claude-raw-logs/Harvey/2026-11-18-m1-1788-helper-presence-repro.log: a gated route whose local helper calls an imported row-reading getUser and throws is cleared; renaming the import to findUser emits a row), and on the corpus (boxyhq pages/api/auth/join.ts and forgot-password.ts cleared through handlePOST's getUser({ email })). The defect profile does not cite #1439, the presence rule, HELPER_AUTH or this issue.",
+      "baseline": null
     }
   ]
 }
