@@ -2135,18 +2135,39 @@ function isRawCredential(expr: ts.Expression, bound: ReadonlyMap<string, string>
   return undefined;
 }
 
-// Names bound, in source order, from a raw credential read: `const token = (await cookies()).get("session")?.value`.
-function rawCredentialBindings(sf: ts.SourceFile): Map<string, string> {
-  const bound = new Map<string, string>();
-  const visit = (node: ts.Node) => {
-    if (ts.isVariableDeclaration(node) && node.initializer && ts.isIdentifier(node.name)) {
-      const hit = isRawCredential(node.initializer, bound);
-      if (hit) bound.set(node.name.text, hit);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
+// Names bound from a raw credential read, as they stand at `at`: `const token = (await cookies()).get("session")?.value`.
+// Bindings are scoped like the code is. Module-level bindings reach every function; each enclosing function,
+// outermost first, then replaces them: a parameter of the same name shadows the outer binding, a local that
+// is NOT a credential read of the same name shadows it too, and a binding in a sibling function never
+// carries over (255-R1-1: `const auth = await requireUser()` in one function was reported because another
+// function bound `auth` from a cookie). Within a scope, declarations are read in source order and a block
+// inside a function counts as the function's scope, which can only widen what is called raw there.
+function rawCredentialBindingsAt(at: ts.Node, sf: ts.SourceFile): Map<string, string> {
+  const enclosing: ts.Node[] = [];
+  for (let cur: ts.Node | undefined = at.parent; cur; cur = cur.parent) if (ts.isFunctionLike(cur)) enclosing.push(cur);
+  const scopes = [sf, ...enclosing.reverse()];
+  let bound = new Map<string, string>();
+  for (const scope of scopes) {
+    bound = new Map(bound);
+    if (scope !== sf) for (const p of (scope as ts.SignatureDeclarationBase).parameters ?? []) bindingNamesOf(p.name).forEach((n) => bound.delete(n));
+    const visit = (node: ts.Node) => {
+      if (node !== scope && ts.isFunctionLike(node)) return;
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+        const hit = node.initializer ? isRawCredential(node.initializer, bound) : undefined;
+        if (hit) bound.set(node.name.text, hit);
+        else bound.delete(node.name.text);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(scope);
+  }
   return bound;
+}
+
+function bindingNamesOf(name: ts.BindingName): string[] {
+  const names = new Set<string>();
+  bindingNames(name, names);
+  return [...names];
 }
 
 function rawCredentialKeyFinding(nextId: NextId, path: string, sf: ts.SourceFile, node: ts.Node, read: string, where: string): Finding {
@@ -2172,9 +2193,8 @@ function detectCrossUserCacheBleed(sources: Map<string, ts.SourceFile>, nextId: 
 
   for (const [path, sf] of sources) {
     if (isAppRouterClientSource(sf)) continue;
-    const credentials = rawCredentialBindings(sf);
-
     for (const call of unstableCacheCalls(sf)) {
+      const credentials = rawCredentialBindingsAt(call, sf);
       const keyParts = call.arguments[1];
       for (const part of keyParts && ts.isArrayLiteralExpression(keyParts) ? keyParts.elements : []) {
         const read = isRawCredential(part, credentials);
@@ -2235,10 +2255,11 @@ function detectCrossUserCacheBleed(sources: Map<string, ts.SourceFile>, nextId: 
     }
 
     // A `"use cache"` function is keyed on its ARGUMENTS, so a raw credential passed to it is the key.
-    if (credentials.size > 0) {
-      const cachedNames = new Set(useCacheScopes(sf).flatMap((scope) => cachedFunctionNames(scope, sf)));
+    const cachedNames = new Set(useCacheScopes(sf).flatMap((scope) => cachedFunctionNames(scope, sf)));
+    if (cachedNames.size > 0) {
       const visitCalls = (node: ts.Node) => {
         if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && cachedNames.has(node.expression.text)) {
+          const credentials = rawCredentialBindingsAt(node, sf);
           for (const arg of node.arguments) {
             const read = isRawCredential(arg, credentials);
             if (!read) continue;

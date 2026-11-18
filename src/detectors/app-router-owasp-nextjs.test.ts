@@ -123,6 +123,37 @@ describe("#1884 raw cookie or bearer credential as a cache key", () => {
     expect(titled(cached(`export async function c() {\n  const token = (await cookies()).get("session")?.value ?? "";\n  const userId = verifySession(token).userId;\n  return unstable_cache(async () => load(), ["orders", userId, hash(token)], {})();\n}`), RAW)).toEqual([]);
     expect(titled(cached(`async function load(t: string) {\n  "use cache";\n  return fetchOrders(t);\n}\nexport async function page() {\n  const token = (await cookies()).get("session")?.value ?? "";\n  return load(verifySession(token).userId);\n}`), RAW)).toEqual([]);
   });
+
+  // 255-R1-1: bindings are scoped like the code. A name bound from a cookie in one function must not make a
+  // same-named verified value in a sibling function read as a raw credential.
+  it("keeps a credential binding inside its own function: a sibling's verified key of the same name is silent", () => {
+    const collide = cached(
+      `export async function readTheme() {\n  const auth = (await cookies()).get("sid")?.value;\n  return auth ? "dark" : "light";\n}\nexport async function invoices() {\n  const auth = await requireUser();\n  return unstable_cache(async () => load(auth.id), ["invoices", auth.id])();\n}`,
+    );
+    expect(titled(collide, RAW)).toEqual([]);
+    const cachedCall = cached(
+      `async function load(t: string) {\n  "use cache";\n  return fetchOrders(t);\n}\nexport async function readTheme() {\n  const token = (await cookies()).get("session")?.value;\n  return token ? "dark" : "light";\n}\nexport async function page() {\n  const token = await getSession();\n  return load(token.userId);\n}`,
+    );
+    expect(titled(cachedCall, RAW)).toEqual([]);
+  });
+
+  it("still reports the raw read when the same function binds and keys on it, beside a verified sibling of the same name", () => {
+    const both = cached(
+      `export async function invoices() {\n  const auth = await requireUser();\n  return unstable_cache(async () => load(auth.id), ["invoices", auth.id])();\n}\nexport async function orders() {\n  const auth = (await cookies()).get("sid")?.value;\n  return unstable_cache(async () => load(auth), ["orders", auth])();\n}`,
+    );
+    const hits = titled(both, RAW);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.location).toBe("lib/data.ts:9");
+  });
+
+  it("lets a module-level credential read reach a function, and lets a parameter or a verified local of the same name shadow it", () => {
+    const head = `const auth = headers().get("authorization");\n`;
+    expect(titled(cached(`${head}export async function a() {\n  return unstable_cache(async () => load(), ["x", auth])();\n}`), RAW)).toHaveLength(1);
+    expect(titled(cached(`${head}export async function b(auth: string) {\n  return unstable_cache(async () => load(), ["x", auth])();\n}`), RAW)).toEqual([]);
+    expect(titled(cached(`${head}export async function c() {\n  const auth = await requireUser();\n  return unstable_cache(async () => load(auth.id), ["x", auth.id])();\n}`), RAW)).toEqual([]);
+    const nested = cached(`export async function d() {\n  const token = (await cookies()).get("session")?.value;\n  const inner = () => unstable_cache(async () => load(), ["x", token])();\n  return inner();\n}`);
+    expect(titled(nested, RAW)).toHaveLength(1);
+  });
 });
 
 describe("#1885/#1888 whole row returned by getServerSideProps, getStaticProps or a Server Action", () => {
