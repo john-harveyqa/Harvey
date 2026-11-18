@@ -49,7 +49,6 @@ const AUDITED: Record<string, string> = {
   "src/scan/supabase-drift.ts|checkMigrationDrift#1": "a key Harvey itself serialized with JSON.stringify",
   "src/scan/supabase-drift.ts|checkMigrationDrift#2": "a key Harvey itself serialized with JSON.stringify",
   "src/scan/supabase-drift.ts|readDriftPassEvidence#1": "Harvey's own pass-evidence artifact directory, not target input",
-  "src/scan/supabase.ts|probeExposedSchemas#1": "KNOWN GAP, GitLab #1780: the live connected-tier PostgREST probe response body (not a repository file) throws on HTML; delete this entry when #1780 lands",
 };
 
 const ENCLOSING_FALLBACK = "<module>";

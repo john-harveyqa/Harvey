@@ -603,6 +603,59 @@ describe("runSupabaseScan", () => {
       const probe = await probeExposedSchemas("http://127.0.0.1:54321/rest/v1", fetchImpl);
       expect(probe).toEqual({ unavailable: expect.stringContaining("without a PGRST106 schema hint") });
     });
+
+    // GitLab #1780: a REST surface that answers with something other than JSON (a proxy's HTML error
+    // page, an empty body, a reply cut off mid-stream) used to throw a SyntaxError out of the probe and
+    // so out of the whole local scan. It is the same "no allow-list read" outcome as the other arms.
+    const canary = "HARVEY-1780-CANARY";
+    const bodies: [string, string, string | undefined, string][] = [
+      ["an HTML page", `<html><body>502 Bad Gateway ${canary}</body></html>`, "text/html; charset=utf-8", "not valid JSON"],
+      ["an empty body", "", undefined, "an empty response body"],
+      ["a truncated JSON body", `{"code":"PGRST106","hint":"Only the following schemas are exposed: ${canary}`, "application/json", "not valid JSON"],
+    ];
+    it.each(bodies)("reports unavailable, naming the body without quoting it, for %s", async (_label, body, contentType, named) => {
+      const fetchImpl = vi.fn(async () => new Response(body === "" ? null : body, { status: 502, headers: contentType ? { "content-type": contentType } : {} })) as unknown as typeof fetch;
+      const probe = await probeExposedSchemas("http://127.0.0.1:54321/rest/v1", fetchImpl);
+      expect(probe).toEqual({ unavailable: expect.stringContaining(named) });
+      const reason = (probe as { unavailable: string }).unavailable;
+      expect(reason).toContain(`HTTP 502, ${contentType ? `content type ${contentType.split(";")[0]}` : "no content type"}, ${Buffer.byteLength(body)} bytes`);
+      expect(reason).not.toContain(canary);
+    });
+
+    // JSON.parse("null") succeeds and the old `.hint` read on its result threw a TypeError.
+    it.each([["null", "null"], ["a list", "[1,2]"], ["a number", "42"], ["a non-string hint", JSON.stringify({ hint: ["Only the following schemas are exposed: public"] })]])(
+      "reports unavailable for valid JSON of the wrong shape: %s", async (_label, body) => {
+        const fetchImpl = vi.fn(async () => new Response(body, { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+        const probe = await probeExposedSchemas("http://127.0.0.1:54321/rest/v1", fetchImpl);
+        expect(probe).toEqual({ unavailable: expect.stringContaining("without a PGRST106 schema hint") });
+      });
+
+    // The no-hint arm used to append the first 200 characters of the body; a content type is a header
+    // the target chooses, so only a plain MIME token is repeated.
+    it("does not repeat target text from a JSON body or a malformed content type", async () => {
+      const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ message: canary }), { status: 404, headers: { "content-type": `text/${canary} x` } })) as unknown as typeof fetch;
+      const probe = await probeExposedSchemas("http://127.0.0.1:54321/rest/v1", fetchImpl);
+      expect(probe).toEqual({ unavailable: expect.stringContaining("an unrecognised content type") });
+      expect((probe as { unavailable: string }).unavailable).not.toContain(canary);
+    });
+  });
+
+  // GitLab #1780, followed to the deliverable: the unavailable reason is what SB-SCOPE-00 carries to
+  // the client, so a non-JSON REST reply must produce the full 3-omission row with that reason, not an
+  // exception that ends the scan with no row at all.
+  it("carries a non-JSON REST probe reply to SB-SCOPE-00 in the rendered report", async () => {
+    const fetchImpl = vi.fn(async () => new Response("<html>gateway error</html>", { status: 502, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+    const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), restUrl: "http://127.0.0.1:54321/rest/v1", fetchImpl });
+    const row = findings.find((f) => f.id === "SB-SCOPE-00")!;
+    expect(row.title).toContain("3 Supabase project-config checks");
+    expect(row.evidence).toContain("not valid JSON");
+    expect(row.evidence).not.toContain("gateway error");
+
+    const doc = { meta: RENDER_META, findings } as FindingsDocument;
+    const html = buildHtml(doc);
+    expect(renderFidelityBreaches(doc, html)).toEqual([]);
+    expect(html).toContain(esc("its REST probe could not read a schema allow-list (http://127.0.0.1:54321/rest/v1 answered with a response body that is not valid JSON"));
+    expect(html).toContain(esc("HTTP 502, content type text/html, 26 bytes"));
   });
 
   // #1264. A lint the parser could not split back into its 10 columns is missing from the advisor

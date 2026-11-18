@@ -253,16 +253,39 @@ export function parseExposedSchemas(config: PostgrestConfig): string[] {
 const REST_PROBE_SCHEMA = "harvey_probe_no_such_schema";
 const PGRST_SCHEMA_HINT = /Only the following schemas are exposed:\s*(.+)$/;
 
+// GitLab #1780 — the response body and its headers are the target's content and can carry anything,
+// and the unavailable reason is printed into SB-SCOPE-00's client-facing evidence. So a reason
+// describes the response by facts Harvey measured (status, a content type only when it is a plain
+// MIME token, byte length) and never quotes the body.
+const MIME_TOKEN = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/i;
+
+function responseFacts(status: number, contentType: string | null, body: string): string {
+  const mime = contentType?.split(";")[0]?.trim() ?? "";
+  const type = mime === "" ? "no content type" : MIME_TOKEN.test(mime) ? `content type ${mime}` : "an unrecognised content type";
+  return `HTTP ${status}, ${type}, ${Buffer.byteLength(body, "utf8")} bytes`;
+}
+
 export async function probeExposedSchemas(restUrl: string, fetchImpl: typeof fetch = fetch): Promise<{ schemas: string[] } | { unavailable: string }> {
   let body: string;
+  let facts: string;
   try {
     const res = await fetchImpl(`${restUrl.replace(/\/$/, "")}/${REST_PROBE_SCHEMA}_table`, { headers: { "Accept-Profile": REST_PROBE_SCHEMA } });
     body = await res.text();
+    facts = responseFacts(res.status, res.headers.get("content-type"), body);
   } catch (e) {
     return { unavailable: `no REST surface at ${restUrl} (${e instanceof Error ? e.message : String(e)})` };
   }
-  const hint = PGRST_SCHEMA_HINT.exec((JSON.parse(body) as { hint?: string }).hint ?? "");
-  if (!hint?.[1]) return { unavailable: `${restUrl} answered without a PGRST106 schema hint: ${body.slice(0, 200)}` };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    const what = body.trim() === "" ? "an empty response body" : "a response body that is not valid JSON (an HTML page, a proxy error or a truncated reply)";
+    return { unavailable: `${restUrl} answered with ${what}, so no PGRST106 schema hint could be read (${facts})` };
+  }
+  // Valid JSON of another shape (`null`, a list, a non-string hint) is a response without the hint.
+  const hintText = parsed !== null && typeof parsed === "object" && typeof (parsed as { hint?: unknown }).hint === "string" ? (parsed as { hint: string }).hint : "";
+  const hint = PGRST_SCHEMA_HINT.exec(hintText);
+  if (!hint?.[1]) return { unavailable: `${restUrl} answered without a PGRST106 schema hint (${facts})` };
   return { schemas: hint[1].split(",").map((s) => s.trim()).filter(Boolean) };
 }
 
