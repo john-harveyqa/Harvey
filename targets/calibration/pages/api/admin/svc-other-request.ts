@@ -1,6 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { AdminApiAuthService } from "../../../lib/admin-api-auth-service";
-import { db } from "../../../lib/db";
+import { queue } from "../../../lib/queue";
 
 // TRUE POSITIVE (P-SENSITIVE-ROUTE-OTHER-REQUEST, GitLab #1805): the real guard of svc-guarded.ts,
 // asked about a request object the route built itself instead of the caller's. It always answers
@@ -8,6 +8,6 @@ import { db } from "../../../lib/db";
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   const otherReq = { headers: { authorization: `Bearer ${process.env.ADMIN_API_KEY}` } };
   if (!AdminApiAuthService.handleAdminAuth(otherReq, res)) return;
-  await db.user.deleteMany({ where: { id: String(req.query.id) } });
+  await queue.enqueue({ job: "purge-user", id: String(req.query.id) });
   res.status(204).end();
 }

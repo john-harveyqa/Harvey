@@ -1,5 +1,5 @@
 import { AdminApiAuthService } from "../../../../lib/admin-api-auth-service";
-import { db } from "../../../../lib/db";
+import { queue } from "../../../../lib/queue";
 
 // TRUE NEGATIVE (N-SENSITIVE-ROUTE-MULTI-METHOD-GUARDED, GitLab #1805): the twin of
 // svc-multi-method/route.ts with a guard on BOTH exported methods, each imported from the auth
@@ -12,6 +12,6 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   if (!AdminApiAuthService.handleAdminAuth(request)) return new Response(null, { status: 401 });
   const { id } = await request.json();
-  await db.user.deleteMany({ where: { id } });
+  await queue.enqueue({ job: "purge-user", id });
   return Response.json({ deleted: id });
 }

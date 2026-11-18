@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import { logger } from "../../../lib/logger";
 import { db, Seed } from "../../../lib/seed";
+import { queue } from "../../../lib/queue";
 
 // TRUE POSITIVE (P-SENSITIVE-ROUTE-VERB-ONLY-GUARD, GitLab #1805): the awaited assert/require/ensure
 // verb shape, on objects that are not guards. Seeding an admin row and a log call named
@@ -8,6 +9,6 @@ import { db, Seed } from "../../../lib/seed";
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
   await Seed.ensureAdminExists(db);
   await logger.requireAdmin(req);
-  await db.user.deleteMany({ where: { id: String(req.query.id) } });
+  await queue.enqueue({ job: "purge-user", id: String(req.query.id) });
   res.status(204).end();
 }
