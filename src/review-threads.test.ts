@@ -45,6 +45,13 @@ describe("parseVerdict", () => {
     expect(parseVerdict({ mr: 5, issues: two, blocking_concerns: ["#1923.2 has no failing test"] })).toHaveLength(2);
     expect(parseVerdict({ mr: 5, issues: two, blocking_concerns: ["criterion 2: ambiguous across issues"] })).toHaveLength(3);
   });
+  it("matches a restating #issue.index as a whole token: #1923.12 does not restate criterion 1, #11923.2 does not restate #1923.2 (251-R1-1)", () => {
+    const crit = (index: number) => ({ index, verdict: "unmet", evidence: "e" });
+    const twelve = parseVerdict({ mr: 5, issues: [{ number: 1923, criteria: [crit(1), crit(12)] }], blocking_concerns: ["#1923.12 has no failing test"] });
+    expect(twelve).toHaveLength(2);
+    expect(twelve.map((f) => f.title)).toContain("Criterion #1923.1 is unmet");
+    expect(parseVerdict({ mr: 5, issues: [{ number: 1923, criteria: [crit(2)] }], blocking_concerns: ["#11923.2 has no failing test"] })).toHaveLength(2);
+  });
   it("refuses a finding with no stable id rather than posting an unkeyed thread", () => {
     expect(() => parseVerdict({ mr: 1, findings: [{ class: "x", why: "y", severity: "important" }] })).toThrow(/stable id/);
   });

@@ -312,7 +312,7 @@
       ],
       "known": [],
       "citedAs": [],
-      "provenance": "6bf1d826a added REDACTOR_DECLARATION and the source-aware securityScope in !243 (its parent fe364b338 had only SENSITIVE_LINE, a narrower form of the same gap); GitLab #1934 records the gap, found by the !246 security review, whose trace names !243. Scored under the security reviewer because that is the reviewer that found it. The security profile describes redaction narrowing (src/secret-redact.ts, a local redactor), not the trigger that decides when it runs.",
+      "provenance": "6bf1d826a added REDACTOR_DECLARATION and the source-aware securityScope in !243 (the branch's first commit fe364b338 had only SENSITIVE_LINE, a narrower form of the same gap; 6bf1d826a's parent is 624fd8561, the case's base); GitLab #1934 records the gap, found by the !246 security review, whose trace names !243. Scored under the security reviewer because that is the reviewer that found it. The security profile describes redaction narrowing (src/secret-redact.ts, a local redactor), not the trigger that decides when it runs.",
       "baseline": null
     },
     {

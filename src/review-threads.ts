@@ -62,7 +62,7 @@ export function parseVerdict(raw: unknown): ReviewFinding[] {
     for (const crit of Array.isArray(issue.criteria) ? (issue.criteria as Record<string, unknown>[]) : []) {
       if (crit.verdict !== "partial" && crit.verdict !== "unmet") continue;
       const label = `#${str(issue.number)}.${str(crit.index)}`;
-      const restated = (t: string): boolean => t.includes(label) || (issues.length === 1 && new RegExp(`\\bcriteri(?:on|a)\\s+#?${str(crit.index)}(?!\\d)`, "i").test(t));
+      const restated = (t: string): boolean => new RegExp(`(?<!\\d)${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`).test(t) || (issues.length === 1 && new RegExp(`\\bcriteri(?:on|a)\\s+#?${str(crit.index)}(?!\\d)`, "i").test(t));
       if (concerns.some(restated)) continue;
       const title = `Criterion ${label} is ${str(crit.verdict)}`;
       const body = `**${title}**\n\n${crit.text ? `Criterion: ${str(crit.text)}\n` : ""}Evidence: ${str(crit.evidence)}`;
