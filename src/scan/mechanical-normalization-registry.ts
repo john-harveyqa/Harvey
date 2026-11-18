@@ -26,6 +26,7 @@ export const NORMALIZATION_ENGINES = Object.freeze([Object.freeze({
     { file: "src/scan/dep-reachability.ts", exportName: "annotateCveReachability" },
     { file: "src/scan/dep-reachability.ts", exportName: "unrankedCveDisclosure" },
     { file: "src/scan/dep-review-queue.ts", exportName: "dependencyReviewQueueFinding" },
+    { file: "src/scan/build-output.ts", exportName: "inReachabilityExcludedTree" },
     { file: "src/cwe-map.ts", exportName: "enrichFindingsCwe" },
   ]),
   taxonomies: Object.freeze(["input finding taxonomy preserved", "Known-vulnerable dependency — reachability not assessed", "Known-vulnerable dependency — reachability review coverage"]),

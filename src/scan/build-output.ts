@@ -24,7 +24,9 @@ export const inBuildTree = (path: string): boolean => under(path, BUILD_TREE_SEG
 /** The directory names the normalization pass's own walk skipped before it took the context's sources (GitLab #1799): the
  *  build-tree names plus `out`, a static-export and electron-vite output directory. `out` is narrower to carry here than in
  *  BUILD_TREE_SEGMENTS, which would also drop it from every other context list. */
-export const inReachabilityExcludedTree = (path: string): boolean => inBuildTree(path) || path.split("/").slice(0, -1).includes("out");
+export function inReachabilityExcludedTree(path: string): boolean {
+  return inBuildTree(path) || path.split("/").slice(0, -1).includes("out");
+}
 
 /** True when any DIRECTORY component of a target-relative path names generated-only output, so a
  *  file's own name is never read as a directory. */
