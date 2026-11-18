@@ -2144,38 +2144,78 @@ function isRawCredential(expr: ts.Expression, bound: ReadonlyMap<string, string>
 }
 
 // Names bound from a raw credential read, as they stand at `at`: `const token = (await cookies()).get("session")?.value`.
-// Bindings are scoped like the code is. Module-level bindings reach every function; each enclosing function,
-// outermost first, then replaces them: a parameter of the same name shadows the outer binding, a local that
-// is NOT a credential read of the same name shadows it too, and a binding in a sibling function never
-// carries over (255-R1-1: `const auth = await requireUser()` in one function was reported because another
-// function bound `auth` from a cookie). Within a scope, declarations are read in source order and a block
-// inside a function counts as the function's scope, which can only widen what is called raw there.
+// Bindings are resolved the way the language resolves a name, up to the minimum this check needs:
+// - scope: module-level bindings reach every function; each enclosing function, outermost first, then
+//   replaces them. A parameter of the same name (destructured ones included) shadows the outer binding, and a
+//   binding in a sibling function never carries over (255-R1-1).
+// - block: a `let`/`const` counts only where its nearest enclosing block (block, case block, for / for-in /
+//   for-of statement, catch clause) contains `at`, so a verified `token` in one branch does not decide the
+//   other branch and a loop-body `token` does not decide the code after the loop (255-R2-1). A deeper block
+//   overrides a shallower one. A `var` belongs to its function, not to its block.
+// - position: in the scope that directly holds `at`, only declarations that end before `at` count (a use
+//   before its declaration is not a use of it). An enclosing function is not read by position: a closure can
+//   run after a later `const` of its outer function is initialised.
+// A name that is declared and is not a credential read is shadowed. A binding pattern shadows every name it
+// introduces. A destructured declaration whose initializer IS a credential read (`const { value: sid } =
+// (await cookies()).get("sid")`) binds every name it introduces as raw: the value is the credential itself.
+// Limits, stated: no general scope analysis. A hoisted function declaration or class that reuses a credential
+// name is not treated as a shadow, a reassignment (`token = ...`) is not followed, and a parameter handed a
+// credential by a caller is not followed (same-file bindings only).
 function rawCredentialBindingsAt(at: ts.Node, sf: ts.SourceFile): Map<string, string> {
   const enclosing: ts.Node[] = [];
   for (let cur: ts.Node | undefined = at.parent; cur; cur = cur.parent) if (ts.isFunctionLike(cur)) enclosing.push(cur);
   const scopes = [sf, ...enclosing.reverse()];
+  const atStart = at.getStart(sf);
+  const atEnd = at.getEnd();
   let bound = new Map<string, string>();
-  for (const scope of scopes) {
+  for (const [index, scope] of scopes.entries()) {
+    const innermost = index === scopes.length - 1;
     bound = new Map(bound);
-    if (scope !== sf) for (const p of (scope as ts.SignatureDeclarationBase).parameters ?? []) bindingNamesOf(p.name).forEach((n) => bound.delete(n));
+    if (scope !== sf) for (const p of (scope as ts.SignatureDeclarationBase).parameters ?? []) bindingPatternNames(p.name).forEach((n) => bound.delete(n));
+    const visible: { decl: ts.VariableDeclaration; depth: number }[] = [];
     const visit = (node: ts.Node) => {
       if (node !== scope && ts.isFunctionLike(node)) return;
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
-        const hit = node.initializer ? isRawCredential(node.initializer, bound) : undefined;
-        if (hit) bound.set(node.name.text, hit);
-        else bound.delete(node.name.text);
+      if (ts.isVariableDeclaration(node)) {
+        const holder = bindingBlock(node, scope);
+        const contains = holder.getStart(sf) <= atStart && atEnd <= holder.getEnd();
+        if (contains && (!innermost || node.getEnd() <= atStart)) visible.push({ decl: node, depth: nodeDepth(holder) });
       }
       ts.forEachChild(node, visit);
     };
     visit(scope);
+    // Shallower blocks first so a deeper one overrides; source order within a block.
+    visible.sort((a, b) => a.depth - b.depth || a.decl.pos - b.decl.pos);
+    for (const { decl } of visible) {
+      const hit = decl.initializer ? isRawCredential(decl.initializer, bound) : undefined;
+      for (const name of bindingPatternNames(decl.name)) {
+        if (hit) bound.set(name, hit);
+        else bound.delete(name);
+      }
+    }
   }
   return bound;
 }
 
-function bindingNamesOf(name: ts.BindingName): string[] {
-  const names = new Set<string>();
-  bindingNames(name, names);
-  return [...names];
+// The node whose extent a declaration is visible in: its function for a `var`, otherwise the nearest block-like
+// ancestor, falling back to the scope root.
+function bindingBlock(decl: ts.VariableDeclaration, scope: ts.Node): ts.Node {
+  const list = decl.parent;
+  if (ts.isVariableDeclarationList(list) && !(list.flags & ts.NodeFlags.BlockScoped)) return scope;
+  for (let cur: ts.Node = decl.parent; cur !== scope; cur = cur.parent) {
+    if (ts.isBlock(cur) || ts.isCaseBlock(cur) || ts.isForStatement(cur) || ts.isForInStatement(cur) || ts.isForOfStatement(cur) || ts.isCatchClause(cur) || ts.isModuleBlock(cur)) return cur;
+  }
+  return scope;
+}
+
+function nodeDepth(node: ts.Node): number {
+  let depth = 0;
+  for (let cur: ts.Node | undefined = node.parent; cur; cur = cur.parent) depth += 1;
+  return depth;
+}
+
+function bindingPatternNames(name: ts.BindingName): string[] {
+  if (ts.isIdentifier(name)) return [name.text];
+  return name.elements.flatMap((el) => (ts.isOmittedExpression(el) ? [] : bindingPatternNames(el.name)));
 }
 
 function rawCredentialKeyFinding(nextId: NextId, path: string, sf: ts.SourceFile, node: ts.Node, read: string, where: string): Finding {

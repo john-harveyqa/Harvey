@@ -154,6 +154,62 @@ describe("#1884 raw cookie or bearer credential as a cache key", () => {
     const nested = cached(`export async function d() {\n  const token = (await cookies()).get("session")?.value;\n  const inner = () => unstable_cache(async () => load(), ["x", token])();\n  return inner();\n}`);
     expect(titled(nested, RAW)).toHaveLength(1);
   });
+
+  // 255-R2-1: inside one function a name is resolved by block and by position, not by the last declaration in
+  // the function body.
+  const lineOf = (body: string, needle: string): number => body.split("\n").findIndex((l) => l.includes(needle)) + 3;
+  const locations = (findings: Finding[]): string[] => titled(findings, RAW).map((f) => f.location);
+  const CACHE_FN = `async function load(t: string) {\n  "use cache";\n  return fetchOrders(t);\n}\n`;
+
+  it("C1/C2: a verified binding in one branch does not decide the other branch, in either order", () => {
+    const verifiedFirst = `export async function f(x: boolean) {\n  if (x) {\n    const token = await verifySession();\n    return unstable_cache(async () => load(), ["o", token.userId], {})();\n  } else {\n    const token = (await cookies()).get("session")?.value;\n    return unstable_cache(async () => load(), ["o", token], {})();\n  }\n}`;
+    expect(locations(cached(verifiedFirst))).toEqual([`lib/data.ts:${lineOf(verifiedFirst, '["o", token], {}')}`]);
+    const rawFirst = `export async function f(x: boolean) {\n  if (x) {\n    const token = (await cookies()).get("session")?.value;\n    return unstable_cache(async () => load(), ["o", token], {})();\n  } else {\n    const token = await verifySession();\n    return unstable_cache(async () => load(), ["o", token.userId], {})();\n  }\n}`;
+    expect(locations(cached(rawFirst))).toEqual([`lib/data.ts:${lineOf(rawFirst, '["o", token], {}')}`]);
+    // Position alone settles the two orders above; block containment is what keeps a raw read made inside an
+    // earlier branch from reaching the verified binding the code after that branch uses.
+    const leak = `export async function f(x: boolean) {\n  const token = await verifySession();\n  if (x) {\n    const token = (await cookies()).get("session")?.value;\n    console.log(token);\n  }\n  return unstable_cache(async () => load(), ["o", token.userId], {})();\n}`;
+    expect(locations(cached(leak))).toEqual([]);
+  });
+
+  it("lets the deeper block win over a shallower declaration of the same name that comes later in the file", () => {
+    const body = `export async function f() {\n  {\n    const token = await verifySession();\n    const g = () => unstable_cache(async () => load(), ["o", token.userId], {})();\n    g();\n  }\n  const token = (await cookies()).get("session")?.value;\n  return token;\n}`;
+    expect(locations(cached(body))).toEqual([]);
+  });
+
+  it("C3: a loop-body binding of the same name does not decide the code before or after the loop", () => {
+    const body = `export async function f(xs: string[]) {\n  const token = (await cookies()).get("session")?.value;\n  const out = unstable_cache(async () => load(), ["o", token], {})();\n  for (const x of xs) {\n    const token = String(x);\n  }\n  return out;\n}`;
+    expect(locations(cached(body))).toEqual([`lib/data.ts:${lineOf(body, '["o", token], {}')}`]);
+    const after = `export async function f(xs: string[]) {\n  const token = (await cookies()).get("session")?.value;\n  for (const x of xs) {\n    const token = String(x);\n  }\n  return unstable_cache(async () => load(), ["o", token], {})();\n}`;
+    expect(locations(cached(after))).toEqual([`lib/data.ts:${lineOf(after, '["o", token], {}')}`]);
+  });
+
+  it("C4: a destructured verified local in a closure shadows the outer credential", () => {
+    const body = `export async function f() {\n  const token = (await cookies()).get("session")?.value;\n  const g = async () => {\n    const { token } = await verifySession();\n    return unstable_cache(async () => load(), ["o", \`k-\${token}\`], {})();\n  };\n  return g();\n}`;
+    expect(locations(cached(body))).toEqual([]);
+    const arrayPattern = `export async function f() {\n  const token = (await cookies()).get("session")?.value;\n  const g = async () => {\n    const [token] = await verifyAll();\n    return unstable_cache(async () => load(), ["o", token], {})();\n  };\n  return g();\n}`;
+    expect(locations(cached(arrayPattern))).toEqual([]);
+  });
+
+  it("applies the same block and position rules to a same-file \"use cache\" call (C1, C3)", () => {
+    const c1 = `${CACHE_FN}export async function page(x: boolean) {\n  if (x) {\n    const token = await verifySession();\n    return load(token.userId);\n  } else {\n    const token = (await cookies()).get("session")?.value ?? "";\n    return load(token);\n  }\n}`;
+    expect(locations(cached(c1))).toEqual([`lib/data.ts:${lineOf(c1, "return load(token);")}`]);
+    const c3 = `${CACHE_FN}export async function page(xs: string[]) {\n  const token = (await cookies()).get("session")?.value ?? "";\n  const r = load(token);\n  for (const x of xs) {\n    const token = String(x);\n  }\n  return r;\n}`;
+    expect(locations(cached(c3))).toEqual([`lib/data.ts:${lineOf(c3, "const r = load(token);")}`]);
+  });
+
+  it("binds every name a destructured credential read introduces, shadows a destructured parameter, and keeps var function-scoped", () => {
+    const destructured = `export async function f() {\n  const { value: sid } = (await cookies()).get("session")!;\n  return unstable_cache(async () => load(), ["o", sid], {})();\n}`;
+    expect(locations(cached(destructured))).toEqual([`lib/data.ts:${lineOf(destructured, '["o", sid]')}`]);
+    const verifiedPattern = `export async function f() {\n  const { value: sid } = await verifySession();\n  return unstable_cache(async () => load(), ["o", sid], {})();\n}`;
+    expect(locations(cached(verifiedPattern))).toEqual([]);
+    const param = `const auth = headers().get("authorization");\nexport async function g({ auth }: { auth: string }) {\n  return unstable_cache(async () => load(), ["x", auth], {})();\n}`;
+    expect(locations(cached(param))).toEqual([]);
+    const hoisted = `export async function h(x: boolean) {\n  if (x) {\n    var token = (await cookies()).get("session")?.value;\n  }\n  return unstable_cache(async () => load(), ["o", token], {})();\n}`;
+    expect(locations(cached(hoisted))).toEqual([`lib/data.ts:${lineOf(hoisted, '["o", token], {}')}`]);
+    const useBefore = `export async function k() {\n  const early = unstable_cache(async () => load(), ["o", token], {})();\n  const token = (await cookies()).get("session")?.value;\n  return early;\n}`;
+    expect(locations(cached(useBefore))).toEqual([]);
+  });
 });
 
 describe("#1885/#1888 whole row returned by getServerSideProps, getStaticProps or a Server Action", () => {
