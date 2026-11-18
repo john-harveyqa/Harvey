@@ -704,7 +704,7 @@ describe("parseSemgrepFindings", () => {
     const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
     try {
       const fn = "export function load(p) { return fs.readFileSync(p); }\n";
-      const [ci, deploy, appTest, pagesTest] = parseSemgrepFindings({ results: [".github/scripts/release.mjs", "deploy/scripts/sync.mjs", "app/reports/[id]/route.test.ts", "pages/api/reports.test.ts"].map((rel) => {
+      const [ci, deploy, appTest, pagesTest, flatRouteTest] = parseSemgrepFindings({ results: [".github/scripts/release.mjs", "deploy/scripts/sync.mjs", "app/reports/[id]/route.test.ts", "pages/api/reports.test.ts", "app/routes/api.test.ts"].map((rel) => {
         mkdirSync(join(scope, rel, ".."), { recursive: true });
         writeFileSync(join(scope, rel), fn);
         return {
@@ -712,7 +712,9 @@ describe("parseSemgrepFindings", () => {
           extra: { message: "A library entry-point parameter reaches a filesystem read", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
         } satisfies SemgrepResult;
       }) });
-      for (const f of [ci, deploy, pagesTest]) {
+      // MR !260 260-R1-7: in a flat-routes tree app/routes/api.test.ts is the route /api/test, so it
+      // keeps the rule's severity as it did on main.
+      for (const f of [ci, deploy, pagesTest, flatRouteTest]) {
         expect(f?.severity, f?.location).toBe("High");
         expect(f?.impact, f?.location).not.toContain("GitLab #1715");
       }

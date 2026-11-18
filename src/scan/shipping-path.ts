@@ -76,7 +76,13 @@ function isCiOrDeployConfigPath(path: string): boolean {
 // FRAMEWORK_ROUTE_PATH exclusion would have raised to Critical, and documenso holds 25 files under
 // `packages/app-tests/e2e/api/`. No route tree serves a `.patch`/`.diff` file at all: such a file
 // ships only when a manifest applies it on install, which the caller resolves.
-const SERVES_EVERY_MODULE = /^(?:[^/]+\/){0,2}(?:src\/)?pages\//;
+// GitLab !260 260-R1-7: a flat-routes `routes/` tree (Remix, React Router) and Nuxt's `server/api/`
+// serve their test-named modules too. In flat routes a dot separates URL segments, so
+// `app/routes/admin.test.tsx` is the route `/admin/test` unless a config the scan does not read
+// excludes it. That naming rule comes from the Remix and React Router documentation, not from a run;
+// it is the reason the row keeps the rule's severity. SvelteKit shares `src/routes/` and serves only
+// `+` files, but the path alone does not tell the two apart, so the row is kept there too.
+const SERVES_EVERY_MODULE = /^(?:[^/]+\/){0,2}(?:src\/)?pages\/|(^|\/)routes\/|(^|\/)server\/api\//;
 const TEST_SEGMENT = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?utils|specs?|e2e|fixtures?)\//i;
 const PATCH_FILE = /\.(?:patch|diff)$/i;
 
