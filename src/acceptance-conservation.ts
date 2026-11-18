@@ -525,8 +525,8 @@ export function parseBody(prBody: string, repo?: string, venue: string = PR_BODY
 }
 
 // GitLab #1772: a `split` detail names the original criterion too ("(#1156.3) carried verbatim to #1659"),
-// so its first `#N` is not the remainder. The remainder is read by these rules, and a detail they cannot
-// settle is refused rather than guessed:
+// so its first `#N` is not the remainder. The remainder is read by these rules, and a detail they leave
+// open is refused rather than guessed:
 //   - `#N.m` is a criterion reference, and `from #N` names a source, so neither is a remainder; nor is
 //     the split's own issue (a split to itself defers nothing: that is `relayed`).
 //   - A `#N` right after `to`, `into`, `as`, `in` or `remainder` (optionally `GitLab`/`GitHub`/`issue`/`refs`
