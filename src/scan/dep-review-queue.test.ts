@@ -499,6 +499,29 @@ export async function leaky(req: Request) {
   });
 });
 
+// MR !252 review, 252-R1-1: normalization took the context's sources, which do not skip `out/`, the directory the
+// walker it replaced skipped. Compiled output must not decide reachability or be cited in a reason.
+describe("#1799: compiled out/ output is not normalization's source population", () => {
+  const JWT = "CVE-2022-23540";
+  const withOut = { ...FILES, "out/server.js": `const jwt = require("jsonwebtoken");\nexports.verify = (req) => jwt.verify(req.headers.authorization, "k");\n` };
+
+  it("a package imported only by out/server.js stays not imported, and no reason cites out/", () => {
+    const root = target(LOCK, withOut);
+    expect(contextSources(root).map((source) => source.path)).toContain("out/server.js");
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const jwtRow = findings.find((f) => f.id === "DEP-CVE-2022-23540")!;
+    expect(jwtRow.reachability?.files ?? []).not.toContain("out/server.js");
+    expect(JSON.stringify(findings.filter((f) => f.id === "DEP-REVIEW-00"))).not.toContain("out/server.js");
+  });
+
+  it("control: the same code under src/ is read, so the exclusion is the directory and not the file", () => {
+    const moved = { ...FILES, "src/server.js": withOut["out/server.js"] };
+    const root = target(LOCK, moved);
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken"]) });
+    expect(findings.find((f) => f.id === "DEP-CVE-2022-23540")!.reachability?.files).toContain("src/server.js");
+  });
+});
+
 describe("#1301: lockfile dev-only proof", () => {
   it("pnpm v9: walks the snapshot graph from importers' non-dev dependencies", () => {
     const lock = `lockfileVersion: '9.0'

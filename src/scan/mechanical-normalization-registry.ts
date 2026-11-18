@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { enrichFindingsCwe } from "../cwe-map.js";
 import type { Finding } from "../findings.js";
+import { inReachabilityExcludedTree } from "./build-output.js";
 import { annotateCveReachability, unrankedCveDisclosure, type SourceFile } from "./dep-reachability.js";
 import { dependencyReviewQueueFinding } from "./dep-review-queue.js";
 import { producerAssurance } from "./mechanical-registry-assurance.js";
@@ -48,7 +49,9 @@ function readLockfileOrNothing(scanDir: string, path: string): string | undefine
   }
 }
 
-function runNormalizationEngine({ findings, scanDir, sources, directDeps }: NormalizationInput): Finding[] {
+function runNormalizationEngine({ findings, scanDir, sources: contextSources, directDeps }: NormalizationInput): Finding[] {
+  // The population the pass always used: compiled `out/` output is not the code a CVE row's reachability is read from.
+  const sources = contextSources.filter((source) => !inReachabilityExcludedTree(source.path));
   const ranked = annotateCveReachability(findings, sources, new Set(directDeps));
   if (ranked.unranked > 0) ranked.findings.push(unrankedCveDisclosure(ranked.unranked));
   const queue = dependencyReviewQueueFinding(ranked.findings, sources, (path) => readLockfileOrNothing(scanDir, path));
