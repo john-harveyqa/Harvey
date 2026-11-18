@@ -77,21 +77,28 @@ function isFactoryCall(expr: ts.Expression, bindings: SanitizerBindings): expr i
   return ts.isPropertyAccessExpression(callee) && callee.name.text === "default" && ts.isIdentifier(callee.expression) && bindings.objects.has(callee.expression.text);
 }
 
-function constInstances(sf: ts.SourceFile, bindings: SanitizerBindings): Set<string> {
-  const names = new Set<string>();
+// The const names bound to an instance, and the names a `const { sanitize } = DOMPurify` destructure
+// binds to the default export's own sanitize (crbnos/carbon's packages/react/src/HTML.tsx writes it
+// that way), both read from `const` declarations only.
+function constInstances(sf: ts.SourceFile, bindings: SanitizerBindings): { instances: Set<string>; calls: Set<string> } {
+  const instances = new Set<string>();
+  const calls = new Set<string>();
   const visit = (node: ts.Node) => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isIdentifier(node.name) &&
-      node.initializer !== undefined &&
-      ts.isVariableDeclarationList(node.parent) &&
-      (node.parent.flags & ts.NodeFlags.Const) !== 0 &&
-      isFactoryCall(node.initializer, bindings)
-    ) names.add(node.name.text);
+    if (ts.isVariableDeclaration(node) && node.initializer !== undefined && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const) !== 0) {
+      const init = node.initializer;
+      if (ts.isIdentifier(node.name) && isFactoryCall(init, bindings)) instances.add(node.name.text);
+      const fromObject = (ts.isIdentifier(init) && bindings.objects.has(init.text)) || isFactoryCall(init, bindings);
+      if (ts.isObjectBindingPattern(node.name) && fromObject) {
+        for (const el of node.name.elements) {
+          const key = el.propertyName ?? el.name;
+          if (ts.isIdentifier(key) && key.text === "sanitize" && ts.isIdentifier(el.name) && el.dotDotDotToken === undefined) calls.add(el.name.text);
+        }
+      }
+    }
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return names;
+  return { instances, calls };
 }
 
 interface SanitizerCall {
@@ -101,7 +108,7 @@ interface SanitizerCall {
 }
 
 function sanitizerCalls(sf: ts.SourceFile, bindings: SanitizerBindings): SanitizerCall[] {
-  const instances = constInstances(sf, bindings);
+  const { instances, calls } = constInstances(sf, bindings);
   const hits: SanitizerCall[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node)) {
@@ -110,7 +117,7 @@ function sanitizerCalls(sf: ts.SourceFile, bindings: SanitizerBindings): Sanitiz
         const target = callee.expression;
         if (ts.isIdentifier(target) && (bindings.objects.has(target.text) || instances.has(target.text))) hits.push({ call: node, label: `${target.text}.sanitize(…)` });
         else if (isFactoryCall(target, bindings)) hits.push({ call: node, label: `${target.expression.getText(sf)}(…).sanitize(…)` });
-      } else if (ts.isIdentifier(callee) && bindings.calls.has(callee.text)) hits.push({ call: node, label: `${callee.text}(…)` });
+      } else if (ts.isIdentifier(callee) && (bindings.calls.has(callee.text) || calls.has(callee.text))) hits.push({ call: node, label: `${callee.text}(…)` });
     }
     ts.forEachChild(node, visit);
   };

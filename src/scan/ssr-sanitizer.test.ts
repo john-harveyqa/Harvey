@@ -151,6 +151,19 @@ describe("ssr-sanitizer instance form (GitLab #1766)", () => {
     expect(detectSsrSanitizerFindings([{ path: "src/b.tsx", text: reassigned }])).toHaveLength(0);
   });
 
+  // Inline with GitLab #1766: carbon's packages/react/src/HTML.tsx destructures sanitize off the default
+  // import, a third binding form of the same call.
+  it("follows `const { sanitize } = DOMPurify` under the same server rules, and leaves a non-server module alone", () => {
+    const server = `import pkg from "dompurify";\nconst { sanitize } = pkg;\n${render("sanitize(article.body)")}`;
+    const renamed = `import DOMPurify from "dompurify";\nconst { sanitize: clean } = DOMPurify;\n${render("clean(article.body)")}`;
+    const spa = `import pkg from "dompurify";\nconst { sanitize } = pkg;\nexport function Html({ raw }) { return <div dangerouslySetInnerHTML={{ __html: sanitize(raw) }} />; }\n`;
+    const jsdom = `import pkg from "dompurify";\nimport { JSDOM } from "jsdom";\nconst { sanitize } = pkg(new JSDOM("").window);\n${render("sanitize(article.body)")}`;
+    const other = `import pkg from "dompurify";\nconst { sanitize } = otherLib;\n${render("sanitize(article.body)")}`;
+    expect(detectSsrSanitizerFindings([{ path: "src/a.tsx", text: server }])[0]?.evidence).toContain("`sanitize(…)`");
+    expect(detectSsrSanitizerFindings([{ path: "src/b.tsx", text: renamed }])).toHaveLength(1);
+    for (const text of [spa, jsdom, other]) expect(detectSsrSanitizerFindings([{ path: "src/c.tsx", text }])).toHaveLength(0);
+  });
+
   it("names the call by its identifiers only, never by the scanned argument text", () => {
     const text = `${CREATE}const purify = createDOMPurify(window);\n${render('purify.sanitize("<img src=x onerror=SECRET_TOKEN_VALUE>")')}`;
     const [finding] = detectSsrSanitizerFindings([{ path: "src/article.tsx", text }]);
