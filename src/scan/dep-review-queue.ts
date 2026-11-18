@@ -18,6 +18,7 @@
 // rendered report; it changes no CVE row and grades nothing.
 
 import ts from "typescript";
+import { redactSecrets } from "../secret-redact.js";
 import { parse as parseYaml } from "yaml";
 import { FUNCTION_DATA_SOURCES, type DependencyReviewQueueEvidence, type Finding, type FunctionDataSource } from "../findings.js";
 import type { SourceFile } from "./dep-reachability.js";
@@ -477,6 +478,13 @@ function mitigationState(call: ts.CallExpression, spec: TriggerSpec, fn: ts.Func
   return options.properties.some((p) => ts.isSpreadAssignment(p) || (p.name !== undefined && ts.isComputedPropertyName(p.name))) ? "unknown" : "absent";
 }
 
+// MR !252 review (252-S1-1): a call's own text goes into client-facing DEP-REVIEW-00 reasons, and a call can hold a
+// credential literal, so it is masked once here and every reason that interpolates it inherits the masking. Redaction
+// runs on the whole text before the cut, so a token is never left half-masked by the 120-character bound.
+function callExcerpt(node: ts.Node, sf: ts.SourceFile): string {
+  return redactSecrets(node.getText(sf).replace(/\s+/g, " ")).slice(0, 120);
+}
+
 function vulnerableCalls(file: SourceFile, spec: TriggerSpec): CallSite[] {
   const sf = ts.createSourceFile(file.path, file.text, ts.ScriptTarget.Latest, true);
   const { namespaces, named } = packageBindings(sf, spec.package);
@@ -497,7 +505,7 @@ function vulnerableCalls(file: SourceFile, spec: TriggerSpec): CallSite[] {
         sites.push({
           file: file.path,
           line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1,
-          call: node.getText(sf).replace(/\s+/g, " ").slice(0, 120),
+          call: callExcerpt(node, sf),
           input: value && !note ? inputKind(value, fn, sf, 0, via, spec.leading ? "start" : "content") : "other",
           ...(via.method ? { transformedBy: via.method } : {}),
           mitigation: mitigationState(node, spec, fn),
@@ -522,7 +530,7 @@ function namedCalls(file: SourceFile, functions: AdvisoryFunctions): { file: str
       const callee = node.expression;
       if ((ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && namespaces.has(callee.expression.text) && functions.symbols.includes(callee.name.text))
         || (ts.isIdentifier(callee) && functions.symbols.includes(named.get(callee.text) ?? ""))) {
-        sites.push({ file: file.path, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, call: node.getText(sf).replace(/\s+/g, " ").slice(0, 120) });
+        sites.push({ file: file.path, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, call: callExcerpt(node, sf) });
       }
     }
     ts.forEachChild(node, visit);

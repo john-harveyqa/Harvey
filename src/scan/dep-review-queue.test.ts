@@ -457,6 +457,48 @@ describe("#1896: the group reason names every unresolved, unmitigated site", () 
   });
 });
 
+// MR !252 review, 252-S1-1: the "other call(s)" sentence prints a call's own text, and a call can hold a credential literal.
+describe("#1896: call text in a DEP-REVIEW-00 reason is redacted", () => {
+  const JWT = "CVE-2022-23540";
+  // Obviously fake, but shaped like a GitHub personal access token (ghp_ plus 36 characters), which redactSecrets masks.
+  const FAKE = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+  const files = {
+    ...FILES,
+    "lib/jwt.ts": `import jwt from "jsonwebtoken";
+export async function guarded(req: Request) {
+  return jwt.verify(req.headers.get("authorization")!, "k", { algorithms: ["HS256"] });
+}
+export async function leaky(req: Request) {
+  const token = req.headers.get("authorization")!.slice(7);
+  return jwt.verify(token, "${FAKE}");
+}
+`,
+  };
+
+  it("masks a credential literal at a non-chosen site in the reason, findings-report.json, the HTML and SARIF", () => {
+    const root = target(LOCK, files);
+    const { findings } = runRegisteredNormalizationEngines({ findings: rows(), scanDir: root, sources: contextSources(root), directDeps: new Set(["axios", "jsonwebtoken"]) });
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
+    const written = JSON.stringify(document);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- SARIF is read as plain JSON, the way a consumer would.
+    const sarif = JSON.stringify(toSarif(findings, { coverage: [{ module: "M1", name: "Multi-tenant security", status: "ran" }] }) as any);
+    for (const [name, text] of [["findings-report.json", written], ["HTML", buildHtml(document)], ["SARIF", sarif]] as const) {
+      expect(text, name).toContain("1 other call(s) to the vulnerable entry point are also unresolved and not mitigated");
+      expect(text, name).toContain("[REDACTED]");
+      expect(text, name).not.toContain(FAKE);
+    }
+    const reason = (JSON.parse(written).findings.find((f: Finding) => f.id === "DEP-REVIEW-00") as Finding).dependencyReviewQueue!.groups.find((g) => g.aliases.includes(JWT))!.scopes.production.reason;
+    expect(reason).toContain('jwt.verify(token, "[REDACTED]")');
+  });
+
+  it("masks the literal at the chosen site too", () => {
+    const only = { ...FILES, "lib/jwt.ts": `import jwt from "jsonwebtoken";\nexport async function guarded(req: Request) {\n  return jwt.verify(req.headers.get("authorization")!, "${FAKE}", { algorithms: ["HS256"] });\n}\n` };
+    const reason = group(queue(target(LOCK, only)), JWT).scopes.production.reason;
+    expect(reason).not.toContain(FAKE);
+    expect(reason).toContain("[REDACTED]");
+  });
+});
+
 describe("#1301: lockfile dev-only proof", () => {
   it("pnpm v9: walks the snapshot graph from importers' non-dev dependencies", () => {
     const lock = `lockfileVersion: '9.0'
