@@ -203,6 +203,18 @@ So a placeholder is a **declared binding**, and this is the contract:
   for a binding.
 - Offline, a `SKIPPED-LIVE` row **names the bindings the live run will need**, so the operator does
   not have to read the command to find out what to export.
+- **The runtime keeps a bound value literal (GitLab #1260).** `revalidateReasons` never splices a
+  value into the program text. Each `<name>` becomes the double-quoted expansion
+  `"$HARVEY_FALSIFIER_<NAME>"`, and the value reaches `sh` only as that environment variable, so a
+  path with spaces, quotes, `$`, backticks or globs arrives as one word and none of it is parsed.
+  Before GitLab #1260, `test -f <clone>` on a path with a space became `test: too many arguments`,
+  exit 2, which the exit contract reads as "holds".
+- **Write placeholders bare.** A placeholder inside `"…"` or `'…'` is a structural error, and that
+  falsifier is not executed (`UNVERIFIABLE`). Inside double quotes the expansion would close the
+  author's quotes around a word-split value. Inside single quotes it would never expand. To run a
+  bound value as a program, opt in explicitly with `eval <name>`.
+- The exit contract is unchanged: 0 is STALE; 127, a signal or a timeout is UNVERIFIABLE; any other
+  non-zero exit means the blocker holds. A held row now prints its bound command and exit status.
 
 ```bash
 HARVEY_FALSIFIER_SUPERREDHAT_CLONE=/clones/superredhat \
