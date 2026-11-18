@@ -252,6 +252,126 @@
       ],
       "provenance": "06976a1f9 is the commit of !247's branch that added the NODE_OPTIONS leak assertion (git log -S NODE_OPTIONS on the test file); main's push pipeline 3076909719 went red on it after merge 7351256d0 and !248 (4bf5506f7) fixed it.",
       "baseline": null
+    },
+    {
+      "id": "1933-diff-header-tab",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 243,
+      "issue": 1933,
+      "base": "624fd8561aad29f64fd016a824cc1951b4bbcac4",
+      "head": "6bf1d826abd7e01af0e753eed1ea15cc39f6a155",
+      "expected": [
+        {
+          "file": "src/review-scope.ts",
+          "lines": [
+            108,
+            111
+          ],
+          "class": "parseUnifiedDiff takes the `--- `/`+++ ` path token verbatim, but git ends that line with a tab when the path holds a space, so the parsed path keeps a trailing tab and misses every exact-path and Markdown rule (GitLab #1933)"
+        },
+        {
+          "file": "src/review-scope.ts",
+          "lines": [
+            55,
+            55
+          ],
+          "class": "unquote strips the last character with slice(1, -1) instead of ending the token at its closing quote, so a quoted path followed by git's trailing tab loses the quote's partner and keeps the tab (GitLab #1933)"
+        }
+      ],
+      "known": [],
+      "citedAs": [],
+      "provenance": "6bf1d826a is the commit of !243's branch that added unquote and the --- / +++ branches (git log -S 'slice(1, -1)' on src/review-scope.ts, 2026-11-18); c3cde6dec, the branch head, left them unchanged. GitLab #1933 records the defect, found by the !246 review and fixed there; its trace names !243. No reviewer profile describes diff-header parsing.",
+      "baseline": null
+    },
+    {
+      "id": "1934-trigger-redaction-alias",
+      "kind": "positive",
+      "reviewer": "security",
+      "mr": 243,
+      "issue": 1934,
+      "base": "624fd8561aad29f64fd016a824cc1951b4bbcac4",
+      "head": "6bf1d826abd7e01af0e753eed1ea15cc39f6a155",
+      "expected": [
+        {
+          "file": "src/review-scope.ts",
+          "lines": [
+            138,
+            157
+          ],
+          "class": "securityScope sees redaction only through a declaration named redact or scrub, the word redact on a changed line, or a guard path, so removing a call through a local alias (`const safe = (v) => redactSecrets(v)`; `safe(x)` becomes `x`) leaves the change out of the security pass (GitLab #1934)"
+        },
+        {
+          "file": "src/review-scope.ts",
+          "lines": [
+            28,
+            40
+          ],
+          "class": "the trigger's redaction vocabulary (SENSITIVE_LINE, REDACTOR_DECLARATION) is name-based, so a redaction wrapper with any other name is invisible to it (GitLab #1934)"
+        }
+      ],
+      "known": [],
+      "citedAs": [],
+      "provenance": "6bf1d826a added REDACTOR_DECLARATION and the source-aware securityScope in !243 (its parent fe364b338 had only SENSITIVE_LINE, a narrower form of the same gap); GitLab #1934 records the gap, found by the !246 security review, whose trace names !243. Scored under the security reviewer because that is the reviewer that found it. The security profile describes redaction narrowing (src/secret-redact.ts, a local redactor), not the trigger that decides when it runs.",
+      "baseline": null
+    },
+    {
+      "id": "1936-verdict-criteria-no-thread",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 245,
+      "issue": 1936,
+      "base": "0d6140db07967144290203f7f0b5b95dcf63438a",
+      "head": "1cea621111e9e677f8cff91fbca65eabdf3b9842",
+      "expected": [
+        {
+          "file": "src/review-threads.ts",
+          "lines": [
+            33,
+            58
+          ],
+          "class": "parseVerdict turns findings and blocking_concerns into threads but ignores issues[].criteria, so an acceptance verdict that marks a criterion partial or unmet with empty blocking_concerns posts no thread and the all-discussions-resolved merge rule never blocks (GitLab #1936)"
+        }
+      ],
+      "known": [],
+      "citedAs": [
+        "Silent omission: a scope narrowed"
+      ],
+      "provenance": "fc4fa36df, the first commit of !245's branch, added parseVerdict without a criteria branch; 1cea62111 is the branch head as merged (93f3be77c) and still has none (git show 1cea62111:src/review-threads.ts, 2026-11-18). GitLab #1936 records it, found by the !247 review; its trace names !245. The defect profile's 'Silent omission' bullet describes this class, so a catch here is recall of a described class and is marked cited.",
+      "baseline": null
+    },
+    {
+      "id": "1928-escape-rate-cli-untested-infra-window",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 244,
+      "issue": 1928,
+      "base": "cf9e3c83f2233f14eeb844dc79142abde4fafe65",
+      "head": "09a747f1f18bf14207d3b8a5709db3299e418ad6",
+      "expected": [
+        {
+          "file": "src/cli/escape-rate.ts",
+          "lines": [
+            50,
+            55
+          ],
+          "class": "the git argv (`--merges --first-parent`) and the default ref (`origin/main`) are built in the CLI, which no test imports, so removing --first-parent or defaulting the ref to HEAD leaves src/escape-rate.test.ts green (the #1407 class, GitLab #1928)"
+        },
+        {
+          "file": "src/escape-rate.ts",
+          "lines": [
+            57,
+            66
+          ],
+          "class": "computeRed collects infrastructure-only failures from every pipeline row it is given, including the lookback before the window, so the infra list names pipelines that finished outside the reporting window (GitLab #1928)"
+        }
+      ],
+      "known": [],
+      "citedAs": [
+        "#1407 class"
+      ],
+      "provenance": "src/cli/escape-rate.ts arrived in 8771f3ecc and the infra list in fe49807c2, both commits of !244; 09a747f1f is the branch head as merged (0d6140db0), a rebase of the verified 47705c5a9 (not an ancestor of main). GitLab #1928 records both, found by the !244 acceptance verifier, so its trace names the acceptance verifier. This case is scored under the defect reviewer: --escapes matches a case by the recording issue, and an acceptance case verifies that issue's own criteria, so it cannot replay #1922's criteria for an escape recorded on #1928. The defect profile cites the #1407 class, so a catch is marked cited.",
+      "baseline": null
     }
   ]
 }
