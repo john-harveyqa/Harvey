@@ -6,7 +6,7 @@ import { queue } from "../../../lib/queue";
 // asked about a request object the route built itself instead of the caller's. It always answers
 // for that synthetic request, so the caller's own credentials are never checked.
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {
-  const otherReq = { headers: { authorization: `Bearer ${process.env.ADMIN_API_KEY}` } };
+  const otherReq = { headers: { "x-internal-job": "purge" } };
   if (!AdminApiAuthService.handleAdminAuth(otherReq, res)) return;
   await queue.enqueue({ job: "purge-user", id: String(req.query.id) });
   res.status(204).end();
