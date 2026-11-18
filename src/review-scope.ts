@@ -181,7 +181,7 @@ type SecurityKind = "guard" | "policy" | "redactor" | "child-process" | "line";
 type SecurityReason = SecurityMatch & { kind: SecurityKind };
 
 /** Every reason one changed file is in the security pass's scope, strongest first. */
-function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map()): SecurityReason[] {
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map()): SecurityReason[] {
   const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
   const reasons: SecurityReason[] = [];
   const guardPath = paths.find((p) => GUARD_PATHS.has(p));
@@ -199,7 +199,115 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
       break;
     }
   }
+  const use = source !== undefined && guardExports.size > 0 && CODE_PATH.test(file.path) && !GUARD_PATHS.has(file.path) ? guardUse(file.path, source, guardExports) : undefined;
+  if (use) {
+    // GitLab #1934: redaction removed through a local wrapper (`const safe = (v) => redactSecrets(v)`; `safe(x)`
+    // becomes `x`) names no guard export and no redactor declaration, so the line rules above never see it.
+    for (const [alias, via] of use.aliases) {
+      if (file.lines.some((l) => named(alias).test(l))) {
+        reasons.push({ kind: "line", path: file.path, reason: `changes a use of \`${alias}\`, a local binding of a call to \`${via}\` (\`${guardExports.get(via)}\`)` });
+        break;
+      }
+    }
+    // GitLab #1932: `state.secrets.assertArgvClean(...)` names no export, only a method of an exported class.
+    // A file that imports a guard module or names its exports is the evidence the receiver is that class.
+    for (const [method, modules] of guardMethods) {
+      const module = [...modules].find((m) => use.modules.has(m));
+      if (module !== undefined && file.lines.some((l) => new RegExp(`\\.\\s*${method.replace(/\$/g, "\\$")}\\s*(?:\\?\\.\\s*)?\\(`).test(l))) {
+        reasons.push({ kind: "line", path: file.path, reason: `changes a call to \`.${method}()\`, a method of an exported class or object of \`${module}\`` });
+        break;
+      }
+    }
+  }
   return reasons;
+}
+
+const CODE_PATH = /\.[cm]?[jt]sx?$/;
+const named = (name: string): RegExp => new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
+
+type GuardUse = { aliases: Map<string, string>; modules: Set<string> };
+const guardUseCache = new WeakMap<ReadonlyMap<string, string>, Map<string, GuardUse>>();
+
+/**
+ * What a changed file's head source does with the guards' exports (GitLab #1932, #1934), read with the
+ * TypeScript parser: the guard modules it imports or whose exports it names, and the local bindings
+ * (`aliases`, alias name -> the guard export it reaches) initialised from a call or `new` of a guard
+ * export or of another alias. A function-valued binding counts through what it RETURNS, so a wrapper
+ * (`const safe = (v) => redactSecrets(v)`, `trimOut`) is one and a long function that happens to call a
+ * guard is not; any other binding counts when its initialiser is itself the call.
+ */
+function guardUse(path: string, source: string, guardExports: ReadonlyMap<string, string>): GuardUse {
+  const cache = guardUseCache.get(guardExports) ?? new Map<string, GuardUse>();
+  guardUseCache.set(guardExports, cache);
+  const key = `${path}\0${createHash("sha1").update(source).digest("hex")}`;
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+  const modules = new Set<string>();
+  const bindings: { name: string; node: ts.Node }[] = [];
+  const collect = (n: ts.Node): void => {
+    if (ts.isIdentifier(n)) {
+      const module = guardExports.get(n.text);
+      if (module !== undefined) modules.add(module);
+    } else if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) {
+      const target = resolveSpecifier(path, n.moduleSpecifier.text);
+      if (target) modules.add(target);
+    } else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) bindings.push({ name: n.name.text, node: n.initializer });
+    else if (ts.isFunctionDeclaration(n) && n.name && n.body) bindings.push({ name: n.name.text, node: n });
+    ts.forEachChild(n, collect);
+  };
+  collect(file);
+  const aliases = new Map<string, string>();
+  const calledGuard = (node: ts.Node): string | undefined => {
+    let hit: string | undefined;
+    const walk = (n: ts.Node): void => {
+      if (hit !== undefined) return;
+      if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+        const callee = n.expression;
+        const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+        hit = name === undefined ? undefined : guardExports.has(name) ? name : aliases.get(name);
+        if (hit !== undefined) return;
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(node);
+    return hit;
+  };
+  const returned = (fn: ts.Node & { body?: ts.Node }): string | undefined => {
+    if (!fn.body || !ts.isBlock(fn.body)) return fn.body ? calledGuard(fn.body) : undefined;
+    let hit: string | undefined;
+    const walk = (n: ts.Node): void => {
+      if (hit !== undefined || ts.isFunctionLike(n)) return;
+      if (ts.isReturnStatement(n) && n.expression) hit = calledGuard(n.expression);
+      else ts.forEachChild(n, walk);
+    };
+    ts.forEachChild(fn.body, walk);
+    return hit;
+  };
+  // A value binding counts only when its initialiser IS the call (`const clean = redactSecrets(x)`,
+  // `const secrets = new SecretRegistry()`), not when a guard call sits somewhere inside a larger expression.
+  const directCall = (node: ts.Node): string | undefined => {
+    let inner = node;
+    while (ts.isAwaitExpression(inner) || ts.isParenthesizedExpression(inner) || ts.isAsExpression(inner) || ts.isNonNullExpression(inner) || ts.isSatisfiesExpression(inner)) inner = inner.expression;
+    if (!ts.isCallExpression(inner) && !ts.isNewExpression(inner)) return undefined;
+    const callee = inner.expression;
+    const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+    return name === undefined ? undefined : guardExports.has(name) ? name : aliases.get(name);
+  };
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const { name, node } of bindings) {
+      if (aliases.has(name) || guardExports.has(name)) continue;
+      const via = ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node) ? returned(node) : directCall(node);
+      if (via !== undefined) {
+        aliases.set(name, via);
+        grew = true;
+      }
+    }
+  }
+  const result = { aliases, modules };
+  cache.set(key, result);
+  return result;
 }
 
 /**
@@ -207,13 +315,8 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
-export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined): SecurityMatch[] {
-  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file)).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
-}
-
-/** Git's blob id of a file's bytes, to check a checkout against a diff's `index` line. */
-export function blobId(bytes: Buffer): string {
-  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> = { guardExports: new Map(), guardMethods: new Map() }): SecurityMatch[] {
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 // ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
@@ -250,6 +353,8 @@ type TierInputs = {
   rendererModules: ReadonlyMap<string, string>;
   /** Each function, class or variable a TypeScript launch or redaction guard exports, mapped to that guard. */
   guardExports: ReadonlyMap<string, string>;
+  /** Each instance method of a class or object those guards export, mapped to the guards that declare it. */
+  guardMethods: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
 // The code that computes the tier, and the prose set the Low rule reuses: a change here can lower every
@@ -310,13 +415,14 @@ function resolveSpecifier(from: string, specifier: string): string | undefined {
   return target.startsWith("src/") ? target : undefined;
 }
 
+const isExported = (node: ts.Node): boolean => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+
 function moduleShape(path: string, source: string): ModuleShape {
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const shape: ModuleShape = { declarations: new Map(), imports: new Map(), exports: new Map(), starExports: [], sideEffects: [] };
   const declare = (name: string, node: ts.Node): void => {
     shape.declarations.set(name, [...(shape.declarations.get(name) ?? []), node]);
   };
-  const exported = (node: ts.Node): boolean => ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
   const bindingNames = (name: ts.BindingName): string[] =>
     ts.isIdentifier(name) ? [name.text] : name.elements.flatMap((e) => (ts.isOmittedExpression(e) ? [] : bindingNames(e.name)));
   for (const statement of file.statements) {
@@ -346,13 +452,13 @@ function moduleShape(path: string, source: string): ModuleShape {
       for (const declaration of statement.declarationList.declarations) {
         for (const name of bindingNames(declaration.name)) {
           declare(name, declaration);
-          if (exported(statement)) shape.exports.set(name, name);
+          if (isExported(statement)) shape.exports.set(name, name);
         }
       }
     } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement) || ts.isModuleDeclaration(statement)) && statement.name) {
       declare(statement.name.text, statement);
       const isDefault = (ts.getModifiers(statement as ts.HasModifiers) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
-      if (exported(statement)) shape.exports.set(isDefault ? "default" : statement.name.text, statement.name.text);
+      if (isExported(statement)) shape.exports.set(isDefault ? "default" : statement.name.text, statement.name.text);
     } else shape.sideEffects.push(statement);
   }
   return shape;
@@ -426,9 +532,13 @@ function rendererModules(reader: TreeReader, spawnPolicyPaths: ReadonlySet<strin
   // !246 review 246-R3-1: the renderer, being JavaScript, imports no types, yet it renders the document
   // the finding schema's types describe (`conservation` is typed from src/conservation-ledger.ts). So the
   // schema's document and finding declarations are seeds too, through whichever file loads the schema.
-  const schemaLoader = queue.find((seed) => seed.module === FINDING_SCHEMA)?.via;
-  if (schemaLoader) for (const name of ["FindingsDocument", "Finding"]) queue.push({ module: FINDING_SCHEMA, name, via: schemaLoader });
   if (queue.length === 0) throw new Error("review-scope: no report-template/*.mjs file loads a src/ module; the renderer moved or the tree is unreadable");
+  // GitLab #1939: the seed is entered only through a renderer file that loads the schema directly. If the
+  // renderer stops doing that, the seed would vanish and the walk would quietly stop reaching the types the
+  // document is rendered from (only the conservation-ledger test would notice); fail instead.
+  const schemaLoader = queue.find((seed) => seed.module === FINDING_SCHEMA)?.via;
+  if (schemaLoader === undefined) throw new Error(`review-scope: no report-template/*.mjs file loads ${FINDING_SCHEMA} directly, so the finding schema's FindingsDocument and Finding declarations are not seeded into the renderer walk; the renderer moved, or the seed in rendererModules needs a new entry point`);
+  for (const name of ["FindingsDocument", "Finding"]) queue.push({ module: FINDING_SCHEMA, name, via: schemaLoader });
   const reachNode = (module: string, node: ts.Node, shape: ModuleShape): void => {
     const { names, imported } = mentions(module, node);
     for (const name of names) {
@@ -473,14 +583,32 @@ function rendererModules(reader: TreeReader, spawnPolicyPaths: ReadonlySet<strin
 // read from the guards' own source so a new export is covered the day it lands.
 const EXPORTED_NAME = /^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm;
 
-function guardExports(reader: TreeReader): Map<string, string> {
-  const names = new Map<string, string>();
+function guardNames(reader: TreeReader): { guardExports: Map<string, string>; guardMethods: Map<string, Set<string>> } {
+  const guardExports = new Map<string, string>();
+  const guardMethods = new Map<string, Set<string>>();
   for (const guard of [...GUARD_PATHS.keys()].filter((p) => p.startsWith("src/") && p.endsWith(".ts") && !p.endsWith(".test.ts"))) {
     const source = reader.read(guard);
     if (source === undefined) throw new Error(`review-scope: the guard ${guard} is missing from the tree under review`);
-    for (const m of source.matchAll(EXPORTED_NAME)) names.set(m[1]!, guard);
+    for (const m of source.matchAll(EXPORTED_NAME)) guardExports.set(m[1]!, guard);
+    // GitLab #1932: a call through an instance (`state.secrets.assertArgvClean(...)`) names no export, only a
+    // method of an exported class, or of an exported object. Instance methods only: a static one is called
+    // through the class's own name, which the export-name rule already reads.
+    const add = (name: ts.PropertyName | undefined): void => {
+      if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))) guardMethods.set(name.text, (guardMethods.get(name.text) ?? new Set()).add(guard));
+    };
+    const hidden = (m: ts.ClassElement): boolean => (ts.getModifiers(m as ts.HasModifiers) ?? []).some((x) => x.kind === ts.SyntaxKind.StaticKeyword || x.kind === ts.SyntaxKind.PrivateKeyword || x.kind === ts.SyntaxKind.ProtectedKeyword);
+    for (const statement of ts.createSourceFile(guard, source, ts.ScriptTarget.Latest, true).statements) {
+      if (!isExported(statement)) continue;
+      if (ts.isClassDeclaration(statement)) for (const member of statement.members) if (ts.isMethodDeclaration(member) && !hidden(member)) add(member.name);
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) {
+          const init = declaration.initializer;
+          if (init && ts.isObjectLiteralExpression(init)) for (const p of init.properties) if (ts.isMethodDeclaration(p) || (ts.isPropertyAssignment(p) && (ts.isArrowFunction(p.initializer) || ts.isFunctionExpression(p.initializer)))) add(p.name);
+        }
+      }
+    }
   }
-  return names;
+  return { guardExports, guardMethods };
 }
 
 export function tierInputs(reader: TreeReader): TierInputs {
@@ -488,7 +616,7 @@ export function tierInputs(reader: TreeReader): TierInputs {
   const policy = reader.read("src/secret-spawn-policy.json");
   if (claudeMd === undefined || policy === undefined) throw new Error("review-scope: CLAUDE.md or src/secret-spawn-policy.json is missing from the tree under review");
   const spawnPolicyPaths = policyPaths(JSON.parse(policy));
-  return { spawnPolicyPaths, ...sensitivePathInputs(claudeMd), rendererModules: rendererModules(reader, spawnPolicyPaths), guardExports: guardExports(reader) };
+  return { spawnPolicyPaths, ...sensitivePathInputs(claudeMd), rendererModules: rendererModules(reader, spawnPolicyPaths), ...guardNames(reader) };
 }
 
 function globMatches(glob: string, path: string): boolean {
@@ -602,7 +730,7 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
   const paths: PathTier[] = [];
   const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
-    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports);
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods);
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
       const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
       const high = verdicts.find((v) => v.high === true);
