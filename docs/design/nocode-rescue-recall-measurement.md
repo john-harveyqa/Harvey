@@ -14,7 +14,7 @@ The `before/` vs `after/` directory diff remains useful evidence (`after/supabas
 
 The semantic re-score is pinned to repository commit
 `81350ee96e1aa223f0ce55e5ea91b6b1ffde1595` and scope `before/`. Clone that exact commit, generate
-the effective policy with `pnpm exec tsx src/cli/semantic-corpus-triage-policy.ts --measurement
+the effective policy with `tools/harvey-tsx src/cli/semantic-corpus-triage-policy.ts --measurement
 semantic-recall --slug nocode-rescue --repo <clone-root> --scope before --out <policy-file>`, then invoke the `vuln-scan`
 skill with `briefs/scan-extras.txt` and the `triage` skill with three fresh votes over `<clone-root>/before`. The generated policy
 waives only the blanket intended-demo exclusion for this exact corpus identity. It leaves every

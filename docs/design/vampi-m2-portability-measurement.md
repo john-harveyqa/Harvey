@@ -52,7 +52,7 @@ prove it — for the two precise, code-grounded reasons below.
 > (`src/pentest/object-leak.ts`); (3) an OpenAPI→`DiscoveredRoute[]` adapter exists
 > (`src/pentest/openapi-routes.ts`), with templated params keeping their domain names and per-path
 > servers becoming route origins; (4) there is a point-at-a-running-app entrypoint,
-> `pnpm exec tsx src/cli/pentest.ts --mode=external --app-url <origin> [--openapi <spec>]`
+> `tools/harvey-tsx src/cli/pentest.ts --mode=external --app-url <origin> [--openapi <spec>]`
 > (`src/pentest/external-target.ts`). **IDOR-OBJECT reached `proven` on the headline cross-user BOLA
 > this document records as MISSED**, with the victim id obtained with no oracle and confirmed
 > out-of-band against a negative control. Offline controls:
@@ -62,7 +62,7 @@ prove it — for the two precise, code-grounded reasons below.
 > DB oracle, the Supabase platform surfaces and every schema-derived probe are disclosed as
 > not-probed rows, never as coverage; and MASS-ASSIGNMENT off-Supabase still reports not-applicable
 > rather than a false clean, because it needs a read-back oracle an external target does not expose
-> (#995). Falsify with `pnpm exec tsx src/cli/pentest.ts --mode=external --app-url http://localhost:5001`
+> (#995). Falsify with `tools/harvey-tsx src/cli/pentest.ts --mode=external --app-url http://localhost:5001`
 > against the container in "Reproduction" below.
 
 1. **IDOR-OBJECT's foreign-id ACQUISITION is PostgREST-service-role-oracle-coupled.**

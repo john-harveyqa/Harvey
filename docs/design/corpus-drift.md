@@ -36,8 +36,8 @@ therefore select the entire corpus; that is a measured result, not a blanket pol
 The classifier builds its ownership receipt from production code, not from a second workflow map:
 
 ```bash
-pnpm exec tsx src/cli/corpus-drift-relevance.ts ownership --out "$OWNERSHIP_JSON"
-pnpm exec tsx src/cli/corpus-drift-relevance.ts classify \
+tools/harvey-tsx src/cli/corpus-drift-relevance.ts ownership --out "$OWNERSHIP_JSON"
+tools/harvey-tsx src/cli/corpus-drift-relevance.ts classify \
   --root "$GITHUB_WORKSPACE" --base "$BASE_SHA" --head "$HEAD_SHA" \
   --ownership "$OWNERSHIP_JSON" --out "$RECEIPT_JSON"
 ```

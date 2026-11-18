@@ -49,7 +49,7 @@ engagement findings.json ──▶ runGate(findings, clientCheckout) ──▶ f
 ## Running it
 
 ```
-pnpm exec tsx src/cli/fix-verify.ts <findings.json> --target <client-checkout> \
+tools/harvey-tsx src/cli/fix-verify.ts <findings.json> --target <client-checkout> \
   [--prior <prior fix-verify.json>] [--out fix-verify.json] [--engagement <label>] \
   [--tracker github|gitlab|jira|linear|azure] [--confirm]
 ```

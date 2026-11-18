@@ -150,7 +150,7 @@ Supabase-migrations RLS shape is not scored by it at all, so wiring the negative
 green* (it would pass by never being looked at). The reviewer this negative actually exercises
 (`checkMigrationPolicySemantics` / `checkMigrationRlsInitplanStatic`) runs inside `runMechanicalScan`,
 which is scored by **`src/cli/validate-calibration.ts`** — so the negative lives in that M1 mechanical
-corpus, where `pnpm exec tsx src/cli/validate-calibration.ts` scores it clean.
+corpus, where `tools/harvey-tsx src/cli/validate-calibration.ts` scores it clean.
 
 **What the corpus negative pins vs. what the unit tests pin.** `validate-calibration` only *fails* a
 negative on a FREE-COUNT (high-tier) finding, and the static RLS review is review-tier — so the corpus

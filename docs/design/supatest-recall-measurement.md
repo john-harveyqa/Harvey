@@ -17,7 +17,7 @@ source/configuration audit retains **5** source-proven positives in the semantic
 
 The semantic re-score is pinned to repository commit
 `38da50608433ec114cf555f5692a478952aae8b1` at the repository root. Generate the effective policy
-with `pnpm exec tsx src/cli/semantic-corpus-triage-policy.ts --measurement semantic-recall --slug
+with `tools/harvey-tsx src/cli/semantic-corpus-triage-policy.ts --measurement semantic-recall --slug
 supatest --repo <clone-root> --out <policy-file>`, then invoke the `vuln-scan` skill with
 `briefs/scan-extras.txt` and the `triage` skill with three fresh votes.
 The policy waives only the blanket intended-demo exclusion for this exact corpus identity. A source

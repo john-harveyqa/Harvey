@@ -79,7 +79,7 @@ reasons below):
 >   domain-named id keys and multi-key envelopes are inspected (`src/pentest/object-leak.ts`); an
 >   OpenAPI→`DiscoveredRoute[]` adapter exists and turns **per-path `servers` into per-route
 >   origins**, which is gap 4's multi-service wrinkle (`src/pentest/openapi-routes.ts`); and the
->   external entrypoint is `pnpm exec tsx src/cli/pentest.ts --mode=external --app-url <origin>
+>   external entrypoint is `tools/harvey-tsx src/cli/pentest.ts --mode=external --app-url <origin>
 >   [--openapi <spec>]` (`src/pentest/external-target.ts`). Proven live on VAmPI, where IDOR-OBJECT
 >   reached `proven` — **not re-run against crAPI's 8-container stack**, so crAPI's specific shapes
 >   (the `{order,payment}` envelope, `carId`) are covered by design and by offline control, not by a

@@ -15,7 +15,7 @@ predicate is missing"). The #1947 source-and-triage audit retains **9** rows in 
 
 The semantic re-score is pinned to repository commit
 `104b81dfd54b86b441124c7e12fdf0a9e96bd55c` at the repository root. Generate the effective policy
-with `pnpm exec tsx src/cli/semantic-corpus-triage-policy.ts --measurement semantic-recall --slug
+with `tools/harvey-tsx src/cli/semantic-corpus-triage-policy.ts --measurement semantic-recall --slug
 superredhat --repo <clone-root> --out <policy-file>`, then invoke the `vuln-scan` skill with
 `briefs/scan-extras.txt` and the `triage` skill with three fresh votes.
 The policy waives only the blanket intended-demo exclusion for this exact corpus identity. Fake

@@ -12,7 +12,7 @@ and README module 12 (report writing) are **advertised-but-not-real** and score 
 
 The semantic re-score is pinned to repository commit
 `b6f0d9d7fa1e956ef91903f11d7dddcc628ba869` at the repository root. Generate the effective policy
-with `pnpm exec tsx src/cli/semantic-corpus-triage-policy.ts --measurement semantic-recall --slug
+with `tools/harvey-tsx src/cli/semantic-corpus-triage-policy.ts --measurement semantic-recall --slug
 cipherx --repo <clone-root> --out <policy-file>`, then invoke the `vuln-scan` skill with
 `briefs/scan-extras.txt` and the `triage` skill with three fresh votes.
 The policy waives only the blanket intended-demo exclusion for this exact corpus identity. Mock CVE

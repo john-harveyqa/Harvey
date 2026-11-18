@@ -303,14 +303,14 @@ Landed as of this PR — the **decision core** of the pipeline, fully unit-teste
 | `src/fix/verify.ts` | `VerificationEvidence` schema; `discoverVerifyCommands()`, `runCommand()` (spawns + captures, never trusts a claim), `computeGreen()`, `scrubSecrets()` | §2 |
 | `src/fix/result.ts` | `FixResult` schema; `fixBranch()`, `prTitle()`, `renderPrBody()` (the §7 template) | §5, §7 |
 | `src/fix/pipeline.ts` | `intake()` (screen the client-approved subset), `batch()` (file-overlap conflict components), `checkPlanRails()` | §1.1, §1.3 |
-| `src/cli/fix-dry-run.ts` | `pnpm exec tsx src/cli/fix-dry-run.ts <findings.json> <manifest.json>` — side-effect-free intake report (rail 3.1(5)) | §3.1 |
+| `src/cli/fix-dry-run.ts` | `tools/harvey-tsx src/cli/fix-dry-run.ts <findings.json> <manifest.json>` — side-effect-free intake report (rail 3.1(5)) | §3.1 |
 
 ### 9.1 The first executing slice (#885, 2026-07-23)
 
 | File | What it provides | Design ref |
 |---|---|---|
 | `src/fix/execute.ts` | `executeFixDiff()` — rail-checks an implementer-produced unified diff against its REAL file set + line count, then proves it applies against a **detached, disposable worktree** cut at the pinned baseline in `os.tmpdir()`. Disposes the worktree in a `finally`. Refuses Harvey's own repository (`git rev-parse --git-common-dir` comparison, so a Harvey worktree is caught too). | §1.4, §3.1, §4 |
-| `src/cli/fix-execute.ts` | `pnpm exec tsx src/cli/fix-execute.ts <findings.json> <manifest.json> --target <checkout> [--out <dir>]` — screens via `intake()`, executes each `auto` finding's `suggestedFix.diff`, writes inert `<id>.diff` + `fix-execution.json`, exits non-zero on any rail block or verification failure. | §1.4, §3.1 |
+| `src/cli/fix-execute.ts` | `tools/harvey-tsx src/cli/fix-execute.ts <findings.json> <manifest.json> --target <checkout> [--out <dir>]` — screens via `intake()`, executes each `auto` finding's `suggestedFix.diff`, writes inert `<id>.diff` + `fix-execution.json`, exits non-zero on any rail block or verification failure. | §1.4, §3.1 |
 
 Deliberate limits of this slice, so nobody reads more capability into it than it has:
 

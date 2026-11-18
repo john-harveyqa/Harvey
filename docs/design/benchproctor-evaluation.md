@@ -206,7 +206,7 @@ git clone https://github.com/TheAuditorTool/BenchProctor.git   # release 2026.07
 unzip BenchProctor/Benchmarks/quicktest/javascript/benchproctor-javascript-quicktest-2026.07.22.zip -d js-quicktest
 
 # 3. Harvey mechanical tier → SARIF over one framework's testcode
-pnpm exec tsx src/cli/quick-scan.ts --dir js-quicktest/express/testcode \
+tools/harvey-tsx src/cli/quick-scan.ts --dir js-quicktest/express/testcode \
   --sarif-out harvey-js-express.sarif --json --out /dev/null
 
 # 4. score (default cwe mode is the fair score; --match-mode filename is the ceiling)

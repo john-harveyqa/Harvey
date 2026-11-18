@@ -173,5 +173,5 @@ The decline is stated where a client can read it — in `harvey-xxe-parse`'s own
 The probe is not committed; it is nineteen four-line Express handlers. Rebuild it by planting one
 file per row of the BEFORE table under a git-initialised directory and calling `runSemgrep` on it —
 or, cheaper, add a calibration pair for whatever shape you are asking about and run
-`pnpm exec tsx src/cli/validate-calibration.ts`, which is where every claim in the AFTER section is
+`tools/harvey-tsx src/cli/validate-calibration.ts`, which is where every claim in the AFTER section is
 re-measured on every run.

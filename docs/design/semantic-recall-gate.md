@@ -1,7 +1,7 @@
 # The M1 semantic (LLM) recall gate (#870)
 
 The mechanical tier has a scored gate (`pnpm validate:calibration`). The M7/M8 heuristics have one
-(`pnpm exec tsx src/cli/validate-precision.ts`). The **paid semantic pass** — the `vuln-scan` skill
+(`tools/harvey-tsx src/cli/validate-precision.ts`). The **paid semantic pass** — the `vuln-scan` skill
 with `briefs/scan-extras.txt`, followed by the `triage` skill with `briefs/fp-rules.txt` — had **none**, and the answer-keyed
 historical measurements showed it can carry findings the mechanical tier misses. A brief
 edit, a model change or an `fp-rules.txt` tweak could degrade it and nothing would fail.
@@ -21,7 +21,7 @@ measured against a published key, transcribed from the per-finding tables of the
 | `cipherx` | `thecipherxpro/cipherx-vulnerability-lab` | `docs/design/cipherx-recall-measurement.md` | 16 | 2 |
 
 Counts are the corpus as committed — print the current key with
-`pnpm exec tsx src/cli/validate-semantic.ts --corpus` rather than quoting this table.
+`tools/harvey-tsx src/cli/validate-semantic.ts --corpus` rather than quoting this table.
 
 The #1947 source-and-triage audit reduced the frozen positive denominator from 49 to **35** without
 changing any of the four exact commits. It removed claims defeated by placeholders, dead code,
@@ -56,7 +56,7 @@ git clone https://github.com/SuperRedHat/secure-code-review-demo /tmp/srh
 git -C /tmp/srh checkout --detach 104b81dfd54b86b441124c7e12fdf0a9e96bd55c
 
 # 2. from Harvey, generate the exact-pin semantic-recall policy
-pnpm exec tsx src/cli/semantic-corpus-triage-policy.ts \
+tools/harvey-tsx src/cli/semantic-corpus-triage-policy.ts \
     --measurement semantic-recall --slug superredhat --repo /tmp/srh \
     --out /tmp/srh/semantic-recall-fp-rules.txt
 

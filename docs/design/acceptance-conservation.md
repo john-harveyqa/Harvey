@@ -368,7 +368,7 @@ the unresolvable-closing-reference disclosure, negation-blindness) — re-testin
 command is a category error and the reason gate refuses it, so each is instead a `KIND: decisional`
 block, inline above, naming its `OWNER` (operator) and the `DECISION` record.
 
-`pnpm exec tsx src/cli/validate-reasons.ts --census` reports this file's current claim-shaped lines
+`tools/harvey-tsx src/cli/validate-reasons.ts --census` reports this file's current claim-shaped lines
 outside reason blocks. The population is derived on each run through the same matcher and scope
 exclusions as the ratchet, not a stored count or line-number inventory here. Historical falsified
 text, prose lead-ins and testing doctrine can match the vocabulary too; a census row needs triage,

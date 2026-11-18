@@ -1,7 +1,7 @@
 # M1 tenant-scope precision against correct implementations (#896)
 
 **Date:** 2026-07-23. Every number below was produced by a run in this worktree on that date, not
-transcribed. Re-run rather than quote: `pnpm exec tsx src/cli/validate-precision.ts`.
+transcribed. Re-run rather than quote: `tools/harvey-tsx src/cli/validate-precision.ts`.
 
 ## The question
 
@@ -65,7 +65,7 @@ re-measurement, not a precision fix.
 
 ## What is now in the precision gate
 
-`pnpm exec tsx src/cli/validate-precision.ts` scores an `M1` module alongside M7/M8: one positive
+`tools/harvey-tsx src/cli/validate-precision.ts` scores an `M1` module alongside M7/M8: one positive
 (an unscoped by-id read/write in a shipping route handler, so the exclusions are measured as a
 precision fix and not as a detector gone dark) and five negatives distilled from the three libraries
 — the extension-scoping idiom, the policy-filter idiom, the per-tenant-connection idiom, correct
