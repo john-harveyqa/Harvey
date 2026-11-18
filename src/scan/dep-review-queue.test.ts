@@ -502,7 +502,6 @@ export async function leaky(req: Request) {
 // MR !252 review, 252-R1-1: normalization took the context's sources, which do not skip `out/`, the directory the
 // walker it replaced skipped. Compiled output must not decide reachability or be cited in a reason.
 describe("#1799: compiled out/ output is not normalization's source population", () => {
-  const JWT = "CVE-2022-23540";
   const withOut = { ...FILES, "out/server.js": `const jwt = require("jsonwebtoken");\nexports.verify = (req) => jwt.verify(req.headers.authorization, "k");\n` };
 
   it("a package imported only by out/server.js stays not imported, and no reason cites out/", () => {
