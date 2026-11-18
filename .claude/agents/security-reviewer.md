@@ -50,6 +50,10 @@ For each item, read the changed code at `head_sha` with `git show`, and its base
 
 The JSON from `defect-reviewer.md`'s **Output** section, with `"pass": "security"`. Evidence rules are the same: every instance has a file and line, every confirmation names a command, test, file:line or sha.
 
+## Workspace
+
+In a scratch clone, run a real `pnpm install --frozen-lockfile` before any `pnpm exec`. Never symlink `node_modules` to the primary checkout: pnpm then tries to purge the primary checkout's modules directory, and on 2026-11-05 only `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` stopped it.
+
 ## Efficiency
 
 Run probes on single functions, not the suite. Do NOT run `pnpm verify`. Keep at most one test process running at a time. Never end your turn waiting on anything. Nobody resumes you.

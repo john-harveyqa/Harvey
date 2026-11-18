@@ -173,6 +173,13 @@ describe("off-schema verdicts are errors, never clean or missed (247-R1-1)", () 
 });
 
 describe("the reviewer's agent definition and brief", () => {
+  it("carries the same workspace rule in every reviewer profile: a real frozen install, never a node_modules symlink to the primary checkout (GitLab #1941)", () => {
+    const sentence = "In a scratch clone, run a real `pnpm install --frozen-lockfile` before any `pnpm exec`. Never symlink `node_modules` to the primary checkout: pnpm then tries to purge the primary checkout's modules directory, and on 2026-11-05 only `ERR_PNPM_ABORTED_REMOVE_MODULES_DIR_NO_TTY` stopped it.";
+    for (const profile of Object.values(REVIEWERS)) {
+      expect(readFileSync(join(ROOT, ".claude", "agents", `${profile}.md`), "utf8"), profile).toContain(`## Workspace\n\n${sentence}\n`);
+    }
+  });
+
   it("takes model, tools and body from each committed profile", () => {
     for (const profile of Object.values(REVIEWERS)) {
       const d = agentDefinition(readFileSync(join(ROOT, ".claude", "agents", `${profile}.md`), "utf8"));
