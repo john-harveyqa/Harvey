@@ -68,7 +68,7 @@ const MAX_REEXPORT_HOPS = 3;
 const MAX_MODULE_VISITS = 32;
 
 /** Is the binding `importedName` that `fromPath` imports from `specifier` defined by an authentication module? */
-export type AuthModuleCheck = (fromPath: string, specifier: string, importedName: string) => boolean;
+type AuthModuleCheck = (fromPath: string, specifier: string, importedName: string) => boolean;
 
 function namesAuthModule(specifier: string): boolean {
   return specifier
