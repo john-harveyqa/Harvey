@@ -33,6 +33,7 @@ import {
   type VerifiedSourceCopyLimits, type VerifiedSourceProjectionReceipt,
 } from "../source-copy.js";
 import { gitProbeRefusal, gitRefusalSummary } from "./git-probe.js";
+import { targetPathIdentityProblem } from "./target-path-identity.js";
 import { productSourceInventoryForTarget, type SourceExclusion, type SourceInventoryGap } from "../source-inventory.js";
 
 const NON_GIT_EXCLUDE_FILE = /\.log$/;
@@ -95,8 +96,11 @@ export function resolveScanScope(dir: string): ScanScope {
   // For a repository only a tracked link was ever in scope; an untracked or ignored one the copy would have left out anyway.
   const trackedPaths = tracked === undefined ? undefined : new Set(tracked);
   const unassessedAliases = inventory.unresolvedConfigurations
-    .filter((gap) => gap.kind === "source-alias" && (trackedPaths === undefined || trackedPaths.has(gap.path)))
-    .map(({ path, reason }) => ({ path, reason }));
+    // A member of a non-repository workspace inherits its root's gaps, remapped to `../../name`: not a link in this target.
+    .filter((gap) => gap.kind === "source-alias" && targetPathIdentityProblem(gap.path) === undefined && (trackedPaths === undefined || trackedPaths.has(gap.path)))
+    .map(({ path, reason }) => ({ path, reason }))
+    // A member's own link is found by both its inventory and its workspace root's, so one path can arrive twice.
+    .filter((alias, index, all) => all.findIndex((other) => other.path === alias.path) === index);
   return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
 }
 

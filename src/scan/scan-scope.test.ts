@@ -77,6 +77,27 @@ describe("resolveScanScope reports the links it refused (#1829)", () => {
     expect(aliases(repo)).toEqual([]);
   });
 
+  // MR !252 review, 252-R1-2: a member of a non-repository workspace inherits its root's gaps, remapped to `../../name`.
+  it("a non-repository workspace member does not report a link that lives in its root", () => {
+    const { repo, outside } = target(false);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "root", workspaces: ["packages/*"] }));
+    symlinkSync(join(outside, "package.json"), join(repo, "shared-package.json"), "file");
+    mkdirSync(join(repo, "packages", "a", "src"), { recursive: true });
+    writeFileSync(join(repo, "packages", "a", "package.json"), JSON.stringify({ name: "a" }));
+    writeFileSync(join(repo, "packages", "a", "src", "i.ts"), "export const b = 2;");
+    expect(aliases(join(repo, "packages", "a"))).toEqual([]);
+    expect(aliases(repo)).toEqual(["shared-package.json"]);
+  });
+
+  it("a member's own link is still named, relative to the member", () => {
+    const { repo, outside } = target(false);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "root", workspaces: ["packages/*"] }));
+    mkdirSync(join(repo, "packages", "a"), { recursive: true });
+    writeFileSync(join(repo, "packages", "a", "package.json"), JSON.stringify({ name: "a" }));
+    symlinkSync(join(outside, "package.json"), join(repo, "packages", "a", "own.json"), "file");
+    expect(aliases(join(repo, "packages", "a"))).toEqual(["own.json"]);
+  });
+
   it("in a repository names a tracked link that leaves the tree and ignores an untracked one the copy never had", () => {
     const { repo, outside } = target(true);
     symlinkSync(join(outside, "package.json"), join(repo, "tracked.json"), "file");
