@@ -24,7 +24,7 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
     expect(hits).toHaveLength(1);
     expect(hits[0]).toMatchObject({ taxonomy: AUTHZ, precisionTier: "review", severity: "Medium", location: "app/actions.ts:4" });
     expect(hits[0]?.title).toContain("cache tag");
-    expect(hits[0]?.evidence).toContain("updateTag(tag)");
+    expect(hits[0]?.evidence).toContain("`updateTag` with a target built from its own parameter `tag`");
   });
 
   it("reports a path, an aliased import, a name derived from the parameter, and a FormData read", () => {
@@ -55,6 +55,26 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
     const findings = action(`export async function j(tag: string, id: string) {\n  await db.from("posts").update({ id }).eq("id", id);\n  revalidateTag(tag);\n}`);
     expect(titled(findings, PURGE)).toEqual([]);
     expect(findings.filter((f) => f.taxonomy === AUTHZ && f.title.includes("mutates data"))).toHaveLength(1);
+  });
+
+  // 255-S1-1: the finding is client-facing and redactSecrets leaves sk_live_ and whsec_ shapes unchanged
+  // (GitLab #1848), so the evidence names identifiers and never the purge argument's source text.
+  it("fires on a purge argument holding a credential-shaped literal and quotes none of it in any field", () => {
+    const LIVE = "sk_live_51HxQ9fAbCdEfGhIjKlMnOpQrStUv";
+    const WHSEC = "whsec_9Yz8XwVuTsRqPoNmLkJiHgFeDcBa";
+    const cases = [
+      `export async function a(p: string) { revalidatePath(sign(p, "${LIVE}")); }`,
+      "export async function b(t: string) { revalidateTag(`${t}-${\"" + WHSEC + "\"}`); }",
+      `export async function c(p: string) { revalidatePath(p + "${LIVE}"); }`,
+    ];
+    for (const body of cases) {
+      const hits = titled(action(body), PURGE);
+      expect(hits, body).toHaveLength(1);
+      const serialized = JSON.stringify(hits[0]);
+      expect(serialized, body).not.toContain("sk_live_");
+      expect(serialized, body).not.toContain("whsec_");
+      expect(hits[0]?.evidence, body).toMatch(/`revalidate(Path|Tag)` with a target built from its own parameter `[pt]`/);
+    }
   });
 });
 
