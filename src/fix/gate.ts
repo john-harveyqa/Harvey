@@ -24,7 +24,7 @@ import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { loadSources } from "../detectors/load-sources.js";
 import { findingIdentity, legacyFindingIdentity, type FindingIdentityOptions } from "../audit-diff.js";
-import { findingMarker } from "../trackers/findings-to-tickets.js";
+import { findingMarker, legacyFindingMarker } from "../trackers/findings-to-tickets.js";
 import { ProducerReplay, rerunDetector, type RegistryReplay } from "./detector-rerun.js";
 import type { DetectorRun, RegistryReplayReceipt } from "./verify.js";
 
@@ -34,6 +34,9 @@ export interface GateResult {
   findingId: string;
   identity: string; // #457 stable key — how this finding is matched across gate runs
   marker: string; // the dedup marker findings-to-tickets stamped into the filed ticket
+  // GitLab #1851: the marker a pre-#1411 ticket carries for a per-class M2 row, which write-back looks up
+  // when no ticket carries `marker`. Shared by every class at one location; absent for every other row.
+  legacyMarker?: string;
   title: string;
   taxonomy: string;
   location: string;
@@ -102,10 +105,12 @@ export async function runGate(findings: Finding[], targetDir: string, opts: Gate
     else status = "resolved";
 
     counts[status]++;
+    const legacyMarker = legacyFindingMarker(f, engagement, identityOptions);
     results.push({
       findingId: f.id,
       identity,
       marker: findingMarker(f, engagement, identityOptions),
+      ...(legacyMarker ? { legacyMarker } : {}),
       title: f.title,
       taxonomy: f.taxonomy,
       location: f.location,

@@ -145,6 +145,17 @@ export function findingMarker(
   return markerFor("finding", `${engagement}::${findingIdentity(f, identityOptions)}`);
 }
 
+// The marker pre-#1411 code stamped on this finding's ticket (the shared M2 app-route taxonomy), or
+// undefined for a row that never carried it. fileFindings and fix-verify write-back both look it up.
+export function legacyFindingMarker(
+  f: Finding,
+  engagement = "harvey",
+  identityOptions: FindingIdentityOptions = {},
+): string | undefined {
+  const legacyIdentity = legacyFindingIdentity(f, identityOptions);
+  return legacyIdentity ? markerFor("finding", `${engagement}::${legacyIdentity}`) : undefined;
+}
+
 function epicMarker(category: string, engagement: string): string {
   return markerFor("epic", `${engagement}::${category}`);
 }
@@ -182,14 +193,14 @@ function ticketBody(f: Finding, marker: string, paid: boolean): string {
 export function findingToTicket(f: Finding, opts: FileOptions = {}): PlannedTicket {
   const engagement = opts.engagement ?? "harvey";
   const marker = findingMarker(f, engagement, opts);
-  const legacyIdentity = legacyFindingIdentity(f, opts);
+  const legacyMarker = legacyFindingMarker(f, engagement, opts);
   return {
     finding: f,
     title: `[${f.severity}] ${f.title}`,
     body: ticketBody(f, marker, opts.paid ?? false),
     labels: ticketLabels(f),
     marker,
-    ...(legacyIdentity ? { legacyMarker: markerFor("finding", `${engagement}::${legacyIdentity}`) } : {}),
+    ...(legacyMarker ? { legacyMarker } : {}),
     group: opts.grouping === "flat" ? "" : f.category,
   };
 }
@@ -233,20 +244,21 @@ export function ticketSummaryLine(res: FileResult, update: boolean): string {
   return `filed ${res.created.length}${legacy}, ${update ? `updated ${res.updated.length}` : `skipped ${res.skipped.length}`} already-present; epics: ${res.epicsCreated} created, ${res.epicsReused} reused.`;
 }
 
-// The class a legacy M2 app-route ticket would have named: the id's suffix (`M2-APP-NO-RATE-LIMIT`).
-function legacyClass(f: Finding): string {
-  return f.id.replace(/^M2-(APP|EXT)-/, "");
+// The class a legacy M2 app-route ticket would have named: the finding id's suffix (`M2-APP-NO-RATE-LIMIT`).
+export function legacyClass(findingId: string): string {
+  return findingId.replace(/^M2-(APP|EXT)-/, "");
 }
 
-// Whole-token match, so `RATE-LIMIT` is not read out of `NO-RATE-LIMIT`.
-function mentionsClass(body: string, cls: string): boolean {
+// Whole-token match, so `RATE-LIMIT` is not read out of `NO-RATE-LIMIT`. The legacy marker is shared by
+// every class at one location, so a legacy ticket is a finding's own only when its body names that class.
+export function mentionsClass(body: string, cls: string): boolean {
   const escaped = cls.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(^|[^A-Za-z0-9-])${escaped}($|[^A-Za-z0-9-])`).test(body);
 }
 
 // The note appended to a ticket an earlier audit opened, in the client's terms.
 function legacyNote(t: PlannedTicket): string {
-  const cls = legacyClass(t.finding);
+  const cls = legacyClass(t.finding.id);
   return [
     "", "---",
     `**Re-audit note: ${cls}.** An earlier Harvey audit opened this ticket. The latest audit reports the same weakness class (${cls}) at the same location, so Harvey recorded it here instead of opening a duplicate. The marker below lets the next re-audit find this ticket directly.`,
@@ -297,7 +309,7 @@ export async function fileFindings(tracker: Tracker, findings: Finding[], opts: 
     if (!tracker.readBody) return false;
     if (!legacyBodies.has(hit.id)) legacyBodies.set(hit.id, await call(() => tracker.readBody!(hit.id)));
     const body = legacyBodies.get(hit.id);
-    return body !== undefined && mentionsClass(body, legacyClass(t.finding));
+    return body !== undefined && mentionsClass(body, legacyClass(t.finding.id));
   };
   const legacyTickets = new Map<string, { ref: CreatedRef; tickets: PlannedTicket[] }>();
   for (const t of plan.tickets) {

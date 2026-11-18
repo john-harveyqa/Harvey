@@ -12,14 +12,16 @@
 
 import { createHash } from "node:crypto";
 import type { GateReport, GateResult } from "../fix/gate.js";
+import { legacyClass, mentionsClass } from "./findings-to-tickets.js";
 import { makePacer, type Pacer } from "./rate-limit.js";
-import type { CreatedRef, TicketState, TicketWriteback } from "./types.js";
+import type { CreatedRef, TicketState, TicketWriteback, Tracker } from "./types.js";
 
 type WritebackIntent = TicketState | "none";
 
 interface PlannedWriteback {
   findingId: string;
   marker: string;
+  legacyMarker?: string; // GitLab #1851: the pre-#1411 marker, looked up when no ticket carries `marker`
   intent: WritebackIntent;
   reason: string;
   comment?: string; // the verification note, present iff intent !== "none"
@@ -67,7 +69,7 @@ function regressedComment(r: GateResult, report: GateReport): string {
 // so repeated gate runs don't churn tickets.
 export function planWriteback(report: GateReport): PlannedWriteback[] {
   return report.results.map((r): PlannedWriteback => {
-    const base = { findingId: r.findingId, marker: r.marker };
+    const base = { findingId: r.findingId, marker: r.marker, ...(r.legacyMarker ? { legacyMarker: r.legacyMarker } : {}) };
     switch (r.status) {
       case "resolved":
         return r.previousStatus === "resolved"
@@ -84,13 +86,36 @@ export function planWriteback(report: GateReport): PlannedWriteback[] {
 }
 
 export async function writeBackVerification(
-  tracker: TicketWriteback,
+  tracker: TicketWriteback & Pick<Tracker, "readBody">,
   report: GateReport,
   opts: { pacer?: Pacer } = {},
 ): Promise<WritebackResult> {
   const pacer = opts.pacer ?? makePacer();
   const call = <T>(fn: () => Promise<T>) => pacer.run(fn);
   const result: WritebackResult = { records: [], closed: 0, reopened: 0, failed: 0 };
+  const bodies = new Map<string, string | undefined>();
+
+  // GitLab #1851: a ticket filed before the per-class M2 taxonomy (#1411) carries only the legacy marker,
+  // which every class at one location shares. It is this finding's ticket only when its text names the
+  // finding's own class (fileFindings' legacyCovers rule), and it is not closed while another class it
+  // names is still open in this report: closing a ticket that tracks a live defect loses the client's record.
+  const legacyTicket = async (planned: PlannedWriteback, legacyMarker: string): Promise<{ ticket: CreatedRef } | { leftAlone: string } | undefined> => {
+    const hit = await call(() => tracker.findByMarker(legacyMarker));
+    if (!hit) return undefined;
+    const cls = legacyClass(planned.findingId);
+    const shared = `ticket ${hit.id} carries the marker an earlier Harvey version stamped for every class at this location`;
+    if (!tracker.readBody) return { leftAlone: `${shared}, and this tracker's ticket text could not be read to check that it names ${cls}, so it was left alone` };
+    if (!bodies.has(hit.id)) bodies.set(hit.id, await call(() => tracker.readBody!(hit.id)));
+    const body = bodies.get(hit.id);
+    if (body === undefined || !mentionsClass(body, cls)) return { leftAlone: `${shared}, but its text does not name ${cls}, so it belongs to another class and was left alone` };
+    if (planned.intent === "closed") {
+      const open = report.results.filter((o) => o.legacyMarker === legacyMarker && o.status !== "resolved" && legacyClass(o.findingId) !== cls && mentionsClass(body, legacyClass(o.findingId)));
+      if (open.length > 0) {
+        return { leftAlone: `${shared}, and it also tracks ${open.map((o) => `${legacyClass(o.findingId)} (${o.status})`).join(", ")}, so it was not closed while that class is open` };
+      }
+    }
+    return { ticket: hit };
+  };
 
   for (const planned of planWriteback(report)) {
     if (planned.intent === "none") {
@@ -101,6 +126,18 @@ export async function writeBackVerification(
     let commentCompleted = false;
     try {
       ticket = await call(() => tracker.findByMarker(planned.marker));
+      let reason = planned.reason;
+      if (!ticket && planned.legacyMarker !== undefined) {
+        const legacy = await legacyTicket(planned, planned.legacyMarker);
+        if (legacy && "leftAlone" in legacy) {
+          result.records.push({ findingId: planned.findingId, marker: planned.marker, action: "none", reason: `${planned.reason} — but no ticket found for its marker; ${legacy.leftAlone}` });
+          continue;
+        }
+        if (legacy) {
+          ticket = legacy.ticket;
+          reason = `${planned.reason} (ticket found by the earlier Harvey version's marker; its text names ${legacyClass(planned.findingId)})`;
+        }
+      }
       if (!ticket) {
         // No ticket carries this finding's marker — it was never filed (or filed under a different
         // --engagement namespace). Disclosed, not an error: the gate report still records the
@@ -119,7 +156,7 @@ export async function writeBackVerification(
       await call(() => tracker.addComment(known.id, comment));
       commentCompleted = true;
       await call(() => tracker.transitionState(known.id, planned.intent as TicketState));
-      result.records.push({ findingId: planned.findingId, marker: planned.marker, action: planned.intent, reason: planned.reason, ticket, commentCompleted });
+      result.records.push({ findingId: planned.findingId, marker: planned.marker, action: planned.intent, reason, ticket, commentCompleted });
       if (planned.intent === "closed") result.closed++;
       else result.reopened++;
     } catch (err) {
