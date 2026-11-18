@@ -721,6 +721,12 @@ describe("non-shipping downgrade refusals in the secrets producer (GitLab #1871)
       expect(f?.evidence).not.toContain("Pr0dPw0rd");
       expect(severityAt(root, "test/fixtures/upstream.patch")).toBe("Low");
       expect(severityAt(root, "vendor/other.patch")).toBe("Low");
+      // documenso's shape: a private-key match with template interpolation in an applied patch keeps
+      // its review-tier High, and says both why it is unproven and why it is not Low.
+      const [template] = parseGitleaksFindings([{ RuleID: "private-key", File: join(root, "patches/left-pad+1.3.0.patch"), StartLine: 9, Match: "-----BEGIN PRIVATE KEY-----${body}-----END PRIVATE KEY-----" }], "source", root);
+      expect(template?.severity).toBe("High");
+      expect(template?.evidence).toContain("template interpolation");
+      expect(template?.evidence).toContain("Kept at full severity (GitLab #1871)");
     });
   });
 

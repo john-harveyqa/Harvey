@@ -656,7 +656,7 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
             : marker !== undefined
             ? `${evidence} Reclassified from ${was} (GitLab #1715): the matched line marks the value as a placeholder to replace ("${marker}"), so it is a shipped default, not an application secret.`
             : unresolvedKeyTemplate
-              ? `${evidence} The matched source contains template interpolation, but its exact generated-key provenance was not proved; retain exposure review and confirm whether any committed credential contributes to the value.`
+              ? `${evidence} The matched source contains template interpolation, but its exact generated-key provenance was not proved; retain exposure review and confirm whether any committed credential contributes to the value.${keptReason !== undefined ? ` ${keptReason}` : ""}`
               : keptReason !== undefined
                 ? `${evidence} ${keptReason}`
                 : evidence,
