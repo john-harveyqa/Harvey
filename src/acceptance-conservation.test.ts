@@ -800,9 +800,54 @@ describe("Gate 2 — remainder liveness", () => {
     });
   });
 
+  // 254-R1-2: GitLab bodies carry no closing keyword (`refs #5`), so a refused row used to be read by nobody:
+  // ok=true, noop=true and "no `split` disposition". Base checked remainder #6 on the same body and failed it.
+  describe("a refused split on a body that closes nothing (254-R1-2)", () => {
+    const refused = "ACCEPTANCE #5.1 split: #6 and #7";
+    const five = issue({ number: 5, body: "## Acceptance\n- one\n" });
+    const lookup = lookupOf(five, issue({ number: 6 }), issue({ number: 7 }));
+
+    it.each(["refs #5", "Intended close: refs #5", "no issue reference at all"])("fails a refused split with the rule's message under %j", (opening) => {
+      const report = checkAcceptance(`${opening}\n\n${refused}\n`, lookup);
+      expect(report.ok).toBe(false);
+      expect(report.noop).toBe(false);
+      expect(report.parseErrors).toEqual([expect.stringMatching(/^the PR body, line 3: ACCEPTANCE #5\.1 `split` names #6, #7 and none follows `to`.*`to #N` or `remainder #N`/)]);
+      const out = formatAcceptance(report);
+      expect(out).toContain("1 `split` disposition(s) yield no remainder issue");
+      expect(out).not.toContain("no `split` disposition");
+      expect(out).not.toContain("nothing for either gate to assert");
+      expect(out.split("\n").at(-1)).toBe("✗ acceptance conservation FAILED — a disposition line is malformed or refused, and this PR closes no issue by keyword.");
+    });
+
+    it("still checks a marked split on the same body, and a refused self-split or criterion-only row", () => {
+      expect(checkAcceptance("refs #5\n\nACCEPTANCE #5.1 split: carried to #6\n", lookup).remainders.map((r) => r.remainder)).toEqual([6]);
+      for (const detail of ["stays relayed on #5", "(#1156.3) is carried", "deferred for now"]) {
+        expect(checkAcceptance(`refs #5\n\nACCEPTANCE #5.1 split: ${detail}\n`, lookup).ok, detail).toBe(false);
+      }
+    });
+
+    it("reports a closing body's refused row once, through its issue, and not as a second parse error", () => {
+      const report = checkAcceptance(`Closes #5\n\n${refused}\n`, lookup);
+      expect(report.parseErrors).toEqual([]);
+      expect(problems(`Closes #5\n\n${refused}\n`, lookup).filter((p) => p.includes("names #6, #7"))).toHaveLength(1);
+      expect(formatAcceptance(report)).toContain("1 `split` disposition(s) yield no remainder issue");
+    });
+
+    it("counts the split rows of every venue for the Gate 2 sentence, so it never says 'no split disposition' when one exists", () => {
+      const out = formatAcceptance(checkAcceptance(`refs #5\n\nACCEPTANCE #5.1 split: moved elsewhere\nACCEPTANCE #5.2 split: also moved\n`, lookup));
+      expect(out).toContain("2 `split` disposition(s) yield no remainder issue");
+      expect(out).not.toContain("no `remainder:` line, no `follow-up:` line and no `split` disposition");
+    });
+
+    it("keeps the sweep's own #1772.2 row, as written in the MR body, pointing at #1957", () => {
+      const row = "ACCEPTANCE #1772.2 split: the refusal half is met by `splitRemainders` in `src/acceptance-conservation.ts` (two unmarked numbers refused naming the rule, test `refuses two unmarked numbers with a message naming the rule`) and the rule is in `.gitlab/merge_request_templates/Default.md`; recording it in `.claude/agents/sweep-executor.md`, `.codex/agents/sweep-executor.toml` and the drift test is carried to #1957, which could not be done here because the two profiles are compared line for line and the Codex copy is outside the grant";
+      expect(parseBody(row).remainders).toEqual([expect.objectContaining({ remainder: 1957, original: 1772 })]);
+    });
+  });
+
   it("does not report a numberless split as `no split disposition` — that reads as nothing deferred", () => {
     const out = formatAcceptance(checkAcceptance("Closes #40\n\nACCEPTANCE #40.1 split: deferred for now\n", lookupOf(original)));
-    expect(out).toContain("1 `split` disposition(s) name no issue number");
+    expect(out).toContain("1 `split` disposition(s) yield no remainder issue");
     expect(out).not.toContain("no `remainder:` line, no `follow-up:` line and no `split` disposition");
   });
 

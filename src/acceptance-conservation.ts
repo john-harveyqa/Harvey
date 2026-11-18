@@ -848,6 +848,8 @@ interface AcceptanceReport {
   issues: IssueVerdict[];
   remainders: RemainderVerdict[];
   parseErrors: string[];
+  /** `split` dispositions, read from every venue, that yield no remainder issue: none names one, or the rule refuses the row. */
+  splitsWithoutRemainder: number;
   /** True when the PR carries no closing keyword, no remainder and no follow-up — the gate's green no-op. */
   noop: boolean;
   ok: boolean;
@@ -1079,11 +1081,22 @@ export function checkAcceptance(prBody: string, lookup: IssueLookup, repo?: stri
   const venuesContributing = [...new Set([...parsed.dispositions, ...parsed.noCriteria, ...parsed.remainders].map((x) => x.venue))];
   // An unresolvable closing reference keeps the run OUT of the green no-op: a body carrying one is
   // not a body carrying nothing, and the no-op's early return would swallow its disclosure row.
-  const noop = closes.length === 0 && parsed.remainders.length === 0 && parsed.unresolvedCloses.length === 0;
+  // GitLab #1772, 254-R1-2: a refused `split` row is reported wherever it is read. checkIssue words it for an
+  // issue the body closes; GitLab bodies carry no closing keyword, so every other row gets the same message as
+  // a parse error, and a body that carries one is not a no-op.
+  const closedHere = new Set(closes.filter((c) => c.repo === undefined).map((c) => c.number));
+  let splitsWithoutRemainder = 0;
+  for (const d of parsed.dispositions) {
+    if (d.disposition !== "split") continue;
+    const { numbers, problem } = splitRemainders(d.detail, d.issue);
+    if (numbers.length === 0) splitsWithoutRemainder++;
+    if (problem && !closedHere.has(d.issue)) parsed.parseErrors.push(`${d.venue}, line ${d.line}: ACCEPTANCE #${d.issue}.${d.index} ${problem}`);
+  }
+  const noop = closes.length === 0 && parsed.remainders.length === 0 && parsed.unresolvedCloses.length === 0 && parsed.parseErrors.length === 0;
   const issues = closes.map((c) => checkIssue(c, parsed, lookup, world));
   const remainders = parsed.remainders.map((r) => checkRemainder(r, lookup, closes));
   const ok = parsed.parseErrors.length === 0 && issues.every((i) => i.ok) && remainders.every((r) => r.ok);
-  return { closes, unresolvedCloses: parsed.unresolvedCloses, evidenceVerified: world !== undefined, venuesContributing, issues, remainders, parseErrors: parsed.parseErrors, noop, ok };
+  return { closes, unresolvedCloses: parsed.unresolvedCloses, evidenceVerified: world !== undefined, venuesContributing, issues, remainders, parseErrors: parsed.parseErrors, splitsWithoutRemainder, noop, ok };
 }
 
 export function formatAcceptance(report: AcceptanceReport): string {
@@ -1092,11 +1105,12 @@ export function formatAcceptance(report: AcceptanceReport): string {
   // the scoping has to live here, and a green no-op has to say WHY it was a no-op. An unexplained
   // green is indistinguishable from a check that did nothing because it was broken.
   const gate1Refs = report.closes.map((c) => c.ref);
-  // A `split` that names no issue number produces no remainder REFERENCE, so it must not be
-  // reported as "no split disposition" — that reads as nothing deferred when something was.
-  const numberlessSplits = report.issues.flatMap((i) => i.criteria).filter((c) => c.disposition === "split").length - report.remainders.filter((r) => r.original !== undefined).length;
+  // A `split` that yields no remainder REFERENCE (it names no issue number, or the rule refuses its numbers)
+  // must not be reported as "no split disposition" — that reads as nothing deferred when something was. Counted
+  // from the parsed dispositions of every venue, not from the closed issues' criteria alone.
+  const numberlessSplits = report.splitsWithoutRemainder;
   const gate2Noop = numberlessSplits > 0
-    ? `○ Gate 2 (remainder liveness, #1316): NO-OP — ${numberlessSplits} \`split\` disposition(s) name no issue number, so there is no remainder whose liveness could be checked. Gate 1 fails them.`
+    ? `○ Gate 2 (remainder liveness, #1316): NO-OP — ${numberlessSplits} \`split\` disposition(s) yield no remainder issue (none names one, or the rule in the error below refuses the row), so there is no remainder whose liveness could be checked. The error below fails them.`
     : "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line, no `follow-up:` line and no `split` disposition, so nothing is deferred to another issue.";
   // "no closing keyword" would be FALSE when one was found and could not be read. A green with the
   // wrong reason attached is the unexplained green wearing a sentence.
@@ -1181,7 +1195,7 @@ export function formatAcceptance(report: AcceptanceReport): string {
   out.push(report.ok
     ? "✓ every acceptance bullet of every issue this PR closes is mapped, and every remainder is live."
     : `✗ acceptance conservation FAILED — ${[
-        gate1Failed ? "an issue would close with a criterion this PR did not account for" : "",
+        gate1Failed ? (report.closes.length > 0 ? "an issue would close with a criterion this PR did not account for" : "a disposition line is malformed or refused, and this PR closes no issue by keyword") : "",
         gate2Failed ? "a deferral points at an issue that is closed or does not exist, which is indistinguishable in outcome from not deferring at all" : "",
       ].filter(Boolean).join("; and ")}.`);
   return out.join("\n");
