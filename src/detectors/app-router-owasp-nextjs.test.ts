@@ -1,0 +1,341 @@
+// GitLab #1883 to #1888: six Next.js shapes the OWASP Next.js Security Cheat Sheet corpus measured as
+// silent. Each describe block holds a positive, the safe twin the corpus names, and the near misses a
+// widened rule would trip on. The positives are asserted by TITLE and TAXONOMY, so a finding for a
+// different defect on the same file does not stand in for the one under test.
+
+import { describe, expect, it } from "vitest";
+import { appRouterResponseFiles, detectAppRouterFindings, type SourceInput } from "./app-router.js";
+import type { Finding } from "../findings.js";
+import type { TargetOrm } from "../scan/framework-detect.js";
+
+const run = (files: SourceInput[], orm?: TargetOrm): Finding[] => detectAppRouterFindings(files, undefined, [], orm);
+const titled = (findings: Finding[], fragment: string): Finding[] => findings.filter((f) => f.title.includes(fragment));
+const src = (path: string, text: string): SourceInput => ({ path, text });
+
+const PURGE = "purges a cache";
+const AUTHZ = "M1 — Server Action missing authorization check";
+
+describe("#1883 Server Action purging a cache target the client supplies", () => {
+  const action = (body: string, head = `import { revalidateTag, revalidatePath, updateTag } from "next/cache";`) =>
+    run([src("app/actions.ts", `"use server";\n${head}\n${body}\n`)]);
+
+  it("reports a purge of a tag taken from the action's own parameter, at review tier, under the authorization taxonomy", () => {
+    const hits = titled(action(`export async function refreshTag(tag: string) {\n  updateTag(tag);\n  revalidateTag(tag);\n}`), PURGE);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ taxonomy: AUTHZ, precisionTier: "review", severity: "Medium", location: "app/actions.ts:4" });
+    expect(hits[0]?.title).toContain("cache tag");
+    expect(hits[0]?.evidence).toContain("`updateTag` with a target built from its own parameter `tag`");
+  });
+
+  it("reports a path, an aliased import, a name derived from the parameter, and a FormData read", () => {
+    expect(titled(action(`export async function a(path: string) { revalidatePath(path); }`), PURGE)[0]?.title).toContain("cache path");
+    expect(titled(action(`export async function b(tag: string) { purge(tag); }`, `import { revalidateTag as purge } from "next/cache";`), PURGE)).toHaveLength(1);
+    expect(titled(action(`export async function c(input: { tag: string }) { const { tag } = input; revalidateTag(tag); }`), PURGE)).toHaveLength(1);
+    expect(titled(action(`export async function d(formData: FormData) { revalidateTag(String(formData.get("tag"))); }`), PURGE)).toHaveLength(1);
+    expect(titled(action("export async function e(id: string) { revalidatePath(`/orders/${id}`); }"), PURGE)).toHaveLength(1);
+  });
+
+  it("stays silent when an AUTH_PATTERN gate runs in the action, or in a helper that can deny", () => {
+    expect(titled(action(`export async function f(tag: string) {\n  await requireUser();\n  revalidateTag(tag);\n}`), PURGE)).toEqual([]);
+    const gated = run([
+      src("app/actions.ts", `"use server";\nimport { revalidateTag } from "next/cache";\nimport { assertCaller } from "./guard";\nexport async function g(tag: string) {\n  await assertCaller();\n  revalidateTag(tag);\n}\n`),
+      src("app/guard.ts", `export async function assertCaller() {\n  const user = await getCurrentUser();\n  if (!user) throw new Error("nope");\n}\n`),
+    ]);
+    expect(titled(gated, PURGE)).toEqual([]);
+  });
+
+  it("stays silent on a fixed purge target, a purge not bound from next/cache, and a non-action function", () => {
+    expect(titled(action(`export async function h() { revalidatePath("/dashboard"); }`), PURGE)).toEqual([]);
+    expect(titled(action(`export async function i(tag: string) { revalidateTag(tag); }`, `import { revalidateTag } from "./my-cache";`), PURGE)).toEqual([]);
+    const plain = run([src("lib/purge.ts", `import { revalidateTag } from "next/cache";\nexport function purge(tag: string) { revalidateTag(tag); }\n`)]);
+    expect(titled(plain, PURGE)).toEqual([]);
+  });
+
+  it("draws the generic missing-authorization finding, not a second one, for an action that also writes data", () => {
+    const findings = action(`export async function j(tag: string, id: string) {\n  await db.from("posts").update({ id }).eq("id", id);\n  revalidateTag(tag);\n}`);
+    expect(titled(findings, PURGE)).toEqual([]);
+    expect(findings.filter((f) => f.taxonomy === AUTHZ && f.title.includes("mutates data"))).toHaveLength(1);
+  });
+
+  // 255-S1-1: the finding is client-facing and redactSecrets leaves sk_live_ and whsec_ shapes unchanged
+  // (GitLab #1848), so the evidence names identifiers and never the purge argument's source text.
+  it("fires on a purge argument holding a credential-shaped literal and quotes none of it in any field", () => {
+    const LIVE = "sk_live_51HxQ9fAbCdEfGhIjKlMnOpQrStUv";
+    const WHSEC = "whsec_9Yz8XwVuTsRqPoNmLkJiHgFeDcBa";
+    const cases = [
+      `export async function a(p: string) { revalidatePath(sign(p, "${LIVE}")); }`,
+      "export async function b(t: string) { revalidateTag(`${t}-${\"" + WHSEC + "\"}`); }",
+      `export async function c(p: string) { revalidatePath(p + "${LIVE}"); }`,
+    ];
+    for (const body of cases) {
+      const hits = titled(action(body), PURGE);
+      expect(hits, body).toHaveLength(1);
+      const serialized = JSON.stringify(hits[0]);
+      expect(serialized, body).not.toContain("sk_live_");
+      expect(serialized, body).not.toContain("whsec_");
+      expect(hits[0]?.evidence, body).toMatch(/`revalidate(Path|Tag)` with a target built from its own parameter `[pt]`/);
+    }
+  });
+});
+
+describe("#1884 raw cookie or bearer credential as a cache key", () => {
+  const RAW = "Raw session credential used as a cache key";
+  const cached = (body: string) =>
+    run([src("lib/data.ts", `import { unstable_cache } from "next/cache";\nimport { cookies, headers } from "next/headers";\n${body}\n`)]);
+
+  it("reports a key part bound from a credential cookie, at review tier, as a cache-bleed row", () => {
+    const hits = titled(
+      cached(`export async function getOrders() {\n  const token = (await cookies()).get("session")?.value ?? "";\n  return unstable_cache(async (t: string) => load(t), ["orders", token], { tags: ["orders"] })(token);\n}`),
+      RAW,
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ taxonomy: "M9 — Cross-user cache bleed", precisionTier: "review", severity: "Medium" });
+    expect(hits[0]?.evidence).toContain(`.get("session")`);
+  });
+
+  it("reports the other raw spellings: inline read, Authorization header, a name aliased once, a template, a request cookie", () => {
+    const keys = [
+      `["orders", (await cookies()).get("session-token")?.value]`,
+      `["orders", (await headers()).get("Authorization")]`,
+      `["orders", \`orders-\${token}\`]`,
+      `["orders", alias]`,
+    ];
+    for (const key of keys) {
+      const body = `export async function f() {\n  const token = (await cookies()).get("auth")?.value;\n  const alias = token;\n  return unstable_cache(async () => load(), ${key}, {})();\n}`;
+      expect(titled(cached(body), RAW), key).toHaveLength(1);
+    }
+    const pages = run([src("lib/p.ts", `import { unstable_cache } from "next/cache";\nexport const f = (req: any) => unstable_cache(async () => load(), ["x", req.cookies.sessionId], {})();\n`)]);
+    expect(titled(pages, RAW)).toHaveLength(1);
+  });
+
+  it("reports a raw credential passed to a same-file \"use cache\" function, which is keyed on its arguments", () => {
+    const hits = titled(
+      cached(`async function load(t: string) {\n  "use cache";\n  return fetchOrders(t);\n}\nexport async function page() {\n  const token = (await cookies()).get("session")?.value ?? "";\n  return load(token);\n}`),
+      RAW,
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.evidence).toContain("`load`");
+  });
+
+  it("stays silent on the verified-id key, a locale cookie, and a credential only passed through a call", () => {
+    expect(titled(cached(`export async function a() {\n  const s = await getSession();\n  return unstable_cache(async (id: string) => load(id), ["orders", s.user.id, String(s.permissionVersion)], {})(s.user.id);\n}`), RAW)).toEqual([]);
+    expect(titled(cached(`export async function b() {\n  const locale = (await cookies()).get("locale")?.value ?? "en";\n  return unstable_cache(async () => load(), ["orders", locale], {})();\n}`), RAW)).toEqual([]);
+    expect(titled(cached(`export async function c() {\n  const token = (await cookies()).get("session")?.value ?? "";\n  const userId = verifySession(token).userId;\n  return unstable_cache(async () => load(), ["orders", userId, hash(token)], {})();\n}`), RAW)).toEqual([]);
+    expect(titled(cached(`async function load(t: string) {\n  "use cache";\n  return fetchOrders(t);\n}\nexport async function page() {\n  const token = (await cookies()).get("session")?.value ?? "";\n  return load(verifySession(token).userId);\n}`), RAW)).toEqual([]);
+  });
+
+  // 255-R1-1: bindings are scoped like the code. A name bound from a cookie in one function must not make a
+  // same-named verified value in a sibling function read as a raw credential.
+  it("keeps a credential binding inside its own function: a sibling's verified key of the same name is silent", () => {
+    const collide = cached(
+      `export async function readTheme() {\n  const auth = (await cookies()).get("sid")?.value;\n  return auth ? "dark" : "light";\n}\nexport async function invoices() {\n  const auth = await requireUser();\n  return unstable_cache(async () => load(auth.id), ["invoices", auth.id])();\n}`,
+    );
+    expect(titled(collide, RAW)).toEqual([]);
+    const cachedCall = cached(
+      `async function load(t: string) {\n  "use cache";\n  return fetchOrders(t);\n}\nexport async function readTheme() {\n  const token = (await cookies()).get("session")?.value;\n  return token ? "dark" : "light";\n}\nexport async function page() {\n  const token = await getSession();\n  return load(token.userId);\n}`,
+    );
+    expect(titled(cachedCall, RAW)).toEqual([]);
+  });
+
+  it("still reports the raw read when the same function binds and keys on it, beside a verified sibling of the same name", () => {
+    const both = cached(
+      `export async function invoices() {\n  const auth = await requireUser();\n  return unstable_cache(async () => load(auth.id), ["invoices", auth.id])();\n}\nexport async function orders() {\n  const auth = (await cookies()).get("sid")?.value;\n  return unstable_cache(async () => load(auth), ["orders", auth])();\n}`,
+    );
+    const hits = titled(both, RAW);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.location).toBe("lib/data.ts:9");
+  });
+
+  it("lets a module-level credential read reach a function, and lets a parameter or a verified local of the same name shadow it", () => {
+    const head = `const auth = headers().get("authorization");\n`;
+    expect(titled(cached(`${head}export async function a() {\n  return unstable_cache(async () => load(), ["x", auth])();\n}`), RAW)).toHaveLength(1);
+    expect(titled(cached(`${head}export async function b(auth: string) {\n  return unstable_cache(async () => load(), ["x", auth])();\n}`), RAW)).toEqual([]);
+    expect(titled(cached(`${head}export async function c() {\n  const auth = await requireUser();\n  return unstable_cache(async () => load(auth.id), ["x", auth.id])();\n}`), RAW)).toEqual([]);
+    const nested = cached(`export async function d() {\n  const token = (await cookies()).get("session")?.value;\n  const inner = () => unstable_cache(async () => load(), ["x", token])();\n  return inner();\n}`);
+    expect(titled(nested, RAW)).toHaveLength(1);
+  });
+
+  // 255-R2-1: inside one function a name is resolved by block and by position, not by the last declaration in
+  // the function body.
+  const lineOf = (body: string, needle: string): number => body.split("\n").findIndex((l) => l.includes(needle)) + 3;
+  const locations = (findings: Finding[]): string[] => titled(findings, RAW).map((f) => f.location);
+  const CACHE_FN = `async function load(t: string) {\n  "use cache";\n  return fetchOrders(t);\n}\n`;
+
+  it("C1/C2: a verified binding in one branch does not decide the other branch, in either order", () => {
+    const verifiedFirst = `export async function f(x: boolean) {\n  if (x) {\n    const token = await verifySession();\n    return unstable_cache(async () => load(), ["o", token.userId], {})();\n  } else {\n    const token = (await cookies()).get("session")?.value;\n    return unstable_cache(async () => load(), ["o", token], {})();\n  }\n}`;
+    expect(locations(cached(verifiedFirst))).toEqual([`lib/data.ts:${lineOf(verifiedFirst, '["o", token], {}')}`]);
+    const rawFirst = `export async function f(x: boolean) {\n  if (x) {\n    const token = (await cookies()).get("session")?.value;\n    return unstable_cache(async () => load(), ["o", token], {})();\n  } else {\n    const token = await verifySession();\n    return unstable_cache(async () => load(), ["o", token.userId], {})();\n  }\n}`;
+    expect(locations(cached(rawFirst))).toEqual([`lib/data.ts:${lineOf(rawFirst, '["o", token], {}')}`]);
+    // Position alone settles the two orders above; block containment is what keeps a raw read made inside an
+    // earlier branch from reaching the verified binding the code after that branch uses.
+    const leak = `export async function f(x: boolean) {\n  const token = await verifySession();\n  if (x) {\n    const token = (await cookies()).get("session")?.value;\n    console.log(token);\n  }\n  return unstable_cache(async () => load(), ["o", token.userId], {})();\n}`;
+    expect(locations(cached(leak))).toEqual([]);
+  });
+
+  it("lets the deeper block win over a shallower declaration of the same name that comes later in the file", () => {
+    const body = `export async function f() {\n  {\n    const token = await verifySession();\n    const g = () => unstable_cache(async () => load(), ["o", token.userId], {})();\n    g();\n  }\n  const token = (await cookies()).get("session")?.value;\n  return token;\n}`;
+    expect(locations(cached(body))).toEqual([]);
+  });
+
+  it("C3: a loop-body binding of the same name does not decide the code before or after the loop", () => {
+    const body = `export async function f(xs: string[]) {\n  const token = (await cookies()).get("session")?.value;\n  const out = unstable_cache(async () => load(), ["o", token], {})();\n  for (const x of xs) {\n    const token = String(x);\n  }\n  return out;\n}`;
+    expect(locations(cached(body))).toEqual([`lib/data.ts:${lineOf(body, '["o", token], {}')}`]);
+    const after = `export async function f(xs: string[]) {\n  const token = (await cookies()).get("session")?.value;\n  for (const x of xs) {\n    const token = String(x);\n  }\n  return unstable_cache(async () => load(), ["o", token], {})();\n}`;
+    expect(locations(cached(after))).toEqual([`lib/data.ts:${lineOf(after, '["o", token], {}')}`]);
+  });
+
+  it("C4: a destructured verified local in a closure shadows the outer credential", () => {
+    const body = `export async function f() {\n  const token = (await cookies()).get("session")?.value;\n  const g = async () => {\n    const { token } = await verifySession();\n    return unstable_cache(async () => load(), ["o", \`k-\${token}\`], {})();\n  };\n  return g();\n}`;
+    expect(locations(cached(body))).toEqual([]);
+    const arrayPattern = `export async function f() {\n  const token = (await cookies()).get("session")?.value;\n  const g = async () => {\n    const [token] = await verifyAll();\n    return unstable_cache(async () => load(), ["o", token], {})();\n  };\n  return g();\n}`;
+    expect(locations(cached(arrayPattern))).toEqual([]);
+  });
+
+  it("applies the same block and position rules to a same-file \"use cache\" call (C1, C3)", () => {
+    const c1 = `${CACHE_FN}export async function page(x: boolean) {\n  if (x) {\n    const token = await verifySession();\n    return load(token.userId);\n  } else {\n    const token = (await cookies()).get("session")?.value ?? "";\n    return load(token);\n  }\n}`;
+    expect(locations(cached(c1))).toEqual([`lib/data.ts:${lineOf(c1, "return load(token);")}`]);
+    const c3 = `${CACHE_FN}export async function page(xs: string[]) {\n  const token = (await cookies()).get("session")?.value ?? "";\n  const r = load(token);\n  for (const x of xs) {\n    const token = String(x);\n  }\n  return r;\n}`;
+    expect(locations(cached(c3))).toEqual([`lib/data.ts:${lineOf(c3, "const r = load(token);")}`]);
+  });
+
+  it("binds every name a destructured credential read introduces, shadows a destructured parameter, and keeps var function-scoped", () => {
+    const destructured = `export async function f() {\n  const { value: sid } = (await cookies()).get("session")!;\n  return unstable_cache(async () => load(), ["o", sid], {})();\n}`;
+    expect(locations(cached(destructured))).toEqual([`lib/data.ts:${lineOf(destructured, '["o", sid]')}`]);
+    const verifiedPattern = `export async function f() {\n  const { value: sid } = await verifySession();\n  return unstable_cache(async () => load(), ["o", sid], {})();\n}`;
+    expect(locations(cached(verifiedPattern))).toEqual([]);
+    const param = `const auth = headers().get("authorization");\nexport async function g({ auth }: { auth: string }) {\n  return unstable_cache(async () => load(), ["x", auth], {})();\n}`;
+    expect(locations(cached(param))).toEqual([]);
+    const hoisted = `export async function h(x: boolean) {\n  if (x) {\n    var token = (await cookies()).get("session")?.value;\n  }\n  return unstable_cache(async () => load(), ["o", token], {})();\n}`;
+    expect(locations(cached(hoisted))).toEqual([`lib/data.ts:${lineOf(hoisted, '["o", token], {}')}`]);
+    const useBefore = `export async function k() {\n  const early = unstable_cache(async () => load(), ["o", token], {})();\n  const token = (await cookies()).get("session")?.value;\n  return early;\n}`;
+    expect(locations(cached(useBefore))).toEqual([]);
+  });
+});
+
+describe("#1885/#1888 whole row returned by getServerSideProps, getStaticProps or a Server Action", () => {
+  const PROPS = "returns a whole database row as page props";
+  const ACTION_ROW = "returns a whole database row to the client";
+  const page = (loader: string, read: string, ret: string, orm?: TargetOrm) =>
+    run([src("pages/account.tsx", `import { db } from "../lib/db";\nexport async function ${loader}(ctx: any) {\n  const row = ${read};\n  return ${ret};\n}\nexport default function P() { return null; }\n`)], orm);
+
+  it("reports getServerSideProps returning a whole row in props, as a server-to-client leak at review tier", () => {
+    const hits = titled(page("getServerSideProps", `await db.user.findUnique({ where: { id: ctx.id } })`, `{ props: { user: row } }`), PROPS);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ taxonomy: "M9 — Server→client data leak", precisionTier: "review", location: "pages/account.tsx:4" });
+    expect(hits[0]?.evidence).toContain("`user` field");
+  });
+
+  it("reports the shorthand, spread and bare-props shapes, and keeps reporting on a Prisma target (the data-layer gate does not apply)", () => {
+    for (const ret of [`{ props: { row } }`, `{ props: { ...row } }`, `{ props: row }`]) {
+      expect(titled(page("getServerSideProps", `await db.user.findUnique({ where: { id: ctx.id } })`, ret), PROPS), ret).toHaveLength(1);
+    }
+    expect(titled(page("getServerSideProps", `await db.user.findUnique({ where: { id: ctx.id } })`, `{ props: { row } }`, "prisma"), PROPS)).toHaveLength(1);
+  });
+
+  it("stays silent on an explicit DTO and on a read narrowed by select or omit", () => {
+    expect(titled(page("getServerSideProps", `await db.user.findUnique({ where: { id: ctx.id } })`, `{ props: { account: { name: row.name, plan: row.plan } } }`), PROPS)).toEqual([]);
+    expect(titled(page("getServerSideProps", `await db.user.findUnique({ where: { id: ctx.id }, select: { name: true, plan: true } })`, `{ props: { row } }`), PROPS)).toEqual([]);
+    expect(titled(page("getServerSideProps", `await db.user.findUnique({ where: { id: ctx.id }, omit: { passwordHash: true } })`, `{ props: { row } }`), PROPS)).toEqual([]);
+    expect(titled(page("getServerSideProps", `await db.user.findUnique({ where: { id: ctx.id }, include: { team: true } })`, `{ props: { row } }`), PROPS)).toHaveLength(1);
+  });
+
+  it("scopes the raw row to the loader that bound it", () => {
+    const files = [src("pages/a.tsx", `import { db } from "../lib/db";\nasync function other() { const row = await db.user.findMany(); return row; }\nexport async function getServerSideProps() {\n  const row = { name: "x" };\n  return { props: { row } };\n}\n`)];
+    expect(titled(run(files), PROPS)).toEqual([]);
+  });
+
+  it("reports a Server Action returning a whole row, bare, spread or carried, and stays silent on a DTO", () => {
+    const action = (ret: string, read = `await db.user.findUnique({ where: { id: session.id } })`) =>
+      run([src("app/actions.ts", `"use server";\nimport { db } from "../lib/db";\nexport async function loadAccount(session: any) {\n  const account = ${read};\n  return ${ret};\n}\n`)]);
+    for (const ret of [`account`, `{ ...account }`, `{ ok: true, account }`]) {
+      const hits = titled(action(ret), ACTION_ROW);
+      expect(hits, ret).toHaveLength(1);
+      expect(hits[0]).toMatchObject({ taxonomy: "M9 — Server→client data leak", precisionTier: "review" });
+    }
+    expect(titled(action(`{ displayName: account.displayName, plan: account.plan }`), ACTION_ROW)).toEqual([]);
+    expect(titled(action(`account`, `await db.user.findUnique({ where: { id: session.id }, select: { displayName: true } })`), ACTION_ROW)).toEqual([]);
+    expect(titled(run([src("app/actions.ts", `"use server";\nimport { db } from "../lib/db";\nexport async function loadAccount(session: any) {\n  const account = await db.user.findUnique({ where: { id: session.id } });\n  return account;\n}\n`)], "prisma"), ACTION_ROW)).toHaveLength(1);
+  });
+
+  it("does not read a helper that is not an exported action, or a module marked 'use client'", () => {
+    const helper = run([src("app/actions.ts", `"use server";\nimport { db } from "../lib/db";\nasync function internal() { const a = await db.user.findUnique({ where: { id: 1 } }); return a; }\nexport async function go() { await internal(); return { ok: true }; }\n`)]);
+    expect(titled(helper, ACTION_ROW)).toEqual([]);
+    const client = run([src("pages/c.tsx", `"use client";\nimport { db } from "../lib/db";\nexport async function getServerSideProps() { const row = await db.user.findUnique({ where: { id: 1 } }); return { props: { row } }; }\n`)]);
+    expect(titled(client, PROPS)).toEqual([]);
+  });
+});
+
+describe("#1887 getStaticProps publishing rows of a private model", () => {
+  const PUBLISH = "publishes whole";
+  const staticPage = (read: string, orm?: TargetOrm) =>
+    run([src("pages/list.tsx", `import { db } from "../lib/db";\nexport async function getStaticProps() {\n  const rows = ${read};\n  return { props: { rows }, revalidate: 60 };\n}\n`)], orm);
+
+  it("reports a whole-row read of a sensitive-named model, once, as a cache-audience finding rather than the ordinary row finding", () => {
+    const findings = staticPage(`await db.invoice.findMany({ include: { customer: true } })`);
+    const hits = titled(findings, PUBLISH);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ taxonomy: "M9 — Cross-user cache bleed", precisionTier: "review" });
+    expect(hits[0]?.title).toContain("`invoice`");
+    expect(findings.filter((f) => f.taxonomy === "M9 — Server→client data leak")).toEqual([]);
+  });
+
+  it("reads the Supabase table name and a plural/underscored model name too", () => {
+    expect(titled(staticPage(`await db.from("invoices").select("*")`), PUBLISH)).toHaveLength(1);
+    expect(titled(staticPage(`await db.api_keys.findMany()`), PUBLISH)).toHaveLength(1);
+    expect(titled(staticPage(`await db.payment.findMany()`, "prisma"), PUBLISH)).toHaveLength(1);
+  });
+
+  it("stays silent on a narrowed read of a sensitive model's public projection and on a public model", () => {
+    expect(titled(staticPage(`await db.invoice.findMany({ select: { id: true } })`), PUBLISH)).toEqual([]);
+    const plans = staticPage(`await db.plan.findMany({ where: { published: true }, select: { name: true, price: true } })`);
+    expect(plans.filter((f) => f.location.startsWith("pages/list.tsx"))).toEqual([]);
+  });
+
+  it("gives a whole row of a model outside the vocabulary the ordinary props finding, not the audience one", () => {
+    const findings = staticPage(`await db.plan.findMany()`);
+    expect(titled(findings, PUBLISH)).toEqual([]);
+    expect(titled(findings, "`getStaticProps` returns a whole database row as page props")).toHaveLength(1);
+  });
+
+  it("does not apply the audience finding to getServerSideProps, which runs per request", () => {
+    const findings = run([src("pages/l.tsx", `import { db } from "../lib/db";\nexport async function getServerSideProps() {\n  const rows = await db.invoice.findMany();\n  return { props: { rows } };\n}\n`)]);
+    expect(titled(findings, PUBLISH)).toEqual([]);
+    expect(titled(findings, "`getServerSideProps` returns a whole database row")).toHaveLength(1);
+  });
+});
+
+describe("#1886 shared Cache-Control inside a personalized Pages Router response", () => {
+  const SHARED = "Authenticated response sent with a shared `Cache-Control`";
+  const gssp = (header: string, session = `const session = await getSession(req);`) =>
+    run([src("pages/billing.tsx", `import { getSession } from "../lib/session";\nexport async function getServerSideProps({ req, res }: any) {\n  ${session}\n  ${header}\n  return { props: { n: 1 } };\n}\nexport default function B() { return null; }\n`)]);
+
+  it("reports res.setHeader with a shared directive in a getServerSideProps that resolves the session, at review tier", () => {
+    const hits = titled(gssp(`res.setHeader("Cache-Control", "public, s-maxage=600, stale-while-revalidate=59");`), SHARED);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ taxonomy: "M9 — Cross-user cache bleed", precisionTier: "review", location: "pages/billing.tsx" });
+    expect(titled(gssp(`res.setHeader("cache-control", "s-maxage=60");`), SHARED)).toHaveLength(1);
+    expect(titled(gssp(`res.setHeader('Cache-Control', 'public, max-age=300');`), SHARED)).toHaveLength(1);
+  });
+
+  it("reports a Pages API handler that resolves the session", () => {
+    const api = run([src("pages/api/me.ts", `import { getServerSession } from "next-auth";\nexport default async function handler(req: any, res: any) {\n  const s = await getServerSession(req, res, opts);\n  res.setHeader("Cache-Control", "public, s-maxage=600");\n  res.json({ me: s?.user });\n}\n`)]);
+    expect(titled(api, SHARED)).toHaveLength(1);
+  });
+
+  it("stays silent on private/no-store, on an anonymous page, and on a page that exports no getServerSideProps", () => {
+    expect(titled(gssp(`res.setHeader("Cache-Control", "private, no-store");`), SHARED)).toEqual([]);
+    expect(titled(gssp(`res.setHeader("Cache-Control", "public, s-maxage=600");`, `const n = 1;`), SHARED)).toEqual([]);
+    const noLoader = run([src("pages/static.tsx", `import { getSession } from "../lib/session";\nconst h = 'res.setHeader("Cache-Control", "public, s-maxage=600")';\nexport default function S() { return getSession() && h; }\n`)]);
+    expect(titled(noLoader, SHARED)).toEqual([]);
+  });
+
+  it("puts Pages API modules and getServerSideProps pages in the response-building population, and leaves other pages out", () => {
+    const files = [
+      src("pages/billing.tsx", `export async function getServerSideProps() { return { props: {} }; }\nexport default function B() { return null; }\n`),
+      src("pages/api/me.ts", `export default function handler() {}\n`),
+      src("pages/plain.tsx", `export default function P() { return null; }\n`),
+      src("app/api/x/route.ts", `export async function GET() { return new Response("x"); }\n`),
+    ];
+    expect(appRouterResponseFiles(files).map((f) => f.path).sort()).toEqual(["app/api/x/route.ts", "pages/api/me.ts", "pages/billing.tsx"]);
+  });
+});

@@ -46,7 +46,9 @@
 // mechanical scan validate-calibration scores; semgrep 1.173.0) over the tracked tree, with no SEM-00 row
 // in the output, so a zero is a measured silence and not a Semgrep layer that never ran. The M9 App Router
 // pass (detectAppRouterFindings) was run over the same directory separately, because it is not part of
-// runMechanicalScan; it reported nothing on any fixture here, so no row below is M9-tagged. The two
+// runMechanicalScan; it reported nothing on any fixture here, so no row was M9-tagged on that date. The six
+// rows GitLab #1883 to #1888 closed are M9-tagged now and scored by scoreM9Corpus (src/scan/m9-corpus.ts),
+// not by the mechanical matrix, together with the benign twins that guard them. The two
 // measurement traps the React corpus recorded apply here unchanged: the scan reads a git-tracked copy (an
 // unstaged fixture reads as a silent one, which is why scope-control-innerhtml.tsx is scored as a positive
 // below), and a loaded host can lose the Semgrep layer.
@@ -72,9 +74,10 @@
 //     P-OWASP-MT-CACHE-KEY, m9-checks M9C-CACHE-BLEED-UNSTABLE-POS and M9C-CACHE-BLEED-USECACHE-POS.
 //   Shared Cache-Control on a personalized response -> m9-checks M9C-CACHE-BLEED-CACHECONTROL-POS (Route
 //     Handler form) and owasp-nodejs P-OWASP-NODE-SENSITIVE-CACHE (Express form). The Pages Router
-//     getServerSideProps form is the gap below.
+//     getServerSideProps form is P-OWASP-NEXTJS-GSSP-SHARED-CACHE-CONTROL below (GitLab #1886).
 //   On-demand revalidation without a secret, Pages Router form -> b12 P-ISR-REVALIDATE-NOSECRET. The App
-//     Router forms are gaps below.
+//     Router Server Action form is P-OWASP-NEXTJS-REVALIDATE-ACTION-OPEN below (GitLab #1883); the Route
+//     Handler form is a gap below.
 //   Draft Mode enabled with no secret, synchronous spelling -> b15 P-DRAFTMODE-NO-SECRET. The awaited
 //     spelling the sheet uses is a gap below.
 //   images.remotePatterns hostname wildcard -> b12 P-IMG-REMOTEPATTERNS-WILD / N-IMG-REMOTEPATTERNS-OK.
@@ -106,14 +109,17 @@
 //
 // WHAT THE GAPS ARE, AND HOW EACH IS TRACKED. Every gap row below is a planted positive that was scanned and
 // drew nothing, with a benign twin where one is meaningful, and carries the GitLab issue that tracks it and
-// a falsifier that exits 0 once the scan reports the fixture. All of them are outstanding work.
+// a falsifier that exits 0 once the scan reports the fixture. All of them are outstanding work. A gap that
+// an M9 check closes leaves this list: its row is re-tiered to review, tagged M9, and its note records the
+// measurement that closed it.
 //
 // THE ARITHMETIC, so nothing hides in it. This is this corpus's own numbering of the sheet's
 // recommendations, subdivided by hand (a different subdivision gives different totals); the test-advice
 // bullets under "Verify the Boundaries" are counted as one item. 42 items: 16 already covered by rows
-// elsewhere (listed above), 3 caught by new rows here, 13 planted and measured as gaps, 0 by-design,
-// 10 out-of-universe. 16 + 3 + 13 + 0 + 10 = 42, and every item is in exactly one bucket. (The third
-// caught item, the env-derived origin allow-list, was the by-design row until the #1893 ruling.)
+// elsewhere (listed above), 3 caught by new rows here, 6 planted as gaps and since caught by the M9 pass
+// (GitLab #1883 to #1888, each a scored review-tier row below), 7 planted and still measured as gaps, 0
+// by-design, 10 out-of-universe. 16 + 3 + 6 + 7 + 0 + 10 = 42, and every item is in exactly one bucket.
+// (The third caught item, the env-derived origin allow-list, was the by-design row until the #1893 ruling.)
 //   OUT-OF-UNIVERSE (recorded, not dropped; no static source signal, or advice about process rather than
 //   a defect in code): Server Action rate limits for "expensive" operations (there is no source-level
 //   definition of expensive; P-NO-RATE-LIMIT scores login endpoints only); "do not infer that a handler is
@@ -151,6 +157,20 @@ function gapNote(sheet: string, planted: string, issue: number, fixture: string)
   return (
     `${sheet} ${planted} MEASURED 2026-11-10 (quick-scan over targets/calibration, semgrep 1.173.0, no SEM-00 row in the run; the M9 pass over the same directory is silent too): nothing located at the fixture. GitLab #${issue} tracks the gap. ` +
     `Falsifier (POSIX sh from the repo root; exits 0 once the scan reports the fixture, 1 while the gap holds, 127 when the scan cannot run): \`${falsifier(fixture)}\`. MEASURED 2026-11-10: exits 1 on this fixture and 0 on app/api/draft/route.ts, which the scan does report.`
+  );
+}
+
+// The note a row carries once an M9 check closes its gap (GitLab #1883 to #1888). The row is scored by
+// scoreM9Corpus, because the M9 pass is not part of quick-scan: the mechanical falsifier above stays at
+// exit 1 on these fixtures and is no longer the one that matters. The engagement entry point that runs the
+// M9 pass over a directory is src/cli/static-detect.ts, so the check is falsified through that seam.
+function closedNote(sheet: string, planted: string, issue: number, fixture: string, closedBy: string): string {
+  return (
+    `${sheet} ${planted} MEASURED 2026-11-18 at origin/main 86e865690 (before GitLab #${issue}): quick-scan over targets/calibration/src/owasp-nextjs and detectAppRouterFindings over the same directory both reported nothing located at the fixture. ` +
+    `CLOSED by GitLab #${issue}: ${closedBy} Falsifier through the engagement entry point (POSIX sh from the repo root; exits 0 once static-detect reports the fixture, 1 while it is silent, 127 when the scan cannot run): ` +
+    `\`command -v jq >/dev/null || exit 127; T=$(mktemp -d) || exit 127; tools/harvey-tsx src/cli/static-detect.ts ${PROBE} --out "$T/f.json" >/dev/null 2>&1 || exit 127; ` +
+    `jq -e --arg p '${fixture}' '[.[] | select(.location | contains($p))] | length > 0' "$T/f.json" >/dev/null; rc=$?; rm -rf "$T"; [ "$rc" -le 1 ] && exit "$rc"; exit 127\`. ` +
+    `MEASURED 2026-11-18: exits 1 on origin/main 86e865690 and 0 on this change.`
   );
 }
 
@@ -355,31 +375,42 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     operatorAuthored: true,
     kind: "positive",
     cls: "Server Action that purges any cache tag the client names, with no authentication",
+    module: "M9",
     location: "src/owasp-nextjs/actions/revalidate-action-open.ts",
-    match: ["updatetag", "revalidatetag", "cache invalidation"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    note: gapNote(
+    match: ["purges a cache"],
+    expectedTier: "review",
+    note: closedNote(
       "Sheet, 'Scope Caches to Their Audiences': '`revalidatePath` and `revalidateTag` can be called from server entry points, while `updateTag` is limited to Server Actions. Authenticate and authorize callers.'",
-      "A `\"use server\"` function calling `updateTag(tag)` and `revalidateTag(tag)` with a client-supplied tag. The M9 Server Action authorization check fires on actions that mutate through a recognized write call and a cache-invalidation call is not in its vocabulary.",
+      "A `\"use server\"` function calling `updateTag(tag)` and `revalidateTag(tag)` with a client-supplied tag. The M9 Server Action authorization check fires on actions that mutate through a recognized write call, and a cache-invalidation call was not in its vocabulary.",
       1883,
       "actions/revalidate-action-open.ts",
+      "detectCachePurgeWithoutAuth (src/detectors/app-router.ts) reports a Server Action that passes `revalidatePath`, `revalidateTag` or `updateTag` (bound from `next/cache`) an argument derived from its own parameters, with no AUTH_PATTERN gate in the action or a helper it resolves, as `M1 — Server Action missing authorization check` at review tier. A fixed target (`revalidatePath(\"/dashboard\")`) and an action that already draws the generic missing-authorization finding for a data write are not reported. N-OWASP-NEXTJS-REVALIDATE-ACTION-GUARDED is the twin.",
     ),
+  },
+  {
+    id: "N-OWASP-NEXTJS-REVALIDATE-ACTION-GUARDED",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Server Action that authenticates the caller and constrains the tag before purging it",
+    module: "M9",
+    location: "src/owasp-nextjs/actions/revalidate-action-guarded.ts",
+    note: "Sheet, 'Scope Caches to Their Audiences': the guarded form of P-OWASP-NEXTJS-REVALIDATE-ACTION-OPEN, written for GitLab #1883 because the corpus had a guarded Route Handler twin (N-OWASP-NEXTJS-REVALIDATE-ROUTE-GUARDED) and none for the action form. It still takes `tag` from its parameters; what clears it is `requireUser()` running first (AUTH_PATTERN), then a prefix check tying the tag to the caller's own id. MEASURED 2026-11-18: silent in the M9 pass.",
   },
   {
     id: "P-OWASP-NEXTJS-CACHE-KEY-RAW-TOKEN",
     operatorAuthored: true,
     kind: "positive",
     cls: "unstable_cache keyed on the raw session cookie value",
+    module: "M9",
     location: "src/owasp-nextjs/cache/token-as-cache-key.ts",
-    match: ["credential in cache key", "raw token", "cache key"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    note: gapNote(
+    match: ["raw session credential"],
+    expectedTier: "review",
+    note: closedNote(
       "Sheet, 'Scope Caches to Their Audiences': 'Include only verified dimensions that change the cached value ... Do not use a raw cookie or bearer token as a cache key.'",
-      "`unstable_cache(fn, [\"orders\", token], ...)` with `token` read from `cookies().get(\"session\")`. The M9 cross-user-bleed check asks whether the key carries any per-user component, and a raw token is one, so it is satisfied and silent. verified-id-cache-key.ts is the twin (verified user id and a permission version, tag derived from the id).",
+      "`unstable_cache(fn, [\"orders\", token], ...)` with `token` read from `cookies().get(\"session\")`. The M9 cross-user-bleed check asks whether the key carries any per-user component, and a raw token is one, so it was satisfied and silent. verified-id-cache-key.ts is the twin (verified user id and a permission version, tag derived from the id).",
       1884,
       "cache/token-as-cache-key.ts",
+      "detectCrossUserCacheBleed (src/detectors/app-router.ts) reports an `unstable_cache` key part, or an argument to a same-file `\"use cache\"` function, that IS a raw credential read (a credential-named cookie, or an Authorization/API-key header) or a name bound from one, as `M9 — Cross-user cache bleed` at review tier. A call over the credential (`verifySession(token)`) is a derived dimension and is not reported, and a non-credential cookie such as `locale` stays a legitimate dimension.",
     ),
   },
   {
@@ -387,23 +418,25 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     operatorAuthored: true,
     kind: "negative",
     cls: "unstable_cache keyed on the verified user id and a permission version",
+    module: "M9",
     location: "src/owasp-nextjs/cache/verified-id-cache-key.ts",
-    note: "Sheet, 'Scope Caches to Their Audiences': the verified-dimension key the sheet asks for. MEASURED 2026-11-10: silent in the mechanical scan and in the M9 pass (M9C-CACHE-BLEED-UNSTABLE-NEG records the same clearance on its own fixture).",
+    note: "Sheet, 'Scope Caches to Their Audiences': the verified-dimension key the sheet asks for. MEASURED 2026-11-10: silent in the mechanical scan and in the M9 pass (M9C-CACHE-BLEED-UNSTABLE-NEG records the same clearance on its own fixture). Tagged M9 and scored by scoreM9Corpus since GitLab #1884, so the raw-credential check has a twin that must stay silent; MEASURED 2026-11-18: silent.",
   },
   {
     id: "P-OWASP-NEXTJS-GSSP-WHOLE-RECORD",
     operatorAuthored: true,
     kind: "positive",
     cls: "getServerSideProps returns a whole ORM record as page props",
+    module: "M9",
     location: "src/owasp-nextjs/pages/account-record.tsx",
-    match: ["getserversideprops", "page props"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    note: gapNote(
+    match: ["returns a whole database row as page props"],
+    expectedTier: "review",
+    note: closedNote(
       "Sheet, 'Control Data Crossing into the Browser': 'Treat values returned in the `props` from `getStaticProps`, `getServerSideProps`, and `getInitialProps` as visible to that page's browser', and 'Do not pass ORM records ... merely because they are available.'",
       "`return { props: { user } }` with `user` a whole row, password hash included. The query is tenant-scoped on purpose: unscoped it draws a prisma-tenant-scope finding for a DIFFERENT defect, which would mask this one (MEASURED 2026-11-10). The M9 leak check reads Server Component props, not getServerSideProps returns. account-dto.tsx is the twin (an explicit DTO).",
       1885,
       "pages/account-record.tsx",
+      "detectNextReturnLeaks (src/detectors/app-router.ts) reads the `props` returned by an exported `getServerSideProps` or `getStaticProps` and reports a variable bound from a whole-row ORM read (the row-read shapes detectServerClientLeak recognizes, plus a Prisma read narrowed by `select` or `omit` now counts as narrowed) as `M9 — Server→client data leak` at review tier. A `getStaticProps` return of a whole row from a sensitive-named model draws the GitLab #1887 finding instead, so one return is one finding.",
     ),
   },
   {
@@ -411,23 +444,25 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     operatorAuthored: true,
     kind: "negative",
     cls: "getServerSideProps returns an explicit DTO",
+    module: "M9",
     location: "src/owasp-nextjs/pages/account-dto.tsx",
-    note: "Sheet, 'Control Data Crossing into the Browser': 'Construct an explicit DTO containing only fields the browser is authorized to receive.' MEASURED 2026-11-10: silent. It is the shape a rule that reads any row-derived prop would wrongly report once GitLab #1885 lands.",
+    note: "Sheet, 'Control Data Crossing into the Browser': 'Construct an explicit DTO containing only fields the browser is authorized to receive.' MEASURED 2026-11-10: silent. It is the shape a rule that reads any row-derived prop would wrongly report once GitLab #1885 landed; tagged M9 and scored by scoreM9Corpus since then. MEASURED 2026-11-18: silent in the M9 pass.",
   },
   {
     id: "P-OWASP-NEXTJS-GSSP-SHARED-CACHE-CONTROL",
     operatorAuthored: true,
     kind: "positive",
     cls: "Personalized getServerSideProps response sent with a shared Cache-Control",
+    module: "M9",
     location: "src/owasp-nextjs/pages/billing-shared-cache.tsx",
-    match: ["shared cache", "cache-control", "cache bleed"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    note: gapNote(
+    match: ["shared `cache-control`"],
+    expectedTier: "review",
+    note: closedNote(
       "Sheet, 'Scope Caches to Their Audiences': 'Do not add shared `Cache-Control` directives to personalized `getServerSideProps` responses.'",
-      "`res.setHeader(\"Cache-Control\", \"public, s-maxage=600\")` inside a getServerSideProps that reads the caller's session. The M9 Cache-Control check (M9C-CACHE-BLEED-CACHECONTROL-POS) reads Route Handler and middleware responses, not this Pages Router spelling. billing-private-cache.tsx is the twin (`private, no-store`).",
+      "`res.setHeader(\"Cache-Control\", \"public, s-maxage=600\")` inside a getServerSideProps that reads the caller's session. The M9 Cache-Control check (M9C-CACHE-BLEED-CACHECONTROL-POS) reads Route Handler and middleware responses, not this Pages Router spelling. billing-private-cache.tsx is the twin (`private, no-store`). Both fixtures read their invoices through a column-narrowed `select` so the whole-row check (GitLab #1885) has nothing to say about either, and this row scores the header alone.",
       1886,
       "pages/billing-shared-cache.tsx",
+      "the Cache-Control branch of detectCrossUserCacheBleed (src/detectors/app-router.ts) now also reads Pages API modules and Pages Router pages that export `getServerSideProps`, and treats `getSession`/`getServerSession`/`getToken`/`getIronSession`/`req.session` as resolving the caller there (AUTH_PATTERN names none of them). The same header regex already read `res.setHeader(\"Cache-Control\", ...)` in either case. It reports a shared directive with no private/no-store/no-cache, as `M9 — Cross-user cache bleed` at review tier. The path scope class M1-PATHSCOPE-APP-CACHE-BLEED-RESPONSE-00 selects the same widened population.",
     ),
   },
   {
@@ -435,49 +470,51 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     operatorAuthored: true,
     kind: "negative",
     cls: "Personalized getServerSideProps response marked private, no-store",
+    module: "M9",
     location: "src/owasp-nextjs/pages/billing-private-cache.tsx",
-    note: "Sheet, 'Scope Caches to Their Audiences': the safe form of P-OWASP-NEXTJS-GSSP-SHARED-CACHE-CONTROL. MEASURED 2026-11-10: silent. N-NO-STORE-TWIN records the same clearance for the Express form.",
+    note: "Sheet, 'Scope Caches to Their Audiences': the safe form of P-OWASP-NEXTJS-GSSP-SHARED-CACHE-CONTROL. MEASURED 2026-11-10: silent. N-NO-STORE-TWIN records the same clearance for the Express form. Tagged M9 and scored by scoreM9Corpus since GitLab #1886; its `select` narrowing was added then (see the positive's note). MEASURED 2026-11-18: silent in the M9 pass.",
   },
   {
     id: "P-OWASP-NEXTJS-STATIC-PROPS-PRIVATE-DATA",
     operatorAuthored: true,
     kind: "positive",
     cls: "getStaticProps with revalidate publishing every customer's invoices as page props",
+    module: "M9",
     location: "src/owasp-nextjs/pages/static-private-data.tsx",
-    match: ["getstaticprops", "static props"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    note:
-      gapNote(
-        "Sheet, 'Scope Caches to Their Audiences': 'Use caches that can serve a response before per-request application authorization, such as ISR, `getStaticProps`, or shared CDN caching, only for data the full cache audience may read.'",
-        "`db.invoice.findMany({ include: { customer: true } })` returned as props with `revalidate: 60`. static-public-data.tsx is the twin (a published plan list with a narrowed select).",
-        1887,
-        "pages/static-private-data.tsx",
-      ) +
-      " Whether a sound discriminator exists is an open question recorded on that issue, to be measured before this is ruled out as by design: the React corpus's PROP-OVERSHARE row stood for four days on 'needs per-app knowledge' and that was half a claim.",
+    match: ["publishes whole"],
+    expectedTier: "review",
+    note: closedNote(
+      "Sheet, 'Scope Caches to Their Audiences': 'Use caches that can serve a response before per-request application authorization, such as ISR, `getStaticProps`, or shared CDN caching, only for data the full cache audience may read.'",
+      "`db.invoice.findMany({ include: { customer: true } })` returned as props with `revalidate: 60`. static-public-data.tsx is the twin (a published plan list with a narrowed select). The issue left open whether a sound discriminator exists, to be measured before ruling the row by design; the React corpus's PROP-OVERSHARE row stood for four days on 'needs per-app knowledge' and that was half a claim.",
+      1887,
+      "pages/static-private-data.tsx",
+      "a discriminator exists and was measured. detectNextReturnLeaks (src/detectors/app-router.ts) reports a `getStaticProps` return of a whole-row read of a model whose NAME is in a fixed vocabulary (invoice, payment, payout, billing, subscription, order, customer, transaction, credential, secret, apikey, token, patient; singular or plural) as `M9 — Cross-user cache bleed` at review tier. The name is the signal and the evidence says so; a narrowed read of such a model is not judged, and a model outside the vocabulary draws the ordinary whole-row finding (GitLab #1885). MEASURED 2026-11-18 over the 15 mirrored real targets in ~/.cache/harvey-corpus-mirror: zero findings from this check across the 30 `getStaticProps`/`getServerSideProps` modules they hold (all in boxyhq__saas-starter-kit), so the vocabulary draws no false positive there; no pin holds a real positive, so recall on real code is not measured. The other candidate the issue named, a route the middleware matcher gates, needs a cross-file matcher read and was not built.",
+    ),
   },
   {
     id: "N-OWASP-NEXTJS-STATIC-PROPS-PUBLIC-DATA",
     operatorAuthored: true,
     kind: "negative",
     cls: "getStaticProps serving a published, narrowed plan list",
+    module: "M9",
     location: "src/owasp-nextjs/pages/static-public-data.tsx",
-    note: "Sheet, 'Scope Caches to Their Audiences': data the full cache audience may read. MEASURED 2026-11-10: silent. It is the shape a rule that reads any database read in getStaticProps would wrongly report once GitLab #1887 lands.",
+    note: "Sheet, 'Scope Caches to Their Audiences': data the full cache audience may read. MEASURED 2026-11-10: silent. It is the shape a rule that reads any database read in getStaticProps would wrongly report once GitLab #1887 landed; tagged M9 and scored by scoreM9Corpus since then. MEASURED 2026-11-18: silent in the M9 pass (a narrowed read of a model outside the vocabulary).",
   },
   {
     id: "P-OWASP-NEXTJS-ACTION-RETURNS-RECORD",
     operatorAuthored: true,
     kind: "positive",
     cls: "Server Action that returns a whole ORM record to the client",
+    module: "M9",
     location: "src/owasp-nextjs/actions/returns-record.ts",
-    match: ["server action return", "server-client leak", "returned record"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    note: gapNote(
+    match: ["returns a whole database row to the client"],
+    expectedTier: "review",
+    note: closedNote(
       "Sheet, 'Secure Server Actions as endpoints': 'Return only authorized result fields because Server Action return values are serialized to the client.'",
       "`return account` with `account` a whole row, password hash included, from an authenticated action. The M9 leak check reads Server Component props, not Server Action returns. returns-dto.ts is the twin (an explicit DTO).",
       1888,
       "actions/returns-record.ts",
+      "detectNextReturnLeaks (src/detectors/app-router.ts) reads the returns of every Server Action (collectServerActions) and reports a returned variable bound from a whole-row ORM read, bare, spread, or carried as a property (the shapes the Remix loader check reads, `returnedRawRow` in src/detectors/boundary-leak.ts), as `M9 — Server→client data leak` at review tier. It runs outside the data-layer gate that turns the Component-prop leak check into a not-assessed row on a Prisma/Drizzle target, because it reads exactly those row shapes.",
     ),
   },
   {
@@ -485,8 +522,9 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     operatorAuthored: true,
     kind: "negative",
     cls: "Server Action that returns an explicit DTO",
+    module: "M9",
     location: "src/owasp-nextjs/actions/returns-dto.ts",
-    note: "Sheet, 'Secure Server Actions as endpoints': the safe form of P-OWASP-NEXTJS-ACTION-RETURNS-RECORD. MEASURED 2026-11-10: silent. It is the shape a rule that reads any row-derived return would wrongly report once GitLab #1888 lands.",
+    note: "Sheet, 'Secure Server Actions as endpoints': the safe form of P-OWASP-NEXTJS-ACTION-RETURNS-RECORD. MEASURED 2026-11-10: silent. It is the shape a rule that reads any row-derived return would wrongly report once GitLab #1888 landed; tagged M9 and scored by scoreM9Corpus since then. MEASURED 2026-11-18: silent in the M9 pass.",
   },
   {
     id: "P-OWASP-NEXTJS-NEXT-DEV-PRODUCTION",

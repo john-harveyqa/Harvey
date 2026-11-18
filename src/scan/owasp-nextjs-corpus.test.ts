@@ -6,8 +6,9 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CORPUS, independentAnswerKeyRows } from "./calibration.js";
+import { CORPUS, darkenEntry, independentAnswerKeyRows, scoreEntry } from "./calibration.js";
 import { owaspNextjsEntries } from "./calibration/owasp-nextjs.entries.js";
+import { scoreM9Corpus } from "./m9-corpus.js";
 
 const NEXTJS_ID = /^[PN]-OWASP-NEXTJS-/;
 const ENTRIES_FILE = new URL("./calibration/owasp-nextjs.entries.ts", import.meta.url);
@@ -55,6 +56,47 @@ describe("OWASP Next.js corpus provenance (GitLab #1519, #1893)", () => {
     expect(text).toContain("995524d4a18e64672c80c8e13869d29ef850bd43");
     expect(text).toContain("f69020ede46658477769b75a3c184b565ec80fd55ae4b3b9c0f8a50d91f63150");
     expect(text).toContain("057627b3df718979f972bf7491a772f422229a37");
+  });
+
+  // GitLab #1883 to #1888. Each gap an M9 check closed is a scored review-tier row now, and the benign twin
+  // beside it is scored by the same pass. A row that stays `none` because nothing scores it would hold the
+  // gap in the answer key while the detector regresses, so the rows are read through scoreM9Corpus.
+  const CLOSED = [
+    ["P-OWASP-NEXTJS-REVALIDATE-ACTION-OPEN", "N-OWASP-NEXTJS-REVALIDATE-ACTION-GUARDED"],
+    ["P-OWASP-NEXTJS-CACHE-KEY-RAW-TOKEN", "N-OWASP-NEXTJS-CACHE-KEY-VERIFIED-ID"],
+    ["P-OWASP-NEXTJS-GSSP-WHOLE-RECORD", "N-OWASP-NEXTJS-GSSP-DTO"],
+    ["P-OWASP-NEXTJS-GSSP-SHARED-CACHE-CONTROL", "N-OWASP-NEXTJS-GSSP-PRIVATE-CACHE"],
+    ["P-OWASP-NEXTJS-STATIC-PROPS-PRIVATE-DATA", "N-OWASP-NEXTJS-STATIC-PROPS-PUBLIC-DATA"],
+    ["P-OWASP-NEXTJS-ACTION-RETURNS-RECORD", "N-OWASP-NEXTJS-ACTION-RETURNS-DTO"],
+  ] as const;
+
+  it("the six closed gaps are M9 review-tier positives with no gapKind, each paired with an M9 twin", () => {
+    const byId = new Map(owaspNextjsEntries.map((e) => [e.id, e]));
+    for (const [positive, twin] of CLOSED) {
+      expect(byId.get(positive), positive).toMatchObject({ kind: "positive", module: "M9", expectedTier: "review" });
+      expect(byId.get(positive)?.gapKind, positive).toBeUndefined();
+      expect(byId.get(twin), twin).toMatchObject({ kind: "negative", module: "M9" });
+    }
+  });
+
+  it("scoreM9Corpus catches every closed positive at review tier and leaves every twin unflagged", () => {
+    const group = scoreM9Corpus().groups.find((g) => g.id === "owasp-nextjs")!;
+    const rows = new Map(group.rows.map((r) => [r.id, r]));
+    for (const [positive, twin] of CLOSED) {
+      expect(rows.get(positive)?.caughtTier, positive).toBe("review");
+      expect(rows.get(positive)?.pass, positive).toBe(true);
+      expect(rows.get(twin)?.pass, twin).toBe(true);
+      expect(rows.get(twin)?.reviewFlagged, `${twin} must be silent, not merely tolerated`).toBe(false);
+    }
+  });
+
+  it("each closed positive fails the moment the finding that scores it is removed", () => {
+    const group = scoreM9Corpus().groups.find((g) => g.id === "owasp-nextjs")!;
+    const pair = group.pairs[0]!;
+    for (const [positive] of CLOSED) {
+      const entry = pair.entries.find((e) => e.id === positive)!;
+      expect(scoreEntry(entry, darkenEntry(entry, pair.findings)).pass, positive).toBe(false);
+    }
   });
 
   it("every measured gap names its tracking issue and carries a falsifier that can report 127", () => {

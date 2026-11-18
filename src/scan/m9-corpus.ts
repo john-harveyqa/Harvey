@@ -23,6 +23,7 @@ import { readEntriesSafe, readNamesSafe } from "../fs-walk.js";
 import { CORPUS, scoreEntry, type CorpusEntry, type MatrixRow } from "./calibration.js";
 import { b15NextjsAuthzEntries } from "./calibration/b15-nextjs-authz.entries.js";
 import { m9AuthzEntries } from "./calibration/m9-authz.entries.js";
+import { owaspNextjsEntries } from "./calibration/owasp-nextjs.entries.js";
 import { owaspReactEntries } from "./calibration/owasp-react.entries.js";
 import type { TargetFramework } from "./framework-detect.js";
 
@@ -139,6 +140,20 @@ function calibrationFiles(paths: readonly string[]): SourceInput[] {
   return paths.map((rel) => ({ path: rel, text: readFileSync(join(CALIBRATION_ROOT, rel), "utf8") }));
 }
 
+// Every file under a calibration directory matching `ext`, at its calibration-relative path.
+function calibrationTree(rel: string, ext: RegExp): SourceInput[] {
+  const files: SourceInput[] = [];
+  const walk = (dir: string) => {
+    for (const { path: full, isDirectory } of readEntriesSafe(dir).entries) {
+      if (isDirectory) walk(full);
+      else if (ext.test(full)) files.push({ path: relative(CALIBRATION_ROOT, full).split(sep).join("/"), text: readFileSync(full, "utf8") });
+    }
+  };
+  walk(join(CALIBRATION_ROOT, rel));
+  if (files.length === 0) throw new Error(`M9 corpus: calibration directory ${rel} yielded no source files — a directory the detector never read scores identically to one it read and cleared`);
+  return files;
+}
+
 /** The entries of one scoring call and the findings they were scored against. */
 interface M9Pair {
   readonly entries: CorpusEntry[];
@@ -224,6 +239,12 @@ export function scoreM9Corpus(corpus: readonly CorpusEntry[] = CORPUS): M9Corpus
   const reactFiles = read(readNamesSafe(join(CALIBRATION_ROOT, "src/owasp-react")).filter((n) => n.endsWith(".tsx")).sort().map((n) => ({ path: `src/owasp-react/${n}`, text: readFileSync(join(CALIBRATION_ROOT, "src/owasp-react", n), "utf8") })));
   const reactFindings = detectAppRouterFindings(reactFiles);
   groups.push({ id: "rsc-boundary", label: "#1238 OWASP React RSC boundary pair over targets/calibration/src/owasp-react", rows: react.map((e) => score(e, reactFindings)), pairs: [{ entries: react, findings: reactFindings }] });
+
+  // #1883-#1888 OWASP Next.js cache and data-boundary rows: the whole fixture directory, one detector
+  // run, so a twin is scored against the same pass that must report its positive.
+  const nextjs = inCorpus(owaspNextjsEntries.filter((e) => e.module === "M9"));
+  const nextjsFindings = detectAppRouterFindings(read(calibrationTree("src/owasp-nextjs", /\.tsx?$/)));
+  groups.push({ id: "owasp-nextjs", label: "#1883-#1888 OWASP Next.js cache and data-boundary rows over targets/calibration/src/owasp-nextjs", rows: nextjs.map((e) => score(e, nextjsFindings)), pairs: [{ entries: nextjs, findings: nextjsFindings }] });
 
   // #1679 client-render-only authz pair: both server components plus the shared client child.
   const flow = inCorpus(b15NextjsAuthzEntries.filter((e) => e.module === "M9"));

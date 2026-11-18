@@ -115,6 +115,11 @@ const controls: Record<string, SelectorControl> = {
     zero: [plain],
     context: { framework: "next" },
   },
+  "src/detectors/app-router.ts#appRouterReturnLeakFiles": {
+    populated: [source("pages/account.tsx", "export async function getServerSideProps() { return { props: {} }; }\n")],
+    zero: [plain, appClient],
+    context: { framework: "next" },
+  },
   "src/detectors/app-router.ts#appRouterRouteOrEdgeFiles": {
     populated: [appRoute],
     zero: [plain],
@@ -586,6 +591,42 @@ describe("#1800 discovery-backed path-scoped class registry", () => {
       const populated = JSON.parse(readFileSync(out, "utf8")) as { id: string }[];
       expect(populated.some((finding) => finding.id === "M1-PATHSCOPE-M8-VACUOUS-ASSERTION-00")).toBe(false);
       expect(populated.some((finding) => finding.id.startsWith("M8VAC-"))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // 255-R1-2 (refs GitLab #1885, #1888): the whole-row return checks emit `M9 — Server→client data leak` from
+  // Pages Router loaders and Server Action modules, which hold no "use client" file. The disclosure must say
+  // which branch read nothing, not report the taxonomy as unassessed beside findings of that taxonomy.
+  it("discloses each branch of the server-to-client leak check by what it read, through the static CLI", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-path-scope-return-leak-"));
+    try {
+      const target = join(dir, "target");
+      mkdirSync(join(target, "pages"), { recursive: true });
+      const out = join(dir, "findings.json");
+      const run = () => promisify(execFile)(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/static-detect.ts"), target, "--out", out], {
+        cwd: REPO_ROOT, timeout: 20_000, maxBuffer: 1024 * 1024,
+      });
+      const rows = () => JSON.parse(readFileSync(out, "utf8")) as { id: string; title: string; evidence: string; taxonomy: string }[];
+      writeFileSync(join(target, "types.d.ts"), "declare const value: unknown;\n");
+      await run();
+      const neither = rows();
+      expect(neither.some((f) => f.taxonomy === "M9 — Server→client data leak")).toBe(false);
+      const returnRow = neither.find((f) => f.id === "M1-PATHSCOPE-APP-RETURN-LEAK-00");
+      expect(returnRow?.title).toBe("Not assessed: M9 — Server→client data leak (Server Action and Pages Router props returns) found no files in its production scope");
+      expect(returnRow?.evidence).toContain("declare a Server Action or export `getServerSideProps` or `getStaticProps`");
+      expect(neither.find((f) => f.id === "M1-PATHSCOPE-APP-SERVER-CLIENT-LEAK-00")?.title).toContain("(Client Component props)");
+
+      writeFileSync(
+        join(target, "pages", "account.tsx"),
+        'import { db } from "../lib/db";\nexport async function getServerSideProps(ctx: { id: string }) {\n  const user = await db.user.findUnique({ where: { id: ctx.id } });\n  return { props: { user } };\n}\nexport default function Account() { return null; }\n',
+      );
+      await run();
+      const loader = rows();
+      expect(loader.filter((f) => f.taxonomy === "M9 — Server→client data leak").map((f) => f.title)).toEqual(["`getServerSideProps` returns a whole database row as page props"]);
+      expect(loader.some((f) => f.id === "M1-PATHSCOPE-APP-RETURN-LEAK-00"), "the branch that read the page must not be disclosed as unread").toBe(false);
+      expect(loader.some((f) => f.id === "M1-PATHSCOPE-APP-SERVER-CLIENT-LEAK-00"), "the Client Component branch still read nothing").toBe(true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
