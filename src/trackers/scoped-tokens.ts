@@ -36,7 +36,7 @@ export const TRACKER_INTAKE: Record<TrackerKind, TrackerIntake> = {
   linear: {
     envVars: ["LINEAR_API_KEY", "LINEAR_TEAM_ID", "LINEAR_API_URL"],
     minimumScope: "personal API key (Linear has no narrower scope than the creating member's access) from a dedicated service member of the one client team, with Write permission only (create and update issues, comments and labels)",
-    setup: "Invite a dedicated service member to the single client team only, mint a personal API key under it (Settings -> Security & access -> Personal API keys), and set LINEAR_TEAM_ID to that team's id. LINEAR_API_URL is optional (default https://api.linear.app/graphql) and exists for self-hosted proxies and test fixtures.",
+    setup: "Invite a dedicated service member to the single client team only, mint a personal API key under it (Settings -> Security & access -> Personal API keys), and set LINEAR_TEAM_ID to that team's id. LINEAR_API_URL is optional (default https://api.linear.app/graphql) and is a test-fixture override only, since Linear has no self-hosted product; leave it unset for a client engagement.",
   },
   azure: {
     envVars: ["AZURE_ORG_URL", "AZURE_PROJECT", "AZURE_PAT"],

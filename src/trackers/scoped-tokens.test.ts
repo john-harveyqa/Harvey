@@ -34,4 +34,10 @@ describe("scoped-token auth intake (#747)", () => {
     expect(setup).toContain("Edit Issues");
     expect(setup).toMatch(/required for every filing run/);
   });
+
+  // GitLab #1827: Linear has no self-hosted product, so the override is not offered as a proxy setting.
+  it("describes LINEAR_API_URL as a test-fixture override, not a self-hosted proxy setting", () => {
+    expect(TRACKER_INTAKE.linear.setup).not.toMatch(/self-hosted prox/);
+    expect(TRACKER_INTAKE.linear.setup).toMatch(/test-fixture override only/);
+  });
 });
