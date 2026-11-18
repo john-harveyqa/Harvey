@@ -697,6 +697,32 @@ describe("parseSemgrepFindings", () => {
     }
   });
 
+  // GitLab #1871: the path-traversal rules ask the secret producers' downgrade decision
+  // (downgradesAsNonShipping), so CI configuration keeps the rule's severity, and a test file
+  // colocated in an App Router tree (never served by its path) is lowered like any other test file.
+  it("#1871: path traversal uses the shared downgrade: CI configuration stays High, an App Router test file reads Low", () => {
+    const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    try {
+      const fn = "export function load(p) { return fs.readFileSync(p); }\n";
+      const [ci, deploy, appTest, pagesTest] = parseSemgrepFindings({ results: [".github/scripts/release.mjs", "deploy/scripts/sync.mjs", "app/reports/[id]/route.test.ts", "pages/api/reports.test.ts"].map((rel) => {
+        mkdirSync(join(scope, rel, ".."), { recursive: true });
+        writeFileSync(join(scope, rel), fn);
+        return {
+          check_id: "src.scan.rules.semgrep.harvey-lib-path-traversal", path: join(scope, rel), start: { line: 1, col: 1 }, end: { line: 1, col: 9 },
+          extra: { message: "A library entry-point parameter reaches a filesystem read", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
+        } satisfies SemgrepResult;
+      }) });
+      for (const f of [ci, deploy, pagesTest]) {
+        expect(f?.severity, f?.location).toBe("High");
+        expect(f?.impact, f?.location).not.toContain("GitLab #1715");
+      }
+      expect(appTest?.severity).toBe("Low");
+      expect(appTest?.impact).toContain("Reported at Low (GitLab #1715)");
+    } finally {
+      rmSync(scope, { recursive: true, force: true });
+    }
+  });
+
   it("#996: a real non-workflow finding (harvey-permissive-cors) keeps the app category untouched", () => {
     expect(parseSemgrepFindings({ results: [captured("harvey-permissive-cors")] })[0]?.category).toBe("Next.js/web footgun");
   });

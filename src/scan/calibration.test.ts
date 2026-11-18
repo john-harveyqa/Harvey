@@ -487,7 +487,17 @@ describe("Batch B9 secrets corpus (recorded gitleaks + semgrep output → tier m
     // #595 — the Node process.env secret-fallback (review). Negatives (empty/fail-closed, non-secret name) draw nothing.
     { check_id: "secrets.harvey-node-secret-fallback", path: "lib/jwt-signing.ts", start: { line: 5 }, extra: { severity: "WARNING", metadata: { confidence: "MEDIUM" }, message: "process.env secret fallback to a hardcoded literal" } },
   ];
-  const findings = [...parseGitleaksFindings(gitleaks, "source"), ...parseSemgrepFindings({ results: semgrep })];
+  // GitLab #1871: the shipping-despite-path rows read the calibration tree's own manifests, so they are
+  // parsed against its real root (apps/vendored/package.json declares the install-time patch).
+  const calibrationRoot = join(import.meta.dirname, "../../targets/calibration");
+  const db = (user: string, host: string): string => `postgresql://${user}:Xx0FAKEpassword@${host}`;
+  const shippingDespitePath: GitleaksResult[] = [
+    { RuleID: "harvey-db-uri-credentials", File: join(calibrationRoot, "app/scripts/route.ts"), StartLine: 6, Match: db("reports_reader", "reports-db.internal") },
+    { RuleID: "harvey-db-uri-credentials", File: join(calibrationRoot, ".circleci/config.yml"), StartLine: 10, Match: db("deploy_admin", "prod-db.internal") },
+    { RuleID: "harvey-db-uri-credentials", File: join(calibrationRoot, "apps/vendored/patches/report-mailer@2.4.1.patch"), StartLine: 14, Match: db("mailer_svc", "mail-db.internal") },
+    { RuleID: "harvey-db-uri-credentials", File: join(calibrationRoot, "test/fixtures/upstream-fix.patch"), StartLine: 13, Match: db("fixture_user", "fixture-db.internal") },
+  ];
+  const findings = [...parseGitleaksFindings(gitleaks, "source"), ...parseGitleaksFindings(shippingDespitePath, "source", calibrationRoot), ...parseSemgrepFindings({ results: semgrep })];
 
   it("catches every B9 positive at its declared tier and clears every B9 negative", () => {
     for (const e of b9SecretsEntries) {
@@ -495,14 +505,15 @@ describe("Batch B9 secrets corpus (recorded gitleaks + semgrep output → tier m
       expect(row.pass, `${e.id}: ${row.detail}`).toBe(true);
       if (e.kind === "positive") expect(row.caughtTier, e.id).toBe(e.expectedTier);
       else expect(row.highFlagged, `${e.id} must not be a free-count FP`).toBe(false);
+      if (e.kind === "positive" && e.expectedSeverity !== undefined) expect(row.deliveredSeverities, e.id).toEqual([e.expectedSeverity]);
     }
   });
 
-  it("promotes only the ~100%-precision detections to the free count (8 high, 4 review)", () => {
+  it("promotes only the ~100%-precision detections to the free count (12 high, 4 review)", () => {
     const m = buildCoverageMatrix(findings, b9SecretsEntries);
     const positives = b9SecretsEntries.filter((e) => e.kind === "positive");
     expect(m.positivesCaught).toBe(positives.length);
-    expect(m.positivesCaughtHigh).toBe(8);
+    expect(m.positivesCaughtHigh).toBe(12);
     expect(positives.filter((e) => e.expectedTier === "review")).toHaveLength(4);
     expect(m.ok).toBe(true);
   });

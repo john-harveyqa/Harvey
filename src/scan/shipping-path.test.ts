@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isNonShippingPath } from "./shipping-path.js";
+import { downgradesAsNonShipping, isNonShippingPath, shippingDespitePath } from "./shipping-path.js";
 
 // GitLab #1715: every path below produced a Critical/High row on Langfuse @ 0ca8994 (MEASURED
 // 2026-11-03) with no exploitable surface. Each is test, seed, dev-tooling or patch content.
@@ -60,6 +60,90 @@ describe("shared shipping-path classifier (GitLab #1715)", () => {
   it("classifies seed directories and patch files outside scripts/", () => {
     for (const path of ["prisma/seeds/dev-users.ts", "packages/db/seeders/orgs.ts", "infra/nodejs/0001-backport.patch", "infra/nodejs/0002-backport.diff"]) {
       expect(isNonShippingPath(path), path).toBe(true);
+    }
+  });
+});
+
+// GitLab #1871: the non-shipping DOWNGRADE is one decision shared by the secret producers and the
+// Semgrep path-traversal rules. Every path below reads as test or tooling to isNonShippingPath, so
+// each assertion that it keeps full severity is a downgrade this decision refuses.
+describe("shared non-shipping downgrade (GitLab #1871)", () => {
+  // The !224 verifier's shape, and the other route trees FRAMEWORK_ROUTE_PATH names.
+  const ROUTE_TREE = [
+    "app/scripts/route.ts",
+    "src/app/fixtures/[id]/route.ts",
+    "apps/web/src/app/api/seed/route.ts",
+    "pages/api/scripts/sign.ts",
+    "src/pages/api/test/token.ts",
+    "pages/api/admin/report.test.ts",
+    "app/routes/fixtures/$id.tsx",
+    "app/routes/admin.test.tsx",
+    "src/routes/fixtures/+server.ts",
+    "server/api/seed/index.ts",
+    "api/scripts/cron.ts",
+    "functions/test/hook.ts",
+    "supabase/functions/seed/index.ts",
+  ];
+  // CI and deployment configuration: one class, full severity, wherever a tooling folder sits under it.
+  const CI_DEPLOY = [
+    ".circleci/config.yml",
+    ".github/workflows/deploy.yml",
+    ".github/scripts/release.sh",
+    ".github/workflows/tests/integration.yml",
+    ".gitlab-ci.yml",
+    ".gitlab/ci/deploy.yml",
+    ".buildkite/pipeline.yml",
+    "bitbucket-pipelines.yml",
+    "deploy/scripts/migrate.sh",
+    "infra/deployment/test/values.yaml",
+    "deploy-staging/seed/env.sh",
+  ];
+
+  it.each(ROUTE_TREE)("keeps %s at full severity: a route tree serves the file by its path", (path) => {
+    expect(isNonShippingPath(path), path).toBe(true);
+    expect(downgradesAsNonShipping(path)).toBe(false);
+    expect(shippingDespitePath(path)).toContain("framework route tree");
+  });
+
+  it.each(CI_DEPLOY)("keeps %s at full severity: CI and deployment configuration", (path) => {
+    expect(downgradesAsNonShipping(path)).toBe(false);
+  });
+
+  it("states the CI class reason on every CI path that reads as tooling", () => {
+    for (const path of [".circleci/config.yml", ".github/scripts/release.sh", "deploy/scripts/migrate.sh", "infra/deployment/test/values.yaml"]) {
+      expect(isNonShippingPath(path), path).toBe(true);
+      expect(shippingDespitePath(path), path).toContain("CI or deployment configuration");
+    }
+  });
+
+  it("keeps an install-time patch at full severity only when the caller resolved it from a manifest", () => {
+    expect(downgradesAsNonShipping("patches/left-pad+1.3.0.patch", true)).toBe(false);
+    expect(shippingDespitePath("patches/left-pad+1.3.0.patch", true)).toContain("applies to an installed dependency");
+    expect(downgradesAsNonShipping("patches/left-pad+1.3.0.patch")).toBe(true);
+  });
+
+  // The twins: each still lowers, so the refusals above are not a blanket "keep everything".
+  it("still lowers test, fixture and tooling code outside those three shapes", () => {
+    for (const path of [
+      "apps/web/src/app/api/private/[...route]/route.test.ts",
+      "src/app/components/Button.stories.tsx",
+      "test/fixtures/upstream.patch",
+      "scripts/deploy/push.sh",
+      "test/fixtures/deploy/values.yaml",
+      "packages/shared/scripts/seeder/seed.ts",
+      ".devcontainer/setup.sh",
+      ".agents/skills/x/scripts/run.mjs",
+      "web/src/__tests__/server/llm-api-key.servertest.ts",
+    ]) {
+      expect(downgradesAsNonShipping(path), path).toBe(true);
+      expect(shippingDespitePath(path), path).toBeUndefined();
+    }
+  });
+
+  it("never touches shipping paths", () => {
+    for (const path of SHIPPING) {
+      expect(downgradesAsNonShipping(path), path).toBe(false);
+      expect(shippingDespitePath(path), path).toBeUndefined();
     }
   });
 });

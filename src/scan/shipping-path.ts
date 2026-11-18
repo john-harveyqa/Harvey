@@ -42,4 +42,55 @@ export function isNonShippingPath(path: string): boolean {
 // serverless `functions/` (Netlify, Firebase, Supabase Edge). Such a file is served by its path and
 // never calls createServer or listen, so a `docs/`, `examples/` or `seed` segment inside it does
 // not make it non-shipping: `app/docs/[slug]/page.tsx` is a deployed route (GitLab #1715 fix round).
-export const FRAMEWORK_ROUTE_PATH = /(^|\/)(app|pages|routes|api|functions)\//;
+const FRAMEWORK_ROUTE_PATH = /(^|\/)(app|pages|routes|api|functions)\//;
+
+// GitLab #1871: CI and deployment configuration is ONE severity class, and that class is the producer's
+// own severity, never the non-shipping Low. The pipeline runs these files with the project's real
+// deploy and registry credentials, so a credential committed in them is an operational secret, not a
+// fixture value, whatever folder name sits under them (`.github/scripts/`, `.circleci/`, a
+// `deploy/` tree). Before this, `.circleci/` read Low as a tooling dot-directory while `.github/` and
+// `.gitlab-ci.yml` read Critical. The CI directories and files are the ones their tools read at the
+// repository root. A `deploy*` directory counts at any depth unless the path above it is itself test
+// or dev tooling (`scripts/deploy/`, `test/fixtures/deploy/` stay test or tooling code).
+const CI_CONFIG_PATH =
+  /^(?:\.(?:github|gitlab|circleci|buildkite|woodpecker|tekton|semaphore|harness)\/|(?:\.gitlab-ci|\.travis|\.drone|\.woodpecker|\.cirrus|\.appveyor|appveyor|bitbucket-pipelines|azure-pipelines|cloudbuild|codemagic)\.ya?ml$|Jenkinsfile$)/i;
+const DEPLOY_DIR = /(^|\/)deploy[^/]*\//i;
+
+function isCiOrDeployConfigPath(path: string): boolean {
+  if (CI_CONFIG_PATH.test(path)) return true;
+  const deploy = DEPLOY_DIR.exec(path);
+  return deploy !== null && !NON_SHIPPING_PATH.test(path.slice(0, deploy.index + (deploy[1] ?? "").length));
+}
+
+// The Next.js App Router serves only its convention files (`route.ts`, `page.tsx`, ...), so a test,
+// story or patch file colocated in an `app/` tree is not served by its path. Remix's `app/routes/`,
+// the Pages Router and the other route trees serve every file they hold, so there a test-named file
+// keeps the tree's answer. MEASURED 2026-11-18: lukevella/rallly's
+// `apps/web/src/app/api/private/[...route]/route.test.ts` is the one such secret row on the 17
+// local targets. No route tree serves a `.patch`/`.diff` file at all: such a file ships only when a
+// manifest applies it on install, which the caller resolves.
+const APP_ROUTER_TREE = /(^|\/)app\/(?!routes\/)/;
+const PATCH_FILE = /\.(?:patch|diff)$/i;
+
+// The non-shipping DOWNGRADE, shared by the secret producers and the Semgrep path-traversal rules
+// (GitLab #1871): does a finding in this file read at Low because the code does not ship? A path
+// segment alone is not proof, so three shapes keep the producer's own severity even when
+// isNonShippingPath says test or tooling: a framework route tree (served by its path), CI and
+// deployment configuration (above), and an install-time patch the caller has resolved from the
+// project's manifests (applied into the installed dependency on every install, so it ships).
+export function downgradesAsNonShipping(path: string, installTimePatch = false): boolean {
+  if (installTimePatch || isCiOrDeployConfigPath(path) || !isNonShippingPath(path)) return false;
+  return !FRAMEWORK_ROUTE_PATH.test(path) || PATCH_FILE.test(path) || (APP_ROUTER_TREE.test(path) && NON_SHIPPING_FILE.test(path));
+}
+
+// The client-facing reason a row in a test- or tooling-named folder keeps its severity, or undefined
+// when the path does not read as non-shipping or the downgrade applies.
+export function shippingDespitePath(path: string, installTimePatch = false): string | undefined {
+  if (!isNonShippingPath(path) || downgradesAsNonShipping(path, installTimePatch)) return undefined;
+  const why = installTimePatch
+    ? "is a patch a manifest applies to an installed dependency on every install, so it ships with the application"
+    : isCiOrDeployConfigPath(path)
+      ? "is CI or deployment configuration, which the pipeline runs with the project's real credentials"
+      : "sits in a framework route tree, which serves the file by its path";
+  return `Kept at full severity (GitLab #1871): although a folder or file name reads as test or tooling code, ${path} ${why}.`;
+}

@@ -29,7 +29,7 @@ import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, Tai
 import { mechanicalFinding } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
-import { FRAMEWORK_ROUTE_PATH, isNonShippingPath } from "./shipping-path.js";
+import { downgradesAsNonShipping } from "./shipping-path.js";
 import {
   assertSemgrepFamilyPlan,
   assertSemgrepFamilyVerification,
@@ -591,8 +591,9 @@ const CI_WORKFLOW_PATH = /(^|\/)\.github\/workflows\//;
 // 2026-11-03), none request-reachable. Such a row is kept, at Low and review tier, with this reason.
 // A non-shipping file that starts its own server still takes requests (GitLab #1300's .claude/.codex
 // HTTP file-server controls: folder names confer no trust), so it keeps the rule's severity, as does
-// a file this pass could not read and a file under a framework route tree (FRAMEWORK_ROUTE_PATH), which
-// is served by its path without ever calling createServer.
+// a file this pass could not read. Whether the path itself lowers the row is the decision the secret
+// producers share (downgradesAsNonShipping, GitLab #1871): a framework route tree, which is served by
+// its path without ever calling createServer, and CI or deployment configuration keep the severity.
 const PATH_TRAVERSAL_RULES = ["harvey-path-traversal", "harvey-lib-path-traversal"];
 const STARTS_A_SERVER = /\bcreateServer\s*\(|\.listen\s*\(/;
 const NON_SHIPPING_PATH_TRAVERSAL_SUFFIX =
@@ -751,7 +752,7 @@ export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
     // fully-reported non-grading category, with the routing reason stated on the finding.
     const ciWorkflow = CI_WORKFLOW_PATH.test(r.path);
     const relPath = relativizeScanScope(r.path);
-    const devTooling = PATH_TRAVERSAL_RULES.some((id) => ruleIdMatches(r.check_id, id)) && isNonShippingPath(relPath) && !FRAMEWORK_ROUTE_PATH.test(relPath) && !startsAServer(r.path);
+    const devTooling = PATH_TRAVERSAL_RULES.some((id) => ruleIdMatches(r.check_id, id)) && downgradesAsNonShipping(relPath) && !startsAServer(r.path);
     const base = r.extra?.message ?? "See the rule's message for the specific risk.";
     const impact = (trustedHeader ? base + PLATFORM_HEADER_IMPACT_SUFFIX : base) + (devTooling ? NON_SHIPPING_PATH_TRAVERSAL_SUFFIX : "");
     const references = strList(meta?.references);

@@ -655,6 +655,133 @@ describe("test, dev-tooling and marked-placeholder credential reclassification (
   });
 });
 
+// GitLab #1871: a folder name that reads as test or tooling is not proof the code does not ship. A
+// framework route tree serves the file by its path, CI and deployment configuration runs with real
+// credentials, and a patch a manifest declares is applied into the installed dependency on every
+// install. Each keeps the producer's own severity; each twin still reads Low.
+describe("non-shipping downgrade refusals in the secrets producer (GitLab #1871)", () => {
+  const db = "postgresql://app:Pr0dPw0rd@db.internal:5432/app";
+  const hit = (File: string, rule = "harvey-db-uri-credentials"): GitleaksResult => ({ RuleID: rule, File, StartLine: 2, Match: db });
+  const withTree = (files: Record<string, string>, run: (root: string) => void): void => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-1871-"));
+    try {
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(root, rel, ".."), { recursive: true });
+        writeFileSync(join(root, rel), text);
+      }
+      run(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const severityAt = (root: string, rel: string, rule?: string): string | undefined => parseGitleaksFindings([hit(join(root, rel), rule)], "source", root)[0]?.severity;
+
+  it("reads a credential in a framework route tree at full severity, with the reason and never the credential", () => {
+    for (const file of ["app/scripts/route.ts", "src/app/fixtures/[id]/route.ts", "pages/api/scripts/sign.ts", "app/routes/fixtures/$id.tsx", "src/routes/seed/+server.ts", "server/api/fixtures/key.ts", "functions/test/hook.ts"]) {
+      const [f] = parseGitleaksFindings([hit(file)], "source");
+      expect(f?.severity, file).toBe("Critical");
+      expect(f?.taxonomy, file).toBe("Committed credential");
+      expect(f?.evidence, file).toContain(`Kept at full severity (GitLab #1871): although a folder or file name reads as test or tooling code, ${file} sits in a framework route tree`);
+      expect(f?.evidence, file).not.toContain("Pr0dPw0rd");
+    }
+    // Review-tier rules keep High the same way.
+    expect(parseGitleaksFindings([hit("app/scripts/route.ts", "generic-api-key")], "source")[0]?.severity).toBe("High");
+  });
+
+  it("still lowers a test file colocated in an App Router tree (rallly's route.test.ts) and a test script outside any route tree", () => {
+    for (const file of ["apps/web/src/app/api/private/[...route]/route.test.ts", "src/scripts/sign-token.test.ts", "web/src/__tests__/server/llm-api-key.servertest.ts"]) {
+      const [f] = parseGitleaksFindings([hit(file)], "source");
+      expect(f?.severity, file).toBe("Low");
+      expect(f?.taxonomy, file).toBe(NON_SHIPPING_CREDENTIAL_TAXONOMY);
+      expect(f?.evidence, file).not.toContain("GitLab #1871");
+    }
+  });
+
+  it("reads .circleci/, .github/, .gitlab-ci.yml and deploy*/ in one class: full severity", () => {
+    const rows = [".circleci/config.yml", ".github/workflows/deploy.yml", ".github/scripts/release.sh", ".gitlab-ci.yml", ".gitlab/ci/deploy.yml", "deploy/scripts/migrate.sh", "infra/deployment/values.yaml"].map((file) => parseGitleaksFindings([hit(file)], "source")[0]);
+    expect(new Set(rows.map((f) => f?.severity))).toEqual(new Set(["Critical"]));
+    expect(rows[0]?.evidence).toContain("is CI or deployment configuration");
+    // Tooling or test folders ABOVE a deploy directory still read as tooling.
+    expect(parseGitleaksFindings([hit("scripts/deploy/push.sh")], "source")[0]?.severity).toBe("Low");
+    expect(parseGitleaksFindings([hit("test/fixtures/deploy/values.yaml")], "source")[0]?.severity).toBe("Low");
+  });
+
+  it("reads a patch-package patch at full severity, and a .patch under test/fixtures/ in the same project at Low", () => {
+    withTree({
+      "package.json": JSON.stringify({ scripts: { postinstall: "patch-package" } }),
+      "patches/left-pad+1.3.0.patch": "x",
+      "patches/@scope/nested+1.0.0.patch": "x",
+      "test/fixtures/upstream.patch": "x",
+      "vendor/other.patch": "x",
+    }, (root) => {
+      expect(severityAt(root, "patches/left-pad+1.3.0.patch")).toBe("Critical");
+      expect(severityAt(root, "patches/@scope/nested+1.0.0.patch")).toBe("Critical");
+      const [f] = parseGitleaksFindings([hit(join(root, "patches/left-pad+1.3.0.patch"))], "source", root);
+      expect(f?.evidence).toContain("is a patch a manifest applies to an installed dependency on every install");
+      expect(f?.evidence).not.toContain("Pr0dPw0rd");
+      expect(severityAt(root, "test/fixtures/upstream.patch")).toBe("Low");
+      expect(severityAt(root, "vendor/other.patch")).toBe("Low");
+    });
+  });
+
+  it("recognises patch-package as a dependency and its --patch-dir, in a workspace package", () => {
+    withTree({
+      "apps/web/package.json": JSON.stringify({ devDependencies: { "patch-package": "8.0.0" } }),
+      "apps/web/patches/react+18.3.1.patch": "x",
+      "apps/api/package.json": JSON.stringify({ scripts: { prepare: "patch-package --patch-dir ./upstream-fixes" } }),
+      "apps/api/upstream-fixes/pg+8.12.0.patch": "x",
+      "apps/api/patches/pg+8.12.0.patch": "x",
+    }, (root) => {
+      expect(severityAt(root, "apps/web/patches/react+18.3.1.patch")).toBe("Critical");
+      expect(severityAt(root, "apps/api/upstream-fixes/pg+8.12.0.patch")).toBe("Critical");
+      expect(severityAt(root, "apps/api/patches/pg+8.12.0.patch")).toBe("Low");
+    });
+  });
+
+  it("reads the paths pnpm, bun and Yarn declare, and nothing else", () => {
+    withTree({
+      "package.json": JSON.stringify({
+        pnpm: { patchedDependencies: { "left-pad@1.3.0": "patches/left-pad@1.3.0.patch" } },
+        patchedDependencies: { "lodash@4.17.11": "bun-patches/lodash.patch" },
+        resolutions: { zod: "patch:zod@npm%3A3.23.8#./.yarn/patches/zod-npm-3.23.8.patch" },
+      }),
+      "pnpm-workspace.yaml": "packages:\n  - apps/*\npatchedDependencies:\n  '@radix-ui/react-roving-focus@1.1.11': patches/@radix-ui__react-roving-focus@1.1.11.patch\n",
+      "patches/left-pad@1.3.0.patch": "x",
+      "patches/@radix-ui__react-roving-focus@1.1.11.patch": "x",
+      "patches/undeclared.patch": "x",
+      "bun-patches/lodash.patch": "x",
+      ".yarn/patches/zod-npm-3.23.8.patch": "x",
+    }, (root) => {
+      for (const rel of ["patches/left-pad@1.3.0.patch", "patches/@radix-ui__react-roving-focus@1.1.11.patch", "bun-patches/lodash.patch", ".yarn/patches/zod-npm-3.23.8.patch"]) {
+        expect(severityAt(root, rel), rel).toBe("Critical");
+      }
+      expect(severityAt(root, "patches/undeclared.patch")).toBe("Low");
+    });
+  });
+
+  it("keeps a fixture project's own patches Low, and ignores a manifest that does not parse", () => {
+    withTree({
+      "fixtures/app/package.json": JSON.stringify({ scripts: { postinstall: "patch-package" } }),
+      "fixtures/app/patches/x+1.0.0.patch": "x",
+      "broken/package.json": "{ not json",
+      "broken/patches/y+1.0.0.patch": "x",
+    }, (root) => {
+      expect(severityAt(root, "fixtures/app/patches/x+1.0.0.patch")).toBe("Low");
+      expect(severityAt(root, "broken/patches/y+1.0.0.patch")).toBe("Low");
+    });
+  });
+
+  it("reads Langfuse's docker build patch, which no manifest declares, at Low as before", () => {
+    withTree({
+      "package.json": JSON.stringify({ name: "langfuse" }),
+      "pnpm-workspace.yaml": "patchedDependencies:\n  'a@1.0.0': patches/a@1.0.0.patch\n",
+      "scripts/docker/nodejs-rpm/0004-tls.patch": "x",
+    }, (root) => {
+      expect(severityAt(root, "scripts/docker/nodejs-rpm/0004-tls.patch", "private-key")).toBe("Low");
+    });
+  });
+});
+
 describe("isDocExamplePath (#934)", () => {
   it.each([
     ["docs/self-hosting/setup.md", true],
