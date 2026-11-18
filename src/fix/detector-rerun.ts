@@ -69,6 +69,11 @@ export function resolvesToDetector(taxonomy: string): boolean {
   return owner.kind === "unowned" && (harveyRuleOf(taxonomy) !== undefined || looksLikeRegistryRule(taxonomy));
 }
 
+// GitLab #1620 ruling (c) is not yet applied to the two Semgrep replays (GitLab #1953): they read one
+// file, so a clean verdict says so in the row the client reads instead of implying the tree was checked.
+const fileScopedBound = (file: string): string =>
+  `this replay reads only ${file}, so the same defect moved to another file would also read clean here (GitLab #1953)`;
+
 // #1012: replay one harvey-* semgrep rule against the finding's own file in the fixed worktree. The
 // rule is matched by id (not by the config-path-prefixed check_id), and the location filter is the
 // file, so an instance of the same rule elsewhere in the target does not keep this fix red — the
@@ -92,7 +97,7 @@ async function rerunSemgrep(finding: Finding, ruleId: string, targetDir: string)
     fired: hits.length > 0,
     output: hits.length
       ? `${ruleId} still firing at ${hits.map((h) => `${file}${h.start?.line ? `:${h.start.line}` : ""}`).join(", ")}`
-      : `${ruleId} clean at ${file}`,
+      : `${ruleId} clean at ${file} (${fileScopedBound(file)})`,
   };
 }
 
@@ -105,33 +110,52 @@ export type RegistryReplay =
   | { snapshot: ValidatedSemgrepRegistryInput; baselineDir: string }
   | { unavailable: string };
 
+type ReplayRow = Pick<Finding, "taxonomy" | "location" | "evidence">;
+
 interface RerunOptions {
   registry?: RegistryReplay;
   replay?: ProducerReplay;
   /** Every finding delivered alongside this one (the gate's whole input). Absent, only this finding. */
-  delivered?: readonly Pick<Finding, "taxonomy" | "location">[];
+  delivered?: readonly ReplayRow[];
 }
 
 const isDisclosureRow = (producerId: string, f: Finding): boolean =>
   f.category === "Coverage" || f.taxonomy.startsWith("Coverage — ") || (PRODUCER_DISCLOSURE_TAXONOMIES[producerId] ?? []).some((p) => globMatch(p, f.taxonomy));
 
-// GitLab #1620, operator ruling (c) of 2026-10-31, for the M1 producers GitLab #1493 replays: an M1
-// replay is judged against the whole producer output, not only the finding's own file. A file that
-// now carries more rows of the finding's taxonomy than were delivered there may hold the defect,
-// moved (a route split in two, an app constructed in a new module), so the row is not scored
-// fixed. Counting per file keeps a close possible where the other rows are the delivered ones still
-// open, and catches a defect moved into a file that already had one.
-function possibleMoves(findings: readonly Finding[], finding: Finding, file: string, delivered: readonly Pick<Finding, "taxonomy" | "location">[]): string[] {
-  const perFile = (rows: readonly Pick<Finding, "taxonomy" | "location">[]): Map<string, number> => {
+// What a row says about the defect, without where it sits: its own file path and line references are
+// removed, so the same defect reads the same in the file it moved to.
+function evidenceKey(row: ReplayRow): string {
+  return (row.evidence ?? "").split(fileOfLocation(row.location)).join("")
+    .replace(/:\d+(?::\d+)?\b/g, "").replace(/\blines? \d+(?:\s*[-–]\s*\d+)?/gi, "").replace(/\s+/g, " ").trim();
+}
+
+// GitLab #1620, operator ruling (c) of 2026-10-31: a replay is judged against the whole producer
+// output, not only the finding's own file. For M1 (the producers GitLab #1493 replays) any row of the
+// finding's taxonomy counts; for every other module only a row whose evidence matches the delivered
+// one does, so a new, different instance of the class elsewhere does not withhold the close. A file
+// that now carries more such rows than were delivered there may hold the defect, moved (a route split
+// in two, a helper extracted, a module renamed), so the row is not scored fixed. Counting per file
+// keeps a close possible where the other rows are the delivered ones still open, and catches a defect
+// moved into a file that already had one.
+function possibleMoves(findings: readonly ReplayRow[], finding: Finding, file: string, delivered: readonly ReplayRow[], anyInstance: boolean): string[] {
+  const key = evidenceKey(finding);
+  if (!anyInstance && key === "") return [];
+  const same = (row: ReplayRow): boolean => row.taxonomy === finding.taxonomy && (anyInstance || evidenceKey(row) === key);
+  const perFile = (rows: readonly ReplayRow[]): Map<string, number> => {
     const counts = new Map<string, number>();
     for (const row of rows) {
       const at = fileOfLocation(row.location);
-      if (row.taxonomy === finding.taxonomy && at !== file) counts.set(at, (counts.get(at) ?? 0) + 1);
+      if (at !== file && same(row)) counts.set(at, (counts.get(at) ?? 0) + 1);
     }
     return counts;
   };
   const before = perFile(delivered);
   return [...perFile(findings)].filter(([at, n]) => n > (before.get(at) ?? 0)).map(([at, n]) => `${at} (${n} now, ${before.get(at) ?? 0} delivered)`).sort();
+}
+
+function movedReason(finding: Finding, file: string, scope: string, moved: readonly string[], anyInstance: boolean): string {
+  const what = anyInstance ? "this class" : "this class with the same evidence";
+  return `${finding.taxonomy} cannot be scored fixed: it no longer fires at ${file}, but ${scope} now reports ${what} at ${moved.join(", ")}, which can be the same defect moved to another file; the ticket stays open until a re-audit`;
 }
 
 // #1365: registry-pack findings are re-verified only against the ORIGINAL scan's rule-pack bytes
@@ -220,7 +244,7 @@ async function rerunRegistryPack(finding: Finding, targetDir: string, replay: Re
       fired: a.side.hitLines.length > 0,
       output: a.side.hitLines.length
         ? `${finding.taxonomy} still firing at ${where(a.side.hitLines)} (${bound})`
-        : `${finding.taxonomy} clean at ${file} (${bound})`,
+        : `${finding.taxonomy} clean at ${file} (${bound}; ${fileScopedBound(file)})`,
       receipt,
     };
   } finally {
@@ -354,7 +378,8 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
       const { findings, examined, unexamined } = replay.run(owner.producer);
       const hits = findings.filter((f) => fileOfLocation(f.location) === file && f.taxonomy === finding.taxonomy);
       if (hits.length > 0) return { detectorId: finding.taxonomy, fired: true, output: `still firing at ${hits.map((h) => h.location).join(", ")}` };
-      if (owner.producer.module === "M1") {
+      const m1 = owner.producer.module === "M1";
+      if (m1) {
         // An M1 producer can turn a row into a disclosure instead of a finding (prisma-tenant-scope's
         // wrapper gate withholds every call site; mw-sole-authz leaves a route "not judged"), so a
         // disclosure that names this file means the producer did not judge it this run.
@@ -362,13 +387,12 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
         if (disclosed.length > 0) {
           return unverifiable(`${finding.taxonomy} cannot be scored fixed: producer ${owner.producer.id} did not judge ${file} on this run (${disclosed.map((f) => `${f.id}: ${f.title}`).join("; ")}); an unexamined file is not a fixed file`);
         }
-        const moved = possibleMoves(findings, finding, file, options.delivered ?? [finding]);
-        if (moved.length > 0) {
-          return unverifiable(`${finding.taxonomy} cannot be scored fixed: it no longer fires at ${file}, but producer ${owner.producer.id} now reports this class at ${moved.join(", ")}, which can be the same defect moved to another file; the ticket stays open until a re-audit`);
-        }
       }
+      // An unexamined file (absent, out of scope, unparseable) is the plainer reason, so it is stated first.
       const reason = notExaminedReason(file, targetDir, examined, unexamined, `producer ${owner.producer.id} (${owner.producer.applicableFiles.description})`, replay.syntaxVerdicts);
       if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
+      const moved = possibleMoves(findings, finding, file, options.delivered ?? [finding], m1);
+      if (moved.length > 0) return unverifiable(movedReason(finding, file, `producer ${owner.producer.id}`, moved, m1));
       return { detectorId: finding.taxonomy, fired: false, output: `clean at ${file} (producer ${owner.producer.id} re-run over ${targetDir})` };
     } catch (error) {
       return unverifiable(`${finding.taxonomy} cannot be scored fixed: producer ${owner.producer.id} could not be re-run over ${targetDir}: ${error instanceof Error ? error.message : String(error)}`);
@@ -384,11 +408,13 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
     return ruleId !== undefined ? rerunSemgrep(finding, ruleId, targetDir) : rerunRegistryPack(finding, targetDir, options.registry);
   }
   const srcs = (sources ?? loadSources(targetDir)).filter((f) => !NON_PRODUCT.test(f.path));
-  const hits = owner.engine
-    .run(srcs, targetDir)
-    .filter((f) => fileOfLocation(f.location) === file && f.taxonomy === finding.taxonomy);
+  const emitted = owner.engine.run(srcs, targetDir);
+  const hits = emitted.filter((f) => fileOfLocation(f.location) === file && f.taxonomy === finding.taxonomy);
   if (hits.length > 0) return { detectorId: finding.taxonomy, fired: true, output: `still firing at ${hits.map((h) => h.location).join(", ")}` };
   const reason = notExaminedReason(file, targetDir, new Set(srcs.map((f) => f.path)), new Map(), `engine ${owner.engine.id} (${owner.engine.implementation.file})`);
   if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
+  // The AST engines emit M5/M7/M9 rows, so a move is judged on matching evidence (GitLab #1620).
+  const moved = possibleMoves(emitted, finding, file, options.delivered ?? [finding], false);
+  if (moved.length > 0) return unverifiable(movedReason(finding, file, `engine ${owner.engine.id}`, moved, false));
   return { detectorId: finding.taxonomy, fired: false, output: `clean at ${file}` };
 }

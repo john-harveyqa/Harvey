@@ -112,7 +112,7 @@ async function main(): Promise<void> {
     console.log(`  ${STATUS_MARK[r.status]} ${r.findingId}  [${r.status}]${delta}  ${r.taxonomy} @ ${r.location} — ${r.detail}`);
   }
   if (c.unverifiable > 0) {
-    console.log(`\n${c.unverifiable} finding(s) UNVERIFIABLE — their detectors could not be mechanically re-run here, so their tickets stay open; verify them via a re-audit of that tier.`);
+    console.log(`\n${c.unverifiable} finding(s) UNVERIFIABLE — fix-verify could not decide here whether they are fixed (each row above states why), so their tickets stay open; verify them via a re-audit of that tier.`);
   }
 
   // Ticket write-back: plan is always shown; writes need --confirm + --tracker + env token.

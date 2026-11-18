@@ -29,6 +29,12 @@ function taxonomyLiterals(file: string): string[] {
 const modulesOf = (taxonomies: readonly string[]): Set<string> => new Set(taxonomies.map((t) => /^(M\d+) — /.exec(t)?.[1] ?? ""));
 
 describe("AST engine taxonomy ownership (#1482)", () => {
+  // rerunDetector judges an engine row's move on matching evidence, the non-M1 rule of GitLab #1620's
+  // ruling (c). An engine that came to emit M1 would need the any-instance rule instead.
+  it("no AST engine emits an M1 taxonomy", () => {
+    expect(AST_ENGINES.filter((engine) => modulesOf(engine.taxonomies).has("M1")).map((engine) => engine.id)).toEqual([]);
+  });
+
   for (const engine of AST_ENGINES) {
     it(`${engine.id}: every taxonomy literal in ${engine.implementation.file} is declared`, () => {
       const owned = modulesOf(engine.taxonomies);

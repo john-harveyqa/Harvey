@@ -620,3 +620,57 @@ describe("fix-verify replays the M1 registry producers (#1493, #1620 ruling (c))
     expect(m1.filter((id) => !REPLAYED_M1_PRODUCERS.has(id))).toEqual(["path-scope-disclosure"]);
   });
 });
+
+// GitLab #1620, the non-M1 half of ruling (c): outside M1 a close is withheld only when the replay
+// reports a row of the same class at another file whose evidence matches the delivered one, so the
+// moved defect is caught and a new, different instance elsewhere does not block a genuine fix.
+describe("fix-verify withholds a close when a non-M1 defect moved to another file (GitLab #1620)", () => {
+  const writeFindings = (name: string, findings: Finding[]): string => {
+    const path = join(dir, `${name}-findings.json`);
+    writeFileSync(path, JSON.stringify({ meta: JSON.parse(readFileSync(findingsPath, "utf8")).meta, findings }));
+    return path;
+  };
+  const plantAt = (name: string, files: Record<string, string>): string => {
+    const root = join(dir, name);
+    plant(root, files);
+    return root;
+  };
+  const typeEscapes = (): Finding[] => reproduced.filter((f) => f.location.startsWith("src/unsafe.ts:"));
+
+  it("producer m5-type-escape: the same type escapes moved to another file are unverifiable and plan no close", async () => {
+    const rows = typeEscapes();
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    const moved = plantAt("m5-moved", { "src/unsafe.ts": "export {};\n", "src/unsafe-moved.ts": UNFIXED["src/unsafe.ts"]! });
+    const { out, report } = await verify(moved, writeFindings("m5-moved", rows));
+    for (const r of report.results) {
+      expect(r.status, `${r.findingId}: ${r.detail}`).toBe("unverifiable");
+      expect(r.detail).toContain("producer m5-type-escape now reports this class with the same evidence at src/unsafe-moved.ts");
+    }
+    expect(out).not.toContain("close  ticket");
+  });
+
+  it("producer m5-type-escape: a genuine fix next to a different type escape elsewhere still resolves and plans the close", async () => {
+    const rows = typeEscapes();
+    const other = "declare const win: unknown;\nexport const handle = win as any as { id: string };\n// @ts-ignore\nexport const flag: number = win;\n";
+    const target = plantAt("m5-fixed-other", { "src/unsafe.ts": FIXED["src/unsafe.ts"]!, "src/other.ts": other });
+    const { out, report } = await verify(target, writeFindings("m5-fixed-other", rows));
+    for (const r of report.results) {
+      expect(r.status, `${r.findingId}: ${r.detail}`).toBe("resolved");
+      expect(out).toContain(`close  ticket of ${r.findingId}`);
+    }
+  });
+
+  it("engine slop: an unused parameter whose function moved to another file is unverifiable and plans no close", async () => {
+    const handler = "export function handle(request: Request, tenantId: string) {\n  return new Response(request.url);\n}\n";
+    const original = plantAt("slop-orig", { "src/handler.ts": handler });
+    const rows = detectSlopFindings(loadSources(original)).filter((f) => f.taxonomy === "M5 — Unused parameter");
+    expect(rows.map((f) => f.location)).toEqual(["src/handler.ts:1"]);
+    const path = writeFindings("slop-moved", rows);
+    const moved = await verify(plantAt("slop-moved", { "src/handler.ts": "export {};\n", "src/routes/handler.ts": handler }), path);
+    expect(moved.report.results.map((r) => r.status), moved.out).toEqual(["unverifiable"]);
+    expect(moved.report.results[0]?.detail).toContain("engine slop now reports this class with the same evidence at src/routes/handler.ts");
+    expect(moved.out).not.toContain("close  ticket");
+    const fixedHandler = await verify(plantAt("slop-fixed", { "src/handler.ts": handler.replace(", tenantId: string", "") }), path);
+    expect(fixedHandler.report.results.map((r) => r.status), fixedHandler.out).toEqual(["resolved"]);
+  });
+});
