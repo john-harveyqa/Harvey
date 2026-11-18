@@ -3,8 +3,10 @@
 // a grep can't tell a genuinely bypassed guard from `// TODO: auth` in a comment explaining
 // why auth is deliberately deferred, or `isAdmin = true` in a test fixture.
 
+import ts from "typescript";
 import type { Finding } from "../findings.js";
-import type { SourceInput } from "../detectors/common.js";
+import { resolveImport, type PathAlias } from "../detectors/app-router.js";
+import { parse, type SourceInput } from "../detectors/common.js";
 import type { PathScopedClass } from "./path-scope.js";
 import { mechanicalFinding } from "./common.js";
 
@@ -39,114 +41,318 @@ const ROUTE_FILE = /(^|\/)(route\.(ts|tsx|js)|pages\/api\/.*\.(ts|tsx|js))$/;
 // enforce/authorize verb says it throws. A name containing "Auth" is not proof (#1701): the bare call
 // `Svc.handleAdminAuth(req, res);` discards the answer, and a guard after the first side effect
 // guards nothing, so neither clears the route.
-const AUTH_WORD = String.raw`(?:auth|admin|permission)\w*`;
-const SERVICE_CALL = String.raw`(?<aw>await\s+)?[\w$]+(?:\.[\w$]+)*\.(?<meth>\w*${AUTH_WORD})\s*\(`;
-const SERVICE_GUARD_DENY = new RegExp(String.raw`if\s*\(\s*!\s*${SERVICE_CALL}[^;]{0,400}?\)\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "gi");
-const SERVICE_GUARD_BOUND = new RegExp(String.raw`\b(?:const|let)\s+([\w$]+)\s*=\s*${SERVICE_CALL}[^;]{0,400}?\)\s*;\s*if\s*\(\s*!\s*\1\s*\)\s*(?:\{\s*)?(?:return|throw)\b`, "gi");
-// An un-awaited call to an async guard is a Promise nobody checked, so the throwing shape needs `await`.
-const SERVICE_GUARD_THROWS = new RegExp(String.raw`(?:^|[;{}])\s*await\s+[\w$]+(?:\.[\w$]+)*\.(?:assert|require|ensure|enforce|authorize)${AUTH_WORD}\s*\(`, "gim");
+//
+// GitLab #1805: the name is still not proof, so the guard is read from the syntax tree (a string
+// literal or comment never counts) and must also show three things the name alone does not:
+//   - the callee's object is IMPORTED from a module that names authentication (`@/lib/auth`,
+//     `next-auth`, a `session` or `guards` module), followed through re-exports in the scanned tree
+//     when the registry supplies them; a `featureFlags`, `logger` or `Seed` object is not;
+//   - the call takes the handler's OWN request parameter, so it can be deciding about this caller;
+//   - it is a top-level statement of the handler (or of a `try` whose catch leaves it), reached before
+//     any write and before any early return that does async work, and EVERY handler the file exports
+//     has one (a guarded GET does not cover an unguarded POST).
+// A route that fails any of these keeps its row, and the row says which (a name, never source text).
+const GUARD_METHOD = /^\w*(?:auth|admin|permission)\w*$/i;
+const THROWING_GUARD_METHOD = /^(?:assert|require|ensure|enforce|authorize)(?:auth|admin|permission)\w*$/i;
 const SIDE_EFFECT = /\.\s*(?:insert|update|delete|upsert|rpc|remove|destroy|create|save|exec|execute|query|publish|enqueue|add|set|write|fetch|post|put|patch)\w*\s*\(|\bfetch\s*\(/i;
-const HANDLER_START = /export\s+default\b|export\s+(?:async\s+)?(?:function|const)\s+(?:GET|POST|PUT|PATCH|DELETE|handler)\b|(?:async\s+)?function\s+handler\b|const\s+handler\s*=/g;
+const HTTP_METHOD = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/;
 
-// The `{ ... }` body of each handler: the first `{` outside any parentheses after its start, to its
-// match. A `;` before that brace means the start was a reference (`export default handler;`), not
-// a body.
-function handlerBodies(code: string): { start: number; end: number }[] {
-  const bodies: { start: number; end: number }[] = [];
-  for (const m of code.matchAll(HANDLER_START)) {
-    let parens = 0;
-    let open = -1;
-    for (let i = m.index + m[0].length; i < code.length; i++) {
-      const c = code[i];
-      if (c === "(") parens++;
-      else if (c === ")") parens--;
-      else if (parens === 0 && c === ";") break;
-      else if (parens === 0 && c === "{") { open = i; break; }
+// MEASURED 2026-11-18 over the 17 local targets (targets/calibration, Langfuse @ 0ca8994 and the 15
+// pinned corpus checkouts): the only service-call guards were Langfuse's seven admin routes, whose
+// `AdminApiAuthService` is imported from `@/src/ee/features/admin-api/server`, a barrel that re-exports
+// it from `.../adminApiAuth`. The module word, not the method word, is what corroborates it.
+const AUTH_MODULE_WORD = new Set(["auth", "authn", "authz", "authentication", "authorization", "authorize", "session", "sessions", "guard", "guards", "rbac", "acl", "iam"]);
+const MAX_REEXPORT_HOPS = 3;
+const MAX_MODULE_VISITS = 32;
+
+/** Is the binding `importedName` that `fromPath` imports from `specifier` defined by an authentication module? */
+export type AuthModuleCheck = (fromPath: string, specifier: string, importedName: string) => boolean;
+
+function namesAuthModule(specifier: string): boolean {
+  return specifier
+    .split(/[^A-Za-z0-9]+/)
+    .flatMap((part) => part.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(" "))
+    .some((word) => AUTH_MODULE_WORD.has(word));
+}
+
+const specifierOnly: AuthModuleCheck = (_fromPath, specifier) => namesAuthModule(specifier);
+
+// The registry's check: the specifier, else the file it resolves to in the scanned tree, else a
+// re-export of the same binding from that file (`export { X } from`, `export *`), at most
+// MAX_REEXPORT_HOPS deep and MAX_MODULE_VISITS files per question.
+export function authModuleCheck(files: readonly SourceInput[], aliases: PathAlias[]): AuthModuleCheck {
+  const texts = new Map(files.map((f) => [f.path, f.text]));
+  const paths = new Set(texts.keys());
+  return (fromPath, specifier, importedName) => {
+    const visited = new Set<string>();
+    const follow = (from: string, spec: string, name: string, hops: number): boolean => {
+      if (namesAuthModule(spec)) return true;
+      const resolved = resolveImport(from, spec, paths, aliases);
+      if (resolved === undefined || visited.has(`${resolved}\0${name}`) || visited.size >= MAX_MODULE_VISITS) return false;
+      visited.add(`${resolved}\0${name}`);
+      if (namesAuthModule(resolved)) return true;
+      if (hops >= MAX_REEXPORT_HOPS) return false;
+      for (const stmt of parse(resolved, texts.get(resolved) ?? "").statements) {
+        if (!ts.isExportDeclaration(stmt) || stmt.moduleSpecifier === undefined || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+        const clause = stmt.exportClause;
+        const element = clause !== undefined && ts.isNamedExports(clause) ? clause.elements.find((e) => e.name.text === name) : undefined;
+        const next = clause === undefined ? name : element !== undefined ? (element.propertyName ?? element.name).text : undefined;
+        if (next !== undefined && follow(resolved, stmt.moduleSpecifier.text, next, hops + 1)) return true;
+      }
+      return false;
+    };
+    return follow(fromPath, specifier, importedName, 0);
+  };
+}
+
+interface ImportBinding {
+  specifier: string;
+  importedName: string;
+}
+
+function importBindings(sf: ts.SourceFile): Map<string, ImportBinding> {
+  const bindings = new Map<string, ImportBinding>();
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier) || stmt.importClause === undefined) continue;
+    const specifier = stmt.moduleSpecifier.text;
+    const clause = stmt.importClause;
+    if (clause.name) bindings.set(clause.name.text, { specifier, importedName: "default" });
+    const named = clause.namedBindings;
+    if (named && ts.isNamespaceImport(named)) bindings.set(named.name.text, { specifier, importedName: "*" });
+    else if (named) for (const el of named.elements) bindings.set(el.name.text, { specifier, importedName: (el.propertyName ?? el.name).text });
+  }
+  return bindings;
+}
+
+interface RouteHandler {
+  name: string;
+  fn: ts.FunctionLikeDeclaration;
+}
+
+function functionOf(expr: ts.Expression | undefined, locals: Map<string, ts.FunctionLikeDeclaration>): ts.FunctionLikeDeclaration | undefined {
+  if (expr === undefined) return undefined;
+  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) return functionOf(expr.expression, locals);
+  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return expr;
+  if (ts.isIdentifier(expr)) return locals.get(expr.text);
+  // A wrapper (`export default withMiddleware(handler)`) runs the function it is handed.
+  if (ts.isCallExpression(expr)) for (const arg of expr.arguments) {
+    const inner = functionOf(arg, locals);
+    if (inner !== undefined) return inner;
+  }
+  return undefined;
+}
+
+function isExported(node: ts.Node): boolean {
+  return ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+}
+
+function isDefault(node: ts.Node): boolean {
+  return ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === ts.SyntaxKind.DefaultKeyword);
+}
+
+// The request handlers a route module exports: its default export (a function, a local function it
+// names, or the function a wrapper call is handed) and each HTTP-method export.
+function routeHandlers(sf: ts.SourceFile): RouteHandler[] {
+  const locals = new Map<string, ts.FunctionLikeDeclaration>();
+  for (const stmt of sf.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) locals.set(stmt.name.text, stmt);
+    if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) {
+      const fn = ts.isIdentifier(d.name) ? functionOf(d.initializer, new Map()) : undefined;
+      if (fn !== undefined && ts.isIdentifier(d.name)) locals.set(d.name.text, fn);
     }
-    if (open < 0) continue;
-    let depth = 0;
-    for (let i = open; i < code.length; i++) {
-      if (code[i] === "{") depth++;
-      else if (code[i] === "}" && --depth === 0) { bodies.push({ start: open, end: i }); break; }
+  }
+  const handlers: RouteHandler[] = [];
+  const add = (name: string, fn: ts.FunctionLikeDeclaration | undefined) => {
+    if (fn !== undefined && !handlers.some((h) => h.fn === fn)) handlers.push({ name, fn });
+  };
+  for (const stmt of sf.statements) {
+    if (ts.isFunctionDeclaration(stmt) && isExported(stmt) && (isDefault(stmt) || (stmt.name && HTTP_METHOD.test(stmt.name.text)))) add(isDefault(stmt) ? "the default export" : (stmt.name?.text ?? ""), stmt);
+    else if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) add("the default export", functionOf(stmt.expression, locals));
+    else if (ts.isVariableStatement(stmt) && isExported(stmt)) for (const d of stmt.declarationList.declarations) {
+      if (ts.isIdentifier(d.name) && HTTP_METHOD.test(d.name.text)) add(d.name.text, functionOf(d.initializer, locals));
     }
   }
-  return bodies;
+  return handlers;
 }
 
-function matchingBrace(code: string, open: number): number {
-  let depth = 0;
-  for (let i = open; i < code.length; i++) {
-    if (code[i] === "{") depth++;
-    else if (code[i] === "}" && --depth === 0) return i;
+function unwrap(expr: ts.Expression): ts.Expression {
+  return ts.isParenthesizedExpression(expr) ? unwrap(expr.expression) : expr;
+}
+
+interface GuardCall {
+  call: ts.CallExpression;
+  awaited: boolean;
+  root: string;
+  method: string;
+}
+
+// `[await] A.b.method(...)`, with the object chain rooted at an identifier.
+function guardCall(expr: ts.Expression): GuardCall | undefined {
+  let e = unwrap(expr);
+  const awaited = ts.isAwaitExpression(e);
+  if (ts.isAwaitExpression(e)) e = unwrap(e.expression);
+  if (!ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression)) return undefined;
+  let obj: ts.Expression = e.expression.expression;
+  while (ts.isPropertyAccessExpression(obj)) obj = obj.expression;
+  if (!ts.isIdentifier(obj)) return undefined;
+  return { call: e, awaited, root: obj.text, method: e.expression.name.text };
+}
+
+function exits(stmt: ts.Statement): boolean {
+  if (ts.isReturnStatement(stmt) || ts.isThrowStatement(stmt)) return true;
+  if (!ts.isBlock(stmt)) return false;
+  const last = stmt.statements[stmt.statements.length - 1];
+  return last !== undefined && (ts.isReturnStatement(last) || ts.isThrowStatement(last));
+}
+
+// The guard a statement (with the one after it, for a bound result) expresses, if any.
+function statementGuard(stmt: ts.Statement, next: ts.Statement | undefined): { guard: GuardCall; throws: boolean } | undefined {
+  if (ts.isIfStatement(stmt) && exits(stmt.thenStatement)) {
+    const cond = unwrap(stmt.expression);
+    if (!ts.isPrefixUnaryExpression(cond) || cond.operator !== ts.SyntaxKind.ExclamationToken) return undefined;
+    const guard = guardCall(cond.operand);
+    return guard !== undefined && GUARD_METHOD.test(guard.method) ? { guard, throws: false } : undefined;
   }
-  return code.length;
-}
-
-type BlockKind = "try" | "function" | "other";
-
-function blockKind(before: string): BlockKind {
-  const head = before.trimEnd();
-  if (/\btry$/.test(head)) return "try";
-  if (/=>$/.test(head) || /\bfunction\b[^{}]*\)(?:\s*:[^{}]+)?$/.test(head)) return "function";
-  if (/\b(?!(?:if|for|while|switch|catch|with)\b)[\w$]+\s*\([^{}]*\)$/.test(head)) return "function";
-  return "other";
-}
-
-// The guard counts only when every block between the handler body and the guard is a `try` whose
-// catch leaves the handler (or that has no catch): the handler's own flow then ends on a denial.
-// Inside a nested function or callback a `return` exits only that function, a conditional branch
-// covers only some paths, and a catch that logs and continues turns the throw into a pass.
-function guardIsTopLevelInHandler(code: string, body: { start: number; end: number }, at: number): boolean {
-  const open: { kind: BlockKind; at: number }[] = [];
-  for (let i = body.start + 1; i < at; i++) {
-    if (code[i] === "{") open.push({ kind: blockKind(code.slice(Math.max(body.start, i - 160), i)), at: i });
-    else if (code[i] === "}") open.pop();
+  if (ts.isExpressionStatement(stmt) && ts.isAwaitExpression(unwrap(stmt.expression))) {
+    const guard = guardCall(stmt.expression);
+    return guard !== undefined && THROWING_GUARD_METHOD.test(guard.method) ? { guard, throws: true } : undefined;
   }
-  return open.every((b) => {
-    if (b.kind !== "try") return false;
-    const after = /^\s*catch\b[^{]*\{/.exec(code.slice(matchingBrace(code, b.at) + 1));
-    if (after === null) return true;
-    const catchOpen = matchingBrace(code, b.at) + 1 + after[0].length - 1;
-    const catchClose = matchingBrace(code, catchOpen);
-    // A catch that logs and falls through is harmless only when nothing follows the try: a throwing
-    // guard then ends the handler instead of letting later writes run.
-    return /\b(?:return|throw)\b/.test(code.slice(catchOpen, catchClose)) || code.slice(catchClose + 1, body.end).trim() === "";
-  });
+  if (ts.isVariableStatement(stmt) && next !== undefined && ts.isIfStatement(next) && exits(next.thenStatement)) {
+    const [decl] = stmt.declarationList.declarations;
+    const cond = unwrap(next.expression);
+    if (stmt.declarationList.declarations.length !== 1 || decl === undefined || !ts.isIdentifier(decl.name) || decl.initializer === undefined) return undefined;
+    if (!ts.isPrefixUnaryExpression(cond) || cond.operator !== ts.SyntaxKind.ExclamationToken || !ts.isIdentifier(unwrap(cond.operand))) return undefined;
+    if ((unwrap(cond.operand) as ts.Identifier).text !== decl.name.text) return undefined;
+    const guard = guardCall(decl.initializer);
+    return guard !== undefined && GUARD_METHOD.test(guard.method) ? { guard, throws: false } : undefined;
+  }
+  return undefined;
 }
 
-// A guard whose own call chains `.catch(`/`.then(` has had its rejection handled away.
-const HANDLED_AWAY = /\)\s*\.\s*(?:catch|then|finally)\s*\(/;
-
-// The deny/bound forms read the call's return value, so the call must produce it synchronously:
-// an `await`ed call does, an un-awaited call to an async-shaped guard returns a Promise (always
-// truthy, so `!promise` never denies). Async-shaped = the name ends in Async, or the same method is
-// awaited anywhere in the file.
-function consumesAnswer(code: string, groups: Record<string, string | undefined>): boolean {
-  if (groups.aw !== undefined) return true;
-  const meth = groups.meth ?? "";
-  if (/async$/i.test(meth)) return false;
-  return !new RegExp(String.raw`await\s+[\w$.]*\.${meth}\s*\(`).test(code);
+function rootedAt(expr: ts.Expression, name: string): boolean {
+  let e = unwrap(expr);
+  while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = e.expression;
+  return ts.isIdentifier(e) && e.text === name;
 }
 
-function hasServiceCallGuard(content: string): boolean {
-  const code = stripComments(content);
-  const bodies = handlerBodies(code);
-  for (const re of [SERVICE_GUARD_DENY, SERVICE_GUARD_BOUND, SERVICE_GUARD_THROWS]) {
-    for (const m of code.matchAll(re)) {
-      // The guard must sit in a handler body, and nothing in that body may have acted before it.
-      // A helper defined beside the handler and never called guards nothing; module-scope helpers
-      // above the handler run only when the handler calls them.
-      const at = m.index + Math.max(0, m[0].indexOf(re === SERVICE_GUARD_THROWS ? "await" : "if"));
-      const body = bodies.find((b) => at >= b.start && at < b.end);
-      if (body === undefined) continue;
-      if (SIDE_EFFECT.test(code.slice(body.start, at))) continue;
-      if (!guardIsTopLevelInHandler(code, body, at)) continue;
-      if (re !== SERVICE_GUARD_THROWS && !consumesAnswer(code, m.groups ?? {})) continue;
-      if (re === SERVICE_GUARD_THROWS && HANDLED_AWAY.test(code.slice(at).split(";")[0] ?? "")) continue;
-      return true;
+function awaitedElsewhere(sf: ts.SourceFile, method: string): boolean {
+  let found = false;
+  const visit = (node: ts.Node) => {
+    if (found) return;
+    if (ts.isAwaitExpression(node)) {
+      const inner = unwrap(node.expression);
+      if (ts.isCallExpression(inner) && ts.isPropertyAccessExpression(inner.expression) && inner.expression.name.text === method) found = true;
     }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
+
+interface GuardFile {
+  path: string;
+  sf: ts.SourceFile;
+  imports: Map<string, ImportBinding>;
+  authModule: AuthModuleCheck;
+}
+
+// Why this guard-shaped call does not guard the handler, or undefined when it does.
+function guardProblem(file: GuardFile, g: GuardCall, throws: boolean, request: string | undefined): string | undefined {
+  const label = `\`${g.root}.${g.method}(…)\``;
+  const binding = file.imports.get(g.root);
+  if (binding === undefined || !file.authModule(file.path, binding.specifier, binding.importedName)) {
+    return `${label} is named like an auth guard, but \`${g.root}\` is not imported from a module the scan recognises as authentication`;
   }
-  return false;
+  if (request === undefined) return `${label} is not tied to the request: the handler's first parameter is not a plain name`;
+  if (!g.call.arguments.some((a) => rootedAt(a, request))) return `${label} does not take the handler's own request \`${request}\``;
+  if (!throws && !g.awaited && (/async$/i.test(g.method) || awaitedElsewhere(file.sf, g.method))) return `${label} is async and not awaited, so its answer is a Promise that never denies`;
+  return undefined;
+}
+
+function hasReturn(node: ts.Node): boolean {
+  let found = false;
+  const visit = (n: ts.Node) => {
+    if (found || ts.isFunctionLike(n)) return;
+    if (ts.isReturnStatement(n)) found = true;
+    else ts.forEachChild(n, visit);
+  };
+  ts.forEachChild(node, visit);
+  return found;
+}
+
+function hasAwait(node: ts.Node): boolean {
+  let found = false;
+  const visit = (n: ts.Node) => {
+    if (found || ts.isFunctionLike(n)) return;
+    if (ts.isAwaitExpression(n)) found = true;
+    else ts.forEachChild(n, visit);
+  };
+  ts.forEachChild(node, visit);
+  return found;
+}
+
+// Scan a statement list in source order for the guard. `tail` is what follows the list in the
+// handler, which decides whether a swallowing catch is harmless.
+function findGuard(file: GuardFile, stmts: readonly ts.Statement[], request: string | undefined, tailEmpty: boolean): { guarded: boolean; problem?: string; stopped: boolean } {
+  let problem: string | undefined;
+  for (let i = 0; i < stmts.length; i++) {
+    const stmt = stmts[i]!;
+    const candidate = statementGuard(stmt, stmts[i + 1]);
+    if (candidate !== undefined) {
+      const why = guardProblem(file, candidate.guard, candidate.throws, request);
+      if (why === undefined) return { guarded: true, stopped: false };
+      problem ??= why;
+    }
+    if (ts.isTryStatement(stmt)) {
+      const catchBody = stmt.catchClause?.block;
+      const after = stmts.slice(i + 1).length === 0 && tailEmpty;
+      if (catchBody === undefined || /\b(?:return|throw)\b/.test(catchBody.getText(file.sf)) || after) {
+        const inner = findGuard(file, stmt.tryBlock.statements, request, after);
+        if (inner.guarded) return inner;
+        problem ??= inner.problem;
+        if (inner.stopped) return { guarded: false, problem, stopped: true };
+      }
+    }
+    const text = stmt.getText(file.sf);
+    // A write, or an early return that has already done async work, happens before any later guard.
+    if (SIDE_EFFECT.test(text) || (hasReturn(stmt) && hasAwait(stmt))) return { guarded: false, problem, stopped: true };
+  }
+  return { guarded: false, problem, stopped: false };
+}
+
+function nestedGuardName(fn: ts.FunctionLikeDeclaration): string | undefined {
+  let name: string | undefined;
+  const visit = (n: ts.Node) => {
+    if (name !== undefined) return;
+    if (ts.isCallExpression(n)) {
+      const g = guardCall(n);
+      if (g !== undefined && GUARD_METHOD.test(g.method)) name = `\`${g.root}.${g.method}(…)\``;
+    }
+    ts.forEachChild(n, visit);
+  };
+  if (fn.body) visit(fn.body);
+  return name;
+}
+
+/** Undefined when every exported handler is guarded; otherwise why the service-call guard does not clear the route (empty when no guard-shaped call exists). */
+function serviceGuardGap(path: string, content: string, authModule: AuthModuleCheck): string | undefined {
+  const sf = parse(path, content);
+  const handlers = routeHandlers(sf);
+  if (handlers.length === 0) return "";
+  const file: GuardFile = { path, sf, imports: importBindings(sf), authModule };
+  for (const h of handlers) {
+    const first = h.fn.parameters[0];
+    const request = first !== undefined && ts.isIdentifier(first.name) ? first.name.text : undefined;
+    const result = h.fn.body !== undefined && ts.isBlock(h.fn.body) ? findGuard(file, h.fn.body.statements, request, true) : { guarded: false, problem: undefined };
+    if (result.guarded) continue;
+    const who = handlers.length > 1 ? `${h.name} ` : "";
+    if (result.problem !== undefined) return `${who}${result.problem}`;
+    const nested = nestedGuardName(h.fn);
+    if (nested !== undefined) return `${who}${nested} sits inside a conditional branch or a nested function, which does not cover the whole handler`;
+    if (handlers.length > 1 && handlers.some((other) => other !== h && nestedGuardName(other.fn) !== undefined)) return `${h.name} has no auth guard of its own; a guard in another handler of this file does not cover it`;
+    return "";
+  }
+  return undefined;
 }
 
 function leftoverSensitiveRoutePath(path: string): boolean {
@@ -477,7 +683,7 @@ function slug(path: string): string {
   return path.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-export function classifyLeftoverAuth(file: SourceFile): Finding[] {
+export function classifyLeftoverAuth(file: SourceFile, authModule: AuthModuleCheck = specifierOnly): Finding[] {
   const findings: Finding[] = [];
   for (const p of GREP_PATTERNS) {
     if (p.regex.test(file.content)) {
@@ -497,7 +703,8 @@ export function classifyLeftoverAuth(file: SourceFile): Finding[] {
       );
     }
   }
-  if (leftoverSensitiveRoutePath(file.path) && !AUTH_HINT.test(file.content) && !hasServiceCallGuard(file.content)) {
+  const guardGap = leftoverSensitiveRoutePath(file.path) && !AUTH_HINT.test(file.content) ? serviceGuardGap(file.path, file.content, authModule) : undefined;
+  if (guardGap !== undefined) {
     findings.push(
       mechanicalFinding({
         id: `AUTH-sensitive-route-${slug(file.path)}`,
@@ -506,7 +713,7 @@ export function classifyLeftoverAuth(file: SourceFile): Finding[] {
         category: "Leftover auth",
         taxonomy: "Unauthenticated debug/admin route",
         location: file.path,
-        evidence: `Route path matches /debug|seed|admin|api\\/dev/ and no auth-check call pattern was found in the file.`,
+        evidence: `Route path matches /debug|seed|admin|api\\/dev/ and no auth-check call pattern was found in the file.${guardGap === "" ? "" : ` A call named like an auth guard was not counted (GitLab #1805): ${guardGap}.`}`,
         impact: "If genuinely unauthenticated, this route is reachable by anyone who finds the path.",
         fix: "Add an auth/role check, or remove the route before shipping.",
         precisionTier: "review",

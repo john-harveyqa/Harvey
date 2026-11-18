@@ -1,5 +1,11 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { classifyLeftoverAuth } from "./leftover-auth.js";
+import { collectPathAliases } from "../detectors/app-router.js";
+import { authModuleCheck, classifyLeftoverAuth } from "./leftover-auth.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { MECHANICAL_DETECTORS } from "./mechanical-detector-registry.js";
 
 describe("classifyLeftoverAuth", () => {
   it("flags a TODO: auth comment", () => {
@@ -282,7 +288,10 @@ describe("classifyLeftoverAuth", () => {
 
   // #1716 — a service-call guard counts only when its denial is consumed before any side effect.
   const H = (body: string) => `export default async function handler(req, res) {\n${body}\n}`;
-  const route = (body: string) => classifyLeftoverAuth({ path: "web/src/pages/api/admin/keys/index.ts", content: body });
+  // GitLab #1805: every guard object below is imported from an authentication module, so each test
+  // isolates the property it names; the unimported shapes are tested on their own further down.
+  const AUTH = 'import { AdminApiAuthService, AdminService, Svc } from "@/lib/auth/admin-guards";\n';
+  const route = (body: string) => classifyLeftoverAuth({ path: "web/src/pages/api/admin/keys/index.ts", content: AUTH + body });
   it("clears an admin route guarded by if (!Svc.handleAdminAuth(...)) return", () => {
     expect(has(route("export default async function h(req, res) {\n  if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n  res.json(await prisma.apiKey.findMany());\n}"), SENSITIVE)).toBe(false);
   });
@@ -303,15 +312,15 @@ describe("classifyLeftoverAuth", () => {
   });
 
   it("still flags a service guard whose result is ignored", () => {
-    expect(has(route("AdminApiAuthService.handleAdminAuth(req, res);\nres.json(1);"), SENSITIVE)).toBe(true);
+    expect(has(route(H("AdminApiAuthService.handleAdminAuth(req, res);\nres.json(1);")), SENSITIVE)).toBe(true);
   });
 
   it("still flags a service guard that runs after the side effect", () => {
-    expect(has(route("await queue.enqueue({ job: 1 });\nif (!AdminApiAuthService.handleAdminAuth(req, res)) return;\nres.json(1);"), SENSITIVE)).toBe(true);
+    expect(has(route(H("await queue.enqueue({ job: 1 });\nif (!AdminApiAuthService.handleAdminAuth(req, res)) return;\nres.json(1);")), SENSITIVE)).toBe(true);
   });
 
   it("still flags a guard named only in a comment", () => {
-    expect(has(route("// if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\nres.json(1);"), SENSITIVE)).toBe(true);
+    expect(has(route(H("// if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\nres.json(1);")), SENSITIVE)).toBe(true);
   });
 
   // MR !191 fix round 1 — the guard must be a real, awaited, denying exit inside the handler.
@@ -392,6 +401,136 @@ describe("classifyLeftoverAuth", () => {
     const content = "const r = localStorage.getItem('role');\nif (r === 'admin') { show(); }";
     for (const path of ["middleware.ts", "app/api/x/route.ts", "pages/api/x.ts"]) {
       expect(has(classifyLeftoverAuth({ path, content }), CLIENT_AUTHZ), path).toBe(true);
+    }
+  });
+});
+
+// GitLab #1805 — each shape the !191 verifier measured clearing a sensitive route on a method NAME
+// alone. Every one must keep the row; every twin is a real guard and must stay cleared.
+describe("leftover-auth service-call guard corroboration (GitLab #1805)", () => {
+  const SENSITIVE = "Unauthenticated debug/admin route";
+  const PATH = "pages/api/admin/users.ts";
+  const H = (body: string) => `export default async function handler(req, res) {\n${body}\n}`;
+  const WRITE = "await prisma.user.deleteMany({});\nres.end();";
+  const AUTH = 'import { AdminApiAuthService } from "@/lib/auth/admin-api-auth";\n';
+  const row = (content: string, path = PATH) => classifyLeftoverAuth({ path, content }).find((f) => f.taxonomy === SENSITIVE);
+
+  it("flags a non-guard whose method name holds an auth word, imported or not", () => {
+    for (const [content, label] of [
+      [H(`if (!featureFlags.adminDashboardEnabled()) return;\n${WRITE}`), "featureFlags.adminDashboardEnabled"],
+      ['import { featureFlags } from "@/lib/flags";\n' + H(`if (!featureFlags.adminDashboardEnabled(req)) return;\n${WRITE}`), "featureFlags.adminDashboardEnabled"],
+      ['import { Stats } from "@/lib/stats";\n' + H(`if (!Stats.adminCount(db)) return;\n${WRITE}`), "Stats.adminCount"],
+      ['import { cache } from "@/lib/cache";\n' + H(`if (!cache.permissionsLoaded()) return;\n${WRITE}`), "cache.permissionsLoaded"],
+    ] as const) {
+      const f = row(content);
+      expect(f, label).toBeDefined();
+      expect(f?.evidence, label).toContain(`\`${label}(…)\` is named like an auth guard, but`);
+    }
+  });
+
+  it("flags the verb-only throwing form on a non-guard object", () => {
+    expect(row('import { Seed } from "@/db/seed";\n' + H(`await Seed.ensureAdminExists(db);\n${WRITE}`))).toBeDefined();
+    expect(row('import { logger } from "@/lib/logger";\n' + H(`await logger.requireAdmin(req);\n${WRITE}`))?.evidence).toContain("`logger.requireAdmin(…)` is named like an auth guard");
+  });
+
+  it("flags a real guard object called without the handler's own request", () => {
+    const other = row(AUTH + H(`const otherReq = { headers: {} };\nif (!AdminApiAuthService.handleAdminAuth(otherReq, res)) return;\n${WRITE}`));
+    expect(other?.evidence).toContain("does not take the handler's own request `req`");
+    expect(row(AUTH + H(`await AdminApiAuthService.ensureAdminExists(db);\n${WRITE}`))).toBeDefined();
+    expect(row(AUTH + "export default async function handler({ headers }, res) {\n  if (!AdminApiAuthService.handleAdminAuth(headers, res)) return;\n  res.end();\n}")?.evidence).toContain("first parameter is not a plain name");
+  });
+
+  it("flags a guard written inside a string or template literal", () => {
+    const f = row(AUTH + H(`const doc = \`if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\`;\n${WRITE.replace("res.end()", "res.json({ doc })")}`));
+    expect(f).toBeDefined();
+    expect(row(AUTH + H(`const doc = "await AdminApiAuthService.assertAdmin(req);";\n${WRITE}`))).toBeDefined();
+  });
+
+  it("flags a multi-method App Router file where GET is guarded and POST writes unguarded", () => {
+    const content = `${AUTH}export async function GET(request) {\n  if (!AdminApiAuthService.handleAdminAuth(request)) return new Response(null, { status: 401 });\n  return Response.json([]);\n}\nexport async function POST(request) {\n  await prisma.user.deleteMany({});\n  return Response.json({ ok: true });\n}\n`;
+    const f = row(content, "app/api/admin/users/route.ts");
+    expect(f?.evidence).toContain("POST has no auth guard of its own");
+  });
+
+  it("flags a guard in a branch that does not cover the write: braced, brace-less, else, and after an async early return", () => {
+    for (const body of [
+      `if (req.method === "GET") { if (!AdminApiAuthService.handleAdminAuth(req, res)) return; return res.json([]); }\n${WRITE}`,
+      `if (req.method === "GET") if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n${WRITE}`,
+      `if (req.method === "GET") res.json([]); else if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n${WRITE}`,
+      `if (req.method === "GET") return res.json(await prisma.user.findMany());\nif (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n${WRITE}`,
+    ]) {
+      expect(row(AUTH + H(body)), body).toBeDefined();
+    }
+    expect(row(AUTH + H(`if (req.method === "GET") { if (!AdminApiAuthService.handleAdminAuth(req, res)) return; }\n${WRITE}`))?.evidence).toContain("sits inside a conditional branch or a nested function");
+  });
+
+  // Twins: a real guard imported from an authentication module, taking the handler's own request.
+  it("clears a real guard on every handler: Pages default export, App Router methods, namespace and default imports, a request member", () => {
+    expect(row(AUTH + H(`if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n${WRITE}`))).toBeUndefined();
+    const both = `${AUTH}export async function GET(request) {\n  if (!AdminApiAuthService.handleAdminAuth(request)) return new Response(null, { status: 401 });\n  return Response.json([]);\n}\nexport const POST = async (request) => {\n  await AdminApiAuthService.assertAdmin(request);\n  await prisma.user.deleteMany({});\n  return Response.json({ ok: true });\n};\n`;
+    expect(row(both, "app/api/admin/users/route.ts")).toBeUndefined();
+    expect(row('import * as guards from "@/server/guards";\n' + H(`await guards.requireAdmin(req);\n${WRITE}`))).toBeUndefined();
+    expect(row('import Session from "iron-session-admin";\n' + H(`if (!(await Session.checkAdmin(req.headers))) return;\n${WRITE}`))).toBeUndefined();
+    expect(row(AUTH + "async function handler(req, res) {\n  if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n  res.end();\n}\nexport default withLogging(handler);")).toBeUndefined();
+  });
+
+  it("does not read a module word that merely contains `auth` (authors) as authentication", () => {
+    expect(row('import { AuthorService } from "@/lib/authors";\n' + H(`if (!AuthorService.adminAuthorized(req)) return;\n${WRITE}`))).toBeDefined();
+  });
+
+  it("follows the registry's barrel re-export to an auth module, within a hop limit, and not to a non-auth module", () => {
+    const tsconfig = { path: "tsconfig.json", text: JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "@/*": ["./*"] } } }) };
+    const files = [
+      tsconfig,
+      { path: "src/admin-api/server/index.ts", text: 'export { AdminApiAuthService } from "./adminApiAuth";\nexport { FeatureGate } from "./featureGate";\n' },
+      { path: "src/admin-api/server/adminApiAuth.ts", text: "export class AdminApiAuthService { static handleAdminAuth(req, res) { return true; } }\n" },
+      { path: "src/admin-api/server/featureGate.ts", text: "export class FeatureGate { static adminEnabled(req) { return true; } }\n" },
+      { path: "src/hop/a.ts", text: 'export * from "./b";\n' },
+      { path: "src/hop/b.ts", text: 'export * from "./c";\n' },
+      { path: "src/hop/c.ts", text: 'export * from "./d";\n' },
+      { path: "src/hop/d.ts", text: 'export * from "../auth-deep/e";\n' },
+      { path: "src/auth-deep/e.ts", text: "export class DeepGuard { static checkAdmin(req) { return true; } }\n" },
+      { path: "src/near/a.ts", text: 'export * from "./b";\n' },
+      { path: "src/near/b.ts", text: 'export { NearGuard as Guard } from "../auth-near/c";\n' },
+      { path: "src/auth-near/c.ts", text: "export class NearGuard { static checkAdmin(req) { return true; } }\n" },
+    ];
+    const check = authModuleCheck(files, collectPathAliases(files));
+    const barrel = (name: string, call: string) => classifyLeftoverAuth({ path: PATH, content: `import { ${name} } from "@/src/admin-api/server";\n` + H(`if (!${call}) return;\n${WRITE}`) }, check).find((f) => f.taxonomy === SENSITIVE);
+    expect(barrel("AdminApiAuthService", "AdminApiAuthService.handleAdminAuth(req, res)")).toBeUndefined();
+    expect(barrel("FeatureGate", "FeatureGate.adminEnabled(req)")).toBeDefined();
+    // Four re-export hops is past MAX_REEXPORT_HOPS; two (one of them renaming) is within it.
+    expect(classifyLeftoverAuth({ path: PATH, content: 'import { DeepGuard } from "@/src/hop/a";\n' + H(`if (!DeepGuard.checkAdmin(req)) return;\n${WRITE}`) }, check).some((f) => f.taxonomy === SENSITIVE)).toBe(true);
+    expect(classifyLeftoverAuth({ path: PATH, content: 'import { Guard } from "@/src/near/a";\n' + H(`if (!Guard.checkAdmin(req)) return;\n${WRITE}`) }, check).some((f) => f.taxonomy === SENSITIVE)).toBe(false);
+    // Without the registry's resolver the barrel specifier alone names no auth module.
+    expect(row('import { AdminApiAuthService } from "@/src/admin-api/server";\n' + H(`if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n${WRITE}`))).toBeDefined();
+  });
+
+  it("is invoked by the live registry with the scanned tree's resolver (the Langfuse barrel shape clears, the twin stays)", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-1805-"));
+    try {
+      const files: Record<string, string> = {
+        "tsconfig.json": JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "@/*": ["./*"] } } }),
+        "src/ee/features/admin-api/server/index.ts": 'export { AdminApiAuthService } from "@/src/ee/features/admin-api/server/adminApiAuth";\n',
+        "src/ee/features/admin-api/server/adminApiAuth.ts": "export class AdminApiAuthService { static handleAdminAuth(req, res) { return Boolean(req.headers.authorization); } }\n",
+        "src/lib/flags.ts": "export const featureFlags = { adminDashboardEnabled: () => true };\n",
+        "pages/api/admin/keys.ts": 'import { AdminApiAuthService } from "@/src/ee/features/admin-api/server";\n' + H(`if (!AdminApiAuthService.handleAdminAuth(req, res)) return;\n${WRITE}`),
+        "pages/api/admin/flags.ts": 'import { featureFlags } from "@/src/lib/flags";\n' + H(`if (!featureFlags.adminDashboardEnabled()) return;\n${WRITE}`),
+      };
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(root, rel, ".."), { recursive: true });
+        writeFileSync(join(root, rel), text);
+      }
+      const context = new MechanicalScanContext(root);
+      try {
+        const registered = MECHANICAL_DETECTORS.find((d) => d.id === "leftover-auth")!;
+        expect(registered.prerequisites).toContain("shared path-alias inventory");
+        const rows = registered.invoke(context, registered.applicableFiles.select(context)).filter((f) => f.taxonomy === SENSITIVE);
+        expect(rows.map((f) => f.location)).toEqual(["pages/api/admin/flags.ts"]);
+      } finally {
+        context.dispose();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
