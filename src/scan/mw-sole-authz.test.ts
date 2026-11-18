@@ -855,6 +855,21 @@ describe("privileged reads beyond Supabase service-role, and through one importe
       title: "Knex query",
     },
   };
+  // MR !256 review 256-R1-1: a client the pass does not resolve to its construction (here a
+  // transaction callback's `trx`/`tx`) is not judged, and the scope row says so under a named reason.
+  it("names a transaction callback's client among the reads it does not resolve, when it judges none (256-R1-1)", () => {
+    const shapes: Record<string, Record<string, string>> = {
+      "Kysely transaction": { "lib/db.ts": READS.Kysely?.client["lib/db.ts"] ?? "", [ROUTE]: route(`import { db } from "../../../lib/db";`, `await db.transaction().execute(async (trx) => trx.selectFrom("admin_metrics").selectAll().execute())`) },
+      "Knex transaction": { "lib/db.ts": READS.Knex?.client["lib/db.ts"] ?? "", [ROUTE]: route(`import { db } from "../../../lib/db";`, `await db.transaction(async (trx) => trx("admin_metrics").select("metric"))`) },
+      "Prisma $transaction": { "lib/db.ts": READS.Prisma?.client["lib/db.ts"] ?? "", [ROUTE]: route(`import { prisma } from "../../../lib/db";`, "await prisma.$transaction(async (tx) => tx.adminMetric.findMany())") },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = run(extra);
+      expect.soft(r.census, name).toMatchObject({ routes: 1, privilegedRoutes: 0, emitted: 0 });
+      expect.soft(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence, name).toContain("the other 1 were not judged for middleware-only authorization, because they run no read this pass recognizes: data read through another ORM or driver (TypeORM, Sequelize, Mongoose, mysql2, better-sqlite3 and others), a client this pass does not resolve to its construction in the route file or in the module the route or its helper imports it from (for example a transaction callback's `trx` or `tx`");
+    }
+  });
+
   it("does not read a Kysely or Knex client's non-query member, or building the client, as a privileged read", () => {
     const kysely = { "lib/db.ts": READS.Kysely?.client["lib/db.ts"] ?? "", [ROUTE]: route(`import { db } from "../../../lib/db";`, "await db.destroy()") };
     expect(run(kysely).census).toMatchObject({ routes: 1, privilegedRoutes: 0 });
@@ -903,7 +918,7 @@ describe("privileged reads beyond Supabase service-role, and through one importe
     // GitLab #1782: the scope row names what is still not examined, and no longer lists Kysely or Knex.
     const scope = r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence ?? "";
     expect(scope).toContain("a Supabase service-role query, or a Prisma, Drizzle, pg, postgres.js, Kysely or Knex query on a client it resolves");
-    expect(scope).toContain("data read through another ORM or driver (TypeORM, Sequelize, Mongoose, mysql2, better-sqlite3 and others), a client the route or its helper imports from a module that only re-exports it (a barrel's `export { db } from` or `export *`), or a call through a namespace import or more than one module is outside this pass (GitLab #1658)");
+    expect(scope).toContain("data read through another ORM or driver (TypeORM, Sequelize, Mongoose, mysql2, better-sqlite3 and others), a client this pass does not resolve to its construction in the route file or in the module the route or its helper imports it from (for example a transaction callback's `trx` or `tx`, a client a factory returns, an alias of another client, a CommonJS `require`, or a barrel re-export), or a call through a namespace import or more than one module is outside this pass (GitLab #1658)");
   });
 });
 

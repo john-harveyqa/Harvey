@@ -74,8 +74,9 @@
 //
 // SCOPE, stated so a silence is not read as a clean bill of health:
 //   - privileged access means a read privilegedRead recognizes (GitLab #1658, GitLab #1782). Another ORM or
-//     driver, a client re-exported through a barrel, and a read more than one imported module away
-//     are not examined, and M1-MWSOLE-SCOPE-00 says so.
+//     driver, a client not resolved to its construction (a transaction callback's `trx`, a factory's
+//     return, an alias, a `require`, a barrel re-export), and a read more than one imported module
+//     away are not examined, and M1-MWSOLE-SCOPE-00 says so.
 //   - App Router `page.*` server components and `route.*` handlers, Pages Router `pages/api/**` and
 //     `getServerSideProps` pages. Server Actions are not routes, and a check in a parent `layout.*`
 //     is not read (operator ruling 2026-10-31: a layout does not clear a route).
@@ -1474,10 +1475,11 @@ export function middlewareCoverage(mw: Pick<Middleware, "matchers">, url: string
 // imported from (one hop; a workspace package resolves through collectPathAliases like any module).
 // A call to a function the route imports from a scanned module (one hop, collectValueImports) whose
 // own body runs such a read makes the route privileged too. TypeORM, Sequelize, Mongoose, mysql2,
-// better-sqlite3 and other drivers, a client re-exported through a barrel (`export { db } from`,
-// `export *`) rather than declared in the module the route or its helper imports, and a call through
-// a namespace import or a second module are not followed, and that population is disclosed in
-// M1-MWSOLE-SCOPE-00.
+// better-sqlite3 and other drivers, a client not resolved to its construction (a transaction
+// callback's `trx`/`tx`, a client a factory returns, an alias of another client, a CommonJS
+// `require(...)(...)`, a barrel re-export: `export { db } from`, `export *`), and a call through a
+// namespace import or a second module are not followed, and that population is disclosed in
+// M1-MWSOLE-SCOPE-00 (review 256-R1-1).
 const PRISMA_QUERY_OPS = /^(?:findMany|findFirst|findFirstOrThrow|findUnique|findUniqueOrThrow|count|aggregate|groupBy|create|createMany|createManyAndReturn|update|updateMany|upsert|delete|deleteMany)$/;
 const PRISMA_RAW = /^\$(?:queryRaw|queryRawUnsafe|executeRaw|executeRawUnsafe)$/;
 const DRIZZLE_QUERY_OPS = /^(?:select|selectDistinct|insert|update|delete|execute)$/;
@@ -2301,7 +2303,7 @@ function scopeDisclosure(census: MwSoleAuthzCensus, matchedByName: readonly stri
         `${g} middleware${g === 1 ? "" : "s"} in this codebase ${g === 1 ? "matches" : "match"} a confirmed gate shape, and ${routes(census.routes)} behind ${g === 1 ? "it" : "them"}. ` +
         `The mw-sole-authz pass judges a route only when it runs a privileged read it recognizes, in the route file or in a function the route imports from one scanned module: a Supabase service-role query, or a Prisma, Drizzle, pg, postgres.js, Kysely or Knex query on a client it resolves. ${census.privilegedRoutes} ${plural(census.privilegedRoutes, "route does", "routes do")}, and ${census.covered} ${plural(census.covered, "was", "were")} judged${cleared}; ` +
         (census.unresolved ? `${census.unresolved} other privileged-read route${census.unresolved === 1 ? " was" : "s were"} not judged (disclosed in M1-MWSOLE-00); ` : "no other privileged-read route went unjudged; ") +
-        `the other ${otherData} were not judged for middleware-only authorization, because they run no read this pass recognizes: data read through another ORM or driver (TypeORM, Sequelize, Mongoose, mysql2, better-sqlite3 and others), a client the route or its helper imports from a module that only re-exports it (a barrel's \`export { db } from\` or \`export *\`), or a call through a namespace import or more than one module is outside this pass (GitLab #1658).`,
+        `the other ${otherData} were not judged for middleware-only authorization, because they run no read this pass recognizes: data read through another ORM or driver (TypeORM, Sequelize, Mongoose, mysql2, better-sqlite3 and others), a client this pass does not resolve to its construction in the route file or in the module the route or its helper imports it from (for example a transaction callback's \`trx\` or \`tx\`, a client a factory returns, an alias of another client, a CommonJS \`require\`, or a barrel re-export), or a call through a namespace import or more than one module is outside this pass (GitLab #1658).`,
       impact:
         "A route outside that scope may rely on the middleware alone and would not be reported. Zero AUTH-mw-sole-authz findings is a statement about the privileged reads this pass recognizes, not about every route behind the middleware.",
       fix: `For routes that read data another way, confirm by hand that each re-checks the caller server-side (in the route or in the data-access function it calls) rather than relying on the middleware alone.${k ? " Confirm by hand that each route named as matched by name re-checks its caller." : ""}`,
