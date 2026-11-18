@@ -1511,13 +1511,19 @@ interface ReadContext {
   aliases: readonly PathAlias[];
 }
 
-// The client a binding initializer builds, judged from what its declaring module imports.
-function clientKind(sf: ts.SourceFile, init: ts.Node): ClientKind | undefined {
+// Every client kind a binding initializer builds, judged from what its declaring module imports
+// (review 256-R1-2). An initializer can build more than one: prisma-extension-kysely's
+// `new PrismaClient().$extends(kyselyExtension({ kysely: () => new Kysely(…) }))` is both a Prisma
+// client and, through `$kysely`, a Kysely one. A recognized constructor's own ARGUMENTS are not
+// searched: a driver handed to a client (`drizzle(new Pool())`, a Prisma adapter's pool) is that
+// client's internal, not a second client the binding exposes. `<x>.$extends(…)` also takes the kinds
+// of `x` when the module declares it (`const base = new PrismaClient(); base.$extends(…)`).
+function clientKinds(sf: ts.SourceFile, init: ts.Node, depth = 0): Set<ClientKind> {
   const imports = importsOf(sf);
   const from = (local: string, module: RegExp) => module.test(imports.get(local)?.module ?? "");
-  let kind: ClientKind | undefined;
+  const kinds = new Set<ClientKind>();
   const visit = (n: ts.Node) => {
-    if (kind) return;
+    let kind: ClientKind | undefined;
     if (ts.isNewExpression(n)) {
       const callee = n.expression;
       if (ts.isIdentifier(callee) && callee.text === "PrismaClient") kind = "Prisma";
@@ -1528,11 +1534,15 @@ function clientKind(sf: ts.SourceFile, init: ts.Node): ClientKind | undefined {
       if (n.expression.text === "drizzle" && from("drizzle", /^drizzle-orm(?:\/|$)/)) kind = "Drizzle";
       else if (from(n.expression.text, /^postgres$/) && imports.get(n.expression.text)?.name === "default") kind = "postgres.js";
       else if (from(n.expression.text, /^knex$/) && /^(?:default|knex|Knex)$/.test(imports.get(n.expression.text)?.name ?? "")) kind = "Knex";
+    } else if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "$extends" && ts.isIdentifier(n.expression.expression) && depth < 2) {
+      const base = topLevelInitializer(sf, n.expression.expression.text) ?? variableInitializer(sf, n.expression.expression.text);
+      if (base) for (const k of clientKinds(sf, base, depth + 1)) kinds.add(k);
     }
-    if (!kind) ts.forEachChild(n, visit);
+    if (kind) kinds.add(kind);
+    else ts.forEachChild(n, visit);
   };
   visit(init);
-  return kind;
+  return kinds;
 }
 
 // The initializer of a top-level binding `name` in `sf`, following `export default <name>`.
@@ -1544,15 +1554,15 @@ function topLevelInitializer(sf: ts.SourceFile, name: string): ts.Expression | u
   return undefined;
 }
 
-// The client a receiver identifier in `sf` is: declared in the file, or imported from a scanned
-// module that declares it (one hop).
-function clientOf(ctx: ReadContext, sf: ts.SourceFile, name: string, imported: ReadonlyMap<string, { path: string; name: string }>): ClientKind | undefined {
+// The client kinds a receiver identifier in `sf` is: declared in the file, or imported from a scanned
+// module that declares it (one hop). Empty when it is no client this pass resolves.
+function clientOf(ctx: ReadContext, sf: ts.SourceFile, name: string, imported: ReadonlyMap<string, { path: string; name: string }>): Set<ClientKind> {
   const local = topLevelInitializer(sf, name) ?? variableInitializer(sf, name);
-  if (local) return clientKind(sf, local);
+  if (local) return clientKinds(sf, local);
   const imp = imported.get(name);
   const target = imp ? ctx.sources.get(imp.path) : undefined;
   const init = imp && target ? topLevelInitializer(target, imp.name) : undefined;
-  return init && target ? clientKind(target, init) : undefined;
+  return init && target ? clientKinds(target, init) : new Set();
 }
 
 // The receiver identifier and the property names from it to the call: `prisma.user.findMany` ->
@@ -1567,7 +1577,7 @@ function accessPath(e: ts.Expression): [string, ...string[]] | undefined {
   return ts.isIdentifier(cur) ? [cur.text, ...names] : undefined;
 }
 
-function isClientRead(kind: ClientKind | undefined, ops: readonly string[], tagged: boolean): boolean {
+function isClientRead(kind: ClientKind, ops: readonly string[], tagged: boolean): boolean {
   const [a = "", b = "", c = ""] = ops;
   if (kind === "Prisma") return (!tagged && ops.length === 2 && PRISMA_QUERY_OPS.test(b)) || (ops.length === 1 && PRISMA_RAW.test(a));
   if (kind === "Drizzle") return !tagged && ((ops.length === 1 && DRIZZLE_QUERY_OPS.test(a)) || (ops.length === 3 && a === "query" && /^(?:findMany|findFirst)$/.test(c)));
@@ -1582,10 +1592,11 @@ function isClientRead(kind: ClientKind | undefined, ops: readonly string[], tagg
 function directRead(ctx: ReadContext, path: string, sf: ts.SourceFile, node: ts.Node): PrivilegedRead | undefined {
   const serviceNames = collectServiceClientNames(node, sf);
   const imported = collectValueImports(sf, path, ctx.sourcePaths, [...ctx.aliases]);
-  const kinds = new Map<string, ClientKind | undefined>();
-  const kindOf = (name: string) => {
-    if (!kinds.has(name)) kinds.set(name, clientOf(ctx, sf, name, imported));
-    return kinds.get(name);
+  const kinds = new Map<string, Set<ClientKind>>();
+  const kindsOf = (name: string): Set<ClientKind> => {
+    let hit = kinds.get(name);
+    if (!hit) kinds.set(name, (hit = clientOf(ctx, sf, name, imported)));
+    return hit;
   };
   let hit: PrivilegedRead | undefined;
   const visit = (n: ts.Node) => {
@@ -1598,8 +1609,8 @@ function directRead(ctx: ReadContext, path: string, sf: ts.SourceFile, node: ts.
     const access = ts.isCallExpression(n) ? accessPath(n.expression) : tagged ? accessPath(n.tag) : undefined;
     if (!hit && access) {
       const [root, ...ops] = access;
-      const kind = kindOf(root);
-      if (kind && isClientRead(kind, ops, tagged)) hit = { kind, node: n };
+      const kind = [...kindsOf(root)].find((k) => isClientRead(k, ops, tagged));
+      if (kind) hit = { kind, node: n };
     }
     if (!hit) ts.forEachChild(n, visit);
   };

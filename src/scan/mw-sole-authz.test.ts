@@ -842,6 +842,20 @@ describe("privileged reads beyond Supabase service-role, and through one importe
       route: route(`import { kyselyPrisma } from "../../../lib/db";`, `await kyselyPrisma.$kysely.selectFrom("User").select(["id"]).execute()`),
       title: "Kysely query",
     },
+    // MR !256 review 256-R1-2: the same client built inline, which is both a Prisma and a Kysely
+    // client; and a Prisma model read on the two-line extended client (K1b).
+    "Kysely through an inline new PrismaClient().$extends(kyselyExtension(...))": {
+      client: { "lib/db.ts": `import { PrismaClient } from "@prisma/client";\nimport { Kysely } from "kysely";\nimport kyselyExtension from "prisma-extension-kysely";\nexport const prisma = new PrismaClient().$extends(kyselyExtension({ kysely: (driver) => new Kysely({ dialect: { createDriver: () => driver } }) }));` },
+      twin: { "lib/db.ts": `import { PrismaClient } from "@prisma/client";\nimport { auditExtension } from "../lib/audit";\nexport const prisma = new PrismaClient().$extends(auditExtension({ log: true }));` },
+      route: route(`import { prisma } from "../../../lib/db";`, `await prisma.$kysely.selectFrom("admin_metrics").selectAll().execute()`),
+      title: "Kysely query",
+    },
+    "Prisma model read on a base.$extends(kyselyExtension(...)) client (K1b)": {
+      client: { "lib/db.ts": `import { PrismaClient } from "@prisma/client";\nimport { Kysely } from "kysely";\nimport kyselyExtension from "prisma-extension-kysely";\nconst base = new PrismaClient();\nexport const prisma = base.$extends(kyselyExtension({ kysely: (driver) => new Kysely({ dialect: { createDriver: () => driver } }) }));` },
+      twin: { "lib/db.ts": `import { Kysely } from "kysely";\nimport kyselyExtension from "prisma-extension-kysely";\nconst base = { adminMetric: { findMany: async () => [] }, $extends: (x) => base };\nexport const prisma = base.$extends(kyselyExtension({ kysely: (driver) => new Kysely({ dialect: { createDriver: () => driver } }) }));` },
+      route: route(`import { prisma } from "../../../lib/db";`, "await prisma.adminMetric.findMany()"),
+      title: "Prisma query",
+    },
     Knex: {
       client: { "lib/db.ts": `import knex from "knex";\nexport const db = knex({ client: "pg", connection: process.env.DATABASE_URL });` },
       twin: { "lib/db.ts": `import knex from "@acme/knex-lite";\nexport const db = knex({ client: "pg" });` },
@@ -876,6 +890,10 @@ describe("privileged reads beyond Supabase service-role, and through one importe
     const knexClient = route(`import knex from "knex";`, `knex({ client: "pg" }).client.config`);
     expect(run({ [ROUTE]: knexClient }).census).toMatchObject({ routes: 1, privilegedRoutes: 0 });
     expect(run({ "lib/db.ts": READS.Knex?.client["lib/db.ts"] ?? "", [ROUTE]: route(`import { db } from "../../../lib/db";`, "await db.destroy()") }).census).toMatchObject({ routes: 1, privilegedRoutes: 0 });
+    // 256-R1-2: a driver handed INTO a client is that client's internal, not a second client: a
+    // Drizzle client built on a pg Pool exposes no pg `query`.
+    const drizzleOnPool = { "lib/db.ts": `import { drizzle } from "drizzle-orm/node-postgres";\nimport { Pool } from "pg";\nexport const db = drizzle(new Pool({ connectionString: process.env.DATABASE_URL }));`, [ROUTE]: route(`import { db } from "../../../lib/db";`, `await db.query("select 1")`) };
+    expect(run(drizzleOnPool).census).toMatchObject({ routes: 1, privilegedRoutes: 0 });
   });
   for (const [name, { client, twin, route: text, title }] of Object.entries(READS)) {
     it(`${name}: reported behind a confirmed gate, and its benign twin is not a privileged read`, () => {
