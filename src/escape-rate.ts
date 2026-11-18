@@ -17,7 +17,8 @@
 //
 // INFRASTRUCTURE FAILURES. A `failed` push pipeline whose failed jobs ALL carry an infrastructure
 // `failure_reason` (INFRA_REASONS) says nothing about the code on main, so it is not red: it
-// neither starts nor ends an interval and is reported separately with its reasons. A failed
+// neither starts nor ends an interval and is reported separately with its reasons, when it finished
+// inside the window (the lookback is read for state, not for this list; GitLab #1928). A failed
 // pipeline with no readable failed job, or any job that failed for another reason, counts as red.
 
 const PUSH_SOURCE = "push";
@@ -57,19 +58,19 @@ export function computeRed(rows: readonly PipelineRow[], windowStart: Date, wind
   const infraFailures: { id: number; reasons: string[] }[] = [];
   const verdicts: { id: number; at: number; ok: boolean }[] = [];
   let pushPipelines = 0;
+  const lo = windowStart.getTime();
+  const hi = Math.min(windowEnd.getTime(), now.getTime());
   for (const row of rows) {
     if (row.ref !== ref || row.source !== PUSH_SOURCE) { excluded.notMainPush++; continue; }
     pushPipelines++;
     const at = Date.parse(row.finished_at ?? row.updated_at);
     if (row.status === "success") verdicts.push({ id: row.id, at, ok: true });
-    else if (row.status === "failed" && infraOnly(row.failure_reasons)) infraFailures.push({ id: row.id, reasons: [...new Set(row.failure_reasons)] });
+    else if (row.status === "failed" && infraOnly(row.failure_reasons)) { if (at >= lo && at <= hi) infraFailures.push({ id: row.id, reasons: [...new Set(row.failure_reasons)] }); }
     else if (row.status === "failed") verdicts.push({ id: row.id, at, ok: false });
     else if (TERMINAL_NO_VERDICT.has(row.status)) excluded.canceledOrSkipped++;
     else excluded.inProgress++;
   }
   verdicts.sort((a, b) => a.at - b.at || a.id - b.id);
-  const lo = windowStart.getTime();
-  const hi = Math.min(windowEnd.getTime(), now.getTime());
   const intervals: RedInterval[] = [];
   const close = (start: number, end: number, openAtEnd: boolean, failedId: number, recoveredBy: number | null): void => {
     const s = Math.max(start, lo), e = Math.min(end, hi);
