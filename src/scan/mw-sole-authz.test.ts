@@ -42,8 +42,10 @@ export default async function Page() {
 
 // Round 9: a gate is claimed only where the app's package.json proves a Next patched for
 // CVE-2025-29927 and declares the gate's libraries from the registry, so every test app carries one
-// (a test or probe that brings its own root package.json replaces it).
-const DEFAULT_PACKAGE = JSON.stringify({ dependencies: { next: "^16.2.10", "next-auth": "^4.24.11", jose: "^5.9.6", jsonwebtoken: "^9.0.2", "@supabase/ssr": "^0.5.2" } });
+// (a test or probe that brings its own root package.json replaces it). GitLab #1788: a route's
+// session library counts as the library only where a package.json declares it, so the session
+// libraries these tests call are declared too.
+const DEFAULT_PACKAGE = JSON.stringify({ dependencies: { next: "^16.2.10", "next-auth": "^4.24.11", jose: "^5.9.6", jsonwebtoken: "^9.0.2", "@supabase/ssr": "^0.5.2", "@clerk/nextjs": "^6.9.0", "better-auth": "^1.2.0", "iron-session": "^8.0.4", lucia: "^3.2.2", stripe: "^17.5.0" } });
 const files = (extra: Record<string, string>, middleware: string | null = MIDDLEWARE) =>
   Object.entries({ ...(middleware === null ? {} : { "middleware.ts": middleware }), "lib/admin.ts": ADMIN_CLIENT, "package.json": DEFAULT_PACKAGE, ...extra }).map(([path, text]) => ({ path, text }));
 type Findings = ReturnType<typeof detectMiddlewareSoleAuthzFindings>;
@@ -697,6 +699,61 @@ describe("route-local authentication is a check that runs and is used (#1701)", 
     const discarded = page("await getSession();", `import { getSession } from "../../lib/session";`);
     expect(rows({ "lib/session.ts": `import { makeSessionReader } from "@acme/session";\nexport const getSession = makeSessionReader({ cookie: "sid" });`, [PAGE]: discarded })).toEqual([`${PAGE}:${discarded.split("\n").findIndex((l) => l.includes(READ)) + 1}`]);
   });
+
+  // GitLab #1788 (MR !179 verifier, fix round 2): the inline rule cleared a route on the NAME of a
+  // call to an app object's method or to an import from a package the scan does not resolve. Such a
+  // call is the app's own code, so the route is cleared only by name and named in the scope row.
+  // A package is the library only where a package.json at or above the file declares it from a
+  // registry and no package in the tree carries that name.
+  it("clears an app object's method or an unresolved package's call only by name, and names the route (F2b, F5, F6)", () => {
+    const REDIRECT = `import { notFound } from "next/navigation";`;
+    const userPage = (call: string, imports: string) => page(`const u = await ${call}(params.id);\n  if (!u) notFound();`, `${imports}\n${REDIRECT}`).replace("Page()", "Page({ params })");
+    const workspace = (spec: string) => JSON.stringify({ dependencies: { ...JSON.parse(DEFAULT_PACKAGE).dependencies, "@acme/db": spec } });
+    const shapes: Record<string, [string, Record<string, string>]> = {
+      "F2b a repository object's method, from the app's lib/repo.ts": ["usersRepo.getUser", { "lib/repo.ts": `export const usersRepo = { async getUser(id) { return { id }; } };`, [PAGE]: userPage("usersRepo.getUser", `import { usersRepo } from "../../lib/repo";`) }],
+      "F5 a static method of an app class": ["Users.getUser", { "lib/users.ts": `export class Users { static async getUser(id) { return { id }; } }`, [PAGE]: userPage("Users.getUser", `import { Users } from "../../lib/users";`) }],
+      "F6 an import from a workspace package no package.json declares": ["getUser", { [PAGE]: userPage("getUser", `import { getUser } from "@acme/db";`) }],
+      "F6 a workspace package declared `workspace:*`": ["getUser", { "package.json": workspace("workspace:*"), [PAGE]: userPage("getUser", `import { getUser } from "@acme/db";`) }],
+      "F6 a workspace member the tree names, declared `*`, whose entry the scan does not resolve": ["getUser", { "package.json": workspace("*"), "packages/db/package.json": JSON.stringify({ name: "@acme/db", main: "./dist/index.js" }), [PAGE]: userPage("getUser", `import { getUser } from "@acme/db";`) }],
+      "F6 the same package re-exported through an app module": ["getUser", { "lib/users.ts": `export { getUser } from "@acme/db";`, [PAGE]: userPage("getUser", `import { getUser } from "../../lib/users";`) }],
+      "F6 a member of the same package's object, bound in an app module": ["getUser", { "lib/users.ts": `import { db } from "@acme/db";\nexport const getUser = db.getUser;`, [PAGE]: userPage("getUser", `import { getUser } from "../../lib/users";`) }],
+      "an identifier nothing imports or declares": ["getUser", { [PAGE]: userPage("getUser", "") }],
+      "a session-like method of a request object": ["req.session.getUser", { [PAGE]: userPage("req.session.getUser", "const req = { session: { getUser: async (id) => ({ id }) } };") }],
+    };
+    for (const [name, [label, extra]] of Object.entries(shapes)) {
+      const r = analyzeMiddlewareSoleAuthz(files(extra));
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census, name).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1 });
+      expect.soft(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence, name).toContain(`matched by its name: \`${label}\` in ${PAGE}`);
+    }
+  });
+
+  it("keeps library session reads clear with no by-name disclosure (Clerk, Supabase, better-auth, iron-session, Lucia)", () => {
+    const REDIRECT = `import { redirect } from "next/navigation";`;
+    const shapes: Record<string, Record<string, string>> = {
+      "Clerk auth()": { [PAGE]: page("const { userId } = await auth();\n  if (!userId) redirect(\"/sign-in\");", `import { auth } from "@clerk/nextjs/server";\n${REDIRECT}`) },
+      "Clerk currentUser()": { [PAGE]: page("const user = await currentUser();\n  if (!user) redirect(\"/sign-in\");", `import { currentUser } from "@clerk/nextjs/server";\n${REDIRECT}`) },
+      "supabase.auth.getUser() on the app's server client": {
+        "lib/supabase/server.ts": `import { createServerClient } from "@supabase/ssr";\nimport { cookies } from "next/headers";\nexport async function createClient() { const store = await cookies(); return createServerClient("u", "k", { cookies: { getAll: () => store.getAll() } }); }`,
+        [PAGE]: page("const supabase = await createClient();\n  const { data: { user } } = await supabase.auth.getUser();\n  if (!user) redirect(\"/login\");", `import { createClient } from "../../lib/supabase/server";\n${REDIRECT}`),
+      },
+      "better-auth auth.api.getSession() on the app's betterAuth() instance": {
+        "lib/auth.ts": `import { betterAuth } from "better-auth";\nexport const auth = betterAuth({ emailAndPassword: { enabled: true } });`,
+        [PAGE]: page("const session = await auth.api.getSession({ headers: await headers() });\n  if (!session) redirect(\"/login\");", `import { auth } from "../../lib/auth";\nimport { headers } from "next/headers";\n${REDIRECT}`),
+      },
+      "getIronSession": { [PAGE]: page("const session = await getIronSession(cookies(), { password: \"x\", cookieName: \"s\" });\n  if (!session.isLoggedIn) redirect(\"/login\");", `import { getIronSession } from "iron-session";\nimport { cookies } from "next/headers";\n${REDIRECT}`) },
+      "lucia.validateSession on the app's new Lucia()": { "lib/lucia.ts": `import { Lucia } from "lucia";\nexport const lucia = new Lucia({});`, [PAGE]: page("const { user } = await lucia.validateSession(cookies().get(\"s\")?.value ?? \"\");\n  if (!user) redirect(\"/login\");", `import { lucia } from "../../lib/lucia";\nimport { cookies } from "next/headers";\n${REDIRECT}`) },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = analyzeMiddlewareSoleAuthz(files(extra));
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census, name).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 0 });
+      expect.soft(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence, name).not.toContain("matched by its name");
+    }
+    // The same Clerk call where no package.json declares @clerk/nextjs is not proven to be the library.
+    const undeclared = analyzeMiddlewareSoleAuthz(files({ "package.json": JSON.stringify({ dependencies: { ...JSON.parse(DEFAULT_PACKAGE).dependencies, "@clerk/nextjs": undefined } }), ...shapes["Clerk auth()"] }));
+    expect(undeclared.census).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1 });
+  });
 });
 
 // GitLab #1658: a privileged read is a Supabase service-role chain, or a Prisma, Drizzle, pg or
@@ -744,7 +801,40 @@ describe("privileged reads beyond Supabase service-role, and through one importe
       route: route(`import sql from "../../../lib/sql";`, "await sql`select * from admin_metrics`"),
       title: "raw SQL query (postgres.js)",
     },
+    // GitLab #1782: Kysely (directly, and through prisma-extension-kysely as documenso's
+    // openpage-api reads it) and Knex (calling the client, and its builder).
+    Kysely: {
+      client: { "lib/db.ts": `import { Kysely, PostgresDialect } from "kysely";\nexport const db = new Kysely({ dialect: new PostgresDialect({ pool: undefined }) });` },
+      twin: { "lib/db.ts": `export const db = { selectFrom: () => ({ selectAll: () => ({ execute: async () => [] }) }) };` },
+      route: route(`import { db } from "../../../lib/db";`, `await db.selectFrom("admin_metrics").selectAll().execute()`),
+      title: "Kysely query",
+    },
+    "Kysely through prisma-extension-kysely": {
+      client: { "lib/db.ts": `import { PrismaClient } from "@prisma/client";\nimport { Kysely } from "kysely";\nimport kyselyExtension from "prisma-extension-kysely";\nconst prisma = new PrismaClient();\nexport const kyselyPrisma = remember("k", () => prisma.$extends(kyselyExtension({ kysely: (driver) => new Kysely({ dialect: { createDriver: () => driver } }) })));\nfunction remember(name, make) { return make(); }` },
+      twin: { "lib/db.ts": `import { Kysely } from "@acme/query";\nexport const kyselyPrisma = { $kysely: new Kysely() };` },
+      route: route(`import { kyselyPrisma } from "../../../lib/db";`, `await kyselyPrisma.$kysely.selectFrom("User").select(["id"]).execute()`),
+      title: "Kysely query",
+    },
+    Knex: {
+      client: { "lib/db.ts": `import knex from "knex";\nexport const db = knex({ client: "pg", connection: process.env.DATABASE_URL });` },
+      twin: { "lib/db.ts": `import knex from "@acme/knex-lite";\nexport const db = knex({ client: "pg" });` },
+      route: route(`import { db } from "../../../lib/db";`, `await db("admin_metrics").select("metric")`),
+      title: "Knex query",
+    },
+    "Knex builder": {
+      client: { "lib/db.ts": `import { knex } from "knex";\nexport const db = knex({ client: "pg", connection: process.env.DATABASE_URL });` },
+      twin: { "lib/db.ts": `export const db = { select: () => ({ from: async () => [] }) };` },
+      route: route(`import { db } from "../../../lib/db";`, `await db.select("metric").from("admin_metrics")`),
+      title: "Knex query",
+    },
   };
+  it("does not read a Kysely or Knex client's non-query member, or building the client, as a privileged read", () => {
+    const kysely = { "lib/db.ts": READS.Kysely?.client["lib/db.ts"] ?? "", [ROUTE]: route(`import { db } from "../../../lib/db";`, "await db.destroy()") };
+    expect(run(kysely).census).toMatchObject({ routes: 1, privilegedRoutes: 0 });
+    const knexClient = route(`import knex from "knex";`, `knex({ client: "pg" }).client.config`);
+    expect(run({ [ROUTE]: knexClient }).census).toMatchObject({ routes: 1, privilegedRoutes: 0 });
+    expect(run({ "lib/db.ts": READS.Knex?.client["lib/db.ts"] ?? "", [ROUTE]: route(`import { db } from "../../../lib/db";`, "await db.destroy()") }).census).toMatchObject({ routes: 1, privilegedRoutes: 0 });
+  });
   for (const [name, { client, twin, route: text, title }] of Object.entries(READS)) {
     it(`${name}: reported behind a confirmed gate, and its benign twin is not a privileged read`, () => {
       const r = run({ ...client, [ROUTE]: text });
@@ -783,7 +873,10 @@ describe("privileged reads beyond Supabase service-role, and through one importe
     const twoHops = { "lib/metrics.ts": `import { load } from "./inner";\nexport async function getAdminMetrics() { return load(); }`, "lib/inner.ts": `import { admin } from "./admin";\nexport async function load() { return (await admin.from("t").select("a")).data; }`, [PAGE]: page };
     const r = analyzeMiddlewareSoleAuthz(files(twoHops));
     expect(r.census).toMatchObject({ routes: 1, privilegedRoutes: 0, emitted: 0 });
-    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("or a call through a namespace import or more than one module is outside this pass (GitLab #1658)");
+    // GitLab #1782: the scope row names what is still not examined, and no longer lists Kysely or Knex.
+    const scope = r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence ?? "";
+    expect(scope).toContain("a Supabase service-role query, or a Prisma, Drizzle, pg, postgres.js, Kysely or Knex query on a client it resolves");
+    expect(scope).toContain("data read through another ORM or driver (TypeORM, Sequelize, Mongoose, mysql2, better-sqlite3 and others), a client the route or its helper imports from a module that only re-exports it (a barrel's `export { db } from` or `export *`), or a call through a namespace import or more than one module is outside this pass (GitLab #1658)");
   });
 });
 

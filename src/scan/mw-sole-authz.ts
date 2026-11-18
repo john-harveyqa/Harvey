@@ -26,8 +26,8 @@
 //      prefix), and an intercepting route is never resolved;
 //   3. the shape's deny does not redirect the caller to this very route (also M1-MWSOLE-00);
 //   4. the route runs a privileged read this pass recognizes (privilegedRead: a Supabase service-role
-//      chain, or a Prisma, Drizzle, pg or postgres.js query, in the route file or one imported
-//      function, GitLab #1658), and the code a request runs makes
+//      chain, or a Prisma, Drizzle, pg, postgres.js, Kysely or Knex query, in the route file or one
+//      imported function, GitLab #1658 and #1782), and the code a request runs makes
 //      no session/auth check whose outcome is used, throwing verifier call, or shared-secret
 //      comparison against request input, itself or in a helper GateResolver resolves that can deny
 //      or whose result it uses (routeAuthenticates; cleared routes are counted in
@@ -73,9 +73,9 @@
 // does deny (`apps/console/`, the verify-or-deny shape).
 //
 // SCOPE, stated so a silence is not read as a clean bill of health:
-//   - privileged access means a read privilegedRead recognizes (GitLab #1658). Another ORM or driver,
-//     a client not resolved within one import, and a read more than one imported module away are
-//     not examined, and M1-MWSOLE-SCOPE-00 says so.
+//   - privileged access means a read privilegedRead recognizes (GitLab #1658, GitLab #1782). Another ORM or
+//     driver, a client re-exported through a barrel, and a read more than one imported module away
+//     are not examined, and M1-MWSOLE-SCOPE-00 says so.
 //   - App Router `page.*` server components and `route.*` handlers, Pages Router `pages/api/**` and
 //     `getServerSideProps` pages. Server Actions are not routes, and a check in a parent `layout.*`
 //     is not read (operator ruling 2026-10-31: a layout does not clear a route).
@@ -127,7 +127,9 @@ const GATE_LIBRARIES = new Set(["next/server", "next-auth/jwt", "jose", "jsonweb
 // scanned tree declares is read to what it is (BindingReader): a function body is judged as a helper,
 // never by its name (a data-access `getUser(id)` is not a session read); a library export reached
 // through a binding that is not a plain function is judged by the library's name; a binding this
-// pass does not read is judged by the name the route calls, and disclosed as matched by name.
+// pass does not read is judged by the name the route calls, and disclosed as matched by name. So is
+// a call on an app object's method, on a package LibraryPackages does not prove is the library, or
+// on a name nothing declares or imports (GitLab #1788).
 const SESSION_READ = /^(?:getServerSession|getIronSession|validateSession|getSession|getUser|getClaims|getCurrentUser|getAuthUser|getAuthenticatedUser|auth|currentUser|getAuth|withAuth|checkAuth|verifySession|verifyToken|verifyJwt|verif\w*Signature)$/;
 const SESSION_ASSERT = /^(?:requireAuth|requireUser|requireSession|requireAdmin|assertAuth\w*|assertPermission|jwtVerify|constructEvent)$/;
 // The same names, as text in a helper's body (helpers keep the #1439 presence-plus-deny test).
@@ -1462,17 +1464,28 @@ export function middlewareCoverage(mw: Pick<Middleware, "matchers">, url: string
 //  - a Drizzle query (`db.<op>(…)` with an op in DRIZZLE_QUERY_OPS, or `db.query.<table>.findMany|
 //    findFirst()`) on a client built by drizzle-orm's `drizzle(…)`;
 //  - raw SQL through pg (`<pool>.query(…)` on `new Pool|Client(…)` from "pg") or postgres.js (a
-//    tagged template or `.unsafe(…)` on the client its default export builds).
+//    tagged template or `.unsafe(…)` on the client its default export builds);
+//  - a Kysely query (`db.<op>(…)` with an op in KYSELY_QUERY_OPS, or the same through
+//    prisma-extension-kysely's `$kysely`) on a client whose initializer builds `new Kysely(…)` from
+//    "kysely" (GitLab #1782);
+//  - a Knex query (`db("<table>")`, or `db.<op>(…)` with an op in KNEX_QUERY_OPS) on a client built
+//    by calling the "knex" package's export (GitLab #1782).
 // A client binding is resolved to its declaration in the route file, or in the scanned module it is
-// imported from (one hop). A call to a function the route imports from a scanned module (one hop,
-// collectValueImports) whose own body runs such a read makes the route privileged too. Kysely,
-// TypeORM, Sequelize, Knex, Mongoose and other drivers, a client resolved further than one import,
-// and a call through a namespace import or a second module are not followed, and that population
-// is disclosed in M1-MWSOLE-SCOPE-00.
+// imported from (one hop; a workspace package resolves through collectPathAliases like any module).
+// A call to a function the route imports from a scanned module (one hop, collectValueImports) whose
+// own body runs such a read makes the route privileged too. TypeORM, Sequelize, Mongoose, mysql2,
+// better-sqlite3 and other drivers, a client re-exported through a barrel (`export { db } from`,
+// `export *`) rather than declared in the module the route or its helper imports, and a call through
+// a namespace import or a second module are not followed, and that population is disclosed in
+// M1-MWSOLE-SCOPE-00.
 const PRISMA_QUERY_OPS = /^(?:findMany|findFirst|findFirstOrThrow|findUnique|findUniqueOrThrow|count|aggregate|groupBy|create|createMany|createManyAndReturn|update|updateMany|upsert|delete|deleteMany)$/;
 const PRISMA_RAW = /^\$(?:queryRaw|queryRawUnsafe|executeRaw|executeRawUnsafe)$/;
 const DRIZZLE_QUERY_OPS = /^(?:select|selectDistinct|insert|update|delete|execute)$/;
-type ClientKind = "Prisma" | "Drizzle" | "pg" | "postgres.js";
+// Kysely's query starts (each returns a builder whose execute() runs it) and its raw executeQuery.
+const KYSELY_QUERY_OPS = /^(?:selectFrom|insertInto|updateTable|deleteFrom|replaceInto|mergeInto|executeQuery)$/;
+// Knex's builder entry points on the client; calling the client itself (`db("users")`) is one too.
+const KNEX_QUERY_OPS = /^(?:select|insert|update|del|delete|from|into|table|raw|first|where|whereIn|count|pluck|upsert|truncate)$/;
+type ClientKind = "Prisma" | "Drizzle" | "pg" | "postgres.js" | "Kysely" | "Knex";
 type ReadKind = "service-role" | ClientKind;
 const READ_TEXT: Record<ReadKind, string> = {
   "service-role": "service-role read",
@@ -1480,6 +1493,8 @@ const READ_TEXT: Record<ReadKind, string> = {
   Drizzle: "Drizzle query",
   pg: "raw SQL query (pg)",
   "postgres.js": "raw SQL query (postgres.js)",
+  Kysely: "Kysely query",
+  Knex: "Knex query",
 };
 interface PrivilegedRead {
   kind: ReadKind;
@@ -1506,9 +1521,11 @@ function clientKind(sf: ts.SourceFile, init: ts.Node): ClientKind | undefined {
       if (ts.isIdentifier(callee) && callee.text === "PrismaClient") kind = "Prisma";
       else if (ts.isIdentifier(callee) && /^(?:Pool|Client)$/.test(callee.text) && from(callee.text, /^pg$/)) kind = "pg";
       else if (ts.isPropertyAccessExpression(callee) && /^(?:Pool|Client)$/.test(callee.name.text) && ts.isIdentifier(callee.expression) && from(callee.expression.text, /^pg$/)) kind = "pg";
+      else if (ts.isIdentifier(callee) && imports.get(callee.text)?.name === "Kysely" && from(callee.text, /^kysely$/)) kind = "Kysely";
     } else if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) {
       if (n.expression.text === "drizzle" && from("drizzle", /^drizzle-orm(?:\/|$)/)) kind = "Drizzle";
       else if (from(n.expression.text, /^postgres$/) && imports.get(n.expression.text)?.name === "default") kind = "postgres.js";
+      else if (from(n.expression.text, /^knex$/) && /^(?:default|knex|Knex)$/.test(imports.get(n.expression.text)?.name ?? "")) kind = "Knex";
     }
     if (!kind) ts.forEachChild(n, visit);
   };
@@ -1554,6 +1571,8 @@ function isClientRead(kind: ClientKind | undefined, ops: readonly string[], tagg
   if (kind === "Drizzle") return !tagged && ((ops.length === 1 && DRIZZLE_QUERY_OPS.test(a)) || (ops.length === 3 && a === "query" && /^(?:findMany|findFirst)$/.test(c)));
   if (kind === "pg") return !tagged && ops.length === 1 && a === "query";
   if (kind === "postgres.js") return tagged ? ops.length === 0 : ops.length === 1 && a === "unsafe";
+  if (kind === "Kysely") return !tagged && ((ops.length === 1 && KYSELY_QUERY_OPS.test(a)) || (ops.length === 2 && a === "$kysely" && KYSELY_QUERY_OPS.test(b)));
+  if (kind === "Knex") return !tagged && (ops.length === 0 || (ops.length === 1 && KNEX_QUERY_OPS.test(a)));
   return false;
 }
 
@@ -1752,10 +1771,51 @@ function isExportedInitializer(call: ts.CallExpression): boolean {
 // either (`export { auth } from`, `const auth = cache(uncachedAuth); export { auth }`). Anything else
 // (a factory's return value, `export *`, a class, a chain past BINDING_HOPS) is UNREAD.
 // An unread binding keeps the innermost name it was read to (`usersRepo.getUser` -> `getUser`), which
-// the name fallback judges instead of the name the route calls.
-type Binding = { kind: "body"; path: string; node: ts.Node } | { kind: "library"; name: string } | { kind: "unread"; name?: string };
+// the name fallback judges instead of the name the route calls. An INSTANCE is a value a library
+// built (`new Lucia()`, `betterAuth({…})`, `new Stripe(key)`, a library's namespace import): its
+// members are the library's, but calling it by name proves nothing.
+type Binding = { kind: "body"; path: string; node: ts.Node } | { kind: "library"; name: string } | { kind: "instance" } | { kind: "unread"; name?: string };
 const UNREAD: Binding = { kind: "unread" };
+const INSTANCE: Binding = { kind: "instance" };
 const BINDING_HOPS = 6;
+
+// GitLab #1788: a non-relative import the scan does not resolve to a file is the LIBRARY it names
+// only when a package.json at or above the importing file declares that package with a registry
+// version (registrySpec) and no package.json in the tree carries that name. Anything else (a
+// workspace package, `workspace:*`, a path alias that resolves to nothing) is the app's own code,
+// and a session-like name on the app's own code is not a check this pass confirmed.
+class LibraryPackages {
+  private readonly members = new Set<string>();
+  private readonly declaredMemo = new Map<string, ReadonlyMap<string, unknown>>();
+  constructor(private readonly files: ReadonlyMap<string, SourceInput>) {
+    for (const [path, file] of files) {
+      if (!/(?:^|\/)package\.json$/.test(path) || /(?:^|\/)node_modules\//.test(path)) continue;
+      const name = parseJsonObject(file.text)?.name;
+      if (typeof name === "string") this.members.add(name);
+    }
+  }
+
+  isLibrary(fromPath: string, module: string): boolean {
+    if (module.startsWith("node:")) return true;
+    if (module.startsWith(".") || module.startsWith("/")) return false;
+    const pkg = packageOf(module);
+    return !this.members.has(pkg) && registrySpec(this.declared(fromPath.slice(0, fromPath.lastIndexOf("/") + 1)).get(pkg));
+  }
+
+  // Every dependency a package.json at or above `dir` declares, the nearest declaration winning.
+  private declared(dir: string): ReadonlyMap<string, unknown> {
+    const memo = this.declaredMemo.get(dir);
+    if (memo) return memo;
+    const out = new Map(dir === "" ? [] : this.declared(dir.slice(0, dir.slice(0, -1).lastIndexOf("/") + 1)));
+    const pkg = parseJsonObject(this.files.get(`${dir}package.json`)?.text ?? "");
+    for (const key of ["optionalDependencies", "peerDependencies", "devDependencies", "dependencies"]) {
+      const block = pkg?.[key];
+      if (block && typeof block === "object") for (const [name, spec] of Object.entries(block as Record<string, unknown>)) out.set(name, spec);
+    }
+    this.declaredMemo.set(dir, out);
+    return out;
+  }
+}
 
 function packageImport(sf: ts.SourceFile, local: string): { module: string; name: string } | undefined {
   for (const s of sf.statements) {
@@ -1801,24 +1861,43 @@ function isNextAuthValue(sf: ts.SourceFile, expr: ts.Expression): boolean {
   return decl !== undefined && ts.isVariableDeclaration(decl) && decl.initializer !== undefined && !ts.isIdentifier(unwrapValue(decl.initializer)) && isNextAuthValue(sf, decl.initializer);
 }
 
-function memberIsLibrary(sf: ts.SourceFile, member: ts.PropertyAccessExpression): boolean {
-  let e: ts.Expression = member;
-  while (ts.isPropertyAccessExpression(e)) {
-    if (e.name.text === "auth") return true;
-    e = unwrapValue(e.expression);
-  }
-  if (!ts.isIdentifier(e)) return false;
-  const from = packageImport(sf, e.text);
-  return (from !== undefined && !from.module.startsWith(".")) || isNextAuthValue(sf, e);
-}
-
 class BindingReader {
   private readonly memo = new Map<string, Binding>();
   constructor(
     private readonly sources: Map<string, ts.SourceFile>,
     private readonly sourcePaths: Set<string>,
     private readonly aliases: PathAlias[],
+    private readonly packages: LibraryPackages,
   ) {}
+
+  /** Whether a member call's callee (`supabase.auth.getUser`, `lucia.validateSession`) is the library's. */
+  memberOf(path: string, member: ts.PropertyAccessExpression): boolean {
+    const sf = this.sources.get(path);
+    return sf !== undefined && this.memberIsLibrary(path, sf, member, BINDING_HOPS);
+  }
+
+  // A member is the library's when its chain passes through `.auth` (`supabase.auth.getUser`,
+  // `nextAuth.auth`), or its root is a next-auth instance, a library import, or a value a library
+  // built (`lucia` from `new Lucia()`, `auth` from `betterAuth()`). Any other root (`usersRepo`, an
+  // app class, a workspace package, a request object) is the app's own (GitLab #1788).
+  private memberIsLibrary(path: string, sf: ts.SourceFile, member: ts.PropertyAccessExpression, hops: number): boolean {
+    let e: ts.Expression = member;
+    while (ts.isPropertyAccessExpression(e)) {
+      if (e.name.text === "auth") return true;
+      e = unwrapValue(e.expression);
+    }
+    if (!ts.isIdentifier(e)) return false;
+    if (isNextAuthValue(sf, e)) return true;
+    const root = this.bindingIn(path, e.text, hops - 1);
+    return root.kind === "library" || root.kind === "instance";
+  }
+
+  // `new C(…)` or `C(…)` where C is a library export: the value it returns belongs to the library.
+  private builtByLibrary(path: string, sf: ts.SourceFile, callee: ts.Expression, hops: number): boolean {
+    const c = unwrapValue(callee);
+    if (ts.isIdentifier(c)) return this.bindingIn(path, c.text, hops - 1).kind === "library";
+    return ts.isPropertyAccessExpression(c) && this.memberIsLibrary(path, sf, c, hops);
+  }
 
   read(path: string, name: string): Binding {
     const key = `${path}#${name}`;
@@ -1848,9 +1927,11 @@ class BindingReader {
     }
     const imported = collectValueImports(sf, path, this.sourcePaths, this.aliases).get(name);
     if (imported) return imported.name === "*" ? UNREAD : this.exportIn(imported.path, imported.name, hops - 1);
-    // A package import; a relative one the scan did not load is not a library.
+    // A package import is the library only where LibraryPackages proves it (GitLab #1788); a
+    // relative one the scan did not load, or a workspace package it did not resolve, is not.
     const pkg = packageImport(sf, name);
-    return pkg && pkg.name !== "*" && !pkg.module.startsWith(".") ? { kind: "library", name: pkg.name === "default" ? name : pkg.name } : UNREAD;
+    if (!pkg || !this.packages.isLibrary(path, pkg.module)) return UNREAD;
+    return pkg.name === "*" ? INSTANCE : { kind: "library", name: pkg.name === "default" ? name : pkg.name };
   }
 
   private exportIn(path: string, exported: string, hops: number): Binding {
@@ -1867,7 +1948,7 @@ class BindingReader {
       if (!ts.isStringLiteral(s.moduleSpecifier)) return UNREAD;
       const target = resolveImport(path, s.moduleSpecifier.text, this.sourcePaths, this.aliases);
       if (target) return this.exportIn(target, local, hops - 1);
-      return s.moduleSpecifier.text.startsWith(".") ? UNREAD : { kind: "library", name: local };
+      return this.packages.isLibrary(path, s.moduleSpecifier.text) ? { kind: "library", name: local } : UNREAD;
     }
     if (exported === "default") return UNREAD;
     // `export * from "./repo"`: the first star target that holds the name (a declaration wins over a star).
@@ -1887,15 +1968,14 @@ class BindingReader {
     const e = unwrapValue(expr);
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return { kind: "body", path, node: e };
     if (ts.isIdentifier(e)) return this.bindingIn(path, e.text, hops);
-    // A member is the library's when its chain passes through `.auth` (`supabase.auth.getUser`,
-    // `nextAuth.auth`), or starts at a package import or a next-auth instance. Any other member
-    // (`usersRepo.getUser`) is an app object's, unread, and keeps its own name for the fallback.
-    if (ts.isPropertyAccessExpression(e)) return memberIsLibrary(sf, e) ? { kind: "library", name: e.name.text } : { kind: "unread", name: e.name.text };
+    // An app object's member (`usersRepo.getUser`) is unread and keeps its own name for the fallback.
+    if (ts.isPropertyAccessExpression(e)) return this.memberIsLibrary(path, sf, e, hops) ? { kind: "library", name: e.name.text } : { kind: "unread", name: e.name.text };
+    if (ts.isNewExpression(e)) return this.builtByLibrary(path, sf, e.expression, hops) ? INSTANCE : UNREAD;
     if (!ts.isCallExpression(e)) return UNREAD;
     if (ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "bind") return this.valueIn(path, sf, e.expression.expression, hops - 1);
     const [first] = e.arguments;
     if (first && ((e.arguments.length === 1 && isReactCache(sf, e.expression)) || isNextUnstableCache(sf, e.expression))) return this.valueIn(path, sf, first, hops - 1);
-    return UNREAD;
+    return this.builtByLibrary(path, sf, e.expression, hops) ? INSTANCE : UNREAD;
   }
 }
 
@@ -1906,27 +1986,26 @@ interface InlineCheck {
 }
 
 // A check in the request's own code: a session read whose result is used, a throwing verifier, or a
-// shared-secret comparison. A name the scanned tree declares is first read to what it is
-// (BindingReader): a body is judged as a helper (`helperGates`), a library export by the library's
-// name, and an unread binding by the name the route calls (recorded in `byName`, disclosed).
-function checksInline(sf: ts.SourceFile, root: ts.Node, declaredInTree: (name: string) => boolean, bindingOf: (name: string) => Binding, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => boolean): InlineCheck {
+// shared-secret comparison. Every callee is first read to what it is (BindingReader): a body is
+// judged as a helper (`helperGates`), a library export by the library's name, and anything else (an
+// unread binding, an app object's method, a package LibraryPackages does not prove is the library,
+// a name nothing declares or imports, GitLab #1788) by the name the route calls, recorded in
+// `byName` and disclosed.
+function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberIsLibrary: (member: ts.PropertyAccessExpression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => boolean): InlineCheck {
   let hit = false;
   let byName: string | undefined;
   const visit = (n: ts.Node) => {
     if (hit) return;
-    if (ts.isCallExpression(n)) {
+    if (ts.isCallExpression(n) && (ts.isIdentifier(n.expression) || ts.isPropertyAccessExpression(n.expression))) {
       const callee = n.expression;
-      let name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+      const binding = ts.isIdentifier(callee) ? bindingOf(callee.text) : undefined;
+      if (binding?.kind === "body" && helperGates(binding, n)) hit = true;
+      let name: string | undefined = ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+      if (ts.isIdentifier(callee) && binding?.kind !== "body") name = binding?.kind === "library" || (binding?.kind === "unread" && binding.name !== undefined) ? binding.name : callee.text;
       const qualifier = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) ? callee.expression.text : undefined;
-      const binding = ts.isIdentifier(callee) && declaredInTree(callee.text) ? bindingOf(callee.text) : undefined;
-      if (binding?.kind === "body") {
-        name = undefined;
-        if (helperGates(binding, n)) hit = true;
-      } else if (binding?.kind === "library") name = binding.name;
-      if (binding?.kind === "unread" && binding.name !== undefined) name = binding.name;
       const session = name !== undefined && ((SESSION_READ.test(name) && (resultIsConsumed(n, root) || isExportedInitializer(n))) || SESSION_ASSERT.test(name) || (name === "verify" && qualifier === "jwt"));
-      if (session && binding?.kind === "unread") byName ??= name;
-      else if (session) hit = true;
+      if (session && (ts.isIdentifier(callee) ? binding?.kind === "library" : memberIsLibrary(callee))) hit = true;
+      else if (session) byName ??= ts.isIdentifier(callee) ? name : callee.getText(sf).replace(/[\s`]+/g, "").slice(0, 80);
     }
     if (!hit) ts.forEachChild(n, visit);
   };
@@ -1936,10 +2015,7 @@ function checksInline(sf: ts.SourceFile, root: ts.Node, declaredInTree: (name: s
 
 // undefined when the route makes no check this pass credits; `byName` names the call it was
 // cleared on when that call was matched only by its name.
-function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver, bindings: BindingReader, sources: Map<string, ts.SourceFile>, sourcePaths: Set<string>, aliases: readonly PathAlias[]): { byName?: string } | undefined {
-  const declared = topLevelDeclarations(sf);
-  const imported = collectValueImports(sf, path, sourcePaths, [...aliases]);
-  const declaredInTree = (name: string) => declared.has(name) || imported.has(name);
+function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver, bindings: BindingReader, sources: Map<string, ts.SourceFile>): { byName?: string } | undefined {
   // The helper's BODY must hold the check: its own name (`export async function getUser`) is not one.
   const helperAuth = (hsf: ts.SourceFile, node: ts.Node) => HELPER_AUTH.test(stripLiteralsAndComments(hsf, ts.isFunctionDeclaration(node) ? (node.body ?? node) : node)) || comparesSecret(hsf, node);
   let byName: string | undefined;
@@ -1949,7 +2025,7 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
       const hsf = sources.get(body.path);
       return hsf !== undefined && ((helperAuth(hsf, body.node) && (canDeny(body.node) || resultIsConsumed(call, root))) || gates.gateWhere(helperAuth, body.path, body.node) !== undefined);
     };
-    const inline = checksInline(sf, root, declaredInTree, (name) => bindings.read(path, name), helperGates);
+    const inline = checksInline(sf, root, (name) => bindings.read(path, name), (member) => bindings.memberOf(path, member), helperGates);
     if (inline.hit || gates.gateWhere(helperAuth, path, root) !== undefined) return {};
     byName ??= inline.byName;
   }
@@ -2014,7 +2090,7 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
   const hasRoutes = (dir: string) => allPaths.some((p) => p.startsWith(`${dir}app/`) || p.startsWith(`${dir}pages/`));
   const gates = new GateResolver(sources, [...aliases]);
   const sourcePaths = new Set(sources.keys());
-  const bindings = new BindingReader(sources, sourcePaths, [...aliases]);
+  const bindings = new BindingReader(sources, sourcePaths, [...aliases], new LibraryPackages(byPath));
   const matchedByName: string[] = [];
   const readContext: ReadContext = { sources, sourcePaths, aliases };
 
@@ -2070,7 +2146,7 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
         continue;
       }
       census.covered++;
-      const cleared = routeAuthenticates(path, sf, gates, bindings, sources, sourcePaths, aliases);
+      const cleared = routeAuthenticates(path, sf, gates, bindings, sources);
       if (cleared) {
         census.selfAuthenticated++;
         if (cleared.byName !== undefined) {
@@ -2209,9 +2285,9 @@ function scopeDisclosure(census: MwSoleAuthzCensus, matchedByName: readonly stri
       status: "Open",
       evidence:
         `${g} middleware${g === 1 ? "" : "s"} in this codebase ${g === 1 ? "matches" : "match"} a confirmed gate shape, and ${routes(census.routes)} behind ${g === 1 ? "it" : "them"}. ` +
-        `The mw-sole-authz pass judges a route only when it runs a privileged read it recognizes, in the route file or in a function the route imports from one scanned module: a Supabase service-role query, or a Prisma, Drizzle, pg or postgres.js query on a client it resolves. ${census.privilegedRoutes} ${plural(census.privilegedRoutes, "route does", "routes do")}, and ${census.covered} ${plural(census.covered, "was", "were")} judged${cleared}; ` +
+        `The mw-sole-authz pass judges a route only when it runs a privileged read it recognizes, in the route file or in a function the route imports from one scanned module: a Supabase service-role query, or a Prisma, Drizzle, pg, postgres.js, Kysely or Knex query on a client it resolves. ${census.privilegedRoutes} ${plural(census.privilegedRoutes, "route does", "routes do")}, and ${census.covered} ${plural(census.covered, "was", "were")} judged${cleared}; ` +
         (census.unresolved ? `${census.unresolved} other privileged-read route${census.unresolved === 1 ? " was" : "s were"} not judged (disclosed in M1-MWSOLE-00); ` : "no other privileged-read route went unjudged; ") +
-        `the other ${otherData} were not judged for middleware-only authorization, because they run no read this pass recognizes: data read through another ORM or driver (Kysely, TypeORM, Sequelize, Knex, Mongoose, mysql2 and others), a client this pass does not resolve within one import, or a call through a namespace import or more than one module is outside this pass (GitLab #1658).`,
+        `the other ${otherData} were not judged for middleware-only authorization, because they run no read this pass recognizes: data read through another ORM or driver (TypeORM, Sequelize, Mongoose, mysql2, better-sqlite3 and others), a client the route or its helper imports from a module that only re-exports it (a barrel's \`export { db } from\` or \`export *\`), or a call through a namespace import or more than one module is outside this pass (GitLab #1658).`,
       impact:
         "A route outside that scope may rely on the middleware alone and would not be reported. Zero AUTH-mw-sole-authz findings is a statement about the privileged reads this pass recognizes, not about every route behind the middleware.",
       fix: `For routes that read data another way, confirm by hand that each re-checks the caller server-side (in the route or in the data-access function it calls) rather than relying on the middleware alone.${k ? " Confirm by hand that each route named as matched by name re-checks its caller." : ""}`,
