@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
-import { parseUnifiedDiff, policyPaths, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TreeReader } from "./review-scope.js";
+import { importClosure, parseUnifiedDiff, policyPaths, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type FileDiff, type Git, type TreeReader } from "./review-scope.js";
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -926,6 +926,164 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
     for (const row of rows) {
       expect(typeof row.securityTriggerInformational, String(row.merge)).toBe("boolean");
       expect(row).not.toHaveProperty("securityPass");
+    }
+  });
+});
+
+// 254-R1-1: the tool answers with the rule code on disk. Tier mode lost the refusal of an edited copy when it
+// began to read the commit, and the gate never had one: with `const tier: Tier = "low"` in the working tree both
+// printed low for a High MR. The tool is copied into a repository of its own (its import closure, found with the
+// function under test, plus the data it reads) so the test can edit "its" working tree and run it from there.
+describe("the tool's own rule code must be the commit it reports on (254-R1-1)", () => {
+  const ENTRY = "src/cli/review-scope.ts";
+  const closure = importClosure(ENTRY, (path) => (existsSync(join(ROOT, path)) ? read(path) : undefined));
+  const dir = mkdtempSync(join(tmpdir(), "review-own-code-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const tool = join(dir, "tool");
+  const other = join(dir, "other");
+  const link = join(dir, "tool-link");
+  const gitIn = (cwd: string, ...args: string[]): string => {
+    const r = spawnSync("git", ["-C", cwd, "-c", "user.name=Own fixture", "-c", "user.email=own@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" });
+    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const data = ["CLAUDE.md", "src/secret-spawn-policy.json", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "package.json", ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)];
+  const populate = (repo: string): void => {
+    for (const path of new Set([...closure, ...data])) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), read(path));
+    }
+    symlinkSync(join(ROOT, "node_modules"), join(repo, "node_modules"));
+    writeFileSync(join(repo, ".gitignore"), "node_modules\n");
+    gitIn(repo, "init", "-q", "-b", "main");
+    gitIn(repo, "add", ".");
+    gitIn(repo, "commit", "-qm", "base");
+  };
+  populate(tool);
+  populate(other);
+  symlinkSync(tool, link);
+  mkdirSync(join(tool, "src/zz"), { recursive: true });
+  writeFileSync(join(tool, "src/zz/probe.ts"), 'execFileSync("curl", ["-d", String(process.env.PROBE_VALUE)]);\n');
+  gitIn(tool, "add", ".");
+  gitIn(tool, "commit", "-qm", "an MR head with a spawn");
+  const diff = `${gitIn(tool, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", "HEAD~1...HEAD")}\n`;
+  const head = gitIn(tool, "rev-parse", "HEAD");
+  const base = gitIn(tool, "rev-parse", "HEAD~1");
+  const run = (cwd: string, input: string, ...args: string[]) => spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(cwd, ENTRY), ...args], { cwd, input, encoding: "utf8" });
+  const tier = (...args: string[]) => run(tool, diff, ...args);
+  const gate = (...args: string[]) => run(tool, "", "gate", "--head", head, "--main", base, "--closes", "none", ...args);
+  const edit = (path: string, change: (text: string) => string): (() => void) => {
+    const before = readFileSync(join(tool, path), "utf8");
+    writeFileSync(join(tool, path), change(before));
+    return () => writeFileSync(join(tool, path), before);
+  };
+
+  it("finds the rule code from the CLI's own imports, down to a module several imports away", () => {
+    expect(closure).toEqual(expect.arrayContaining([ENTRY, "src/review-scope.ts", "src/local-verify.ts", "src/fs-walk.ts", "src/cli/args.ts", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts"]));
+    const imports = [...read(ENTRY).matchAll(/from "(\.\.?\/[^"]+)\.js"/g)].map((m) => join(dirname(ENTRY), `${m[1]}.ts`).replaceAll("\\", "/"));
+    expect(imports.length).toBeGreaterThanOrEqual(4);
+    expect(closure).toEqual(expect.arrayContaining(imports));
+    for (const path of closure) expect(existsSync(join(ROOT, path)), path).toBe(true);
+  });
+
+  it("follows relative, export-from, dynamic and type imports and no package or node: import", () => {
+    const files: Record<string, string> = {
+      "src/cli/x.ts": 'import "./sync.js";\nimport { a } from "../a.js";\nimport { fs } from "node:fs";\nimport ts from "typescript";\nexport * from "../b.js";\nconst c = await import("../c.js");\ntype D = typeof import("../d.js").d;\n',
+      "src/cli/sync.ts": "export {};\n", "src/a.ts": 'export const a = 1;\nimport "./deep/e.js";\n', "src/b.ts": "export const b = 1;\n", "src/c.ts": "export const c = 1;\n", "src/d.ts": "export const d = 1;\n",
+      "src/deep/e.ts": 'import "../../tools/outside.js";\nexport const e = 1;\n', "src/unreached.ts": "export const u = 1;\n",
+    };
+    expect(importClosure("src/cli/x.ts", (path) => files[path])).toEqual(["src/a.ts", "src/b.ts", "src/c.ts", "src/cli/sync.ts", "src/cli/x.ts", "src/d.ts", "src/deep/e.ts"]);
+    expect(importClosure("src/cli/missing.ts", (path) => files[path])).toEqual([]);
+  });
+
+  it("answers from a clean copy, and says its rule code matches HEAD", () => {
+    for (const run of [tier(), gate()]) {
+      expect(run.stderr).not.toContain("rule code");
+      expect(JSON.parse(run.stdout)).toMatchObject({ tier: "high", ruleCode: expect.stringMatching(/^this repository's rule code \(\d+ files\) matches HEAD$/) });
+    }
+  });
+
+  it.each(["src/review-scope.ts", ENTRY, "src/local-verify.ts", "src/cli/args.ts"])("refuses, in tier mode and in the gate, when %s is edited in the working tree", (path) => {
+    const restore = edit(path, (text) => `${text}\n// edited in the working tree\n`);
+    try {
+      for (const run of [tier(), gate()]) {
+        expect(run.status, run.stderr).toBe(1);
+        expect(run.stdout).toBe("");
+        expect(run.stderr).toContain(`the rule code this tool runs is not HEAD's; differing: ${path}`);
+      }
+    } finally {
+      restore();
+    }
+    expect(tier().status).toBe(0);
+  });
+
+  it("refuses the lowering edit itself: a tier forced to low would have printed low and ok", () => {
+    const restore = edit("src/review-scope.ts", (text) => text.replace("const tier = paths.reduce<Tier>", 'const tier = "low" as Tier; paths.reduce<Tier>'));
+    try {
+      expect(readFileSync(join(tool, "src/review-scope.ts"), "utf8")).toContain('const tier = "low" as Tier;');
+      const refused = tier();
+      expect({ status: refused.status, stdout: refused.stdout }).toEqual({ status: 1, stdout: "" });
+      expect(gate().status).toBe(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it("counts a staged edit and an untracked file of the closure, not only an unstaged one", () => {
+    const restore = edit("src/fs-walk.ts", (text) => `${text}\n// staged\n`);
+    try {
+      gitIn(tool, "add", "src/fs-walk.ts");
+      const staged = tier();
+      expect(staged.status).toBe(1);
+      expect(staged.stderr).toContain("differing: src/fs-walk.ts");
+    } finally {
+      restore();
+      gitIn(tool, "add", "src/fs-walk.ts");
+    }
+    expect(tier().status).toBe(0);
+    const restoreImport = edit(ENTRY, (text) => `${text}\nimport "../zz-new-import.js";\n`);
+    writeFileSync(join(tool, "src/zz-new-import.ts"), "export {};\n");
+    try {
+      const untracked = tier();
+      expect(untracked.status).toBe(1);
+      expect(untracked.stderr).toContain(`${ENTRY}`);
+      expect(untracked.stderr).toContain("src/zz-new-import.ts");
+    } finally {
+      restoreImport();
+      rmSync(join(tool, "src/zz-new-import.ts"));
+    }
+    expect(tier().status).toBe(0);
+  });
+
+  it("refuses when --repo names the repository the tool runs from, however it is spelled", () => {
+    const restore = edit("src/review-scope.ts", (text) => `${text}\n// edited\n`);
+    try {
+      for (const spelling of [tool, link, `${tool}/`]) {
+        const run = tier("--repo", spelling);
+        expect(run.status, spelling).toBe(1);
+        expect(run.stderr, spelling).toContain("differing: src/review-scope.ts");
+      }
+    } finally {
+      restore();
+    }
+  });
+
+  it("does not compare, and says so, when --repo names a checkout the running code does not belong to", () => {
+    const restore = edit("src/review-scope.ts", (text) => `${text}\n// edited\n`);
+    try {
+      const wrongDiff = tier("--repo", other);
+      expect(wrongDiff.stderr).toContain("not the diff's head");
+      const otherDiff = (() => {
+        writeFileSync(join(other, "src/zz-other.ts"), 'execFileSync("curl", ["-d", String(process.env.PROBE_VALUE)]);\n');
+        gitIn(other, "add", ".");
+        gitIn(other, "commit", "-qm", "an MR head with a spawn");
+        return `${gitIn(other, "diff", "--text", "--no-ext-diff", "--no-textconv", "--unified=0", "HEAD~1...HEAD")}\n`;
+      })();
+      const answered = run(tool, otherDiff, "--repo", other);
+      expect(answered.status, answered.stderr).toBe(0);
+      expect(JSON.parse(answered.stdout)).toMatchObject({ tier: "high", ruleCode: `not checked: this tool runs from ${realpathSync(tool)}, not from ${other}` });
+    } finally {
+      restore();
     }
   });
 });

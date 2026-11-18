@@ -161,6 +161,35 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
   return files;
 }
 
+/**
+ * The source files a TypeScript entry point is made of (254-R1-1): `entry` and every `src/` module it reaches
+ * through a relative import, export-from, dynamic `import()` or type `import()`, transitively. `read` returns a
+ * path's content or undefined. Package and `node:` imports are not followed. The CLI uses it to name the rule
+ * code it is running, so a list of those files never has to be kept by hand.
+ */
+export function importClosure(entry: string, read: (path: string) => string | undefined): string[] {
+  const seen = new Set<string>();
+  const queue = [entry];
+  for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
+    if (seen.has(path)) continue;
+    const source = read(path);
+    if (source === undefined) continue;
+    seen.add(path);
+    const visit = (n: ts.Node): void => {
+      const specifier =
+        (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) ? n.moduleSpecifier.text
+        : ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.ImportKeyword && n.arguments[0] && ts.isStringLiteralLike(n.arguments[0]) ? n.arguments[0].text
+        : ts.isImportTypeNode(n) && ts.isLiteralTypeNode(n.argument) && ts.isStringLiteral(n.argument.literal) ? n.argument.literal.text
+        : undefined;
+      const target = specifier === undefined ? undefined : resolveSpecifier(path, specifier);
+      if (target) queue.push(target);
+      ts.forEachChild(n, visit);
+    };
+    visit(ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true));
+  }
+  return [...seen].sort();
+}
+
 /** Every `path` value anywhere in the spawn policy: call sites, their inputs, guards, runtime tests. */
 export function policyPaths(policy: unknown): Set<string> {
   const paths = new Set<string>();
