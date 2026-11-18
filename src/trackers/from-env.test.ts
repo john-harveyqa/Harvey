@@ -83,15 +83,36 @@ describe("endpoint overrides are https or loopback (GitLab #1827)", () => {
   });
 
   it("does not take a loopback-looking name on another host for loopback", () => {
-    for (const value of ["http://127.0.0.1.example.invalid", "http://localhost.example.invalid", "http://user@example.invalid"]) {
+    for (const value of ["http://127.0.0.1.example.invalid", "http://localhost.example.invalid", "http://127.0.0.2"]) {
       expect(() => checkTrackerEndpoint("GITLAB_BASE_URL", value)).toThrow(/must be an https URL/);
     }
   });
 
-  it("never prints the userinfo or path of an endpoint", () => {
-    vi.stubEnv("GITLAB_BASE_URL", "https://bot:secret-value@gitlab.example.invalid/api/v4?token=x");
-    const { endpoint } = resolveTrackerFromEnv("gitlab", env(FULL_ENV));
-    expect(endpoint).toBe("https://gitlab.example.invalid");
+  // 253-S1-1: a credential in the URL itself would reach the adapter's request URL, and from there an
+  // error message and the result files. Refused for every variable, and the error carries no part of it.
+  const SECRET = "secret-value-0xFEED";
+  it.each(CASES)("refuses a user name or password in $variable without echoing it", ({ kind, variable, optional }) => {
+    for (const value of [`https://bot:${SECRET}@tracker.example.invalid/api`, `https://${SECRET}@tracker.example.invalid/api`, `http://bot:${SECRET}@127.0.0.1:8080/api`]) {
+      let message = "";
+      try { build(kind, variable, optional, value); } catch (error) { message = (error as Error).message; }
+      expect(message).toBe(`${variable} must not carry a user name or password; supply the credential through its own variable`);
+      expect(message).not.toContain(SECRET);
+      expect(message).not.toContain("bot");
+    }
+  });
+
+  it.each(CASES)("refuses a query string or fragment in $variable without echoing it", ({ kind, variable, optional }) => {
+    for (const value of [`https://tracker.example.invalid/api?token=${SECRET}`, `https://tracker.example.invalid/api#${SECRET}`, "https://tracker.example.invalid/api?"]) {
+      let message = "";
+      try { build(kind, variable, optional, value); } catch (error) { message = (error as Error).message; }
+      expect(message).toBe(`${variable} must not carry a query string or fragment`);
+      expect(message).not.toContain(SECRET);
+    }
+  });
+
+  it("reports only the scheme and host of an accepted endpoint, never its path", () => {
+    vi.stubEnv("GITLAB_BASE_URL", "https://gitlab.example.invalid/api/v4");
+    expect(resolveTrackerFromEnv("gitlab", env(FULL_ENV)).endpoint).toBe("https://gitlab.example.invalid");
   });
 
   it("reports the default endpoint when no override is set", () => {

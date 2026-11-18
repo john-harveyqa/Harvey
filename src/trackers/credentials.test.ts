@@ -234,6 +234,41 @@ it("redacts configured credentials echoed by a successful GraphQL error response
   expect((err as Error).message).toContain("team lookup denied");
 });
 
+// 253-S1-1: a credential carried in the request URL itself. The real fetch refuses such a URL and puts
+// the whole URL in its message, which used to reach stderr and the result files verbatim.
+describe("credentials in the request URL (253-S1-1)", () => {
+  const SECRET = "FAKESECRET789";
+  const surfaces = async (run: () => Promise<unknown>): Promise<{ err: unknown; text: string[] }> => {
+    let err: unknown;
+    try { await run(); } catch (error) { err = error; }
+    expect(err).toBeInstanceOf(Error);
+    return { err, text: serializedErrorSurfaces(err) };
+  };
+
+  it("removes the user name and password from a transport error thrown by the real fetch", async () => {
+    const { err, text } = await surfaces(() => trackerFetch(fetch, `https://svc:${SECRET}@127.0.0.1:1/graphql`, { method: "POST", headers: {} }));
+    expect((err as Error).message).toMatch(/^POST https:\/\/127\.0\.0\.1:1\/graphql transport error: /);
+    for (const surface of text) {
+      expect(surface).not.toContain(SECRET);
+      expect(surface).not.toContain("svc:");
+    }
+  });
+
+  it("removes a percent-encoded password from an HTTP error's URL and echoed body", async () => {
+    const encoded = encodeURIComponent(`${SECRET}/+`);
+    const fetchImpl = vi.fn(async () => new Response(`proxy saw ${SECRET}/+ and ${encoded}`, { status: 502 })) as unknown as typeof fetch;
+    const { err, text } = await surfaces(() => trackerFetch(fetchImpl, `https://svc:${encoded}@tracker.example.invalid/api`, { method: "GET", headers: {} }));
+    expect(err).toBeInstanceOf(TrackerError);
+    expect((err as TrackerError).url).toBe("https://tracker.example.invalid/api");
+    for (const surface of text) expect(surface).not.toContain(SECRET);
+  });
+
+  it("removes it on the Linear write path too", async () => {
+    const { text } = await surfaces(() => new LinearTracker({ apiKey: "k", teamId: "t", apiUrl: `https://svc:${SECRET}@127.0.0.1:1/graphql` }).createEpic({ title: "t", description: "d" }));
+    for (const surface of text) expect(surface).not.toContain(SECRET);
+  });
+});
+
 describe("short configured credential redaction", () => {
   const shortToken = "abc123";
   const headers = { "x-api-key": shortToken };

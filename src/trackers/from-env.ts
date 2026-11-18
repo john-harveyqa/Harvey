@@ -13,8 +13,9 @@ const LOOPBACK_HOSTS = new Set(["127.0.0.1", "[::1]", "localhost"]);
 
 // GitLab #1827: an endpoint override decides where the tracker token is sent. Plain http to any
 // other host puts the token on the wire in cleartext, so only https passes, plus http to a loopback
-// stub (test fixtures). The error names the variable and the scheme and host, never the full value,
-// which a mistaken paste can make a secret.
+// stub (test fixtures). A user name, password, query string or fragment is refused too: each is a
+// place a credential can be pasted, and the adapters append API paths to the base, so none of them
+// needs one. The error names the variable and at most the scheme and host, never the full value.
 export function checkTrackerEndpoint(variable: string, value: string): URL {
   let url: URL;
   try {
@@ -22,6 +23,8 @@ export function checkTrackerEndpoint(variable: string, value: string): URL {
   } catch {
     throw new Error(`${variable} is not a valid URL`);
   }
+  if (url.username || url.password) throw new Error(`${variable} must not carry a user name or password; supply the credential through its own variable`);
+  if (url.search || url.hash || value.includes("?") || value.includes("#")) throw new Error(`${variable} must not carry a query string or fragment`);
   if (url.protocol === "https:" || (url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname))) return url;
   throw new Error(`${variable} must be an https URL (http is accepted only for 127.0.0.1, ::1 or localhost), not ${url.protocol}//${url.host}`);
 }

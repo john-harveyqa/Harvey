@@ -48,9 +48,46 @@ interface TrackerRequest {
   body?: string | FormData;
 }
 
+// 253-S1-1: credentials in the URL itself (https://user:pass@host). checkTrackerEndpoint refuses them at
+// intake; this is the second line, for an adapter built some other way. The user name and password,
+// raw and percent-decoded, join the header-derived secrets, so they are redacted from the URL, the
+// transport detail and the response body alike.
+function urlCredentialSecrets(url: string): string[] {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return [];
+  }
+  const parts = [parsed.username, parsed.password].filter(Boolean);
+  return parts.flatMap((part) => {
+    let decoded = part;
+    try { decoded = decodeURIComponent(part); } catch { /* keep the raw form */ }
+    return [part, decoded];
+  });
+}
+
+function requestSecrets(url: string, headers: Readonly<Record<string, string>>): string[] {
+  return [...credentialSecretsFromHeaders(headers), ...urlCredentialSecrets(url)];
+}
+
+// The URL an error names, with any user name and password removed before redaction runs.
+function displayUrl(url: string, secrets: readonly string[]): string {
+  let shown = url;
+  try {
+    const parsed = new URL(url);
+    if (parsed.username || parsed.password) {
+      parsed.username = "";
+      parsed.password = "";
+      shown = parsed.href;
+    }
+  } catch { /* not a URL: redaction below still applies */ }
+  return redactConfiguredSecrets(shown, secrets);
+}
+
 export async function trackerFetch(fetchImpl: typeof fetch, url: string, req: TrackerRequest): Promise<Response> {
-  const secrets = credentialSecretsFromHeaders(req.headers);
-  const safeUrl = redactConfiguredSecrets(url, secrets);
+  const secrets = requestSecrets(url, req.headers);
+  const safeUrl = displayUrl(url, secrets);
   let res: Response;
   try {
     res = await fetchImpl(url, req);
@@ -67,11 +104,11 @@ export async function trackerFetch(fetchImpl: typeof fetch, url: string, req: Tr
 
 export async function trackerFetchJson<T>(fetchImpl: typeof fetch, url: string, req: TrackerRequest): Promise<T> {
   const res = await trackerFetch(fetchImpl, url, req);
-  const secrets = credentialSecretsFromHeaders(req.headers);
+  const secrets = requestSecrets(url, req.headers);
   try {
     return redactJsonStrings(await res.json(), secrets) as T;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new TrackerTransportError(req.method, redactConfiguredSecrets(url, secrets), redactConfiguredSecrets(`invalid JSON response: ${detail}`, secrets));
+    throw new TrackerTransportError(req.method, displayUrl(url, secrets), redactConfiguredSecrets(`invalid JSON response: ${detail}`, secrets));
   }
 }
