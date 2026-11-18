@@ -46,7 +46,7 @@
 import "./sync-stdio.js";
 import { arg, assertKnownFlags } from "./args.js";
 import { buildCoverageMatrix, CORPUS, isLiveTier, LIVE_TIERS, type LiveTier, type MatrixRow } from "../scan/calibration.js";
-import { hasPgGraphql, LOCAL_REST_URL, probeExposedSchemas, runSupabaseScan } from "../scan/supabase.js";
+import { hasPgGraphql, LOCAL_REST_URL, probeExposedSchemas, readOnlyLocalConnection, runSupabaseScan } from "../scan/supabase.js";
 import { checkExposedSchemas, checkGraphqlIntrospection, type ExtensionInfo } from "../scan/supabase-config.js";
 import type { Finding } from "../findings.js";
 
@@ -61,7 +61,8 @@ const EXTENSIONS_SQL = `select extname as name, extnamespace::regnamespace::text
 
 async function readExtensions(): Promise<ExtensionInfo[]> {
   const { default: postgres } = await import("postgres");
-  const sql = postgres(dbUrl, { max: 1, idle_timeout: 5 });
+  // GitLab #1798: this gate's own catalog read opens its session read-only too, as the scan does.
+  const sql = postgres(readOnlyLocalConnection(dbUrl), { max: 1, idle_timeout: 5 });
   try {
     return (await sql.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
   } finally {
