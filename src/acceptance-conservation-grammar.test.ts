@@ -175,12 +175,16 @@ describe("disposition lines — the one grammar that maps a criterion (#1237)", 
     expect(rem("remainders: #19")).toEqual([]);
   });
 
-  it("derives a split's remainder from the first prose reference, ignoring quoted code, and flags a split naming none", () => {
+  // GitLab #1772: the rule is no longer "the first reference". The marked or sole prose reference is the
+  // remainder, so the unterminated-backtick case below names its target with `to`; two unmarked references
+  // are refused (src/acceptance-conservation.test.ts, "which #N of a split detail is the remainder").
+  it("derives a split's remainder from the marked or sole prose reference, ignoring quoted code, and flags a split naming none", () => {
     const remainders = (detail: string) => parseBody(`ACCEPTANCE #1.1 split: ${detail}`).remainders;
     expect(remainders("#5")).toEqual([{ kind: "remainder", remainder: 5, original: 1, line: 1, venue: "the PR body" }]);
     expect(remainders("`RELAY COMPLETED (#1753)` the rest went to #9")).toMatchObject([{ remainder: 9 }]);
     expect(remainders("``double (#1)`` then #2")).toMatchObject([{ remainder: 2 }]);
-    expect(remainders("`unterminated (#3) and #4")).toMatchObject([{ remainder: 3 }]);
+    expect(remainders("`unterminated (#3) and to #4")).toMatchObject([{ remainder: 4 }]);
+    expect(remainders("`unterminated (#3) and #4")).toEqual([]);
     expect(remainders("moved elsewhere")).toEqual([]);
     expect(remainders("only `#6` quoted")).toEqual([]);
   });

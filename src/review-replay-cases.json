@@ -312,7 +312,7 @@
       ],
       "known": [],
       "citedAs": [],
-      "provenance": "6bf1d826a added REDACTOR_DECLARATION and the source-aware securityScope in !243 (the branch's first commit fe364b338 had only SENSITIVE_LINE, a narrower form of the same gap; 6bf1d826a's parent is 624fd8561, the case's base); GitLab #1934 records the gap, found by the !246 security review, whose trace names !243. Scored under the security reviewer because that is the reviewer that found it. The security profile describes redaction narrowing (src/secret-redact.ts, a local redactor), not the trigger that decides when it runs.",
+      "provenance": "6bf1d826a added REDACTOR_DECLARATION and the source-aware securityScope in !243 (the branch's first commit fe364b338 had only SENSITIVE_LINE, a narrower form of the same gap; 6bf1d826a's parent is 624fd8561, the case's base); GitLab #1934 records the gap, found by the !246 security review, whose trace names !243. Scored under the security reviewer because that is the reviewer that found it. The security profile (.claude/agents/security-reviewer.md, \"When you run\") describes the trigger and its name-based rule: a redactor is a declaration whose name contains `redact` or `scrub`. It does not describe the alias gap, that a local binding with any other name over a redaction call is invisible to that rule, so citedAs stays empty: no phrase of the profile names the gap. Checked 2026-11-18 by grepping .claude/agents/ for the head sha, the issue number, `safe(`, `trimOut` and the trigger's pattern names (no match).",
       "baseline": null
     },
     {

@@ -63,7 +63,8 @@ describe("which dispositions belong to which issue (#1237)", () => {
     expect(report.issues.every((i) => i.ok)).toBe(true);
     expect(report.parseErrors).toHaveLength(1);
     expect(report.ok).toBe(false);
-    expect(formatAcceptance(report).split("\n").at(-1)).toBe("✗ acceptance conservation FAILED — an issue would close with a criterion this PR did not account for.");
+    // 254-R2-1: every issue verdict is clean here, so the cause is the malformed line, not an unaccounted criterion.
+    expect(formatAcceptance(report).split("\n").at(-1)).toBe("✗ acceptance conservation FAILED — a disposition line is malformed or refused.");
   });
 
   it("an issue with no criteria and a too-short declared bar fails with the count, and an adequate bar passes", () => {
@@ -87,8 +88,8 @@ describe("which dispositions belong to which issue (#1237)", () => {
   it("a split that names no number is Gate 1's failure and Gate 2's disclosed no-op, counted correctly", () => {
     const l = lookupOf(rec({ number: 10, body: "## Acceptance\n- a\n- b\n- c\n" }), rec({ number: 11, body: "r" }));
     const rendered = (splits: string[]) => formatAcceptance(checkAcceptance(["Closes #10", ...splits].join("\n"), l)).split("\n")[1];
-    expect(rendered(["ACCEPTANCE #10.1 split: moved elsewhere"])).toBe("○ Gate 2 (remainder liveness, #1316): NO-OP — 1 `split` disposition(s) name no issue number, so there is no remainder whose liveness could be checked. Gate 1 fails them.");
-    expect(rendered(["ACCEPTANCE #10.1 split: moved elsewhere", "ACCEPTANCE #10.2 split: moved too"])).toContain("— 2 `split` disposition(s) name no issue number");
+    expect(rendered(["ACCEPTANCE #10.1 split: moved elsewhere"])).toBe("○ Gate 2 (remainder liveness, #1316): NO-OP — 1 `split` disposition(s) yield no remainder issue (none names one, or the rule in the error below refuses the row), so there is no remainder whose liveness could be checked. The error below fails them.");
+    expect(rendered(["ACCEPTANCE #10.1 split: moved elsewhere", "ACCEPTANCE #10.2 split: moved too"])).toContain("— 2 `split` disposition(s) yield no remainder issue");
     // A numbered split is not counted as numberless, and a bare remainder line is not a split.
     expect(rendered(["ACCEPTANCE #10.1 split: #11", "ACCEPTANCE #10.2 split: moved elsewhere"])).toBe("● Gate 2 (remainder liveness, #1316): 1 deferral reference(s) — remainder #11.");
     expect(rendered(["remainder: #11", "ACCEPTANCE #10.2 split: moved elsewhere"])).toBe("● Gate 2 (remainder liveness, #1316): 1 deferral reference(s) — remainder #11.");

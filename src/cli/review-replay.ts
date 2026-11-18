@@ -32,7 +32,7 @@ import { arg, assertKnownFlags } from "./args.js";
 import { readBugIssues, summarizeBugs } from "../escape-rate.js";
 import { signalOwnedGroup } from "../process-group-signal.js";
 import { redactConfiguredSecrets, redactJsonStrings } from "../secret-redact.js";
-import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
+import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
 
 const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--json"] as const;
 assertKnownFlags(FLAGS, process.argv.slice(2), { repeatable: ["--case"] });
@@ -82,7 +82,9 @@ function glab(path: string): unknown {
  * and --rescore then read a verdict ending in `#note_N` as an ERROR. writeFileSync's mode applies only
  * on create, so an existing file is chmodded too.
  */
-const keptCredentials = Object.entries(replayEnv(process.env)).filter(([name]) => name.startsWith("ANTHROPIC_")).map(([, value]) => value ?? "");
+const keptCredentials = keptCredentialForms(process.env);
+/** The score lines the terminal gets: `falseReports` can quote reviewer output, and the operator may tee stdout into a file with the default umask (GitLab #1937). */
+const printScores = (rows: Parameters<typeof formatScores>[0]): void => { for (const line of formatScores(rows)) console.log(redactConfiguredSecrets(line, keptCredentials)); };
 function writeOwnerOnly(path: string, text: string): void {
   writeFileSync(path, text, { mode: 0o600 });
   chmodSync(path, 0o600);
@@ -204,7 +206,7 @@ if (rescore) {
     return [row];
   });
   if (rows.length === 0) { console.error(`no <case id>.stream.jsonl for the selected cases in ${dir}`); process.exit(1); }
-  for (const line of formatScores(rows)) console.log(line);
+  printScores(rows);
   process.exit(rows.some((r) => r.score.outcome === "error") ? 1 : 0);
 }
 
@@ -237,7 +239,7 @@ if (process.argv.includes("--execute")) {
     }
   } finally { rmSync(work, { recursive: true, force: true }); }
   writeScore(join(out, "summary.json"), rows);
-  for (const line of formatScores(rows)) console.log(line);
+  printScores(rows);
   console.log(`transcripts and scores: ${out}`);
   process.exit(stopRequested || rows.some((r) => r.score.outcome === "error") ? 1 : 0);
 }

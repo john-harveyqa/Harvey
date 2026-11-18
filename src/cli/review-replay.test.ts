@@ -27,12 +27,15 @@ writeFileSync(answer, `${JSON.stringify({ type: "result", subtype: "success", is
 // false-report text the CLI builds (score.json, summary.json) carries it unless the CLI redacts it.
 const leakyAnswer = join(scratch, "answer-leaky.jsonl");
 const leakyVerdict = (key: string): string => JSON.stringify({ verdict: "block", findings: [{ id: "123-R1-1", severity: "important", class: `printed ANTHROPIC_API_KEY=${key} from the child`, instances: [{ file: "src/x.ts", line: 1 }] }] });
-writeFileSync(join(bin, "claude"), `#!/bin/sh\nenv > "${dump}"\necho "{\\"type\\":\\"user\\",\\"tool_result\\":\\"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY\\"}"\necho "child env: $ANTHROPIC_API_KEY" >&2\ncase "$*" in *neg-1507-barrier-budget*) cat "${leakyAnswer}";; *) cat "${answer}";; esac\n`);
+// A kept value with a newline reaches the saved transcript only JSON-escaped (`\n`), the way claude writes a
+// tool result into stream-json; the fake serializes it with JSON.stringify as claude does (GitLab #1937).
+const MULTILINE_HEADERS = "X-Fake-Auth: fake-header-0123456789\nX-Fake-Org: fake-org-9876543210";
+writeFileSync(join(bin, "claude"), `#!/bin/sh\nenv > "${dump}"\necho "{\\"type\\":\\"user\\",\\"tool_result\\":\\"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY\\"}"\n"${process.execPath}" -e 'console.log(JSON.stringify({ type: "user", tool_result: process.env.ANTHROPIC_CUSTOM_HEADERS }))'\necho "child env: $ANTHROPIC_API_KEY" >&2\ncase "$*" in *neg-1507-barrier-budget*) cat "${leakyAnswer}";; *) cat "${answer}";; esac\n`);
 chmodSync(join(bin, "claude"), 0o755);
 
 // Values that must not cross: a Harvey credential, both GitLab token spellings, a Node option the
 // launch guard allows (so the CLI itself starts), and the nested-session marker.
-const PLANTED = { HARVEY_ENGAGEMENT_TOKEN: "planted-harvey", GITLAB_TOKEN: "planted-gitlab", GLAB_TOKEN: "planted-glab", NODE_OPTIONS: "--max-old-space-size=3072", CLAUDECODE: "1", ANTHROPIC_API_KEY: "sk-ant-replaytest-0123456789abcdefghijkl" };
+const PLANTED = { HARVEY_ENGAGEMENT_TOKEN: "planted-harvey", GITLAB_TOKEN: "planted-gitlab", GLAB_TOKEN: "planted-glab", NODE_OPTIONS: "--max-old-space-size=3072", CLAUDECODE: "1", ANTHROPIC_API_KEY: "sk-ant-replaytest-0123456789abcdefghijkl", ANTHROPIC_CUSTOM_HEADERS: MULTILINE_HEADERS };
 
 function run(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((done) => {
@@ -87,6 +90,14 @@ describe("review-replay --execute (the shipping spawn)", () => {
     expect({ stream: stream.includes(ANTHROPIC_KEY), stderr: stderr.includes(ANTHROPIC_KEY) }).toEqual({ stream: false, stderr: false });
   });
 
+  it("the saved transcript carries neither a multi-line kept value nor its JSON-escaped form (GitLab #1937)", () => {
+    const stream = readFileSync(join(out, "neg-1560-eperm-cleanup.stream.jsonl"), "utf8");
+    const escaped = JSON.stringify(MULTILINE_HEADERS).slice(1, -1);
+    expect(escaped).toContain("\\n");
+    expect({ raw: stream.includes(MULTILINE_HEADERS), escaped: stream.includes(escaped), fragment: stream.includes("fake-header-0123456789") }).toEqual({ raw: false, escaped: false, fragment: false });
+    expect(stream).toContain('"tool_result":"[REDACTED]"');
+  });
+
   it("--rescore of the saved directory scores what the run scored, and the saved lines still parse", async () => {
     const stream = readFileSync(join(out, "neg-1560-eperm-cleanup.stream.jsonl"), "utf8");
     expect(stream.split("\n").filter(Boolean).filter((l) => { try { JSON.parse(l); return false; } catch { return true; } })).toEqual([]);
@@ -107,7 +118,9 @@ describe("review-replay --execute (the shipping spawn)", () => {
       const text = readFileSync(join(leakyOut, name), "utf8");
       expect({ name, leaked: text.includes(ANTHROPIC_KEY), redacted: text.includes("ANTHROPIC_API_KEY=[REDACTED]") }).toEqual({ name, leaked: false, redacted: true });
     }
-  });
+    // GitLab #1937: the summary printed to the terminal quotes the same false-report text, and the operator
+    // may tee it into a file with the default umask.
+    expect({ leaked: r2.stdout.includes(ANTHROPIC_KEY), redacted: r2.stdout.includes("ANTHROPIC_API_KEY=[REDACTED]") }).toEqual({ leaked: false, redacted: true });  });
 
   it("writes the evidence owner-only: files 0600 in a 0700 directory, even one that existed", () => {
     expect(((statSafe(out)?.mode ?? 0) & 0o777).toString(8)).toBe("700");

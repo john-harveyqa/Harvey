@@ -760,9 +760,126 @@ describe("Gate 2 — remainder liveness", () => {
     expect(problems(body, lookupOf(original))).toEqual([expect.stringContaining("names no remainder issue")]);
   });
 
+  // GitLab #1772: an executor's detail names the original criterion before the remainder. The first `#N` of
+  // the line is not the remainder; the gate shipped reading it and graded #1469.1 against closed #1156.
+  describe("which #N of a split detail is the remainder (GitLab #1772)", () => {
+    const remaindersOf = (body: string, ...records: ReturnType<typeof issue>[]) => checkAcceptance(body, lookupOf(...records)).remainders.map((r) => r.remainder);
+    const into1469 = issue({ number: 1469, body: "## Acceptance\n- one\n\nCarried verbatim to #1659.\n" });
+
+    it("resolves the !114 line, verbatim, to the remainder and not to the original criterion's issue", () => {
+      const body = "Closes #1469\n\nACCEPTANCE #1469.1 split: (#1156.3) carried verbatim to #1659, with evidence that no manifest or runner exists\n";
+      const closedSource = issue({ number: 1156, state: "CLOSED" });
+      expect(remaindersOf(body, into1469, closedSource, issue({ number: 1659 }))).toEqual([1659]);
+      expect(checkAcceptance(body, lookupOf(into1469, closedSource, issue({ number: 1659 }))).remainders[0]).toMatchObject({ remainder: 1659, original: 1469, ok: true });
+    });
+
+    it("fails a dead remainder written after a live number: the opposite shape, a false pass under a first-number rule", () => {
+      const body = "Closes #40\n\nACCEPTANCE #40.1 split: measured with the #1093 harness, remainder GitLab #41\n";
+      expect(problems(body, lookupOf(original, issue({ number: 1093 }), issue({ number: 41, state: "CLOSED" })))).toEqual([expect.stringContaining("#41 is CLOSED")]);
+    });
+
+    it("prefers the numbers a `to`, `into`, `as`, `in` or `remainder` marks, and treats every marked number as a remainder", () => {
+      const both = issue({ number: 40, body: "## Acceptance\n- one\n\n#1803 #1804\n" });
+      expect(remaindersOf("Closes #40\n\nACCEPTANCE #40.1 split: 1 row to #1803 and 4 to #1804 (split record: #40 note 1)\n", both, issue({ number: 1803 }), issue({ number: 1804 }))).toEqual([1803, 1804]);
+      for (const marker of ["to", "into", "as", "in", "remainder", "remainder is", "remainder:", "to GitLab", "remainder GitHub"]) {
+        const marked = issue({ number: 40, body: "## Acceptance\n- one\n\n#41\n" });
+        expect(remaindersOf(`Closes #40\n\nACCEPTANCE #40.1 split: see #99 for context, ${marker} #41\n`, marked, issue({ number: 41 })), marker).toEqual([41]);
+      }
+    });
+
+    it("never reads a criterion reference, a `from` source or the split's own issue as the remainder", () => {
+      expect(remaindersOf("Closes #40\n\nACCEPTANCE #40.1 split: (#1408.3) split from #1121 criterion 7, #40 stays open, carried to remainder #41\n", issue({ number: 40, body: "## Acceptance\n- one\n\n#41\n" }), issue({ number: 41 }))).toEqual([41]);
+    });
+
+    it("refuses two unmarked numbers with a message naming the rule, and a detail whose only numbers are not remainders", () => {
+      const two = problems("Closes #40\n\nACCEPTANCE #40.1 split: the producer half is #1166 (closed) and the rendering half is #1168 (open)\n", lookupOf(original, issue({ number: 1166 }), issue({ number: 1168 })));
+      expect(two).toEqual([expect.stringMatching(/`split` names #1166, #1168 and none follows `to`, `into`, `as`, `in` or `remainder`.*`to #N` or `remainder #N`/)]);
+      expect(checkAcceptance("Closes #40\n\nACCEPTANCE #40.1 split: the producer half is #1166 and the rendering half is #1168\n", lookupOf(original, issue({ number: 1166 }), issue({ number: 1168 }))).remainders).toEqual([]);
+      const selfOnly = problems("Closes #40\n\nACCEPTANCE #40.1 split: the effective half stays relayed on #40 and (#1156.3) is carried\n", lookupOf(original));
+      expect(selfOnly).toEqual([expect.stringContaining("only issue numbers in it are criterion references")]);
+    });
+  });
+
+  // 254-R1-2: GitLab bodies carry no closing keyword (`refs #5`), so a refused row used to be read by nobody:
+  // ok=true, noop=true and "no `split` disposition". Base checked remainder #6 on the same body and failed it.
+  describe("a refused split on a body that closes nothing (254-R1-2)", () => {
+    const refused = "ACCEPTANCE #5.1 split: #6 and #7";
+    const five = issue({ number: 5, body: "## Acceptance\n- one\n" });
+    const lookup = lookupOf(five, issue({ number: 6 }), issue({ number: 7 }));
+
+    it.each(["refs #5", "Intended close: refs #5", "no issue reference at all"])("fails a refused split with the rule's message under %j", (opening) => {
+      const report = checkAcceptance(`${opening}\n\n${refused}\n`, lookup);
+      expect(report.ok).toBe(false);
+      expect(report.noop).toBe(false);
+      expect(report.parseErrors).toEqual([expect.stringMatching(/^the PR body, line 3: ACCEPTANCE #5\.1 `split` names #6, #7 and none follows `to`.*`to #N` or `remainder #N`/)]);
+      const out = formatAcceptance(report);
+      expect(out).toContain("1 `split` disposition(s) yield no remainder issue");
+      expect(out).not.toContain("no `split` disposition");
+      expect(out).not.toContain("nothing for either gate to assert");
+      expect(out.split("\n").at(-1)).toBe("✗ acceptance conservation FAILED — a disposition line is malformed or refused, and this PR closes no issue by keyword.");
+    });
+
+    it("still checks a marked split on the same body, and a refused self-split or criterion-only row", () => {
+      expect(checkAcceptance("refs #5\n\nACCEPTANCE #5.1 split: carried to #6\n", lookup).remainders.map((r) => r.remainder)).toEqual([6]);
+      for (const detail of ["stays relayed on #5", "(#1156.3) is carried", "deferred for now"]) {
+        expect(checkAcceptance(`refs #5\n\nACCEPTANCE #5.1 split: ${detail}\n`, lookup).ok, detail).toBe(false);
+      }
+    });
+
+    it("reports a closing body's refused row once, through its issue, and not as a second parse error", () => {
+      const report = checkAcceptance(`Closes #5\n\n${refused}\n`, lookup);
+      expect(report.parseErrors).toEqual([]);
+      expect(problems(`Closes #5\n\n${refused}\n`, lookup).filter((p) => p.includes("names #6, #7"))).toHaveLength(1);
+      expect(formatAcceptance(report)).toContain("1 `split` disposition(s) yield no remainder issue");
+    });
+
+    it("counts the split rows of every venue for the Gate 2 sentence, so it never says 'no split disposition' when one exists", () => {
+      const out = formatAcceptance(checkAcceptance(`refs #5\n\nACCEPTANCE #5.1 split: moved elsewhere\nACCEPTANCE #5.2 split: also moved\n`, lookup));
+      expect(out).toContain("2 `split` disposition(s) yield no remainder issue");
+      expect(out).not.toContain("no `remainder:` line, no `follow-up:` line and no `split` disposition");
+    });
+
+    // 254-R2-1: the summary's Gate 1 cause comes from what failed, not from how many closes there are.
+    describe("the one-line summary names the cause that holds", () => {
+      const summary = (body: string, ...records: ReturnType<typeof issue>[]): string => formatAcceptance(checkAcceptance(body, lookupOf(...records))).split("\n").at(-1)!;
+      const linked = issue({ number: 5, body: "## Acceptance\n- one\n\nCarried to #6.\n" });
+      const FAILED = "✗ acceptance conservation FAILED — ";
+
+      it("(a) does not say the PR closes no issue by keyword when a closing reference was found and could not be read", () => {
+        const body = "Closes https://example.com/a/b/-/issues/5\n\nACCEPTANCE #5.1 split: #6 and #7\n";
+        const report = checkAcceptance(body, lookup);
+        expect({ closes: report.closes.length, unresolved: report.unresolvedCloses.length, parseErrors: report.parseErrors.length }).toEqual({ closes: 0, unresolved: 1, parseErrors: 1 });
+        expect(summary(body, five, issue({ number: 6 }), issue({ number: 7 }))).toBe(`${FAILED}a disposition line is malformed or refused.`);
+      });
+
+      it("(b) does not claim an unaccounted criterion when the only failure is a refused row about an issue the body does not close", () => {
+        const body = "Closes #5\n\nACCEPTANCE #5.1 split: carried to #6\nACCEPTANCE #8.1 split: #6 and #7\n";
+        const report = checkAcceptance(body, lookupOf(linked, issue({ number: 6 }), issue({ number: 7 })));
+        expect({ issuesOk: report.issues.every((i) => i.ok), parseErrors: report.parseErrors.length }).toEqual({ issuesOk: true, parseErrors: 1 });
+        expect(summary(body, linked, issue({ number: 6 }), issue({ number: 7 }))).toBe(`${FAILED}a disposition line is malformed or refused.`);
+      });
+
+      it("names both causes, joined, when a refused row and an unaccounted criterion both hold", () => {
+        const two = issue({ number: 5, body: "## Acceptance\n- one\n- two\n\nCarried to #6.\n" });
+        const body = "Closes #5\n\nACCEPTANCE #5.1 split: carried to #6\nACCEPTANCE #8.1 split: #6 and #7\n";
+        expect(summary(body, two, issue({ number: 6 }), issue({ number: 7 }))).toBe(`${FAILED}a disposition line is malformed or refused; and an issue would close with a criterion this PR did not account for.`);
+      });
+
+      it("still says 'closes no issue by keyword' when no closing reference exists at all, and 'would close' when only a criterion is missing", () => {
+        expect(summary("refs #5\n\nACCEPTANCE #5.1 split: #6 and #7\n", five, issue({ number: 6 }), issue({ number: 7 }))).toBe(`${FAILED}a disposition line is malformed or refused, and this PR closes no issue by keyword.`);
+        expect(summary("Closes #5\n", five)).toBe(`${FAILED}an issue would close with a criterion this PR did not account for.`);
+      });
+    });
+
+    it("keeps the sweep's own #1772.2 row, as written in the MR body, pointing at #1957", () => {
+      const row = "ACCEPTANCE #1772.2 split: the refusal half is met by `splitRemainders` in `src/acceptance-conservation.ts` (two unmarked numbers refused naming the rule, test `refuses two unmarked numbers with a message naming the rule`) and the rule is in `.gitlab/merge_request_templates/Default.md`; recording it in `.claude/agents/sweep-executor.md`, `.codex/agents/sweep-executor.toml` and the drift test is carried to #1957, which could not be done here because the two profiles are compared line for line and the Codex copy is outside the grant";
+      expect(parseBody(row).remainders).toEqual([expect.objectContaining({ remainder: 1957, original: 1772 })]);
+    });
+  });
+
   it("does not report a numberless split as `no split disposition` — that reads as nothing deferred", () => {
     const out = formatAcceptance(checkAcceptance("Closes #40\n\nACCEPTANCE #40.1 split: deferred for now\n", lookupOf(original)));
-    expect(out).toContain("1 `split` disposition(s) name no issue number");
+    expect(out).toContain("1 `split` disposition(s) yield no remainder issue");
     expect(out).not.toContain("no `remainder:` line, no `follow-up:` line and no `split` disposition");
   });
 

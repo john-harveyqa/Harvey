@@ -39,11 +39,29 @@ describe("parseVerdict", () => {
   it("does not duplicate a criterion that a blocking concern restates", () => {
     const issues = [{ number: 1923, criteria: [{ index: 2, verdict: "unmet", evidence: "e" }] }];
     expect(parseVerdict({ mr: 5, issues, blocking_concerns: ["#1923.2 has no failing test"] })).toHaveLength(1);
-    expect(parseVerdict({ mr: 5, issues, blocking_concerns: ["criterion 2: no failing test"] })).toHaveLength(1);
-    expect(parseVerdict({ mr: 5, issues, blocking_concerns: ["criterion 3: another matter"] })).toHaveLength(2);
+    expect(parseVerdict({ mr: 5, issues, blocking_concerns: ["#1923.3: another matter"] })).toHaveLength(2);
     const two = [...issues, { number: 1924, criteria: [{ index: 2, verdict: "unmet", evidence: "e" }] }];
     expect(parseVerdict({ mr: 5, issues: two, blocking_concerns: ["#1923.2 has no failing test"] })).toHaveLength(2);
-    expect(parseVerdict({ mr: 5, issues: two, blocking_concerns: ["criterion 2: ambiguous across issues"] })).toHaveLength(3);
+  });
+  // GitLab #1952: only the `#<issue>.<index>` form restates a criterion. The old single-issue fallback read
+  // "criterion 1" in a concern about #77 as this issue's criterion 1, and #9.1 was never posted as its own thread.
+  it("posts a criterion's own thread when a concern names another issue's criterion, or only says 'criterion N' (#1952)", () => {
+    const issues = [{ number: 9, criteria: [{ index: 1, verdict: "unmet", evidence: "e" }] }];
+    const probe = parseVerdict({ mr: 5, issues, blocking_concerns: ["MR body claims criterion 1 of #77 was measured; it was not"] });
+    expect(probe.map((f) => f.source)).toEqual(["acceptance-verifier", "acceptance-verifier"]);
+    expect(probe.map((f) => f.title)).toEqual(["MR body claims criterion 1 of #77 was measured; it was not", "Criterion #9.1 is unmet"]);
+    expect(parseVerdict({ mr: 5, issues, blocking_concerns: ["criterion 1: no failing test"] })).toHaveLength(2);
+    expect(parseVerdict({ mr: 5, issues, blocking_concerns: ["#9.1 has no failing test"] })).toHaveLength(1);
+  });
+  it("lets no verdict field act as a pattern: an index or issue number with a regex metacharacter neither throws nor over-matches (#1952)", () => {
+    const crit = (index: unknown) => ({ index, verdict: "unmet", evidence: "e" });
+    for (const index of ["(", "[", "1.", ".*", "\\", "a|b"]) {
+      expect(() => parseVerdict({ mr: 5, issues: [{ number: 9, criteria: [crit(index)] }], blocking_concerns: ["an unrelated concern"] }), String(index)).not.toThrow();
+    }
+    // `1.` as a pattern would match "#9.12": it is text, so only the literal `#9.1.` restates it.
+    expect(parseVerdict({ mr: 5, issues: [{ number: 9, criteria: [crit("1.")] }], blocking_concerns: ["#9.12 is unrelated"] })).toHaveLength(2);
+    expect(parseVerdict({ mr: 5, issues: [{ number: 9, criteria: [crit("1.")] }], blocking_concerns: ["#9.1. restated"] })).toHaveLength(1);
+    expect(parseVerdict({ mr: 5, issues: [{ number: "9.*", criteria: [crit(1)] }], blocking_concerns: ["#9.1 is a different issue's criterion"] })).toHaveLength(2);
   });
   it("matches a restating #issue.index as a whole token: #1923.12 does not restate criterion 1, #11923.2 does not restate #1923.2 (251-R1-1)", () => {
     const crit = (index: number) => ({ index, verdict: "unmet", evidence: "e" });

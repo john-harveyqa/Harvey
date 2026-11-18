@@ -517,22 +517,44 @@ export function parseBody(prBody: string, repo?: string, venue: string = PR_BODY
   });
 
   for (const d of dispositions.filter((x) => x.disposition === "split")) {
-    const target = splitRemainderNumber(d.detail);
-    if (target !== undefined) remainders.push({ kind: "remainder", remainder: target, original: d.issue, line: d.line, venue });
+    for (const target of splitRemainders(d.detail, d.issue).numbers) remainders.push({ kind: "remainder", remainder: target, original: d.issue, line: d.line, venue });
   }
 
   const byRef = new Map(closes.map((c) => [`${c.repo?.toLowerCase() ?? ""}#${c.number}`, c]));
   return { closes: [...byRef.values()], unresolvedCloses, dispositions, noCriteria, remainders, parseErrors };
 }
 
-function splitRemainderNumber(detail: string): number | undefined {
+// GitLab #1772: a `split` detail names the original criterion too ("(#1156.3) carried verbatim to #1659"),
+// so its first `#N` is not the remainder. The remainder is read by these rules, and a detail they leave
+// open is refused rather than guessed:
+//   - `#N.m` is a criterion reference, and `from #N` names a source, so neither is a remainder; nor is
+//     the split's own issue (a split to itself defers nothing: that is `relayed`).
+//   - A `#N` right after `to`, `into`, `as`, `in` or `remainder` (optionally `GitLab`/`GitHub`/`issue`/`refs`
+//     between) is a MARKED remainder. When any is marked, every marked number is a remainder (a split into
+//     several issues names each) and unmarked ones are mentions.
+//   - With none marked, a single remaining number is the remainder; two or more are ambiguous and refused.
+const REMAINDER_MARKER = /\b(?:to|into|as|in|remainders?(?:\s+(?:is|are|issue))?)\s*:?\s*(?:(?:GitLab|GitHub|issue|refs?)\s+)*$/i;
+const SOURCE_MARKER = /\bfrom\s*(?:(?:GitLab|GitHub|issue)\s+)*$/i;
+
+function splitRemainders(detail: string, own: number): { numbers: number[]; problem?: string } {
   // Inline code is quotation just as a fenced block is. In particular, a quoted gate receipt such
-  // as `RELAY COMPLETED (#1753)` describes an old rule; it does not name the split target. Keep the
-  // first prose reference after removing complete backtick spans. An unmatched backtick removes
-  // nothing rather than hiding the rest of the disposition from the gate.
+  // as `RELAY COMPLETED (#1753)` describes an old rule; it does not name the split target. Complete
+  // backtick spans are removed; an unmatched backtick removes nothing rather than hiding the rest
+  // of the disposition from the gate.
   const assertion = detail.replace(/(`+)([\s\S]*?)\1/g, "");
-  const target = /#(\d+)/.exec(assertion);
-  return target ? Number(target[1]) : undefined;
+  const candidates = new Map<number, boolean>();
+  for (const m of assertion.matchAll(/#(\d+)(?!\d|\.\d)/g)) {
+    const number = Number(m[1]);
+    const before = assertion.slice(0, m.index);
+    if (number === own || SOURCE_MARKER.test(before)) continue;
+    candidates.set(number, (candidates.get(number) ?? false) || REMAINDER_MARKER.test(before));
+  }
+  if (!/#\d/.test(assertion)) return { numbers: [], problem: "`split` names no remainder issue — a split with no live remainder is a deletion (#1316)" };
+  if (candidates.size === 0) return { numbers: [], problem: "`split` names no remainder issue: the only issue numbers in it are criterion references (`#N.m`), the original itself or a source (`from #N`). Name the remainder as `to #N` or `remainder #N` — a split with no live remainder is a deletion (#1316)" };
+  const marked = [...candidates].filter(([, isMarked]) => isMarked).map(([number]) => number);
+  if (marked.length > 0) return { numbers: marked };
+  if (candidates.size === 1) return { numbers: [...candidates.keys()] };
+  return { numbers: [], problem: `\`split\` names ${[...candidates.keys()].map((n) => `#${n}`).join(", ")} and none follows \`to\`, \`into\`, \`as\`, \`in\` or \`remainder\`, so the gate cannot tell the remainder from a mention. Write \`to #N\` or \`remainder #N\` for the live one (GitLab #1772)` };
 }
 
 /**
@@ -826,6 +848,8 @@ interface AcceptanceReport {
   issues: IssueVerdict[];
   remainders: RemainderVerdict[];
   parseErrors: string[];
+  /** `split` dispositions, read from every venue, that yield no remainder issue: none names one, or the rule refuses the row. */
+  splitsWithoutRemainder: number;
   /** True when the PR carries no closing keyword, no remainder and no follow-up — the gate's green no-op. */
   noop: boolean;
   ok: boolean;
@@ -967,8 +991,9 @@ function checkIssue(target: ClosingRef, parsed: ParsedBody, lookup: IssueLookup,
         verdict.problems.push(`the evidence was TRUNCATED AT A LINE BREAK — ${d.venue}, line ${d.line} is read to its end and line ${d.line + 1} ("${d.wrappedInto.slice(0, 70)}") is NOT joined to it. Put the whole disposition on one line`);
       }
     }
-    if (d.disposition === "split" && splitRemainderNumber(d.detail) === undefined) {
-      verdict.problems.push("`split` names no remainder issue — a split with no live remainder is a deletion (#1316)");
+    if (d.disposition === "split") {
+      const { problem } = splitRemainders(d.detail, issue);
+      if (problem) verdict.problems.push(problem);
     }
     if (d.disposition === "relayed") {
       // The question has to be ON THE ISSUE, not in the PR body: a PR body is archived at merge and
@@ -1056,11 +1081,22 @@ export function checkAcceptance(prBody: string, lookup: IssueLookup, repo?: stri
   const venuesContributing = [...new Set([...parsed.dispositions, ...parsed.noCriteria, ...parsed.remainders].map((x) => x.venue))];
   // An unresolvable closing reference keeps the run OUT of the green no-op: a body carrying one is
   // not a body carrying nothing, and the no-op's early return would swallow its disclosure row.
-  const noop = closes.length === 0 && parsed.remainders.length === 0 && parsed.unresolvedCloses.length === 0;
+  // GitLab #1772, 254-R1-2: a refused `split` row is reported wherever it is read. checkIssue words it for an
+  // issue the body closes; GitLab bodies carry no closing keyword, so every other row gets the same message as
+  // a parse error, and a body that carries one is not a no-op.
+  const closedHere = new Set(closes.filter((c) => c.repo === undefined).map((c) => c.number));
+  let splitsWithoutRemainder = 0;
+  for (const d of parsed.dispositions) {
+    if (d.disposition !== "split") continue;
+    const { numbers, problem } = splitRemainders(d.detail, d.issue);
+    if (numbers.length === 0) splitsWithoutRemainder++;
+    if (problem && !closedHere.has(d.issue)) parsed.parseErrors.push(`${d.venue}, line ${d.line}: ACCEPTANCE #${d.issue}.${d.index} ${problem}`);
+  }
+  const noop = closes.length === 0 && parsed.remainders.length === 0 && parsed.unresolvedCloses.length === 0 && parsed.parseErrors.length === 0;
   const issues = closes.map((c) => checkIssue(c, parsed, lookup, world));
   const remainders = parsed.remainders.map((r) => checkRemainder(r, lookup, closes));
   const ok = parsed.parseErrors.length === 0 && issues.every((i) => i.ok) && remainders.every((r) => r.ok);
-  return { closes, unresolvedCloses: parsed.unresolvedCloses, evidenceVerified: world !== undefined, venuesContributing, issues, remainders, parseErrors: parsed.parseErrors, noop, ok };
+  return { closes, unresolvedCloses: parsed.unresolvedCloses, evidenceVerified: world !== undefined, venuesContributing, issues, remainders, parseErrors: parsed.parseErrors, splitsWithoutRemainder, noop, ok };
 }
 
 export function formatAcceptance(report: AcceptanceReport): string {
@@ -1069,11 +1105,12 @@ export function formatAcceptance(report: AcceptanceReport): string {
   // the scoping has to live here, and a green no-op has to say WHY it was a no-op. An unexplained
   // green is indistinguishable from a check that did nothing because it was broken.
   const gate1Refs = report.closes.map((c) => c.ref);
-  // A `split` that names no issue number produces no remainder REFERENCE, so it must not be
-  // reported as "no split disposition" — that reads as nothing deferred when something was.
-  const numberlessSplits = report.issues.flatMap((i) => i.criteria).filter((c) => c.disposition === "split").length - report.remainders.filter((r) => r.original !== undefined).length;
+  // A `split` that yields no remainder REFERENCE (it names no issue number, or the rule refuses its numbers)
+  // must not be reported as "no split disposition" — that reads as nothing deferred when something was. Counted
+  // from the parsed dispositions of every venue, not from the closed issues' criteria alone.
+  const numberlessSplits = report.splitsWithoutRemainder;
   const gate2Noop = numberlessSplits > 0
-    ? `○ Gate 2 (remainder liveness, #1316): NO-OP — ${numberlessSplits} \`split\` disposition(s) name no issue number, so there is no remainder whose liveness could be checked. Gate 1 fails them.`
+    ? `○ Gate 2 (remainder liveness, #1316): NO-OP — ${numberlessSplits} \`split\` disposition(s) yield no remainder issue (none names one, or the rule in the error below refuses the row), so there is no remainder whose liveness could be checked. The error below fails them.`
     : "○ Gate 2 (remainder liveness, #1316): NO-OP — no `remainder:` line, no `follow-up:` line and no `split` disposition, so nothing is deferred to another issue.";
   // "no closing keyword" would be FALSE when one was found and could not be read. A green with the
   // wrong reason attached is the unexplained green wearing a sentence.
@@ -1152,13 +1189,19 @@ export function formatAcceptance(report: AcceptanceReport): string {
 
   // The verdict names WHICH gate failed. A dead remainder reported as "a criterion this PR did not
   // account for" sends the reader to the wrong half of the gate.
-  const gate1Failed = report.parseErrors.length > 0 || report.issues.some((i) => !i.ok);
+  // 254-R2-1: Gate 1's cause is read from what failed, not from how many closes there are. A parse error names a
+  // malformed or refused line, and says "closes no issue by keyword" only when no closing reference was found
+  // OR unreadable (gate1Head above); an unaccounted criterion is claimed only when an issue verdict failed.
+  const gate1Causes = [
+    report.parseErrors.length > 0 ? `a disposition line is malformed or refused${report.closes.length === 0 && report.unresolvedCloses.length === 0 ? ", and this PR closes no issue by keyword" : ""}` : "",
+    report.issues.some((i) => !i.ok) ? "an issue would close with a criterion this PR did not account for" : "",
+  ];
   const gate2Failed = report.remainders.some((r) => !r.ok);
   out.push("");
   out.push(report.ok
     ? "✓ every acceptance bullet of every issue this PR closes is mapped, and every remainder is live."
     : `✗ acceptance conservation FAILED — ${[
-        gate1Failed ? "an issue would close with a criterion this PR did not account for" : "",
+        ...gate1Causes,
         gate2Failed ? "a deferral points at an issue that is closed or does not exist, which is indistinguishable in outcome from not deferring at all" : "",
       ].filter(Boolean).join("; and ")}.`);
   return out.join("\n");

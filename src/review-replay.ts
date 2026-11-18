@@ -156,6 +156,17 @@ export function replayEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...Object.fromEntries(Object.entries(env).filter(([name, value]) => keep.test(name) && value !== undefined)), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" };
 }
 
+/**
+ * The values the reviewer's own environment keeps (its `ANTHROPIC_*`), each with the form it takes inside
+ * a JSON string: the stream-json transcript holds tool output as JSON text, so a value with a newline,
+ * quote or backslash appears there only escaped (`\n`) and an exact match of the raw value misses it
+ * (GitLab #1937). Redacting both forms covers the transcript and the parsed strings of a score.
+ */
+export function keptCredentialForms(env: NodeJS.ProcessEnv): string[] {
+  const values = Object.entries(replayEnv(env)).filter(([name, value]) => name.startsWith("ANTHROPIC_") && value);
+  return [...new Set(values.flatMap(([, value]) => [value!, JSON.stringify(value).slice(1, -1)]))];
+}
+
 const CRITERION_VERDICTS = ["met", "partial", "relayed", "unmet"];
 const REVIEW_VERDICTS = ["block", "clean", "round-cap"];
 

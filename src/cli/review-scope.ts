@@ -1,11 +1,11 @@
 import "./sync-stdio.js";
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readNamesSafe, statSafe } from "../fs-walk.js";
+import { statSafe } from "../fs-walk.js";
 import { isFocusedLocalVerificationPath } from "../local-verify.js";
-import { blobId, parseUnifiedDiff, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type Binding, type FileDiff, type Git, type Review, type Tier, type TreeReader } from "../review-scope.js";
+import { importClosure, parseUnifiedDiff, reviewBinding, riskTier, securityGuardPaths, securityScope, tierInputs, type Binding, type FileDiff, type Git, type Review, type Tier, type TreeReader } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
@@ -14,7 +14,13 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     Run from a checkout of the MR's head. Prints JSON `{ tier, reviews, operatorSignoff, paths, securityPass, matches }`:
 //     the tier, the reviews it takes, each changed path's tier and reason, and the security trigger.
 //     Also `operatorSignoff` (required or not-required) and the paths that require it. Exit 0 whatever
-//     the tier: the answer is the JSON.
+//     the tier: the answer is the JSON. Every input (the spawn policy, CLAUDE.md, the guards, the renderer
+//     and each changed file) is read from this checkout's HEAD commit, never from its working tree, and
+//     HEAD must be the diff's head (GitLab #1939). `--repo <dir>` answers for another checkout, as in gate.
+//     When the tool answers for the repository it runs from (no --repo, or one naming it), the rule code it
+//     is running (this file and what it imports, found from the imports) must equal HEAD's: an edited, staged
+//     or untracked copy exits 1 naming the files (254-R1-1), in tier mode and in gate. With --repo naming
+//     another checkout that comparison is not made, and the JSON's `ruleCode` says so.
 //
 //   tools/harvey-tsx src/cli/review-scope.ts gate --head <sha> --closes <iid>[,<iid>]|none [--main <ref>] [--repo <dir>] [--verdict <file>]...
 //     The check before merge, and the record for the sweep ledger. It computes the MR's diff itself
@@ -30,13 +36,15 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //
 //   tools/harvey-tsx src/cli/review-scope.ts history [--merges <n>] [--main <ref>]
 //     The tier and security trigger of each of the last n (default 30) first-parent merges of --main,
-//     each computed from that merge's own tree, and the review agents each rule would have run.
+//     each computed from that merge's own tree, and the review agents each rule would have run. Each row's
+//     `securityTriggerInformational` is the security trigger the prose rule uses: when the tier rule decides
+//     (a Low Markdown merge can still print true), the tier is the answer and this field is context only.
 //
 // `--list` prints the fixed guard paths. Exit 1 when stdin is empty (a base equal to the head, or a
 // pipe that failed) or a changed file in this checkout is not the diff's head version: neither may
 // read as "no review needed". Exit 2 on an argument the mode does not read.
 const MODES = ["tier", "gate", "history"] as const;
-const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list"], gate: ["--head", "--main", "--verdict", "--repo", "--closes"], history: ["--merges", "--main"] };
+const MODE_FLAGS: Readonly<Record<(typeof MODES)[number], readonly string[]>> = { tier: ["--list", "--repo"], gate: ["--head", "--main", "--verdict", "--repo", "--closes"], history: ["--merges", "--main"] };
 const ALL_FLAGS = [...new Set(Object.values(MODE_FLAGS).flat())];
 assertKnownFlags(ALL_FLAGS, undefined, { positionals: 1, repeatable: ["--verdict"] });
 const mode = positionalArgs(ALL_FLAGS)[0] ?? "tier";
@@ -69,36 +77,59 @@ const agentCount = (reviews: readonly Review[]): number => reviews.filter((r) =>
 // The defect and security reviews run side by side; the acceptance verifier runs after them.
 const peakAgents = (reviews: readonly Review[]): number => Math.max(reviews.filter((r) => r === "defect" || r === "security").length, reviews.includes("acceptance") ? 1 : 0);
 
-/** Tier and security trigger for a diff, read against this checkout after checking it is the diff's head. */
+/**
+ * Git queries of --repo, by default this checkout. Tests gate and tier a fixture repository they build.
+ * !246 review 246-S3-1: a directory inside a repository answers git with the outer repository, and its own
+ * files would never be read; only a repository's top is accepted rather than answering for the wrong tree.
+ */
+function repositoryGit(): { repoGit: Git; ruleCode: string } {
+  const root = resolve(arg("--repo") ?? ROOT);
+  if (!statSafe(root)?.isDirectory()) usage(`--repo is not a directory: ${root}`);
+  const repoGit = gitIn(root);
+  const top = repoGit(["rev-parse", "--show-toplevel"])?.trim();
+  if (!top || realpathSync(top) !== realpathSync(root)) throw new Error(`review-scope: --repo ${root} is not the top of its repository (${top ?? "no repository"}); use the repository's root`);
+  return { repoGit, ruleCode: realpathSync(root) === realpathSync(ROOT) ? ownRuleCodeMatchesHead() : `not checked: this tool runs from ${resolve(ROOT)}, not from ${root}` };
+}
+
+/**
+ * 254-R1-1: the tool answers with the rule code that is on disk, so when it answers for the repository it runs
+ * from, that code must be the commit it reports on: an edited `src/review-scope.ts` (or anything it imports) can
+ * lower a tier. The files are this CLI plus its import closure, read from the working tree, so a new import is
+ * covered the day it lands. Modified, staged and untracked files all count; the answer is refused, not
+ * annotated. With `--repo` naming another checkout the running code is not that repository's code at all: the
+ * answer is this tool's rules applied to that repository's committed data, and `ruleCode` in the output says so
+ * instead of vouching for code nobody compared.
+ */
+function ownRuleCodeMatchesHead(): string {
+  const entry = relative(ROOT, fileURLToPath(import.meta.url));
+  const files = importClosure(entry, (path) => {
+    try {
+      return readFileSync(resolve(ROOT, path), "utf8");
+    } catch {
+      return undefined;
+    }
+  });
+  const status = git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=all", "--", ...files]);
+  if (status === undefined) throw new Error("review-scope: git status of the tool's own rule code failed, so it is not known to match HEAD");
+  const edited = status.split("\n").filter(Boolean).map((line) => line.slice(3));
+  if (edited.length > 0) throw new Error(`review-scope: the rule code this tool runs is not HEAD's; differing: ${edited.join(", ")}. An edited copy can rate an MR lower than the committed rules do. Commit or restore it, or run the tool from a clean checkout of the code you mean to run and name the checkout to answer for with --repo.`);
+  return `this repository's rule code (${files.length} files) matches HEAD`;
+}
+
+/**
+ * Tier and security trigger for a diff piped in, with every input read from the repository's HEAD commit
+ * (GitLab #1939), as the gate reads them from its head: an edited working tree changes nothing. HEAD must be
+ * the diff's head, checked per changed file against the post-image blob id the diff's `index` line names.
+ */
 function checkoutAnswer(diff: string) {
   if (!diff.trim()) throw new Error("review-scope: empty diff on stdin; pipe `git diff --text --no-ext-diff --no-textconv --unified=0 <base>...<head>` into it");
   const files = parseUnifiedDiff(diff);
-  const sources = new Map<FileDiff, string>();
-  const notHead: string[] = [];
-  for (const file of files) {
-    if (!file.postImage || file.symlink) continue;
-    let bytes: Buffer;
-    try {
-      bytes = readFileSync(join(ROOT, file.path));
-    } catch {
-      notHead.push(`${file.path} (missing)`);
-      continue;
-    }
-    if (blobId(bytes).startsWith(file.postImage)) sources.set(file, bytes.toString("utf8"));
-    else notHead.push(file.path);
-  }
+  const { repoGit, ruleCode } = repositoryGit();
+  const head = repoGit(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
+  if (!head) throw new Error("review-scope: this checkout has no readable HEAD commit to read the tier inputs from");
+  const notHead = files.filter((file) => file.postImage && !file.symlink && !(repoGit(["rev-parse", "--verify", `${head}:${file.path}`])?.trim() ?? "").startsWith(file.postImage)).map((file) => file.path);
   if (notHead.length > 0) throw new Error(`review-scope: this checkout is not the diff's head; differing: ${notHead.join(", ")}. Run it from a checkout of the MR's head sha.`);
-  const reader: TreeReader = {
-    read: (path) => {
-      try {
-        return readFileSync(join(ROOT, path), "utf8");
-      } catch {
-        return undefined;
-      }
-    },
-    list: (dir) => readNamesSafe(join(ROOT, dir)),
-  };
-  return answer(files, reader, (file) => sources.get(file));
+  return { ...commitAnswer(diff, repoGit, head), ruleCode };
 }
 
 /** Read files of one commit, not of a working tree that may differ from it. */
@@ -117,7 +148,7 @@ function commitAnswer(diff: string, gitFn: Git, sha: string) {
 
 function answer(files: FileDiff[], reader: TreeReader, headSource: (file: FileDiff) => string | undefined) {
   const inputs = tierInputs(reader);
-  const matches = securityScope(files, inputs.spawnPolicyPaths, headSource);
+  const matches = securityScope(files, inputs.spawnPolicyPaths, headSource, inputs);
   return { ...riskTier(files, inputs, headSource, isFocusedLocalVerificationPath), securityPass: matches.length > 0, matches };
 }
 
@@ -137,14 +168,7 @@ function gate() {
   const closesArg = arg("--closes") ?? usage("gate needs --closes <iid>[,<iid>...] or --closes none (does this MR close an issue?)");
   if (closesArg !== "none" && !/^[1-9]\d*(?:,[1-9]\d*)*$/.test(closesArg)) usage(`--closes must be none or comma-separated issue iids, not "${closesArg}"`);
   const closes = closesArg === "none" ? [] : closesArg.split(",").map(Number);
-  // --repo: the checkout to gate, by default this one. Tests gate a fixture repository they build.
-  const root = resolve(arg("--repo") ?? ROOT);
-  if (!statSafe(root)?.isDirectory()) usage(`--repo is not a directory: ${root}`);
-  const repoGit = gitIn(root);
-  // !246 review 246-S3-1: a directory inside a repository answers git with the outer repository, and
-  // its own files would never be read; refuse it rather than gate the wrong tree.
-  const top = repoGit(["rev-parse", "--show-toplevel"])?.trim();
-  if (!top || realpathSync(top) !== realpathSync(root)) throw new Error(`review-scope: --repo ${root} is not the top of its repository (${top ?? "no repository"}); gate the repository's root`);
+  const { repoGit, ruleCode } = repositoryGit();
   const checkout = repoGit(["rev-parse", "--verify", "HEAD^{commit}"])?.trim();
   if (checkout !== head) throw new Error(`review-scope: this checkout is at ${checkout ?? "an unreadable HEAD"}, not --head ${head}`);
   // !246 review 246-R1-1: the gate computes the MR's full diff itself. A caller's pathspec-narrowed or
@@ -174,7 +198,7 @@ function gate() {
   });
   const required: Review[] = closes.length > 0 && !result.reviews.includes("acceptance") ? [...result.reviews.filter((r) => r !== "operator"), "acceptance", ...result.reviews.filter((r) => r === "operator")] : result.reviews;
   const missing = required.filter((review) => !reviews.some((r) => r.pass === review && r.binding !== "stale"));
-  console.log(JSON.stringify({ head_sha: head, closes, tier: result.tier, reviews_required: required, operatorSignoff: result.operatorSignoff, operatorSignoffReasons: result.operatorSignoffReasons, reviews, missing, ok: missing.length === 0, paths: result.paths, securityPass: result.securityPass, matches: result.matches }, null, 2));
+  console.log(JSON.stringify({ head_sha: head, closes, tier: result.tier, reviews_required: required, operatorSignoff: result.operatorSignoff, operatorSignoffReasons: result.operatorSignoffReasons, reviews, missing, ok: missing.length === 0, paths: result.paths, securityPass: result.securityPass, matches: result.matches, ruleCode }, null, 2));
   if (missing.length > 0) process.exitCode = 1;
 }
 
@@ -190,17 +214,17 @@ function history() {
     const diff = git([...DIFF, `${merge}^1`, merge]);
     if (diff === undefined) throw new Error(`review-scope: git diff of ${merge} failed`);
     const result = commitAnswer(diff, git, merge);
-    return { merge, subject, tier: result.tier, reviews: result.reviews, operatorSignoff: result.operatorSignoff, securityPass: result.securityPass, reasons: result.paths.filter((p) => p.tier === result.tier).map((p) => `${p.path}: ${p.reason}`) };
+    return { merge, subject, tier: result.tier, reviews: result.reviews, operatorSignoff: result.operatorSignoff, securityTriggerInformational: result.securityPass, reasons: result.paths.filter((p) => p.tier === result.tier).map((p) => `${p.path}: ${p.reason}`) };
   });
   const tiers: Record<Tier, number> = { low: 0, medium: 0, high: 0 };
   rows.forEach((row) => tiers[row.tier]++);
   // The rule GitLab #1920 left in CLAUDE.md: the acceptance verifier on every MR, defect and security when the trigger fires.
-  const triggerRule = (row: (typeof rows)[number]): Review[] => (row.securityPass ? ["defect", "security", "acceptance"] : ["acceptance"]);
+  const triggerRule = (row: (typeof rows)[number]): Review[] => (row.securityTriggerInformational ? ["defect", "security", "acceptance"] : ["acceptance"]);
   const summary = {
     merges: rows.length,
     main,
     tiers,
-    securityPass: rows.filter((r) => r.securityPass).length,
+    securityTriggerInformational: rows.filter((r) => r.securityTriggerInformational).length,
     reviewAgents: { securityTriggerRule: rows.reduce((n, r) => n + agentCount(triggerRule(r)), 0), tierRule: rows.reduce((n, r) => n + agentCount(r.reviews), 0) },
     peakConcurrentAgentsPerMr: { securityTriggerRule: Math.max(0, ...rows.map((r) => peakAgents(triggerRule(r)))), tierRule: Math.max(0, ...rows.map((r) => peakAgents(r.reviews))) },
     operatorSignOffs: rows.filter((r) => r.reviews.includes("operator")).length,

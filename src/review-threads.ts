@@ -62,8 +62,12 @@ export function parseVerdict(raw: unknown): ReviewFinding[] {
     for (const crit of Array.isArray(issue.criteria) ? (issue.criteria as Record<string, unknown>[]) : []) {
       if (crit.verdict !== "partial" && crit.verdict !== "unmet") continue;
       const label = `#${str(issue.number)}.${str(crit.index)}`;
-      const restated = (t: string): boolean => new RegExp(`(?<!\\d)${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`).test(t) || (issues.length === 1 && new RegExp(`\\bcriteri(?:on|a)\\s+#?${str(crit.index)}(?!\\d)`, "i").test(t));
-      if (concerns.some(restated)) continue;
+      // GitLab #1952: a concern restates a criterion only by naming it `#<issue>.<index>`, the form the
+      // acceptance-verifier profile prescribes. "criterion 1" alone names no issue, so a concern about
+      // another issue's criterion 1 would swallow this one's thread. Every verdict field that reaches the
+      // pattern is escaped.
+      const restated = new RegExp(`(?<!\\d)${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`);
+      if (concerns.some((t) => restated.test(t))) continue;
       const title = `Criterion ${label} is ${str(crit.verdict)}`;
       const body = `**${title}**\n\n${crit.text ? `Criterion: ${str(crit.text)}\n` : ""}Evidence: ${str(crit.evidence)}`;
       out.push({ id: `${mr}-C-${hash8(label)}`, source: "acceptance-verifier", title, body });
