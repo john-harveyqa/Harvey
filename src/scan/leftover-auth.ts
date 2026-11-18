@@ -57,10 +57,12 @@ const THROWING_GUARD_METHOD = /^(?:assert|require|ensure|enforce|authorize)(?:au
 const SIDE_EFFECT = /\.\s*(?:insert|update|delete|upsert|rpc|remove|destroy|create|save|exec|execute|query|publish|enqueue|add|set|write|fetch|post|put|patch)\w*\s*\(|\bfetch\s*\(/i;
 const HTTP_METHOD = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/;
 
-// MEASURED 2026-11-18 over the 17 local targets (targets/calibration, Langfuse @ 0ca8994 and the 15
-// pinned corpus checkouts): the only service-call guards were Langfuse's seven admin routes, whose
-// `AdminApiAuthService` is imported from `@/src/ee/features/admin-api/server`, a barrel that re-exports
-// it from `.../adminApiAuth`. The module word, not the method word, is what corroborates it.
+// MEASURED 2026-11-18 over the 16 real local targets (Langfuse @ 0ca8994 and the 15 pinned corpus
+// checkouts in ~/.cache/harvey-corpus-mirror): the only guard-shaped service calls in any route file
+// were Langfuse's seven web/src/pages/api/admin routes. Each imports `AdminApiAuthService` from
+// `@/src/ee/features/admin-api/server`, a barrel that re-exports it from `.../adminApiAuth`, so the
+// module word, not the method word, corroborates all seven and they stay cleared (0 flagged before
+// and after); without the re-export lookup all seven would be flagged.
 const AUTH_MODULE_WORD = new Set(["auth", "authn", "authz", "authentication", "authorization", "authorize", "session", "sessions", "guard", "guards", "rbac", "acl", "iam"]);
 const MAX_REEXPORT_HOPS = 3;
 const MAX_MODULE_VISITS = 32;
@@ -348,7 +350,7 @@ function serviceGuardGap(path: string, content: string, authModule: AuthModuleCh
     const who = handlers.length > 1 ? `${h.name} ` : "";
     if (result.problem !== undefined) return `${who}${result.problem}`;
     const nested = nestedGuardName(h.fn);
-    if (nested !== undefined) return `${who}${nested} sits inside a conditional branch or a nested function, which does not cover the whole handler`;
+    if (nested !== undefined) return `${who}${nested} appears, but not as a top-level check whose denial ends the handler before any write (its answer is ignored, it runs after a write, a catch swallows it, or it sits in a branch or nested function)`;
     if (handlers.length > 1 && handlers.some((other) => other !== h && nestedGuardName(other.fn) !== undefined)) return `${h.name} has no auth guard of its own; a guard in another handler of this file does not cover it`;
     return "";
   }

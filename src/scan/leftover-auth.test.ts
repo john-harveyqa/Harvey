@@ -461,7 +461,7 @@ describe("leftover-auth service-call guard corroboration (GitLab #1805)", () => 
     ]) {
       expect(row(AUTH + H(body)), body).toBeDefined();
     }
-    expect(row(AUTH + H(`if (req.method === "GET") { if (!AdminApiAuthService.handleAdminAuth(req, res)) return; }\n${WRITE}`))?.evidence).toContain("sits inside a conditional branch or a nested function");
+    expect(row(AUTH + H(`if (req.method === "GET") { if (!AdminApiAuthService.handleAdminAuth(req, res)) return; }\n${WRITE}`))?.evidence).toContain("appears, but not as a top-level check whose denial ends the handler before any write");
   });
 
   // Twins: a real guard imported from an authentication module, taking the handler's own request.
