@@ -44,6 +44,15 @@ interface ScanScope {
   // Set when git refused to answer (e.g. dubious ownership): the scope fell back to the working
   // tree, so untracked files may be in it. Callers that emit findings must disclose it (#1663).
   gitRefusal?: string;
+  // GitLab #1829: links the scratch copy cannot hold (one that resolves outside the target, or a
+  // directory link that loops). The copy omits them, so nothing downstream can see them: they travel
+  // with the scope and the configuration phase names them in M1-ALIAS-00.
+  unassessedAliases: readonly UnassessedAlias[];
+}
+
+export interface UnassessedAlias {
+  path: string;
+  reason: string;
 }
 
 // "Not a repository" is an answer. Any other git failure is a refusal: the scan still completes,
@@ -82,7 +91,8 @@ export function resolveScanScope(dir: string): ScanScope {
     rmSync(scratch, { recursive: true, force: true });
     throw error;
   }
-  return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
+  const unassessedAliases = inventory.unresolvedConfigurations.filter((gap) => gap.kind === "source-alias").map(({ path, reason }) => ({ path, reason }));
+  return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
 }
 
 export interface VerifiedScanScopePolicy {

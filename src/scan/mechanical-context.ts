@@ -31,6 +31,7 @@ import { collectWorkspaceManifests } from "../workspaces.js";
 import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
 import { detectTargetFramework, type TargetFramework } from "./framework-detect.js";
+import type { UnassessedAlias } from "./scan-scope.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
 
 const WALK_SOURCE = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
@@ -169,6 +170,8 @@ export class MechanicalScanContext {
   readonly paths: readonly string[];
   /** Regular files present in the target whose path the identity contract refuses (target-path-identity.ts). */
   readonly unadmittedPaths: readonly string[];
+  /** Links the scan scope could not copy (outside the target, or a directory loop), named by M1-ALIAS-00 (#1829). */
+  readonly unassessedAliases: readonly UnassessedAlias[];
   readonly pathAliases: ReturnType<typeof collectPathAliases>;
 
   readonly #metrics: MutableMetrics;
@@ -179,7 +182,7 @@ export class MechanicalScanContext {
   readonly #parsedPaths = new Set<string>();
   #disposed = false;
 
-  constructor(root: string) {
+  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[] } = {}) {
     const started = performance.now();
     const present = readRecursiveSafe(root);
     // Admission enforces the same identity contract phase evidence validates (GitLab #1373). A
@@ -187,6 +190,7 @@ export class MechanicalScanContext {
     const paths = present.filter((path) => !targetPathIdentityProblem(path));
     this.paths = Object.freeze([...paths]);
     this.unadmittedPaths = Object.freeze(present.filter((path) => targetPathIdentityProblem(path) && statSafe(join(root, path))?.isFile()));
+    this.unassessedAliases = Object.freeze((options.unassessedAliases ?? []).map((alias) => Object.freeze({ ...alias })));
     const inventory: SourceInput[] = [];
     const identityInputs: SourceInput[] = [];
     const unreadClassBearing: string[] = [];

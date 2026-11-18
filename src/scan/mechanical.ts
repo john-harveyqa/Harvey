@@ -173,10 +173,10 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
   // hard exclude list for a non-git target (zip export). Every filesystem-walking tool below
   // gets the scoped copy; only the git-history secret pass needs the real `dir` (it clones
   // the actual .git, which the scoped copy doesn't have).
-  const { scanDir, cleanup, gitRefusal } = resolveScanScope(dir);
+  const { scanDir, cleanup, gitRefusal, unassessedAliases } = resolveScanScope(dir);
   let ownedContext: MechanicalScanContext | undefined;
   try {
-    ownedContext = new MechanicalScanContext(scanDir);
+    ownedContext = new MechanicalScanContext(scanDir, { unassessedAliases });
     const context = ownedContext;
     const population = (paths: readonly string[]) => {
       const canonical = [...new Set(paths.map((path) => path.split(sep).join("/")))].sort();
