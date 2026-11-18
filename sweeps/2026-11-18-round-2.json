@@ -2,8 +2,8 @@
   "schema": 1,
   "source": {
     "file": "issue-sweep-ledger.json",
-    "sha256": "901a7092a7631b62ef7c9fa2f26572daa170f27578615d506a646cba9ada849f",
-    "bytes": 175730
+    "sha256": "8088f0ba98aa87fc540dc9d6c86850422efddfaabfeb2021e8661ead450f6b34",
+    "bytes": 175229
   },
   "generatedAt": "2026-11-18",
   "phase": "wrap-up",
@@ -449,15 +449,7 @@
       "reason": "new cpuBound consumer",
       "invalidated": false,
       "source": "tests-1395 / !176",
-      "status": {
-        "file": "docs/runbooks/flaky-test-policy.md",
-        "section": "Child processes: CPU progress and process groups",
-        "proposed_change": "Add the quick-scan harness cpuBound bound (src/cli/quick-scan-test-support.ts; stall 90 s, CPU 250 s, wall ceiling 900 s, ASSUMED multiples) and QUICK_SCAN_TEST_TIMEOUT_MS (GitLab #1691). MEASURED 2026-11-07: calibration scan 75-82 s CPU idle, 222-272 s at load 15-96.",
-        "reason": "new cpuBound consumer",
-        "invalidated": false,
-        "source": "tests-1395 / !176",
-        "status": "approved 2026-11-10 (exact wording shown); queued in batch docs-approved"
-      }
+      "status": "written, merged !220 (commit 222071365)"
     },
     {
       "file": "docs/design/generated-verification-artifacts.md (or effectiveness-pin docs)",
@@ -514,7 +506,7 @@
       "proposed_change": "State that snapshot-mode lanes (HARVEY_CURRENT_MECHANICAL_READINESS=1, replay-current-mechanical) refuse to start while the committed corpus advisory snapshots are past expiry (all 17 expired 2026-10-03), and that a one-target local replay is --shard i/n with a one-target shard (14/17 holds only multi-tenant-starter), not --target",
       "reason": "measured 2026-11-10 while running the replay lane for #1679; related to #1503",
       "invalidated": false,
-      "status": "on MR !233 (gate exit 0)"
+      "status": "filed #1943 awaiting-decision (2026-11-18 wrap-up, row 6; earlier recorded as on MR !233, which never touched this file)"
     },
     {
       "batch": "process-1744",
