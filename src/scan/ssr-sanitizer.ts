@@ -64,18 +64,78 @@ function domPurifyBindings(sf: ts.SourceFile): SanitizerBindings {
   return { objects, calls };
 }
 
-function sanitizerCalls(sf: ts.SourceFile, bindings: SanitizerBindings): ts.CallExpression[] {
-  const hits: ts.CallExpression[] = [];
+// GitLab #1766: DOMPurify's own setup calls the default export to build an INSTANCE
+// (`createDOMPurify(window)`, or `ns.default(window)` through a namespace import), and the fix text
+// below recommends that form. The instance is followed when it is a `const` initialised by that call,
+// because a `let` may be reassigned to something else later; the inline
+// `createDOMPurify(window).sanitize(html)` is followed directly. Whether the instance has a DOM behind
+// it is still decided by the module's server-DOM import, as for the direct form.
+function isFactoryCall(expr: ts.Expression, bindings: SanitizerBindings): expr is ts.CallExpression {
+  if (!ts.isCallExpression(expr)) return false;
+  const callee = expr.expression;
+  if (ts.isIdentifier(callee)) return bindings.objects.has(callee.text);
+  return ts.isPropertyAccessExpression(callee) && callee.name.text === "default" && ts.isIdentifier(callee.expression) && bindings.objects.has(callee.expression.text);
+}
+
+function constInstances(sf: ts.SourceFile, bindings: SanitizerBindings): Set<string> {
+  const names = new Set<string>();
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer !== undefined &&
+      ts.isVariableDeclarationList(node.parent) &&
+      (node.parent.flags & ts.NodeFlags.Const) !== 0 &&
+      isFactoryCall(node.initializer, bindings)
+    ) names.add(node.name.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return names;
+}
+
+interface SanitizerCall {
+  call: ts.CallExpression;
+  /** The callee named by identifiers only (`purify.sanitize(…)`), never the scanned argument text. */
+  label: string;
+}
+
+function sanitizerCalls(sf: ts.SourceFile, bindings: SanitizerBindings): SanitizerCall[] {
+  const instances = constInstances(sf, bindings);
+  const hits: SanitizerCall[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
-      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "sanitize" && ts.isIdentifier(callee.expression) && bindings.objects.has(callee.expression.text)) hits.push(node);
-      else if (ts.isIdentifier(callee) && bindings.calls.has(callee.text)) hits.push(node);
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "sanitize") {
+        const target = callee.expression;
+        if (ts.isIdentifier(target) && (bindings.objects.has(target.text) || instances.has(target.text))) hits.push({ call: node, label: `${target.text}.sanitize(…)` });
+        else if (isFactoryCall(target, bindings)) hits.push({ call: node, label: `${target.expression.getText(sf)}(…).sanitize(…)` });
+      } else if (ts.isIdentifier(callee) && bindings.calls.has(callee.text)) hits.push({ call: node, label: `${callee.text}(…)` });
     }
     ts.forEachChild(node, visit);
   };
   visit(sf);
   return hits;
+}
+
+// A server DOM reached through `require("jsdom")` or `import("jsdom")` supplies the DOM exactly as a
+// static import does.
+function loadsServerDom(sf: ts.SourceFile): boolean {
+  if (importedFrom(sf, (spec) => SERVER_DOM_PACKAGE.test(spec)).length > 0) return true;
+  let found = false;
+  const visit = (node: ts.Node) => {
+    if (found) return;
+    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
+      const [arg] = node.arguments;
+      if (arg !== undefined && ts.isStringLiteralLike(arg) && SERVER_DOM_PACKAGE.test(arg.text)) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
 }
 
 function isFunctionLike(node: ts.Node): node is FunctionLike {
@@ -132,10 +192,10 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
   const bindings = domPurifyBindings(sf);
   if (bindings.objects.size === 0 && bindings.calls.size === 0) return [];
   // The documented server recipe supplies the DOM itself; DOMPurify then works exactly as designed.
-  if (importedFrom(sf, (spec) => SERVER_DOM_PACKAGE.test(spec)).length > 0) return [];
+  if (loadsServerDom(sf)) return [];
 
   const findings: Finding[] = [];
-  for (const call of sanitizerCalls(sf, bindings)) {
+  for (const { call, label } of sanitizerCalls(sf, bindings)) {
     const why = serverContext(path, sf, call);
     if (!why) continue;
     const location = loc(path, sf, call);
@@ -149,7 +209,7 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
         category: "Next.js/web footgun",
         taxonomy: "Browser-only sanitizer in a server-rendered component",
         location,
-        evidence: `\`${call.getText(sf).replace(/\s+/g, " ").slice(0, 120)}\` — \`dompurify\` is imported here and ${why}. DOMPurify depends on browser DOM APIs it does not have in Node.`,
+        evidence: `\`${label}\` — \`dompurify\` is imported here and ${why}. DOMPurify depends on browser DOM APIs it does not have in Node.`,
         impact: "The sanitizer call reads as protection to reviewers and to every dangerouslySetInnerHTML rule (all of them exclude an import-bound sanitizer wrap), but on the server it throws or returns the input unchanged. The raw HTML renders during SSR — before hydration, and before any client-side guard can run.",
         fix: "Swap `dompurify` for a server-compatible sanitizer (`isomorphic-dompurify` or `sanitize-html`), or construct DOMPurify against a supplied DOM (`createDOMPurify(new JSDOM('').window)`).",
         precisionTier: "high",

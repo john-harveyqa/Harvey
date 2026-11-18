@@ -87,3 +87,74 @@ export async function Safe({ html }) { return <div dangerouslySetInnerHTML={{ __
     expect(findings[0]?.evidence).toContain("Unsafe");
   });
 });
+
+// GitLab #1766 — DOMPurify's own setup builds an INSTANCE by calling the default export, and the
+// detector's fix text recommends exactly that (`createDOMPurify(new JSDOM('').window)`). Written
+// without a server DOM it is the same defect as `DOMPurify.sanitize`, so the instance's `.sanitize`
+// is followed under the same server-context rules and the same jsdom/happy-dom/linkedom carve-out.
+describe("ssr-sanitizer instance form (GitLab #1766)", () => {
+  const CREATE = `import createDOMPurify from "dompurify";\n`;
+  const render = (expr: string) => `export async function ArticleBody({ slug }) {
+  const article = await cms.getArticle(slug);
+  return <div dangerouslySetInnerHTML={{ __html: ${expr} }} />;
+}
+`;
+
+  it("flags a const instance built from the default import, in an async Server Component", () => {
+    const text = `${CREATE}const purify = createDOMPurify(globalThis.window);\n${render("purify.sanitize(article.body)")}`;
+    const findings = detectSsrSanitizerFindings([{ path: "src/article.tsx", text }]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({ severity: "High", precisionTier: "high" });
+    expect(findings[0]?.evidence).toContain("`purify.sanitize(…)`");
+  });
+
+  it("flags the inline createDOMPurify(window).sanitize(...) call", () => {
+    const text = `${CREATE}${render("createDOMPurify(globalThis.window).sanitize(article.body)")}`;
+    const findings = detectSsrSanitizerFindings([{ path: "src/article.tsx", text }]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.evidence).toContain("`createDOMPurify(…).sanitize(…)`");
+  });
+
+  it("flags an instance built from a namespace import's default export, and one built inside the component", () => {
+    const ns = `import * as DP from "dompurify";\nconst purify = DP.default(window);\n${render("purify.sanitize(article.body)")}`;
+    const inner = `${CREATE}export async function Body({ html }) {\n  const p = createDOMPurify(window);\n  return <div dangerouslySetInnerHTML={{ __html: p.sanitize(html) }} />;\n}\n`;
+    expect(detectSsrSanitizerFindings([{ path: "src/a.tsx", text: ns }])).toHaveLength(1);
+    expect(detectSsrSanitizerFindings([{ path: "src/b.tsx", text: inner }])).toHaveLength(1);
+  });
+
+  it("flags the instance form in a 'use server' module and an App Router page", () => {
+    const use = `"use server";\n${CREATE}const purify = createDOMPurify(window);\nexport async function clean(html) { return purify.sanitize(html); }\n`;
+    const page = `${CREATE}const purify = createDOMPurify(window);\nexport default function Page({ html }) { return <div dangerouslySetInnerHTML={{ __html: purify.sanitize(html) }} />; }\n`;
+    expect(detectSsrSanitizerFindings([{ path: "src/actions.ts", text: use }])).toHaveLength(1);
+    expect(detectSsrSanitizerFindings([{ path: "app/blog/page.tsx", text: page }])).toHaveLength(1);
+  });
+
+  it("stays silent when the instance is built over a server DOM imported from jsdom, happy-dom or linkedom", () => {
+    const jsdom = `${CREATE}import { JSDOM } from "jsdom";\nconst purify = createDOMPurify(new JSDOM("").window);\n${render("purify.sanitize(article.body)")}`;
+    const happy = `${CREATE}import { Window } from "happy-dom";\nconst purify = createDOMPurify(new Window());\n${render("purify.sanitize(article.body)")}`;
+    const linkedom = `${CREATE}import { parseHTML } from "linkedom";\nconst purify = createDOMPurify(parseHTML("<html></html>").window);\n${render("purify.sanitize(article.body)")}`;
+    const required = `${CREATE}const { JSDOM } = require("jsdom");\nconst purify = createDOMPurify(new JSDOM("").window);\n${render("purify.sanitize(article.body)")}`;
+    for (const text of [jsdom, happy, linkedom, required]) expect(detectSsrSanitizerFindings([{ path: "src/article.tsx", text }])).toHaveLength(0);
+  });
+
+  it("stays silent for the instance form in a 'use client' module and in a plain synchronous component", () => {
+    const client = `'use client';\n${CREATE}const purify = createDOMPurify(window);\nexport default function Page({ html }) { return <div dangerouslySetInnerHTML={{ __html: purify.sanitize(html) }} />; }\n`;
+    const spa = `${CREATE}const purify = createDOMPurify(window);\nexport function Bio({ html }) { return <div dangerouslySetInnerHTML={{ __html: purify.sanitize(html) }} />; }\n`;
+    expect(detectSsrSanitizerFindings([{ path: "app/blog/page.tsx", text: client }])).toHaveLength(0);
+    expect(detectSsrSanitizerFindings([{ path: "src/components/Bio.tsx", text: spa }])).toHaveLength(0);
+  });
+
+  it("does not follow a sanitize method on an object that is not built from the dompurify import", () => {
+    const fake = `${CREATE}const purify = { sanitize: (s) => s };\nconst other = makeSanitizer(window);\n${render("purify.sanitize(article.body) + other.sanitize(article.body)")}`;
+    const reassigned = `${CREATE}let purify = createDOMPurify(window);\npurify = { sanitize: (s) => s };\n${render("purify.sanitize(article.body)")}`;
+    expect(detectSsrSanitizerFindings([{ path: "src/a.tsx", text: fake }])).toHaveLength(0);
+    expect(detectSsrSanitizerFindings([{ path: "src/b.tsx", text: reassigned }])).toHaveLength(0);
+  });
+
+  it("names the call by its identifiers only, never by the scanned argument text", () => {
+    const text = `${CREATE}const purify = createDOMPurify(window);\n${render('purify.sanitize("<img src=x onerror=SECRET_TOKEN_VALUE>")')}`;
+    const [finding] = detectSsrSanitizerFindings([{ path: "src/article.tsx", text }]);
+    expect(finding?.evidence).not.toContain("SECRET_TOKEN_VALUE");
+    expect(finding?.evidence).not.toContain("onerror");
+  });
+});
