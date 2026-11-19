@@ -113,19 +113,28 @@ const specifierOnly: AuthModuleCheck = (_fromPath, specifier) => definingModuleN
 
 const exportedModifier = (node: ts.Node): boolean => isExported(node);
 
-// Names this module declares at top level (exported or not), and the import binding behind a name.
-function topLevelDeclares(sf: ts.SourceFile, name: string): boolean {
+// What the walk reads from one module, computed once per file (the security review of round 2 found
+// the declared names and the import bindings recomputed per `export *` statement and per import).
+interface ModuleFacts {
+  sf: ts.SourceFile;
+  imports: Map<string, ImportBinding>;
+  /** Names declared at top level, exported or not, including import bindings. */
+  declared: Set<string>;
+}
+
+function moduleFacts(sf: ts.SourceFile): ModuleFacts {
+  const imports = importBindings(sf);
+  const declared = new Set<string>(imports.keys());
   for (const stmt of sf.statements) {
-    if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt) || ts.isModuleDeclaration(stmt)) && stmt.name?.getText(sf) === name) return true;
-    if (ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)) return true;
-    if (ts.isImportDeclaration(stmt) && importBindings(sf).has(name)) return true;
+    if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt) || ts.isModuleDeclaration(stmt)) && stmt.name) declared.add(stmt.name.getText(sf));
+    if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) if (ts.isIdentifier(d.name)) declared.add(d.name.text);
   }
-  return false;
+  return { sf, imports, declared };
 }
 
 // Does this module itself define the export `name` (not re-export it from elsewhere)?
-function definesExport(sf: ts.SourceFile, name: string): boolean {
-  for (const stmt of sf.statements) {
+function definesExport(facts: ModuleFacts, name: string): boolean {
+  for (const stmt of facts.sf.statements) {
     if (name === "default" && ts.isExportAssignment(stmt) && !stmt.isExportEquals) return true;
     if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) && exportedModifier(stmt)) {
       if (name === "default" ? isDefault(stmt) : stmt.name?.text === name && !isDefault(stmt)) return true;
@@ -134,7 +143,7 @@ function definesExport(sf: ts.SourceFile, name: string): boolean {
     if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier === undefined && stmt.exportClause !== undefined && ts.isNamedExports(stmt.exportClause)) {
       const el = stmt.exportClause.elements.find((e) => e.name.text === name);
       const local = el === undefined ? undefined : (el.propertyName ?? el.name).text;
-      if (local !== undefined && !importBindings(sf).has(local) && topLevelDeclares(sf, local)) return true;
+      if (local !== undefined && !facts.imports.has(local) && facts.declared.has(local)) return true;
     }
   }
   return false;
@@ -150,50 +159,73 @@ interface AuthModuleStats {
 // from`, an imported name exported again) and `export *` only when the file does not declare the
 // name itself, at most MAX_REEXPORT_HOPS deep and MAX_MODULE_VISITS files per question. An import
 // that resolves to no file in the tree is read by its specifier's identity, except through `export
-// *`, where nothing shows that module exports the name. Answers are cached per (file, specifier, name).
+// *`, where nothing shows that module exports the name.
+//
+// Cache (GitLab !260 260-R2-2): one check serves every route of a scan, so an answer is reused only
+// when it does not depend on the order routes are read in. The key carries the hops still allowed, so
+// the hop limit gives the same answer from every starting route; an answer cut short by the per-
+// question file budget or by a cycle is not cached at all.
 export function authModuleCheck(files: readonly SourceInput[], aliases: PathAlias[], stats?: AuthModuleStats): AuthModuleCheck {
   const texts = new Map(files.map((f) => [f.path, f.text]));
   const paths = new Set(texts.keys());
   const cache = new Map<string, boolean>();
+  const facts = new Map<string, ModuleFacts>();
+  const factsOf = (resolved: string): ModuleFacts => {
+    let found = facts.get(resolved);
+    if (found === undefined) {
+      found = moduleFacts(parse(resolved, texts.get(resolved) ?? ""));
+      facts.set(resolved, found);
+    }
+    return found;
+  };
   return (fromPath, specifier, importedName) => {
     let visits = 0;
     const inProgress = new Set<string>();
-    const follow = (from: string, spec: string, name: string, hops: number, viaStar: boolean): boolean => {
-      const key = `${from}\0${spec}\0${name}\0${viaStar ? "*" : ""}`;
+    // `cut` is true when the answer is false only because the file budget or a cycle stopped the walk.
+    const follow = (from: string, spec: string, name: string, hops: number, viaStar: boolean): { answer: boolean; cut: boolean } => {
+      const key = `${from}\0${spec}\0${name}\0${viaStar ? "*" : ""}\0${MAX_REEXPORT_HOPS - hops}`;
       const cached = cache.get(key);
-      if (cached !== undefined) return cached;
-      if (inProgress.has(key)) return false;
+      if (cached !== undefined) return { answer: cached, cut: false };
+      if (inProgress.has(key)) return { answer: false, cut: true };
       inProgress.add(key);
+      let cut = false;
       const answer = ((): boolean => {
         const resolved = resolveImport(from, spec, paths, aliases);
         if (resolved === undefined) return !viaStar && definingModuleNamesAuth(spec);
-        if (visits >= MAX_MODULE_VISITS) return false;
+        if (visits >= MAX_MODULE_VISITS) {
+          cut = true;
+          return false;
+        }
         visits++;
         if (stats) stats.moduleVisits++;
         if (name === "*") return definingModuleNamesAuth(resolved);
-        const sf = parse(resolved, texts.get(resolved) ?? "");
-        if (definesExport(sf, name)) return definingModuleNamesAuth(resolved);
+        const mod = factsOf(resolved);
+        if (definesExport(mod, name)) return definingModuleNamesAuth(resolved);
         if (hops >= MAX_REEXPORT_HOPS) return false;
-        const imports = importBindings(sf);
-        for (const stmt of sf.statements) {
+        const step = (nextSpec: string, nextName: string, star: boolean): boolean => {
+          const r = follow(resolved, nextSpec, nextName, hops + 1, star);
+          cut ||= r.cut;
+          return r.answer;
+        };
+        for (const stmt of mod.sf.statements) {
           if (!ts.isExportDeclaration(stmt) || stmt.isTypeOnly) continue;
           const clause = stmt.exportClause;
           const element = clause !== undefined && ts.isNamedExports(clause) ? clause.elements.find((e) => e.name.text === name) : undefined;
           if (stmt.moduleSpecifier === undefined || !ts.isStringLiteral(stmt.moduleSpecifier)) {
-            const imported = element === undefined ? undefined : imports.get((element.propertyName ?? element.name).text);
-            if (imported !== undefined && follow(resolved, imported.specifier, imported.importedName, hops + 1, false)) return true;
+            const imported = element === undefined ? undefined : mod.imports.get((element.propertyName ?? element.name).text);
+            if (imported !== undefined && step(imported.specifier, imported.importedName, false)) return true;
             continue;
           }
-          if (element !== undefined && follow(resolved, stmt.moduleSpecifier.text, (element.propertyName ?? element.name).text, hops + 1, false)) return true;
-          if (clause === undefined && !topLevelDeclares(sf, name) && follow(resolved, stmt.moduleSpecifier.text, name, hops + 1, true)) return true;
+          if (element !== undefined && step(stmt.moduleSpecifier.text, (element.propertyName ?? element.name).text, false)) return true;
+          if (clause === undefined && !mod.declared.has(name) && step(stmt.moduleSpecifier.text, name, true)) return true;
         }
         return false;
       })();
       inProgress.delete(key);
-      cache.set(key, answer);
-      return answer;
+      if (answer || !cut) cache.set(key, answer);
+      return { answer, cut: !answer && cut };
     };
-    return follow(fromPath, specifier, importedName, 0, false);
+    return follow(fromPath, specifier, importedName, 0, false).answer;
   };
 }
 

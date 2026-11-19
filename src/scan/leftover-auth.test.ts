@@ -594,6 +594,29 @@ describe("leftover-auth service-call guard corroboration (GitLab #1805)", () => 
     expect(stats.moduleVisits).toBe(4);
   });
 
+  // MR !260 260-R2-2: the shared check answers the same in every route order; a hop-limited or
+  // budget-cut answer is never reused for a route that reaches the module with more hops to spare.
+  it("answers a route the same whatever order the routes are checked in, past and within the hop limit", () => {
+    const files = [
+      { path: "lib/a.ts", text: 'export * from "./b";\n' },
+      { path: "lib/b.ts", text: 'export * from "./c";\n' },
+      { path: "lib/c.ts", text: 'export { Guard } from "./d";\n' },
+      { path: "lib/d.ts", text: 'export { Guard } from "./auth-guard";\n' },
+      { path: "lib/auth-guard.ts", text: "export class Guard { static isAdmin(req) { return true; } }\n" },
+    ];
+    const deep: [string, string, string] = ["pages/api/admin/deep.ts", "../../../lib/a", "Guard"];
+    const near: [string, string, string] = ["pages/api/admin/near.ts", "../../../lib/c", "Guard"];
+    const answers = (order: [string, string, string][]) => {
+      const check = authModuleCheck(files, []);
+      return Object.fromEntries(order.map((q) => [q[0], check(...q)]));
+    };
+    const wanted = { "pages/api/admin/deep.ts": false, "pages/api/admin/near.ts": true };
+    expect(answers([deep, near])).toEqual(wanted);
+    expect(answers([near, deep])).toEqual(wanted);
+    expect(answers([near])).toEqual({ "pages/api/admin/near.ts": true });
+    expect(answers([deep])).toEqual({ "pages/api/admin/deep.ts": false });
+  });
+
   // MR !260 260-R1-3: handlers exported through an export list, a destructure or a re-export.
   const GUARDED_GET = `${AUTH}export async function GET(request) {\n  if (!AdminApiAuthService.handleAdminAuth(request)) return new Response(null, { status: 401 });\n  return Response.json([]);\n}\n`;
   it("flags a handler exported through an export list, a destructure, a re-export or `export *` beside a guarded GET", () => {
