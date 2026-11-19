@@ -13,7 +13,7 @@
     {
       "id": "run-audit",
       "testFile": "src/cli/run-audit.test.ts",
-      "weightSeconds": 730,
+      "weightSeconds": 762,
       "paths": [
         "src/audit-",
         "src/cli/run-audit.ts",
@@ -54,7 +54,7 @@
     {
       "id": "fix-calibration-acceptance",
       "testFile": "src/fix/calibration-acceptance.test.ts",
-      "weightSeconds": 42,
+      "weightSeconds": 50,
       "paths": [
         "src/fix/",
         "src/cli/fix-"
@@ -63,7 +63,7 @@
     {
       "id": "quick-scan",
       "testFile": "src/cli/quick-scan.test.ts",
-      "weightSeconds": 227,
+      "weightSeconds": 235,
       "paths": [
         "report-template/render.mjs",
         "src/audit-report.ts",
@@ -92,7 +92,7 @@
     {
       "id": "quick-scan-inventory",
       "testFile": "src/cli/quick-scan-inventory.test.ts",
-      "weightSeconds": 829,
+      "weightSeconds": 983,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -174,7 +174,7 @@
     {
       "id": "quick-scan-data-evidence",
       "testFile": "src/cli/quick-scan-data-evidence.test.ts",
-      "weightSeconds": 101,
+      "weightSeconds": 104,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -199,7 +199,7 @@
     {
       "id": "fix-detector-rerun",
       "testFile": "src/fix/detector-rerun.test.ts",
-      "weightSeconds": 74,
+      "weightSeconds": 231,
       "paths": [
         "src/fix/",
         "src/cli/fix-",
@@ -209,7 +209,7 @@
     {
       "id": "mutation-scan",
       "testFile": "src/cli/mutation-scan.test.ts",
-      "weightSeconds": 54,
+      "weightSeconds": 57,
       "paths": [
         "src/mutation-workspace.ts",
         "src/mutation-workspace-runner.ts",
@@ -238,7 +238,7 @@
     {
       "id": "quality-scan",
       "testFile": "src/cli/quality-scan.test.ts",
-      "weightSeconds": 122,
+      "weightSeconds": 124,
       "paths": [
         "src/cli/quality-scan.ts",
         "src/cli/quality-scan.test.ts",
@@ -256,7 +256,7 @@
     {
       "id": "lighthouse-scan",
       "testFile": "src/cli/lighthouse-scan.test.ts",
-      "weightSeconds": 33,
+      "weightSeconds": 40,
       "paths": [
         "src/cli/lighthouse-scan.ts",
         "src/cli/lighthouse-scan.test.ts",
@@ -272,7 +272,7 @@
     {
       "id": "validate-calibration",
       "testFile": "src/cli/validate-calibration.test.ts",
-      "weightSeconds": 467,
+      "weightSeconds": 542,
       "paths": [
         "src/cli/validate-calibration.ts",
         "src/cli/validate-calibration.test.ts",
@@ -297,7 +297,7 @@
     {
       "id": "fix-execute",
       "testFile": "src/cli/fix-execute.test.ts",
-      "weightSeconds": 13,
+      "weightSeconds": 19,
       "paths": [
         "src/fix/",
         "src/cli/fix-"
@@ -306,7 +306,7 @@
     {
       "id": "corpus-scanner-cross-process",
       "testFile": "src/corpus-scanner-cross-process.test.ts",
-      "weightSeconds": 82,
+      "weightSeconds": 90,
       "paths": [
         "src/corpus-",
         "src/scan/external-corpus.ts",
@@ -430,7 +430,7 @@
     {
       "id": "effectiveness-delivery",
       "testFile": "src/effectiveness-delivery.test.ts",
-      "weightSeconds": 89,
+      "weightSeconds": 183,
       "paths": [
         ".gitlab-ci.yml",
         "ci/gitlab/run-scored-source-gates.sh",
@@ -704,28 +704,52 @@
         "suiteSeconds": 874,
         "overheadSeconds": 44,
         "source": "GitLab pipeline 3090039715 (branch run 1)"
+      },
+      {
+        "id": 18196478422,
+        "shard": 1,
+        "wallSeconds": 1448,
+        "suiteSeconds": 1393,
+        "overheadSeconds": 55,
+        "source": "GitLab pipeline 3090917862 (branch run 2)"
+      },
+      {
+        "id": 18196478423,
+        "shard": 2,
+        "wallSeconds": 1438,
+        "suiteSeconds": 1394,
+        "overheadSeconds": 44,
+        "source": "GitLab pipeline 3090917862 (branch run 2)"
+      },
+      {
+        "id": 18196478424,
+        "shard": 3,
+        "wallSeconds": 1328,
+        "suiteSeconds": 1278,
+        "overheadSeconds": 50,
+        "source": "GitLab pipeline 3090917862 (branch run 2)"
       }
     ],
     "workloads": [
       {
         "id": "run-audit",
-        "observedSeconds": 729.119,
-        "jobId": 18173756821
+        "observedSeconds": 761.749,
+        "jobId": 18196478423
       },
       {
         "id": "fix-calibration-acceptance",
-        "observedSeconds": 41.521,
-        "jobId": 18173756823
+        "observedSeconds": 49.643,
+        "jobId": 18196478422
       },
       {
         "id": "quick-scan",
-        "observedSeconds": 226.478,
-        "jobId": 18173756823
+        "observedSeconds": 234.046,
+        "jobId": 18196478423
       },
       {
         "id": "quick-scan-inventory",
-        "observedSeconds": 828.269,
-        "jobId": 18189546654
+        "observedSeconds": 982.214,
+        "jobId": 18196478422
       },
       {
         "id": "quick-scan-workspace",
@@ -739,43 +763,43 @@
       },
       {
         "id": "quick-scan-data-evidence",
-        "observedSeconds": 100.418,
-        "jobId": 18173756822
+        "observedSeconds": 103.914,
+        "jobId": 18196478424
       },
       {
         "id": "fix-detector-rerun",
-        "observedSeconds": 73.034,
-        "jobId": 18173756822
+        "observedSeconds": 230.356,
+        "jobId": 18196478424
       },
       {
         "id": "mutation-scan",
-        "observedSeconds": 53.628,
-        "jobId": 18173756822
+        "observedSeconds": 56.327,
+        "jobId": 18196478423
       },
       {
         "id": "quality-scan",
-        "observedSeconds": 121.054,
-        "jobId": 18173756822
+        "observedSeconds": 123.703,
+        "jobId": 18196478423
       },
       {
         "id": "lighthouse-scan",
-        "observedSeconds": 32.188,
-        "jobId": 18173756823
+        "observedSeconds": 39.083,
+        "jobId": 18196478424
       },
       {
         "id": "validate-calibration",
-        "observedSeconds": 466.706,
-        "jobId": 18173756822
+        "observedSeconds": 541.761,
+        "jobId": 18196478424
       },
       {
         "id": "fix-execute",
-        "observedSeconds": 12.903,
-        "jobId": 18189546653
+        "observedSeconds": 18.978,
+        "jobId": 18196478423
       },
       {
         "id": "corpus-scanner-cross-process",
-        "observedSeconds": 81.991,
-        "jobId": 18189546653
+        "observedSeconds": 89.739,
+        "jobId": 18196478422
       },
       {
         "id": "effectiveness-registry",
@@ -784,8 +808,8 @@
       },
       {
         "id": "effectiveness-delivery",
-        "observedSeconds": 88.931,
-        "jobId": 18173756822
+        "observedSeconds": 182.541,
+        "jobId": 18196478423
       },
       {
         "id": "corpus-cache-preflight",
@@ -818,12 +842,13 @@
     "workloadEvidence": {
       "pipelines": [
         3087967560,
-        3090039715
+        3090039715,
+        3090917862
       ],
-      "head": "666f4e41d2f529a9572af61a2909bc5f0e9d3689,7500ec01cca13846bdb20dbb8fdf2a4982327d67",
-      "capturedAt": "2026-11-19T16:43:00Z",
+      "head": "666f4e41d2f529a9572af61a2909bc5f0e9d3689,7500ec01cca13846bdb20dbb8fdf2a4982327d67,261c704bb1e5a913276ea8b2d5180d26026de831",
+      "capturedAt": "2026-11-19T20:22:23Z",
       "event": "schedule,api",
-      "method": "Each workload weightSeconds is the ceiling of the larger of that test file's two wall times in the sampled jobs (one hosted nightly and one on-demand run of this branch) and the receipt names the job with the larger one; the wall time is that test file's wall time (endTime minus startTime of its entry in the job's .vitest-heavy-shard-N.json artifact). These n=1 samples are not upper bounds. For every job listed with overheadSeconds, wallSeconds is started_at to finished_at, suiteSeconds is first test start to last test end, and overheadSeconds is the difference (checkout, install, tool setup, vitest start, artifact upload); the shard guard in src/heavy-test-plan.test.ts uses the largest."
+      "method": "Each workload weightSeconds is the ceiling of the largest wall time of that test file in the sampled jobs (the 2026-11-19 nightly and two on-demand runs of this branch) and the receipt names the job with the larger one; the wall time is that test file's wall time (endTime minus startTime of its entry in the job's .vitest-heavy-shard-N.json artifact). These n=1 samples are not upper bounds. For every job listed with overheadSeconds, wallSeconds is started_at to finished_at, suiteSeconds is first test start to last test end, and overheadSeconds is the difference (checkout, install, tool setup, vitest start, artifact upload); the shard guard in src/heavy-test-plan.test.ts uses the largest."
     }
   }
 }
