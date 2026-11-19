@@ -128,8 +128,10 @@ const SIGN_IN_REFUSED = new Set(["28P01", "28000"]);
 // so a `-c default_transaction_read_only=off` earlier in it loses.
 // What this does NOT prevent: the parameter is user-settable, so a statement that itself runs
 // `SET default_transaction_read_only = off` or `BEGIN READ WRITE` turns it off for its session. It
-// stops an accidental write in a scan statement, not a deliberately subverting one; the read-only role
-// above is what still refuses that statement, and only when the scan signed in as it.
+// stops an accidental write in a scan statement, not a deliberately subverting one. Signed in as the
+// read-only role above, a statement that turns the setting off still holds no write privilege of its
+// own. Neither stops the target's own code: a SECURITY DEFINER function behind a table or view the
+// scan reads runs with its owner's rights, and can write or turn the setting off for the session.
 const READ_ONLY_OPTION = "-c default_transaction_read_only=on";
 
 export function readOnlyLocalConnection(connectionString: string): string {
