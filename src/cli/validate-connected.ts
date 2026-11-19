@@ -46,7 +46,7 @@
 import "./sync-stdio.js";
 import { arg, assertKnownFlags } from "./args.js";
 import { buildCoverageMatrix, CORPUS, isLiveTier, LIVE_TIERS, type LiveTier, type MatrixRow } from "../scan/calibration.js";
-import { hasPgGraphql, LOCAL_REST_URL, probeExposedSchemas, runSupabaseScan } from "../scan/supabase.js";
+import { hasPgGraphql, LOCAL_REST_URL, probeExposedSchemas, readOnlyLocalConnection, runSupabaseScan } from "../scan/supabase.js";
 import { checkExposedSchemas, checkGraphqlIntrospection, type ExtensionInfo } from "../scan/supabase-config.js";
 import type { Finding } from "../findings.js";
 
@@ -61,7 +61,8 @@ const EXTENSIONS_SQL = `select extname as name, extnamespace::regnamespace::text
 
 async function readExtensions(): Promise<ExtensionInfo[]> {
   const { default: postgres } = await import("postgres");
-  const sql = postgres(dbUrl, { max: 1, idle_timeout: 5 });
+  // GitLab #1798: this gate's own catalog read opens its session read-only too, as the scan does.
+  const sql = postgres(readOnlyLocalConnection(dbUrl), { max: 1, idle_timeout: 5 });
   try {
     return (await sql.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
   } finally {
@@ -75,13 +76,55 @@ const unavailable: { venue: LiveTier; why: string }[] = [];
 
 console.log(`Live corpus gate (#1428) — db ${dbUrl}, rest ${restUrl}\n`);
 
+// 262-R1-1 — the findings that differ between the two local runs, by id: present in one only, or
+// present in both with different content.
+function findingsDifference(a: Finding[], b: Finding[]): string[] {
+  const byId = (list: Finding[]) => new Map(list.map((f) => [f.id, JSON.stringify(f)]));
+  const [left, right] = [byId(a), byId(b)];
+  const ids = [...new Set([...left.keys(), ...right.keys()])].sort();
+  const differing = ids.filter((id) => left.get(id) !== right.get(id));
+  return a.length !== left.size || b.length !== right.size ? [...differing, "(duplicate finding ids)"] : differing;
+}
+
 let extensions: ExtensionInfo[] = [];
+let dbFindings: Finding[] | undefined;
+let dbRole = "";
 try {
   extensions = await readExtensions();
   // GitLab #887: the product scan dials --db too. It used to dial the default local socket whatever
   // --db said, so against a stack published anywhere else (CI's dind service, a second local stack
   // on other ports) the extensions probe connected and the local venue then scored nothing.
-  findings.push(...(await runSupabaseScan({ local: true, connectionString: dbUrl, restUrl })));
+  dbFindings = await runSupabaseScan({ local: true, connectionString: dbUrl, restUrl, onSignedIn: (role) => { dbRole = role; } });
+} catch (e) {
+  unavailable.push({ venue: "local", why: `${dbUrl} unreachable — ${e instanceof Error ? e.message : String(e)}. Bring the stack up: \`cd targets/calibration && supabase start\`` });
+}
+
+if (dbFindings) {
+  // 262-R1-1 — `--db` names a role (postgres in CI), but with no connection string the product signs in
+  // as supabase_read_only_user. So the product's default path runs too, against `--db`'s host and port,
+  // with no fallback to `postgres`, and the gate scores THAT run and fails when it differs from `--db`'s.
+  // The stack is reachable by now (the `--db` run completed), so a refused sign-in or any other failure
+  // here is a gate failure, never an unavailable venue.
+  const target = new URL(dbUrl);
+  const stack = { host: target.hostname, port: target.port || "5432" };
+  let defaultRole = "";
+  let defaultFindings: Finding[];
+  try {
+    defaultFindings = await runSupabaseScan({ local: true, localStack: stack, requireReadOnlyRole: true, restUrl, onSignedIn: (role) => { defaultRole = role; } });
+  } catch (e) {
+    console.log(`\nGATE FAIL — the local scan's default path did not run against ${stack.host}:${stack.port}: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+  const differing = findingsDifference(defaultFindings, dbFindings);
+  console.log(
+    `ROLE  local      — the product's default path signed in as ${defaultRole} at ${stack.host}:${stack.port}; --db signed in as ${dbRole}; ` +
+      (differing.length === 0 ? `findings identical (${defaultFindings.length})` : `findings DIFFER on ${differing.length} id(s)`),
+  );
+  if (differing.length > 0) {
+    console.log(`\nGATE FAIL — the default role ${defaultRole} and --db's role ${dbRole} read the stack differently; the shipped default scan and the --db scan disagree on: ${differing.join(", ")}`);
+    process.exit(1);
+  }
+  findings.push(...defaultFindings);
   venues.add("local");
   // The Advisor pass shells out to psql and discloses SB-SPLINTER-FAIL-00 instead of findings when
   // it did not run; say so here, because its 12 corpus rows then read as detector misses (GitLab #887:
@@ -91,8 +134,6 @@ try {
     `VENUE local      — connected; the product's own scanLocal produced ${findings.length} finding(s)` +
       (advisorPassFailure ? `; ADVISOR PASS DID NOT RUN (${advisorPassFailure.evidence.split(".")[0]}): every advisor-backed row below will miss` : ""),
   );
-} catch (e) {
-  unavailable.push({ venue: "local", why: `${dbUrl} unreachable — ${e instanceof Error ? e.message : String(e)}. Bring the stack up: \`cd targets/calibration && supabase start\`` });
 }
 
 const probe = await probeExposedSchemas(restUrl);

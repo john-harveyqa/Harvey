@@ -1,13 +1,14 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { renderFidelityBreaches } from "../render-fidelity.js";
 import { dedupeAutoExposed, hasPgGraphql, parseExposedSchemas, probeExposedSchemas, runSupabaseScan } from "./supabase.js";
 import { checkGraphqlIntrospection } from "./supabase-config.js";
 import { mechanicalFinding } from "./common.js";
+import { splitPgPassword } from "../secret-argv.js";
 import type { FindingsDocument, ReportMeta } from "../findings.js";
 
 const RENDER_META: ReportMeta = {
@@ -18,7 +19,13 @@ const RENDER_META: ReportMeta = {
 
 // #1494 — mutable per-test so the graphql-introspection wiring (which depends on pg_graphql being
 // in pg_extension) can be exercised without a second postgres mock; reset in afterEach below.
-const { mockExtensions, mockDrift, mockRealtimeLocal } = vi.hoisted(() => ({
+const { mockExtensions, mockDrift, mockRealtimeLocal, mockSession } = vi.hoisted(() => ({
+  // GitLab #1798: the mock answers the read-only read-back the way PostgreSQL would for the connection
+  // string it was opened with: on only when the last default_transaction_read_only setting in the
+  // `options` parameter (as postgres.js reads the URL) is on. `dropsOptions` models a pooler that
+  // discards the startup parameter. `refusedSignIn` is the SQLSTATE a stack answers the read-only
+  // role's sign-in with, if it refuses it. `queries` records every statement in order.
+  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[] },
   // GitLab #1609: the local-mode realtime.messages answers, per test; undefined keeps the RLS-on default.
   mockRealtimeLocal: { value: undefined as undefined | { rlsEnabled: boolean; grants: unknown } },
   mockExtensions: { value: [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }] as unknown[] },
@@ -27,8 +34,17 @@ const { mockExtensions, mockDrift, mockRealtimeLocal } = vi.hoisted(() => ({
 }));
 
 vi.mock("postgres", () => ({
-  default: vi.fn(() => ({
+  default: vi.fn((connection: string) => ({
     unsafe: vi.fn(async (query: string) => {
+      if (mockSession.refusedSignIn && connection.includes("//supabase_read_only_user:")) {
+        throw Object.assign(new Error("password authentication failed"), { code: mockSession.refusedSignIn });
+      }
+      mockSession.queries.push(query);
+      if (query.includes("current_setting('default_transaction_read_only')")) {
+        const options = mockSession.dropsOptions ? "" : new URL(connection).searchParams.get("options") ?? "";
+        const setting = [...options.matchAll(/(?:-c\s*|--)default_transaction_read_only=(\w+)/g)].map((m) => m[1]).at(-1) === "on" ? "on" : "off";
+        return [{ defaultReadOnly: setting, readOnly: setting }];
+      }
       if (query.includes("has_table_privilege") && mockRealtimeLocal.value) return mockRealtimeLocal.value.grants as unknown[];
       if (query.includes("realtime")) return [{ rlsEnabled: mockRealtimeLocal.value?.rlsEnabled ?? true }];
       if (query.includes("catalogAccessible") && mockDrift.value) return [{ schema: "public", catalogAccessible: true }];
@@ -101,6 +117,9 @@ function restProbeFetch(schemas: string): typeof fetch {
 }
 
 afterEach(() => {
+  mockSession.dropsOptions = false;
+  mockSession.refusedSignIn = undefined;
+  mockSession.queries = [];
   mockExtensions.value = [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }];
   mockDrift.value = undefined;
   mockRealtimeLocal.value = undefined;
@@ -441,9 +460,11 @@ describe("runSupabaseScan", () => {
 
       await runSupabaseScan({ local: true, connectionString: target, splinterImpl });
 
+      // GitLab #1798: both receive the caller's target opened read-only, the same string to each.
+      const readOnlyTarget = `${target}?options=-c%20default_transaction_read_only%3Don`;
       expect(splinterImpl).toHaveBeenCalledTimes(1);
-      expect(splinterImpl).toHaveBeenCalledWith(target);
-      expect(vi.mocked(postgres).mock.calls.map((call) => call[0])).toEqual([target]);
+      expect(splinterImpl).toHaveBeenCalledWith(readOnlyTarget);
+      expect(vi.mocked(postgres).mock.calls.map((call) => call[0])).toEqual([readOnlyTarget]);
     });
 
     it("merges Splinter advisor findings with the SQL-derived checks Splinter doesn't cover", async () => {
@@ -470,6 +491,117 @@ describe("runSupabaseScan", () => {
 
       expect(rlsFindings).toHaveLength(1); // Splinter's hit only, not also "Auto-exposed public-schema table"
       expect(rlsFindings[0]?.taxonomy).toBe("rls_disabled_in_public");
+    });
+  });
+
+  // GitLab #1798. The local path connects as the connection string's role (`postgres`, a superuser,
+  // by default) where the hosted path sends `read_only: true`. These pin that every connection the
+  // local scan opens is opened read-only and that the scan refuses a session the server does not
+  // confirm as read-only. The write itself being refused by a real server is pinned in
+  // src/scan/supabase-local-read-only.pg.test.ts, which needs a database.
+  describe("local mode — every connection is opened read-only (GitLab #1798)", () => {
+    const optionsOf = (connection: string): string | null => new URL(connection).searchParams.get("options");
+    const opened = async (): Promise<string[]> => {
+      const { default: postgres } = await import("postgres");
+      return vi.mocked(postgres).mock.calls.map((call) => call[0] as unknown as string);
+    };
+    beforeEach(async () => {
+      const { default: postgres } = await import("postgres");
+      vi.mocked(postgres).mockClear();
+    });
+
+    it("opens the default local session and the Splinter child as the read-only role, read-only, and reads the setting back before any scan statement", async () => {
+      const splinterImpl = vi.fn(() => ({ lints: [] }));
+
+      await runSupabaseScan({ local: true, splinterImpl });
+
+      const sessions = await opened();
+      expect(sessions).toEqual(["postgresql://supabase_read_only_user:postgres@127.0.0.1:54322/postgres?options=-c%20default_transaction_read_only%3Don"]);
+      expect(optionsOf(sessions[0]!)).toBe("-c default_transaction_read_only=on");
+      expect(splinterImpl).toHaveBeenCalledWith(sessions[0]);
+      expect(mockSession.queries[0]).toContain("current_setting('default_transaction_read_only')");
+      // The Splinter child parses the string with libpq's grammar (splitPgPassword refuses what libpq
+      // would not accept); the options parameter must survive that parse, password removed.
+      expect(splitPgPassword(sessions[0]!)).toEqual({
+        conninfo: "postgresql://supabase_read_only_user@127.0.0.1:54322/postgres?options=-c%20default_transaction_read_only%3Don",
+        password: "postgres",
+        extractedPasswords: ["postgres"],
+      });
+    });
+
+    it.each(["28P01", "28000"])("falls back to `postgres`, still read-only, only when the stack refuses the read-only role's sign-in (SQLSTATE %s)", async (code) => {
+      mockSession.refusedSignIn = code;
+      const splinterImpl = vi.fn(() => ({ lints: [] }));
+      const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        await runSupabaseScan({ local: true, splinterImpl });
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(`SQLSTATE ${code}`));
+      } finally { warn.mockRestore(); }
+
+      const fallback = "postgresql://postgres:postgres@127.0.0.1:54322/postgres?options=-c%20default_transaction_read_only%3Don";
+      expect(await opened()).toEqual(["postgresql://supabase_read_only_user:postgres@127.0.0.1:54322/postgres?options=-c%20default_transaction_read_only%3Don", fallback]);
+      expect(splinterImpl).toHaveBeenCalledWith(fallback);
+      expect(mockSession.queries[0]).toContain("current_setting('default_transaction_read_only')");
+    });
+
+    // 262-R1-1: the gate's options steer only the default candidates; a caller's string is never replaced.
+    it("refuses localStack or requireReadOnlyRole beside a caller-supplied string, before connecting", async () => {
+      const connectionString = "postgresql://postgres:postgres@docker:54322/postgres";
+      await expect(runSupabaseScan({ local: true, connectionString, localStack: { host: "docker", port: "54322" } })).rejects.toThrow("apply only to local mode's default connection");
+      await expect(runSupabaseScan({ local: true, connectionString, requireReadOnlyRole: true })).rejects.toThrow("apply only to local mode's default connection");
+      expect(await opened()).toEqual([]);
+    });
+
+    it("does not fall back from a caller-supplied string, or on an error that is not a refused sign-in", async () => {
+      mockSession.refusedSignIn = "28P01";
+      const splinterImpl = vi.fn(() => ({ lints: [] }));
+      await expect(runSupabaseScan({ local: true, connectionString: "postgresql://supabase_read_only_user:postgres@docker:54322/postgres", splinterImpl })).rejects.toMatchObject({ code: "28P01" });
+      expect(await opened()).toHaveLength(1);
+      mockSession.refusedSignIn = "57P03";
+      await expect(runSupabaseScan({ local: true, splinterImpl })).rejects.toMatchObject({ code: "57P03" });
+      expect(await opened()).toHaveLength(2);
+      expect(splinterImpl).not.toHaveBeenCalled();
+    });
+
+    it("keeps a caller-supplied string's own options and other parameters, and appends the setting after them", async () => {
+      const splinterImpl = vi.fn(() => ({ lints: [] }));
+      const target = "postgresql://scanner:dummy-pw-1798@docker:54322/postgres?sslmode=disable&options=-c%20statement_timeout%3D5000&application_name=harvey";
+
+      await runSupabaseScan({ local: true, connectionString: target, splinterImpl });
+
+      const [session] = await opened();
+      expect(session).toBe("postgresql://scanner:dummy-pw-1798@docker:54322/postgres?sslmode=disable&application_name=harvey&options=-c%20statement_timeout%3D5000%20-c%20default_transaction_read_only%3Don");
+      expect(optionsOf(session!)).toBe("-c statement_timeout=5000 -c default_transaction_read_only=on");
+      expect(splinterImpl).toHaveBeenCalledWith(session);
+    });
+
+    it("overrides a caller-supplied options value that turns the setting off", async () => {
+      const splinterImpl = vi.fn(() => ({ lints: [] }));
+      const target = "postgres://postgres:postgres@127.0.0.1:54322/postgres?options=-c%20default_transaction_read_only%3Doff";
+
+      await runSupabaseScan({ local: true, connectionString: target, splinterImpl });
+
+      const [session] = await opened();
+      expect(optionsOf(session!)).toBe("-c default_transaction_read_only=off -c default_transaction_read_only=on");
+      expect(splinterImpl).toHaveBeenCalledWith(session);
+    });
+
+    it("refuses to scan, before any scan statement or the Splinter child, when the server does not confirm a read-only session", async () => {
+      mockSession.dropsOptions = true;
+      const splinterImpl = vi.fn(() => ({ lints: [] }));
+
+      await expect(runSupabaseScan({ local: true, splinterImpl })).rejects.toThrow("did not confirm a read-only session");
+
+      expect(mockSession.queries).toHaveLength(1);
+      expect(splinterImpl).not.toHaveBeenCalled();
+    });
+
+    it("refuses a connection string it cannot open read-only, without opening a connection", async () => {
+      const splinterImpl = vi.fn(() => ({ lints: [] }));
+      await expect(runSupabaseScan({ local: true, connectionString: "host=127.0.0.1 port=54322 user=postgres", splinterImpl })).rejects.toThrow("postgres:// or postgresql://");
+      await expect(runSupabaseScan({ local: true, connectionString: "postgresql://postgres@db/postgres?options=%E0%A4%A", splinterImpl })).rejects.toThrow("could not read the connection URI");
+      expect(await opened()).toEqual([]);
+      expect(splinterImpl).not.toHaveBeenCalled();
     });
   });
 
@@ -603,6 +735,59 @@ describe("runSupabaseScan", () => {
       const probe = await probeExposedSchemas("http://127.0.0.1:54321/rest/v1", fetchImpl);
       expect(probe).toEqual({ unavailable: expect.stringContaining("without a PGRST106 schema hint") });
     });
+
+    // GitLab #1780: a REST surface that answers with something other than JSON (a proxy's HTML error
+    // page, an empty body, a reply cut off mid-stream) used to throw a SyntaxError out of the probe and
+    // so out of the whole local scan. It is the same "no allow-list read" outcome as the other arms.
+    const canary = "HARVEY-1780-CANARY";
+    const bodies: [string, string, string | undefined, string][] = [
+      ["an HTML page", `<html><body>502 Bad Gateway ${canary}</body></html>`, "text/html; charset=utf-8", "not valid JSON"],
+      ["an empty body", "", undefined, "an empty response body"],
+      ["a truncated JSON body", `{"code":"PGRST106","hint":"Only the following schemas are exposed: ${canary}`, "application/json", "not valid JSON"],
+    ];
+    it.each(bodies)("reports unavailable, naming the body without quoting it, for %s", async (_label, body, contentType, named) => {
+      const fetchImpl = vi.fn(async () => new Response(body === "" ? null : body, { status: 502, headers: contentType ? { "content-type": contentType } : {} })) as unknown as typeof fetch;
+      const probe = await probeExposedSchemas("http://127.0.0.1:54321/rest/v1", fetchImpl);
+      expect(probe).toEqual({ unavailable: expect.stringContaining(named) });
+      const reason = (probe as { unavailable: string }).unavailable;
+      expect(reason).toContain(`HTTP 502, ${contentType ? `content type ${contentType.split(";")[0]}` : "no content type"}, ${Buffer.byteLength(body)} bytes`);
+      expect(reason).not.toContain(canary);
+    });
+
+    // JSON.parse("null") succeeds and the old `.hint` read on its result threw a TypeError.
+    it.each([["null", "null"], ["a list", "[1,2]"], ["a number", "42"], ["a non-string hint", JSON.stringify({ hint: ["Only the following schemas are exposed: public"] })]])(
+      "reports unavailable for valid JSON of the wrong shape: %s", async (_label, body) => {
+        const fetchImpl = vi.fn(async () => new Response(body, { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+        const probe = await probeExposedSchemas("http://127.0.0.1:54321/rest/v1", fetchImpl);
+        expect(probe).toEqual({ unavailable: expect.stringContaining("without a PGRST106 schema hint") });
+      });
+
+    // The no-hint arm used to append the first 200 characters of the body; a content type is a header
+    // the target chooses, so only a plain MIME token is repeated.
+    it("does not repeat target text from a JSON body or a malformed content type", async () => {
+      const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ message: canary }), { status: 404, headers: { "content-type": `text/${canary} x` } })) as unknown as typeof fetch;
+      const probe = await probeExposedSchemas("http://127.0.0.1:54321/rest/v1", fetchImpl);
+      expect(probe).toEqual({ unavailable: expect.stringContaining("an unrecognised content type") });
+      expect((probe as { unavailable: string }).unavailable).not.toContain(canary);
+    });
+  });
+
+  // GitLab #1780, followed to the deliverable: the unavailable reason is what SB-SCOPE-00 carries to
+  // the client, so a non-JSON REST reply must produce the full 3-omission row with that reason, not an
+  // exception that ends the scan with no row at all.
+  it("carries a non-JSON REST probe reply to SB-SCOPE-00 in the rendered report", async () => {
+    const fetchImpl = vi.fn(async () => new Response("<html>gateway error</html>", { status: 502, headers: { "content-type": "text/html" } })) as unknown as typeof fetch;
+    const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), restUrl: "http://127.0.0.1:54321/rest/v1", fetchImpl });
+    const row = findings.find((f) => f.id === "SB-SCOPE-00")!;
+    expect(row.title).toContain("3 Supabase project-config checks");
+    expect(row.evidence).toContain("not valid JSON");
+    expect(row.evidence).not.toContain("gateway error");
+
+    const doc = { meta: RENDER_META, findings } as FindingsDocument;
+    const html = buildHtml(doc);
+    expect(renderFidelityBreaches(doc, html)).toEqual([]);
+    expect(html).toContain(esc("its REST probe could not read a schema allow-list (http://127.0.0.1:54321/rest/v1 answered with a response body that is not valid JSON"));
+    expect(html).toContain(esc("HTTP 502, content type text/html, 26 bytes"));
   });
 
   // #1264. A lint the parser could not split back into its 10 columns is missing from the advisor
