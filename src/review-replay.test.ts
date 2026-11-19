@@ -240,11 +240,12 @@ describe("citations: a profile that describes a case", () => {
   const committedProfiles = Object.fromEntries(Object.values(REVIEWERS).map((p) => [`${p}.md`, readFileSync(join(ROOT, ".claude", "agents", `${p}.md`), "utf8")]));
 
   // Rule (GitLab #1999, 265-R1-2): a profile "Look for" item that states the shape of the defect class counts as a citation
-  // (1972: "a recorded ... claim in the diff that the code ... contradicts"; 1980: "a gate that can no longer fail"); a catch-all item that
+  // (1965: "a fix at the symptom that leaves the root cause ... a second implementation"; 1972: "a recorded ... claim in the diff that the code ... contradicts";
+  // 1980: "a gate that can no longer fail"); a catch-all item that
   // states no defect shape ("wrong behaviour on a path the tests do not exercise", "error paths") does not (1962, 1996).
-  it("flags each positive the committed profiles describe (1936, 1928, 1972 and 1980 by class; 1933, 1934, 1962 and 1996 are not described), and no negative", () => {
+  it("flags each positive the committed profiles describe (1936, 1928, 1965, 1972 and 1980 by class; 1933, 1934, 1962 and 1996 are not described), and no negative", () => {
     const cited = Object.fromEntries(set.cases.map((c) => [c.id, citations(c, committedProfiles).length > 0]));
-    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1723-capture-path-excerpt": false, "1938-tracer-node-options": true, "1933-diff-header-tab": false, "1934-trigger-redaction-alias": false, "1936-verdict-criteria-no-thread": true, "1928-escape-rate-cli-untested-infra-window": true, "1965-helper-presence-clears-on-data-access-name": false, "1996-validate-connected-unguarded-url-parse": false, "1980-focused-gate-names-deleted-tests": true, "1972-drizzle-scope-row-claims-unrecognized-entry-points": true, "1962-destructured-cookie-name-marked-raw": false });
+    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1723-capture-path-excerpt": false, "1938-tracer-node-options": true, "1933-diff-header-tab": false, "1934-trigger-redaction-alias": false, "1936-verdict-criteria-no-thread": true, "1928-escape-rate-cli-untested-infra-window": true, "1965-helper-presence-clears-on-data-access-name": true, "1996-validate-connected-unguarded-url-parse": false, "1980-focused-gate-names-deleted-tests": true, "1972-drizzle-scope-row-claims-unrecognized-entry-points": true, "1962-destructured-cookie-name-marked-raw": false });
   });
 
   it("matches the head sha, #issue as a whole number, and citedAs phrases", () => {

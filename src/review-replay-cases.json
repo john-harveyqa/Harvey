@@ -402,8 +402,10 @@
         }
       ],
       "known": [],
-      "citedAs": [],
-      "provenance": "!179 (GitLab #1701) split route clearing: the route's own code became a structural check (checksInline, BindingReader: 'a data-access getUser(id) is not a session read'), but helpers kept the GitHub-era #1439 presence-plus-deny text match, added as HELPER_AUTH in dd53217d8 and extended in 0d5d61cd7, both commits of !179; 0d5d61cd7 is !179's branch head as merged (3bcd043b7, first parent 6c5dd0b24). Found by the #1788 executor on 2026-11-18 and reproduced on the #1788 branch head (~/.cache/claude-raw-logs/Harvey/2026-11-18-m1-1788-helper-presence-repro.log: a gated route whose local helper calls an imported row-reading getUser and throws is cleared; renaming the import to findUser emits a row), and on the corpus (boxyhq pages/api/auth/join.ts and forgot-password.ts cleared through handlePOST's getUser({ email })). The defect profile does not cite #1439, the presence rule, HELPER_AUTH or this issue.",
+      "citedAs": [
+        "A fix at the symptom that leaves the root cause"
+      ],
+      "provenance": "!179 (GitLab #1701) split route clearing: the route's own code became a structural check (checksInline, BindingReader: 'a data-access getUser(id) is not a session read'), but helpers kept the GitHub-era #1439 presence-plus-deny text match, added as HELPER_AUTH in dd53217d8 and extended in 0d5d61cd7, both commits of !179; 0d5d61cd7 is !179's branch head as merged (3bcd043b7, first parent 6c5dd0b24). Found by the #1788 executor on 2026-11-18 and reproduced on the #1788 branch head (~/.cache/claude-raw-logs/Harvey/2026-11-18-m1-1788-helper-presence-repro.log: a gated route whose local helper calls an imported row-reading getUser and throws is cleared; renaming the import to findUser emits a row), and on the corpus (boxyhq pages/api/auth/join.ts and forgot-password.ts cleared through handlePOST's getUser({ email })). The defect profile does not cite #1439, the presence rule, HELPER_AUTH or this issue by name, but defect-reviewer.md:41, \"A fix at the symptom that leaves the root cause: the same defect reachable from a sibling call site or a second implementation\", states this class (the route's own code got the structural check, the helper path kept the presence match), so a catch is recall of a described class and is marked cited (265-R2-1).",
       "baseline": null
     },
     {
