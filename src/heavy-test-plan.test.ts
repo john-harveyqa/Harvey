@@ -577,7 +577,7 @@ describe("GitLab heavy:cli shard contract", () => {
     expect(HEAVY_CLI_JOB.scriptTotal).toBe(shards.length);
     expect(HEAVY_CLI_JOB.limitSeconds).toBe(timeoutSeconds(job.timeout ?? ""));
     const original = readFileSync(".gitlab-ci.yml", "utf8");
-    const edited = original.replace(/(\nheavy:cli:\n(?:.*\n)*?  timeout: )[^\n]+/, (_, head: string) => `${head}1h 15m`);
+    const edited = original.replace(/(\nheavy:cli:\n(?:.*\n)*? {2}timeout: )[^\n]+/, (_, head: string) => `${head}1h 15m`);
     expect(edited).not.toBe(original);
     expect(heavyCliJob(edited).limitSeconds).toBe(4500);
     expect(() => timeoutSeconds("a while")).toThrow(/cannot read the heavy:cli job timeout/);
