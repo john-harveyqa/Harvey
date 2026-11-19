@@ -1,13 +1,26 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
+import { MechanicalScanContext } from "./mechanical-context.js";
 import { detectSsrSanitizerFindings } from "./ssr-sanitizer.js";
 
-// Counts every `ts.forEachChild` call (one per tree node a walk expands) so the cost tests below can
-// compare work done rather than time taken. The namespace's own property refuses a spy.
-const walked = vi.hoisted(() => ({ calls: 0 }));
+// Counts every `ts.forEachChild` call (one per tree node a walk expands) and every `ts.isImportDeclaration`
+// test (one per statement a statement scan looks at) so the cost tests below can compare work done
+// rather than time taken. The namespace's own property refuses a spy.
+const walked = vi.hoisted(() => ({ calls: 0, statementChecks: 0 }));
 vi.mock("typescript", async (importOriginal) => {
   const real = await importOriginal<{ default: Record<string, unknown> }>();
   const forEachChild = real.default.forEachChild as (...args: unknown[]) => unknown;
-  return { ...real, default: { ...real.default, forEachChild: (...args: unknown[]) => { walked.calls++; return forEachChild(...args); } } };
+  const isImportDeclaration = real.default.isImportDeclaration as (...args: unknown[]) => unknown;
+  return {
+    ...real,
+    default: {
+      ...real.default,
+      forEachChild: (...args: unknown[]) => { walked.calls++; return forEachChild(...args); },
+      isImportDeclaration: (...args: unknown[]) => { walked.statementChecks++; return isImportDeclaration(...args); },
+    },
+  };
 });
 
 // #1239 — OWASP React Security CS (draft), SSR Security: "Use a Server-Compatible Sanitization
@@ -263,10 +276,14 @@ describe("ssr-sanitizer cost and depth (GitLab #2003)", () => {
   // Work, not seconds: an elapsed-time assertion measures the machine. The number of tree-node visits
   // must grow in step with the file, so the same shape at four times the size costs about four times
   // as much; per-call rescanning makes it about sixteen times.
+  // Tree-node expansions plus statement checks: the second is what the module-level scans (imports,
+  // `server-only`) spend, which a per-call re-scan of the statement list multiplies and `forEachChild`
+  // never sees.
   const visits = (text: string) => {
     walked.calls = 0;
+    walked.statementChecks = 0;
     run(text, "src/component.tsx");
-    return walked.calls;
+    return walked.calls + walked.statementChecks;
   };
   const grows = (make: (n: number) => string) => visits(make(400)) / visits(make(100));
 
@@ -274,6 +291,12 @@ describe("ssr-sanitizer cost and depth (GitLab #2003)", () => {
     const component = (n: number) => `import DOMPurify from "dompurify";\nexport async function C() {\n${Array.from({ length: n }, (_, i) => `  const x${i} = DOMPurify.sanitize(a${i});`).join("\n")}\n  return <div>{x0}</div>;\n}\n`;
     expect(run(component(3), "src/component.tsx")).toHaveLength(3);
     expect(grows(component)).toBeLessThan(6);
+  });
+
+  it("decides once per file that the module is server-only, not once per sanitizer call (269-S1-1)", () => {
+    const top = (n: number) => `import "server-only";\nimport DOMPurify from "dompurify";\n${Array.from({ length: n }, (_, i) => `export const x${i} = DOMPurify.sanitize(a${i});`).join("\n")}\n`;
+    expect(run(top(3))).toHaveLength(3);
+    expect(grows(top)).toBeLessThan(6);
   });
 
   it("computes what the module binds once for top-level factory calls over window", () => {
@@ -299,7 +322,7 @@ describe("ssr-sanitizer cost and depth (GitLab #2003)", () => {
   const deepFile = `import DOMPurify from "dompurify";\nexport async function f(h) {\n${"{".repeat(DEEP)}\nreturn <div>{DOMPurify.sanitize(h)}</div>;\n${"}".repeat(DEEP)}\n}\n`;
   const okFile = `import DOMPurify from "dompurify";\nexport async function g(h) { return <div>{DOMPurify.sanitize(h)}</div>; }\n`;
 
-  it("discloses a file nested past the parser's limit and still delivers another file's finding", () => {
+  it("(no parse cache) discloses a file nested past the parser's limit and still delivers another file's finding", () => {
     const rows = detectSsrSanitizerFindings([{ path: "src/deep.tsx", text: deepFile }, { path: "src/ok.tsx", text: okFile }]);
     const finding = rows.filter((f) => f.id.startsWith("XSS-ssr-browser-sanitizer-"));
     expect(finding.map((f) => f.location.split(":")[0])).toEqual(["src/ok.tsx"]);
@@ -319,12 +342,82 @@ describe("ssr-sanitizer cost and depth (GitLab #2003)", () => {
     expect(run(okFile, "src/ok.tsx")).toHaveLength(1);
   });
 
-  it("walks a tree thousands deep without a bracket in it, reporting instead of throwing", () => {
+  it("(no parse cache) walks a tree thousands deep without a bracket in it, reporting instead of throwing", () => {
     const concat = `import DOMPurify from "dompurify";\nexport async function C() {\n  const s = ${"1 + ".repeat(50000)}1;\n  return <div>{DOMPurify.sanitize(s)}</div>;\n}\n`;
     const rows = run(concat, "src/concat.tsx");
     expect(rows.map((f) => f.id.startsWith("XSS-ssr-browser-sanitizer-"))).toEqual([true]);
     const chain = `import DOMPurify from "dompurify";\nexport async function C() {\n  const s = a${".b()".repeat(50000)};\n  return <div>{DOMPurify.sanitize(s)}</div>;\n}\n`;
     expect(run(chain, "src/chain.tsx").map((f) => f.id.startsWith("XSS-ssr-browser-sanitizer-"))).toEqual([true]);
+  });
+});
+
+// The production parse: a real MechanicalScanContext hands detectors trees through its shared parse cache,
+// which wraps each one in a read-only membrane after a recursive warm-up walk (`readonlySourceFile`).
+// That walk overflows on trees TypeScript parsed cleanly, so the no-cache cases above do not stand in
+// for it (269-R1-1).
+describe("ssr-sanitizer under the shared parse cache (GitLab #2003, 269-R1-1)", () => {
+  const roots: string[] = [];
+  afterAll(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+  const underCache = (files: Record<string, string>) => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-ssr-cache-"));
+    roots.push(root);
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "ssr-cache" }));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(root, "src", name), text);
+    const context = new MechanicalScanContext(root);
+    try {
+      return context.withAstCache(() => detectSsrSanitizerFindings(context.sourceFiles.filter((f) => f.path.startsWith("src/")).map((f) => ({ path: f.path, text: f.text }))));
+    } finally {
+      context.dispose();
+    }
+  };
+  const concat = (terms: number) => `import DOMPurify from "dompurify";\nexport async function C() {\n  const s = ${"1 + ".repeat(terms)}1;\n  return <div>{DOMPurify.sanitize(s)}</div>;\n}\n`;
+  const okFile = `import DOMPurify from "dompurify";\nexport async function g(h) { return <div>{DOMPurify.sanitize(h)}</div>; }\n`;
+  const isFinding = (f: { id: string }) => f.id.startsWith("XSS-ssr-browser-sanitizer-");
+
+  it("discloses a long concatenation TypeScript parses but the cache's own tree walk overflows on, and still delivers the other file's finding", () => {
+    const rows = underCache({ "big.tsx": concat(40000), "ok.tsx": okFile });
+    expect(rows.filter(isFinding).map((f) => f.location.split(":")[0])).toEqual(["src/ok.tsx"]);
+    const disclosure = rows.filter((f) => f.id === "M1-SSR-SANITIZER-00");
+    expect(disclosure).toHaveLength(1);
+    expect(disclosure[0]).toMatchObject({ severity: "Info", confidence: "N/A", category: "Coverage", location: "src/big.tsx" });
+    expect(disclosure[0]?.taxonomy).toBe("Coverage — browser-only sanitizer check not assessed (file too deeply nested for the shared parse)");
+    expect(disclosure[0]?.evidence).toContain("shared parse cache's own tree walk");
+    expect(disclosure[0]?.evidence).not.toMatch(/parser overflowed|only recursion/);
+  });
+
+  it("discloses a file nested past TypeScript's own parser limit under the cache", () => {
+    const deep = `import DOMPurify from "dompurify";\nexport async function f(h) {\n${"{".repeat(20000)}\nreturn <div>{DOMPurify.sanitize(h)}</div>;\n${"}".repeat(20000)}\n}\n`;
+    const rows = underCache({ "deep.tsx": deep, "ok.tsx": okFile });
+    expect(rows.filter(isFinding).map((f) => f.location.split(":")[0])).toEqual(["src/ok.tsx"]);
+    expect(rows.filter((f) => f.id === "M1-SSR-SANITIZER-00").map((f) => f.location)).toEqual(["src/deep.tsx"]);
+  });
+
+  it("reports a concatenation of a size the production parse still holds", () => {
+    const rows = underCache({ "mid.tsx": concat(500) });
+    expect(rows.map((f) => f.id.startsWith("XSS-ssr-browser-sanitizer-"))).toEqual([true]);
+  });
+});
+
+describe("ssr-sanitizer import-equals server-DOM imports (GitLab #2034)", () => {
+  const body = (imp: string) => `import "server-only";\n${imp}\nimport DOMPurify from "dompurify";\nexport const clean = (h: string) => DOMPurify.sanitize(h);\n`;
+
+  it("stays silent when the module loads a server DOM through import x = require(...)", () => {
+    expect(run(body(`import jsdom = require("jsdom");`))).toHaveLength(0);
+    expect(run(body(`import dom = require("happy-dom");`))).toHaveLength(0);
+    expect(run(body(`import reg = require("global-jsdom/register");`))).toHaveLength(0);
+  });
+
+  it("still reports a type-only import-equals, which loads nothing at run time", () => {
+    expect(run(body(`import type jsdom = require("jsdom");`))).toHaveLength(1);
+  });
+
+  it("leaves an import-equals alias, and a require of another package, unchanged", () => {
+    expect(run(body(`import x = Some.Namespace;`))).toHaveLength(1);
+    expect(run(body(`import jsdom = Server.jsdom;`))).toHaveLength(1);
+    expect(run(body(`import fs = require("node:fs");`))).toHaveLength(1);
   });
 });
 

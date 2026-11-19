@@ -290,6 +290,13 @@ function importsAtRuntime(decl: ts.ImportDeclaration): boolean {
 // static import does.
 function loadsServerDom(sf: ts.SourceFile): boolean {
   if (importedFrom(sf, (spec) => SERVER_DOM_PACKAGE.test(spec)).some(importsAtRuntime)) return true;
+  // GitLab #2034: `import jsdom = require("jsdom")` loads the package like the call form does, unless
+  // it is type-only; `import x = Some.Namespace` is an alias, not a module load.
+  const importEquals = sf.statements.some(
+    (s) => ts.isImportEqualsDeclaration(s) && !s.isTypeOnly && ts.isExternalModuleReference(s.moduleReference)
+      && ts.isStringLiteralLike(s.moduleReference.expression) && SERVER_DOM_PACKAGE.test(s.moduleReference.expression.text),
+  );
+  if (importEquals) return true;
   let found = false;
   walk(sf, (node) => {
     if (found) return false;
@@ -353,10 +360,17 @@ function enclosingAsyncComponent(node: ts.Node): FunctionLike | undefined {
   return undefined;
 }
 
-function serverContext(path: string, sf: ts.SourceFile, call: ts.CallExpression): string | undefined {
+// GitLab #2003 (269-S1-1): what makes the whole module server-rendered is a fact of the file, so it is
+// worked out once and every call site reuses it; only the async-component evidence is per call.
+function moduleServerContext(path: string, sf: ts.SourceFile): string | undefined {
   if (leadingDirective(sf) === "use server") return "the module carries the `'use server'` directive";
   if (importedFrom(sf, (spec) => spec === "server-only").length > 0) return "the module imports `server-only`";
   if (SERVER_ROUTE_FILE.test(path)) return "the file is an App Router server module with no `'use client'` directive";
+  return undefined;
+}
+
+function serverContext(moduleContext: string | undefined, call: ts.CallExpression): string | undefined {
+  if (moduleContext !== undefined) return moduleContext;
   const fn = enclosingAsyncComponent(call);
   return fn ? `\`${functionName(fn)}\` is an async component — React has no async Client Components, so it renders on the server` : undefined;
 }
@@ -369,8 +383,9 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
   if (loadsServerDom(sf)) return [];
 
   const findings: Finding[] = [];
+  const moduleContext = moduleServerContext(path, sf);
   for (const { call, label } of sanitizerCalls(sf, bindings)) {
-    const why = serverContext(path, sf, call);
+    const why = serverContext(moduleContext, call);
     if (!why) continue;
     const location = loc(path, sf, call);
     findings.push(
@@ -397,11 +412,14 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
 
 const UNREAD_SHOWN = 10;
 
-// GitLab #2003: TypeScript's own parser recurses per nesting level and throws a RangeError on a file
-// nested past what the host stack holds (no bracket nesting is needed for a long `?:` chain). The walks
-// in this file are iterative, so the parser is the only recursion left, and a file it fails to parse is
-// named in one coverage row instead of taking the structural-AST phase down. A file that never mentions
-// the package holds no such defect, so it is not named.
+// GitLab #2003: the shared parse recurses and throws a RangeError on a file nested past what the host
+// stack holds. Two things recurse there: TypeScript's parser (per nesting level; a long `?:` chain needs
+// no brackets) and, under the shared parse cache, the cache's own tree walk (`readonlySourceFile`), which
+// overflows on a tree TypeScript parsed cleanly, a long `1 + 1 + …` concatenation for one. The walks in
+// this file are iterative, so neither of those is ours; a file whose shared parse overflows is named in
+// one coverage row instead of taking the structural-AST phase down. Other detectors' own walks are
+// outside this file (GitLab #2020). A file that never mentions the package holds no such defect, so it
+// is not named.
 function parseOrUndefined(path: string, text: string): ts.SourceFile | undefined {
   try {
     return parse(path, text);
@@ -419,10 +437,10 @@ function notAssessedFinding(paths: readonly string[]): Finding {
     severity: "Info",
     confidence: "N/A",
     category: "Coverage",
-    taxonomy: "Coverage — browser-only sanitizer check not assessed (file nested beyond the parser's limit)",
+    taxonomy: "Coverage — browser-only sanitizer check not assessed (file too deeply nested for the shared parse)",
     location: paths.length === 1 ? paths[0]! : "(multiple files)",
     status: "Open",
-    evidence: `These files import \`dompurify\` but are nested so deeply that TypeScript's parser overflowed its call stack on them, so the check for a browser-only sanitizer in a server-rendered module did not read them: ${listed}. Provenance: src/scan/ssr-sanitizer.ts, the parse of each file that mentions the package. Falsifier: flatten the nesting (generated or minified code is the usual source) or exclude the file from the scan, then rerun; a rerun that reads the file replaces this row with its findings.`,
+    evidence: `These files import \`dompurify\` but are nested so deeply that Harvey's shared parse of them overflowed the call stack (TypeScript's parser, or the shared parse cache's own tree walk), so the check for a browser-only sanitizer in a server-rendered module did not read them: ${listed}. Provenance: src/scan/ssr-sanitizer.ts, the shared parse of each file that mentions the package. Falsifier: flatten the nesting (generated or minified code is the usual source) or exclude the file from the scan, then rerun; a rerun that reads the file replaces this row with its findings.`,
     impact: "A DOMPurify call in these files that runs where no DOM exists (it throws or hands the input back unchanged) was not looked for, so an absence of findings in them is not assessed, not clean. Every other file in the run was read.",
     fix: "Review these files by hand for a dompurify call in a server-rendered module, or split the generated code into smaller modules and rerun.",
     value: 1,
