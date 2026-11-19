@@ -558,6 +558,27 @@ describe("leftover-auth service-call guard corroboration (GitLab #1805)", () => 
     expect(flaggedWith([authFile, { path: "src/lib/index.ts", text: 'export { SessionGuard as Admin } from "./session";\n' }, routeImporting("Admin", "../../../src/lib", "Admin.isAdmin(req)")])).toBe(false);
   });
 
+  // MR !260 260-R2-1: a guard defined in a non-index file of the project's auth folder.
+  it("clears a guard defined in a file whose own folder is named for auth, and keeps a folder that only mentions it", () => {
+    expect(flaggedWith([
+      { path: "lib/auth/admin.ts", text: "export class AdminAuth { static isAdmin(r) { return true; } }\n" },
+      routeImporting("AdminAuth", "../../../lib/auth/admin", "AdminAuth.isAdmin(req)"),
+    ])).toBe(false);
+    expect(flaggedWith([
+      { path: "src/server/auth/utils.ts", text: "export const AuthUtils = { requireAdminSession: (r) => true };\n" },
+      routeImporting("AuthUtils", "../../../src/server/auth/utils", "AuthUtils.requireAdminSession(req)"),
+    ])).toBe(false);
+    expect(flaggedWith([
+      { path: "src/features/session-replay/flags.ts", text: "export const ReplayFlags = { adminEnabled: (r) => true };\n" },
+      routeImporting("ReplayFlags", "../../../src/features/session-replay/flags", "ReplayFlags.adminEnabled(req)"),
+    ])).toBe(true);
+    // A folder further up the path is not the defining module.
+    expect(flaggedWith([
+      { path: "src/auth/features/flags.ts", text: "export const Flags = { adminEnabled: (r) => true };\n" },
+      routeImporting("Flags", "../../../src/auth/features/flags", "Flags.adminEnabled(req)"),
+    ])).toBe(true);
+  });
+
   it("answers a repeated question from its cache instead of re-reading the modules", () => {
     const files = [
       { path: "src/lib/index.ts", text: 'export * from "./a";\nexport * from "./b";\nexport * from "./session";\n' },

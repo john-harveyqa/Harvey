@@ -70,31 +70,46 @@ const MAX_MODULE_VISITS = 32;
 /** Is the binding `importedName` that `fromPath` imports from `specifier` defined by an authentication module? */
 type AuthModuleCheck = (fromPath: string, specifier: string, importedName: string) => boolean;
 
-function namesAuthModule(identity: string): boolean {
+function moduleWords(identity: string): string[] {
   return identity
     .split(/[^A-Za-z0-9]+/)
     .flatMap((part) => part.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(" "))
-    .some((word) => AUTH_MODULE_WORD.has(word));
+    .filter((word) => word !== "");
 }
+
+const namesAuthModule = (identity: string): boolean => moduleWords(identity).some((word) => AUTH_MODULE_WORD.has(word));
 
 // GitLab !260 260-R1-2: the auth-word test reads the module that DEFINES the binding, never a folder
 // further up its path or a barrel that merely passes names on. That is a bare package's own name
-// (`next-auth`, `@auth/core`), or a local module's file name, or its folder when the file is an index.
+// (`next-auth`, `@auth/core`), a local module's file name (its folder's name for an index file), or
+// (260-R2-1) the folder the file sits in when that folder is named for auth alone: `lib/auth/admin.ts`
+// and `src/server/auth/utils.ts` are the project's auth module, `src/features/session-replay/stats.ts`
+// is a replay feature whose folder only mentions a session. A folder counts when every word of its name
+// is an auth word or one of the generic words below, and at least one is an auth word.
+const AUTH_FOLDER_FILLER = new Set(["utils", "util", "helpers", "helper", "lib", "libs", "server", "core", "service", "services", "module", "modules", "common", "shared"]);
 const isBarePackage = (spec: string): boolean => !/^(?:\.|\/|@\/|~\/|#)/.test(spec);
 
-function moduleIdentity(specOrPath: string): string {
+function folderNamesAuth(folder: string): boolean {
+  const words = moduleWords(folder);
+  return words.some((word) => AUTH_MODULE_WORD.has(word)) && words.every((word) => AUTH_MODULE_WORD.has(word) || AUTH_FOLDER_FILLER.has(word));
+}
+
+function definingModuleNamesAuth(specOrPath: string): boolean {
   if (isBarePackage(specOrPath) && !/\.[cm]?[jt]sx?$/.test(specOrPath)) {
     const parts = specOrPath.split("/");
-    return (specOrPath.startsWith("@") ? parts.slice(0, 2) : parts.slice(0, 1)).join("/");
+    return namesAuthModule((specOrPath.startsWith("@") ? parts.slice(0, 2) : parts.slice(0, 1)).join("/"));
   }
   const segments = specOrPath.replace(/\.[cm]?[jt]sx?$/, "").split("/").filter((seg) => seg !== "" && seg !== "." && seg !== "..");
-  const last = segments.pop() ?? "";
-  return last === "index" ? (segments.pop() ?? "") : last;
+  const file = segments.pop() ?? "";
+  if (file === "index") return namesAuthModule(segments.pop() ?? "");
+  if (namesAuthModule(file)) return true;
+  const folder = segments.pop();
+  return folder !== undefined && folderNamesAuth(folder);
 }
 
 // Without the scanned tree (a direct classifyLeftoverAuth caller) the specifier is the only evidence
-// of the defining module, so it is read the same way: its package name, file name or index folder.
-const specifierOnly: AuthModuleCheck = (_fromPath, specifier) => namesAuthModule(moduleIdentity(specifier));
+// of the defining module, so it is read the same way.
+const specifierOnly: AuthModuleCheck = (_fromPath, specifier) => definingModuleNamesAuth(specifier);
 
 const exportedModifier = (node: ts.Node): boolean => isExported(node);
 
@@ -151,13 +166,13 @@ export function authModuleCheck(files: readonly SourceInput[], aliases: PathAlia
       inProgress.add(key);
       const answer = ((): boolean => {
         const resolved = resolveImport(from, spec, paths, aliases);
-        if (resolved === undefined) return !viaStar && namesAuthModule(moduleIdentity(spec));
+        if (resolved === undefined) return !viaStar && definingModuleNamesAuth(spec);
         if (visits >= MAX_MODULE_VISITS) return false;
         visits++;
         if (stats) stats.moduleVisits++;
-        if (name === "*") return namesAuthModule(moduleIdentity(resolved));
+        if (name === "*") return definingModuleNamesAuth(resolved);
         const sf = parse(resolved, texts.get(resolved) ?? "");
-        if (definesExport(sf, name)) return namesAuthModule(moduleIdentity(resolved));
+        if (definesExport(sf, name)) return definingModuleNamesAuth(resolved);
         if (hops >= MAX_REEXPORT_HOPS) return false;
         const imports = importBindings(sf);
         for (const stmt of sf.statements) {
