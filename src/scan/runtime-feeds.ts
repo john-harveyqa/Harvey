@@ -123,8 +123,16 @@ function compare(c: Comparison): Drift[] {
     const newest = c.releases
       .filter((r) => r.security && within(r.version, line.floor, line.ceiling))
       .reduce<Release | undefined>((best, r) => (!best || cmp(r.version, best.version) > 0 ? r : best), undefined);
-    if (!newest) add(line.line, "the feed lists no security release on this line", `fixed ${line.fixed}`, "none", c.releaseSource);
-    else if (cmp(newest.version, parseVersion(line.fixed)) !== 0) {
+    if (!newest) {
+      // A line that has just launched has no security release yet, so no true `fixed` exists beyond its first release
+      // (GitLab #2032). That, and only that, is accepted: the line's newest release is its first (.0) one and is the
+      // table's `fixed`. A .1 with no security tag, or a table fix that is not the first release, still drifts.
+      const latest = c.releases
+        .filter((r) => within(r.version, line.floor, line.ceiling))
+        .reduce<Release | undefined>((best, r) => (!best || cmp(r.version, best.version) > 0 ? r : best), undefined);
+      const firstReleaseOnly = latest !== undefined && latest.version[2] === 0 && cmp(latest.version, parseVersion(line.fixed)) === 0;
+      if (!firstReleaseOnly) add(line.line, "the feed lists no security release on this line", `fixed ${line.fixed}`, "none", c.releaseSource);
+    } else if (cmp(newest.version, parseVersion(line.fixed)) !== 0) {
       add(line.line, cmp(newest.version, parseVersion(line.fixed)) > 0 ? "a newer security release than the table records" : "the table records a fix the feed does not list as a security release", `fixed ${line.fixed}`, `newest security release ${show(newest.version)} (${newest.date})`, c.releaseSource);
     }
     const fed = c.lines.find((f) => cmp(f.floor, parseVersion(line.floor)) === 0);

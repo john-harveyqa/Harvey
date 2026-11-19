@@ -6,7 +6,7 @@ import { readRecursiveSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
-import { checkRuntimeVersions, NODE_LTS_CODENAMES, RUNTIME_TABLE_AS_OF } from "./runtime-version.js";
+import { assertTableTiles, checkRuntimeVersions, NODE_LTS_CODENAMES, RUNTIME_TABLE, RUNTIME_TABLE_AS_OF } from "./runtime-version.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -93,7 +93,9 @@ describe("table boundaries, exact pins (#1498)", () => {
     ["8.3.35", "RUNTIME-PHP-CVE"], ["8.3.36", "RUNTIME-PHP-CVE"], ["8.3.37", "none"],
     ["8.4.26", "RUNTIME-PHP-CVE"], ["8.4.27", "RUNTIME-PHP-CVE"], ["8.4.28", "none"],
     ["8.5.11", "RUNTIME-PHP-CVE"], ["8.5.12", "RUNTIME-PHP-CVE"], ["8.5.13", "none"],
-    ["8.6.0", "RUNTIME-VERSION-00"],
+    // 8.6 launched 2026-11-19 with no security release: its first release is the fixed one (GitLab #2032).
+    ["8.6.0", "none"], ["8.6.3", "none"],
+    ["8.7.0", "RUNTIME-VERSION-00"],
   ])("PHP %s → %s", (version, expected) => {
     expect(verdict(".php-version", version)).toBe(expected);
   });
@@ -151,19 +153,67 @@ describe("table boundaries, exact pins (#1498)", () => {
     expect(on82).not.toContain("CVE-2026-129474"); // 8.5 only
     expect(on82).not.toContain("CVE-2026-129481"); // 8.3 to 8.5
     expect(on82).not.toContain("CVE-2026-129501"); // 8.4 and 8.5
+    expect(on82).not.toContain("CVE-2026-129182"); // 8.5 only
     expect(on82).toContain("fixed in 8.2.36");
     const on83 = evidence("8.3.36");
     expect(on83).toContain("CVE-2026-129481");
     expect(on83).not.toContain("CVE-2026-129501");
+    expect(on83).not.toContain("CVE-2026-129182");
     const on84 = evidence("8.4.27");
     expect(on84).toContain("CVE-2026-129501");
     expect(on84).not.toContain("CVE-2026-129438"); // 8.5 only
+    expect(on84).not.toContain("CVE-2026-129182");
     const on85 = evidence("8.5.12");
     for (const id of ["CVE-2026-129474", "CVE-2026-129182", "CVE-2026-129438", "CVE-2026-129501", "CVE-2026-129481"]) expect(on85).toContain(id);
     expect(on85).not.toContain("CVE-2026-109619");
     const below = evidence("8.5.11");
     expect(below).toContain("CVE-2026-109618");
     expect(below).toContain("CVE-2026-129474");
+  });
+});
+
+// GitLab #2037: the impact sentence prints on every finding of a runtime, so a count in it that is true of the
+// releases together is false of the CVEs listed for one pin. It states no count at all, and this holds it to that.
+describe("impact text states no count the evidence list could contradict (GitLab #2037)", () => {
+  const COUNT = /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/i;
+  const prose = (impact: string): string => impact.replace(/CVE-\d{4}-\d+|CVSS v4 \d+\.\d+|HTTP\/2|TLS 1\.2|\d{4}(-\d{2}-\d{2})?|PHP2Shell/g, "");
+  it.each([
+    [".php-version", "8.2.35", "RUNTIME-PHP-CVE"], [".php-version", "8.3.36", "RUNTIME-PHP-CVE"], [".php-version", "8.4.27", "RUNTIME-PHP-CVE"], [".php-version", "8.5.12", "RUNTIME-PHP-CVE"],
+    [".node-version", "22.23.4", "RUNTIME-NODE-CVE"], [".node-version", "24.22.1", "RUNTIME-NODE-CVE"], [".node-version", "26.12.1", "RUNTIME-NODE-CVE"],
+  ])("%s %s: impact carries no number, and the evidence still lists its own CVEs", (file, version, id) => {
+    const finding = byId(scanFiles({ [file]: `${version}\n` }), id)!;
+    expect(finding.evidence.match(/CVE-\d{4}-\d+/g)?.length).toBeGreaterThan(0);
+    expect(prose(finding.impact)).not.toMatch(COUNT);
+  });
+
+  it("the guard fires on a count: the pre-fix sentence is caught", () => {
+    expect(prose("The 2026-11-19 releases fix seventeen more in the interpreter, seven rated critical")).toMatch(COUNT);
+  });
+});
+
+describe("runtime table tiling when a line has no advisory yet (GitLab #2032)", () => {
+  const php = RUNTIME_TABLE.php;
+  it("the shipped tables pass, and PHP 8.6 carries its first release", () => {
+    expect(() => assertTableTiles("php", php)).not.toThrow();
+    expect(() => assertTableTiles("node", RUNTIME_TABLE.node)).not.toThrow();
+    expect(php.supported.find((l) => l.line === "8.6")).toMatchObject({ floor: "8.6.0", fixed: "8.6.0", supportEnds: "2030-12-31" });
+    expect(php.ceiling).toBe("8.7.0");
+  });
+
+  it("a line with no advisory may carry only its first release as fixed", () => {
+    const withFix = (fixed: string) => ({ ...php, supported: php.supported.map((l) => (l.line === "8.6" ? { ...l, fixed } : l)) });
+    expect(() => assertTableTiles("php", withFix("8.6.1"))).toThrow(/8\.6 fix 8\.6\.1 is not the newest fix its advisories name \(none\)/);
+  });
+
+  it("a line whose advisories name a newer fix still throws, and a first-release fix does not pass for it", () => {
+    const withFix = (fixed: string) => ({ ...php, supported: php.supported.map((l) => (l.line === "8.5" ? { ...l, fixed } : l)) });
+    expect(() => assertTableTiles("php", withFix("8.5.12"))).toThrow(/8\.5 fix 8\.5\.12 is not the newest fix its advisories name \(8\.5\.13\)/);
+    expect(() => assertTableTiles("php", withFix("8.5.0"))).toThrow(/not the newest fix/);
+  });
+
+  it("an advisory that names a fix on 8.6 makes 8.6.0 stale", () => {
+    const advisory = { id: "CVE-TEST", severity: "high", url: "https://example.test", lines: ["8.6"], fixedIn: { "8.6": "8.6.2" } };
+    expect(() => assertTableTiles("php", { ...php, advisories: [...php.advisories, advisory] })).toThrow(/8\.6 fix 8\.6\.0 is not the newest fix its advisories name \(8\.6\.2\)/);
   });
 });
 

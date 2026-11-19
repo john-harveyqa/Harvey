@@ -130,6 +130,66 @@ describe("runtime table vs release feeds (#1503 part 3)", () => {
     expect(lines(await check(snapshot(), { today: "2027-04-22" }))).toContain("Node.js v27: a released line the table does not cover | ceiling 27.0.0 | v27 released, support ends 2030-04-30");
   });
 
+  // GitLab #2032: a line that has just launched has no security release, so the table carries its first release.
+  describe("a line with no security release yet", () => {
+    const PHP_RELEASES = "https://www.php.net/releases/index.php?json&version=8&max=200";
+    const withLine86 = (): { feeds: Feeds; table: Record<Runtime, FeedTable> } => {
+      const feeds = snapshot();
+      (feeds["https://www.php.net/releases/branches.php"] as unknown[]).unshift({ branch: "8.6", state: "stable", initial_release: "2026-10-01T00:00:00+00:00", security_support_end: "2030-12-31T00:00:00+00:00" });
+      (feeds[PHP_RELEASES] as Record<string, unknown>)["8.6.0"] = { version: "8.6.0", date: "1 Oct 2026", tags: [] };
+      const table = structuredClone(TABLE_2026_10_22);
+      table.php = { ...table.php, ceiling: "8.7.0", supported: [...table.php.supported, { line: "8.6", floor: "8.6.0", ceiling: "8.7.0", fixed: "8.6.0", supportEnds: "2030-12-31" }] };
+      return { feeds, table };
+    };
+
+    it("is accepted when its newest release is the first one and the table's fixed", async () => {
+      const { feeds, table } = withLine86();
+      const report = await check(feeds, { table });
+      expect(lines(report)).toEqual([]);
+      expect(feedExitCode(undefined, report)).toBe(0);
+    });
+
+    it("still drifts when the feed carries 8.6.0 and 8.6.1, neither tagged security", async () => {
+      const { feeds, table } = withLine86();
+      (feeds[PHP_RELEASES] as Record<string, unknown>)["8.6.1"] = { version: "8.6.1", date: "3 Dec 2026", tags: [] };
+      expect(lines(await check(feeds, { table }))).toEqual(["PHP 8.6: the feed lists no security release on this line | fixed 8.6.0 | none"]);
+    });
+
+    it("still drifts when the table's fixed is not the line's first release", async () => {
+      const { feeds, table } = withLine86();
+      table.php.supported = table.php.supported.map((l) => (l.line === "8.6" ? { ...l, fixed: "8.6.1" } : l));
+      expect(lines(await check(feeds, { table }))).toEqual(["PHP 8.6: the feed lists no security release on this line | fixed 8.6.1 | none"]);
+    });
+
+    it("still drifts when the table's fixed is the line's newest release but not its first (.1 with no security tag)", async () => {
+      const { feeds, table } = withLine86();
+      (feeds[PHP_RELEASES] as Record<string, unknown>)["8.6.1"] = { version: "8.6.1", date: "3 Dec 2026", tags: [] };
+      table.php.supported = table.php.supported.map((l) => (l.line === "8.6" ? { ...l, fixed: "8.6.1" } : l));
+      expect(lines(await check(feeds, { table }))).toEqual(["PHP 8.6: the feed lists no security release on this line | fixed 8.6.1 | none"]);
+    });
+
+    it("does not rescue a stale row on a line that has security releases", async () => {
+      const { feeds, table } = withLine86();
+      table.php.supported = table.php.supported.map((l) => (l.line === "8.4" ? { ...l, fixed: "8.4.0" } : l));
+      expect(lines(await check(feeds, { table }))).toEqual(["PHP 8.4: a newer security release than the table records | fixed 8.4.0 | newest security release 8.4.27 (2026-10-21)"]);
+    });
+
+    it("a line the feed lists with no release at all still drifts", async () => {
+      const { feeds, table } = withLine86();
+      delete (feeds[PHP_RELEASES] as Record<string, unknown>)["8.6.0"];
+      expect(lines(await check(feeds, { table }))).toEqual(["PHP 8.6: the feed lists no security release on this line | fixed 8.6.0 | none"]);
+    });
+
+    it("Node.js reads as before: a newer non-security release changes nothing, and a stale fix still drifts", async () => {
+      const feeds = snapshot();
+      (feeds["https://nodejs.org/dist/index.json"] as unknown[]).unshift({ version: "v26.13.0", date: "2027-01-14", security: false });
+      expect(lines(await check(feeds))).toEqual([]);
+      const table = structuredClone(TABLE_2026_10_22);
+      table.node.supported = table.node.supported.map((l) => (l.line === "24" ? { ...l, fixed: "24.0.0" } : l));
+      expect(lines(await check(snapshot(), { table }))).toEqual(["Node.js 24: a newer security release than the table records | fixed 24.0.0 | newest security release 24.22.1 (2026-10-20)"]);
+    });
+  });
+
   it("a line whose support ended after the table's as-of date fails until the table is re-dated", async () => {
     // PHP 8.2's security support ends 2026-12-31; on 2027-01-05 the table dated 2026-10-22 still
     // classifies 8.2 as supported. Re-dating it to a day after the end clears the row.

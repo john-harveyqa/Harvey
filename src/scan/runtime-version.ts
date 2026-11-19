@@ -107,17 +107,16 @@ const GHSA = "https://github.com/php/php-src/security/advisories/";
 export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
   php: {
     label: "PHP",
-    // PHP 8.6 (released 2026-11-19) has no row: it has no security release yet, so no true `fixed` exists.
-    // MEASURED 2026-11-19: without a row runtime-feed-staleness.ts reports "a released line the table does not
-    // cover"; with a row it reports "the feed lists no security release on this line" (GitLab #2032).
-    // Falsifier: that command exits 0 once #2032 has landed. The ceiling stays 8.6.0, so an 8.6 pin is disclosed
-    // as not assessed rather than judged against a line the table does not hold.
-    ceiling: "8.6.0",
+    // PHP 8.6 (released 2026-11-19, no security release yet) carries its first release, 8.6.0, as `fixed`: no advisory
+    // affects it, so none can name a newer fix (GitLab #2032). The tiling check below and compare() in
+    // runtime-feeds.ts accept that shape only for a line's first release.
+    ceiling: "8.7.0",
     supported: [
       { line: "8.2", floor: "8.2.0", ceiling: "8.3.0", fixed: "8.2.36", supportEnds: "2026-12-31" },
       { line: "8.3", floor: "8.3.0", ceiling: "8.4.0", fixed: "8.3.37", supportEnds: "2027-12-31" },
       { line: "8.4", floor: "8.4.0", ceiling: "8.5.0", fixed: "8.4.28", supportEnds: "2028-12-31" },
       { line: "8.5", floor: "8.5.0", ceiling: "8.6.0", fixed: "8.5.13", supportEnds: "2029-12-31" },
+      { line: "8.6", floor: "8.6.0", ceiling: "8.7.0", fixed: "8.6.0", supportEnds: "2030-12-31" },
     ],
     eol: [{ label: "PHP 8.1 and older", floor: "0.0.0", ceiling: "8.2.0" }],
     advisories: [
@@ -145,7 +144,7 @@ export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
     supportSource: "https://www.php.net/supported-versions.php",
     cveSeverity: "Critical",
     eolSeverity: "High",
-    impact: "Two unauthenticated remote-code-execution flaws in the PHP interpreter itself (\"PHP2Shell\"): CVE-2026-109618 corrupts request memory through out-of-memory handling, and CVE-2026-109619 reuses stale per-worker global state across requests. Both are rated critical (CVSS v4 9.2) by the PHP CNA, and no lockfile scan can see them. The 2026-11-19 releases fix seventeen more in the interpreter and its bundled extensions, seven rated critical (CVSS v4 9.2), among them use-after-free flaws in the timezone cache, in magic-method backtraces and in session shutdown, two session flaws that can lead to remote code execution, and PHP-FPM request smuggling.",
+    impact: "Unauthenticated remote-code-execution flaws in the PHP interpreter itself (\"PHP2Shell\"): CVE-2026-109618 corrupts request memory through out-of-memory handling, and CVE-2026-109619 reuses stale per-worker global state across requests. Both are rated critical (CVSS v4 9.2) by the PHP CNA, and no lockfile scan can see them. The 2026-11-19 releases fix further flaws in the interpreter and its bundled extensions, some rated critical (CVSS v4 9.2), among them use-after-free flaws in the timezone cache, in magic-method backtraces and in session shutdown, session flaws that can lead to remote code execution, and PHP-FPM request smuggling.",
     fixNote: "Rebuild and redeploy any image built from a floating tag (php:8.x) so it picks up the fixed release.",
   },
   node: {
@@ -194,14 +193,14 @@ export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
     supportSource: "https://github.com/nodejs/Release/blob/main/schedule.json",
     cveSeverity: "High",
     eolSeverity: "High",
-    impact: "The Node.js October and November 2026 security releases fix CVEs in the runtime itself, the highest rated high: among them CVE-2026-111497 (a Brotli decoder out-of-bounds write that permits remote code execution), two TLS certificate hostname-verification bypasses, and, in November, unauthenticated remote crashes of HTTP/2 and TLS servers, a TLS 1.2 renegotiation bypass of client-certificate authentication, and two flaws that copy freed server memory to a peer. The Node.js project states that end-of-life lines are always affected when a security release occurs.",
+    impact: "The Node.js October and November 2026 security releases fix CVEs in the runtime itself, the highest rated high: among them CVE-2026-111497 (a Brotli decoder out-of-bounds write that permits remote code execution), TLS certificate hostname-verification bypasses, and, in November, unauthenticated remote crashes of HTTP/2 and TLS servers, a TLS 1.2 renegotiation bypass of client-certificate authentication, and flaws that copy freed server memory to a peer. The Node.js project states that end-of-life lines are always affected when a security release occurs.",
     fixNote: "Rebuild any user-land startup snapshot or single-executable application after upgrading (CVE-2026-106074 caches entropy into them), and redeploy images built from a floating tag (node:2x).",
   },
 };
 
-// Throws at import time unless each runtime's supported lines and EOL spans tile [0.0.0, ceiling)
-// exactly: a gap would let a pin in it pass as clean, an overlap would judge one version twice.
-for (const [runtime, table] of Object.entries(RUNTIME_TABLE)) {
+// Throws unless a runtime's supported lines and EOL spans tile [0.0.0, ceiling) exactly: a gap would let a pin in
+// it pass as clean, an overlap would judge one version twice. Run for every table at import time.
+export function assertTableTiles(runtime: string, table: Pick<RuntimeTable, "ceiling" | "supported" | "eol" | "advisories">): void {
   const spans = [...table.supported, ...table.eol].sort((a, b) => cmp(parseVersion(a.floor), parseVersion(b.floor)));
   let next = "0.0.0";
   for (const span of spans) {
@@ -212,11 +211,13 @@ for (const [runtime, table] of Object.entries(RUNTIME_TABLE)) {
   for (const line of table.supported) {
     if (!within(parseVersion(line.fixed), line.floor, line.ceiling)) throw new Error(`runtime table ${runtime}: ${line.line} fix ${line.fixed} is outside its line`);
     // A line's `fixed` is the newest fix any advisory on it names; otherwise a pin below `fixed` could match no advisory.
+    // A line no advisory affects yet (just launched) carries its first release instead: nothing is below it to judge.
     const named = table.advisories.flatMap((a) => (a.lines.includes(line.line) && a.fixedIn[line.line] ? [a.fixedIn[line.line]!] : []));
     const newest = named.sort((x, y) => cmp(parseVersion(y), parseVersion(x)))[0];
-    if (newest !== line.fixed) throw new Error(`runtime table ${runtime}: ${line.line} fix ${line.fixed} is not the newest fix its advisories name (${newest ?? "none"})`);
+    if (newest === undefined ? line.fixed !== line.floor : newest !== line.fixed) throw new Error(`runtime table ${runtime}: ${line.line} fix ${line.fixed} is not the newest fix its advisories name (${newest ?? "none"})`);
   }
 }
+for (const [runtime, table] of Object.entries(RUNTIME_TABLE)) assertTableTiles(runtime, table);
 
 // .nvmrc `lts/<codename>` aliases, from the codenames in nodejs/Release schedule.json. `lts/*` and
 // other moving aliases resolve to whatever is newest at install time, so they stay unassessed.
