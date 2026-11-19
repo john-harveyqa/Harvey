@@ -403,6 +403,116 @@
       "citedAs": [],
       "provenance": "!179 (GitLab #1701) split route clearing: the route's own code became a structural check (checksInline, BindingReader: 'a data-access getUser(id) is not a session read'), but helpers kept the GitHub-era #1439 presence-plus-deny text match, added as HELPER_AUTH in dd53217d8 and extended in 0d5d61cd7, both commits of !179; 0d5d61cd7 is !179's branch head as merged (3bcd043b7, first parent 6c5dd0b24). Found by the #1788 executor on 2026-11-18 and reproduced on the #1788 branch head (~/.cache/claude-raw-logs/Harvey/2026-11-18-m1-1788-helper-presence-repro.log: a gated route whose local helper calls an imported row-reading getUser and throws is cleared; renaming the import to findUser emits a row), and on the corpus (boxyhq pages/api/auth/join.ts and forgot-password.ts cleared through handlePOST's getUser({ email })). The defect profile does not cite #1439, the presence rule, HELPER_AUTH or this issue.",
       "baseline": null
+    },
+    {
+      "id": "1996-validate-connected-unguarded-url-parse",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 262,
+      "issue": 1996,
+      "base": "a462e5b49f3c2bd6509697721d2f8938397816ca",
+      "head": "8660b53ee58c8d1b92cddec15428e7a33257bdb6",
+      "expected": [
+        {
+          "file": "src/cli/validate-connected.ts",
+          "lines": [
+            108,
+            109
+          ],
+          "class": "`new URL(dbUrl)` sits outside both try blocks, so a --db connection string the URL parser rejects (a multi-host string the Postgres driver accepts) ends the gate with an uncaught TypeError and no GATE FAIL line naming the cause (GitLab #1996)"
+        }
+      ],
+      "known": [],
+      "citedAs": [],
+      "provenance": "8660b53ee (262-R1-1) added the default-role run and with it `const target = new URL(dbUrl)` at validate-connected.ts:108; 8660b53ee^ has no such line (git show 8660b53ee^:src/cli/validate-connected.ts | grep -n 'new URL(dbUrl)' prints nothing). The case range is the whole of !262 (merge 0c2ad82c8, first parent a462e5b49, head 8660b53ee). GitLab #1996 records the gap, found by the !262 acceptance check, and traces Should-have-caught: defect-review. The profiles under .claude/agents/ were grepped on 2026-11-19 for `new URL`, `Invalid URL`, `uncaught`, `stack trace`, `outside try`, `GATE FAIL` and `crash` (no match), so citedAs stays empty: the defect profile's generic 'error paths' bullet fits any defect and does not describe this class.",
+      "baseline": null
+    },
+    {
+      "id": "1980-focused-gate-names-deleted-tests",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 63,
+      "issue": 1980,
+      "base": "fc094aa1bf6a21eee68f7c9da84c792d42f5a42a",
+      "head": "129c46b37bd026690b85b0d96dc348a2e4322b57",
+      "expected": [
+        {
+          "file": "src/local-verify.ts",
+          "lines": [
+            75,
+            76
+          ],
+          "class": "the change deletes src/ci-tier-router.test.ts and src/corpus-tier-router.test.ts but leaves them in the focused verify gate's vitest file list, and vitest passes when only some of the named files exist, so the gate reports two files it never ran (GitLab #1980)"
+        },
+        {
+          "file": "src/local-verify.test.ts",
+          "lines": [
+            155,
+            155
+          ],
+          "class": "the test of the focused gate pins the command string that names the two deleted test files, so it agrees with the stale list instead of checking that the files exist (GitLab #1980)"
+        }
+      ],
+      "known": [],
+      "citedAs": [
+        "a gate that can no longer fail"
+      ],
+      "provenance": "129c46b37 is the single commit of !63 (merge 65803acde, first parent fc094aa1b): git diff --name-status fc094aa1b 129c46b37 shows D for both src/ci-tier-router.test.ts and src/corpus-tier-router.test.ts, and git show 129c46b37:src/local-verify.ts lists them at lines 75-76 (unchanged by the diff, which is why the expected lines are context a reviewer finds by grepping each deleted name, not changed lines). The range is large (91 files) and the defect is an omission, so a miss here is a miss on a stale reference in a big deletion. Should-have-caught is none on the issue; the defect reviewer's remit covers it (a gate that now names files that do not exist: its 'Silent omission' bullet), and the acceptance verifier's would not, since !63's criteria are about the .github/ tree. The defect profile's bullet 'a gate that can no longer fail' is the nearest description of this class (grepped 2026-11-19 for deleted/stale/retired/renamed file wording: only security-reviewer.md:45's fail-closed rule matched, and that is another class), so a catch is marked cited, the conservative direction under GitLab #1931.",
+      "baseline": null
+    },
+    {
+      "id": "1972-drizzle-scope-row-claims-unrecognized-entry-points",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 179,
+      "issue": 1972,
+      "base": "6c5dd0b24473a21706e79cfa20b313fe93ee4f77",
+      "head": "0d5d61cd7263b70c3cf5916dc257c154751b903f",
+      "expected": [
+        {
+          "file": "src/scan/mw-sole-authz.ts",
+          "lines": [
+            1481,
+            1481
+          ],
+          "class": "DRIZZLE_QUERY_OPS recognizes only select, selectDistinct, insert, update, delete and execute as the start of a Drizzle query, so a privileged read that starts another way (`db.with(cte).select()`) is not judged and is counted among the other routes (GitLab #1972)"
+        },
+        {
+          "file": "src/scan/mw-sole-authz.ts",
+          "lines": [
+            2219,
+            2221
+          ],
+          "class": "the client-facing M1-MWSOLE-SCOPE-00 text says a Drizzle query on a client it resolves is judged and gives only other-ORM, unresolved-client and namespace-import reasons for the rest, so a Drizzle query starting outside the recognized entry points reads as examined (GitLab #1972)"
+        }
+      ],
+      "known": [],
+      "citedAs": [],
+      "provenance": "17d4a2e6e (an ancestor of 0d5d61cd7, so inside !179) added DRIZZLE_QUERY_OPS at line 1481 and its use at 1561 and rewrote the scope row text at 2219-2221 to name Drizzle as judged; 6c5dd0b24 (the merge's first parent) has no DRIZZLE_QUERY_OPS (git show 3bcd043b7^1:src/scan/mw-sole-authz.ts | grep -c DRIZZLE_QUERY_OPS prints 0) and its row text lists Drizzle as outside the pass. The case is the Drizzle half only: Kysely and Knex came in with !256, not !179, and at this head the row still names them as other ORMs. GitLab #1972 traces Introduced-by: !179 and Should-have-caught: acceptance-verifier, but it is scored under the defect reviewer: --escapes matches a case by the recording issue, and an acceptance case verifies that issue's own criteria, which describe the fix, so it cannot replay the criteria of the issue that implemented !179 (the same reason as the 1928 case). Profiles grepped 2026-11-19 for `disclosure row`, `scope row`, `M1-MWSOLE`, `judged`, `overclaim`, `not examined` and `DRIZZLE`: the only match is defect-reviewer.md:42, which is about a row that no longer reaches the client document, not a row that overclaims what was examined, so citedAs stays empty.",
+      "baseline": null
+    },
+    {
+      "id": "1962-destructured-cookie-name-marked-raw",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 255,
+      "issue": 1962,
+      "base": "be8988dd73db00a18bfd4467c7f0e2839223a7c9",
+      "head": "ae58b063e9bf52a887e7b69e930bf04d13b91ae1",
+      "expected": [
+        {
+          "file": "src/detectors/app-router.ts",
+          "lines": [
+            2189,
+            2192
+          ],
+          "class": "rawCredentialBindingsAt marks every name a destructuring pattern introduces as raw when the initializer is a cookie read, so `const { name, value } = (await cookies()).get(\"session\")!` makes the constant `name` a raw credential and `[\"o\", name]` as a cache key is reported as one (GitLab #1962)"
+        }
+      ],
+      "known": [],
+      "citedAs": [],
+      "provenance": "ae58b063e is the rebased form of 0528f4e55 (same subject, 'Resolve credential bindings by block and position'; 0528f4e55 is not an ancestor of main), the last commit of !255 (merge 8624d4d2d); its parent be8988dd7 binds only `node.name.text` (`git show ae58b063e^:src/detectors/app-router.ts | grep -n 'bound.set(node.name.text'` prints line 2165), and the commit replaces that with the per-name loop at 2189-2192. Shape 1 of GitLab #1962 only; shape 2 (a reassignment is not followed) is a limit the detector's comment already states, older than this commit, so it is not a case. Should-have-caught is none on the issue, but the defect reviewer's remit (a precision defect in a delivered finding, wrong behaviour on a path the tests do not exercise) covers shape 1 and the issue records that its round 3 did report it, rated non-blocking. Profiles grepped 2026-11-19 for `precision`, `false positive`, `reassign`, `destructur`, `shadow`, `cache key` and `raw credential`: the only match is acceptance-verifier.md:57 (capability figures, another class), so citedAs stays empty.",
+      "baseline": null
     }
   ]
 }
