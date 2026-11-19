@@ -35,6 +35,24 @@ const SERVER_ROUTE_FILE = /(^|\/)(page|layout|template|route|default|middleware)
 
 type FunctionLike = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration;
 
+// GitLab #2003: a recursive visitor overflows the stack on a long member chain or concatenation, which
+// the parser builds as a tree thousands deep without any bracket nesting. Every walk here is this
+// iterative pre-order one over the descendants of `root`; `enter` returning false skips that subtree.
+function walk(root: ts.Node, enter: (node: ts.Node) => boolean | void): void {
+  const stack: ts.Node[] = [];
+  const push = (node: ts.Node) => {
+    const children: ts.Node[] = [];
+    ts.forEachChild(node, (child) => {
+      children.push(child);
+    });
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+  };
+  push(root);
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (enter(node) !== false) push(node);
+  }
+}
+
 function importedFrom(sf: ts.SourceFile, matches: (specifier: string) => boolean): ts.ImportDeclaration[] {
   return sf.statements.filter(
     (s): s is ts.ImportDeclaration => ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && matches(s.moduleSpecifier.text),
@@ -73,7 +91,20 @@ function bindsName(name: ts.BindingName, wanted: string): boolean {
   return name.elements.some((el) => !ts.isOmittedExpression(el) && bindsName(el.name, wanted));
 }
 
+// GitLab #2003: what a scope binds is a fact of that scope node and the name alone, and every factory
+// call below it asks again, so the answer is kept per (scope node, name). The key is the scope node
+// itself, never its text or kind: two scopes that look alike are still two entries.
+const scopeBinds = new WeakMap<ts.Node, Map<string, boolean>>();
+
 function declaresInScope(scope: ts.Node, name: string): boolean {
+  let byName = scopeBinds.get(scope);
+  if (byName === undefined) scopeBinds.set(scope, (byName = new Map()));
+  let known = byName.get(name);
+  if (known === undefined) byName.set(name, (known = computeDeclaresInScope(scope, name)));
+  return known;
+}
+
+function computeDeclaresInScope(scope: ts.Node, name: string): boolean {
   if (ts.isSourceFile(scope) || ts.isBlock(scope) || ts.isModuleBlock(scope)) {
     if (scope.statements.some((s) => declaresInStatement(s, name))) return true;
   }
@@ -94,15 +125,14 @@ function declaresInScope(scope: ts.Node, name: string): boolean {
 // only ambient `var` it meets is a `declare var` statement.
 function hoistsVar(scope: ts.Node, name: string): boolean {
   let found = false;
-  const visit = (node: ts.Node) => {
-    if (found || isFunctionScope(node) || ts.isModuleDeclaration(node) || isDeclare(node)) return;
+  walk(scope, (node) => {
+    if (found || isFunctionScope(node) || ts.isModuleDeclaration(node) || isDeclare(node)) return false;
     if (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.BlockScoped) === 0 && node.declarations.some((d) => bindsName(d.name, name))) {
       found = true;
-      return;
+      return false;
     }
-    ts.forEachChild(node, visit);
-  };
-  ts.forEachChild(scope, visit);
+    return true;
+  });
   return found;
 }
 
@@ -169,8 +199,22 @@ function isFactoryCall(expr: ts.Expression, bindings: SanitizerBindings): expr i
 // (`createDOMPurify(window as any)`), so it is unwrapped first; and `window` or `self` is the global
 // only when no binding of that name is in scope at the call (`import { window } from "./server-dom"`).
 function unwrapCast(expr: ts.Expression): ts.Expression {
-  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isTypeAssertionExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr)) return unwrapCast(expr.expression);
-  return expr;
+  let cur = expr;
+  while (ts.isParenthesizedExpression(cur) || ts.isAsExpression(cur) || ts.isTypeAssertionExpression(cur) || ts.isSatisfiesExpression(cur) || ts.isNonNullExpression(cur)) cur = cur.expression;
+  return cur;
+}
+
+// GitLab #1995: the global window named through the global object, with the receiver unwrapped like
+// the argument (`(globalThis as any).window`, `(<any>globalThis).window`, `globalThis!.window`) and the
+// property written either way (`globalThis["window"]`). A `globalThis` bound in scope at the call is a
+// local, not the global object.
+function isGlobalThisWindow(arg: ts.Expression): boolean {
+  let receiver: ts.Expression;
+  if (ts.isPropertyAccessExpression(arg) && arg.name.text === "window") receiver = arg.expression;
+  else if (ts.isElementAccessExpression(arg) && ts.isStringLiteralLike(arg.argumentExpression) && arg.argumentExpression.text === "window") receiver = arg.expression;
+  else return false;
+  const object = unwrapCast(receiver);
+  return ts.isIdentifier(object) && object.text === "globalThis" && !boundAtCall(object);
 }
 
 function builtOnTheGlobals(call: ts.CallExpression): boolean {
@@ -178,7 +222,7 @@ function builtOnTheGlobals(call: ts.CallExpression): boolean {
   if (first === undefined) return true;
   const arg = unwrapCast(first);
   if (ts.isIdentifier(arg)) return GLOBAL_WINDOW_NAMES.has(arg.text) && !boundAtCall(arg);
-  return ts.isPropertyAccessExpression(arg) && arg.name.text === "window" && ts.isIdentifier(arg.expression) && arg.expression.text === "globalThis";
+  return isGlobalThisWindow(arg);
 }
 
 // The const names bound to an instance, and the names a `const { sanitize } = DOMPurify` destructure
@@ -187,11 +231,12 @@ function builtOnTheGlobals(call: ts.CallExpression): boolean {
 function constInstances(sf: ts.SourceFile, bindings: SanitizerBindings): { instances: Set<string>; calls: Set<string> } {
   const instances = new Set<string>();
   const calls = new Set<string>();
-  const visit = (node: ts.Node) => {
+  walk(sf, (node) => {
     if (ts.isVariableDeclaration(node) && node.initializer !== undefined && ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const) !== 0) {
       const init = node.initializer;
-      if (ts.isIdentifier(node.name) && isFactoryCall(init, bindings)) instances.add(node.name.text);
-      const fromObject = (ts.isIdentifier(init) && bindings.objects.has(init.text)) || isFactoryCall(init, bindings);
+      const factory = isFactoryCall(init, bindings);
+      if (ts.isIdentifier(node.name) && factory) instances.add(node.name.text);
+      const fromObject = (ts.isIdentifier(init) && bindings.objects.has(init.text)) || factory;
       if (ts.isObjectBindingPattern(node.name) && fromObject) {
         for (const el of node.name.elements) {
           const key = el.propertyName ?? el.name;
@@ -199,9 +244,7 @@ function constInstances(sf: ts.SourceFile, bindings: SanitizerBindings): { insta
         }
       }
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
+  });
   return { instances, calls };
 }
 
@@ -214,7 +257,7 @@ interface SanitizerCall {
 function sanitizerCalls(sf: ts.SourceFile, bindings: SanitizerBindings): SanitizerCall[] {
   const { instances, calls } = constInstances(sf, bindings);
   const hits: SanitizerCall[] = [];
-  const visit = (node: ts.Node) => {
+  walk(sf, (node) => {
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
       if (ts.isPropertyAccessExpression(callee) && callee.name.text === "sanitize") {
@@ -223,29 +266,49 @@ function sanitizerCalls(sf: ts.SourceFile, bindings: SanitizerBindings): Sanitiz
         else if (isFactoryCall(target, bindings)) hits.push({ call: node, label: `${target.expression.getText(sf)}(…).sanitize(…)` });
       } else if (ts.isIdentifier(callee) && (bindings.calls.has(callee.text) || calls.has(callee.text))) hits.push({ call: node, label: `${callee.text}(…)` });
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
+  });
   return hits;
+}
+
+// GitLab #2001: a type-only import is erased at compile time, so it loads nothing and registers no
+// global: `import type { JSDOM } from "jsdom"`, and `import { type JSDOM } from "jsdom"` where every
+// named specifier is type-only (under verbatimModuleSyntax that leaves an empty import of the package,
+// which still builds no DOM). A bare `import "global-jsdom/register"` has no clause, and a default,
+// namespace or value specifier loads the package, so those keep supplying the DOM. `import {} from`
+// names nothing and is read as the side-effect import it is under verbatimModuleSyntax.
+function importsAtRuntime(decl: ts.ImportDeclaration): boolean {
+  const clause = decl.importClause;
+  if (clause === undefined) return true;
+  if (clause.isTypeOnly) return false;
+  if (clause.name !== undefined) return true;
+  const named = clause.namedBindings;
+  if (named === undefined || ts.isNamespaceImport(named)) return true;
+  return named.elements.length === 0 || named.elements.some((el) => !el.isTypeOnly);
 }
 
 // A server DOM reached through `require("jsdom")` or `import("jsdom")` supplies the DOM exactly as a
 // static import does.
 function loadsServerDom(sf: ts.SourceFile): boolean {
-  if (importedFrom(sf, (spec) => SERVER_DOM_PACKAGE.test(spec)).length > 0) return true;
+  if (importedFrom(sf, (spec) => SERVER_DOM_PACKAGE.test(spec)).some(importsAtRuntime)) return true;
+  // GitLab #2034: `import jsdom = require("jsdom")` loads the package like the call form does, unless
+  // it is type-only; `import x = Some.Namespace` is an alias, not a module load.
+  const importEquals = sf.statements.some(
+    (s) => ts.isImportEqualsDeclaration(s) && !s.isTypeOnly && ts.isExternalModuleReference(s.moduleReference)
+      && ts.isStringLiteralLike(s.moduleReference.expression) && SERVER_DOM_PACKAGE.test(s.moduleReference.expression.text),
+  );
+  if (importEquals) return true;
   let found = false;
-  const visit = (node: ts.Node) => {
-    if (found) return;
+  walk(sf, (node) => {
+    if (found) return false;
     if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
       const [arg] = node.arguments;
       if (arg !== undefined && ts.isStringLiteralLike(arg) && SERVER_DOM_PACKAGE.test(arg.text)) {
         found = true;
-        return;
+        return false;
       }
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
+    return true;
+  });
   return found;
 }
 
@@ -259,20 +322,27 @@ function isJsx(expr: ts.Expression): boolean {
 
 // A function RENDERS when it hands JSX back — an arrow's concise body, or a `return` belonging to
 // this function rather than to a nested callable.
+// GitLab #2003: each sanitizer call in a component asks, so the answer is kept per function node.
+const rendersJsxMemo = new WeakMap<ts.Node, boolean>();
+
 function rendersJsx(fn: FunctionLike): boolean {
+  let known = rendersJsxMemo.get(fn);
+  if (known === undefined) rendersJsxMemo.set(fn, (known = computeRendersJsx(fn)));
+  return known;
+}
+
+function computeRendersJsx(fn: FunctionLike): boolean {
   if (!fn.body) return false;
   if (!ts.isBlock(fn.body)) return isJsx(fn.body);
   let found = false;
-  const visit = (node: ts.Node) => {
-    if (found) return;
-    if (isFunctionLike(node)) return;
+  walk(fn.body, (node) => {
+    if (found || isFunctionLike(node)) return false;
     if (ts.isReturnStatement(node) && node.expression && isJsx(node.expression)) {
       found = true;
-      return;
+      return false;
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(fn.body);
+    return true;
+  });
   return found;
 }
 
@@ -290,10 +360,17 @@ function enclosingAsyncComponent(node: ts.Node): FunctionLike | undefined {
   return undefined;
 }
 
-function serverContext(path: string, sf: ts.SourceFile, call: ts.CallExpression): string | undefined {
+// GitLab #2003 (269-S1-1): what makes the whole module server-rendered is a fact of the file, so it is
+// worked out once and every call site reuses it; only the async-component evidence is per call.
+function moduleServerContext(path: string, sf: ts.SourceFile): string | undefined {
   if (leadingDirective(sf) === "use server") return "the module carries the `'use server'` directive";
   if (importedFrom(sf, (spec) => spec === "server-only").length > 0) return "the module imports `server-only`";
   if (SERVER_ROUTE_FILE.test(path)) return "the file is an App Router server module with no `'use client'` directive";
+  return undefined;
+}
+
+function serverContext(moduleContext: string | undefined, call: ts.CallExpression): string | undefined {
+  if (moduleContext !== undefined) return moduleContext;
   const fn = enclosingAsyncComponent(call);
   return fn ? `\`${functionName(fn)}\` is an async component — React has no async Client Components, so it renders on the server` : undefined;
 }
@@ -306,8 +383,9 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
   if (loadsServerDom(sf)) return [];
 
   const findings: Finding[] = [];
+  const moduleContext = moduleServerContext(path, sf);
   for (const { call, label } of sanitizerCalls(sf, bindings)) {
-    const why = serverContext(path, sf, call);
+    const why = serverContext(moduleContext, call);
     if (!why) continue;
     const location = loc(path, sf, call);
     findings.push(
@@ -332,6 +410,53 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
   return findings;
 }
 
+const UNREAD_SHOWN = 10;
+
+// GitLab #2003: the shared parse recurses and throws a RangeError on a file nested past what the host
+// stack holds. Two things recurse there: TypeScript's parser (per nesting level; a long `?:` chain needs
+// no brackets) and, under the shared parse cache, the cache's own tree walk (`readonlySourceFile`), which
+// overflows on a tree TypeScript parsed cleanly, a long `1 + 1 + …` concatenation for one. The walks in
+// this file are iterative, so neither of those is ours; a file whose shared parse overflows is named in
+// one coverage row instead of taking the structural-AST phase down. Other detectors' own walks are
+// outside this file (GitLab #2020). A file that never mentions the package holds no such defect, so it
+// is not named.
+function parseOrUndefined(path: string, text: string): ts.SourceFile | undefined {
+  try {
+    return parse(path, text);
+  } catch (error) {
+    if (error instanceof RangeError && /call stack/i.test(error.message)) return undefined;
+    throw error;
+  }
+}
+
+function notAssessedFinding(paths: readonly string[]): Finding {
+  const listed = paths.slice(0, UNREAD_SHOWN).join(", ") + (paths.length > UNREAD_SHOWN ? `, and ${paths.length - UNREAD_SHOWN} more` : "");
+  return {
+    id: "M1-SSR-SANITIZER-00",
+    title: `Browser-only sanitizer check could not read ${paths.length} deeply nested file${paths.length === 1 ? "" : "s"}`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — browser-only sanitizer check not assessed (file too deeply nested for the shared parse)",
+    location: paths.length === 1 ? paths[0]! : "(multiple files)",
+    status: "Open",
+    evidence: `These files import \`dompurify\` but are nested so deeply that Harvey's shared parse of them overflowed the call stack (TypeScript's parser, or the shared parse cache's own tree walk), so the check for a browser-only sanitizer in a server-rendered module did not read them: ${listed}. Provenance: src/scan/ssr-sanitizer.ts, the shared parse of each file that mentions the package. Falsifier: flatten the nesting (generated or minified code is the usual source) or exclude the file from the scan, then rerun; a rerun that reads the file replaces this row with its findings.`,
+    impact: "A DOMPurify call in these files that runs where no DOM exists (it throws or hands the input back unchanged) was not looked for, so an absence of findings in them is not assessed, not clean. Every other file in the run was read.",
+    fix: "Review these files by hand for a dompurify call in a server-rendered module, or split the generated code into smaller modules and rerun.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  };
+}
+
 export function detectSsrSanitizerFindings(files: SourceInput[]): Finding[] {
-  return files.flatMap((f) => detectFile(f.path, parse(f.path, f.text)));
+  const findings: Finding[] = [];
+  const unread: string[] = [];
+  for (const f of files) {
+    const sf = parseOrUndefined(f.path, f.text);
+    if (sf !== undefined) findings.push(...detectFile(f.path, sf));
+    else if (f.text.includes(BROWSER_ONLY_PACKAGE)) unread.push(f.path);
+  }
+  return unread.length > 0 ? [...findings, notAssessedFinding(unread)] : findings;
 }
