@@ -314,12 +314,12 @@ heavy:cli:
   timeout: 30m
   parallel:
     matrix:
-      - SHARD: [ "1", "2", "3" ]
+      - SHARD: [ "1", "2", "3", "4" ]
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
       source ci/gitlab/install-mechanical-binaries.sh
-      HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 3
+      HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 4
       HARVEY_CI_SCRIPT
   artifacts:
     when: always

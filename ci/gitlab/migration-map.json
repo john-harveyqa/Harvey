@@ -171,7 +171,7 @@
     {
       "job": "heavy:cli",
       "purpose": "Scheduled heavy shards on the default branch (#1323): the source ci.yml ran heavy-cli on main and on a schedule, and the heavy suite holds pins no merge-request pipeline checks, such as the effectiveness inventory digest.",
-      "activation": "Create a pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=heavy, owned by the account that should receive GitLab's pipeline-failure email. The three shards share the owned-linux runner with merge-request light jobs, so schedule it outside working hours."
+      "activation": "Create a pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=heavy, owned by the account that should receive GitLab's pipeline-failure email. The four shards share the owned-linux runner with merge-request light jobs, so schedule it outside working hours."
     },
     {
       "job": "heavy:journey-runners",
