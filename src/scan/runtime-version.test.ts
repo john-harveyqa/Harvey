@@ -44,7 +44,7 @@ describe("committed runtime fixtures (#1498)", () => {
     expect(ids(findings)).toEqual(["RUNTIME-PHP-CVE"]);
     const row = findings[0]!;
     expect(row.location).toBe(".php-version");
-    expect(row.evidence).toContain(".php-version pins PHP 8.4.20 (PHP 8.4 line, fixed in 8.4.27)");
+    expect(row.evidence).toContain(".php-version pins PHP 8.4.20 (PHP 8.4 line, fixed in 8.4.28)");
     for (const id of ["CVE-2026-109618", "CVE-2026-109619"]) expect(row.evidence).toContain(id);
     expect(row.evidence).toContain("https://github.com/php/php-src/security/advisories/GHSA-w8hw-w9fx-j79w");
     expect(row.evidence).toContain(`dated ${RUNTIME_TABLE_AS_OF}`);
@@ -89,10 +89,10 @@ describe("table boundaries, exact pins (#1498)", () => {
 
   it.each([
     ["8.1.99", "RUNTIME-PHP-EOL"], ["7.4.33", "RUNTIME-PHP-EOL"],
-    ["8.2.0", "RUNTIME-PHP-CVE"], ["8.2.34", "RUNTIME-PHP-CVE"], ["8.2.35", "none"],
-    ["8.3.35", "RUNTIME-PHP-CVE"], ["8.3.36", "none"],
-    ["8.4.26", "RUNTIME-PHP-CVE"], ["8.4.27", "none"],
-    ["8.5.11", "RUNTIME-PHP-CVE"], ["8.5.12", "none"],
+    ["8.2.0", "RUNTIME-PHP-CVE"], ["8.2.34", "RUNTIME-PHP-CVE"], ["8.2.35", "RUNTIME-PHP-CVE"], ["8.2.36", "none"],
+    ["8.3.35", "RUNTIME-PHP-CVE"], ["8.3.36", "RUNTIME-PHP-CVE"], ["8.3.37", "none"],
+    ["8.4.26", "RUNTIME-PHP-CVE"], ["8.4.27", "RUNTIME-PHP-CVE"], ["8.4.28", "none"],
+    ["8.5.11", "RUNTIME-PHP-CVE"], ["8.5.12", "RUNTIME-PHP-CVE"], ["8.5.13", "none"],
     ["8.6.0", "RUNTIME-VERSION-00"],
   ])("PHP %s → %s", (version, expected) => {
     expect(verdict(".php-version", version)).toBe(expected);
@@ -141,6 +141,30 @@ describe("table boundaries, exact pins (#1498)", () => {
     expect(below).toContain("CVE-2026-111497");
     expect(below).toContain("CVE-2026-123864");
   });
+
+  // The PHP CVE records (cveawg.mitre.org, read 2026-11-19) state which lines each November CVE affects.
+  it("cites only the PHP CVEs that affect the pinned line, and a pin on the October release hears only the November ones", () => {
+    const evidence = (version: string) => byId(scanFiles({ ".php-version": `${version}\n` }), "RUNTIME-PHP-CVE")!.evidence;
+    const on82 = evidence("8.2.35");
+    expect(on82).toContain("CVE-2026-129496"); // November, all four lines
+    expect(on82).not.toContain("CVE-2026-109618"); // October, fixed by 8.2.35
+    expect(on82).not.toContain("CVE-2026-129474"); // 8.5 only
+    expect(on82).not.toContain("CVE-2026-129481"); // 8.3 to 8.5
+    expect(on82).not.toContain("CVE-2026-129501"); // 8.4 and 8.5
+    expect(on82).toContain("fixed in 8.2.36");
+    const on83 = evidence("8.3.36");
+    expect(on83).toContain("CVE-2026-129481");
+    expect(on83).not.toContain("CVE-2026-129501");
+    const on84 = evidence("8.4.27");
+    expect(on84).toContain("CVE-2026-129501");
+    expect(on84).not.toContain("CVE-2026-129438"); // 8.5 only
+    const on85 = evidence("8.5.12");
+    for (const id of ["CVE-2026-129474", "CVE-2026-129182", "CVE-2026-129438", "CVE-2026-129501", "CVE-2026-129481"]) expect(on85).toContain(id);
+    expect(on85).not.toContain("CVE-2026-109619");
+    const below = evidence("8.5.11");
+    expect(below).toContain("CVE-2026-109618");
+    expect(below).toContain("CVE-2026-129474");
+  });
 });
 
 describe("pin sources and range honesty (#1498)", () => {
@@ -162,12 +186,12 @@ describe("pin sources and range honesty (#1498)", () => {
   });
 
   it.each([
-    [">=8.2.35", "none"],
-    ["~8.4.27", "none"],
+    [">=8.2.36", "none"],
+    ["~8.4.28", "none"],
     ["~8.4", "RUNTIME-PHP-CVE"], // Composer tilde: >=8.4 <9.0, so 8.5.0 is admitted
-    ["^8.2.35", "RUNTIME-PHP-CVE"], // bounded: names 8.3–8.5, whose first releases are unpatched
+    ["^8.2.36", "RUNTIME-PHP-CVE"], // bounded: names 8.3–8.5, whose first releases are unpatched
     ["^7.4|^8.0", "RUNTIME-PHP-CVE,RUNTIME-PHP-EOL"],
-    [">=8.5.12 <8.6", "none"],
+    [">=8.5.13 <8.6", "none"],
     ["8.4.*", "RUNTIME-PHP-CVE"],
     ["dev-master", "RUNTIME-VERSION-00"],
     ["!=8.0.0", "RUNTIME-VERSION-00"],
