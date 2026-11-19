@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { detectSsrSanitizerFindings } from "./ssr-sanitizer.js";
 
 // Counts every `ts.forEachChild` call (one per tree node a walk expands) so the cost tests below can
-// compare work done rather than time taken. The namespace's own property cannot be spied on.
+// compare work done rather than time taken. The namespace's own property refuses a spy.
 const walked = vi.hoisted(() => ({ calls: 0 }));
 vi.mock("typescript", async (importOriginal) => {
   const real = await importOriginal<{ default: Record<string, unknown> }>();

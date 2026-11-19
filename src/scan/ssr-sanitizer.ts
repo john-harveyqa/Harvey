@@ -399,9 +399,9 @@ const UNREAD_SHOWN = 10;
 
 // GitLab #2003: TypeScript's own parser recurses per nesting level and throws a RangeError on a file
 // nested past what the host stack holds (no bracket nesting is needed for a long `?:` chain). The walks
-// in this file are iterative, so the parser is the only recursion left, and a file it cannot parse is
+// in this file are iterative, so the parser is the only recursion left, and a file it fails to parse is
 // named in one coverage row instead of taking the structural-AST phase down. A file that never mentions
-// the package cannot hold the defect, so it is not named.
+// the package holds no such defect, so it is not named.
 function parseOrUndefined(path: string, text: string): ts.SourceFile | undefined {
   try {
     return parse(path, text);
