@@ -1,0 +1,111 @@
+// 262-R1-1 (GitLab #1798) — validate:connected must score the role the product signs in as by default
+// (supabase_read_only_user), not only the role its `--db` string names, and fail when the two read the
+// stack differently. The CLI runs in-process here with the database driver, the Splinter child and the
+// REST probe replaced, so the comparison and the exit status are the shipping code's.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { db } = vi.hoisted(() => ({
+  // `shrink`: the read-only role sees one public bucket fewer than postgres. `refuse`: the stack refuses
+  // the read-only role's sign-in. `opened`: every connection string the driver was given.
+  db: { shrink: false, refuse: false, opened: [] as string[] },
+}));
+
+vi.mock("postgres", () => ({
+  default: vi.fn((connection: string) => {
+    db.opened.push(connection);
+    const role = decodeURIComponent(new URL(connection).username);
+    return {
+      unsafe: vi.fn(async (query: string) => {
+        if (db.refuse && role === "supabase_read_only_user") throw Object.assign(new Error("password authentication failed"), { code: "28P01" });
+        if (query.includes("current_setting('default_transaction_read_only')")) return [{ defaultReadOnly: "on", readOnly: "on", role }];
+        if (query.includes("storage.buckets")) {
+          const buckets = [{ id: "avatars", name: "avatars", public: true }, { id: "exports", name: "exports", public: true }];
+          return db.shrink && role === "supabase_read_only_user" ? buckets.slice(0, 1) : buckets;
+        }
+        if (query.includes("nspname = 'cron'")) return [{ exists: false }];
+        return [];
+      }),
+      end: vi.fn(async () => {}),
+    };
+  }),
+}));
+
+vi.mock("../scan/supabase-splinter.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  runSplinter: () => ({ lints: [] }),
+}));
+
+// One live row the planted bucket satisfies, so a run whose two roles agree scores 1/1 and passes.
+vi.mock("../scan/calibration.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  CORPUS: [{ id: "P-STORAGE-PUBLIC", kind: "positive", cls: "Public storage bucket, zero object policies", location: "avatars", match: ["public bucket with no policies"], expectedTier: "local", note: "test row" }],
+}));
+
+class Exit extends Error {
+  constructor(readonly code: number | undefined) { super(`process.exit(${code})`); }
+}
+
+const argv = process.argv;
+let printed: string[] = [];
+
+beforeEach(() => {
+  db.shrink = false;
+  db.refuse = false;
+  db.opened = [];
+  printed = [];
+  vi.resetModules();
+  vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => { printed.push(args.join(" ")); });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(process, "exit").mockImplementation(((code?: number) => { throw new Exit(code); }) as never);
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "PGRST106", hint: "Only the following schemas are exposed: public" }), { status: 406 })));
+});
+
+afterEach(() => {
+  process.argv = argv;
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+// The exit code, or 0 when the CLI ran to its end without calling process.exit.
+async function runGate(dbUrl: string): Promise<number | undefined> {
+  process.argv = ["node", "validate-connected.ts", "--db", dbUrl, "--rest-url", "http://docker:54321/rest/v1"];
+  try {
+    await import("./validate-connected.js");
+    return 0;
+  } catch (e) {
+    if (e instanceof Exit) return e.code;
+    throw e;
+  }
+}
+
+describe("validate:connected scores the product's default role (262-R1-1)", () => {
+  it("passes, scoring the default path at --db's host and port, when the read-only role and --db's role read the same", async () => {
+    expect(await runGate("postgresql://postgres:postgres@docker:6543/postgres")).toBe(0);
+
+    expect(printed.join("\n")).toContain("ROLE  local      — the product's default path signed in as supabase_read_only_user at docker:6543; --db signed in as postgres; findings identical");
+    expect(printed.join("\n")).toContain("GATE PASS");
+    // The host and port come from --db, not from the 127.0.0.1:54322 default.
+    expect(db.opened.some((c) => c.startsWith("postgresql://supabase_read_only_user:postgres@docker:6543/postgres?"))).toBe(true);
+    expect(db.opened.some((c) => c.includes("127.0.0.1"))).toBe(false);
+  });
+
+  it("fails, naming the finding, when the read-only role sees one bucket fewer than --db's role", async () => {
+    db.shrink = true;
+    expect(await runGate("postgresql://postgres:postgres@docker:6543/postgres")).toBe(1);
+
+    const out = printed.join("\n");
+    expect(out).toContain("findings DIFFER on 1 id(s)");
+    expect(out).toContain("GATE FAIL — the default role supabase_read_only_user and --db's role postgres read the stack differently; the shipped default scan and the --db scan disagree on: SB-BUCKET-exports");
+    expect(out).not.toContain("GATE PASS");
+  });
+
+  it("fails with the reason when the stack refuses the read-only role's sign-in, instead of scoring as postgres", async () => {
+    db.refuse = true;
+    expect(await runGate("postgresql://postgres:postgres@docker:6543/postgres")).toBe(1);
+
+    const out = printed.join("\n");
+    expect(out).toContain("GATE FAIL — the local scan's default path did not run against docker:6543: the stack refused sign-in as supabase_read_only_user");
+    expect(out).toContain("SQLSTATE 28P01");
+    expect(db.opened.filter((c) => c.startsWith("postgresql://postgres:postgres@docker:6543/"))).toHaveLength(2); // the extensions read and the --db scan; no fallback scan
+  });
+});

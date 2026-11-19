@@ -544,6 +544,14 @@ describe("runSupabaseScan", () => {
       expect(mockSession.queries[0]).toContain("current_setting('default_transaction_read_only')");
     });
 
+    // 262-R1-1: the gate's options steer only the default candidates; a caller's string is never replaced.
+    it("refuses localStack or requireReadOnlyRole beside a caller-supplied string, before connecting", async () => {
+      const connectionString = "postgresql://postgres:postgres@docker:54322/postgres";
+      await expect(runSupabaseScan({ local: true, connectionString, localStack: { host: "docker", port: "54322" } })).rejects.toThrow("apply only to local mode's default connection");
+      await expect(runSupabaseScan({ local: true, connectionString, requireReadOnlyRole: true })).rejects.toThrow("apply only to local mode's default connection");
+      expect(await opened()).toEqual([]);
+    });
+
     it("does not fall back from a caller-supplied string, or on an error that is not a refused sign-in", async () => {
       mockSession.refusedSignIn = "28P01";
       const splinterImpl = vi.fn(() => ({ lints: [] }));

@@ -36,7 +36,7 @@
 //
 // Local mode (`--supabase local`) targets a `supabase start` stack directly over Postgres
 // (default: 127.0.0.1:54322 as supabase_read_only_user, else `postgres`, in a read-only session —
-// GitLab #1798, LOCAL_READ_ONLY_ROLE_CONNECTION below) using the `postgres`
+// GitLab #1798, localDefaultCandidates below) using the `postgres`
 // package (already a project dependency) — no Management API assumptions needed. Advisor
 // lints are a hosted-dashboard feature backed by Splinter (Supabase's open-source Postgres
 // linter); local mode runs the vendored copy directly (src/scan/rules/splinter.sql, via
@@ -112,8 +112,14 @@ const MANAGEMENT_API = "https://api.supabase.com/v1";
 // scan's findings were byte-identical. With default_transaction_read_only turned off by hand it is
 // still refused CREATE in public, INSERT into public.tenants and UPDATE of storage.buckets, where
 // `postgres` (not a superuser on that image, but owner of the schema) created the table.
-const LOCAL_READ_ONLY_ROLE_CONNECTION = "postgresql://supabase_read_only_user:postgres@127.0.0.1:54322/postgres";
-const LOCAL_CONNECTION = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
+// The candidates are built from the stack's host and port (default 127.0.0.1:54322) so that
+// validate-connected can run this same default path against the stack its `--db` names (CI dials the
+// dind service, not 127.0.0.1) and fail when it reads differently from `--db`'s role (262-R1-1).
+const READ_ONLY_ROLE = "supabase_read_only_user";
+interface LocalStack { host: string; port: string }
+function localDefaultCandidates({ host, port }: LocalStack = { host: "127.0.0.1", port: "54322" }): string[] {
+  return [`postgresql://${READ_ONLY_ROLE}:postgres@${host}:${port}/postgres`, `postgresql://postgres:postgres@${host}:${port}/postgres`];
+}
 // 28P01 invalid_password, 28000 invalid_authorization_specification (also "role does not exist").
 const SIGN_IN_REFUSED = new Set(["28P01", "28000"]);
 
@@ -168,26 +174,30 @@ export function readOnlyLocalConnection(connectionString: string): string {
 // Read back from the server, first, on the scan's own session: a connection pooler that drops the
 // `options` startup parameter, or a caller's query parameter postgres.js sends as a later startup
 // setting, would leave the session writable, and the scan refuses to run rather than run writable.
-const READ_ONLY_SESSION_SQL = `select current_setting('default_transaction_read_only') as "defaultReadOnly", current_setting('transaction_read_only') as "readOnly";`;
+const READ_ONLY_SESSION_SQL = `select current_setting('default_transaction_read_only') as "defaultReadOnly", current_setting('transaction_read_only') as "readOnly", current_user as "role";`;
 
 type PgClient = ReturnType<typeof import("postgres")>;
 
 // Opens the first candidate the server lets sign in, read-only, and returns it with the exact string
 // it was opened with (the Splinter child gets the same one). A refused sign-in moves to the next
 // candidate only when there is one: a caller-supplied string is the only candidate, so its failure
-// is the scan's failure, as before.
-async function openReadOnlySession(candidates: string[]): Promise<{ sql: PgClient; connection: string }> {
+// is the scan's failure, as before. With `noFallback` (the gate's mode) a refused sign-in as the first
+// candidate fails with a plain reason instead of quietly scanning as the next one.
+async function openReadOnlySession(candidates: string[], noFallback = false): Promise<{ sql: PgClient; connection: string; role: string }> {
   const { default: postgres } = await import("postgres");
   for (const [i, candidate] of candidates.entries()) {
     const connection = readOnlyLocalConnection(candidate);
     // Any reconnect the pool makes after idle_timeout resends the same startup parameters.
     const sql = postgres(connection, { max: 1, idle_timeout: 5 });
-    let session: { defaultReadOnly?: unknown; readOnly?: unknown } | undefined;
+    let session: { defaultReadOnly?: unknown; readOnly?: unknown; role?: unknown } | undefined;
     try {
       session = ((await sql.unsafe(READ_ONLY_SESSION_SQL)) as unknown as (typeof session)[])[0];
     } catch (e) {
       await sql.end();
       const code = (e as { code?: unknown }).code;
+      if (noFallback && typeof code === "string" && SIGN_IN_REFUSED.has(code)) {
+        throw Object.assign(new Error(`the stack refused sign-in as ${READ_ONLY_ROLE}, the role the local scan signs in as by default (SQLSTATE ${code}); this mode does not fall back to \`postgres\` (GitLab #1798)`), { code });
+      }
       if (i < candidates.length - 1 && typeof code === "string" && SIGN_IN_REFUSED.has(code)) {
         console.error(`supabase local scan: the stack refused the read-only role's sign-in (SQLSTATE ${code}); scanning as \`postgres\` with a read-only session instead (GitLab #1798).`);
         continue;
@@ -201,7 +211,7 @@ async function openReadOnlySession(candidates: string[]): Promise<{ sql: PgClien
           "so a write statement would not be refused. A connection pooler that drops the `options` startup parameter does this; connect to the database port directly (GitLab #1798).",
       );
     }
-    return { sql, connection };
+    return { sql, connection, role: String(session.role) };
   }
   throw new Error("openReadOnlySession needs at least one candidate connection");
 }
@@ -340,6 +350,12 @@ interface SupabaseScanOptions {
   // answers two of the three from local mode and narrows SB-SCOPE-00 down to the one still held only
   // by the Management API (GoTrue auth config).
   restUrl?: string;
+  // 262-R1-1 — local mode with no connectionString only. Where the default candidates dial (default
+  // 127.0.0.1:54322); `requireReadOnlyRole` refuses the fallback to `postgres`; `onSignedIn` receives
+  // the role the session signed in as. validate-connected uses all three to score the default path.
+  localStack?: LocalStack;
+  requireReadOnlyRole?: boolean;
+  onSignedIn?: (role: string) => void;
 }
 
 export function parseExposedSchemas(config: PostgrestConfig): string[] {
@@ -686,7 +702,7 @@ function splinterFailureFinding(reason: string, cause?: "operator-environment"):
 }
 
 async function scanLocal(
-  connectionString: string | undefined,
+  target: Pick<SupabaseScanOptions, "connectionString" | "localStack" | "requireReadOnlyRole" | "onSignedIn">,
   splinterImpl: (connectionString: string) => AdvisorsResponse = runSplinter,
   migrations: MigrationFile[] = [],
   driftReason?: string,
@@ -696,7 +712,11 @@ async function scanLocal(
 ): Promise<Finding[]> {
   // GitLab #1798 — one read-only string for every connection this scan opens: the postgres.js session
   // and the Splinter psql child below.
-  const { sql, connection: readOnlyConnection } = await openReadOnlySession(connectionString ? [connectionString] : [LOCAL_READ_ONLY_ROLE_CONNECTION, LOCAL_CONNECTION]);
+  const { sql, connection: readOnlyConnection, role } = await openReadOnlySession(
+    target.connectionString ? [target.connectionString] : localDefaultCandidates(target.localStack),
+    target.requireReadOnlyRole === true,
+  );
+  target.onSignedIn?.(role);
   try {
     const tables = (await sql.unsafe(TABLES_SQL)) as unknown as TableInfo[];
     const extensions = (await sql.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
@@ -756,6 +776,7 @@ async function scanLocal(
 
 export async function runSupabaseScan(opts: SupabaseScanOptions): Promise<Finding[]> {
   if (opts.connectionString && !opts.local) throw new Error("connectionString requires local mode");
+  if ((opts.localStack || opts.requireReadOnlyRole) && (!opts.local || opts.connectionString)) throw new Error("localStack and requireReadOnlyRole apply only to local mode's default connection, not to a connectionString");
   const driftSchemas = [...new Set(opts.driftSchemas ?? ["public"])];
   if (driftSchemas.length === 0 || driftSchemas.some((schema) => !/^[a-z_][a-z0-9_$]*$/.test(schema))) {
     throw new Error("driftSchemas must list authorized, unquoted lower-case PostgreSQL schema names; quoted schema names are not supported by this comparison");
@@ -772,7 +793,7 @@ export async function runSupabaseScan(opts: SupabaseScanOptions): Promise<Findin
 
   let findings: Finding[];
   if (opts.local) {
-    findings = await scanLocal(opts.connectionString, opts.splinterImpl, migrations, driftReason, opts.restUrl, opts.fetchImpl ?? fetch, driftSchemas);
+    findings = await scanLocal(opts, opts.splinterImpl, migrations, driftReason, opts.restUrl, opts.fetchImpl ?? fetch, driftSchemas);
   } else {
     if (!opts.projectRef) throw new Error("runSupabaseScan requires projectRef unless local is set");
     const token = opts.managementApiToken ?? process.env.SUPABASE_ACCESS_TOKEN;
