@@ -67,6 +67,10 @@ describe("a positive's intent must not hand the reviewer its own issue (GitLab #
       expect(c.intent, id).not.toMatch(/follow-up:|\b[Rr]ound [0-9]/);
     }
   });
+
+  it("keeps the 1928 description's own pre-review output, which lists a pipeline that finished before the window (265-R2-2)", () => {
+    expect(byId("1928-escape-rate-cli-untested-infra-window").intent).toContain("  infrastructure-only failures, not counted as red: 3034074852 (runner_system_failure); 2945442175 (job_token_expired)");
+  });
 });
 
 describe("asReviewer: a negative scored on another reviewer", () => {
