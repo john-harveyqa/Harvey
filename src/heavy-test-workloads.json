@@ -92,7 +92,7 @@
     {
       "id": "quick-scan-inventory",
       "testFile": "src/cli/quick-scan-inventory.test.ts",
-      "weightSeconds": 696,
+      "weightSeconds": 829,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -149,7 +149,7 @@
     {
       "id": "quick-scan-python",
       "testFile": "src/cli/quick-scan-python.test.ts",
-      "weightSeconds": 152,
+      "weightSeconds": 171,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -297,7 +297,7 @@
     {
       "id": "fix-execute",
       "testFile": "src/cli/fix-execute.test.ts",
-      "weightSeconds": 12,
+      "weightSeconds": 13,
       "paths": [
         "src/fix/",
         "src/cli/fix-"
@@ -306,7 +306,7 @@
     {
       "id": "corpus-scanner-cross-process",
       "testFile": "src/corpus-scanner-cross-process.test.ts",
-      "weightSeconds": 80,
+      "weightSeconds": 82,
       "paths": [
         "src/corpus-",
         "src/scan/external-corpus.ts",
@@ -530,7 +530,7 @@
     {
       "id": "corpus-cache-preflight",
       "testFile": "src/corpus-cache-preflight.test.ts",
-      "weightSeconds": 85,
+      "weightSeconds": 104,
       "paths": [
         "src/__fixtures__/corpus-cache-preflight/",
         "src/corpus-",
@@ -680,6 +680,30 @@
         "suiteSeconds": 1014,
         "overheadSeconds": 43,
         "source": "GitLab pipeline 3088427157 (on-demand 11-19)"
+      },
+      {
+        "id": 18189546653,
+        "shard": 1,
+        "wallSeconds": 1222,
+        "suiteSeconds": 1177,
+        "overheadSeconds": 45,
+        "source": "GitLab pipeline 3090039715 (branch run 1)"
+      },
+      {
+        "id": 18189546654,
+        "shard": 2,
+        "wallSeconds": 1387,
+        "suiteSeconds": 1321,
+        "overheadSeconds": 66,
+        "source": "GitLab pipeline 3090039715 (branch run 1)"
+      },
+      {
+        "id": 18189546655,
+        "shard": 3,
+        "wallSeconds": 918,
+        "suiteSeconds": 874,
+        "overheadSeconds": 44,
+        "source": "GitLab pipeline 3090039715 (branch run 1)"
       }
     ],
     "workloads": [
@@ -700,8 +724,8 @@
       },
       {
         "id": "quick-scan-inventory",
-        "observedSeconds": 695.758,
-        "jobId": 18173756822
+        "observedSeconds": 828.269,
+        "jobId": 18189546654
       },
       {
         "id": "quick-scan-workspace",
@@ -710,8 +734,8 @@
       },
       {
         "id": "quick-scan-python",
-        "observedSeconds": 151.706,
-        "jobId": 18173756823
+        "observedSeconds": 170.511,
+        "jobId": 18189546653
       },
       {
         "id": "quick-scan-data-evidence",
@@ -745,13 +769,13 @@
       },
       {
         "id": "fix-execute",
-        "observedSeconds": 11.567,
-        "jobId": 18173756823
+        "observedSeconds": 12.903,
+        "jobId": 18189546653
       },
       {
         "id": "corpus-scanner-cross-process",
-        "observedSeconds": 79.741,
-        "jobId": 18173756823
+        "observedSeconds": 81.991,
+        "jobId": 18189546653
       },
       {
         "id": "effectiveness-registry",
@@ -765,8 +789,8 @@
       },
       {
         "id": "corpus-cache-preflight",
-        "observedSeconds": 84.597,
-        "jobId": 18173756823
+        "observedSeconds": 103.767,
+        "jobId": 18189546654
       }
     ],
     "gates": [
@@ -792,11 +816,14 @@
       }
     ],
     "workloadEvidence": {
-      "pipeline": 3087967560,
-      "head": "666f4e41d2f529a9572af61a2909bc5f0e9d3689",
-      "capturedAt": "2026-11-19T09:09:38Z",
-      "event": "schedule",
-      "method": "Each workload weightSeconds is the ceiling of that test file's wall time (endTime minus startTime of its entry in the job's .vitest-heavy-shard-N.json artifact) in the one GitLab job named by its receipt. These n=1 samples are not upper bounds. For every job listed with overheadSeconds, wallSeconds is started_at to finished_at, suiteSeconds is first test start to last test end, and overheadSeconds is the difference (checkout, install, tool setup, vitest start, artifact upload); the shard guard in src/heavy-test-plan.test.ts uses the largest."
+      "pipelines": [
+        3087967560,
+        3090039715
+      ],
+      "head": "666f4e41d2f529a9572af61a2909bc5f0e9d3689,7500ec01cca13846bdb20dbb8fdf2a4982327d67",
+      "capturedAt": "2026-11-19T16:43:00Z",
+      "event": "schedule,api",
+      "method": "Each workload weightSeconds is the ceiling of the larger of that test file's two wall times in the sampled jobs (one hosted nightly and one on-demand run of this branch) and the receipt names the job with the larger one; the wall time is that test file's wall time (endTime minus startTime of its entry in the job's .vitest-heavy-shard-N.json artifact). These n=1 samples are not upper bounds. For every job listed with overheadSeconds, wallSeconds is started_at to finished_at, suiteSeconds is first test start to last test end, and overheadSeconds is the difference (checkout, install, tool setup, vitest start, artifact upload); the shard guard in src/heavy-test-plan.test.ts uses the largest."
     }
   }
 }

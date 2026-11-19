@@ -48,7 +48,8 @@ function heavyCliJob(ciText: string): { limitSeconds: number; shardCount: number
 const HEAVY_CLI_JOB = heavyCliJob(readFileSync(".gitlab-ci.yml", "utf8"));
 // GitLab #2014 criterion 2 asks for every shard at or under 75% of the limit. The 25% left over is
 // what absorbs host speed: the same shard's test window moved by up to 20% between nights (shard 3,
-// 1014 s to 1219 s) and the CI machine is a virtual machine on a shared host.
+// 1014 s to 1219 s), a shard of the first three-way split ran 1387 s against 1184 s planned (+17%,
+// job 18189546654), and the CI machine is a virtual machine on a shared host.
 const HEAVY_SHARD_BUDGET_FRACTION = 0.75;
 
 /**
