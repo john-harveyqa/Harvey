@@ -196,6 +196,50 @@ describe("ssr-sanitizer instance form (GitLab #1766)", () => {
     for (const text of [imported, destructured, declared]) expect(detectSsrSanitizerFindings([{ path: "lib/sanitize.server.ts", text }]), text).toHaveLength(0);
   });
 
+  // MR !260 260-R3-1: only a binding in scope AT THE CALL replaces the global. Each of these is a server
+  // module with no DOM (GitLab #1766's shape) whose `window` or `self` binding lives somewhere else.
+  const SERVER = `import "server-only";\n${CREATE}`;
+  const TOP_LEVEL = `const purify = createDOMPurify(window);\nexport const clean = (h) => purify.sanitize(h);\n`;
+  // Every case's answer at once, so a failure names each case that moved rather than the first.
+  const tiers = (cases: Record<string, string>) =>
+    Object.fromEntries(Object.entries(cases).map(([name, text]) => [name, detectSsrSanitizerFindings([{ path: "lib/sanitize.server.ts", text }]).map((f) => f.precisionTier)]));
+  const all = (cases: Record<string, string>, answer: string[]) => Object.fromEntries(Object.keys(cases).map((name) => [name, answer]));
+
+  it("still reports when the only `window` or `self` binding is in a scope that does not enclose the call", () => {
+    const cases = {
+      otherFunctionParam: `${SERVER}${TOP_LEVEL}export function size(window: { innerWidth: number }) { return window.innerWidth; }\n`,
+      arrowParam: `${SERVER}${TOP_LEVEL}export const all = (ws: any[]) => ws.map((window) => window.id);\n`,
+      arrowParamSelf: `${SERVER}const purify = createDOMPurify(self);\nexport const clean = (h) => purify.sanitize(h);\nexport const pick = (self) => self.id;\n`,
+      otherFunctionLocal: `${SERVER}${TOP_LEVEL}export function boot(dom) { const window = dom.window; return window.document; }\n`,
+      methodLocalSelf: `${SERVER}const purify = createDOMPurify(self);\nexport const clean = (h) => purify.sanitize(h);\nexport class Q { run() { const self = this; return () => self; } }\n`,
+      inFunctionWithOtherParam: `${SERVER}export function clean(h) { const purify = createDOMPurify(window); return purify.sanitize(h); }\nexport function onResize(window: { innerWidth: number }) { return window.innerWidth; }\n`,
+      siblingBlock: `${SERVER}export function clean(h, dom) {\n  if (dom) { const window = dom.window; use(window); }\n  const purify = createDOMPurify(window);\n  return purify.sanitize(h);\n}\n`,
+      otherCatch: `${SERVER}try { boot(); } catch (window) { log(window); }\n${TOP_LEVEL}`,
+    };
+    expect(tiers(cases)).toEqual(all(cases, ["high"]));
+  });
+
+  it("still reports over an ambient declaration, which describes the global rather than replacing it", () => {
+    const cases = {
+      declareConst: `${SERVER}declare const window: any;\n${TOP_LEVEL}`,
+      declareVarSelf: `${SERVER}declare var self: any;\nconst purify = createDOMPurify(self);\nexport const clean = (h) => purify.sanitize(h);\n`,
+      declareGlobal: `${SERVER}declare global {\n  var window: any;\n  const self: any;\n}\n${TOP_LEVEL}`,
+      declareModule: `${SERVER}declare module "server-window" {\n  export const window: any;\n}\n${TOP_LEVEL}`,
+    };
+    expect(tiers(cases)).toEqual(all(cases, ["high"]));
+  });
+
+  it("stays silent when the `window` binding is in scope at the call: an enclosing parameter, block local, hoisted var or catch binding", () => {
+    const cases = {
+      enclosingParam: `${SERVER}export function clean(window: any, h: string) { const purify = createDOMPurify(window); return purify.sanitize(h); }\n`,
+      enclosingArrowParam: `${SERVER}export const clean = (window: any, h: string) => createDOMPurify(window).sanitize(h);\n`,
+      enclosingBlockConst: `${SERVER}export function clean(h, dom) {\n  if (dom) {\n    const window = dom.window;\n    const purify = createDOMPurify(window);\n    return purify.sanitize(h);\n  }\n  return "";\n}\n`,
+      hoistedVar: `${SERVER}export function clean(h, dom) {\n  if (dom) { var window = dom.window; }\n  const purify = createDOMPurify(window);\n  return purify.sanitize(h);\n}\n`,
+      enclosingCatch: `${SERVER}export function clean(h) {\n  try { return h; } catch (self) { return createDOMPurify(self).sanitize(h); }\n}\n`,
+    };
+    expect(tiers(cases)).toEqual(all(cases, []));
+  });
+
   it("names the call by its identifiers only, never by the scanned argument text", () => {
     const text = `${CREATE}const purify = createDOMPurify(window);\n${render('purify.sanitize("<img src=x onerror=SECRET_TOKEN_VALUE>")')}`;
     const [finding] = detectSsrSanitizerFindings([{ path: "src/article.tsx", text }]);

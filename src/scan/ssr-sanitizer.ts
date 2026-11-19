@@ -46,23 +46,85 @@ interface SanitizerBindings {
   objects: Set<string>;
   /** `sanitize` in `sanitize(html)` — the named export, imported directly. */
   calls: Set<string>;
-  /** `window` or `self` when the module imports or declares a binding of that name (GitLab !260 260-R2-5). */
-  shadowedGlobals: Set<string>;
 }
 
 const GLOBAL_WINDOW_NAMES = new Set(["window", "self"]);
 
-// A name the module binds itself (an import, a variable or destructured binding, a parameter, a
-// function or class) is that binding wherever it is read, not the global of the same name.
-function boundGlobalNames(sf: ts.SourceFile): Set<string> {
-  const names = new Set<string>();
+// GitLab !260 260-R3-1: `window` or `self` at the factory call is the global unless a binding of that
+// name is in scope AT THE CALL: an import or declaration of the module, or a parameter or local of a
+// function, block or catch clause that encloses the call. A binding in a scope that does not enclose
+// the call (another function's parameter, a method's `const self = this`) is not that identifier.
+// An ambient declaration (`declare const window: any`, anything inside `declare global { … }`)
+// describes the global rather than replacing it, so it does not count. Syntactic only: no type
+// checker, no other file. Where this model is unsure, the name reads as the global, which reports.
+function boundAtCall(id: ts.Identifier): boolean {
+  for (let scope: ts.Node | undefined = id.parent; scope; scope = scope.parent) {
+    if (declaresInScope(scope, id.text)) return true;
+  }
+  return false;
+}
+
+function isFunctionScope(node: ts.Node): node is ts.SignatureDeclaration | ts.ClassStaticBlockDeclaration {
+  return ts.isFunctionLike(node) || ts.isClassStaticBlockDeclaration(node);
+}
+
+function bindsName(name: ts.BindingName, wanted: string): boolean {
+  if (ts.isIdentifier(name)) return name.text === wanted;
+  return name.elements.some((el) => !ts.isOmittedExpression(el) && bindsName(el.name, wanted));
+}
+
+function declaresInScope(scope: ts.Node, name: string): boolean {
+  if (ts.isSourceFile(scope) || ts.isBlock(scope) || ts.isModuleBlock(scope)) {
+    if (scope.statements.some((s) => declaresInStatement(s, name))) return true;
+  }
+  if (ts.isCaseBlock(scope) && scope.clauses.some((c) => c.statements.some((s) => declaresInStatement(s, name)))) return true;
+  if (ts.isCatchClause(scope)) return scope.variableDeclaration !== undefined && bindsName(scope.variableDeclaration.name, name);
+  if ((ts.isForStatement(scope) || ts.isForInStatement(scope) || ts.isForOfStatement(scope)) && scope.initializer !== undefined && ts.isVariableDeclarationList(scope.initializer)) {
+    return scope.initializer.declarations.some((d) => bindsName(d.name, name));
+  }
+  if (ts.isClassExpression(scope) || (ts.isFunctionExpression(scope) && scope.name !== undefined)) {
+    if (scope.name?.text === name) return true;
+  }
+  if (ts.isFunctionLike(scope) && scope.parameters.some((p) => bindsName(p.name, name))) return true;
+  return (ts.isSourceFile(scope) || isFunctionScope(scope)) && hoistsVar(scope, name);
+}
+
+// A `var` anywhere in a function body (or the module), outside a nested function or namespace, is
+// bound in the whole function. The walk never enters a namespace or `declare global` block, so the
+// only ambient `var` it meets is a `declare var` statement.
+function hoistsVar(scope: ts.Node, name: string): boolean {
+  let found = false;
   const visit = (node: ts.Node) => {
-    const name = ts.isImportSpecifier(node) || ts.isImportClause(node) || ts.isNamespaceImport(node) || ts.isVariableDeclaration(node) || ts.isBindingElement(node) || ts.isParameter(node) || ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) ? node.name : undefined;
-    if (name !== undefined && ts.isIdentifier(name) && GLOBAL_WINDOW_NAMES.has(name.text)) names.add(name.text);
+    if (found || isFunctionScope(node) || ts.isModuleDeclaration(node) || isDeclare(node)) return;
+    if (ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.BlockScoped) === 0 && node.declarations.some((d) => bindsName(d.name, name))) {
+      found = true;
+      return;
+    }
     ts.forEachChild(node, visit);
   };
-  visit(sf);
-  return names;
+  ts.forEachChild(scope, visit);
+  return found;
+}
+
+function isDeclare(node: ts.Node): boolean {
+  return ts.canHaveModifiers(node) && (ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword) ?? false);
+}
+
+// A statement that binds `name` in the block holding it. A `declare global { … }` or other ambient
+// module block is a module declaration, never one of these, so its contents are not read.
+function declaresInStatement(stmt: ts.Statement, name: string): boolean {
+  if (isDeclare(stmt)) return false;
+  if (ts.isVariableStatement(stmt)) return stmt.declarationList.declarations.some((d) => bindsName(d.name, name));
+  if (ts.isFunctionDeclaration(stmt)) return stmt.body !== undefined && stmt.name?.text === name;
+  if (ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) return stmt.name?.text === name;
+  if (ts.isImportEqualsDeclaration(stmt)) return !stmt.isTypeOnly && stmt.name.text === name;
+  if (!ts.isImportDeclaration(stmt) || stmt.importClause === undefined || stmt.importClause.isTypeOnly) return false;
+  const clause = stmt.importClause;
+  if (clause.name?.text === name) return true;
+  const named = clause.namedBindings;
+  if (named === undefined) return false;
+  if (ts.isNamespaceImport(named)) return named.name.text === name;
+  return named.elements.some((el) => !el.isTypeOnly && el.name.text === name);
 }
 
 function domPurifyBindings(sf: ts.SourceFile): SanitizerBindings {
@@ -80,7 +142,7 @@ function domPurifyBindings(sf: ts.SourceFile): SanitizerBindings {
       }
     }
   }
-  return { objects, calls, shadowedGlobals: boundGlobalNames(sf) };
+  return { objects, calls };
 }
 
 // GitLab #1766: DOMPurify's own setup calls the default export to build an INSTANCE
@@ -100,22 +162,22 @@ function isFactoryCall(expr: ts.Expression, bindings: SanitizerBindings): expr i
   const factory = ts.isIdentifier(callee)
     ? bindings.objects.has(callee.text)
     : ts.isPropertyAccessExpression(callee) && callee.name.text === "default" && ts.isIdentifier(callee.expression) && bindings.objects.has(callee.expression.text);
-  return factory && builtOnTheGlobals(expr, bindings.shadowedGlobals);
+  return factory && builtOnTheGlobals(expr);
 }
 
 // GitLab !260 260-R2-5: a TypeScript cast or a non-null assertion does not change which window it is
 // (`createDOMPurify(window as any)`), so it is unwrapped first; and `window` or `self` is the global
-// only when the module does not bind that name itself (`import { window } from "./server-dom"`).
+// only when no binding of that name is in scope at the call (`import { window } from "./server-dom"`).
 function unwrapCast(expr: ts.Expression): ts.Expression {
   if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isTypeAssertionExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr)) return unwrapCast(expr.expression);
   return expr;
 }
 
-function builtOnTheGlobals(call: ts.CallExpression, shadowed: Set<string>): boolean {
+function builtOnTheGlobals(call: ts.CallExpression): boolean {
   const [first] = call.arguments;
   if (first === undefined) return true;
   const arg = unwrapCast(first);
-  if (ts.isIdentifier(arg)) return GLOBAL_WINDOW_NAMES.has(arg.text) && !shadowed.has(arg.text);
+  if (ts.isIdentifier(arg)) return GLOBAL_WINDOW_NAMES.has(arg.text) && !boundAtCall(arg);
   return ts.isPropertyAccessExpression(arg) && arg.name.text === "window" && ts.isIdentifier(arg.expression) && arg.expression.text === "globalThis";
 }
 
