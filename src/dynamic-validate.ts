@@ -340,15 +340,16 @@ export interface PrunedDep {
 // `limitation:` lines, and the deliverable carried no app-route row at all: MEASURED 2026-10-27 on a
 // live stand-up of a vuln-seam-app copy whose route did not compile, the assembled M2 rows named the
 // four app-behaviour suites as not probed and said nothing about the twelve replay classes.
-function appRouteNotRunFinding(appDir: string, coverage: string, reason: string): Finding {
+// GitLab #1908 — `refused`: the app did serve, and Harvey stopped it before any probe (app-bind.ts).
+function appRouteNotRunFinding(appDir: string, coverage: string, reason: string, refused = false): Finding {
   return mechanicalFinding({
     id: "M2-APP-ROUTE-COVERAGE",
-    title: "App-route/seam probes: not run, the application did not serve",
+    title: refused ? "App-route/seam probes: not run, Harvey stopped the application unprobed" : "App-route/seam probes: not run, the application did not serve",
     severity: "Info",
     category: "Dynamic pen-test (M2)",
     taxonomy: "M2 — Scope disclosure",
     location: appDir,
-    evidence: `NOT ASSESSED: the app-route and inter-service seam replays (rate limiting, missing auth, object-level authorization, CSRF, mass assignment, admin-function access, shadow API versions, cross-user caching, and service-to-service trust) need the target application running, and it was not, so none of them sent a request. Coverage was ${coverage}. Reason: ${reason}`,
+    evidence: `NOT ASSESSED: the app-route and inter-service seam replays (rate limiting, missing auth, object-level authorization, CSRF, mass assignment, admin-function access, shadow API versions, cross-user caching, and service-to-service trust) need the target application running, and ${refused ? "Harvey stopped it before any of them ran" : "it was not"}, so none of them sent a request. Coverage was ${coverage}. Reason: ${reason}`,
     impact: "On an application whose API routes are the tenancy and authorization gate, these classes are the M2 surface. A run that never reached them has not assessed them, which is different from assessing them and finding nothing.",
     fix: "Resolve the reason above (fix the build, free the port, or supply the start command) and re-run the M2 stand-up.",
     precisionTier: "high",
@@ -413,7 +414,8 @@ export interface StandUpResult {
 export interface StandUpRunner {
   standUpDb: (targetDir: string, plan: ProvisioningPlan) => StandUpResult;
   // GitLab #1784 — `manifestNote`: the app's own package.json could not be read as a JSON object.
-  runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string };
+  // GitLab #1908 — `refused`: the app served, and Harvey stopped it unprobed (see app-bind.ts).
+  runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean };
   // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
   pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[] };
   clientSuite?: (targetDir: string, suite: ClientSecuritySuite) => { ok: boolean; output: string };
@@ -502,16 +504,18 @@ function probeOneProject(opts: {
   // against a modified manifest, so the narrowing is a fact about the run either way.
   let prunedDeps: PrunedDep[] = [];
   let appNotRun = coverage === "full" ? undefined : verdict.limitations.join("; ") || `the stand-up verdict was ${coverage}`;
+  let appRefused = false;
   if (coverage === "full") {
     const app = runner.runApp(appDir);
     prunedDeps = app.prunedDeps ?? [];
+    appRefused = app.refused === true;
     // GitLab #1784 — on a failed run the unreadable-manifest note joins the NOT ASSESSED reason that
     // M2-APP-ROUTE-COVERAGE carries into M2.pass.json. MEASURED 2026-11-08 (npm 11): every shape
     // readAppManifest refuses fails there, at `npm install` (EJSONPARSE) or `npm run build` (null:
     // npm reports it has no content to normalize; []: Missing script "build").
     if (!app.ok) {
       coverage = "postgrest-only";
-      appNotRun = `the app failed to run (${app.output})${app.manifestNote ? `; app manifest: ${app.manifestNote}` : ""}`;
+      appNotRun = `${appRefused ? "the app was refused" : "the app failed to run"} (${app.output})${app.manifestNote ? `; app manifest: ${app.manifestNote}` : ""}`;
       limitations.push(`${appNotRun} — degraded to PostgREST-only probing`);
     } else if (app.manifestNote) {
       limitations.push(`app manifest: ${app.manifestNote}`);
@@ -525,7 +529,7 @@ function probeOneProject(opts: {
   if (pt.producerExecutionReceipts) assertUniqueProducerExecutionReceipts(pt.producerExecutionReceipts);
 
   const findings = [...pt.findings];
-  if (appNotRun !== undefined) findings.push(appRouteNotRunFinding(appDir, coverage, appNotRun));
+  if (appNotRun !== undefined) findings.push(appRouteNotRunFinding(appDir, coverage, appNotRun, appRefused));
 
   if (prunedDeps.length) {
     findings.push(prunedDepsFinding(appDir, prunedDeps));

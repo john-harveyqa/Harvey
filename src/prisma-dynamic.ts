@@ -180,7 +180,7 @@ export function assessPrismaStandUp(layout: PrismaLayout): PrismaStandUpVerdict 
 // explore step — the app routes are the whole surface.
 export interface PrismaStandUpRunner {
   standUpDb: () => StandUpResult; // docker Postgres + prisma migrate + seed two tenants
-  runApp: (targetDir: string) => { ok: boolean; output: string }; // build + boot; DATABASE_URL → the local Postgres
+  runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean }; // build + boot; DATABASE_URL → the local Postgres; refused: GitLab #1908
   pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[] }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786
 }
 
@@ -266,7 +266,7 @@ function prismaOutcome(opts: {
     if (!app.ok) {
       // No PostgREST fallback on a Prisma app — a failed boot means no dynamic surface probed. Honest.
       coverage = "none";
-      limitations.push(`the app failed to boot (${app.output}) — a Prisma app has no PostgREST layer to probe instead, so no dynamic app-route probing ran; the schema DID reproduce on the local Postgres`);
+      limitations.push(`${app.refused ? "the app was refused" : "the app failed to boot"} (${app.output}) — a Prisma app has no PostgREST layer to probe instead, so no dynamic app-route probing ran; the schema DID reproduce on the local Postgres`);
     } else {
       notes.push(app.output);
     }
