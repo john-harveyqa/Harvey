@@ -1,0 +1,16 @@
+N-SECRET-FIXTURE-PATCH-TWIN (GitLab #1871): the benign twin of upstream-fix.patch. The same test
+fixture patch, but the connection string it adds is read from the environment, so there is no
+committed credential for the secret scanners to report at any severity.
+
+diff --git a/dist/index.js b/dist/index.js
+index 3f2a1c0..9b7e4d2 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -12,7 +12,7 @@ const { Pool } = require("pg");
+
+ function connect() {
+-  return new Pool({ connectionString: process.env.REPORTS_DATABASE_URL });
++  return new Pool({ connectionString: process.env.FIXTURE_DATABASE_URL });
+ }
+
+ module.exports = { connect };

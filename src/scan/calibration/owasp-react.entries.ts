@@ -252,6 +252,16 @@ export const owaspReactEntries: CorpusEntry[] = [
     note: "Sheet, SSR Security: 'Use a Server-Compatible Sanitization Library for SSR HTML' — DOMPurify needs a browser DOM and cannot sanitize in Node. KEPT AFTER THE MERGE (GitLab #707, 2026-10-22): that sentence and the 'use sanitize-html instead' remedy are the pinned revision's wording; the merged sheet says to use DOMPurify on the server with a supported DOM implementation such as jsdom. The defect this row scores is unchanged — a bare DOMPurify call in a server-rendered module with no DOM behind it either throws or hands the input back — and only its remedy moved. The detector already treated the jsdom recipe as a silent boundary (the SERVER_DOM_PACKAGE clear in src/scan/ssr-sanitizer.ts), which N-OWASP-REACT-SSR-DOMPURIFY-JSDOM now pins as the merged sheet's own form; the sanitize-html twin in this fixture stays silent too, though the merged sheet no longer names that library. CLOSED by #1239 (src/scan/ssr-sanitizer.ts); MEASURED 2026-07-27, caught at high tier. The gap's cause is recorded because it recurs: every dangerouslySetInnerHTML rule EXCLUDES an import-bound sanitize() wrap (N-XSS-IMPORT-SANITIZE pins that exclusion deliberately), so a DOMPurify call in a Server Component was read as protection by exactly the rules that would otherwise fire — the semgrep layer is structurally blind to it, which is why the check is its own AST pass rather than another sanitizer exclusion. #1066's no-op-sanitizer lesson through a different mechanism: there the sanitizer was locally defined and fake, here it is a genuine library running where it cannot work. The sanitize-html form in the same fixture is the negative and stays silent.",
   },
   {
+    id: "P-OWASP-REACT-SSR-SANITIZER-INSTANCE", producerIds: ["mechanical:structural-ast:ssr-sanitizer"],
+    kind: "positive",
+    cls: "Browser-only sanitizer called through a DOMPurify instance (createDOMPurify(window)) in a server-rendered component",
+    location: "src/owasp-react/ssr-browser-sanitizer-instance.tsx",
+    match: ["browser-only sanitizer"],
+    expectedTier: "high",
+    expectedSeverity: "High",
+    note: "GitLab #1766: P-OWASP-REACT-SSR-SANITIZER's defect written through the instance form DOMPurify's own setup uses and the detector's fix text recommends: `const purify = createDOMPurify(globalThis.window); purify.sanitize(article.body)` in an async Server Component with no jsdom, happy-dom or linkedom import. MEASURED 2026-11-18: silent before GitLab #1766 (detectSsrSanitizerFindings followed only DOMPurify.sanitize and the named sanitize import), caught at high once the const instance initialised by calling the dompurify default export is followed. The Semgrep XSS rules clear purify.sanitize as a declared sanitizer (GitLab #1518), so this detector is the only producer that can report it. Twin: N-SSR-SANITIZER-INSTANCE-JSDOM-TWIN.",
+  },
+  {
     id: "P-OWASP-REACT-RSC-SSRF",
     kind: "positive",
     cls: "Route param interpolated into a server-side fetch URL inside a Server Component page",

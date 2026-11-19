@@ -1,0 +1,17 @@
+# TRUE POSITIVE (P-SECRET-CIRCLECI-CONFIG, GitLab #1871): a database credential committed in CircleCI
+# configuration. CI configuration is one severity class with .github/ and .gitlab-ci.yml: the
+# pipeline runs with it, so it reads at full severity, not as a tooling dot-directory. FAKE value.
+version: 2.1
+jobs:
+  migrate:
+    docker:
+      - image: cimg/node:20.11
+    environment:
+      DATABASE_URL: postgresql://deploy_admin:Hc4nTq8zRw2pVm6@prod-db.internal:5432/app
+    steps:
+      - checkout
+      - run: npm run migrate
+workflows:
+  deploy:
+    jobs:
+      - migrate

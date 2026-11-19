@@ -26,7 +26,7 @@ import { detectExpressPoweredByFindings } from "./express-powered-by.js";
 import { detectExpressSecurityHeaderFindings } from "./express-security-headers.js";
 import { detectIdempotencyFindings } from "./idempotency.js";
 import { detectJobTenantScopeFindings, jobTenantScopeScannedFiles } from "./job-tenant-scope.js";
-import { classifyLeftoverAuth } from "./leftover-auth.js";
+import { authModuleCheck, classifyLeftoverAuth } from "./leftover-auth.js";
 import { detectMigrationColumnDriftFindings, droppedColumns } from "./migration-column-drift.js";
 import { detectMiddlewareSoleAuthzFindings, rootLockedNext } from "./mw-sole-authz.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
@@ -141,7 +141,11 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
     implementation: { file: "src/scan/leftover-auth.ts", exportName: "classifyLeftoverAuth" },
     findingIds: ["AUTH-*"],
     taxonomies: ["Leftover-auth grep", "Unauthenticated debug/admin route", "Missing rate limit on auth endpoint", "In-memory rate limiter (per-instance, resets on cold start)", "Authz decision from client-controlled input", "Client-supplied payment amount trusted by server", "Sensitive value logged to console", "Client-side authorization decision", "Host header trusted in URL construction", "Upload to storage with no size/MIME limit", "Inbound webhook with no signature verification", "Unscoped service-role UPDATE/DELETE (no WHERE)", "Middleware matcher excludes /api routes", "draftMode().enable() reachable with no secret"],
-    invoke: (_context, selected) => selected.map((file) => ({ path: file.path, content: file.text })).flatMap(classifyLeftoverAuth),
+    prerequisites: ["shared path-alias inventory"],
+    invoke: (context, selected) => {
+      const authModule = authModuleCheck(context.sourceFiles, [...context.pathAliases]);
+      return selected.flatMap((file) => classifyLeftoverAuth({ path: file.path, content: file.text }, authModule));
+    },
   }),
   detector({ id: "counter-race", order: 20, module: "M1", implementation: { file: "src/scan/counter-race.ts", exportName: "detectCounterRaceFindings" }, findingIds: ["RACE-read-modify-write-*"], taxonomies: ["Non-atomic read-modify-write race condition"], invoke: (_context, selected) => detectCounterRaceFindings([...selected]) }),
   detector({

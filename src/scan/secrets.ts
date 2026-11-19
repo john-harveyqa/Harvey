@@ -27,15 +27,16 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve } from "node:path";
 import ts from "typescript";
+import { parse as parseYaml } from "yaml";
 import { isTestSourcePath } from "../detectors/load-sources.js";
 import { statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { gitRefusalSummary, gitRepoRootStatus } from "./git-probe.js";
 import { relativizeScanScope } from "./scan-scope.js";
-import { isNonShippingPath } from "./shipping-path.js";
+import { downgradesAsNonShipping, isNonShippingPath, shippingDespitePath } from "./shipping-path.js";
 import { SourceBindings } from "./source-bindings.js";
 
 const GITLEAKS_CONFIG = new URL("./rules/gitleaks-supabase.toml", import.meta.url).pathname;
@@ -124,6 +125,96 @@ function matchedLine(r: GitleaksResult, lines: Map<string, string[] | undefined>
   }
   const line = lines.get(r.File)?.[r.StartLine - 1];
   return line !== undefined && line.length <= 4096 ? line : undefined;
+}
+
+// GitLab #1871: a patch file the package manager applies on every install is shipping code: it is
+// written into the installed dependency, and the deployed application runs that dependency. Such a
+// file is an install-time patch only when a manifest declares it, never by its name or folder:
+//   - pnpm (`pnpm.patchedDependencies` in package.json, or `patchedDependencies` in
+//     pnpm-workspace.yaml) and bun (top-level `patchedDependencies`) list each patch path;
+//   - Yarn's `patch:` protocol names the file after `#` in a dependency or resolution;
+//   - patch-package, named in a dependency or a script, reads `<package dir>/patches/` (or the
+//     script's `--patch-dir`).
+// A manifest that is itself test or tooling code (`fixtures/app/package.json`) declares fixture
+// patches, which stay Low. Manifests are read only for a `.patch`/`.diff` hit, walking from the
+// hit's directory up to the scan root, each directory read once per parse.
+interface PatchManifest {
+  declared: Set<string>;
+  patchPackageDir?: string;
+}
+
+const PATCH_FILE = /\.(?:patch|diff)$/i;
+
+function readText(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function jsonRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function parseJsonRecord(text: string): Record<string, unknown> {
+  try {
+    return jsonRecord(JSON.parse(text));
+  } catch {
+    return {};
+  }
+}
+
+function patchManifest(root: string, dir: string): PatchManifest {
+  const declared = new Set<string>();
+  const at = (p: string): string => posix.normalize(posix.join(dir, p.replace(/^~\//, "")));
+  const addMap = (value: unknown): void => {
+    for (const p of Object.values(jsonRecord(value))) if (typeof p === "string") declared.add(at(p));
+  };
+  let patchPackageDir: string | undefined;
+  const pkgText = readText(join(root, dir, "package.json"));
+  if (pkgText !== undefined) {
+    const pkg = parseJsonRecord(pkgText);
+    addMap(jsonRecord(pkg.pnpm).patchedDependencies);
+    addMap(pkg.patchedDependencies);
+    const deps = ["dependencies", "devDependencies", "optionalDependencies", "resolutions"].map((k) => jsonRecord(pkg[k]));
+    for (const spec of deps.flatMap((d) => Object.values(d))) {
+      const yarnPatch = typeof spec === "string" ? /^patch:[^#]*#(.+?\.(?:patch|diff))(?:::.*)?$/i.exec(spec) : null;
+      if (yarnPatch?.[1] !== undefined) declared.add(at(yarnPatch[1]));
+    }
+    const script = Object.values(jsonRecord(pkg.scripts)).find((v): v is string => typeof v === "string" && /\bpatch-package\b/.test(v));
+    if (script !== undefined || deps.some((d) => "patch-package" in d)) {
+      patchPackageDir = at(/--patch-dir[= ]\s*['"]?([^\s'"]+)/.exec(script ?? "")?.[1] ?? "patches");
+    }
+  }
+  const workspace = readText(join(root, dir, "pnpm-workspace.yaml"));
+  if (workspace !== undefined) {
+    try {
+      addMap(jsonRecord(parseYaml(workspace)).patchedDependencies);
+    } catch {
+      // A workspace file that does not parse declares nothing; the patch keeps the non-shipping answer.
+    }
+  }
+  return { declared, patchPackageDir };
+}
+
+function installTimePatchResolver(root: string): (relPath: string) => boolean {
+  const manifests = new Map<string, PatchManifest>();
+  return (relPath: string): boolean => {
+    if (!PATCH_FILE.test(relPath)) return false;
+    const file = posix.normalize(relPath.split("\\").join("/"));
+    if (file.startsWith("../") || file.startsWith("/")) return false;
+    for (let dir = posix.dirname(file); ; dir = posix.dirname(dir)) {
+      const key = dir === "." ? "" : dir;
+      if (key === "" || !isNonShippingPath(`${key}/`)) {
+        if (!manifests.has(key)) manifests.set(key, patchManifest(root, key));
+        const m = manifests.get(key)!;
+        if (m.declared.has(file)) return true;
+        if (m.patchPackageDir !== undefined && file.startsWith(`${m.patchPackageDir}/`) && /\.patch$/i.test(file)) return true;
+      }
+      if (key === "") return false;
+    }
+  };
 }
 
 // DECISION (#308): findings render into a client-facing HTML/PDF report, so evidence must NOT
@@ -219,7 +310,7 @@ export function parseTruffleHogFindings(results: TruffleHogResult[], scope: stri
     .filter((r) => r.Verified)
     .map((r, i) => {
       const file = r.SourceMetadata?.Data?.Filesystem?.file ?? r.SourceMetadata?.Data?.Git?.file;
-      const nonShipping = scope !== "bundle" && file !== undefined && isNonShippingPath(relativizeScanScope(file));
+      const nonShipping = scope !== "bundle" && file !== undefined && downgradesAsNonShipping(relativizeScanScope(file));
       // #1078: TruffleHog ships a per-provider rotation procedure with the result. Harvey's
       // generic "rotate the credential" sentence was replacing the exact instructions.
       const rotationGuide = r.ExtraData?.rotation_guide;
@@ -520,6 +611,7 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
   );
   const testIdpFiles = new Set(results.filter((r) => r.RuleID === "harvey-test-idp-marker").map((r) => r.File));
   const lines = new Map<string, string[] | undefined>();
+  const installTimePatch = root !== undefined ? installTimePatchResolver(root) : (): boolean => false;
 
   return results
     .filter((r) => !CORRELATION_MARKER_RULES.has(r.RuleID))
@@ -537,7 +629,11 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
       // #1715: a built bundle ships by definition, so only the source tree is classified.
       const relPath = root !== undefined ? relative(root, r.File) : relativizeScanScope(r.File);
       // Docs and examples stay under #934 at every tier (its review-tier rows keep their taxonomy).
-      const nonShipping = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && isNonShippingPath(relPath);
+      const patchApplied = scope !== "bundle" && installTimePatch(relPath);
+      const nonShipping = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && downgradesAsNonShipping(relPath, patchApplied);
+      // GitLab #1871: the folder reads as test or tooling, but the file is served, run by CI, or
+      // applied on install, so the row keeps its severity and says why.
+      const keptReason = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && !nonShipping ? shippingDespitePath(relPath, patchApplied) : undefined;
       const marker = !generatedPrivateKeyFixture && !docContext && !nonShipping ? placeholderMarker(matchedLine(r, lines), r.Secret ?? r.Match) : undefined;
       const contextual = nonShipping || marker !== undefined;
       const was = high ? "Critical" : "High";
@@ -560,8 +656,10 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
             : marker !== undefined
             ? `${evidence} Reclassified from ${was} (GitLab #1715): the matched line marks the value as a placeholder to replace ("${marker}"), so it is a shipped default, not an application secret.`
             : unresolvedKeyTemplate
-              ? `${evidence} The matched source contains template interpolation, but its exact generated-key provenance was not proved; retain exposure review and confirm whether any committed credential contributes to the value.`
-              : evidence,
+              ? `${evidence} The matched source contains template interpolation, but its exact generated-key provenance was not proved; retain exposure review and confirm whether any committed credential contributes to the value.${keptReason !== undefined ? ` ${keptReason}` : ""}`
+              : keptReason !== undefined
+                ? `${evidence} ${keptReason}`
+                : evidence,
         impact: generatedPrivateKeyFixture
           ? "A private-key-shaped value generated at test runtime from an ephemeral keypair, not a committed deployable credential. Confirm the dataflow remains generated and nonproduction."
           : docContext

@@ -1,0 +1,17 @@
+P-SECRET-FIXTURE-PATCH-LOW (GitLab #1871): a patch under test/fixtures/ that no manifest applies on
+install. It is a test fixture describing a change, so the credential in it is still reported in
+full, at the non-shipping Low. A patch a manifest declares (pnpm patchedDependencies, patch-package)
+would read full severity instead. FAKE value.
+
+diff --git a/dist/index.js b/dist/index.js
+index 3f2a1c0..9b7e4d2 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -12,7 +12,7 @@ const { Pool } = require("pg");
+
+ function connect() {
+-  return new Pool({ connectionString: process.env.REPORTS_DATABASE_URL });
++  return new Pool({ connectionString: "postgresql://fixture_user:Jm6pRv9tYs4nBw7@fixture-db.internal:5432/fixture" });
+ }
+
+ module.exports = { connect };
