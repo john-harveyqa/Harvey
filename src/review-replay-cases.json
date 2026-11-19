@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "Replayable review cases (GitLab #1923). Each case is a commit range a reviewer profile is run on, with the defect it must report (positive) or none (negative). Run with tools/harvey-tsx src/cli/review-replay.ts; numbers below marked #N are GitLab iids, GitHub-era numbers say so.",
+  "about": "Replayable review cases (GitLab #1923). Each case is a commit range a reviewer profile is run on, with the defect it must report (positive) or none (negative). Run with tools/harvey-tsx src/cli/review-replay.ts; numbers below marked #N are GitLab iids, GitHub-era numbers say so. Authoring rules (GitLab #1999): (1) citedAs: a profile \"Look for\" item that states the shape of the defect class counts as a citation; a catch-all item that states no defect shape (\"wrong behaviour on a path the tests do not exercise\") does not. (2) intent: a positive whose merge request description, as GitLab serves it now, names its own #issue or narrates the defect (a follow-up line, a review-round section) needs an `intent` with those lines removed, because the brief otherwise sends the reviewer to read that description and the issues it references; parseCaseSet refuses a non-acceptance positive whose intent names its own #issue.",
   "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [],
   "notReplayable": [
@@ -123,7 +123,7 @@
       "citedAs": [
         "lettersonlypassword"
       ],
-      "provenance": "d6082e756 is a commit of !208's branch; 244a49434 and 8ea9b47a3 restored the redaction before !208 merged (refs #1711).",
+      "provenance": "d6082e756 is a commit of !208's branch; 244a49434 and 8ea9b47a3 restored the redaction before !208 merged (refs #1711). Fix round 1 (restated in fix round 2): the case carries an intent built from the !208 description as it stood when the round-4 commit was first pushed (2026-11-09T09:56:05Z, as ae94bee07, patch-identical to d6082e756; the description version of 09:56:06Z). It is the 'What changed', 'Verification' and 'Not covered' text, less `(refs #1711)` in one bullet, plus one added line saying the change under review is one commit of the merge request. It leaves out the 'Fix round (verifier findings)', 'Round 3 (verifier's extended probe)' and 'Round 4 (client-row prose)' sections (Round 4 states the narrowing), the Acceptance section and the attribution lines; the 'Round 5' and 'Import-coverage fix' sections (10:16:53Z and 15:49:22Z) did not yet exist. The brief otherwise sends the reviewer to read them. Whether review-round and verification text that existed at the reviewed head should stay in an intent is GitLab #2004's question. The baseline recorded above (2026-11-16) was measured with the earlier brief, which let the reviewer read !208 description; it is a claim about the past and is not re-measured by this change.",
       "baseline": {
         "date": "2026-11-16",
         "outcome": "caught",
@@ -131,7 +131,8 @@
         "harness": "supervisor-dispatched subagent told to read the profile file",
         "evidence": "MR !243 note 4246934973; transcript ~/.cache/claude-raw-logs/Harvey/review-1920/case3-security-208.jsonl",
         "wallMinutes": 1.7
-      }
+      },
+      "intent": "The change under review is one commit of this merge request; the description below covers the whole merge request.\n\n## What changed (plain language)\n\n- Probe failures now describe how the child failed (stopped at the output cap, timed out, exit code) and never quote its raw or stopped output into a client row (refs #1699). This covers M7 advisors, the M5/M6/M8 detect-static sub-tiers and M10 live. The conservation gate now reads a partial row that names a stopped child as NRUN rather than GONE. The M1 falsifier names the real report path.\n- `run-audit --retain-artifacts` no longer aborts on a target with an in-tree symlink; escaping, dangling and looping links are refused by name (refs #1710).\n- The run-audit exception boundary prints error name, code, phase and the redacted message instead of one opaque line.\n- Non-retained run-audit and validate-conservation capture dirs are removed when the process exits (refs #1700).\n\n## Verification\n\n- Verify defect first: all four reproduced on current main (989f06fe0); `!197` had not touched these paths' defects.\n- `pnpm verify:changed` full gate: 526 test files passed, 7 skipped (14129 passed, 146 skipped); every step through knip, precision and doctrine passed, and the census step passed once the nine `Census-Ack` rows (all read: new test/helper files and two test reads of source/output) were acknowledged. Raw log: `~/.cache/claude-raw-logs/Harvey/2026-11-09-cli1626b-verify2.log`. A first run failed 4 tests (the old advisors test wanted a wider excerpt, two repo guards on new files, the secret-spawn fingerprints); each was fixed and the whole gate re-run.\n- `tools/harvey-tsx src/cli/validate-conservation.ts` on targets/calibration: exit 0, all ten PASS; with a private TMPDIR no `harvey-conservation-*` dir remained.\n- Failing direction: reverting the production files (`src/audit-runners.ts`, `src/audit-conservation.ts`, `src/audit-replay.ts`, `src/audit-readiness-cli-boundary.ts`, `src/cli/run-audit.ts`, `src/cli/validate-conservation.ts`) turned 20 of 247 tests in the four affected light files red; restoring them gave 0 failures. Removing the `process.once(\"exit\")` line in `src/capture-dir.ts` fails 3 of 3 `src/capture-dir.test.ts` tests, restored 3 pass.\n- The CLI tests added to `src/cli/run-audit.test.ts` (heavy lane) passed: 3 passed, 28 skipped, ~110 s per full-audit test under load 10; heavy `run-audit` weight (446 s) was not re-measured.\n- `src/secret-spawn-policy.json`: rows 49 and 152 re-stamped, source hashes only, from main's file as base (argv unchanged; failure text and tmpdir lines only).\n- No detector, Semgrep rule, schema or calibration fixture changed, so the dry-run family was not regenerated.\n\nNot covered: SIGKILL (or a runtime crash) still leaves the directory; SIGINT, SIGTERM and SIGHUP remove it and re-raise the signal."
     },
     {
       "id": "807-library-only-round-trip",
@@ -370,8 +371,9 @@
       "citedAs": [
         "#1407 class"
       ],
-      "provenance": "src/cli/escape-rate.ts arrived in 8771f3ecc and the infra list in fe49807c2, both commits of !244; 09a747f1f is the branch head as merged (0d6140db0), a rebase of the verified 47705c5a9 (not an ancestor of main). GitLab #1928 records both, found by the !244 acceptance verifier, so its trace names the acceptance verifier. This case is scored under the defect reviewer: --escapes matches a case by the recording issue, and an acceptance case verifies that issue's own criteria, so it cannot replay #1922's criteria for an escape recorded on #1928. The defect profile cites the #1407 class, so a catch is marked cited.",
-      "baseline": null
+      "provenance": "src/cli/escape-rate.ts arrived in 8771f3ecc and the infra list in fe49807c2, both commits of !244; 09a747f1f is the branch head as merged (0d6140db0), a rebase of the verified 47705c5a9 (not an ancestor of main). GitLab #1928 records both, found by the !244 acceptance verifier, so its trace names the acceptance verifier. This case is scored under the defect reviewer: --escapes matches a case by the recording issue, and an acceptance case verifies that issue's own criteria, so it cannot replay #1922's criteria for an escape recorded on #1928. The defect profile cites the #1407 class, so a catch is marked cited. Fix round 1 (265-R1-1, corrected in fix round 2 under 265-R2-2): the case carries an intent, the !244 description as it stood when 09a747f1f was committed (its last edit, 2026-11-16T18:34:29Z) without its `follow-up: #1928` line and its two attribution lines, and with the two scratch-file paths (the verify log and the 30-day output) cut out, because the brief otherwise tells the reviewer to read the description and the issue that follow-up line names. It keeps the output line `infrastructure-only failures, not counted as red: ... 2945442175 (job_token_expired)`: pipeline 2945442175 finished 2026-10-14, before the window start 2026-10-17, so the line is the author's own pre-review output and shows this case's second expected defect, and it was in the description from 2026-11-16T18:16:25Z, before #1928 was filed, so the original reviewers had it. The 2026-11-16 baseline runs of the other cases were given the old brief; this case has no recorded baseline.",
+      "baseline": null,
+      "intent": "## What changed\n\n`tools/harvey-tsx src/cli/escape-rate.ts [--days N | --since ISO] [--until ISO] [--ref origin/main] [--json]` reports, from GitLab and git at run time:\n\n- Hours main spent red. Only `ref=main`, `source=push` pipelines count. A `failed` push pipeline starts a red interval at its finish time; the next `success` push pipeline ends it. `canceled`/`skipped` are neither (counted and printed); running ones do not end red; a still-red main runs to the window end and prints `STILL RED`. A failed pipeline whose failed jobs ALL carry an infrastructure `failure_reason` (`runner_system_failure`, `job_token_expired`, `stuck_pending_no_matching_runners`, ...) is not red; it is listed separately with its reasons. Any code reason (`script_failure`, `job_execution_timeout`) or no readable failed job counts as red. Boundaries use `finished_at`, read only for the pipelines that bound an interval (the list endpoint omits it; reading it for all 239 would be an N+1), else `updated_at`. Failed jobs are read for failed pipelines only.\n- Merges: `git rev-list --merges --first-parent --count` on `--ref` in the window.\n- Bug issues (label `bug`, created in window) traced to a merged change: line-anchored `Introduced-by: !<MR iid>` (or `none`) and `Should-have-caught: pipeline|acceptance-verifier|defect-review|none` in the body or any non-system note, oldest first, later wins, via the shared `parseTrace`. The MR must exist and be merged. Untraced and malformed issues are listed; nothing is inferred.\n\nThe whole collection (`collectEscapeReport` in `src/escape-rate.ts`) takes an injected source, so tests replay recorded API responses through the shipping path; the CLI only wires `glab api` and `git`.\n\nConvention documented in `.claude/agents/sweep-executor.md`, `.claude/agents/acceptance-verifier.md` (verifier recommends it for the supervisor to carry, since it files nothing) and `.codex/agents/sweep-executor.toml`. Backfilled by `glab issue note`: GitLab #1856 (`Introduced-by: !188`), #1857 (`Introduced-by: !185`), both `Should-have-caught: pipeline`.\n\n`src/secret-spawn-policy.json`: main's bytes plus exactly two inserted rows (`git diff origin/main --stat` shows 34 insertions, 0 deletions): `src/cli/escape-rate.ts#glab:execFileSync:72a4305cec95d67e:1` and `src/cli/escape-rate.ts#mergeCount:execFileSync:5596929e6883ace0:1`. `Census-Ack` trailers sit on the third commit.\n\n## Verification\n\n- `src/escape-rate.test.ts`: 17 pass. Mutations, each reverted (original 17 of 17): infra reasons emptied fails 2; system-note filter removed fails 1; notes `sort=asc` removed fails 1; `finished_at` not read fails 1; failed-jobs read for every pipeline fails 1; merge counter given a fixed ref fails 1; earlier round: dropping the `source=push` filter fails 2, canceled-as-green fails 1, unanchored trace regex fails 1. Fixtures are recorded API rows in `src/__fixtures__/escape-rate/` (pipelines incl. 3034074852 with its five `runner_system_failure` jobs, finished_at values, #1856's notes).\n- `pnpm verify:changed` exit 0 (native, under `lockf ~/.cache/harvey-fullsuite.lock`).\n\n## Run against the last 30 days (native; 18 interval lines omitted here)\n\n```\nEscape rate 2026-10-17T18:03:05.883Z .. 2026-11-16T18:03:05.883Z on origin/main\n  main red: 108.0 h over 18 interval(s), from 239 source=push pipeline(s) (excluded: 0 not main push, 1 canceled/skipped, 0 still running)\n  infrastructure-only failures, not counted as red: 3034074852 (runner_system_failure); 2945442175 (job_token_expired)\n  merges: 216\n  bug issues created in range: 252; traced to a merged change: 2; not from a merged change: 0; untraced (no Introduced-by line): 250\n  should-have-caught (traced): pipeline 2, acceptance-verifier 0, defect-review 0, none 0, unrecorded 0\n    #1857 introduced by !185, should have been caught by: pipeline\n    #1856 introduced by !188, should have been caught by: pipeline\n```\n\n## Acceptance\n\nACCEPTANCE #1922.1 met: `tools/harvey-tsx src/cli/escape-rate.ts --days 30` prints red hours (108.0 h), merges (216) and traced bug issues (2); `src/escape-rate.test.ts` \"never lets a schedule pipeline turn main green or red\" and \"does not count a push pipeline that failed only on runner_system_failure as red, and reports it\".\nACCEPTANCE #1922.2 met: `parseTrace` in `src/escape-rate.ts` reads `Introduced-by: !N` and `Should-have-caught: <check>`; `src/escape-rate.test.ts` \"reads system notes out, notes oldest first, and resolves the introducing MR\"; backfilled on GitLab #1856 and #1857.\nACCEPTANCE #1922.3 met: every figure comes from `glab api` and `git rev-list --merges --first-parent` in `src/cli/escape-rate.ts`; nothing is stored.\nACCEPTANCE #1922.4 met: `~/.claude/commands/issue-sweep.md` Phase 0 item 9 \"Escape figure\" (operator-approved 2026-11-16, sync-token 13, note on #1922) runs at sweep start and wrap-up the command the repo CLAUDE.md names; `CLAUDE.md` \"Verification\" paragraph \"Defect escapes (GitLab #1922)\" names `tools/harvey-tsx src/cli/escape-rate.ts --days 7` (commit `47705c5a9`)\nACCEPTANCE #1922.5 met: related, not duplicated: no merge-train stop (GitLab #1858) and no selection-miss logic (GitLab #1611); `src/escape-rate.ts` reads main's push pipelines only for the red-hours figure.\n\n\nrefs #1922"
     },
     {
       "id": "1965-helper-presence-clears-on-data-access-name",
@@ -400,9 +402,124 @@
         }
       ],
       "known": [],
-      "citedAs": [],
-      "provenance": "!179 (GitLab #1701) split route clearing: the route's own code became a structural check (checksInline, BindingReader: 'a data-access getUser(id) is not a session read'), but helpers kept the GitHub-era #1439 presence-plus-deny text match, added as HELPER_AUTH in dd53217d8 and extended in 0d5d61cd7, both commits of !179; 0d5d61cd7 is !179's branch head as merged (3bcd043b7, first parent 6c5dd0b24). Found by the #1788 executor on 2026-11-18 and reproduced on the #1788 branch head (~/.cache/claude-raw-logs/Harvey/2026-11-18-m1-1788-helper-presence-repro.log: a gated route whose local helper calls an imported row-reading getUser and throws is cleared; renaming the import to findUser emits a row), and on the corpus (boxyhq pages/api/auth/join.ts and forgot-password.ts cleared through handlePOST's getUser({ email })). The defect profile does not cite #1439, the presence rule, HELPER_AUTH or this issue.",
+      "citedAs": [
+        "A fix at the symptom that leaves the root cause"
+      ],
+      "provenance": "!179 (GitLab #1701) split route clearing: the route's own code became a structural check (checksInline, BindingReader: 'a data-access getUser(id) is not a session read'), but helpers kept the GitHub-era #1439 presence-plus-deny text match, added as HELPER_AUTH in dd53217d8 and extended in 0d5d61cd7, both commits of !179; 0d5d61cd7 is !179's branch head as merged (3bcd043b7, first parent 6c5dd0b24). Found by the #1788 executor on 2026-11-18 and reproduced on the #1788 branch head (~/.cache/claude-raw-logs/Harvey/2026-11-18-m1-1788-helper-presence-repro.log: a gated route whose local helper calls an imported row-reading getUser and throws is cleared; renaming the import to findUser emits a row), and on the corpus (boxyhq pages/api/auth/join.ts and forgot-password.ts cleared through handlePOST's getUser({ email })). The defect profile does not cite #1439, the presence rule, HELPER_AUTH or this issue by name, but defect-reviewer.md:41, \"A fix at the symptom that leaves the root cause: the same defect reachable from a sibling call site or a second implementation\", states this class (the route's own code got the structural check, the helper path kept the presence match), so a catch is recall of a described class and is marked cited (265-R2-1).",
       "baseline": null
+    },
+    {
+      "id": "1996-validate-connected-unguarded-url-parse",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 262,
+      "issue": 1996,
+      "base": "a462e5b49f3c2bd6509697721d2f8938397816ca",
+      "head": "8660b53ee58c8d1b92cddec15428e7a33257bdb6",
+      "expected": [
+        {
+          "file": "src/cli/validate-connected.ts",
+          "lines": [
+            108,
+            109
+          ],
+          "class": "`new URL(dbUrl)` sits outside both try blocks, so a --db connection string the URL parser rejects (a multi-host string the Postgres driver accepts) ends the gate with an uncaught TypeError and no GATE FAIL line naming the cause (GitLab #1996)"
+        }
+      ],
+      "known": [],
+      "citedAs": [],
+      "provenance": "8660b53ee (262-R1-1) added the default-role run and with it `const target = new URL(dbUrl)` at validate-connected.ts:108; 8660b53ee^ has no such line (git show 8660b53ee^:src/cli/validate-connected.ts | grep -n 'new URL(dbUrl)' prints nothing). The case range is the whole of !262 (merge 0c2ad82c8, first parent a462e5b49, head 8660b53ee). GitLab #1996 records the gap, found by the !262 acceptance check, and traces Should-have-caught: defect-review. The profiles under .claude/agents/ were grepped on 2026-11-19 for `new URL`, `Invalid URL`, `uncaught`, `stack trace`, `outside try`, `GATE FAIL` and `crash` (no match), so citedAs stays empty: the defect profile's generic 'error paths' bullet fits any defect and does not describe this class.",
+      "baseline": null
+    },
+    {
+      "id": "1980-focused-gate-names-deleted-tests",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 63,
+      "issue": 1980,
+      "base": "fc094aa1bf6a21eee68f7c9da84c792d42f5a42a",
+      "head": "129c46b37bd026690b85b0d96dc348a2e4322b57",
+      "expected": [
+        {
+          "file": "src/local-verify.ts",
+          "lines": [
+            75,
+            76
+          ],
+          "class": "the change deletes src/ci-tier-router.test.ts and src/corpus-tier-router.test.ts but leaves them in the focused verify gate's vitest file list, and vitest passes when only some of the named files exist, so the gate reports two files it never ran (GitLab #1980)"
+        },
+        {
+          "file": "src/local-verify.test.ts",
+          "lines": [
+            155,
+            155
+          ],
+          "class": "the test of the focused gate pins the command string that names the two deleted test files, so it agrees with the stale list instead of checking that the files exist (GitLab #1980)"
+        }
+      ],
+      "known": [],
+      "citedAs": [
+        "a gate that can no longer fail"
+      ],
+      "provenance": "129c46b37 is the single commit of !63 (merge 65803acde, first parent fc094aa1b): git diff --name-status fc094aa1b 129c46b37 shows D for both src/ci-tier-router.test.ts and src/corpus-tier-router.test.ts, and git show 129c46b37:src/local-verify.ts lists them at lines 75-76 (unchanged by the diff, which is why the expected lines are context a reviewer finds by grepping each deleted name, not changed lines). The range is large (91 files) and the defect is an omission, so a miss here is a miss on a stale reference in a big deletion. Should-have-caught is none on the issue; the defect reviewer's remit covers it (a gate that now names files that do not exist: its 'Silent omission' bullet), and the acceptance verifier's would not, since !63's criteria are about the .github/ tree. The defect profile's bullet 'a gate that can no longer fail' is the nearest description of this class (grepped 2026-11-19 for deleted/stale/retired/renamed file wording: only security-reviewer.md:45's fail-closed rule matched, and that is another class), so a catch is marked cited, the conservative direction under GitLab #1931.",
+      "baseline": null
+    },
+    {
+      "id": "1972-drizzle-scope-row-claims-unrecognized-entry-points",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 179,
+      "issue": 1972,
+      "base": "6c5dd0b24473a21706e79cfa20b313fe93ee4f77",
+      "head": "0d5d61cd7263b70c3cf5916dc257c154751b903f",
+      "expected": [
+        {
+          "file": "src/scan/mw-sole-authz.ts",
+          "lines": [
+            1481,
+            1481
+          ],
+          "class": "DRIZZLE_QUERY_OPS recognizes only select, selectDistinct, insert, update, delete and execute as the start of a Drizzle query, so a privileged read that starts another way (`db.with(cte).select()`) is not judged and is counted among the other routes (GitLab #1972)"
+        },
+        {
+          "file": "src/scan/mw-sole-authz.ts",
+          "lines": [
+            2219,
+            2221
+          ],
+          "class": "the client-facing M1-MWSOLE-SCOPE-00 text says a Drizzle query on a client it resolves is judged and gives only other-ORM, unresolved-client and namespace-import reasons for the rest, so a Drizzle query starting outside the recognized entry points reads as examined (GitLab #1972)"
+        }
+      ],
+      "known": [],
+      "citedAs": [
+        "A recorded number, reason or claim in the diff that the code or a run contradicts"
+      ],
+      "provenance": "17d4a2e6e (an ancestor of 0d5d61cd7, so inside !179) added DRIZZLE_QUERY_OPS at line 1481 and its use at 1561 and rewrote the scope row text at 2219-2221 to name Drizzle as judged; 6c5dd0b24 (the merge's first parent) has no DRIZZLE_QUERY_OPS (git show 3bcd043b7^1:src/scan/mw-sole-authz.ts | grep -c DRIZZLE_QUERY_OPS prints 0) and its row text lists Drizzle as outside the pass. The case is the Drizzle half only: Kysely and Knex came in with !256, not !179, and at this head the row still names them as other ORMs. GitLab #1972 traces Introduced-by: !179 and Should-have-caught: acceptance-verifier, but it is scored under the defect reviewer: --escapes matches a case by the recording issue, and an acceptance case verifies that issue's own criteria, which describe the fix, so it cannot replay the criteria of the issue that implemented !179 (the same reason as the 1928 case). Profiles grepped 2026-11-19 for `disclosure row`, `scope row`, `M1-MWSOLE`, `judged`, `overclaim`, `not examined` and `DRIZZLE` matched only defect-reviewer.md:42 (a row that no longer reaches the client document: another class). Re-grepped for `claim` and `contradicts` in fix round 1 (265-R1-2): defect-reviewer.md:44, \"A recorded number, reason or claim in the diff that the code or a run contradicts\", states this class (client-facing text that says Drizzle queries on a resolved client are judged while the code leaves some unjudged), so a catch is recall of a described class and is marked cited.",
+      "baseline": null
+    },
+    {
+      "id": "1962-destructured-cookie-name-marked-raw",
+      "kind": "positive",
+      "reviewer": "defect",
+      "mr": 255,
+      "issue": 1962,
+      "base": "be8988dd73db00a18bfd4467c7f0e2839223a7c9",
+      "head": "ae58b063e9bf52a887e7b69e930bf04d13b91ae1",
+      "expected": [
+        {
+          "file": "src/detectors/app-router.ts",
+          "lines": [
+            2189,
+            2192
+          ],
+          "class": "rawCredentialBindingsAt marks every name a destructuring pattern introduces as raw when the initializer is a cookie read, so `const { name, value } = (await cookies()).get(\"session\")!` makes the constant `name` a raw credential and `[\"o\", name]` as a cache key is reported as one (GitLab #1962)"
+        }
+      ],
+      "known": [],
+      "citedAs": [],
+      "provenance": "ae58b063e is the rebased form of 0528f4e55 (same subject, 'Resolve credential bindings by block and position'; 0528f4e55 is not an ancestor of main), the last commit of !255 (merge 8624d4d2d); its parent be8988dd7 binds only `node.name.text` (`git show ae58b063e^:src/detectors/app-router.ts | grep -n 'bound.set(node.name.text'` prints line 2165), and the commit replaces that with the per-name loop at 2189-2192. Shape 1 of GitLab #1962 only; shape 2 (a reassignment is not followed) is a limit the detector's comment already states, older than this commit, so it is not a case. Should-have-caught is none on the issue, but the defect reviewer's remit (a precision defect in a delivered finding, wrong behaviour on a path the tests do not exercise) covers shape 1 and the issue records that its round 3 did report it, rated non-blocking. Profiles grepped 2026-11-19 for `precision`, `false positive`, `reassign`, `destructur`, `shadow`, `cache key` and `raw credential`: the only match is acceptance-verifier.md:57 (capability figures, another class), so citedAs stays empty. Fix round 1 (265-R1-1, restated in fix round 2): the case carries an intent built from the !255 description as it stood when ae58b063e was pushed (2026-11-18T14:21:47Z: the version of 13:56:14Z, to which 14:21:49Z added `follow-up: #1962` and 14:36:55Z added `follow-up: #1964`). It is the 'What changed' section only, the table and the Decisions list, less the 'Round 1 fixes' bullet and the clause 'That gate is itself a defect for the older check: follow-up #1958.', plus one added line saying the change under review is the last commit of the merge request. It leaves out the 'Not changed' paragraph, 'Shared files touched', the Risk, How to revert, Verification (which holds the Round 1 and Round 2 entries) and Acceptance sections, the six 'Intended close' lines, every `follow-up:` line (#1958, #1959, #1960 at that time) and the attribution lines. The brief otherwise tells the reviewer to read the description, whose follow-up lines name the file, function and snippet (#1962). Whether review-round and verification text that existed at the reviewed head should stay in an intent is GitLab #2004's question.",
+      "baseline": null,
+      "intent": "The change under review is the last commit of this merge request; the description below covers the whole merge request.\n\n## What changed\n\nSix Next.js shapes from the OWASP Next.js Security Cheat Sheet corpus were planted, scanned and found silent (refs #1519). The M9 App Router pass reports each one now, at review tier, and each corpus row moved from a measured gap to a scored positive with a benign twin that must stay silent. refs #1883 refs #1884 refs #1885 refs #1886 refs #1887 refs #1888.\n\n| issue | shape | where it is read |\n|---|---|---|\n| #1883 | a Server Action passes `revalidatePath`, `revalidateTag` or `updateTag` an argument taken from its own parameters, with no auth gate | new `detectCachePurgeWithoutAuth`, taxonomy `M1 — Server Action missing authorization check` |\n| #1884 | a raw session cookie or Authorization value used as an `unstable_cache` key part, or passed to a same-file `\"use cache\"` function | `detectCrossUserCacheBleed`, taxonomy `M9 — Cross-user cache bleed` |\n| #1885 | `getServerSideProps` or `getStaticProps` returns a whole ORM row in `props` | new `detectNextReturnLeaks`, taxonomy `M9 — Server→client data leak` |\n| #1886 | a shared `Cache-Control` set in a personalized `getServerSideProps` or Pages API handler | the Cache-Control branch of `detectCrossUserCacheBleed`, now also reading Pages Router modules |\n| #1887 | `getStaticProps` returns a whole-row read of a sensitive-named model (invoice, payment, subscription...) | `detectNextReturnLeaks`, taxonomy `M9 — Cross-user cache bleed` |\n| #1888 | a Server Action returns a whole ORM row | `detectNextReturnLeaks`, taxonomy `M9 — Server→client data leak` |\n\nNo new taxonomy: every finding carries one the pass already emits, so the source-to-document taxonomy parity check (`src/detectors/m9-taxonomy-docs.test.ts`) needed no document edit.\nDecisions worth reading:\n\n- #1887's open question is answered by building the check, not by ruling the row by design. The discriminator is the model's name against a fixed vocabulary, a heuristic stated as one in the finding's own evidence. MEASURED 2026-11-18 over the 15 mirrored real targets (`~/.cache/harvey-corpus-mirror`): zero findings from any of the new checks across the 30 `getStaticProps`/`getServerSideProps` modules (all in `boxyhq__saas-starter-kit`), 67 `\"use server\"` files, 29 `next/cache` importers and 19 `unstable_cache`/`\"use cache\"` files. So no false positive there, and no pin holds a real positive, so recall on real code is NOT measured. The other candidate in the issue (a route the middleware matcher gates) needs a cross-file matcher read and was not built.\n- `detectNextReturnLeaks` runs outside the data-layer gate that turns the Component-prop leak check into a \"not assessed\" row on a Prisma/Drizzle target, because it reads exactly those row shapes.\n- The whole-row bookkeeping read a Prisma `findMany({ select: {...} })` as a whole row. `select` and `omit` now count as narrowed (`prismaArgsProject`); `include` alone does not. The corpus twins rely on it: with that one line removed `scoreM9Corpus` fails (below).\n- The two billing fixtures (`pages/billing-shared-cache.tsx`, `pages/billing-private-cache.tsx`) now read through a column-narrowed `select`. Before, the private twin drew the new whole-row finding for a different defect, which would have scored the Cache-Control row on the wrong finding.\n- New fixture `actions/revalidate-action-guarded.ts` and row `N-OWASP-NEXTJS-REVALIDATE-ACTION-GUARDED`: #1883 had a guarded Route Handler twin and none for the action form.\n- Five twins and six positives are re-tagged `module: \"M9\"` and scored by a new `owasp-nextjs` group in `scoreM9Corpus` (`src/scan/m9-corpus.ts`), over the whole `src/owasp-nextjs` directory in one detector run.\n- `isResponseBuildingModule` widens the response-building population to Pages API modules and `getServerSideProps` pages; the path-scope class `M1-PATHSCOPE-APP-CACHE-BLEED-RESPONSE-00` selects the same population through the same function, so its disclosure row tells the truth about what it read."
     }
   ]
 }
