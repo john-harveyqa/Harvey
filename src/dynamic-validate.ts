@@ -340,16 +340,18 @@ export interface PrunedDep {
 // `limitation:` lines, and the deliverable carried no app-route row at all: MEASURED 2026-10-27 on a
 // live stand-up of a vuln-seam-app copy whose route did not compile, the assembled M2 rows named the
 // four app-behaviour suites as not probed and said nothing about the twelve replay classes.
-// GitLab #1908 — `refused`: the app did serve, and Harvey stopped it before any probe (app-bind.ts).
+// GitLab #1908 — `refused`: the app did serve, and Harvey refused it before any probe (app-bind.ts).
+// 266-S1-4 — the reason, not this row, says whether the stop was confirmed: a process the app started
+// outside its own process group can outlive it.
 function appRouteNotRunFinding(appDir: string, coverage: string, reason: string, refused = false): Finding {
   return mechanicalFinding({
     id: "M2-APP-ROUTE-COVERAGE",
-    title: refused ? "App-route/seam probes: not run, Harvey stopped the application unprobed" : "App-route/seam probes: not run, the application did not serve",
+    title: refused ? "App-route/seam probes: not run, Harvey refused to probe the application" : "App-route/seam probes: not run, the application did not serve",
     severity: "Info",
     category: "Dynamic pen-test (M2)",
     taxonomy: "M2 — Scope disclosure",
     location: appDir,
-    evidence: `NOT ASSESSED: the app-route and inter-service seam replays (rate limiting, missing auth, object-level authorization, CSRF, mass assignment, admin-function access, shadow API versions, cross-user caching, and service-to-service trust) need the target application running, and ${refused ? "Harvey stopped it before any of them ran" : "it was not"}, so none of them sent a request. Coverage was ${coverage}. Reason: ${reason}`,
+    evidence: `NOT ASSESSED: the app-route and inter-service seam replays (rate limiting, missing auth, object-level authorization, CSRF, mass assignment, admin-function access, shadow API versions, cross-user caching, and service-to-service trust) need the target application running, and ${refused ? "Harvey refused to probe it" : "it was not"}, so none of them sent a request. Coverage was ${coverage}. Reason: ${reason}`,
     impact: "On an application whose API routes are the tenancy and authorization gate, these classes are the M2 surface. A run that never reached them has not assessed them, which is different from assessing them and finding nothing.",
     fix: "Resolve the reason above (fix the build, free the port, or supply the start command) and re-run the M2 stand-up.",
     precisionTier: "high",
@@ -414,7 +416,7 @@ export interface StandUpResult {
 export interface StandUpRunner {
   standUpDb: (targetDir: string, plan: ProvisioningPlan) => StandUpResult;
   // GitLab #1784 — `manifestNote`: the app's own package.json could not be read as a JSON object.
-  // GitLab #1908 — `refused`: the app served, and Harvey stopped it unprobed (see app-bind.ts).
+  // GitLab #1908 — `refused`: the app served, and Harvey refused it unprobed (see app-bind.ts).
   runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean };
   // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
   pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[] };
