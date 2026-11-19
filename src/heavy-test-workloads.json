@@ -290,7 +290,8 @@
         "src/scan/match-keyed-corpora.test.ts",
         "src/scan/rule-corpus-pairing.ts",
         "src/scan/rule-corpus-pairing.test.ts",
-        "src/scan/semgrep-pin.ts"
+        "src/scan/semgrep-pin.ts",
+        "src/process-group-signal.ts"
       ]
     },
     {
