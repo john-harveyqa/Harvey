@@ -74,6 +74,8 @@ export function parseCaseSet(text: string): { set: CaseSet; errors: string[] } {
     if (!Number.isInteger(c.issue)) errors.push(`${at}: issue must be the GitLab iid that recorded it`);
     if (c.mr !== null && !Number.isInteger(c.mr)) errors.push(`${at}: mr must be a merge request iid or null`);
     if (c.reviewer === "acceptance" && c.mr === null && !c.intent) errors.push(`${at}: an acceptance case with no GitLab merge request needs intent text`);
+    // A reviewer pass is sent to read the merge request and its issues unless `intent` replaces them; an intent that names the case's own issue hands over the lookup key to the recorded defect. The verifier's brief names its issue by design.
+    if (c.kind === "positive" && c.reviewer !== "acceptance" && c.intent && Number.isInteger(c.issue) && new RegExp(`#${c.issue}(?!\\d)`).test(c.intent)) errors.push(`${at}: a positive case's intent must not name its own issue #${c.issue}; remove the line from the merge request description that does`);
     if (c.alsoNegativeFor !== undefined && (c.kind !== "negative" || !Array.isArray(c.alsoNegativeFor) || c.alsoNegativeFor.some((r) => !(r in REVIEWERS) || r === c.reviewer))) errors.push(`${at}: alsoNegativeFor lists other reviewers, on a negative case only`);
     if (!Array.isArray(c.expected) || !Array.isArray(c.known) || !Array.isArray(c.citedAs)) errors.push(`${at}: expected, known and citedAs must be arrays`);
     else if (c.kind === "positive" && c.expected.length === 0) errors.push(`${at}: a positive case names the defect a reviewer must report`);
