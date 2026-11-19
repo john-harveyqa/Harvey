@@ -2137,5 +2137,37 @@
     "approvedAt": "2026-11-18",
     "appliedAt": "2026-11-18",
     "appliedHash": "7b619b70d8d968f00e82a55a1745da95d3af10f47a9f248643ca6f247d1cc112"
+  },
+  {
+    "id": "DD-0137",
+    "file": "CLAUDE.md",
+    "anchor": "A computed name or path is one `dynamic` row per file.",
+    "recommended": "A computed name or path is one `dynamic` row per file and kind, so at most one for environment reads and one for file reads; a path with some literal parts is keyed by those parts.",
+    "claim": "GitLab #1703 item 2 (packet block T5.2, CLAUDE.md line 151): the sentence says a computed name or path is one dynamic row per file; the census keeps one per file and kind, and keys a partly literal path by its literal parts.",
+    "provenance": "MEASURED 2026-11-18 — src/environment-dependency-census-adapters.ts:165-172 (doc comment: one dynamic row per file and kind), :197-203 (row id file#key:class:name with key env-read or file-read, deduplicated per id), :233-239 (literal parts of the first argument joined; dynamic only when none exists). Exact text approved by the operator 2026-11-18T21:34Z (doc-wording packet version 1, block T5.2); written under the operator's ruling of 2026-11-19T02:40Z (narrow the two sentences, keep the census check).",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-19",
+    "status": "applied",
+    "approvedWording": "A computed name or path is one `dynamic` row per file and kind, so at most one for environment reads and one for file reads; a path with some literal parts is keyed by those parts.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-19",
+    "appliedAt": "2026-11-19",
+    "appliedHash": "50cbdace0a4f648c5fd7588f9eb4e7b9ee497033881bb978ce73f0c890e0d321"
+  },
+  {
+    "id": "DD-0138",
+    "file": "CLAUDE.md",
+    "anchor": "A row's identity carries no line number, so moving code re-gates nothing.",
+    "recommended": "A row's identity carries its file path and no line number, so moving code within a file re-gates nothing; moving a read into another file is a new row.",
+    "claim": "GitLab #1703 item 1 (packet block T5.3, CLAUDE.md line 151): the sentence says moving code re-gates nothing; a row's identity starts with its file path, so a read moved into another file is a new row.",
+    "provenance": "MEASURED 2026-11-18 — row id format file.path#... at src/environment-dependency-census-adapters.ts:201. Exact text approved by the operator 2026-11-18T21:34Z (doc-wording packet version 1, block T5.3); written under the operator's ruling of 2026-11-19T02:40Z (narrow the two sentences, keep the census check).",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-19",
+    "status": "applied",
+    "approvedWording": "A row's identity carries its file path and no line number, so moving code within a file re-gates nothing; moving a read into another file is a new row.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-19",
+    "appliedAt": "2026-11-19",
+    "appliedHash": "fc7d0a1c50bc56f333b3430b074a9d2425fc8c208e1ec2eea10b4979f7c93e32"
   }
 ]
