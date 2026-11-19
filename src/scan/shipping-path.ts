@@ -42,8 +42,10 @@ export function isNonShippingPath(path: string): boolean {
 // serverless `functions/` (Netlify, Firebase, Supabase Edge). Such a file is served by its path and
 // never calls createServer or listen, so a `docs/`, `examples/` or `seed` segment inside it does
 // not make it non-shipping: `app/docs/[slug]/page.tsx` is a deployed route (GitLab #1715 fix round).
-// The alternatives are ordered so `app/routes/` and `server/api/` win over `app/` and `api/`.
-const ROUTE_TREE_SEGMENT = /(^|\/)(app\/routes|server\/(?:api|routes)|app|pages|routes|api|functions)\//g;
+// The Semgrep path-traversal rules keep their severity anywhere under such a tree (src/scan/semgrep.ts);
+// GitLab !260 round 2 (260-S2-1, 260-R2-3) restored that rule unchanged, so no path reads lower there
+// than it did before GitLab #1871.
+export const FRAMEWORK_ROUTE_PATH = /(^|\/)(app|pages|routes|api|functions)\//;
 
 // A test, fixture or tooling folder: the directory segments of NON_SHIPPING_PATH.
 const TOOLING_FOLDER = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?utils|specs?|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?|seeds?|seeders?|scripts?)\//i;
@@ -70,66 +72,57 @@ function isCiOrDeployConfigPath(path: string): boolean {
   return !TOOLING_FOLDER.test(inside.slice(0, inside.lastIndexOf("/") + 1));
 }
 
-// Which files a route tree serves by their path (GitLab !260 260-R1-4 and 260-R1-7). The rule, in two
-// sentences: a non-shipping file under a route tree keeps full severity when the framework serves it
-// by its path, which is a convention file of its tree (an App Router page, route or layout file, a
-// SvelteKit `+` file, a folder `route` file, a module directly in an `api/` or `functions/` folder or
-// its `<name>/index` entry, any module under a project-root `pages/` or Nuxt `server/api|routes/`)
-// or any file of a flat-routes `routes/` tree with no test, fixture or tooling folder between
-// `routes/` and the file. Everything else under a route tree (App Router non-convention files,
-// helpers deeper in `api/` or `functions/`, files below a test, fixture or tooling folder, any tree
-// that itself sits in a test folder) keeps the non-shipping Low, and `deploy*/` applies the same
-// folder check.
-//
-// Why each part: the App Router serves only its convention files, so a test, story or helper file
-// colocated in `app/` is not served (MEASURED 2026-11-18: lukevella/rallly's
-// `apps/web/src/app/api/private/[...route]/route.test.ts` is the one such secret row on the 17 local
-// targets). A flat-routes tree (Remix, React Router) serves every module and a dot separates URL
-// segments, so `app/routes/admin.test.tsx` is the route `/admin/test` unless a config the scan does
-// not read excludes it; that naming rule comes from the Remix and React Router documentation, not
-// from a run, and it is the reason the row is kept. SvelteKit shares `src/routes/` and serves only `+`
-// files, but the path does not tell the two apart, so the row is kept there too. A component folder
-// named `pages` deeper in the tree (Langfuse's `web/src/features/evals/v2/pages/`) is not a route
-// tree. An `api/` or `functions/` folder serves its entry modules; files deeper in it are helpers the
-// entries import, and the folder name also matches ordinary packages (ghostfolio's `apps/api/` is a
-// NestJS backend whose `*.spec.ts` files a first version of this rule raised to full severity,
-// MEASURED 2026-11-18 by review probe pop.mts). No route tree serves a `.patch`/`.diff` file at all:
-// such a file ships only when a manifest applies it on install, which the caller resolves.
+// GitLab #1871 for the secret producers: a credential in a non-shipping-named file is raised above the
+// non-shipping Low only on evidence the PATH itself carries that the framework serves the file
+// (GitLab !260 round 2, 260-R2-3, 260-R2-4, 260-S2-1). That evidence is a framework convention file:
+//   - an App Router `page`, `route`, `layout` (and the other convention names) file under an `app/`
+//     folder at any monorepo depth, outside `app/routes/`;
+//   - any module under a project-root `pages/` (`pages/`, `src/pages/`, `apps/web/pages/`), which the
+//     Pages Router and Astro serve by default (a `pages/` folder deeper in a package is a component
+//     folder as often as a router, so it is not evidence);
+//   - a SvelteKit `+` file or a folder `route` file under `routes/`;
+//   - an `api/<name>/index` or `functions/<name>/index` entry.
+// Anything else under a route tree keeps the non-shipping Low it had before GitLab #1871: a test-,
+// spec- or fixture-named file or folder under `routes/`, `server/` or a tree whose framework the path
+// does not show (a flat-routes or SvelteKit `routes/`, Express `server/routes/`, Nuxt `server/api/`, a
+// Vercel `api/**` below the top level, Cloudflare `functions/**`), and any tree that itself sits in a
+// test folder. Reading the framework's own configuration from the scan root would decide those; that
+// is a separate change. No route tree serves a `.patch`/`.diff` file: such a file ships only when a
+// manifest applies it on install, which the caller resolves.
 const TEST_SEGMENT = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?utils|specs?|e2e|fixtures?)\//i;
 const PATCH_FILE = /\.(?:patch|diff)$/i;
 const PROJECT_ROOT_PREFIX = /^(?:[^/]+\/){0,2}(?:src\/)?$/;
 const APP_ROUTER_FILE = /^(?:page|route|layout|template|default|loading|error|global-error|not-found|forbidden|unauthorized|opengraph-image|twitter-image|icon|apple-icon|sitemap|robots|manifest)\.(?:[cm]?[jt]sx?|mdx?)$/;
 const ROUTES_CONVENTION_FILE = /^(?:\+|route\.[cm]?[jt]sx?$)/;
-// A serverless function entry: a source file in a language the platforms run (not a tsconfig or fixture).
-const FUNCTION_ENTRY = /\.(?:[cm]?[jt]sx?|py|go|rb)$/;
+// A lookbehind, not a consumed slash, so `apps/api/app/route.ts` finds both `api/` and `app/`.
+const ROUTE_TREE_SEGMENT = /(?<![^/])(app\/routes|app|pages|routes|api|functions)\//g;
 
-function servedByRouteTree(path: string): boolean {
+function servedByConventionFile(path: string): boolean {
   if (PATCH_FILE.test(path)) return false;
+  const file = path.slice(path.lastIndexOf("/") + 1);
   for (const tree of path.matchAll(ROUTE_TREE_SEGMENT)) {
-    const kind = tree[2] ?? "";
-    const start = tree.index + (tree[1] ?? "").length;
-    if (kind === "pages" && !PROJECT_ROOT_PREFIX.test(path.slice(0, start))) continue;
+    const kind = tree[1] ?? "";
+    const start = tree.index;
     if (TEST_SEGMENT.test(path.slice(0, start))) return false;
     const inside = path.slice(tree.index + tree[0].length);
     const between = inside.slice(0, inside.lastIndexOf("/") + 1);
-    const file = inside.slice(inside.lastIndexOf("/") + 1);
-    if (kind === "app") return APP_ROUTER_FILE.test(file);
-    if (kind === "pages" || kind.startsWith("server/")) return true;
-    if (kind === "api" || kind === "functions") return (between === "" && FUNCTION_ENTRY.test(file)) || (/^[^/]+\/$/.test(between) && /^index\.[cm]?[jt]sx?$/.test(file));
-    return ROUTES_CONVENTION_FILE.test(file) || !TOOLING_FOLDER.test(between);
+    if (kind === "app" && APP_ROUTER_FILE.test(file)) return true;
+    if (kind === "pages" && PROJECT_ROOT_PREFIX.test(path.slice(0, start))) return true;
+    if ((kind === "routes" || kind === "app/routes") && ROUTES_CONVENTION_FILE.test(file)) return true;
+    if ((kind === "api" || kind === "functions") && !path.slice(0, start).endsWith("server/") && /^[^/]+\/$/.test(between) && /^index\.[cm]?[jt]sx?$/.test(file)) return true;
   }
   return false;
 }
 
-// The non-shipping DOWNGRADE, shared by the secret producers and the Semgrep path-traversal rules
-// (GitLab #1871): does a finding in this file read at Low because the code does not ship? A path
-// segment alone is not proof, so three shapes keep the producer's own severity even when
-// isNonShippingPath says test or tooling: a framework route tree (served by its path), CI and
-// deployment configuration (above), and an install-time patch the caller has resolved from the
-// project's manifests (applied into the installed dependency on every install, so it ships).
+// The non-shipping DOWNGRADE of the secret producers (GitLab #1871): does a credential in this file
+// read at Low because the code does not ship? A path segment alone is not proof, so three shapes keep
+// the producer's own severity even when isNonShippingPath says test or tooling: a framework
+// convention file (above), CI and deployment configuration (above), and an install-time patch the
+// caller has resolved from the project's manifests (applied into the installed dependency on every
+// install, so it ships). The Semgrep path-traversal rules do not use this decision (FRAMEWORK_ROUTE_PATH).
 export function downgradesAsNonShipping(path: string, installTimePatch = false): boolean {
   if (installTimePatch || isCiOrDeployConfigPath(path) || !isNonShippingPath(path)) return false;
-  return !servedByRouteTree(path);
+  return !servedByConventionFile(path);
 }
 
 // The client-facing reason a row in a test- or tooling-named folder keeps its severity, or undefined
@@ -140,6 +133,6 @@ export function shippingDespitePath(path: string, installTimePatch = false): str
     ? "is a patch a manifest applies to an installed dependency on every install, so it ships with the application"
     : isCiOrDeployConfigPath(path)
       ? "is CI or deployment configuration, which the pipeline runs with the project's real credentials"
-      : "sits in a framework route tree, which serves the file by its path";
+      : "is a framework convention file that its route tree serves by its path";
   return `Kept at full severity (GitLab #1871): although a folder or file name reads as test or tooling code, ${path} ${why}.`;
 }

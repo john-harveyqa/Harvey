@@ -46,6 +46,7 @@ import { assertSemgrepExecutionOutcomeReceipt, assertSuccessfulSemgrepExecutionR
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredSemgrepEngines } from "./mechanical-semgrep-registry.js";
 import { executeMechanicalPhase } from "./mechanical-phase-cache.js";
+import { isNonShippingPath } from "./shipping-path.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { buildHtml } from "../../report-template/render.mjs";
 
@@ -697,14 +698,25 @@ describe("parseSemgrepFindings", () => {
     }
   });
 
-  // GitLab #1871: the path-traversal rules ask the secret producers' downgrade decision
-  // (downgradesAsNonShipping), so CI configuration keeps the rule's severity, and a test file
-  // colocated in an App Router tree (never served by its path) is lowered like any other test file.
-  it("#1871: path traversal uses the shared downgrade: CI configuration stays High, an App Router test file reads Low", () => {
+  // MR !260 round 2 (260-S2-1, 260-R2-3): the path-traversal rules keep main's rule, so no path reads
+  // lower than it did before GitLab #1871. The union of the reviewers' probe paths (rounds 1 and 2),
+  // each asserted against main's expression, so an edit that lowers any of them fails here.
+  it("path traversal keeps main's rule on every reviewer probe path: Low only off a route tree", () => {
+    const MAIN_ROUTE_TREE = /(^|\/)(app|pages|routes|api|functions)\//;
+    const paths = [
+      "app/scripts/route.ts", "apps/api/app/scripts/route.ts", "apps/api/app/seed/route.ts", "functions/app/scripts/route.ts", "app/api/email/test/route.ts", "app/docs/middleware.ts",
+      "app/reports/[id]/route.test.ts", "apps/web/src/app/api/private/[...route]/route.test.ts", "app/api/__tests__/fixtures.ts", "app/src/test/java/com/acme/ApiClientTest.java",
+      "pages/api/reports.test.ts", "pages/api/examples/download.ts", "apps/api/v1/pages/api/seed/[id].ts", "packages/site/apps/web/pages/docs/x.tsx",
+      "app/routes/api.test.ts", "app/routes/admin.test.tsx", "app/routes/files.spec.$name.tsx", "app/routes/docs/$slug.tsx", "app/routes/docs/index.tsx",
+      "src/routes/foo.test.ts", "src/routes/__fixtures__/token.ts", "src/routes/api/example/deploy.ts", "server/api/files.test.ts", "server/routes/users.test.js", "server/api/test/helpers.ts",
+      "api/seed/run.ts", "api/examples/download.ts", "api/docs/[slug].ts", "api/tests/conftest.py", "functions/api/docs/[slug].ts", "functions/docs/[[path]].ts", "functions/test/helpers.js",
+      "apps/api/src/app/endpoints/benchmarks/benchmarks.controller.ts", "apps/api/src/services/benchmark/benchmark.service.ts", "netlify/functions/scripts/index.ts",
+      ".github/scripts/release.mjs", "deploy/test/fixtures/fake.mjs", "test/fixtures/app/scripts/route.ts", "web/scripts/build-worker.mjs", "lib/lib-file-reader.js",
+    ];
     const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
     try {
       const fn = "export function load(p) { return fs.readFileSync(p); }\n";
-      const [ci, deploy, appTest, pagesTest, flatRouteTest] = parseSemgrepFindings({ results: [".github/scripts/release.mjs", "deploy/tools/sync.mjs", "app/reports/[id]/route.test.ts", "pages/api/reports.test.ts", "app/routes/api.test.ts"].map((rel) => {
+      const findings = parseSemgrepFindings({ results: paths.map((rel) => {
         mkdirSync(join(scope, rel, ".."), { recursive: true });
         writeFileSync(join(scope, rel), fn);
         return {
@@ -712,14 +724,14 @@ describe("parseSemgrepFindings", () => {
           extra: { message: "A library entry-point parameter reaches a filesystem read", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
         } satisfies SemgrepResult;
       }) });
-      // MR !260 260-R1-7: in a flat-routes tree app/routes/api.test.ts is the route /api/test, so it
-      // keeps the rule's severity as it did on main.
-      for (const f of [ci, deploy, pagesTest, flatRouteTest]) {
-        expect(f?.severity, f?.location).toBe("High");
-        expect(f?.impact, f?.location).not.toContain("GitLab #1715");
+      paths.forEach((rel, i) => {
+        const mainLowers = isNonShippingPath(rel) && !MAIN_ROUTE_TREE.test(rel);
+        expect(findings[i]?.severity, rel).toBe(mainLowers ? "Low" : "High");
+      });
+      // The reviewers' named regressions read the rule's severity again (round 2), and the R1-7 flat-routes cases stay.
+      for (const rel of ["api/seed/run.ts", "api/docs/[slug].ts", "src/routes/api/example/deploy.ts", "app/routes/docs/$slug.tsx", "apps/api/app/seed/route.ts", "apps/api/v1/pages/api/seed/[id].ts", "apps/api/src/app/endpoints/benchmarks/benchmarks.controller.ts", "app/routes/api.test.ts"]) {
+        expect(findings[paths.indexOf(rel)]?.severity, rel).toBe("High");
       }
-      expect(appTest?.severity).toBe("Low");
-      expect(appTest?.impact).toContain("Reported at Low (GitLab #1715)");
     } finally {
       rmSync(scope, { recursive: true, force: true });
     }

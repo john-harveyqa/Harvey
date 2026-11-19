@@ -676,16 +676,26 @@ describe("non-shipping downgrade refusals in the secrets producer (GitLab #1871)
   };
   const severityAt = (root: string, rel: string, rule?: string): string | undefined => parseGitleaksFindings([hit(join(root, rel), rule)], "source", root)[0]?.severity;
 
-  it("reads a credential in a framework route tree at full severity, with the reason and never the credential", () => {
-    for (const file of ["app/scripts/route.ts", "src/app/fixtures/[id]/route.ts", "pages/api/scripts/sign.ts", "app/routes/admin.test.tsx", "src/routes/seed/+server.ts", "server/api/fixtures/key.ts", "supabase/functions/seed/index.ts"]) {
+  it("reads a credential in a framework convention file at full severity, with the reason and never the credential", () => {
+    for (const file of ["app/scripts/route.ts", "src/app/fixtures/[id]/route.ts", "apps/api/app/scripts/route.ts", "pages/api/scripts/sign.ts", "src/routes/seed/+server.ts", "supabase/functions/seed/index.ts"]) {
       const [f] = parseGitleaksFindings([hit(file)], "source");
       expect(f?.severity, file).toBe("Critical");
       expect(f?.taxonomy, file).toBe("Committed credential");
-      expect(f?.evidence, file).toContain(`Kept at full severity (GitLab #1871): although a folder or file name reads as test or tooling code, ${file} sits in a framework route tree`);
+      expect(f?.evidence, file).toContain(`Kept at full severity (GitLab #1871): although a folder or file name reads as test or tooling code, ${file} is a framework convention file that its route tree serves by its path`);
       expect(f?.evidence, file).not.toContain("Pr0dPw0rd");
     }
     // Review-tier rules keep High the same way.
     expect(parseGitleaksFindings([hit("app/scripts/route.ts", "generic-api-key")], "source")[0]?.severity).toBe("High");
+  });
+
+  // MR !260 round 2 (260-R2-4): a test- or fixture-named file under a routes/ or server/ tree whose
+  // framework the path does not show keeps main's Low; the path is no evidence the file is served.
+  it("keeps main's Low for test files and folders under routes/ and server/ trees", () => {
+    for (const file of ["app/routes/admin.test.tsx", "server/routes/users.test.js", "server/routes/__tests__/auth.test.js", "server/api/test/helpers.ts", "src/routes/api/users/server.test.ts", "server/api/fixtures/key.ts"]) {
+      const [f] = parseGitleaksFindings([hit(file)], "source");
+      expect(f?.severity, file).toBe("Low");
+      expect(f?.evidence, file).not.toContain("GitLab #1871");
+    }
   });
 
   it("still lowers a test file colocated in an App Router tree (rallly's route.test.ts) and a test script outside any route tree", () => {
