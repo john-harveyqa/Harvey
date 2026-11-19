@@ -107,9 +107,11 @@ const GHSA = "https://github.com/php/php-src/security/advisories/";
 export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
   php: {
     label: "PHP",
-    // PHP 8.6 (released 2026-11-19) has no row: it has no security release yet, so no true `fixed` exists
-    // and the feed check cannot be satisfied either way (GitLab #2032). The ceiling stays 8.6.0, so an 8.6 pin
-    // is disclosed as not assessed rather than judged against a line the table does not hold.
+    // PHP 8.6 (released 2026-11-19) has no row: it has no security release yet, so no true `fixed` exists.
+    // MEASURED 2026-11-19: without a row runtime-feed-staleness.ts reports "a released line the table does not
+    // cover"; with a row it reports "the feed lists no security release on this line" (GitLab #2032).
+    // Falsifier: that command exits 0 once #2032 has landed. The ceiling stays 8.6.0, so an 8.6 pin is disclosed
+    // as not assessed rather than judged against a line the table does not hold.
     ceiling: "8.6.0",
     supported: [
       { line: "8.2", floor: "8.2.0", ceiling: "8.3.0", fixed: "8.2.36", supportEnds: "2026-12-31" },
