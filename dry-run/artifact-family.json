@@ -108,16 +108,16 @@
   },
   "artifacts": {
     "findings.json": {
-      "sha256": "d7512ac90f67941a974c49794ebff407dbcb545e85411be3923e65d0514ca773"
+      "sha256": "28ec203c3903e531c322c1aa03e35b1e636f52d72735258cd586bd8ed232758b"
     },
     "pii-data-map.json": {
       "sha256": "b70d4fb05a6682f10f1aed009b04e647cd276b1325abcfa8cb169b87ffee6e88"
     },
     "scorecard.json": {
-      "sha256": "77a21cdfff0bfa9722bdc9150974e5f36d7529e0f3c282c6cb2e40d331c834fa"
+      "sha256": "4667ecc40179ce96300bb102d86f2a98bf4bbbec70b1f745666fbf0884054e35"
     },
     "findings-report.json": {
-      "sha256": "b5b6be28155732eaac58d70daa3af72b33d4b9d3f2b4d33ff26f922946641e3f"
+      "sha256": "7a3ef2fc98e1e76ed5b208ecb9f75624bd7f21db27f78fef668d36f2541425b9"
     }
   },
   "transformations": {

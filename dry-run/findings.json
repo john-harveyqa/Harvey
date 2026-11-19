@@ -288,7 +288,7 @@
     "taxonomy": "Committed credential",
     "location": "[source] app/scripts/route.ts:6",
     "status": "Open",
-    "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 63 chars]. Kept at full severity (GitLab #1871): although a folder or file name reads as test or tooling code, app/scripts/route.ts sits in a framework route tree, which serves the file by its path.",
+    "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 63 chars]. Kept at full severity (GitLab #1871): although a folder or file name reads as test or tooling code, app/scripts/route.ts is a framework convention file that its route tree serves by its path.",
     "impact": "An unambiguous committed credential; treat it as live until proven otherwise.",
     "fix": "Rotate the credential if live, remove from source/history, and add to .gitignore.",
     "value": 5,
