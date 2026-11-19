@@ -46,6 +46,23 @@ interface SanitizerBindings {
   objects: Set<string>;
   /** `sanitize` in `sanitize(html)` — the named export, imported directly. */
   calls: Set<string>;
+  /** `window` or `self` when the module imports or declares a binding of that name (GitLab !260 260-R2-5). */
+  shadowedGlobals: Set<string>;
+}
+
+const GLOBAL_WINDOW_NAMES = new Set(["window", "self"]);
+
+// A name the module binds itself (an import, a variable or destructured binding, a parameter, a
+// function or class) is that binding wherever it is read, not the global of the same name.
+function boundGlobalNames(sf: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  const visit = (node: ts.Node) => {
+    const name = ts.isImportSpecifier(node) || ts.isImportClause(node) || ts.isNamespaceImport(node) || ts.isVariableDeclaration(node) || ts.isBindingElement(node) || ts.isParameter(node) || ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) ? node.name : undefined;
+    if (name !== undefined && ts.isIdentifier(name) && GLOBAL_WINDOW_NAMES.has(name.text)) names.add(name.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return names;
 }
 
 function domPurifyBindings(sf: ts.SourceFile): SanitizerBindings {
@@ -63,7 +80,7 @@ function domPurifyBindings(sf: ts.SourceFile): SanitizerBindings {
       }
     }
   }
-  return { objects, calls };
+  return { objects, calls, shadowedGlobals: boundGlobalNames(sf) };
 }
 
 // GitLab #1766: DOMPurify's own setup calls the default export to build an INSTANCE
@@ -83,13 +100,22 @@ function isFactoryCall(expr: ts.Expression, bindings: SanitizerBindings): expr i
   const factory = ts.isIdentifier(callee)
     ? bindings.objects.has(callee.text)
     : ts.isPropertyAccessExpression(callee) && callee.name.text === "default" && ts.isIdentifier(callee.expression) && bindings.objects.has(callee.expression.text);
-  return factory && builtOnTheGlobals(expr);
+  return factory && builtOnTheGlobals(expr, bindings.shadowedGlobals);
 }
 
-function builtOnTheGlobals(call: ts.CallExpression): boolean {
-  const [arg] = call.arguments;
-  if (arg === undefined) return true;
-  if (ts.isIdentifier(arg)) return arg.text === "window" || arg.text === "self";
+// GitLab !260 260-R2-5: a TypeScript cast or a non-null assertion does not change which window it is
+// (`createDOMPurify(window as any)`), so it is unwrapped first; and `window` or `self` is the global
+// only when the module does not bind that name itself (`import { window } from "./server-dom"`).
+function unwrapCast(expr: ts.Expression): ts.Expression {
+  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isTypeAssertionExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr)) return unwrapCast(expr.expression);
+  return expr;
+}
+
+function builtOnTheGlobals(call: ts.CallExpression, shadowed: Set<string>): boolean {
+  const [first] = call.arguments;
+  if (first === undefined) return true;
+  const arg = unwrapCast(first);
+  if (ts.isIdentifier(arg)) return GLOBAL_WINDOW_NAMES.has(arg.text) && !shadowed.has(arg.text);
   return ts.isPropertyAccessExpression(arg) && arg.name.text === "window" && ts.isIdentifier(arg.expression) && arg.expression.text === "globalThis";
 }
 

@@ -181,6 +181,21 @@ describe("ssr-sanitizer instance form (GitLab #1766)", () => {
     }
   });
 
+  // MR !260 260-R2-5 and 260-R1-5: which window, not how it is spelled.
+  it("still reports the global window behind a TypeScript cast, a non-null assertion or parentheses", () => {
+    for (const arg of ["window as any", "window as unknown as WindowLike", "<any>window", "window!", "(window)", "(self as any)", "globalThis.window as any"]) {
+      const text = `import "server-only";\n${CREATE}const purify = createDOMPurify(${arg});\nexport const clean = (h) => purify.sanitize(h);\n`;
+      expect(detectSsrSanitizerFindings([{ path: "lib/sanitize.server.ts", text }])[0]?.precisionTier, arg).toBe("high");
+    }
+  });
+
+  it("stays silent when `window` is a binding the module imports or declares itself", () => {
+    const imported = `import "server-only";\n${CREATE}import { window } from "./server-dom";\nconst purify = createDOMPurify(window);\nexport const clean = (h) => purify.sanitize(h);\n`;
+    const destructured = `import "server-only";\n${CREATE}import { dom } from "./server-dom";\nconst { window } = dom;\nconst purify = createDOMPurify(window as any);\nexport const clean = (h) => purify.sanitize(h);\n`;
+    const declared = `import "server-only";\n${CREATE}const self = makeServerWindow();\nconst purify = createDOMPurify(self);\nexport const clean = (h) => purify.sanitize(h);\n`;
+    for (const text of [imported, destructured, declared]) expect(detectSsrSanitizerFindings([{ path: "lib/sanitize.server.ts", text }]), text).toHaveLength(0);
+  });
+
   it("names the call by its identifiers only, never by the scanned argument text", () => {
     const text = `${CREATE}const purify = createDOMPurify(window);\n${render('purify.sanitize("<img src=x onerror=SECRET_TOKEN_VALUE>")')}`;
     const [finding] = detectSsrSanitizerFindings([{ path: "src/article.tsx", text }]);
