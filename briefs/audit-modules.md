@@ -107,6 +107,8 @@ A full audit is ten modules (M1–M10). Each lists what it finds, the method, th
   diverged-clone near-miss pass (#360) over security-relevant files only: function-level Type-3 comparison that
   catches copy-pasted auth/tenant checks that were then EDITED — exactly the "patched one copy, missed the other"
   population jscpd's exact-token match structurally cannot see. Review tier, never a mechanical verdict.
+  Copies edited only in data (message or help text, routes, entity names) are reported as plain duplicates in
+  the duplication class, not as diverged checks (GitLab #1804).
 - **Powered by:** existing `pnpm check:duplication` (jscpd) — point it at the client repo.
 - **Report:** duplication summary + top clone clusters with consolidation suggestions.
 

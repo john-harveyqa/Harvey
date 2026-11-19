@@ -53,6 +53,15 @@ evidence, impact, fix, status, note`
   renderer derives one from the row's numbers when the operator has not written it. Absent
   `testQuality` with an M8 coverage row ⇒ the section states that no mutation measurement was
   produced, rather than disappearing.
+- **`journeyCoverage`** (GitLab #1160) — M8's Journey Coverage record, set by `run-audit
+  --findings-out` from the M8 probe's journey tier. Either a grade (`state: "graded"`: client-confirmed
+  journeys, every discovered test with its status and original reason, suites, projects, blockers,
+  repetitions and a conversion ledger) or the reason the tier produced none (`state:
+  "not-assessed"`). Rows are statuses, not findings, and carry no severity. The renderer lists
+  confirmed journeys and their tests row by row, lists up to 25 unconfirmed candidates worst state
+  first and counts the rest in groups, and refuses to write a report whose rendered rows do not
+  reconcile with the record. A document with an M8 coverage row and no `journeyCoverage` renders a
+  stated gap.
 - **`legalTerms`** (#1048) — `{ text, approvedBy? }`. The **Limitations & liability** section is
   ALWAYS rendered; without `legalTerms.text` it emits the tooling's DRAFT wording under a
   "not reviewed by counsel — do not deliver as-is" banner (plus a cover-page badge). Supply

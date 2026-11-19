@@ -1,9 +1,12 @@
 # M8 test quality & intent runbook — mutation testing + tests-for-intent review
 
-> The headline: *your coverage number is lying to you, here's where.* Two facets — a mechanical
+> The headline: *your coverage number is lying to you, here's where.* Three facets — a mechanical
 > mutation scan (StrykerJS, whole repo) for the quantitative blind-spot map, and a
 > tests-for-intent read of the high-value tests (auth, tenant isolation, payments, state
-> machines) for the qualitative "would this test catch a real regression" read. The
+> machines) for the qualitative "would this test catch a real regression" read. The third,
+> Journey Coverage, grades the client's existing end-to-end suites against the journeys the
+> client confirmed; it reports statuses with their reasons, not findings, and is not Functional
+> Proof. The
 > tests-for-intent facet is no longer fully manual: its structurally-dead classes are
 > mechanical detectors (`src/detectors/test-intent.ts`, #372/#384/#386, plus the shape-only
 > "asserts WHAT, not WHY" response-assertion detector, #821), and the deletion-

@@ -68,6 +68,9 @@ pnpm build
 pnpm start
 ```
 
+`pnpm build` runs `next build` and then `node assert-sample-pdf-bundle.mjs`, which fails the build if
+the `/api/scan` function would be deployed without the sample PDF.
+
 ## Deploy
 
 **Deploy from the REPO ROOT, not from here.** MEASURED 2026-07-30 on the `harvey` Vercel project
@@ -113,7 +116,9 @@ app/
     SiteFooter.tsx      Shared footer (links to all real pages)
   the-audit/            Methodology: the ten modules, coverage ledger, live pen-test
   pricing/              Standalone pricing (size-band grid, tier matrix, FAQPage JSON-LD)
-  sample-report/        Full sample report — SYNTHETIC demo data (sample-data.ts), never real client data
+  sample-report/        Full sample report. SYNTHETIC: sample-data.ts is GENERATED from a real
+                        run-audit run over targets/calibration (tools/harvey-tsx src/cli/sample-report.ts).
+                        Never client data, never edited by hand
   responsible-disclosure/  Trust page — disclosure policy
   data-handling/        Trust page — repo/DB access, retention, deletion
   supabase-security-audit/       SEO service page (answer-first + FAQPage JSON-LD)
@@ -136,8 +141,11 @@ public/
 
 ## Known next steps (not yet built — operator or follow-up)
 
-- **Sample report: swap synthetic → real anonymized data**, and add the email-gated PDF
-  download. The page ships now with clearly-labeled synthetic data for a fictional app.
+- **Sample report: production proof of the emailed PDF** (GitLab #410). The sample is generated
+  from Harvey's synthetic calibration app and the PDF is emailed through /api/scan. What remains is
+  the operator's production deploy, which first needs GitLab #1902 settled (a Vercel build without
+  GitLab credentials fails at `pnpm install` on a private git dependency), and one outside-address
+  delivery check.
 - **Search Console + Bing ownership verification.** The meta-tag scaffold is wired to
   `NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION` / `NEXT_PUBLIC_BING_SITE_VERIFICATION`; the
   operator obtains the tokens and sets them in Vercel. Analytics + OG image are done.
