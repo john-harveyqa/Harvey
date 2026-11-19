@@ -966,6 +966,7 @@ describe("effectiveness producer inventory (#1910)", () => {
     "mechanical:structural-ast:express-security-headers": ["validate-calibration"],
     "mechanical:structural-ast:handrolled-indicators": ["validate-calibration"],
     "mechanical:structural-ast:job-tenant-scope": ["validate-calibration"],
+    "mechanical:structural-ast:leftover-auth": ["validate-calibration"],
     "mechanical:structural-ast:mw-sole-authz": ["validate-calibration"],
     "mechanical:structural-ast:pg-idor": ["validate-calibration", "validate-source-recall"],
     "mechanical:structural-ast:pg-response-exposure": ["validate-calibration"],
@@ -985,11 +986,13 @@ describe("effectiveness producer inventory (#1910)", () => {
       expect(row.venueIds, id).toEqual(venues);
       expect(row.exemptionId, id).toBeUndefined();
     }
-    // Exact-name linkage, never substring: no calibration row names these producers, so they stay exempt rather than
-    // inherit another producer's row through a generic keyword.
+    // Exact-name linkage, never substring: each producer below already has a call receipt in validate-calibration and
+    // validate-source-recall (the registry calls its detector), but no scored calibration row links to it by finding id,
+    // taxonomy, or detector name, so it stays exempt rather than inherit another producer's row through a generic keyword.
+    // A producer missing the call receipt is exempt for a different reason: leftover-auth was, until !260 made its registry
+    // entry call classifyLeftoverAuth directly, and it now sits in NOW_SCORED above.
     for (const id of [
       "mechanical:structural-ast:client-supplied-tenant",
-      "mechanical:structural-ast:leftover-auth",
       "mechanical:structural-ast:raw-body-limit",
       "mechanical:structural-ast:secret-rotation",
       "mechanical:structural-ast:stale-quota-read",
