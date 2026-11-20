@@ -15,10 +15,13 @@ import "./sync-stdio.js";
 // from a schedule, never in a merge-request pipeline, and count it against the host's two
 // test-running agents. The full stream-json transcript, the score and the run's cost are written to
 // --out (default ~/.cache/claude-raw-logs/Harvey/review-replay/<timestamp>), owner-only (0600 files in a 0700 directory) with the
-// child's own ANTHROPIC_* values redacted; no other credential shape is redacted (see writeCapture).
+// child's own ANTHROPIC_* values redacted; the transcript gets no other redaction (see writeCapture), and the
+// printed score lines and a score's GitLab reads are also shape-redacted.
 //
 // The child gets an allowlisted environment (replayEnv): no HARVEY_*, GitLab token or NODE_OPTIONS, and
 // CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 so its own ANTHROPIC_* credentials do not reach its tool subprocesses.
+// Its glab finds an empty config directory unless it unsets the variable, and a score lists the GitLab
+// commands the run tried (GitLab #2004; see replayEnv for what stays open).
 //
 // Exit: 0 every selected case ran and was scored (the score itself is a measurement, not a gate);
 // 1 a case could not run or produced no verdict, or --escapes found an escape with no case;
@@ -31,8 +34,8 @@ import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
 import { readBugIssues, summarizeBugs } from "../escape-rate.js";
 import { signalOwnedGroup } from "../process-group-signal.js";
-import { redactConfiguredSecrets, redactJsonStrings } from "../secret-redact.js";
-import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
+import { redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "../secret-redact.js";
+import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, gitlabReads, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
 
 const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--json"] as const;
 assertKnownFlags(FLAGS, process.argv.slice(2), { repeatable: ["--case"] });
@@ -68,8 +71,22 @@ function git(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): str
   return r.stdout.trim();
 }
 
+/**
+ * GitLab's free plan allows 100 requests per minute per user (MEASURED 2026-11-20: `Ratelimit-Name:
+ * burst_traffic_per_user_free_plan`, `Ratelimit-Limit: 100`), and --escapes reads one notes page per bug issue, so a run
+ * over a few hundred issues meets HTTP 429 unless it backs off. Four attempts in a row ended at issue 1830, 1856, 1706
+ * and 1814 on 2026-11-20. The waits (1, 2, 4 ... 64 s) add up to more than one window.
+ */
 function glab(path: string): unknown {
-  return JSON.parse(execFileSync("glab", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+  for (let waitSeconds = 1; ; waitSeconds *= 2) {
+    try {
+      return JSON.parse(execFileSync("glab", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+    } catch (e) {
+      if (!/HTTP 429/.test(String(e)) || waitSeconds > 64) throw e;
+      console.error(`review-replay --escapes: GitLab answered 429 (rate limit); retrying in ${waitSeconds} s`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitSeconds * 1000);
+    }
+  }
 }
 
 /**
@@ -83,8 +100,12 @@ function glab(path: string): unknown {
  * on create, so an existing file is chmodded too.
  */
 const keptCredentials = keptCredentialForms(process.env);
-/** The score lines the terminal gets: `falseReports` can quote reviewer output, and the operator may tee stdout into a file with the default umask (GitLab #1937). */
-const printScores = (rows: Parameters<typeof formatScores>[0]): void => { for (const line of formatScores(rows)) console.log(redactConfiguredSecrets(line, keptCredentials)); };
+/**
+ * The score lines the terminal gets: `falseReports` and `gitlabReads` quote text the reviewer wrote, which can carry a
+ * GitLab token it brought, and stdout is not owner-only (GitLab #1937, review 276-S1-1). A printed line is never
+ * parsed again, so the shape rules apply here, unlike in the saved stream.
+ */
+const printScores = (rows: Parameters<typeof formatScores>[0]): void => { for (const line of formatScores(rows)) console.log(redactSecrets(line, keptCredentials)); };
 function writeOwnerOnly(path: string, text: string): void {
   writeFileSync(path, text, { mode: 0o600 });
   chmodSync(path, 0o600);
@@ -98,9 +119,9 @@ const writeScore = (path: string, value: unknown): void => writeOwnerOnly(path, 
 let stopRequested = false;
 
 /** Run the reviewer as the leader of its own process group; the group is ended on timeout, on a forwarded signal, and after the leader exits. */
-function runReviewer(args: string[], cwd: string, timeoutMs: number): Promise<{ stdout: string; stderr: string; status: number | null; timedOut: boolean }> {
+function runReviewer(args: string[], cwd: string, timeoutMs: number, glabConfigDir: string): Promise<{ stdout: string; stderr: string; status: number | null; timedOut: boolean }> {
   return new Promise((done, fail) => {
-    const child = spawn("claude", args, { cwd, env: replayEnv(process.env), detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("claude", args, { cwd, env: replayEnv(process.env, glabConfigDir), detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "", timedOut = false;
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk; });
     child.stderr.on("data", (chunk: Buffer) => { stderr += chunk; });
@@ -136,14 +157,16 @@ function profileFor(c: ReplayCase): { name: string; definition: ReturnType<typeo
 function scoreTranscript(c: ReplayCase, stream: string, wallMs?: number): { score: CaseScore; cost: ReturnType<typeof runCost> } {
   const result = stream.split("\n").filter((l) => l.startsWith("{")).map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return undefined; } }).filter((r) => r?.type === "result").pop();
   const text = typeof result?.result === "string" ? result.result : "";
-  const score = scoreCase(c, extractVerdict(text, c.reviewer).verdict, text, citations(c, profiles));
+  const score = scoreCase(c, extractVerdict(text, c.reviewer).verdict, text, citations(c, profiles), gitlabReads(stream));
   if (score.outcome === "error" && result?.is_error) score.note = `${score.note}; ${String(result.subtype)}`;
   return { score, cost: runCost(result, wallMs ?? (typeof result?.duration_ms === "number" ? result.duration_ms : 0)) };
 }
 
 async function execute(c: ReplayCase, work: string, out: string, timeoutMs: number, budget: number): Promise<{ score: CaseScore; cost: ReturnType<typeof runCost> | null }> {
-  const dir = join(work, c.id), checkout = join(dir, "checkout"), scratch = join(dir, "scratch"), underTest = join(dir, "profiles");
+  // The directory name says nothing of the case: the reviewer is shown these paths, and the id describes the defect (GitLab #2004).
+  const dir = mkdtempSync(join(work, "r-")), checkout = join(dir, "checkout"), scratch = join(dir, "scratch"), underTest = join(dir, "profiles"), glabConfigDir = join(dir, "glab");
   mkdirSync(scratch, { recursive: true });
+  mkdirSync(glabConfigDir);
   mkdirSync(underTest);
   for (const [file, text] of Object.entries(profiles)) writeFileSync(join(underTest, file), text);
   let added = false;
@@ -159,7 +182,7 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
     const args = ["-p", briefFor(c, checkout, scratch, head, underTest), "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--agents", agents, "--agent", name,
       "--permission-mode", "dontAsk", "--allowedTools", definition.tools.join(","), "--add-dir", scratch, underTest, "--max-budget-usd", String(budget)];
     const started = Date.now();
-    const run = await runReviewer(args, checkout, timeoutMs);
+    const run = await runReviewer(args, checkout, timeoutMs, glabConfigDir);
     const wallMs = Date.now() - started;
     writeCapture(join(out, `${stem(c)}.stream.jsonl`), run.stdout);
     if (run.stderr) writeCapture(join(out, `${stem(c)}.stderr.txt`), run.stderr);
@@ -167,7 +190,7 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
     if (row.score.outcome === "error") row.score.note = `${row.score.note}; exit ${run.status}${run.timedOut ? ", timed out" : ""}`;
     return row;
   } catch (e) {
-    return { score: { id: c.id, reviewer: c.reviewer, kind: c.kind, outcome: "error", matched: [], knownOther: [], falseReports: [], cited: citations(c, profiles), note: e instanceof Error ? e.message : String(e) }, cost: null };
+    return { score: { id: c.id, reviewer: c.reviewer, kind: c.kind, outcome: "error", matched: [], knownOther: [], falseReports: [], cited: citations(c, profiles), gitlabReads: [], note: e instanceof Error ? e.message : String(e) }, cost: null };
   } finally {
     if (added) { try { git(["worktree", "remove", "--force", checkout], ROOT); } catch (e) { console.error(`could not remove worktree ${checkout}: ${String(e)}`); } }
     rmSync(dir, { recursive: true, force: true });
@@ -245,4 +268,4 @@ if (process.argv.includes("--execute")) {
 }
 
 if (process.argv.includes("--json")) console.log(JSON.stringify(selected, null, 2));
-else for (const c of selected) console.log(`${c.id}  ${c.kind} ${c.reviewer}  #${c.issue}${c.mr ? ` !${c.mr}` : ""}  ${c.base.slice(0, 9)}..${c.head.slice(0, 9)}  baseline: ${c.baseline ? `${c.baseline.outcome} (${c.baseline.date})` : "none yet"}`);
+else for (const c of selected) console.log(`${c.id}  ${c.kind} ${c.reviewer}  #${c.issue}${c.mr ? ` !${c.mr}` : ""}  ${c.base.slice(0, 9)}..${c.head.slice(0, 9)}  baseline: ${c.baseline ? `${c.baseline.outcome} (${c.baseline.date}${c.baseline.comparable === false ? `; NOT COMPARABLE with a run under the current brief: ${c.baseline.comparableReason}` : ""})` : "none yet"}`);

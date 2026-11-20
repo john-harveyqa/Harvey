@@ -1,8 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type ReplayCase } from "./review-replay.js";
+import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, gitlabReads, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type ReplayCase } from "./review-replay.js";
 import { redactConfiguredSecrets } from "./secret-redact.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -17,7 +18,7 @@ describe("the committed case set (GitLab #1923 criterion 1)", () => {
 
   it("starts from the recorded escapes and the verifier's cited #1407 class, with at least three clean negatives", () => {
     const positives = set.cases.filter((c) => c.kind === "positive");
-    expect(positives.map((c) => c.issue).sort((a, b) => a - b)).toEqual([807, 1711, 1856, 1857, 1928, 1933, 1934, 1936, 1938, 1962, 1965, 1972, 1980, 1996]);
+    expect(positives.map((c) => c.issue).sort((a, b) => a - b)).toEqual([807, 1711, 1856, 1857, 1928, 1933, 1934, 1936, 1938, 1962, 1965, 1972, 1980, 1996, 2004, 2005, 2008, 2013, 2042, 2045, 2046, 2051, 2055]);
     expect(set.cases.filter((c) => c.kind === "negative").length).toBeGreaterThanOrEqual(3);
     for (const reviewer of Object.keys(REVIEWERS)) expect(positives.some((c) => c.reviewer === reviewer), reviewer).toBe(true);
   });
@@ -38,38 +39,130 @@ describe("the committed case set (GitLab #1923 criterion 1)", () => {
   });
 });
 
-describe("a positive's intent must not hand the reviewer its own issue (GitLab #1999, 265-R1-1)", () => {
-  const withIntent = (id: string, intent: string | undefined): string => {
+describe("what an intent may hold, and that every case has one (GitLab #1999 265-R1-1, GitLab #2004)", () => {
+  const withCase = (id: string, patch: Record<string, unknown>): string => {
     const broken = JSON.parse(committed) as { cases: Record<string, unknown>[] };
     const at = broken.cases.findIndex((c) => c.id === id);
-    broken.cases[at] = { ...broken.cases[at], intent };
+    broken.cases[at] = { ...broken.cases[at], ...patch };
     return JSON.stringify(broken);
   };
+  const problems = (id: string, intent: string | undefined): string => parseCaseSet(withCase(id, { intent })).errors.join("\n");
 
-  it("refuses a defect or security positive whose intent names its own #issue, as a whole number, and accepts one that names a longer number", () => {
-    const named = parseCaseSet(withIntent("1962-destructured-cookie-name-marked-raw", "What changed. follow-up: #1962")).errors.join("\n");
-    expect(named).toContain("1962-destructured-cookie-name-marked-raw: a positive case's intent must not name its own issue #1962");
-    expect(parseCaseSet(withIntent("1711-redaction-narrowing", "refs #1711")).errors.join("\n")).toContain("a positive case's intent must not name its own issue #1711");
-    expect(parseCaseSet(withIntent("1962-destructured-cookie-name-marked-raw", "see #19620 and #196")).errors).toEqual([]);
+  it("refuses a defect or security case, positive or negative, whose intent names its own issue in any form, and accepts a longer number", () => {
+    expect(problems("1962-destructured-cookie-name-marked-raw", "What changed. follow-up: #1962")).toContain("names the case's own issue 1962");
+    expect(problems("1711-redaction-narrowing", "refs #1711")).toContain("names the case's own issue 1711");
+    expect(problems("1711-redaction-narrowing", "GitLab issue 1711, see https://gitlab.example/h/-/issues/1711")).toContain("names the case's own issue 1711");
+    expect(problems("neg-1507-barrier-budget", "ACCEPTANCE #1507.1 met: the barrier waits on the marker")).toContain("names the case's own issue 1507");
+    expect(problems("1962-destructured-cookie-name-marked-raw", "see #19620 and #196")).toBe("");
   });
 
-  it("leaves an acceptance positive alone, whose brief names its issue by design", () => {
+  it("leaves a verifier case alone, whose brief names its issue by design", () => {
     expect(byId("807-library-only-round-trip").intent).toContain("#807");
     expect(errors).toEqual([]);
   });
 
-  it("gives the cases whose merge request description listed the defect an intent, so the brief sends the reviewer nowhere", () => {
-    for (const id of ["1962-destructured-cookie-name-marked-raw", "1928-escape-rate-cli-untested-infra-window", "1711-redaction-narrowing"]) {
-      const c = byId(id);
-      const brief = briefFor(c, "/w/checkout", "/w/scratch", c.head, "/w/profiles");
-      expect(brief, id).toContain("its intent is given below; do not read it from GitLab");
-      expect(brief, id).not.toContain("glab mr view");
-      expect(c.intent, id).not.toMatch(/follow-up:|\b[Rr]ound [0-9]/);
-    }
+  it("refuses a case with no intent, the case id, a follow-up line, a round section, a local path, an attribution line or an Intended close line", () => {
+    const id = "1936-verdict-criteria-no-thread";
+    expect(problems(id, undefined)).toContain("needs an intent");
+    expect(problems(id, "  ")).toContain("needs an intent");
+    expect(problems(id, `the case ${id} again`)).toContain("contains the case id");
+    expect(problems(id, "text\nfollow-up: #1793\nmore")).toContain("keeps a `follow-up:` line");
+    expect(problems(id, "text\n## Fix round 2, in plain language\nmore")).toContain("review-round or fix-round");
+    expect(problems(id, "text\n- Fix round 1: the verifier found it")).toContain("review-round or fix-round");
+    expect(problems(id, "text\n**Review round 1 fixes (threads 247-R1-1):**")).toContain("review-round or fix-round");
+    expect(problems(id, "text\nIntended close: refs #1793")).toContain("`Intended close`");
+    expect(problems(id, "see /Users/someone/work/log and /private/tmp/claude-501/x")).toContain("local home or scratch path");
+    expect(problems(id, "text\n\nhttps://claude.ai/code/session_01ABC")).toContain("attribution line");
+    expect(problems(id, "the protocol's Round 1 reads the whole diff, and a fix round is mentioned in passing")).toBe("");
+  });
+
+  it("holds every committed intent to those rules, and every case carries one", () => {
+    expect(set.cases.filter((c) => typeof c.intent !== "string" || c.intent.trim() === "").map((c) => c.id)).toEqual([]);
+    expect(errors).toEqual([]);
   });
 
   it("keeps the 1928 description's own pre-review output, which lists a pipeline that finished before the window (265-R2-2)", () => {
     expect(byId("1928-escape-rate-cli-untested-infra-window").intent).toContain("  infrastructure-only failures, not counted as red: 3034074852 (runner_system_failure); 2945442175 (job_token_expired)");
+  });
+});
+
+describe("the brief a replayed reviewer is handed (GitLab #2004)", () => {
+  // What a defect or security reviewer must not be told: the case id (a one-line description of the defect, `neg-`
+  // on a clean change) and the case's own issue (the lookup key to the recorded defect). A verifier's brief names its issue by design.
+  const standalone = (n: number | string): RegExp => new RegExp(`(?<![0-9A-Za-z])${n}(?![0-9A-Za-z])`);
+  // A merge request description may mention glab (one describes the profiles that run it); the pointer to GitLab is what the brief adds around the intent.
+  const leaks = (brief: string, c: ReplayCase): string[] => [brief.includes(c.id) ? "case id" : "", c.reviewer !== "acceptance" && standalone(c.issue).test(brief) ? `own issue ${c.issue}` : "", /glab (mr|issue) view/.test(brief.replace(c.intent, "")) ? "a glab lookup" : ""].filter(Boolean);
+  const briefOf = (c: ReplayCase): string => briefFor(c, "/w/r-AbC123/checkout", "/w/r-AbC123/scratch", c.headMessage ? "f".repeat(40) : c.head, "/w/r-AbC123/profiles");
+
+  it("carries no case id, no own issue and no glab lookup, for every committed case", () => {
+    expect(Object.fromEntries(set.cases.map((c): [string, string[]] => [c.id, leaks(briefOf(c), c)]).filter(([, found]) => found.length > 0))).toEqual({});
+  });
+
+  it("the check sees each leak: the id on the first line, the own issue in an intent, the old live-lookup sentence", () => {
+    const c = byId("1962-destructured-cookie-name-marked-raw");
+    expect(leaks(`Review replay case ${c.id} (GitLab #1923).`, c)).toEqual(["case id", "own issue 1962"]);
+    expect(leaks("Review replay case destructured-cookie (GitLab #1923).", { ...c, id: "destructured-cookie" })).toEqual(["case id"]);
+    expect(leaks(briefOf({ ...c, intent: `${c.intent}\nfollow-up: #1962` }), c)).toEqual(["own issue 1962"]);
+    expect(leaks("mr: 255 (read its intent with `glab mr view 255`)", c)).toEqual(["a glab lookup"]);
+    expect(leaks(briefOf(byId("807-library-only-round-trip")), byId("807-library-only-round-trip"))).toEqual([]);
+  });
+
+  it("starts with a line that says nothing of the case, in the same words for every case", () => {
+    const first = new Set(set.cases.map((c) => briefOf(c).split("\n")[0]));
+    expect([...first]).toEqual(["Review replay (GitLab #1923). Act exactly as your instructions say: read-only, their confirmation pass, their JSON output."]);
+  });
+
+  it("does not sort positives from negatives or order cases by position: the brief differs between cases only by what the case holds", () => {
+    const [a, b] = [byId("1856-m10-cause-frame"), byId("neg-1507-barrier-budget")];
+    const strip = (c: ReplayCase): string => briefOf(c).replace(c.intent, "<intent>").replace(new RegExp(`${c.base}|${c.head}|mr: ${c.mr}`, "g"), "<x>");
+    expect(strip(a)).toBe(strip(b));
+  });
+
+  it("says in words that GitLab is closed, whatever date a note carries, and that the intent is all there is", () => {
+    for (const c of set.cases) {
+      const brief = briefOf(c);
+      expect(brief, c.id).toContain("Make no GitLab read: no `glab` command, no issue or merge request page, and none of their notes or comments, whenever they were written.");
+      expect(brief, c.id).toContain("The intent below is all you have of the merge request.");
+      expect(brief, c.id).toContain(`Intent:\n${c.intent}`);
+    }
+  });
+
+  it("names no path built from the case id: the CLI's work directory is made with mkdtemp, not join(work, c.id)", () => {
+    const cli = readFileSync(join(ROOT, "src", "cli", "review-replay.ts"), "utf8");
+    expect(cli).toContain('mkdtempSync(join(work, "r-"))');
+    expect(cli).not.toMatch(/join\((?:work|dir)[^)]*\bc\.id\b/);
+  });
+});
+
+describe("each expected location still holds what the case says it does (GitLab #2004)", () => {
+  // A wrong edit of a case's file, lines or head used to leave every assertion green while changing what a replay scores as a catch
+  // (the acceptance verifier of !265 moved case 1996 to src/other.ts lines [1, 2] and another case's head).
+  const show = (head: string, file: string): { text?: string; error?: string } => {
+    const r = spawnSync("git", ["show", `${head}:${file}`], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    return r.status === 0 ? { text: r.stdout } : { error: r.stderr.trim().slice(0, 160) };
+  };
+  const heldBy = (c: ReplayCase, e: ReplayCase["expected"][number]): string | undefined => {
+    const { text, error } = show(c.head, e.file);
+    if (text === undefined) return `${c.id}: ${e.file} is not at ${c.head.slice(0, 9)} (${error}); this test needs the full history, as CI clones it`;
+    const [first, last] = e.lines!;
+    const window = text.split("\n").slice(first - 1, last).join("\n");
+    return window.includes(e.anchor!) ? undefined : `${c.id}: lines ${first}-${last} of ${e.file} at ${c.head.slice(0, 9)} do not hold ${JSON.stringify(e.anchor)}`;
+  };
+
+  it("holds the anchor within the expected lines at the case's head, for every defect and security case", () => {
+    const located = set.cases.flatMap((c) => c.expected.filter((e) => e.lines !== undefined).map((e) => [c, e] as const));
+    expect(located.length).toBeGreaterThan(30);
+    expect(located.flatMap(([c, e]) => heldBy(c, e) ?? [])).toEqual([]);
+  });
+
+  it("fails when the file, the lines or the head moves off the anchor", () => {
+    const c = byId("1996-validate-connected-unguarded-url-parse");
+    const e = c.expected[0]!;
+    expect(heldBy(c, e)).toBeUndefined();
+    expect(heldBy(c, { ...e, file: "src/other.ts" })).toContain("is not at");
+    expect(heldBy(c, { ...e, lines: [1, 2] })).toContain("do not hold");
+    expect(heldBy({ ...c, head: byId("1980-focused-gate-names-deleted-tests").head }, e)).toContain("do not hold");
+    expect(heldBy(c, { ...e, anchor: "const target = new URL(somethingElse);" })).toContain("do not hold");
   });
 });
 
@@ -228,12 +321,13 @@ describe("the reviewer's agent definition and brief", () => {
   it("gives a reviewer the range, round 1 and the checkout, and keeps a recorded verdict out of the acceptance brief", () => {
     const b = briefFor(byId("1857-nested-tracer"), "/w/checkout", "/w/scratch", byId("1857-nested-tracer").head, "/w/profiles");
     expect(b).toContain("base_sha: `aac69b0ce5c3a0862b30ad23ff1042a9527c8735`  head_sha: `b8543b0ea007eb9da3c2cc90ffdadb59c841bab6`  round: 1");
-    expect(b).toContain("`glab mr view 185`");
+    expect(b).not.toContain("glab mr view");
+    expect(b).toContain("- mr: 185 (its intent is given below)");
     // MEASURED 2026-11-16: without this line the security reviewer looked for defect-reviewer.md in a checkout that predates it.
     expect(b).toContain("read it from `/w/profiles`");
     const v = byId("807-library-only-round-trip");
     const a = briefFor(v, "/w/checkout", "/w/scratch", "f".repeat(40), "/w/profiles");
-    expect(a).toContain("do not read it from GitLab");
+    expect(a).toContain("verify GitLab issue #807 (its intent is given below)");
     expect(a).toContain("4. Round-trip proven per pass");
     expect(a).toContain("with its message replaced");
     expect(a).not.toContain("CLI wiring files reverted");
@@ -247,9 +341,9 @@ describe("citations: a profile that describes a case", () => {
   // (1965: "a fix at the symptom that leaves the root cause ... a second implementation"; 1972: "a recorded ... claim in the diff that the code ... contradicts";
   // 1980: "a gate that can no longer fail"); a catch-all item that
   // states no defect shape ("wrong behaviour on a path the tests do not exercise", "error paths") does not (1962, 1996).
-  it("flags each positive the committed profiles describe (1936, 1928, 1965, 1972 and 1980 by class; 1933, 1934, 1962 and 1996 are not described), and no negative", () => {
+  it("flags each positive the committed profiles describe (1936, 1928, 1965, 1972, 1980, 2013, 2008 and 2051 by class; 1933, 1934, 1962, 1996, 2004, 2005, 2042, 2045, 2046 and 2055 are not described), and no negative", () => {
     const cited = Object.fromEntries(set.cases.map((c) => [c.id, citations(c, committedProfiles).length > 0]));
-    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1723-capture-path-excerpt": false, "1938-tracer-node-options": true, "1933-diff-header-tab": false, "1934-trigger-redaction-alias": false, "1936-verdict-criteria-no-thread": true, "1928-escape-rate-cli-untested-infra-window": true, "1965-helper-presence-clears-on-data-access-name": true, "1996-validate-connected-unguarded-url-parse": false, "1980-focused-gate-names-deleted-tests": true, "1972-drizzle-scope-row-claims-unrecognized-entry-points": true, "1962-destructured-cookie-name-marked-raw": false });
+    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1723-capture-path-excerpt": false, "1938-tracer-node-options": true, "1933-diff-header-tab": false, "1934-trigger-redaction-alias": false, "1936-verdict-criteria-no-thread": true, "1928-escape-rate-cli-untested-infra-window": true, "1965-helper-presence-clears-on-data-access-name": true, "1996-validate-connected-unguarded-url-parse": false, "1980-focused-gate-names-deleted-tests": true, "1972-drizzle-scope-row-claims-unrecognized-entry-points": true, "1962-destructured-cookie-name-marked-raw": false, "2004-brief-names-case-and-reads-live-gitlab": false, "2005-owner-check-clears-on-caller-chosen-value": false, "2013-tenant-scope-skips-scripts-and-seed-route-segments": true, "2045-session-binding-trusted-by-initializer-alone": false, "2008-effectiveness-pin-left-exempt-after-scoring-change": true, "2042-coupon-hidden-in-rendered-curl": false, "2051-pentest-linearity-rows-compare-wall-clock": true, "2046-cpu-bound-runner-decodes-output-per-chunk": false, "2055-replay-checkout-is-linked-worktree-of-primary-repo": false });
   });
 
   it("matches the head sha, #issue as a whole number, and citedAs phrases", () => {
@@ -265,6 +359,101 @@ describe("replayEnv", () => {
   it("passes only the allowlist: no Harvey secret, GitLab token or Node preload reaches the reviewer", () => {
     const env = replayEnv({ HOME: "/h", PATH: "/bin", HARVEY_ENGAGEMENT_TOKEN: "s", GITLAB_TOKEN: "g", NODE_OPTIONS: "--import x", CLAUDECODE: "1", ANTHROPIC_API_KEY: "k", AWS_SECRET_ACCESS_KEY: "a" });
     expect(env).toEqual({ HOME: "/h", PATH: "/bin", ANTHROPIC_API_KEY: "k", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" });
+  });
+
+  it("points glab at the empty directory it is given, and never passes the operator's own glab config or token (GitLab #2004)", () => {
+    expect(replayEnv({ HOME: "/h" }, "/w/glab")).toEqual({ HOME: "/h", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", GLAB_CONFIG_DIR: "/w/glab" });
+    expect(replayEnv({ HOME: "/h", GLAB_CONFIG_DIR: "/real/glab", GLAB_TOKEN: "t" })).toEqual({ HOME: "/h", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" });
+    expect(replayEnv({ HOME: "/h", GLAB_CONFIG_DIR: "/real/glab" }, "/w/glab").GLAB_CONFIG_DIR).toBe("/w/glab");
+  });
+});
+
+describe("gitlabReads (GitLab #2004)", () => {
+  const line = (command: string, name = "Bash"): string => JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "glab is named in prose" }, { type: "tool_use", name, input: { command } }] } });
+
+  it("lists the Bash commands of a stream-json transcript that reached for GitLab, and nothing else", () => {
+    const stream = [line("glab mr view 208 2>&1 | head -60"), line("/usr/bin/git show HEAD:src/x.ts"), line("curl -s https://gitlab.com/api/v4/projects"), line("glab issue view 1", "Read"),
+      JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "glab mr view" }] } }), "not json", ""].join("\n");
+    expect(gitlabReads(stream)).toEqual(["glab mr view 208 2>&1 | head -60", "curl -s https://gitlab.com/api/v4/projects"]);
+    expect(gitlabReads("")).toEqual([]);
+  });
+
+  // Review 276-R1-1: the checkout's origin is GitLab and git's credential helper answers there, so git over a named remote is a GitLab read too.
+  it("lists a git command that contacts a remote, and a host in any letter case, but not a git command that reads only the checkout", () => {
+    const reads = ["git fetch origin main", "git ls-remote origin", "git -C /w/checkout fetch --all", "/usr/bin/git pull --ff-only", "cd /w && git -c credential.helper= remote update", "git submodule --quiet update --init", "git clone https://oauth2@GitLab.com/g/r.git /tmp/x", "curl -s https://GITLAB.COM/api/v4/projects", "git push origin HEAD", "git remote show origin", "git archive --format=tar --remote=origin HEAD"];
+    const local = ["git log origin/main --oneline", "git log --grep fetch", "/usr/bin/git show HEAD:src/x.ts", "git diff a..b -- src/fetch.ts", "git remote -v", "pnpm exec vitest run src/git-fetch.test.ts"];
+    expect(gitlabReads([...reads, ...local].map((c) => line(c)).join("\n"))).toEqual(reads.map((c) => c.replace("oauth2@", "[REDACTED]@")));
+    const fetched = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "WebFetch", input: { url: "https://gitlab.com/g/r/-/issues/1", prompt: "p" } }, { type: "tool_use", name: "WebFetch", input: { url: "https://example.com/x", prompt: "p" } }] } });
+    expect(gitlabReads(fetched)).toEqual(["WebFetch https://gitlab.com/g/r/-/issues/1"]);
+  });
+
+  // Review 276-R2-1 and 276-S2-1: what a command runs decides, not a word in it. A local search for `glab` is how a reviewer finds the
+  // defects of cases 2004, 2055, 1936, 1928 and 1938, whose diffs name glab or the host, and counting it moved a genuine catch out of the SCORE figure.
+  const counts = (rows: Record<string, 0 | 1>): Record<string, number> => Object.fromEntries(Object.keys(rows).map((c) => [c, gitlabReads(line(c)).length]));
+
+  it("counts no command that only reads the checkout, whatever word or quoted string it searches for", () => {
+    const local: Record<string, 0> = {
+      "git grep -n glab 929a7b0f8 -- src/cli/review-replay.ts": 0, "rg -n 'gitlab.com' src/escape-rate.ts": 0, "grep -n 'git fetch' src/cli/review-replay.ts": 0,
+      "git show HEAD:src/cli/review-replay.ts | grep -n 'glab('": 0, "git diff a..b -- src/glab-helpers.ts": 0, "grep -n glab src/cli/review-replay.ts": 0, "git grep -n gitlab.com -- src": 0,
+      "awk '/glab/ {print NR}' src/escape-rate.ts": 0, "sed -n '/gitlab.com/p' README.md": 0, "echo 'run git fetch origin to update'": 0, "ls src # then glab mr view": 0,
+      "git log -S'glab api' --oneline": 0, "bash -c 'grep -rn glab src | head'": 0, "find src -name '*.ts' -exec grep -l glab {} +": 0, "command -v glab": 0, "git help fetch": 0,
+      "curl -s https://example.com/gitlab.com/x": 0, "curl -s https://gitlab.com.example.net/": 0, "cat > /s/notes.txt <<'EOF'\nglab mr view 1\ngit fetch origin\nEOF": 0,
+      "jq -r '.cases[].intent' src/review-replay-cases.json | grep -c glab": 0, "ls ~/.config/glab-cli": 0, "echo \"$(git rev-parse HEAD) glab\"": 0,
+    };
+    expect(counts(local)).toEqual(local);
+  });
+
+  it("counts a remote git call whose option values are quoted and hold spaces, the usual way to send a token header", () => {
+    const remote: Record<string, 1> = { 'git -c http.extraHeader="PRIVATE-TOKEN: glpat-FAKEcanary0000000000" fetch origin': 1, 'git -c "k=v w" fetch origin': 1, 'git -C "/w/a b" fetch origin': 1, "git --no-pager fetch": 1, "git \\\n  fetch origin": 1 };
+    expect(counts(remote)).toEqual(remote);
+  });
+
+  it("follows a command into the shells, wrappers, substitutions and heredocs that start it", () => {
+    const started: Record<string, 1> = {
+      "sh -c 'cd /x && GIT_TERMINAL_PROMPT=0 git fetch'": 1, "env GIT_DIR=.git git pull": 1, "ssh -T git@gitlab.com": 1, 'echo "count: $(glab api projects/1 | jq length)"': 1, "echo `glab api user`": 1,
+      "bash <<'EOF'\ncd /w\ngit fetch origin\nEOF": 1, "echo origin | xargs -n1 git fetch": 1, "g''lab api projects/1": 1, "find . -name x -exec glab api {} \\;": 1, "eval 'git fetch origin'": 1,
+      "timeout 30 git ls-remote origin": 1, "git ls-remote ssh://git@gitlab.com/g/r.git": 1, "wget -qO- https://gitlab.com/api/v4/version": 1, "git submodule foreach --recursive 'git fetch'": 1,
+      "exec 3<>/dev/tcp/gitlab.com/443": 1, "nc gitlab.com 443": 1, "openssl s_client -connect gitlab.com:443": 1, "caffeinate -i git fetch origin": 1, "(cd /w && git fetch)": 1, "cat <<EOF | bash\nglab api x\nEOF": 1,
+    };
+    expect(counts(started)).toEqual(started);
+  });
+
+  it("lists on doubt what it does not parse: a variable as the program, a pipe into a shell, inline interpreter code, an unclosed quote", () => {
+    const doubt: Record<string, 1> = { "G=glab; $G api projects/1": 1, "echo 'glab api x' | bash": 1, "python3 -c \"import urllib.request; urllib.request.urlopen('https://gitlab.com/api/v4/projects')\"": 1, "echo 'unclosed glab": 1,
+      "osascript -e 'do shell script \"glab api user\"'": 1, "docker run --rm curlimages/curl https://gitlab.com/api/v4/version": 1, "ssh build-host 'glab api user'": 1 };
+    expect(counts(doubt)).toEqual(doubt);
+  });
+
+  it("looks inside a script the run wrote earlier, by a heredoc or the Write tool, when it runs it, and not before", () => {
+    const write = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Write", input: { file_path: "/s/q.sh", content: "#!/bin/sh\nglab issue view 1\n" } }] } });
+    expect(gitlabReads([line("cat > /s/p.sh <<'EOF'\nglab mr view 1\nEOF"), line("bash /s/p.sh")].join("\n"))).toEqual(["bash /s/p.sh"]);
+    expect(gitlabReads([write, line("chmod +x /s/q.sh"), line("/s/q.sh")].join("\n"))).toEqual(["/s/q.sh"]);
+    expect(gitlabReads([line("cat > /s/p.sh <<'EOF'\ngrep -n glab src/x.ts\nEOF"), line("bash /s/p.sh")].join("\n"))).toEqual([]);
+  });
+
+  it("stays linear on a long hostile command: a reviewer's command is untrusted text", () => {
+    const hostile = ['git -c "'.repeat(40_000), "$(".repeat(40_000), "'a".repeat(80_000), `curl ${"a.".repeat(100_000)}`, "`".repeat(100_000), `curl ${"a@".repeat(100_000)}`, "<<".repeat(50_000), "bash -c ".repeat(20_000)];
+    const started = performance.now();
+    for (const command of hostile) gitlabReads(line(command));
+    // About 50 ms on this host (2026-11-20); the bound is loose because the host is shared, and a quadratic pass over 1.5 MB takes minutes.
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  // Review 276-S1-1: the reads are printed and written to the score files, and the commands that reach for GitLab are the ones likeliest to carry a GitLab token. The value is made up.
+  it("shape-redacts each read, so a GitLab token typed into the command is kept by neither the score nor its printed line", () => {
+    const fake = "glpat-FAKEfakeFAKE0123456789";
+    const reads = gitlabReads([line(`curl -H "PRIVATE-TOKEN: ${fake}" https://gitlab.com/api/v4/projects/1`), line(`GITLAB_TOKEN=${fake} glab api projects/1`)].join("\n"));
+    expect(reads).toEqual(['curl -H "PRIVATE-TOKEN: [REDACTED]" https://gitlab.com/api/v4/projects/1', "GITLAB_TOKEN=[REDACTED] glab api projects/1"]);
+    expect(formatScores([{ score: scoreCase(byId("neg-1507-barrier-budget"), { verdict: "clean", findings: [] }, "", [], reads), cost: null }]).join("\n")).not.toContain(fake);
+  });
+
+  it("a score carries the reads and prints them beside the outcome, and prints nothing when there were none", () => {
+    const c = byId("neg-1507-barrier-budget");
+    const clean = { verdict: "clean", findings: [] };
+    const read = scoreCase(c, clean, "", [], ["glab issue view 1507"]);
+    expect(read.gitlabReads).toEqual(["glab issue view 1507"]);
+    expect(formatScores([{ score: read, cost: null }])[0]).toContain("GITLAB READS 1: glab issue view 1507");
+    expect(formatScores([{ score: scoreCase(c, clean), cost: null }])[0]).not.toContain("GITLAB READS");
   });
 });
 
@@ -288,7 +477,32 @@ describe("keptCredentialForms (GitLab #1937)", () => {
 describe("escapesWithoutCase (criterion 4)", () => {
   it("lists a traced escape with no case and no exclusion, and nothing for one that has a case", () => {
     expect(escapesWithoutCase(set, [{ iid: 1857, mr: 185 }, { iid: 9001, mr: 300 }])).toEqual([{ iid: 9001, mr: 300, reason: "no positive case" }]);
-    expect(escapesWithoutCase({ ...set, escapeExclusions: [{ issue: 9001, reason: "no reviewable diff: the introducing commit is a root import" }] }, [{ iid: 9001, mr: 300 }])).toEqual([]);
+    expect(escapesWithoutCase({ ...set, escapeExclusions: [{ issue: 9001, reason: "no reviewable diff: the introducing commit is a root import", falsifier: "git rev-parse --verify --quiet HEAD^" }] }, [{ iid: 9001, mr: 300 }])).toEqual([]);
+  });
+});
+
+describe("the traced escapes of GitLab #2004's batch each have a case or an exclusion (criteria 4 and 5)", () => {
+  // The pairs `--escapes` printed on 2026-11-20 at origin/main 8fdd83516, from each issue's `Introduced-by` line. #2013's trace sits in a note.
+  const traced = [[2004, 247], [2005, 199], [2008, 260], [2013, 199], [2042, 266], [2044, 199], [2045, 199], [2046, 211], [2051, 266], [2055, 247]].map(([iid, mr]) => ({ iid: iid!, mr: mr! }));
+
+  it("lists none with the committed set, and every one with the new cases and the exclusion taken out", () => {
+    expect(escapesWithoutCase(set, traced)).toEqual([]);
+    const bare = { ...set, cases: set.cases.filter((c) => !traced.some((t) => t.iid === c.issue)), escapeExclusions: [] };
+    expect(escapesWithoutCase(bare, traced).map((m) => m.iid)).toEqual(traced.map((t) => t.iid));
+  });
+
+  it("excludes #2044 only, and says which case holds its lines and how to tell the exclusion has gone stale", () => {
+    expect(set.escapeExclusions.map((x) => x.issue)).toEqual([2044]);
+    const [x] = set.escapeExclusions;
+    expect(x!.reason).toContain("2005-owner-check-clears-on-caller-chosen-value");
+    expect(byId("2005-owner-check-clears-on-caller-chosen-value").expected[0]).toMatchObject({ file: "src/scan/prisma-tenant-scope.ts", lines: [243, 251] });
+    expect(x!.falsifier).toContain(byId("2005-owner-check-clears-on-caller-chosen-value").head);
+  });
+
+  it("refuses an exclusion that has no falsifier", () => {
+    const broken = JSON.parse(committed) as { escapeExclusions: Record<string, unknown>[] };
+    broken.escapeExclusions[0] = { issue: 2044, reason: set.escapeExclusions[0]!.reason };
+    expect(parseCaseSet(JSON.stringify(broken)).errors.join("\n")).toContain("escapeExclusions: #2044 needs a reason that says what was measured, and a falsifier");
   });
 });
 
@@ -313,8 +527,74 @@ describe("runCost and formatScores", () => {
       { score: scoreCase(byId("1856-m10-cause-frame"), { verdict: "clean", findings: [] }), cost },
       { score: scoreCase(byId("neg-1560-eperm-cleanup"), { verdict: "clean", findings: [] }), cost: null },
     ]);
-    expect(lines.at(-1)).toBe("SCORE defect: caught 0/1 (not cited by a profile: 0/1), clean negatives 1/1, false reports 0, errors 0");
+    expect(lines.at(-1)).toBe("SCORE defect: caught 0/1 (not cited by a profile: 0/1; not cited and no GitLab read: 0/1), clean negatives 1/1 (no GitLab read: 1/1), false reports 0, errors 0");
     expect(lines[0]).toContain("MISSED");
     expect(lines[0]).toContain("$1.25");
+  });
+
+  // Review 276-R1-2: a catch whose run reached for GitLab may be a lookup, and so may a clean negative (a closing note can say it was clean).
+  it("holds a run that reached for GitLab apart in the SCORE line, as a cited one is", () => {
+    const c = byId("2046-cpu-bound-runner-decodes-output-per-chunk"), e = c.expected[0]!;
+    const hit = { verdict: "block", findings: [{ id: "x-1", severity: "important", class: "c", instances: [{ file: e.file, line: e.lines![0] }] }] };
+    const clean = { verdict: "clean", findings: [] };
+    const score = (read: boolean) => formatScores([
+      { score: scoreCase(c, hit, "", [], read ? ["glab issue view 1"] : []), cost: null },
+      { score: scoreCase(byId("neg-1507-barrier-budget"), clean, "", [], read ? ["git fetch origin"] : []), cost: null },
+    ]).at(-1);
+    expect(score(false)).toBe("SCORE defect: caught 1/1 (not cited by a profile: 1/1; not cited and no GitLab read: 1/1), clean negatives 1/1 (no GitLab read: 1/1), false reports 0, errors 0");
+    expect(score(true)).toBe("SCORE defect: caught 1/1 (not cited by a profile: 1/1; not cited and no GitLab read: 0/0), clean negatives 1/1 (no GitLab read: 0/0), false reports 0, errors 0");
+  });
+
+  // Review 276-R2-1: a local search for glab is not a GitLab read, so the catch stays in the comparable figure.
+  it("keeps a catch whose only GitLab-looking command is a local grep for glab in 'not cited and no GitLab read'", () => {
+    const c = byId("2004-brief-names-case-and-reads-live-gitlab"), e = c.expected[0]!;
+    const stream = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: `grep -n glab ${e.file}` } }] } });
+    const s = scoreCase(c, { verdict: "block", findings: [{ id: "x-1", severity: "important", class: "c", instances: [{ file: e.file, line: e.lines![0] }] }] }, "", [], gitlabReads(stream));
+    expect(formatScores([{ score: s, cost: null }]).at(-1)).toBe("SCORE defect: caught 1/1 (not cited by a profile: 1/1; not cited and no GitLab read: 1/1), clean negatives 0/0 (no GitLab read: 0/0), false reports 0, errors 0");
+  });
+});
+
+describe("a baseline measured under an older brief (review 276-R1-2)", () => {
+  const withBaseline = (id: string, patch: Record<string, unknown>): string => {
+    const broken = JSON.parse(committed) as { cases: { id: string; baseline: Record<string, unknown> }[] };
+    const at = broken.cases.find((c) => c.id === id)!;
+    at.baseline = { ...at.baseline, ...patch };
+    return parseCaseSet(JSON.stringify(broken)).errors.join("\n");
+  };
+
+  it("marks the 2026-11-16 runs that read GitLab under the old brief as not comparable, in data the tool reads, and no other", () => {
+    expect(set.cases.filter((c) => c.baseline?.comparable === false).map((c) => c.id)).toEqual(["1857-nested-tracer", "1711-redaction-narrowing"]);
+    expect(byId("1711-redaction-narrowing").baseline!.comparableReason).toContain("glab issue view");
+  });
+
+  it("accepts only comparable: false with a reason", () => {
+    const rule = "carries comparable: false and a comparableReason";
+    expect(withBaseline("1856-m10-cause-frame", { comparable: false, comparableReason: "measured with the MR !243 brief, which read GitLab" })).toBe("");
+    expect(withBaseline("1856-m10-cause-frame", { comparable: true })).toContain(rule);
+    expect(withBaseline("1856-m10-cause-frame", { comparable: false })).toContain(rule);
+    expect(withBaseline("1856-m10-cause-frame", { comparable: false, comparableReason: "old" })).toContain(rule);
+    expect(withBaseline("1856-m10-cause-frame", { comparableReason: "measured with the MR !243 brief, which read GitLab" })).toContain(rule);
+  });
+});
+
+describe("positives that replay one range (review 276-R1-3)", () => {
+  it("counts a report of a sibling's recorded defect as known, not as a false report", () => {
+    const sibling = byId("2055-replay-checkout-is-linked-worktree-of-primary-repo").expected[0]!;
+    const s = scoreCase(byId("2004-brief-names-case-and-reads-live-gitlab"), { verdict: "block", findings: [{ id: "x-1", severity: "important", class: "c", instances: [{ file: sibling.file, line: sibling.lines![0] }] }] });
+    expect({ outcome: s.outcome, known: s.knownOther.length, falseReports: s.falseReports.length }).toEqual({ outcome: "missed", known: 1, falseReports: 0 });
+  });
+
+  it("does the same for case 1938, whose range lies inside 2004's and 2055's and whose defect is still at their head (line 70)", () => {
+    for (const id of ["2004-brief-names-case-and-reads-live-gitlab", "2055-replay-checkout-is-linked-worktree-of-primary-repo"]) {
+      const s = scoreCase(byId(id), { verdict: "block", findings: [{ id: "x-1", severity: "important", class: "c", instances: [{ file: byId("1938-tracer-node-options").expected[0]!.file, line: 70 }] }] });
+      expect({ id, known: s.knownOther.length, falseReports: s.falseReports.length }).toEqual({ id, known: 1, falseReports: 0 });
+    }
+  });
+
+  it("refuses a positive that does not list a same-range sibling's expected file as expected or known", () => {
+    const broken = JSON.parse(committed) as { cases: { id: string; known: { file: string }[] }[] };
+    const c = broken.cases.find((x) => x.id === "2042-coupon-hidden-in-rendered-curl")!;
+    c.known = c.known.filter((k) => k.file !== "src/pentest/report.test.ts");
+    expect(parseCaseSet(JSON.stringify(broken)).errors).toEqual(["case 2042-coupon-hidden-in-rendered-curl: src/pentest/report.test.ts holds the defect of 2051-pentest-linearity-rows-compare-wall-clock, which replays the same range; list it in known, naming 2051-pentest-linearity-rows-compare-wall-clock, or a reviewer that reports it is charged a false report"]);
   });
 });
