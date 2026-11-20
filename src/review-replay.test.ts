@@ -387,6 +387,58 @@ describe("gitlabReads (GitLab #2004)", () => {
     expect(gitlabReads(fetched)).toEqual(["WebFetch https://gitlab.com/g/r/-/issues/1"]);
   });
 
+  // Review 276-R2-1 and 276-S2-1: what a command runs decides, not a word in it. A local search for `glab` is how a reviewer finds the
+  // defects of cases 2004, 2055, 1936, 1928 and 1938, whose diffs name glab or the host, and counting it moved a genuine catch out of the SCORE figure.
+  const counts = (rows: Record<string, 0 | 1>): Record<string, number> => Object.fromEntries(Object.keys(rows).map((c) => [c, gitlabReads(line(c)).length]));
+
+  it("counts no command that only reads the checkout, whatever word or quoted string it searches for", () => {
+    const local: Record<string, 0> = {
+      "git grep -n glab 929a7b0f8 -- src/cli/review-replay.ts": 0, "rg -n 'gitlab.com' src/escape-rate.ts": 0, "grep -n 'git fetch' src/cli/review-replay.ts": 0,
+      "git show HEAD:src/cli/review-replay.ts | grep -n 'glab('": 0, "git diff a..b -- src/glab-helpers.ts": 0, "grep -n glab src/cli/review-replay.ts": 0, "git grep -n gitlab.com -- src": 0,
+      "awk '/glab/ {print NR}' src/escape-rate.ts": 0, "sed -n '/gitlab.com/p' README.md": 0, "echo 'run git fetch origin to update'": 0, "ls src # then glab mr view": 0,
+      "git log -S'glab api' --oneline": 0, "bash -c 'grep -rn glab src | head'": 0, "find src -name '*.ts' -exec grep -l glab {} +": 0, "command -v glab": 0, "git help fetch": 0,
+      "curl -s https://example.com/gitlab.com/x": 0, "curl -s https://gitlab.com.example.net/": 0, "cat > /s/notes.txt <<'EOF'\nglab mr view 1\ngit fetch origin\nEOF": 0,
+      "jq -r '.cases[].intent' src/review-replay-cases.json | grep -c glab": 0, "ls ~/.config/glab-cli": 0, "echo \"$(git rev-parse HEAD) glab\"": 0,
+    };
+    expect(counts(local)).toEqual(local);
+  });
+
+  it("counts a remote git call whose option values are quoted and hold spaces, the usual way to send a token header", () => {
+    const remote: Record<string, 1> = { 'git -c http.extraHeader="PRIVATE-TOKEN: glpat-FAKEcanary0000000000" fetch origin': 1, 'git -c "k=v w" fetch origin': 1, 'git -C "/w/a b" fetch origin': 1, "git --no-pager fetch": 1, "git \\\n  fetch origin": 1 };
+    expect(counts(remote)).toEqual(remote);
+  });
+
+  it("follows a command into the shells, wrappers, substitutions and heredocs that start it", () => {
+    const started: Record<string, 1> = {
+      "sh -c 'cd /x && GIT_TERMINAL_PROMPT=0 git fetch'": 1, "env GIT_DIR=.git git pull": 1, "ssh -T git@gitlab.com": 1, 'echo "count: $(glab api projects/1 | jq length)"': 1, "echo `glab api user`": 1,
+      "bash <<'EOF'\ncd /w\ngit fetch origin\nEOF": 1, "echo origin | xargs -n1 git fetch": 1, "g''lab api projects/1": 1, "find . -name x -exec glab api {} \\;": 1, "eval 'git fetch origin'": 1,
+      "timeout 30 git ls-remote origin": 1, "git ls-remote ssh://git@gitlab.com/g/r.git": 1, "wget -qO- https://gitlab.com/api/v4/version": 1, "git submodule foreach --recursive 'git fetch'": 1,
+      "exec 3<>/dev/tcp/gitlab.com/443": 1, "nc gitlab.com 443": 1, "openssl s_client -connect gitlab.com:443": 1, "caffeinate -i git fetch origin": 1, "(cd /w && git fetch)": 1, "cat <<EOF | bash\nglab api x\nEOF": 1,
+    };
+    expect(counts(started)).toEqual(started);
+  });
+
+  it("lists on doubt what it does not parse: a variable as the program, a pipe into a shell, inline interpreter code, an unclosed quote", () => {
+    const doubt: Record<string, 1> = { "G=glab; $G api projects/1": 1, "echo 'glab api x' | bash": 1, "python3 -c \"import urllib.request; urllib.request.urlopen('https://gitlab.com/api/v4/projects')\"": 1, "echo 'unclosed glab": 1,
+      "osascript -e 'do shell script \"glab api user\"'": 1, "docker run --rm curlimages/curl https://gitlab.com/api/v4/version": 1, "ssh build-host 'glab api user'": 1 };
+    expect(counts(doubt)).toEqual(doubt);
+  });
+
+  it("looks inside a script the run wrote earlier, by a heredoc or the Write tool, when it runs it, and not before", () => {
+    const write = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Write", input: { file_path: "/s/q.sh", content: "#!/bin/sh\nglab issue view 1\n" } }] } });
+    expect(gitlabReads([line("cat > /s/p.sh <<'EOF'\nglab mr view 1\nEOF"), line("bash /s/p.sh")].join("\n"))).toEqual(["bash /s/p.sh"]);
+    expect(gitlabReads([write, line("chmod +x /s/q.sh"), line("/s/q.sh")].join("\n"))).toEqual(["/s/q.sh"]);
+    expect(gitlabReads([line("cat > /s/p.sh <<'EOF'\ngrep -n glab src/x.ts\nEOF"), line("bash /s/p.sh")].join("\n"))).toEqual([]);
+  });
+
+  it("stays linear on a long hostile command: a reviewer's command is untrusted text", () => {
+    const hostile = ['git -c "'.repeat(40_000), "$(".repeat(40_000), "'a".repeat(80_000), `curl ${"a.".repeat(100_000)}`, "`".repeat(100_000), `curl ${"a@".repeat(100_000)}`, "<<".repeat(50_000), "bash -c ".repeat(20_000)];
+    const started = performance.now();
+    for (const command of hostile) gitlabReads(line(command));
+    // About 50 ms on this host (2026-11-20); the bound is loose because the host is shared, and a quadratic pass over 1.5 MB takes minutes.
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
   // Review 276-S1-1: the reads are printed and written to the score files, and the commands that reach for GitLab are the ones likeliest to carry a GitLab token. The value is made up.
   it("shape-redacts each read, so a GitLab token typed into the command is kept by neither the score nor its printed line", () => {
     const fake = "glpat-FAKEfakeFAKE0123456789";
@@ -491,6 +543,14 @@ describe("runCost and formatScores", () => {
     ]).at(-1);
     expect(score(false)).toBe("SCORE defect: caught 1/1 (not cited by a profile: 1/1; not cited and no GitLab read: 1/1), clean negatives 1/1 (no GitLab read: 1/1), false reports 0, errors 0");
     expect(score(true)).toBe("SCORE defect: caught 1/1 (not cited by a profile: 1/1; not cited and no GitLab read: 0/0), clean negatives 1/1 (no GitLab read: 0/0), false reports 0, errors 0");
+  });
+
+  // Review 276-R2-1: a local search for glab is not a GitLab read, so the catch stays in the comparable figure.
+  it("keeps a catch whose only GitLab-looking command is a local grep for glab in 'not cited and no GitLab read'", () => {
+    const c = byId("2004-brief-names-case-and-reads-live-gitlab"), e = c.expected[0]!;
+    const stream = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: `grep -n glab ${e.file}` } }] } });
+    const s = scoreCase(c, { verdict: "block", findings: [{ id: "x-1", severity: "important", class: "c", instances: [{ file: e.file, line: e.lines![0] }] }] }, "", [], gitlabReads(stream));
+    expect(formatScores([{ score: s, cost: null }]).at(-1)).toBe("SCORE defect: caught 1/1 (not cited by a profile: 1/1; not cited and no GitLab read: 1/1), clean negatives 0/0 (no GitLab read: 0/0), false reports 0, errors 0");
   });
 });
 

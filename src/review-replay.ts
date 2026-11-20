@@ -212,7 +212,7 @@ export function briefFor(c: ReplayCase, checkout: string, scratch: string, head:
  * 276-S1-2, HTTP 200, and again by its fix round: exit 1 with the variable set, the private merge request's iid
  * with it unset). git's own credential helper also still answers (`git ls-remote` of the private repository exits 0
  * with the empty directory), so git can fetch refs from GitLab. Closing those routes is GitLab #2055 and #2059;
- * until then gitlabReads() lists every command of the run that tries either one.
+ * until then gitlabReads() lists the commands of the run that try either one (its comment says what it does not see).
  */
 export function replayEnv(env: NodeJS.ProcessEnv, glabConfigDir?: string): NodeJS.ProcessEnv {
   const keep = /^(HOME|PATH|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_ALL|LC_CTYPE|TERM|CLAUDE_CONFIG_DIR|ANTHROPIC_[A-Z_]+)$/;
@@ -291,29 +291,253 @@ interface Report { text: string; files: string[]; criterion?: { issue: number; i
 /** `gitlabReads` are the commands of the run that reached for GitLab (see gitlabReads()), empty when none did. */
 export interface CaseScore { id: string; reviewer: Reviewer; kind: ReplayCase["kind"]; outcome: "caught" | "missed" | "clean" | "false-report" | "error"; matched: string[]; knownOther: string[]; falseReports: string[]; cited: string[]; gitlabReads: string[]; note?: string }
 
-const GITLAB = /\bglab\b|gitlab\.com/i;
-/** A git subcommand that contacts a remote, after any options (`-C <dir>`, `-c <name=value>`): the checkout's `origin` is GitLab, and git's credential helper answers there (see replayEnv). */
-const REMOTE_GIT = /(?:^|[^\w.-])git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace)\s+\S+|-\S+))*\s+(?:fetch|pull|push|ls-remote|clone|remote\s+(?:update|show|prune)|submodule\s+(?:-\S+\s+)*update|archive\s+(?:\S+\s+)*?--remote)\b/;
+/** One command a Bash line starts: its words with quoting removed, what a heredoc or here-string feeds it, and the files it redirects from and to. */
+interface ShellCommand { words: string[]; stdin?: string; from?: string; to?: string }
 
 /**
- * The GitLab reads the reviewer attempted, whether or not they succeeded: every Bash command in a saved stream-json
- * transcript that names `glab` or the GitLab host in any letter case or runs a git subcommand that contacts a remote,
- * and every WebFetch of the GitLab host. A run whose brief closes GitLab is scored with this list, so a catch that
- * came through a lookup is visible beside it (GitLab #2004). Each entry is the reviewer's own text, which can carry a
- * GitLab token it brought, and it is printed and written to the score files: it is shape-redacted (redactSecrets)
- * here, so --rescore gives what the run gave (review 276-S1-1).
+ * Split a Bash command line into the commands it starts: at `;`, `&`, `&&`, `|`, `||`, a newline and parentheses, and
+ * into each `$( … )`, `<( … )` and backtick substitution, which becomes a command of its own wherever it sits (in a
+ * double-quoted string too); quotes and backslashes are honoured and removed, a word that held a substitution keeps a
+ * `$`, and a heredoc's body is given to its command instead of being read as commands. One pass over the text, so
+ * linear in its length. `unbalanced` is set when a quote or substitution is still open at the end.
+ */
+function shellCommands(text: string): { commands: ShellCommand[]; unbalanced: boolean } {
+  interface Frame { command: ShellCommand; word: string | null; dq: boolean; close: ")" | "`" | undefined; parens: number }
+  const commands: ShellCommand[] = [];
+  const stack: Frame[] = [];
+  const frame = (close: Frame["close"]): Frame => ({ command: { words: [] }, word: null, dq: false, close, parens: 0 });
+  let f = frame(undefined), unbalanced = false;
+  let expect: "delimiter" | "stdin" | "from" | "to" | undefined, strip = false;
+  let heredocs: { delimiter: string; strip: boolean; command: ShellCommand }[] = [];
+  const endWord = (): void => {
+    if (f.word === null) return;
+    if (expect === "delimiter") heredocs.push({ delimiter: f.word, strip, command: f.command });
+    else if (expect === "stdin") f.command.stdin = f.word;
+    else if (expect === "from") f.command.from = f.word;
+    else if (expect === "to") f.command.to = f.word;
+    else f.command.words.push(f.word);
+    f.word = null;
+    expect = undefined;
+  };
+  const endCommand = (): void => {
+    endWord();
+    expect = undefined;
+    if (f.command.words.length > 0) commands.push(f.command);
+    f.command = { words: [] };
+  };
+  const open = (close: ")" | "`"): void => { f.word = `${f.word ?? ""}$`; stack.push(f); f = frame(close); };
+  const close = (): void => { endCommand(); f = stack.pop()!; };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!, next = text[i + 1];
+    if (f.dq) {
+      if (c === "\\") { f.word += next ?? ""; i++; }
+      else if (c === '"') f.dq = false;
+      else if (c === "$" && next === "(") { open(")"); i++; }
+      else if (c === "`") open("`");
+      else f.word += c;
+      continue;
+    }
+    if (c === " " || c === "\t") endWord();
+    else if (c === "\n") {
+      endCommand();
+      for (const h of heredocs) {
+        let body = "", at = i + 1;
+        while (at <= text.length) {
+          const end = text.indexOf("\n", at) < 0 ? text.length : text.indexOf("\n", at);
+          const line = text.slice(at, end);
+          at = end + 1;
+          if ((h.strip ? line.replace(/^\t+/, "") : line) === h.delimiter) break;
+          body += `${line}\n`;
+        }
+        h.command.stdin = body;
+        i = Math.min(at, text.length) - 1;
+      }
+      heredocs = [];
+    } else if (c === "\\") { if (next !== "\n") f.word = `${f.word ?? ""}${next ?? ""}`; i++; }
+    else if (c === "'" || (c === "$" && next === "'")) {
+      const from = c === "$" ? i + 2 : i + 1, end = text.indexOf("'", from);
+      if (end < 0) { unbalanced = true; f.word = `${f.word ?? ""}${text.slice(from)}`; break; }
+      f.word = `${f.word ?? ""}${text.slice(from, end)}`;
+      i = end;
+    } else if (c === '"') { f.word ??= ""; f.dq = true; }
+    else if (c === "$" && next === "(") { open(")"); i++; }
+    else if ((c === "<" || c === ">") && next === "(") { endWord(); open(")"); i++; }
+    else if (c === "`") { if (f.close === "`") close(); else open("`"); }
+    else if (c === "(") { endCommand(); f.parens++; }
+    else if (c === ")") { if (f.parens > 0) { f.parens--; endCommand(); } else if (f.close === ")") close(); else endCommand(); }
+    else if (c === ";" || c === "|") endCommand();
+    else if (c === "&") { if (next === ">" || text[i - 1] === ">" || text[i - 1] === "<") endWord(); else endCommand(); }
+    else if (c === "<") {
+      endWord();
+      if (next === "<" && text[i + 2] === "<") { expect = "stdin"; i += 2; }
+      else if (next === "<") { strip = text[i + 2] === "-"; expect = "delimiter"; i += strip ? 2 : 1; }
+      else expect = "from";
+    } else if (c === ">") { endWord(); if (next === ">") i++; expect = "to"; }
+    else if (c === "#" && f.word === null) { const end = text.indexOf("\n", i); i = (end < 0 ? text.length : end) - 1; }
+    else f.word = `${f.word ?? ""}${c}`;
+  }
+  if (f.dq || stack.length > 0) unbalanced = true;
+  endCommand();
+  while (stack.length > 0) close();
+  return { commands, unbalanced };
+}
+
+/** The GitLab host as an address: a URL, `git@host:path`, `user@host` or the bare host, in any letter case, possibly after `--option=`. Anchored, with no nested quantifier a long word can make slow. */
+const GITLAB_ADDRESS = /^(?:-[\w-]*=)?(?:[a-z][\w+.-]*:\/\/)?(?:[^\s/@]*@)?(?:[\w-]+\.)*gitlab\.com(?::\d*)?(?:[/:?#]|$)/i;
+/** What a command names when its text is all there is to go on (see gitlabReads()): glab, the host, or git beside a remote subcommand. Each test is linear. */
+const namesGitLab = (text: string): boolean => /\bglab\b|gitlab\.com/i.test(text) || (/\bgit\b/.test(text) && /\b(?:fetch|pull|push|ls-remote|clone|fetch-pack|send-pack|request-pull)\b/.test(text));
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+const INTERPRETERS = new Set(["node", "python", "python3", "perl", "ruby", "tsx", "bun", "deno", "osascript"]);
+const NETWORK_CLIENTS = new Set(["curl", "wget", "ssh", "scp", "sftp", "rsync", "http", "https", "xh", "nc", "ncat", "telnet", "openssl"]);
+/** Programs that run a command given in their words in a form this parser does not follow (a container, another host, a sandbox): their words decide. */
+const RUNNERS = new Set(["docker", "podman", "ssh", "parallel", "flock", "script", "sandbox-exec", "arch", "chroot", "unshare", "su", "runuser", "doas", "firejail"]);
+/** Bash's own network redirect, `/dev/tcp/<host>/<port>`. */
+const DEV_TCP_GITLAB = /^\/dev\/(?:tcp|udp)\/(?:[\w-]+\.)*gitlab\.com\//i;
+const REMOTE_GIT = new Set(["fetch", "pull", "push", "ls-remote", "clone", "fetch-pack", "send-pack", "request-pull"]);
+const KEYWORDS = new Set(["{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "for", "in", "case", "esac", "select", "function"]);
+/** Programs that run the rest of their words as a command, with their options that take a value. */
+const WRAPPERS: Record<string, Set<string>> = {
+  env: new Set(["-u", "--unset", "-C", "--chdir"]), sudo: new Set(["-u", "-g", "-C", "-h", "-p", "-U", "-D", "-R", "-T"]), xargs: new Set(["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"]),
+  timeout: new Set(["-s", "--signal", "-k", "--kill-after"]), nice: new Set(["-n"]), exec: new Set(["-a"]), nohup: new Set(), command: new Set(), builtin: new Set(), time: new Set(), stdbuf: new Set(), npx: new Set(["-p", "--package"]), caffeinate: new Set(["-t", "-w"]),
+};
+const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"]);
+const MAX_DEPTH = 4;
+const basename = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+/** Index of the first word that is not an option, skipping each option's value when it takes one. */
+function afterOptions(words: string[], from: number, withValue: Set<string>): number {
+  let j = from;
+  while (j < words.length && words[j]!.startsWith("-") && words[j] !== "-") {
+    if (words[j] === "--") return j + 1;
+    j += withValue.has(words[j]!) ? 2 : 1;
+  }
+  return j;
+}
+
+/** Whether `text`, run by Bash, starts a command that reads GitLab. `files` holds what earlier commands of the run wrote, by base name. */
+function reachesGitLab(text: string, files: Map<string, string>, depth = 0): boolean {
+  if (depth > MAX_DEPTH) return namesGitLab(text);
+  const { commands, unbalanced } = shellCommands(text);
+  if (unbalanced) return namesGitLab(text);
+  return commands.some((c) => commandReachesGitLab(c, text, files, depth));
+}
+
+function commandReachesGitLab(command: ShellCommand, whole: string, files: Map<string, string>, depth: number): boolean {
+  const w = command.words;
+  if ((command.to !== undefined && DEV_TCP_GITLAB.test(command.to)) || (command.from !== undefined && DEV_TCP_GITLAB.test(command.from))) return true;
+  const script = (path: string | undefined, asShell: boolean): boolean => {
+    const body = path === undefined ? undefined : files.get(basename(path));
+    if (body === undefined) return false;
+    return asShell || /^#!.*\b(?:sh|bash|zsh|dash|ksh)\b/.test(body) ? reachesGitLab(body, files, depth + 1) : namesGitLab(body);
+  };
+  for (let i = 0; i < w.length;) {
+    const word = w[i]!;
+    if (KEYWORDS.has(word) || /^[A-Za-z_]\w*=/.test(word)) { i++; continue; }
+    // A program named by a variable or a substitution: what it runs is not in the text, so the whole line's text decides.
+    if (word.includes("$")) return namesGitLab(whole);
+    const program = basename(word);
+    if (program === "glab") return true;
+    if (program === "pnpm" && (w[i + 1] === "exec" || w[i + 1] === "dlx")) { i += 2; continue; }
+    if (program in WRAPPERS) {
+      if (program === "command" && w.slice(i + 1).some((a) => a === "-v" || a === "-V")) return false;
+      const split = program === "env" ? w.slice(i + 1).findIndex((a) => a === "-S" || a.startsWith("--split-string")) : -1;
+      if (split >= 0) { const a = w[i + 1 + split]!; return reachesGitLab(a.includes("=") ? a.slice(a.indexOf("=") + 1) : (w[i + 2 + split] ?? ""), files, depth + 1); }
+      i = afterOptions(w, i + 1, WRAPPERS[program]!) + (program === "timeout" ? 1 : 0);
+      continue;
+    }
+    const args = w.slice(i + 1);
+    if (program === "eval") return reachesGitLab(args.join(" "), files, depth + 1);
+    if (program === "watch") return reachesGitLab(args.slice(afterOptions(args, 0, new Set(["-n", "--interval"]))).join(" "), files, depth + 1);
+    if (SHELLS.has(program)) {
+      const c = args.findIndex((a) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a));
+      if (c >= 0) return reachesGitLab(args[c + 1] ?? "", files, depth + 1);
+      const file = args[afterOptions(args, 0, new Set(["-o", "-O", "+o", "+O"]))];
+      if (file !== undefined) return script(file, true);
+      if (command.stdin !== undefined) return reachesGitLab(command.stdin, files, depth + 1);
+      // A shell fed by a pipe or by a file this run did not write runs text that is not here: the line's text decides.
+      return command.from !== undefined && files.has(basename(command.from)) ? script(command.from, true) : namesGitLab(whole);
+    }
+    if (INTERPRETERS.has(program)) {
+      const e = args.findIndex((a) => /^(?:-e|--eval|-p|--print|-c|-[a-z]*e)$/.test(a));
+      if (e >= 0) return namesGitLab(args[e + 1] ?? "");
+      const rest = args.slice(afterOptions(args, 0, new Set(["-r", "--require", "--import", "--loader", "-m"])));
+      const file = program === "deno" || program === "bun" ? rest.find((a, k) => k > 0 || a !== "run") : rest[0];
+      if (file !== undefined && file !== "-") return script(file, false);
+      if (command.stdin !== undefined) return namesGitLab(command.stdin);
+      return command.from !== undefined && files.has(basename(command.from)) ? script(command.from, false) : namesGitLab(whole);
+    }
+    if (program === "git") {
+      const s = afterOptions(args, 0, GIT_OPTIONS_WITH_VALUE);
+      // A `-c alias.<name>=!<command>` defines a shell alias the subcommand may run: its text decides.
+      if (args.slice(0, s).some((a) => /^alias\.[^=]*=!/i.test(a))) return namesGitLab(whole);
+      const sub = args[s], rest = args.slice(s + 1), first = rest[afterOptions(rest, 0, new Set())];
+      if (sub !== undefined && REMOTE_GIT.has(sub)) return true;
+      if (sub === "remote") return first === "update" || first === "show" || first === "prune" || first === "set-head";
+      if (sub === "submodule" && first === "foreach") return reachesGitLab(rest.slice(rest.indexOf("foreach") + 1).filter((a) => !a.startsWith("--")).join(" "), files, depth + 1);
+      if (sub === "submodule") return first === "update";
+      return sub === "archive" && rest.some((a) => a.startsWith("--remote"));
+    }
+    if (NETWORK_CLIENTS.has(program) && args.some((a) => GITLAB_ADDRESS.test(a))) return true;
+    if (RUNNERS.has(program)) return namesGitLab(args.join(" "));
+    if (NETWORK_CLIENTS.has(program)) return false;
+    if (program === "find") {
+      const exec = args.findIndex((a) => /^-(?:exec|execdir|ok|okdir)$/.test(a));
+      if (exec < 0) return false;
+      const end = args.findIndex((a, k) => k > exec && (a === ";" || a === "+"));
+      return commandReachesGitLab({ words: args.slice(exec + 1, end < 0 ? undefined : end) }, whole, files, depth + 1);
+    }
+    if (files.has(program)) return script(word, false);
+    // A program that writes a file a later command may run: its content is kept by base name.
+    const written = program === "cat" || program === "tee" ? command.stdin : program === "echo" || program === "printf" ? args.join(" ") : undefined;
+    const targets = program === "tee" ? args.filter((a) => !a.startsWith("-")) : [command.to];
+    if (written !== undefined) for (const t of targets) if (t !== undefined) files.set(basename(t), written);
+    return false;
+  }
+  return false;
+}
+
+/**
+ * The GitLab reads the reviewer attempted, whether or not they succeeded, one entry per tool call: a Bash command that
+ * starts a program reaching GitLab, and a WebFetch of the GitLab host. A run whose brief closes GitLab is scored with
+ * this list, so a catch that came through a lookup is visible beside it (GitLab #2004). Each entry is the reviewer's
+ * own text, which can carry a GitLab token it brought, and it is printed and written to the score files: it is
+ * shape-redacted (redactSecrets) here, so --rescore gives what the run gave (review 276-S1-1).
+ *
+ * What a command runs decides, not the words in it (review 276-R2-1, 276-S2-1): `grep glab`, `git grep gitlab.com`,
+ * `git diff -- src/glab.ts` and a quoted `'git fetch'` read only the checkout. shellCommands() splits the line, and
+ * a command is a read when it redirects to or from Bash's `/dev/tcp/<GitLab host>/…`, or when its program, after
+ * `NAME=value` words, keywords, a path prefix and wrappers (env, sudo, xargs, timeout, nice, exec, nohup, command,
+ * time, stdbuf, npx, caffeinate, pnpm exec/dlx), is: `glab`; a network client (curl, wget, ssh, scp, sftp, rsync,
+ * httpie, xh, nc, ncat, telnet, openssl) given the GitLab host as an address; git with a subcommand that contacts a
+ * remote (fetch, pull, push, ls-remote, clone, fetch-pack, send-pack, request-pull, remote update/show/prune/set-head,
+ * submodule update, archive --remote), after options whose values may be quoted and hold spaces; or one of those
+ * started through `bash -c`, `sh -c`, `eval`, `env -S`, `watch`, `find -exec`, `git submodule foreach`, a heredoc or
+ * here-string fed to a shell, or a script file this run wrote earlier (by a heredoc, echo or printf redirect, tee, or
+ * the Write tool) and then runs. The checkout's `origin` is GitLab and git's credential helper answers there (see
+ * replayEnv), so any remote git call counts.
+ *
+ * Listed on doubt, because a missed read is invisible in the score while a false one is printed beside it for a
+ * person to judge: when the line's quoting or substitutions do not close, nesting passes four levels, the program is a
+ * variable or a substitution, a `git -c alias.X=!…` alias is defined, an interpreter runs inline code (`node -e`,
+ * `python -c`, `osascript -e` and the like) or a file this run wrote, a runner starts a command elsewhere (docker,
+ * podman, ssh to another host, parallel, flock, script, sandbox-exec, arch, chroot, unshare, su, runuser, doas,
+ * firejail), or a shell or interpreter reads its program from a pipe or from a
+ * redirected file this run did not write, the text alone decides: glab, the host, or git beside a remote subcommand.
+ * Not seen: a script file named on the command line that this run did not write in the transcript (one in the
+ * checkout, or one changed by Edit), and a host given only as an IP address.
  */
 export function gitlabReads(stream: string): string[] {
   const reads: string[] = [];
+  const files = new Map<string, string>();
   for (const line of stream.split("\n")) {
     if (!line.startsWith("{")) continue;
     let event: { type?: unknown; message?: { content?: unknown } };
     try { event = JSON.parse(line) as typeof event; } catch { continue; }
     if (event.type !== "assistant" || !Array.isArray(event.message?.content)) continue;
-    for (const part of event.message.content as { type?: unknown; name?: unknown; input?: { command?: unknown; url?: unknown } }[]) {
+    for (const part of event.message.content as { type?: unknown; name?: unknown; input?: { command?: unknown; url?: unknown; file_path?: unknown; content?: unknown } }[]) {
       if (part?.type !== "tool_use") continue;
-      const command = part.input?.command, url = part.input?.url;
-      const read = part.name === "Bash" && typeof command === "string" && (GITLAB.test(command) || REMOTE_GIT.test(command)) ? command : part.name === "WebFetch" && typeof url === "string" && GITLAB.test(url) ? `WebFetch ${url}` : undefined;
+      const { command, url, file_path: path, content } = part.input ?? {};
+      if (part.name === "Write" && typeof path === "string" && typeof content === "string") files.set(basename(path), content);
+      const read = part.name === "Bash" && typeof command === "string" && reachesGitLab(command, files) ? command : part.name === "WebFetch" && typeof url === "string" && GITLAB_ADDRESS.test(url) ? `WebFetch ${url}` : undefined;
       if (read !== undefined) reads.push(redactSecrets(read).slice(0, 200));
     }
   }
