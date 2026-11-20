@@ -1,4 +1,4 @@
 {
   "ceilingKilobytes": 1843200,
-  "measured": "MEASURED 2026-11-20 on the primary tree at main 8fdd83516: tsc --noEmit --extendedDiagnostics reports Memory used 1.70-1.74 million K at limits 2400, 3072 and 4096 MB. The ceiling is 75% of the 2400 MB heap limit in package.json. Raising it is the operator's decision (GitLab #2053)."
+  "measured": "MEASURED 2026-11-20 on the primary tree at main 8fdd83516: tsc --noEmit --extendedDiagnostics reports Memory used 1.70-1.74 million K at limits 2400, 3072 and 4096 MB. K is tsc's unit of 1000 bytes (it prints Math.round(heapUsed / 1e3)), not KiB. The ceiling is 73.2% of the 2400 MiB heap limit in package.json counted in that unit; 25% headroom would allow up to 1,887,436 K. The figure is V8's heapUsed at the end of the run across all heap spaces, not the peak of the old space that --max-old-space-size bounds. Raising it is the operator's decision (GitLab #2053)."
 }

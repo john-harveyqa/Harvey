@@ -9,18 +9,19 @@
 // instead of a random crash. It reads the first run's figure; it never typechecks again.
 
 export interface TypecheckMemoryBaseline {
-  /** Highest `Memory used` figure, in KiB, the typecheck may report before this check fails. */
+  /** Highest `Memory used` figure, in tsc's K (1000 bytes, not KiB), the typecheck may report before this check fails. */
   ceilingKilobytes: number;
   /** What the ceiling was set from. A recorded number is a claim about the past. */
   measured: string;
 }
 
+// tsc prints heapUsed / 1000 as "K" (_tsc.js: Math.round(value / 1e3) + "K"); the heap limit is in MiB.
 const MIN_HEADROOM_FRACTION = 0.25;
 
 const MEMORY_USED = /^Memory used:\s+(\d+)K\s*$/m;
 const HEAP_LIMIT = /--max-old-space-size=(\d+)\b/;
 
-/** The `Memory used` figure (KiB) from `tsc --extendedDiagnostics` output, or null when absent. */
+/** The `Memory used` figure (tsc's K, 1000 bytes) from `tsc --extendedDiagnostics` output, or null when absent. */
 export function parseMemoryUsedKilobytes(diagnostics: string): number | null {
   const match = MEMORY_USED.exec(diagnostics);
   return match ? Number(match[1]) : null;
@@ -46,9 +47,9 @@ export function judgeTypecheckMemory(input: { diagnostics: string | null; typech
   if (limitMb === null) {
     messages.push('The "typecheck" script in package.json states no --max-old-space-size, so the heap limit depends on the machine again (GitLab #2053). Restore the explicit limit.');
   } else {
-    const allowedKb = Math.floor(limitMb * 1024 * (1 - MIN_HEADROOM_FRACTION));
+    const allowedKb = Math.floor((limitMb * 1048576 * (1 - MIN_HEADROOM_FRACTION)) / 1000);
     if (baseline.ceilingKilobytes > allowedKb) {
-      messages.push(`typecheck-memory.baseline.json allows ${baseline.ceilingKilobytes}K, which leaves less than ${MIN_HEADROOM_FRACTION * 100}% headroom under the ${limitMb} MB heap limit (at most ${allowedKb}K allowed). Lower the ceiling or raise the limit; the operator decides.`);
+      messages.push(`typecheck-memory.baseline.json allows ${baseline.ceilingKilobytes}K, which leaves less than ${MIN_HEADROOM_FRACTION * 100}% headroom under the ${limitMb} MB heap limit (at most ${allowedKb}K allowed, in tsc's unit of 1000 bytes). Lower the ceiling or raise the limit; the operator decides.`);
     }
   }
 

@@ -28,7 +28,13 @@ try {
   process.exit(2);
 }
 
-const diagnostics = existsSync(diagnosticsPath) ? readFileSync(diagnosticsPath, "utf8") : null;
+let diagnostics: string | null = null;
+try {
+  if (existsSync(diagnosticsPath)) diagnostics = readFileSync(diagnosticsPath, "utf8");
+} catch (error) {
+  console.error(`typecheck-memory: cannot read ${diagnosticsPath}: ${(error as Error).message}`);
+  process.exit(2);
+}
 const verdict = judgeTypecheckMemory({ diagnostics, typecheckScript, baseline });
 
 if (verdict.ok) {

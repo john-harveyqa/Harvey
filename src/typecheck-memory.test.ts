@@ -46,6 +46,15 @@ describe("typecheck memory verdict", () => {
     expect(verdict.messages.join("\n")).toContain("states no --max-old-space-size");
   });
 
+  it("counts the headroom in tsc's K of 1000 bytes: 1,887,436 passes under a 2400 MiB limit, 1,887,437 fails", () => {
+    const at = (ceilingKilobytes: number) => judgeTypecheckMemory({ diagnostics: diagnostics(1_000_000), typecheckScript: SCRIPT, baseline: { ...baseline, ceilingKilobytes } });
+    expect(at(1_880_000)).toEqual({ ok: true, messages: [] });
+    expect(at(1_887_436).ok).toBe(true);
+    const over = at(1_887_437);
+    expect(over.ok).toBe(false);
+    expect(over.messages.join("\n")).toContain("at most 1887436K allowed");
+  });
+
   it("fails when the ceiling leaves under 25% headroom", () => {
     const verdict = judgeTypecheckMemory({ diagnostics: diagnostics(1_000_000), typecheckScript: SCRIPT, baseline: { ...baseline, ceilingKilobytes: 1_900_000 } });
     expect(verdict.ok).toBe(false);
@@ -93,6 +102,13 @@ describe("validate-typecheck-memory, through the real CLI", () => {
     const result = await run(files(null, 1_800_000));
     expect(result.status).toBe(1);
     expect(result.output).toContain('No "Memory used" line');
+  });
+
+  it("exits 2, not a raw stack, when the diagnostics path is unreadable", async () => {
+    const [, , ...rest] = files(1_700_000, 1_800_000);
+    const result = await run(["--diagnostics", dir, ...rest]);
+    expect(result.status).toBe(2);
+    expect(result.output).toContain("typecheck-memory: cannot read");
   });
 
   it("holds the repository's own recorded files to the same rule", () => {
