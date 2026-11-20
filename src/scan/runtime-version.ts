@@ -29,7 +29,7 @@ type Version = readonly [number, number, number];
 // older than that or drifts from the vendors' release feeds; and the merge-request-only
 // light:runtime-freshness job blocks only a merge request that touches this table or its check.
 // Refreshing it means re-reading the primary sources below, not bumping the date.
-export const RUNTIME_TABLE_AS_OF = "2026-11-18";
+export const RUNTIME_TABLE_AS_OF = "2026-11-19";
 
 interface SupportedLine {
   line: string;
@@ -72,11 +72,23 @@ export interface RuntimeTable {
 }
 
 // Every row below was read from its primary source on the dates stated:
-//   PHP  — CVE records cveawg.mitre.org/api/cve/CVE-2026-109618 and -109619 (CNA: PHP Group, CVSS
-//          v4 9.2 CRITICAL, affected 8.2.* < 8.2.35, 8.3.* < 8.3.36, 8.4.* < 8.4.27, 8.5.* < 8.5.12);
-//          the php-src GitHub advisories each states as "< 8.2.35" with no lower bound; releases
-//          8.5.12/8.4.27/8.3.36/8.2.35 dated 21 Oct 2026 in php.net/releases; supported branches and
-//          security-support end dates from php.net/supported-versions.php (8.2–8.5 only).
+//   PHP  — 2026-10-22: CVE records cveawg.mitre.org/api/cve/CVE-2026-109618 and -109619 (CNA: PHP
+//          Group, CVSS v4 9.2 CRITICAL, affected 8.2.* < 8.2.35, 8.3.* < 8.3.36, 8.4.* < 8.4.27,
+//          8.5.* < 8.5.12); the php-src GitHub advisories each states as "< 8.2.35" with no lower
+//          bound; releases 8.5.12/8.4.27/8.3.36/8.2.35 dated 21 Oct 2026 in php.net/releases.
+//          2026-11-19: php.net/ChangeLog-8.php, the 19 Nov 2026 entries for 8.5.13, 8.4.28, 8.3.37 and
+//          8.2.36 (seventeen GHSA/CVE ids, each under the extension it fixed), and for each of the
+//          seventeen cveawg.mitre.org/api/cve/CVE-2026-<id> (CNA: PHP Group), whose affected ranges
+//          give the lines below and whose CVSS v4 scores give the severities. A CVE a record lists on
+//          a line is on that line only because the record says so: CVE-2026-129182, -129438 and
+//          -129474 are 8.5 only, -129501 is 8.4 and 8.5, -129481 is 8.3 to 8.5. Those records open
+//          some ranges mid-line (CVE-2026-127960 at 8.2.28, 8.3.18 and 8.4.5; CVE-2026-129291 at
+//          8.2.7) and a pin below such a start is still told of it, because an advisory here carries
+//          only the release that fixes it (GitLab #2033). The 8.5.13 entry also names CVE-2026-48841, a
+//          uriparser CVE with an "Upgrade to uriparser 1.0.3" note: cveawg.mitre.org answers 404 for it, so
+//          it is not read and not in the table. Security-support end dates for 8.2 to 8.6 from
+//          php.net/supported-versions.php and https://www.php.net/releases/branches.php (8.6: initial
+//          release 2026-11-19, active support 2028-12-31, security support 2030-12-31).
 //   Node — 2026-10-22: nodejs.org/en/blog/vulnerability/october-2026-security-releases (fixed 22.23.4,
 //          24.22.1, 26.12.1; per-CVE affected lines and severities as listed there).
 //          2026-11-18: nodejs.org/en/blog/vulnerability/november-2026-security-releases (fixed 22.23.5,
@@ -84,35 +96,55 @@ export interface RuntimeTable {
 //          there; the release dates, 2026-11-11 for 22.x and 2026-11-10 for 24.x and 26.x, from
 //          nodejs.org/dist/index.json). Release-line end dates from github.com/nodejs/Release
 //          schedule.json.
-//   The PHP rows were not re-read in full on 2026-11-18: php.net's release feeds (the only part the
-//   daily check compares) showed no newer security release or branch change that day, and the PHP CVE
-//   records above were not re-fetched.
 const NODE_OCTOBER_2026 = "https://nodejs.org/en/blog/vulnerability/october-2026-security-releases";
 const NODE_NOVEMBER_2026 = "https://nodejs.org/en/blog/vulnerability/november-2026-security-releases";
 const NODE_OCTOBER_FIXED = { "22": "22.23.4", "24": "24.22.1", "26": "26.12.1" } as const;
 const NODE_NOVEMBER_FIXED = { "22": "22.23.5", "24": "24.22.3", "26": "26.13.1" } as const;
-const PHP_FIXED = { "8.2": "8.2.35", "8.3": "8.3.36", "8.4": "8.4.27", "8.5": "8.5.12" } as const;
+const PHP_OCTOBER_FIXED = { "8.2": "8.2.35", "8.3": "8.3.36", "8.4": "8.4.27", "8.5": "8.5.12" } as const;
+const PHP_NOVEMBER_FIXED = { "8.2": "8.2.36", "8.3": "8.3.37", "8.4": "8.4.28", "8.5": "8.5.13" } as const;
+const GHSA = "https://github.com/php/php-src/security/advisories/";
 
 export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
   php: {
     label: "PHP",
-    ceiling: "8.6.0",
+    // PHP 8.6 (released 2026-11-19, no security release yet) carries its first release, 8.6.0, as `fixed`: no advisory
+    // affects it, so none can name a newer fix (GitLab #2032). The tiling check below and compare() in
+    // runtime-feeds.ts accept that shape only for a line's first release.
+    ceiling: "8.7.0",
     supported: [
-      { line: "8.2", floor: "8.2.0", ceiling: "8.3.0", fixed: "8.2.35", supportEnds: "2026-12-31" },
-      { line: "8.3", floor: "8.3.0", ceiling: "8.4.0", fixed: "8.3.36", supportEnds: "2027-12-31" },
-      { line: "8.4", floor: "8.4.0", ceiling: "8.5.0", fixed: "8.4.27", supportEnds: "2028-12-31" },
-      { line: "8.5", floor: "8.5.0", ceiling: "8.6.0", fixed: "8.5.12", supportEnds: "2029-12-31" },
+      { line: "8.2", floor: "8.2.0", ceiling: "8.3.0", fixed: "8.2.36", supportEnds: "2026-12-31" },
+      { line: "8.3", floor: "8.3.0", ceiling: "8.4.0", fixed: "8.3.37", supportEnds: "2027-12-31" },
+      { line: "8.4", floor: "8.4.0", ceiling: "8.5.0", fixed: "8.4.28", supportEnds: "2028-12-31" },
+      { line: "8.5", floor: "8.5.0", ceiling: "8.6.0", fixed: "8.5.13", supportEnds: "2029-12-31" },
+      { line: "8.6", floor: "8.6.0", ceiling: "8.7.0", fixed: "8.6.0", supportEnds: "2030-12-31" },
     ],
     eol: [{ label: "PHP 8.1 and older", floor: "0.0.0", ceiling: "8.2.0" }],
     advisories: [
-      { id: "CVE-2026-109618", severity: "critical, CVSS v4 9.2", url: "https://github.com/php/php-src/security/advisories/GHSA-w8hw-w9fx-j79w", lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_FIXED },
-      { id: "CVE-2026-109619", severity: "critical, CVSS v4 9.2", url: "https://github.com/php/php-src/security/advisories/GHSA-6wmf-4rv5-p3rp", lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_FIXED },
+      { id: "CVE-2026-109618", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-w8hw-w9fx-j79w`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_OCTOBER_FIXED },
+      { id: "CVE-2026-109619", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-6wmf-4rv5-p3rp`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_OCTOBER_FIXED },
+      { id: "CVE-2026-115560", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-658j-r8rw-q6mx`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-126714", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-fm2m-fjf5-v3cp`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-129182", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-2fjv-p558-g82m`, lines: ["8.5"], fixedIn: { "8.5": "8.5.13" } },
+      { id: "CVE-2026-129289", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-qc49-hpvq-g2w6`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-129474", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-8mjj-2r7p-4hg2`, lines: ["8.5"], fixedIn: { "8.5": "8.5.13" } },
+      { id: "CVE-2026-129481", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-g3vh-838c-65v7`, lines: ["8.3", "8.4", "8.5"], fixedIn: { "8.3": "8.3.37", "8.4": "8.4.28", "8.5": "8.5.13" } },
+      { id: "CVE-2026-129496", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-gr4f-wgx5-jpfv`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-127960", severity: "high, CVSS v4 8.7", url: `${GHSA}GHSA-mmf9-xm3v-hg2x`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-128064", severity: "high, CVSS v4 8.2", url: `${GHSA}GHSA-f6gg-rchx-xw8j`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-128090", severity: "high, CVSS v4 7.7", url: `${GHSA}GHSA-68fq-fh7h-f8gr`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-129291", severity: "high, CVSS v4 8.8", url: `${GHSA}GHSA-jm4m-qfqx-967m`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-129538", severity: "medium, CVSS v4 6.9", url: `${GHSA}GHSA-5j3f-64r7-f564`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-15353", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-q23r-hr55-xmpg`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-129438", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-mg3p-mxj9-g2mm`, lines: ["8.5"], fixedIn: { "8.5": "8.5.13" } },
+      { id: "CVE-2026-129501", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-x8r7-mg3g-74hg`, lines: ["8.4", "8.5"], fixedIn: { "8.4": "8.4.28", "8.5": "8.5.13" } },
+      { id: "CVE-2026-129506", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-4646-p932-gw34`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-129292", severity: "medium, CVSS v4 5.3", url: `${GHSA}GHSA-3mg3-cr28-46gc`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
     ],
-    release: "the PHP 8.5.12 / 8.4.27 / 8.3.36 / 8.2.35 security releases of 2026-10-21",
+    release: "the PHP 8.5.13 / 8.4.28 / 8.3.37 / 8.2.36 security releases of 2026-11-19 (which include the 8.5.12 / 8.4.27 / 8.3.36 / 8.2.35 security releases of 2026-10-21)",
     supportSource: "https://www.php.net/supported-versions.php",
     cveSeverity: "Critical",
     eolSeverity: "High",
-    impact: "Two unauthenticated remote-code-execution flaws in the PHP interpreter itself (\"PHP2Shell\"): CVE-2026-109618 corrupts request memory through out-of-memory handling, and CVE-2026-109619 reuses stale per-worker global state across requests. Both are rated critical (CVSS v4 9.2) by the PHP CNA, and no lockfile scan can see them.",
+    impact: "Unauthenticated remote-code-execution flaws in the PHP interpreter itself (\"PHP2Shell\"): CVE-2026-109618 corrupts request memory through out-of-memory handling, and CVE-2026-109619 reuses stale per-worker global state across requests. Both are rated critical (CVSS v4 9.2) by the PHP CNA, and no lockfile scan can see them. The 2026-11-19 releases fix further flaws in the interpreter and its bundled extensions, some rated critical (CVSS v4 9.2), among them use-after-free flaws in the timezone cache, in magic-method backtraces and in session shutdown, session flaws that can lead to remote code execution, and PHP-FPM request smuggling.",
     fixNote: "Rebuild and redeploy any image built from a floating tag (php:8.x) so it picks up the fixed release.",
   },
   node: {
@@ -161,14 +193,14 @@ export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
     supportSource: "https://github.com/nodejs/Release/blob/main/schedule.json",
     cveSeverity: "High",
     eolSeverity: "High",
-    impact: "The Node.js October and November 2026 security releases fix CVEs in the runtime itself, the highest rated high: among them CVE-2026-111497 (a Brotli decoder out-of-bounds write that permits remote code execution), two TLS certificate hostname-verification bypasses, and, in November, unauthenticated remote crashes of HTTP/2 and TLS servers, a TLS 1.2 renegotiation bypass of client-certificate authentication, and two flaws that copy freed server memory to a peer. The Node.js project states that end-of-life lines are always affected when a security release occurs.",
+    impact: "The Node.js October and November 2026 security releases fix CVEs in the runtime itself, the highest rated high: among them CVE-2026-111497 (a Brotli decoder out-of-bounds write that permits remote code execution), TLS certificate hostname-verification bypasses, and, in November, unauthenticated remote crashes of HTTP/2 and TLS servers, a TLS 1.2 renegotiation bypass of client-certificate authentication, and flaws that copy freed server memory to a peer. The Node.js project states that end-of-life lines are always affected when a security release occurs.",
     fixNote: "Rebuild any user-land startup snapshot or single-executable application after upgrading (CVE-2026-106074 caches entropy into them), and redeploy images built from a floating tag (node:2x).",
   },
 };
 
-// Throws at import time unless each runtime's supported lines and EOL spans tile [0.0.0, ceiling)
-// exactly: a gap would let a pin in it pass as clean, an overlap would judge one version twice.
-for (const [runtime, table] of Object.entries(RUNTIME_TABLE)) {
+// Throws unless a runtime's supported lines and EOL spans tile [0.0.0, ceiling) exactly: a gap would let a pin in
+// it pass as clean, an overlap would judge one version twice. Run for every table at import time.
+export function assertTableTiles(runtime: string, table: Pick<RuntimeTable, "ceiling" | "supported" | "eol" | "advisories">): void {
   const spans = [...table.supported, ...table.eol].sort((a, b) => cmp(parseVersion(a.floor), parseVersion(b.floor)));
   let next = "0.0.0";
   for (const span of spans) {
@@ -179,11 +211,13 @@ for (const [runtime, table] of Object.entries(RUNTIME_TABLE)) {
   for (const line of table.supported) {
     if (!within(parseVersion(line.fixed), line.floor, line.ceiling)) throw new Error(`runtime table ${runtime}: ${line.line} fix ${line.fixed} is outside its line`);
     // A line's `fixed` is the newest fix any advisory on it names; otherwise a pin below `fixed` could match no advisory.
+    // A line no advisory affects yet (just launched) carries its first release instead: nothing is below it to judge.
     const named = table.advisories.flatMap((a) => (a.lines.includes(line.line) && a.fixedIn[line.line] ? [a.fixedIn[line.line]!] : []));
     const newest = named.sort((x, y) => cmp(parseVersion(y), parseVersion(x)))[0];
-    if (newest !== line.fixed) throw new Error(`runtime table ${runtime}: ${line.line} fix ${line.fixed} is not the newest fix its advisories name (${newest ?? "none"})`);
+    if (newest === undefined ? line.fixed !== line.floor : newest !== line.fixed) throw new Error(`runtime table ${runtime}: ${line.line} fix ${line.fixed} is not the newest fix its advisories name (${newest ?? "none"})`);
   }
 }
+for (const [runtime, table] of Object.entries(RUNTIME_TABLE)) assertTableTiles(runtime, table);
 
 // .nvmrc `lts/<codename>` aliases, from the codenames in nodejs/Release schedule.json. `lts/*` and
 // other moving aliases resolve to whatever is newest at install time, so they stay unassessed.
@@ -541,7 +575,7 @@ function eolFinding(runtime: Runtime, p: Pin, exact: Version | undefined, hits: 
     category: "Dependency CVE",
     taxonomy: "EOL runtime interpreter",
     location: locationOf(p),
-    evidence: `${subject(p, table.label, exact)} ${allowed}, a line that no longer receives security fixes (${table.supportSource}). It received no fix in ${table.release}; ${runtime === "php" ? `PHP's own advisories for ${table.advisories.map((a) => a.id).join(" and ")} state the affected range as < 8.2.35 with no lower bound (${table.advisories.map((a) => a.url).join(", ")})` : `the Node.js project states that end-of-life lines are always affected when a security release occurs (${NODE_OCTOBER_2026}, ${NODE_NOVEMBER_2026})`}.${exact ? "" : " A constraint, partial version or floating image tag admits a range; this shows the declared pin does not exclude an end-of-life version, not which version is deployed."} ${PROVENANCE}`,
+    evidence: `${subject(p, table.label, exact)} ${allowed}, a line that no longer receives security fixes (${table.supportSource}). It received no fix in ${table.release}; ${runtime === "php" ? `PHP's own CVE records for ${table.advisories.map((a) => a.id).join(", ")} name fixes only on 8.2 and newer, and most state the affected range with no lower bound (${table.advisories.map((a) => a.url).join(", ")})` : `the Node.js project states that end-of-life lines are always affected when a security release occurs (${NODE_OCTOBER_2026}, ${NODE_NOVEMBER_2026})`}.${exact ? "" : " A constraint, partial version or floating image tag admits a range; this shows the declared pin does not exclude an end-of-life version, not which version is deployed."} ${PROVENANCE}`,
     impact: `${table.impact} An end-of-life line receives none of these fixes, nor any future one.`,
     fix: `Move to a supported ${table.label} line at or above ${table.supported.filter((s) => s.supportEnds >= RUNTIME_TABLE_AS_OF).map((s) => s.fixed).join(" / ")} and raise the pin in ${p.file}. ${table.fixNote}`,
     precisionTier: exact ? "high" : "review",
