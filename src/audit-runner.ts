@@ -321,7 +321,7 @@ interface ModuleFailure {
   error: string;
 }
 
-interface AuditRunResult {
+export interface AuditRunResult {
   // Derived, not supplied: one row per module, each the outcome of that module's probe.
   recorded: ModuleCoverage[];
   failures: ModuleFailure[];

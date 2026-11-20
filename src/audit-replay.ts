@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule, type EngagementEnv } from "./audit-coverage.js";
 import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS } from "./audit-pass-artifact.js";
-import { runAudit, toOutcome, type ModuleRunner, type ProbeReport, type ProbeResult } from "./audit-runner.js";
+import { runAudit, toOutcome, type AuditRunResult, type ModuleRunner, type ProbeReport, type ProbeResult } from "./audit-runner.js";
 import type { ReportMeta, TestQuality } from "./findings.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -748,7 +748,7 @@ export async function replayAuditBundle(dir: string, target: string, options: Au
     },
   }));
   const env: EngagementEnv = { connected: false, dynamic: false, llm: false };
-  const result = await runAudit(runners, { targetDir: target, env, exists: existsSync, exec: async () => { throw new Error("Replay cannot execute commands"); } });
+  const result: AuditRunResult = await runAudit(runners, { targetDir: target, env, exists: existsSync, exec: async () => { throw new Error("Replay cannot execute commands"); } });
   if (original.builtBundleOwnership && original.builtBundleOwnership.ownerReceiptIds.some((id) => !current.some((receipt) => receipt.id === id))) throw new Error("Current replay does not select every retained built-bundle owner; select compatible original receipts in a recipe");
   reconcileReadinessBuiltBundleFindingsV1(builtBundle, result.findings, readiness);
   // runAudit preserves production order while namespacing and disambiguating IDs. Associate

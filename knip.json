@@ -1,6 +1,7 @@
 {
   "ignoreBinaries": [
     "tools/harvey-tsx",
+    "tools/typecheck-parts.sh",
     "glab",
     "gunzip"
   ],
