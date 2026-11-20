@@ -298,11 +298,7 @@ export const NOT_SCORED: readonly StructuralGate[] = [
   { id: "validate-supervised-declines", why: "structural — counts merged PR bodies that decline a supervised path with no relay artifact (#1545); a violation count over prose, not a recall or precision number" },
   { id: "validate-semantic-freshness", why: "staleness alarm — reports how old the recorded M1 semantic measurement is, not what it scored (#1270)" },
   { id: "validate-test-only-exports", why: "ratchet over exports whose only consumer is their own test" },
-  {
-    id: "validate-typecheck-memory",
-    why: "ratchet — compares the typecheck's own measured memory with a recorded ceiling, a figure in KiB and not a recall or precision score (GitLab #2053)",
-    verificationTest: "src/typecheck-memory.test.ts",
-  },
+  { id: "validate-typecheck-memory", why: "ratchet — compares the typecheck's own measured memory with a recorded ceiling, a figure in KiB and not a recall or precision score (GitLab #2053)" },
 ];
 
 /** Discovered `validate-*` CLI ids, excluding test files. */
