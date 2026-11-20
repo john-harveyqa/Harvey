@@ -1833,17 +1833,22 @@ describe("knownFalseAlarm (GitLab #2002)", () => {
     expect([m.negativesCleared, m.negativesTotal, m.ok, m.metrics.fp]).toEqual([0, 1, true, 1]);
   });
 
-  it("still fails the gate on any other high-tier finding on the entry", () => {
+  // 274-R1-1: the record excuses exactly ONE matching finding, so a second finding of the recorded
+  // taxonomy on the recorded line (another id, or the same id twice) fails like any other.
+  it("still fails the gate on any other high-tier finding on the entry, a second one matching the record included", () => {
     const { sessionTenant, alarm, recorded } = setup();
     const otherLine = finding({ location: "targets/calibration/src/owasp-mt/session-derived-tenant.ts:12", taxonomy: alarm.taxonomy, precisionTier: "high" });
     const otherTaxonomy = finding({ location: recorded.location, taxonomy: "Cross-site scripting", precisionTier: "high" });
-    for (const second of [otherLine, otherTaxonomy]) {
+    const sameLine = finding({ id: "AUTH-second-hit", location: recorded.location, taxonomy: alarm.taxonomy, precisionTier: "high" });
+    for (const second of [otherLine, otherTaxonomy, sameLine, recorded]) {
+      const label = `${second.id} ${second.location} ${second.taxonomy}`;
       const row = scoreEntry(sessionTenant, [recorded, second]);
-      expect(row.highFlagged, `${second.location} ${second.taxonomy}`).toBe(true);
-      expect(row.knownFalseAlarm).toBeUndefined();
-      expect(negativeGateFailures([row]).freeCount.map((r) => r.id)).toEqual([sessionTenant.id]);
-      expect(buildCoverageMatrix([recorded, second], [sessionTenant]).ok).toBe(false);
+      expect(row.highFlagged, label).toBe(true);
+      expect(row.knownFalseAlarm, label).toBeUndefined();
+      expect(negativeGateFailures([row]).freeCount.map((r) => r.id), label).toEqual([sessionTenant.id]);
+      expect(buildCoverageMatrix([recorded, second], [sessionTenant]).ok, label).toBe(false);
     }
+    expect(scoreEntry(sessionTenant, [recorded, sameLine]).detail).toContain("(2 findings match the record, which excuses exactly one)");
   });
 
   it("fails the gate when the recorded alarm stops firing (a stale record)", () => {

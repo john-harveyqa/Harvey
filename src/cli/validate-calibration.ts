@@ -13,9 +13,10 @@
 // Exit code: 1 (gate FAIL) if any benign NEGATIVE is flagged in the free count, or any planted
 // POSITIVE is not caught — at "high" for a high-expected row, at any tier for a review-expected one.
 // The one exception is a negative's operator-accepted KNOWN FALSE ALARM (GitLab #2002,
-// `knownFalseAlarm`): that single recorded finding is excused from the gate but not from the count
-// (the negatives-cleared figure drops by one), any other free-count finding on the same entry still
-// fails, and the record going stale (the finding no longer fires) fails too.
+// `knownFalseAlarm`): exactly one finding matching the record is excused from the gate but not from
+// the count (the negatives-cleared figure drops by one). Any other free-count finding on the same
+// entry still fails, a second finding matching the record fails as one, and the record going stale
+// (no finding matches it any more) fails too.
 // #1628 (2026-07-31) made the review half fatal: it used to print as a tracked non-fatal gap and
 // exit 0, so 223 of the 384 positives this gate scores could go dark without failing anything.
 // The tier for a gap we accept is `expectedTier: "none"`, which fails in the other direction when a

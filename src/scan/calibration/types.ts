@@ -115,8 +115,9 @@ export interface CorpusEntry {
   // target), with the ruling that accepted it and the issue whose fix would clear it. The row is
   // scored NOT cleared, so the negatives-cleared count drops by one and the row prints under KNOWN
   // FALSE ALARM; the precision metrics count it as the false positive it is. It is not a silencer in
-  // either direction: any OTHER relevant high-tier finding on the entry still fails the gate as a
-  // free-count false positive, and the recorded finding no longer firing fails it as a stale record
+  // either direction: it excuses exactly one matching finding, so any OTHER relevant high-tier
+  // finding on the entry, a second finding matching the record among them, still fails the gate as
+  // a free-count false positive, and no finding matching it any more fails it as a stale record
   // (the way an `expectedTier: "none"` row flips). The first and only use is the operator ruling of
   // 2026-11-19 (GitLab #2002, Option A) on N-OWASP-MT-SESSION-TENANT.
   knownFalseAlarm?: { taxonomy: string; location: string; ruling: string; clearedBy: string };

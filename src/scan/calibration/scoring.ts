@@ -143,18 +143,24 @@ export function scoreEntry(entry: CorpusEntry, findings: Finding[], scoredVenues
   return { id: entry.id, kind: entry.kind, cls: entry.cls, expectedTier: entry.expectedTier, caughtTier, highFlagged, reviewFlagged, pass, detail, ...noSev };
 }
 
-// GitLab #2002: a negative with ONE operator-accepted free-count false alarm. Only the finding that
-// matches the record exactly (taxonomy, and the location ending in its `file:line`) is excused, and
-// only from the gate, never from the count: the row is scored not cleared either way. `highFlagged`
-// here means an UNRECORDED high-tier finding, which the gate fails as a free-count false positive.
+// GitLab #2002: a negative with ONE operator-accepted free-count false alarm. The record excuses
+// exactly one finding that matches it (taxonomy, and the location ending in its `file:line`), and
+// only from the gate, never from the count: the row is scored not cleared either way. It is matched
+// by count, not by finding id, because the id carries a character offset that moves whenever the
+// fixture file is edited (274-R1-1). `highFlagged` here means an UNRECORDED high-tier finding: any
+// other high-tier finding, or a second one matching the record, which the gate fails as a free-count
+// false positive. No match at all is a stale record.
 function scoreKnownFalseAlarm(entry: CorpusEntry, alarm: NonNullable<CorpusEntry["knownFalseAlarm"]>, relevant: Finding[], accepted: ReadonlySet<string>, noSev: Pick<MatrixRow, "expectedSeverity" | "severityMismatch" | "notScored">): MatrixRow {
   const recorded = (f: Finding) => f.precisionTier === "high" && f.taxonomy === alarm.taxonomy && (f.location === alarm.location || f.location.endsWith(`/${alarm.location}`));
-  const firing = relevant.some(recorded);
-  const unrecordedHigh = relevant.filter((f) => f.precisionTier === "high" && !recorded(f));
+  const excused = relevant.findIndex(recorded);
+  const matching = relevant.filter(recorded).length;
+  const firing = excused >= 0;
+  const unrecordedHigh = relevant.filter((f, i) => f.precisionTier === "high" && i !== excused);
   const unexpectedReview = [...new Set(relevant.filter((f) => f.precisionTier === "review" && !accepted.has(f.taxonomy)).map((f) => f.taxonomy))];
   const highFlagged = unrecordedHigh.length > 0;
+  const beyond = matching > 1 ? ` (${matching} findings match the record, which excuses exactly one)` : "";
   const detail = highFlagged
-    ? `FALSE POSITIVE in the free count beyond the recorded known false alarm: ${unrecordedHigh.map((f) => `${f.taxonomy} @ ${f.location}`).join(", ")}`
+    ? `FALSE POSITIVE in the free count beyond the recorded known false alarm${beyond}: ${unrecordedHigh.map((f) => `${f.taxonomy} @ ${f.location}`).join(", ")}`
     : !firing
       ? `STALE KNOWN-FALSE-ALARM RECORD: ${alarm.taxonomy} at ${alarm.location} no longer fires. Remove the record from ${entry.id} so the row is scored as an ordinary negative again.`
       : unexpectedReview.length > 0

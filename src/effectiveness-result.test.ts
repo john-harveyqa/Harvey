@@ -107,28 +107,31 @@ describe("effectiveness result — the clean build (#1167)", () => {
     expect(m1.confusion.fp).toBe(1);
   });
 
+  // 274-R1-1: on another line, and on the recorded line itself (the record excuses exactly one).
   it("still reports a known-false-alarm negative as noisy when another free-count finding lands on it (GitLab #2002)", () => {
     const entry = CORPUS.find((e) => e.id === "N-OWASP-MT-SESSION-TENANT")!;
-    const second: Finding = {
-      id: "CONTROL-2002",
-      status: "Open",
-      category: "Security",
-      title: "planted second free-count hit (negative control)",
-      severity: "High",
-      confidence: "Confirmed",
-      precisionTier: "high",
-      taxonomy: entry.knownFalseAlarm!.taxonomy,
-      location: `${entry.location}:12`,
-      evidence: "synthetic",
-      impact: "n/a",
-      fix: "n/a",
-      value: 1,
-      ease: 1,
-      safety: 1,
-    };
-    const result = buildEffectivenessResult({ bindings, committedFindings: [...committed, second], now: NOW });
-    expect(result.ok).toBe(false);
-    expect(result.problems.some((p) => p.includes("noisy benign twin") && p.includes(entry.id)), result.problems.join("\n")).toBe(true);
+    for (const location of [`${entry.location}:12`, `${entry.location}:21`]) {
+      const second: Finding = {
+        id: "CONTROL-2002",
+        status: "Open",
+        category: "Security",
+        title: "planted second free-count hit (negative control)",
+        severity: "High",
+        confidence: "Confirmed",
+        precisionTier: "high",
+        taxonomy: entry.knownFalseAlarm!.taxonomy,
+        location,
+        evidence: "synthetic",
+        impact: "n/a",
+        fix: "n/a",
+        value: 1,
+        ease: 1,
+        safety: 1,
+      };
+      const result = buildEffectivenessResult({ bindings, committedFindings: [...committed, second], now: NOW });
+      expect(result.ok, location).toBe(false);
+      expect(result.problems.some((p) => p.includes("noisy benign twin") && p.includes(entry.id)), `${location}\n${result.problems.join("\n")}`).toBe(true);
+    }
   });
 
   // #1480: the venue is the .gitlab-ci.yml job itself. The note used to look the cadence's file up
