@@ -98,7 +98,7 @@ describe("review-replay --execute (the shipping spawn)", () => {
   it("closes GitLab to the child: its glab finds an empty config directory, and the brief says to make no GitLab read", () => {
     expect(childArgs).toContain("Make no GitLab read");
     expect(env.GLAB_CONFIG_DIR).toMatch(/\/glab$/);
-    expect(env.GLAB_CONFIG_DIR).not.toBe(process.env.GLAB_CONFIG_DIR);
+    expect(env.GLAB_CONFIG_DIR?.startsWith(join(tmpdir(), "harvey-review-replay-"))).toBe(true);
     expect(glabEntriesAtSpawn).toBe("0");
   });
 
