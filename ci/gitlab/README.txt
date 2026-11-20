@@ -174,6 +174,26 @@ disclosed. Reads are rows keyed by what they read (`<file>#env-read:<class>:<NAM
 `<file>#file-read:unresolved:<literal path>`), so a new env-var or file read in an existing file is a
 new row, and row identity carries no line number, so moving code re-gates nothing. On main a merge commit's rows were gated on the merge-request pipeline and are disclosed
 (the squash keeps only the MR title, so branch trailers do not reach main); a direct push is gated.
+
+Typecheck memory (GitLab #2053, #2061). `pnpm verify` starts with `pnpm typecheck:measured`, which
+runs tools/typecheck-parts.sh: one tsc process per tsconfig.part-<name>.json in the repository root,
+one after another and never side by side, each under the heap limit the script states
+(--max-old-space-size, in MiB). `source` checks every file under src/ that is not a *.test.* file and
+writes declaration files to .harvey-verify/typecheck-parts/; `tests-top` (src/*.test.*) and
+`tests-nested` (src/*/**/*.test.*) read those declarations in place of the source they import
+(TypeScript project references), so no process loads the whole project. The declarations are
+deleted when the run ends. Each part's `tsc --extendedDiagnostics` output is saved to
+.harvey-verify/typecheck-diagnostics/<part>.txt and uploaded with this job's artifacts.
+`pnpm validate:typecheck-memory` then fails when any part's `Memory used` figure (V8's heapUsed at the
+end of that part's run, in tsc's K of 1000 bytes) is above ceilingKilobytes in
+typecheck-memory.baseline.json, when any part has no figure, or when the ceiling leaves less than 25%
+of the heap limit free, and prints every part's figure and the largest on one line. light:verify runs
+one job at a time with 3g, so the budget is the largest part's peak, not the sum of the parts:
+MEASURED 2026-11-20 locally, the largest part (`source`) reported up to 919,252K and peaked at about
+1.17 GB resident, against 1.72-1.79 million K for the single program it replaced. Raising the
+ceiling or the heap limit is the operator's decision; a part that approaches the ceiling is split
+further.
+
 Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debian jq
 and python3-venv packages and proves JSON parsing plus actual Python environment/pip creation. It
 checks the remaining image-provided shell, Git, archive, compiler, and process tools before any

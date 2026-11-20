@@ -36,7 +36,7 @@ Within option 1 the manifest's source needed a decision. It has no static recomp
 
 ## How a run works now
 
-`pnpm verify:steps` is `typecheck && lint && test:select && knip && test-only-exports && validate:precision && validate:doctrine && validate:env-census`. `validate:test-deps` left the chain: a stale local manifest is not a defect, it is a reason to select more or run FULL.
+`pnpm verify:steps` is `typecheck:measured && validate:typecheck-memory && lint && test:select && knip && test-only-exports && validate:precision && validate:doctrine && validate:env-census`; `typecheck:measured` runs the typecheck in parts (`tools/typecheck-parts.sh`, GitLab #2061). `validate:test-deps` left the chain: a stale local manifest is not a defect, it is a reason to select more or run FULL.
 
 Test step (`src/cli/test-deps.ts run`):
 
