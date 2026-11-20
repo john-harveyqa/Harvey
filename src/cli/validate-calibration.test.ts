@@ -17,9 +17,27 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { signalOwnedGroup } from "../process-group-signal.js";
+import { ownGroupUntilExit } from "./cpu-bound-child-test-support.js";
 import { pinnedSemgrepVersion } from "../scan/semgrep-pin.js";
+
+// A passthrough that records each group run() registers and each release it gets back, so a test can say
+// that run() owns its group (#1831): the signal behaviour of the hook itself is covered by the "a worker
+// stopped by SIGTERM/SIGINT/SIGHUP (#1831)" controls in cpu-bound-child-test-support.test.ts.
+const ownership = vi.hoisted(() => ({ owned: [] as { pid: number; released: boolean }[] }));
+vi.mock("./cpu-bound-child-test-support.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./cpu-bound-child-test-support.js")>();
+  return {
+    ...actual,
+    ownGroupUntilExit: (pid: number) => {
+      const entry = { pid, released: false };
+      ownership.owned.push(entry);
+      const release = actual.ownGroupUntilExit(pid);
+      return () => { entry.released = true; release(); };
+    },
+  };
+});
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "validate-calibration.ts");
@@ -59,6 +77,13 @@ const TEST_SLACK_MS = 30_000;
 // A run over `limitMs` is killed, its whole process group so the scan's own children go too, and
 // REJECTS with a message saying the limit is machine time: a test named "recall regression" that
 // failed on a clock must not read as a calibration result.
+// This file is not on startCpuBoundedChild (flaky-test-policy.md, "Do not add another runner") for one
+// measured reason: that runner decodes each stdout chunk on its own (`chunk.toString`), so a multi-byte
+// character split across two writes comes back as U+FFFD (MEASURED 2026-11-19: an em dash written in two
+// parts came back as three replacement characters), and every verdict asserted here carries an em dash.
+// It shares that runner's group ownership instead: ownGroupUntilExit kills the detached group when this
+// worker exits or is stopped by SIGTERM, SIGINT or SIGHUP (#1831), and the group is killed when the
+// leader closes so scanners a crashed CLI left behind do not outlive it either.
 function run(
   args: string[],
   env?: NodeJS.ProcessEnv,
@@ -67,6 +92,7 @@ function run(
   return new Promise((res, rej) => {
     const started = performance.now();
     const child = spawn(command[0]!, [...command.slice(1), ...args], { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"], env: env ?? process.env, detached: true });
+    const release = ownGroupUntilExit(child.pid ?? 0);
     let out = "";
     let timedOut = false;
     // setEncoding, never `out += <Buffer>`: string-concatenating a Buffer decodes THAT CHUNK in
@@ -85,10 +111,23 @@ function run(
     }, limitMs);
     child.on("error", (error) => {
       clearTimeout(timer);
+      release();
       rej(error);
+    });
+    // On the leader's 'exit', not only its 'close': a scanner it left behind holds the output pipes open,
+    // so 'close' would wait for that scanner and the run would sit until its limit.
+    child.on("exit", () => {
+      if (child.pid !== undefined) void signalOwnedGroup(child.pid, "SIGKILL").catch(() => undefined);
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      const groupGone = child.pid === undefined ? Promise.resolve() : signalOwnedGroup(child.pid, "SIGKILL").catch(() => undefined);
+      void groupGone.then(() => {
+        release();
+        settle(code);
+      });
+    });
+    const settle = (code: number | null): void => {
       if (!timedOut) {
         res({ code: code ?? -1, out });
         return;
@@ -99,7 +138,7 @@ function run(
         "not a calibration result: it printed no verdict, so it says nothing about recall. A quiet host finishes a run in about 90 s; " +
         `check the host's load before reading this as a regression. Last 1000 chars of its output:\n${out.slice(-1000)}`,
       ));
-    });
+    };
   });
 }
 
@@ -143,6 +182,34 @@ describe("the run helper's machine-time limit (GitLab #2015)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  it("owns the group it starts and kills what a leader that closed normally left behind (#1831)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-run-own-"));
+    const pidFile = join(dir, "grandchild.pid");
+    try {
+      const before = ownership.owned.length;
+      const { code } = await run([], undefined, { limitMs: 20_000, command: ["sh", "-c", `sleep 30 & echo $! > "${pidFile}"; exit 0`] });
+      expect(code).toBe(0);
+      const registered = ownership.owned.slice(before);
+      expect(registered, "run() registers exactly the group it spawned").toHaveLength(1);
+      expect(registered[0]!.pid).toBeGreaterThan(1);
+      expect(registered[0]!.released, "and releases it once the group is gone").toBe(true);
+      const grandchild = Number(readFileSync(pidFile, "utf8").trim());
+      expect(Number.isSafeInteger(grandchild) && grandchild > 1).toBe(true);
+      const alive = (): boolean => {
+        try {
+          process.kill(grandchild, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      for (let waited = 0; alive() && waited < 3_000; waited += 50) await new Promise((done) => setTimeout(done, 50));
+      expect(alive(), "a process the leader left behind must not outlive a normal close").toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it("returns the output and exit code of a run that finishes inside its limit", async () => {
     const { code, out } = await run([], undefined, { limitMs: 20_000, command: ["sh", "-c", "echo finished; exit 3"] });
