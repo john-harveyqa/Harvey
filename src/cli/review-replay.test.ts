@@ -16,6 +16,8 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 const bin = join(scratch, "bin");
 const dump = join(scratch, "child-env.txt");
+const argsFile = join(scratch, "child-args.txt");
+const glabEntries = join(scratch, "child-glab-entries.txt");
 const answer = join(scratch, "answer.jsonl");
 mkdirSync(bin);
 // The verdict quotes a credential-shaped probe value and ends a string with a URL fragment, as real
@@ -23,14 +25,14 @@ mkdirSync(bin);
 // boundaries, so --rescore read the saved verdict as an ERROR while the run scored it CLEAN.
 const verdictText = JSON.stringify({ verdict: "clean", findings: [], summary: "probed password=abcdefgh1 against the base; thread https://gitlab.example/h/-/merge_requests/83#note_1" });
 writeFileSync(answer, `${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: `\`\`\`json\n${verdictText}\n\`\`\``, total_cost_usd: 0, num_turns: 1, duration_ms: 1, usage: {} })}\n`);
-// For neg-1507 the fake reviewer blocks on a finding whose class quotes its own credential, so the
+// For neg-1507 (found by its base sha: the brief no longer carries the case id) the fake reviewer blocks on a finding whose class quotes its own credential, so the
 // false-report text the CLI builds (score.json, summary.json) carries it unless the CLI redacts it.
 const leakyAnswer = join(scratch, "answer-leaky.jsonl");
 const leakyVerdict = (key: string): string => JSON.stringify({ verdict: "block", findings: [{ id: "123-R1-1", severity: "important", class: `printed ANTHROPIC_API_KEY=${key} from the child`, instances: [{ file: "src/x.ts", line: 1 }] }] });
 // A kept value with a newline reaches the saved transcript only JSON-escaped (`\n`), the way claude writes a
 // tool result into stream-json; the fake serializes it with JSON.stringify as claude does (GitLab #1937).
 const MULTILINE_HEADERS = "X-Fake-Auth: fake-header-0123456789\nX-Fake-Org: fake-org-9876543210";
-writeFileSync(join(bin, "claude"), `#!/bin/sh\nenv > "${dump}"\necho "{\\"type\\":\\"user\\",\\"tool_result\\":\\"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY\\"}"\n"${process.execPath}" -e 'console.log(JSON.stringify({ type: "user", tool_result: process.env.ANTHROPIC_CUSTOM_HEADERS }))'\necho "child env: $ANTHROPIC_API_KEY" >&2\ncase "$*" in *neg-1507-barrier-budget*) cat "${leakyAnswer}";; *) cat "${answer}";; esac\n`);
+writeFileSync(join(bin, "claude"), `#!/bin/sh\nenv > "${dump}"\necho "$*" > "${argsFile}"\nls -A "$GLAB_CONFIG_DIR" | wc -l | tr -d " " > "${glabEntries}"\necho "{\\"type\\":\\"user\\",\\"tool_result\\":\\"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY\\"}"\n"${process.execPath}" -e 'console.log(JSON.stringify({ type: "user", tool_result: process.env.ANTHROPIC_CUSTOM_HEADERS }))'\necho "child env: $ANTHROPIC_API_KEY" >&2\ncase "$*" in *0e26ffed9a8f215fbfe196e843fb45e6370d01e7*) cat "${leakyAnswer}";; *) cat "${answer}";; esac\n`);
 chmodSync(join(bin, "claude"), 0o755);
 
 // Values that must not cross: a Harvey credential, both GitLab token spellings, a Node option the
@@ -55,10 +57,14 @@ describe("review-replay --execute (the shipping spawn)", () => {
   const out = join(scratch, "out");
   let r: { code: number | null; stdout: string; stderr: string };
   let env: Record<string, string>;
+  let childArgs: string;
+  let glabEntriesAtSpawn: string;
   beforeAll(async () => {
     mkdirSync(out, { mode: 0o755 });
     r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", out, "--timeout-min", "1"]);
     env = Object.fromEntries(readFileSync(dump, "utf8").split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+    childArgs = readFileSync(argsFile, "utf8");
+    glabEntriesAtSpawn = readFileSync(glabEntries, "utf8").trim();
   });
 
   it("runs a case through the fake reviewer and scores it", () => {
@@ -70,13 +76,30 @@ describe("review-replay --execute (the shipping spawn)", () => {
   it("the child sees none of the planted Harvey, GitLab or Node values", () => {
     expect(env.PATH?.startsWith(bin)).toBe(true);
     expect(env.HOME).toBe(process.env.HOME);
-    const leaked = Object.keys(env).filter((name) => /^(HARVEY_|GITLAB_|GLAB_|CLAUDECODE$)/.test(name));
+    const leaked = Object.keys(env).filter((name) => /^(HARVEY_|GITLAB_|GLAB_|CLAUDECODE$)/.test(name) && name !== "GLAB_CONFIG_DIR");
     expect(leaked).toEqual([]);
     // main's traced run (tools/test-deps-trace.mjs childEnv) appends its own --import to every
     // child's NODE_OPTIONS (GitLab #1938); only what is left after that flag can be a leak.
     const nodeOptions = (env.NODE_OPTIONS ?? "").split(/\s+/).filter((token) => token && !/^--import=\S*test-deps-trace\.mjs/.test(token));
     expect(nodeOptions).toEqual([]);
     expect(Object.values(env).filter((v) => v.startsWith("planted-"))).toEqual([]);
+  });
+
+  // GitLab #2004: the id describes the defect, and the case's own issue is the lookup key to it. Everything the
+  // child is handed on its command line (the brief, the scratch, checkout and profile paths) and its environment is
+  // read here from the real spawn, not from briefFor alone.
+  it("hands the child neither the case id nor the case's own issue number, in its brief, its paths or its environment", () => {
+    expect(childArgs).toContain("Review replay (GitLab #1923).");
+    const leaks = (text: string): string[] => [text.includes("eperm-cleanup") ? "case id" : "", /(?<![0-9A-Za-z])1560(?![0-9A-Za-z])/.test(text) ? "own issue 1560" : ""].filter(Boolean);
+    expect(leaks(childArgs)).toEqual([]);
+    expect(leaks(Object.entries(env).map(([name, value]) => `${name}=${value}`).join("\n"))).toEqual([]);
+  });
+
+  it("closes GitLab to the child: its glab finds an empty config directory, and the brief says to make no GitLab read", () => {
+    expect(childArgs).toContain("Make no GitLab read");
+    expect(env.GLAB_CONFIG_DIR).toMatch(/\/glab$/);
+    expect(env.GLAB_CONFIG_DIR).not.toBe(process.env.GLAB_CONFIG_DIR);
+    expect(glabEntriesAtSpawn).toBe("0");
   });
 
   it("the child keeps its own model credential but is told to scrub it from its tool subprocesses", () => {

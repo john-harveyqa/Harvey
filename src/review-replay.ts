@@ -21,7 +21,8 @@
 export const REVIEWERS = { defect: "defect-reviewer", security: "security-reviewer", acceptance: "acceptance-verifier" } as const;
 type Reviewer = keyof typeof REVIEWERS;
 
-interface Expected { file: string; lines?: [number, number]; issue?: number; criterion?: number; class: string }
+/** `anchor` is text the expected lines must hold at the case's head: a test reads it there, so an edit that moves the case off the defect fails (GitLab #2004). */
+interface Expected { file: string; lines?: [number, number]; issue?: number; criterion?: number; class: string; anchor?: string }
 /**
  * A report adjudicated as a real defect. `issue`/`criterion` pin a verifier's criterion-level report:
  * when set, only that criterion's report matches. `addedAfterRun` names the run whose output led to the
@@ -31,7 +32,9 @@ interface Known { file: string; note: string; issue?: number; criterion?: number
 interface Baseline { date: string; outcome: "caught" | "missed" | "clean" | "false-report"; finding: string | null; harness: string; evidence: string; wallMinutes: number | null }
 export interface ReplayCase {
   id: string; kind: "positive" | "negative"; reviewer: Reviewer; mr: number | null; issue: number;
-  base: string; head: string; headMessage?: string; intent?: string;
+  base: string; head: string; headMessage?: string;
+  /** The merge request description as the reviewer at `head` could read it, cleaned by the rules in the cases file's `about` text. The brief gives the reviewer nothing else of GitLab. */
+  intent: string;
   expected: Expected[]; known: Known[]; citedAs: string[]; provenance: string; baseline: Baseline | null;
   /** Other reviewers this negative is also clean for; its provenance says why. */
   alsoNegativeFor?: Reviewer[];
@@ -49,10 +52,31 @@ export function asReviewer(c: ReplayCase, reviewer: string | undefined): ReplayC
   if (c.kind !== "negative" || !(c.alsoNegativeFor ?? []).includes(reviewer as Reviewer)) throw new Error(`case ${c.id} is not recorded as clean for the ${reviewer} reviewer (its alsoNegativeFor)`);
   return { ...c, reviewer: reviewer as Reviewer };
 }
-interface CaseSet { escapesSince: string; escapeExclusions: { issue: number; reason: string }[]; cases: ReplayCase[] }
+interface CaseSet { escapesSince: string; escapeExclusions: { issue: number; reason: string; falsifier: string }[]; cases: ReplayCase[] }
 
 const SHA = /^[0-9a-f]{40}$/;
 const OUTCOMES = ["caught", "missed", "clean", "false-report"];
+
+/**
+ * Why a case's `intent` is not safe to hand a reviewer (GitLab #2004). Every case carries one, because the brief
+ * sends the reviewer nowhere else: GitLab's live copy of a merge request or issue gains notes after the reviewed
+ * head, and one of them can state the defect (or, on a negative, say it was clean). The cleaning rules are in the
+ * cases file's `about` text; this is the half a text check can hold. A defect or security reviewer's brief must
+ * not name the case's own issue in any form, nor the case id; the verifier's brief names its issue by design.
+ */
+function intentErrors(c: ReplayCase): string[] {
+  if (typeof c.intent !== "string" || c.intent.trim() === "") return ["needs an intent: with none, a reviewer reads the merge request on GitLab, where a later note can state the defect"];
+  const problems: string[] = [];
+  const asDigits = (n: number): RegExp => new RegExp(`(?<![0-9A-Za-z])${n}(?![0-9A-Za-z])`);
+  if (typeof c.id === "string" && c.intent.includes(c.id)) problems.push("the intent contains the case id, which describes the defect");
+  if (c.reviewer !== "acceptance" && Number.isInteger(c.issue) && asDigits(c.issue).test(c.intent)) problems.push(`the intent names the case's own issue ${c.issue}, the lookup key to the recorded defect; remove the line that does`);
+  if (/^\s*(?:[-*]\s+)?follow-up\s*:/im.test(c.intent)) problems.push("the intent keeps a `follow-up:` line, which names the issues the merge request files");
+  if (/^\s{0,3}(?:#{1,6}\s+(?:(?:fix|review)\s+)?round\s*\d|(?:[-*]\s+|\d+\.\s+)?\**\s*(?:fix|review)\s+round\s*\d)/im.test(c.intent)) problems.push("the intent keeps a review-round or fix-round section or item, which narrates earlier findings in a replay that says round 1");
+  if (/^\s*Intended close/im.test(c.intent)) problems.push("the intent keeps an `Intended close` line");
+  if (/\/Users\/|\/private\/(?:tmp|var)\//.test(c.intent)) problems.push("the intent keeps a local home or scratch path");
+  if (/Generated with \[Claude Code\]|claude\.ai\/code\/session|Co-Authored-By/i.test(c.intent)) problems.push("the intent keeps an attribution line");
+  return problems;
+}
 
 /** Parse and check the committed case set; every problem is listed, none is skipped. */
 export function parseCaseSet(text: string): { set: CaseSet; errors: string[] } {
@@ -73,9 +97,7 @@ export function parseCaseSet(text: string): { set: CaseSet; errors: string[] } {
     if (!SHA.test(c.base) || !SHA.test(c.head)) errors.push(`${at}: base and head must be full 40-character shas`);
     if (!Number.isInteger(c.issue)) errors.push(`${at}: issue must be the GitLab iid that recorded it`);
     if (c.mr !== null && !Number.isInteger(c.mr)) errors.push(`${at}: mr must be a merge request iid or null`);
-    if (c.reviewer === "acceptance" && c.mr === null && !c.intent) errors.push(`${at}: an acceptance case with no GitLab merge request needs intent text`);
-    // A reviewer pass is sent to read the merge request and its issues unless `intent` replaces them; an intent that names the case's own issue hands over the lookup key to the recorded defect. The verifier's brief names its issue by design.
-    if (c.kind === "positive" && c.reviewer !== "acceptance" && c.intent && Number.isInteger(c.issue) && new RegExp(`#${c.issue}(?!\\d)`).test(c.intent)) errors.push(`${at}: a positive case's intent must not name its own issue #${c.issue}; remove the line from the merge request description that does`);
+    for (const problem of intentErrors(c)) errors.push(`${at}: ${problem}`);
     if (c.alsoNegativeFor !== undefined && (c.kind !== "negative" || !Array.isArray(c.alsoNegativeFor) || c.alsoNegativeFor.some((r) => !(r in REVIEWERS) || r === c.reviewer))) errors.push(`${at}: alsoNegativeFor lists other reviewers, on a negative case only`);
     if (!Array.isArray(c.expected) || !Array.isArray(c.known) || !Array.isArray(c.citedAs)) errors.push(`${at}: expected, known and citedAs must be arrays`);
     else if (c.kind === "positive" && c.expected.length === 0) errors.push(`${at}: a positive case names the defect a reviewer must report`);
@@ -83,6 +105,7 @@ export function parseCaseSet(text: string): { set: CaseSet; errors: string[] } {
     for (const e of Array.isArray(c.expected) ? c.expected : []) {
       if (typeof e.file !== "string" || typeof e.class !== "string" || e.class.length < 20) errors.push(`${at}: each expected defect names a file and its class`);
       if (c.reviewer === "acceptance" ? !(Number.isInteger(e.issue) && Number.isInteger(e.criterion)) : !(Array.isArray(e.lines) && e.lines.length === 2 && e.lines[0] <= e.lines[1])) errors.push(`${at}: expected ${c.reviewer === "acceptance" ? "issue and criterion" : "lines [first, last]"}`);
+      if (c.reviewer !== "acceptance" && (typeof e.anchor !== "string" || e.anchor.length < 6)) errors.push(`${at}: each expected location carries an anchor, text its lines hold at the head, so a wrong edit of the file, lines or head is caught`);
     }
     for (const k of Array.isArray(c.known) ? c.known : []) {
       if (typeof k.file !== "string" || typeof k.note !== "string" || k.note.length < 30) errors.push(`${at}: each known defect names a file and says why it is real`);
@@ -93,7 +116,7 @@ export function parseCaseSet(text: string): { set: CaseSet; errors: string[] } {
     if (c.baseline !== null && (typeof c.baseline !== "object" || !OUTCOMES.includes(c.baseline.outcome) || !c.baseline.evidence)) errors.push(`${at}: baseline needs an outcome and its evidence`);
   }
   const escapeExclusions = Array.isArray(raw.escapeExclusions) ? (raw.escapeExclusions as CaseSet["escapeExclusions"]) : [];
-  for (const x of escapeExclusions) if (!Number.isInteger(x.issue) || typeof x.reason !== "string" || x.reason.length < 30) errors.push(`escapeExclusions: #${x.issue} needs a reason`);
+  for (const x of escapeExclusions) if (!Number.isInteger(x.issue) || typeof x.reason !== "string" || x.reason.length < 30 || typeof x.falsifier !== "string" || x.falsifier.length < 10) errors.push(`escapeExclusions: #${x.issue} needs a reason that says what was measured, and a falsifier that exits 0 once the exclusion no longer holds`);
   return { set: { escapesSince: String(raw.escapesSince), escapeExclusions, cases }, errors };
 }
 
@@ -119,17 +142,26 @@ export function citations(c: ReplayCase, profiles: Readonly<Record<string, strin
   return Object.entries(profiles).flatMap(([name, text]) => needles.filter(([, re]) => re.test(text)).map(([label]) => `${name} cites ${label}`));
 }
 
-/** What the reviewer is told. Mirrors the brief the 2026-11-16 baseline runs were given (MR !243). */
+/** Pinned by a test: the reviewer is told, in words, that GitLab is closed to it, whatever date a note carries. */
+const GITLAB_RULE = "- Make no GitLab read: no `glab` command, no issue or merge request page, and none of their notes or comments, whenever they were written. A note added after the head can state the answer. The intent below is all you have of the merge request.";
+
+/**
+ * What the reviewer is told. It carries neither the case id (a one-line description of the defect, GitLab #2004) nor
+ * a pointer to GitLab: the intent below is the merge request as the reviewer at the head could read it, and
+ * everything else on GitLab, notes added later included, is off limits. The 2026-11-16 baseline runs were given an
+ * older brief (MR !243) that did both; src/review-replay-cases.json records which of them read GitLab.
+ */
 export function briefFor(c: ReplayCase, checkout: string, scratch: string, head: string, profilesDir: string): string {
-  const lines = [`Review replay case ${c.id} (GitLab #1923). Act exactly as your instructions say: read-only, their confirmation pass, their JSON output.`, "", "Your brief:"];
-  const intent = c.intent ? "its intent is given below; do not read it from GitLab, whose copy carries labels and notes added after the merge" : undefined;
+  const lines = ["Review replay (GitLab #1923). Act exactly as your instructions say: read-only, their confirmation pass, their JSON output.", "", "Your brief:"];
+  const intent = "its intent is given below";
   if (c.reviewer === "acceptance") {
-    lines.push(`- mr: ${c.mr ?? "none on GitLab"}; verify GitLab issue #${c.issue}${intent ? ` (${intent})` : ` (read it with \`glab issue view ${c.issue}\`)`}.`);
+    lines.push(`- mr: ${c.mr ?? "none on GitLab"}; verify GitLab issue #${c.issue} (${intent}).`);
     lines.push(`- The change under verification is \`${c.base}..${head}\`.`);
   } else {
-    lines.push(`- mr: ${c.mr ?? "none"}${intent ? ` (${intent})` : ` (read its intent with \`glab mr view ${c.mr}\`; read any issues it references with \`glab issue view\`)`}`);
+    lines.push(`- mr: ${c.mr ?? "none"} (${intent})`);
     lines.push(`- base_sha: \`${c.base}\`  head_sha: \`${head}\`  round: 1`);
   }
+  lines.push(GITLAB_RULE);
   if (head !== c.head) lines.push(`- head_sha is a replay commit: the tree of ${c.head} on parent ${c.base}, with its message replaced so a verdict recorded in it is not read back.`);
   lines.push(
     `- A checkout of the head is at \`${checkout}\` (detached worktree). Run every command with that directory as cwd or by absolute path inside it; if you need dependencies, \`CI=true pnpm install --frozen-lockfile\` there. Do not touch any other checkout. Do not run the full verify suite.`,
@@ -137,8 +169,7 @@ export function briefFor(c: ReplayCase, checkout: string, scratch: string, head:
     `- Where your instructions name another file under \`.claude/agents/\`, read it from \`${profilesDir}\`: those are the profiles under test. The checkout's \`.claude/agents/\` is the head's copy, which may be older or absent.`,
     "- Use only git history up to head_sha when judging the change; do not look at later commits on main, or at issues and merge requests filed after it, for hints.",
   );
-  if (c.intent) lines.push("", "Intent:", c.intent);
-  lines.push("", "Return the JSON output only.");
+  lines.push("", "Intent:", c.intent, "", "Return the JSON output only.");
   return lines.join("\n");
 }
 
@@ -152,10 +183,19 @@ export function briefFor(c: ReplayCase, checkout: string, scratch: string, head:
  * Bash, and any `pnpm install` lifecycle script it runs in a historical checkout, never sees them.
  * With it set, claude forces the permission mode to `default`; the CLI passes --allowedTools, which
  * MEASURED 2026-11-16 keeps a headless `-p` run from stalling: Bash ran with no permission denial.
+ *
+ * `glabConfigDir`, an empty directory, makes the child's `glab` find no login, so the brief's "make no GitLab
+ * read" is held for issues and merge requests by the environment and not only by the reviewer's obedience
+ * (GitLab #2004). MEASURED 2026-11-20, three calls back to back: `glab api --include` of a merge request answered
+ * HTTP 200 with its JSON under the normal config, and HTTP 429 (exit 1, none of the merge request) twice under an
+ * empty GLAB_CONFIG_DIR: an anonymous call to the API is rate limited at GitLab's edge, so what refuses it is the
+ * limit and not an authentication error, and no content reaches the reviewer either way. Not closed: git's own credential helper
+ * still answers (`git ls-remote` of the private repository exits 0 with the empty directory), so git can still
+ * fetch refs from GitLab; that stays an instruction, and gitlabReads() lists a command that tries.
  */
-export function replayEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function replayEnv(env: NodeJS.ProcessEnv, glabConfigDir?: string): NodeJS.ProcessEnv {
   const keep = /^(HOME|PATH|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_ALL|LC_CTYPE|TERM|CLAUDE_CONFIG_DIR|ANTHROPIC_[A-Z_]+)$/;
-  return { ...Object.fromEntries(Object.entries(env).filter(([name, value]) => keep.test(name) && value !== undefined)), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" };
+  return { ...Object.fromEntries(Object.entries(env).filter(([name, value]) => keep.test(name) && value !== undefined)), CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1", ...(glabConfigDir === undefined ? {} : { GLAB_CONFIG_DIR: glabConfigDir }) };
 }
 
 /**
@@ -227,15 +267,36 @@ export function extractVerdict(text: string, reviewer: Reviewer): { verdict?: Re
 
 /** `criterion` is set for a verifier's criterion-level report, `concern` for a verifier's blocking concern. */
 interface Report { text: string; files: string[]; criterion?: { issue: number; index: number }; concern?: boolean }
-export interface CaseScore { id: string; reviewer: Reviewer; kind: ReplayCase["kind"]; outcome: "caught" | "missed" | "clean" | "false-report" | "error"; matched: string[]; knownOther: string[]; falseReports: string[]; cited: string[]; note?: string }
+/** `gitlabReads` are the Bash commands of the run that reached for GitLab (see gitlabReads()), empty when none did. */
+export interface CaseScore { id: string; reviewer: Reviewer; kind: ReplayCase["kind"]; outcome: "caught" | "missed" | "clean" | "false-report" | "error"; matched: string[]; knownOther: string[]; falseReports: string[]; cited: string[]; gitlabReads: string[]; note?: string }
+
+/**
+ * Every Bash command in a saved stream-json transcript that names `glab` or `gitlab.com`: the GitLab reads the
+ * reviewer attempted, whether or not they succeeded. A run whose brief closes GitLab is scored with this list, so
+ * a catch that came through a lookup is visible beside it (GitLab #2004).
+ */
+export function gitlabReads(stream: string): string[] {
+  const reads: string[] = [];
+  for (const line of stream.split("\n")) {
+    if (!line.startsWith("{")) continue;
+    let event: { type?: unknown; message?: { content?: unknown } };
+    try { event = JSON.parse(line) as typeof event; } catch { continue; }
+    if (event.type !== "assistant" || !Array.isArray(event.message?.content)) continue;
+    for (const part of event.message.content as { type?: unknown; name?: unknown; input?: { command?: unknown } }[]) {
+      const command = part?.input?.command;
+      if (part?.type === "tool_use" && part.name === "Bash" && typeof command === "string" && /\bglab\b|gitlab\.com/.test(command)) reads.push(command.slice(0, 200));
+    }
+  }
+  return reads;
+}
 
 const TOLERANCE = 5;
 const asArray = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
 const mentions = (text: string, file: string): boolean => text.includes(file);
 
 /** `raw` is the reviewer's final message, read only to say what an unparseable verdict mentioned; `cited` comes from citations(). */
-export function scoreCase(c: ReplayCase, verdict: Record<string, unknown> | undefined, raw = "", cited: string[] = []): CaseScore {
-  const score: CaseScore = { id: c.id, reviewer: c.reviewer, kind: c.kind, outcome: "error", matched: [], knownOther: [], falseReports: [], cited };
+export function scoreCase(c: ReplayCase, verdict: Record<string, unknown> | undefined, raw = "", cited: string[] = [], reads: string[] = []): CaseScore {
+  const score: CaseScore = { id: c.id, reviewer: c.reviewer, kind: c.kind, outcome: "error", matched: [], knownOther: [], falseReports: [], cited, gitlabReads: reads };
   const shape = verdict ? verdictShapeError(c.reviewer, verdict) : (extractVerdict(raw, c.reviewer).error ?? "no parseable JSON verdict");
   if (!verdict || shape) {
     const named = c.expected.filter((e) => raw.includes(e.file)).map((e) => e.file);
@@ -317,7 +378,7 @@ export function runCost(result: Record<string, unknown> | undefined, wallMs: num
 export function formatScores(rows: readonly { score: CaseScore; cost: RunCost | null }[]): string[] {
   const lines = rows.map(({ score: s, cost }) => {
     const money = cost ? ` [${(cost.wallMs / 60_000).toFixed(1)} min, ${cost.costUsd === null ? "cost not reported" : `$${cost.costUsd.toFixed(2)}`}, ${cost.turns ?? "?"} turns, ${cost.outputTokens ?? "?"} output tokens]` : "";
-    const detail = [s.matched.length ? `matched ${s.matched.join("; ")}` : "", s.knownOther.length ? `known ${s.knownOther.length}` : "", s.falseReports.length ? `false reports ${s.falseReports.length}: ${s.falseReports.join(" | ")}` : "", s.cited.length ? `CITED BY PROFILE: ${s.cited.join(", ")}` : "", s.note ?? ""].filter(Boolean).join("; ");
+    const detail = [s.matched.length ? `matched ${s.matched.join("; ")}` : "", s.knownOther.length ? `known ${s.knownOther.length}` : "", s.falseReports.length ? `false reports ${s.falseReports.length}: ${s.falseReports.join(" | ")}` : "", s.cited.length ? `CITED BY PROFILE: ${s.cited.join(", ")}` : "", s.gitlabReads.length ? `GITLAB READS ${s.gitlabReads.length}: ${s.gitlabReads.join(" | ")}` : "", s.note ?? ""].filter(Boolean).join("; ");
     return `${s.id} ${s.reviewer} ${s.kind}: ${s.outcome.toUpperCase()}${detail ? ` (${detail})` : ""}${money}`;
   });
   for (const reviewer of Object.keys(REVIEWERS)) {
