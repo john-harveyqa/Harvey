@@ -291,7 +291,8 @@
         "src/scan/rule-corpus-pairing.ts",
         "src/scan/rule-corpus-pairing.test.ts",
         "src/scan/semgrep-pin.ts",
-        "src/process-group-signal.ts"
+        "src/process-group-signal.ts",
+        "src/cli/cpu-bound-child-test-support.ts"
       ]
     },
     {
