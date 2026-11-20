@@ -373,7 +373,10 @@ function observe(spec: ScoredSpec): ScoredObservation {
   const unpaired = spec.pairing.unpaired && spec.pairing.unpaired.side === emptySide ? { ...spec.pairing.unpaired.reason, side: spec.pairing.unpaired.side } : undefined;
   const dark = fatalRecallMisses(spec.rows);
   if (dark.length) problems.push(`dark positive(s): ${dark.map((r) => `${r.id} (${r.detail})`).join("; ")}`);
-  const noisy = spec.rows.filter((r) => r.kind === "negative" && !r.notScored && !r.pass);
+  // GitLab #2002: a firing operator-accepted known false alarm stays counted as a false positive in
+  // the confusion counts below, but it is not a regression; a stale record, or any other hit on the
+  // same negative, still is.
+  const noisy = spec.rows.filter((r) => r.kind === "negative" && !r.notScored && !r.pass && r.knownFalseAlarm !== "firing");
   if (noisy.length) problems.push(`noisy benign twin(s): ${noisy.map((r) => `${r.id} (${r.detail})`).join("; ")}`);
   const graduated = spec.rows.filter((r) => r.kind === "positive" && r.expectedTier === "none" && !r.pass);
   if (graduated.length) problems.push(`a rule now fires on a recorded gap: ${graduated.map((r) => `${r.id} (${r.detail})`).join("; ")}`);

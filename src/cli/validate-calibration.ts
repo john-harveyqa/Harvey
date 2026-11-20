@@ -12,6 +12,10 @@
 //
 // Exit code: 1 (gate FAIL) if any benign NEGATIVE is flagged in the free count, or any planted
 // POSITIVE is not caught — at "high" for a high-expected row, at any tier for a review-expected one.
+// The one exception is a negative's operator-accepted KNOWN FALSE ALARM (GitLab #2002,
+// `knownFalseAlarm`): that single recorded finding is excused from the gate but not from the count
+// (the negatives-cleared figure drops by one), any other free-count finding on the same entry still
+// fails, and the record going stale (the finding no longer fires) fails too.
 // #1628 (2026-07-31) made the review half fatal: it used to print as a tracked non-fatal gap and
 // exit 0, so 223 of the 384 positives this gate scores could go dark without failing anything.
 // The tier for a gap we accept is `expectedTier: "none"`, which fails in the other direction when a
@@ -27,6 +31,7 @@ import { unnamedRecallMisses } from "../calibration-verdict.js";
 import { recordMeasured } from "../ci-liveness.js";
 import { readEntriesSafe } from "../fs-walk.js";
 import { AUDIT_MODULES, buildCoverageMatrix, CORPUS, darkenEntry, fatalRecallMisses, formatSelfMatchingKeys, independentAnswerKeyRows, m1TaggedMechanicalCorpus, mechanicalCorpus, MIN_NEGATIVES_PER_MODULE, MIN_POSITIVES_PER_MODULE, moduleCensus, parityVerdict, scoreEntry, unkeyedPositives, validateParityExemptions, type CorpusEntry, type MatrixRow } from "../scan/calibration.js";
+import { negativeGateFailures } from "../scan/calibration/scoring.js";
 import { scoreKnipCalibration } from "../scan/knip-calibration.js";
 import { allSelfMatchingKeys, undeclaredMatchKeyedShapes } from "../scan/match-keyed-corpora.js";
 import { misplacedNeighbourDeclarations, scoreGraduationGuards } from "../scan/calibration/graduation.js";
@@ -174,7 +179,7 @@ if (process.argv.includes("--json")) {
   process.exit(0);
 }
 
-const mark = (r: MatrixRow): string => (r.pass ? (r.notScored ? "SKIP" : r.expectedTier === "none" ? "GAP " : "PASS") : "FAIL");
+const mark = (r: MatrixRow): string => (r.pass ? (r.notScored ? "SKIP" : r.expectedTier === "none" ? "GAP " : "PASS") : r.knownFalseAlarm === "firing" ? "KFA " : "FAIL");
 const line = (r: MatrixRow): string =>
   `  ${mark(r)}  ${r.id.padEnd(22)} ${(r.caughtTier ?? "-").padEnd(7)} ${r.detail}`;
 
@@ -183,16 +188,24 @@ console.log("POSITIVES (planted vulns — must be caught):");
 for (const r of matrix.rows.filter((r) => r.kind === "positive")) console.log(line(r));
 console.log("\nNEGATIVES (benign lookalikes — must NOT be flagged in the free count):");
 for (const r of matrix.rows.filter((r) => r.kind === "negative")) console.log(line(r));
+const knownFalseAlarms = matrix.rows.filter((r) => r.knownFalseAlarm === "firing");
+if (knownFalseAlarms.length > 0) {
+  console.log("\nKNOWN FALSE ALARM (operator-accepted, counted as NOT cleared; GitLab #2002):");
+  for (const r of knownFalseAlarms) console.log(`  ${r.id.padEnd(22)} ${r.detail}`);
+}
 
 // The credibility-critical gate: zero free-count FPs on negatives, every high-expected positive
 // caught at high, and — since #1628 — every review-tier positive caught at ANY tier. (This comment
 // used to end "Review-tier recall gaps are surfaced but non-fatal", outliving the decision that
 // retired that category — #1746.)
-const negFps = matrix.rows.filter((r) => r.kind === "negative" && r.highFlagged);
+const negativeGate = negativeGateFailures(matrix.rows);
+const negFps = negativeGate.freeCount;
 // #1344: a negative that draws an UNRECORDED review-tier hit. Distinct from a free-count FP — it
 // costs no precision today, but it is a rule that moved onto benign code, and until now no gate
 // could fail on it (#1251).
-const negReviewDrift = matrix.rows.filter((r) => r.kind === "negative" && !r.highFlagged && !r.pass);
+const negReviewDrift = negativeGate.reviewDrift;
+// GitLab #2002: a known-false-alarm record whose finding no longer fires.
+const staleAlarms = negativeGate.staleAlarms;
 // #1628: ONE list, one implementation (fatalRecallMisses), covering high-tier and review-tier alike.
 // Split below only for the report, because "expected at high, caught at review" and "caught by
 // nothing" are different repairs.
@@ -290,7 +303,7 @@ if (liveRows.length > 0) {
       `  They are excluded from every count above — not passed. \`pnpm validate:connected\` scores them against a running stack (#1428).`,
   );
 }
-console.log(`M1 negatives cleared: ${matrix.negativesCleared}/${matrix.negativesTotal} static`);
+console.log(`M1 negatives cleared: ${matrix.negativesCleared}/${matrix.negativesTotal} static${knownFalseAlarms.length > 0 ? ` (not cleared, operator-accepted KNOWN FALSE ALARM: ${knownFalseAlarms.map((r) => r.id).join(", ")})` : ""}`);
 console.log(`M1 EXPLICITLY-TAGGED ROWS (#1447, M1EXC-* exception-flow auth boundary) — positives caught: ${m1TaggedMatrix.positivesCaught}/${m1TaggedMatrix.positivesTotal} against runMechanicalScan`);
 for (const r of m1TaggedMatrix.rows.filter((r) => !r.pass)) console.log(`  FAIL  ${r.id.padEnd(24)} ${r.detail}`);
 
@@ -616,7 +629,7 @@ console.log(
 // before the verdict: reaching the measuring phase is true of a failing gate too.
 recordMeasured("calibration-gate", scoredCorpus.length, "corpus entries scored against a real mechanical scan");
 
-const gatePass = graduationBroken.length === 0 && misplacedNeighbours.length === 0 && graduationControl.ok && neighbourControl.ok && unkeyed.length === 0 && exemptionErrors.length === 0 && unpaired.length === 0 && newTwinless.length === 0 && staleTwinBacklog.length === 0 && parityControl.ok && parity.stale.length === 0 && selfMatching.length === 0 && undeclaredShapes.length === 0 && negFps.length === 0 && knipFailures.length === 0 && m1TaggedMisses.length === 0 && m1TaggedFps.length === 0 && negReviewDrift.length === 0 && recallMisses.length === 0 && noRuleBroken.length === 0 && gitHistoryGate.pass && parityThin.length === 0 && heuristic.ok && m6.ok && severityMismatches.length === 0 && severityControl.ok && reviewRatchetControl.ok && reviewRecallControl.ok;
+const gatePass = graduationBroken.length === 0 && misplacedNeighbours.length === 0 && graduationControl.ok && neighbourControl.ok && unkeyed.length === 0 && exemptionErrors.length === 0 && unpaired.length === 0 && newTwinless.length === 0 && staleTwinBacklog.length === 0 && parityControl.ok && parity.stale.length === 0 && selfMatching.length === 0 && undeclaredShapes.length === 0 && negFps.length === 0 && staleAlarms.length === 0 && knipFailures.length === 0 && m1TaggedMisses.length === 0 && m1TaggedFps.length === 0 && negReviewDrift.length === 0 && recallMisses.length === 0 && noRuleBroken.length === 0 && gitHistoryGate.pass && parityThin.length === 0 && heuristic.ok && m6.ok && severityMismatches.length === 0 && severityControl.ok && reviewRatchetControl.ok && reviewRecallControl.ok;
 if (!gatePass) {
   if (mustCatchMisses.length) console.log(`\nGATE FAIL — soundness positive not caught (#1248): ${mustCatchMisses.map((r) => r.id).join(", ")}. These rows are adversarial fixtures planted to prove a sanitizer's exclusions still work, not review-recall aspirations — a miss means a guard was widened into clearing a live bug, never "we don't catch that yet".`);
   if (reviewMisses.length) console.log(`\nGATE FAIL — review-tier positives not caught by any rule (#1628): ${reviewMisses.map((r) => r.id).join(", ")}. A review-tier row is a claim that this class IS detected, at review confidence; the tier for a gap we accept is \`expectedTier: "none"\` with a gapKind. Re-tier the row with its tracking issue, or restore the detection.`);
@@ -630,6 +643,7 @@ if (!gatePass) {
   if (m1TaggedMisses.length || m1TaggedFps.length) console.log(`\nGATE FAIL — explicitly M1-tagged rows (#1447): ${[...m1TaggedMisses, ...m1TaggedFps].map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
   if (knipFailures.length) console.log(`\nGATE FAIL — M5 knip rows (#1448): ${knipFailures.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
   if (negFps.length) console.log(`\nGATE FAIL — free-count false positives: ${negFps.map((r) => r.id).join(", ")}`);
+  if (staleAlarms.length) console.log(`GATE FAIL — stale known-false-alarm record (GitLab #2002): ${staleAlarms.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
   if (negReviewDrift.length) console.log(`GATE FAIL — review-tier regression on planted negatives (#1344): ${negReviewDrift.map((r) => `${r.id} — ${r.detail}`).join(" | ")}`);
   if (!heuristic.ok) console.log(`GATE FAIL — M7/M8 heuristic precision corpus (#823): ${heuristic.rows.filter((r) => !r.pass).map((r) => r.id).join(", ")} — run tools/harvey-tsx src/cli/validate-precision.ts`);
   if (highMisses.length) console.log(`GATE FAIL — high-tier positives not caught: ${highMisses.map((r) => r.id).join(", ")}`);
@@ -662,4 +676,4 @@ if (!gatePass) {
   }
   process.exit(1);
 }
-console.log("\nGATE PASS — no free-count false positives; every high-tier rule fired on its positive; every annotated severity delivered as rated.");
+console.log(`\nGATE PASS — no free-count false positives${knownFalseAlarms.length > 0 ? ` beyond ${knownFalseAlarms.length} operator-accepted known false alarm(s) (${knownFalseAlarms.map((r) => r.id).join(", ")}), counted as not cleared` : ""}; every high-tier rule fired on its positive; every annotated severity delivered as rated.`);

@@ -101,7 +101,34 @@ describe("effectiveness result — the clean build (#1167)", () => {
     if (venue?.state === "scored-by-venue") expect([...venue.rowIds].sort()).toEqual(deferred.map((e) => e.id).sort());
     expect(m1.population.liveNotScored).toBeGreaterThan(0);
     expect(m1.confusion.fn).toBe(0);
-    expect(m1.confusion.fp).toBe(0);
+    // GitLab #2002: the one operator-accepted known false alarm is counted as the false positive it is.
+    const uncleared = m1.rows.filter((r) => r.kind === "negative" && !r.notScored && !r.pass);
+    expect(uncleared.map((r) => [r.id, r.detail.startsWith("KNOWN FALSE ALARM")])).toEqual([["N-OWASP-MT-SESSION-TENANT", true]]);
+    expect(m1.confusion.fp).toBe(1);
+  });
+
+  it("still reports a known-false-alarm negative as noisy when another free-count finding lands on it (GitLab #2002)", () => {
+    const entry = CORPUS.find((e) => e.id === "N-OWASP-MT-SESSION-TENANT")!;
+    const second: Finding = {
+      id: "CONTROL-2002",
+      status: "Open",
+      category: "Security",
+      title: "planted second free-count hit (negative control)",
+      severity: "High",
+      confidence: "Confirmed",
+      precisionTier: "high",
+      taxonomy: entry.knownFalseAlarm!.taxonomy,
+      location: `${entry.location}:12`,
+      evidence: "synthetic",
+      impact: "n/a",
+      fix: "n/a",
+      value: 1,
+      ease: 1,
+      safety: 1,
+    };
+    const result = buildEffectivenessResult({ bindings, committedFindings: [...committed, second], now: NOW });
+    expect(result.ok).toBe(false);
+    expect(result.problems.some((p) => p.includes("noisy benign twin") && p.includes(entry.id)), result.problems.join("\n")).toBe(true);
   });
 
   // #1480: the venue is the .gitlab-ci.yml job itself. The note used to look the cadence's file up

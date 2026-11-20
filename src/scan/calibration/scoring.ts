@@ -59,6 +59,11 @@ export interface MatrixRow {
   // three gutted detectors produced a byte-identical GATE PASS. Anything that reports a pass rate
   // must report this count beside it.
   notScored: boolean;
+  // GitLab #2002: a negative carrying `knownFalseAlarm`. "firing": the recorded finding fired and
+  // nothing else unaccepted did (not cleared, and not a gate failure). "stale": it no longer fires (a
+  // gate failure: remove the record). Absent on every other row, and on such a row when something
+  // else unaccepted fired, which the ordinary negative rules then fail.
+  knownFalseAlarm?: "firing" | "stale";
 }
 
 const NO_LIVE_VENUE: ReadonlySet<LiveTier> = new Set();
@@ -125,6 +130,7 @@ export function scoreEntry(entry: CorpusEntry, findings: Finding[], scoredVenues
   // tier while every gate stayed green (#1251). The free count still decides FALSE POSITIVE; a
   // review-tier taxonomy the entry has not recorded now decides REGRESSION.
   const accepted = new Set(entry.reviewTierHits ?? []);
+  if (entry.knownFalseAlarm) return scoreKnownFalseAlarm(entry, entry.knownFalseAlarm, relevant, accepted, noSev);
   const unexpectedReview = [...new Set(relevant.filter((f) => f.precisionTier === "review" && !accepted.has(f.taxonomy)).map((f) => f.taxonomy))];
   const pass = !highFlagged && unexpectedReview.length === 0;
   const detail = highFlagged
@@ -135,6 +141,43 @@ export function scoreEntry(entry: CorpusEntry, findings: Finding[], scoredVenues
         ? `cleared from the count (recorded review-tier hit only, triaged out: ${[...new Set(relevant.filter((f) => f.precisionTier === "review").map((f) => f.taxonomy))].join(", ")})`
         : "cleared — not flagged";
   return { id: entry.id, kind: entry.kind, cls: entry.cls, expectedTier: entry.expectedTier, caughtTier, highFlagged, reviewFlagged, pass, detail, ...noSev };
+}
+
+// GitLab #2002: a negative with ONE operator-accepted free-count false alarm. Only the finding that
+// matches the record exactly (taxonomy, and the location ending in its `file:line`) is excused, and
+// only from the gate, never from the count: the row is scored not cleared either way. `highFlagged`
+// here means an UNRECORDED high-tier finding, which the gate fails as a free-count false positive.
+function scoreKnownFalseAlarm(entry: CorpusEntry, alarm: NonNullable<CorpusEntry["knownFalseAlarm"]>, relevant: Finding[], accepted: ReadonlySet<string>, noSev: Pick<MatrixRow, "expectedSeverity" | "severityMismatch" | "notScored">): MatrixRow {
+  const recorded = (f: Finding) => f.precisionTier === "high" && f.taxonomy === alarm.taxonomy && (f.location === alarm.location || f.location.endsWith(`/${alarm.location}`));
+  const firing = relevant.some(recorded);
+  const unrecordedHigh = relevant.filter((f) => f.precisionTier === "high" && !recorded(f));
+  const unexpectedReview = [...new Set(relevant.filter((f) => f.precisionTier === "review" && !accepted.has(f.taxonomy)).map((f) => f.taxonomy))];
+  const highFlagged = unrecordedHigh.length > 0;
+  const detail = highFlagged
+    ? `FALSE POSITIVE in the free count beyond the recorded known false alarm: ${unrecordedHigh.map((f) => `${f.taxonomy} @ ${f.location}`).join(", ")}`
+    : !firing
+      ? `STALE KNOWN-FALSE-ALARM RECORD: ${alarm.taxonomy} at ${alarm.location} no longer fires. Remove the record from ${entry.id} so the row is scored as an ordinary negative again.`
+      : unexpectedReview.length > 0
+        ? `REVIEW-TIER REGRESSION: a rule newly fires on this benign fixture — ${unexpectedReview.join(", ")}.`
+        : `KNOWN FALSE ALARM — not cleared: ${alarm.taxonomy} at ${alarm.location}. Accepted by ${alarm.ruling}; cleared again by ${alarm.clearedBy}.`;
+  const reviewFlagged = relevant.some((f) => f.precisionTier === "review");
+  const knownFalseAlarm = !firing ? "stale" : highFlagged || unexpectedReview.length > 0 ? undefined : "firing";
+  return { id: entry.id, kind: entry.kind, cls: entry.cls, expectedTier: entry.expectedTier, caughtTier: topTier(relevant), highFlagged, reviewFlagged, pass: false, detail, ...noSev, ...(knownFalseAlarm ? { knownFalseAlarm } : {}) };
+}
+
+/**
+ * The rows that fail the gate on the NEGATIVE side, one implementation shared by
+ * validate-calibration.ts and its unit tests: a free-count false positive; an unrecorded review-tier
+ * hit (#1344); a stale known-false-alarm record (GitLab #2002). A firing known false alarm with
+ * nothing else relevant is in none of the three.
+ */
+export function negativeGateFailures(rows: readonly MatrixRow[]): { freeCount: MatrixRow[]; reviewDrift: MatrixRow[]; staleAlarms: MatrixRow[] } {
+  const negatives = rows.filter((r) => r.kind === "negative");
+  return {
+    freeCount: negatives.filter((r) => r.highFlagged),
+    reviewDrift: negatives.filter((r) => !r.highFlagged && !r.pass && r.knownFalseAlarm === undefined),
+    staleAlarms: negatives.filter((r) => r.knownFalseAlarm === "stale"),
+  };
 }
 
 /**
@@ -216,6 +259,7 @@ export function buildCoverageMatrix(findings: Finding[], corpus: CorpusEntry[], 
   const noRule = rows.filter((r) => r.kind === "positive" && r.expectedTier === "none");
   const positivesCaught = staticPos.filter((r) => r.pass).length;
   const negativesCleared = staticNeg.filter((r) => r.pass).length;
+  const knownFalseAlarms = staticNeg.filter((r) => r.knownFalseAlarm === "firing").length;
   const noRuleHeld = noRule.filter((r) => r.pass).length;
   return {
     rows,
@@ -234,6 +278,8 @@ export function buildCoverageMatrix(findings: Finding[], corpus: CorpusEntry[], 
       fp: staticNeg.length - negativesCleared,
       tn: negativesCleared,
     }),
-    ok: positivesCaught === staticPos.length && negativesCleared === staticNeg.length && noRuleHeld === noRule.length,
+    // A firing known false alarm (GitLab #2002) is counted as the false positive it is, and is the
+    // one negative that may be uncleared without failing the verdict.
+    ok: positivesCaught === staticPos.length && negativesCleared + knownFalseAlarms === staticNeg.length && noRuleHeld === noRule.length,
   };
 }

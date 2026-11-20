@@ -259,10 +259,12 @@ describe("buildCoverageMatrix — the counts every recall figure is read from (#
     expect(on).toMatchObject({ positivesTotal: 2, positivesCaught: 1, negativesTotal: 1, liveNotScored: 1, ok: false });
   });
 
-  it("scores the real corpus the way it scores a synthetic one: an empty scan catches nothing and clears every negative", () => {
+  it("scores the real corpus the way it scores a synthetic one: an empty scan catches nothing and clears every negative but a known false alarm's", () => {
     const m = buildCoverageMatrix([]);
     expect(m.positivesCaught).toBe(0);
-    expect(m.negativesCleared).toBe(m.negativesTotal);
+    // GitLab #2002: a known-false-alarm record with nothing firing is stale, never a clear.
+    expect(m.negativesCleared).toBe(m.negativesTotal - m.rows.filter((r) => r.knownFalseAlarm === "stale").length);
+    expect(m.rows.filter((r) => r.knownFalseAlarm === "stale").map((r) => r.id)).toEqual(["N-OWASP-MT-SESSION-TENANT"]);
     expect(m.positivesTotal).toBeGreaterThan(0);
   });
 });
