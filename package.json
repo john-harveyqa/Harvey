@@ -13,7 +13,9 @@
     "test:journey-browser": "vitest run --config tools/journey-browser.vitest.config.ts",
     "test:journey-runners": "vitest run --config tools/journey-runners.vitest.config.ts",
     "test:pg-controls": "vitest run --config tools/pg-controls.vitest.config.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node --max-old-space-size=2400 node_modules/typescript/bin/tsc --noEmit",
+    "typecheck:measured": "mkdir -p .harvey-verify && { pnpm -s typecheck --extendedDiagnostics > .harvey-verify/typecheck-diagnostics.txt; s=$?; cat .harvey-verify/typecheck-diagnostics.txt; exit $s; }",
+    "validate:typecheck-memory": "tools/harvey-tsx src/cli/validate-typecheck-memory.ts",
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
     "test:watch": "vitest",
@@ -90,7 +92,7 @@
     "validate:test-deps": "tools/harvey-tsx src/cli/test-deps.ts --check",
     "test:select": "tools/harvey-tsx src/cli/test-deps.ts run",
     "verify": "verify-guard pnpm verify:steps",
-    "verify:steps": "pnpm typecheck && pnpm lint && pnpm test:select && pnpm knip && pnpm test-only-exports && pnpm validate:precision && pnpm validate:doctrine && pnpm validate:env-census",
+    "verify:steps": "pnpm typecheck:measured && pnpm validate:typecheck-memory &&pnpm lint && pnpm test:select && pnpm knip && pnpm test-only-exports && pnpm validate:precision && pnpm validate:doctrine && pnpm validate:env-census",
     "guard-mutation-census": "tools/harvey-tsx src/cli/guard-mutation-census.ts"
   },
   "devDependencies": {
