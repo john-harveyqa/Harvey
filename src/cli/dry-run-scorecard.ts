@@ -23,7 +23,7 @@ import "./sync-stdio.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type BugDetection, type GroundTruthBug, scoreCoverage, statusFromDynamicProbe, summarizeCoverage } from "../coverage-scorecard.js";
+import { type BugDetection, type CoverageSummary, type GroundTruthBug, type ScoredBug, scoreCoverage, statusFromDynamicProbe, summarizeCoverage } from "../coverage-scorecard.js";
 import type { Finding } from "../findings.js";
 import type { DynamicScorecard } from "../pentest/scorecard.js";
 import { CORPUS, scoreEntry } from "../scan/calibration.js";
@@ -163,7 +163,7 @@ function loadDynamicScorecard(): DynamicScorecard | undefined {
   return JSON.parse(readFileSync(path, "utf8")) as DynamicScorecard;
 }
 
-export function buildDryRunScorecard(findings: Finding[], dynamic?: DynamicScorecard) {
+export function buildDryRunScorecard(findings: Finding[], dynamic?: DynamicScorecard): { summary: CoverageSummary; bugs: ScoredBug[] } {
   const bugs: GroundTruthBug[] = GROUND_TRUTH_BUGS.map((b) => ({
     id: b.id,
     severity: b.severity,

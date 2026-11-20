@@ -56,7 +56,7 @@ export interface GroundTruthBug {
   detection: BugDetection | null;
 }
 
-interface ScoredBug {
+export interface ScoredBug {
   id: string;
   severity: string;
   location: string;
@@ -92,7 +92,7 @@ export function scoreCoverage(bugs: GroundTruthBug[]): ScoredBug[] {
 
 // Tier-aware, deliberately NOT keyed on a blended "caught": a review-tier catch is a shape surfaced
 // for a human, not a verdict the mechanical tier asserted, so the two are separate counts (#342).
-interface CoverageSummary {
+export interface CoverageSummary {
   asserted: number;
   "surfaced-for-review": number;
   missed: number;
