@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["src/*.test.*", "src/**/*.d.ts", "src/**/*.d.mts", "src/**/*.d.cts"],
+  "references": [{ "path": "./tsconfig.part-source.json" }]
+}

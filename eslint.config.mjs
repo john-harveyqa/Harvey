@@ -28,6 +28,10 @@ export default tseslint.config(
   // so this list can only ever remove things git already considers outside the repo.
   //
   // `harvey-readiness-e2e-*` carries a random suffix per run, hence the glob.
+  //
+  // ".harvey-verify" is `pnpm verify`'s generated output (git-ignored, #1688). Since GitLab #2061 the
+  // typecheck's `source` part writes its declaration files there while the typecheck runs; the parts
+  // script deletes them when it ends, but a part run by hand or a killed run leaves them behind.
   {
     ignores: [
       "node_modules",
@@ -43,6 +47,7 @@ export default tseslint.config(
       "harvey-readiness-e2e-*",
       ".pnpm-store",
       ".stryker-tmp",
+      ".harvey-verify",
     ],
   },
   js.configs.recommended,
