@@ -22,8 +22,10 @@
 
 import ts from "typescript";
 import type { Finding } from "../findings.js";
+import { collectPathAliases, resolveImport, type PathAlias } from "../detectors/app-router.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { requestTaintIn, taintOf } from "./request-taint.js";
 import { TENANT_SCOPE_COLUMN } from "./scope-vocabulary.js";
 import { NON_SHIPPING_FILE, NON_SHIPPING_PATH } from "./shipping-path.js";
 
@@ -95,17 +97,30 @@ function unwrap(expr: ts.Expression): ts.Expression {
   return e;
 }
 
+// A property or binding-pattern key, or an element-access argument, as a path segment. A computed
+// key is "*", which every path comparison below treats as matching any member.
+const ANY = "*";
+function keyText(name: ts.PropertyName | ts.BindingName): string {
+  return ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) || ts.isPrivateIdentifier(name) ? name.text : ANY;
+}
+const literalKey = (e: ts.Expression): string => (ts.isStringLiteralLike(e) || ts.isNumericLiteral(e) ? e.text : ANY);
+
 // The same-function `const`/`let` initializer an identifier was bound to (`const userId = ...` or
 // `const { id } = session.user`), or undefined when the binding is a parameter or declared elsewhere.
-function bindingInitializer(name: ts.Identifier): ts.Expression | undefined {
+// `path` is the member the pattern picks out of the initializer (`["id"]` above), which the write
+// check of GitLab #1984 needs; which initializer is chosen is unchanged.
+function bindingSource(name: ts.Identifier): { init: ts.Expression; path: string[] } | undefined {
   for (let scope: ts.Node | undefined = name.parent; scope && !ts.isSourceFile(scope); scope = scope.parent) {
     if (!ts.isBlock(scope)) continue;
     for (const statement of scope.statements) {
       if (statement.getStart() >= name.getStart() || !ts.isVariableStatement(statement)) continue;
       for (const decl of statement.declarationList.declarations) {
         if (!decl.initializer) continue;
-        if (ts.isIdentifier(decl.name) && decl.name.text === name.text) return decl.initializer;
-        if (ts.isObjectBindingPattern(decl.name) && decl.name.elements.some((el) => ts.isIdentifier(el.name) && el.name.text === name.text)) return decl.initializer;
+        if (ts.isIdentifier(decl.name) && decl.name.text === name.text) return { init: decl.initializer, path: [] };
+        if (ts.isObjectBindingPattern(decl.name)) {
+          const el = decl.name.elements.find((e) => ts.isIdentifier(e.name) && e.name.text === name.text);
+          if (el) return { init: decl.initializer, path: el.dotDotDotToken ? [] : [keyText(el.propertyName ?? el.name)] };
+        }
       }
     }
   }
@@ -120,6 +135,11 @@ function bindingInitializer(name: ts.Identifier): ts.Expression | undefined {
 // `authSession`, a parameter or a same-function binding whose initializer is session-derived), a
 // context or request object read through its `.session` member, or a `get…Session(...)`/`auth()` call
 // given no request value. Any request bag on the chain (body, query, params, input, …) refuses it.
+//
+// GitLab #1984 adds one refusal and nothing else: a binding on the way is trusted only when every
+// write to it, or to a member on the path the value is read through, itself passes this rule
+// (FileAnalysis.writesKeep). Which roots are trusted in the first place is unchanged; trusting a
+// parameter or callee by its name is the separate class of GitLab #2029.
 const REQUEST_BAG = /^(body|query|params|input|searchParams|headers|cookies|nextUrl|url)$/i;
 const SESSION_ROOT = /^(session|\w+Session)$/;
 const CONTEXT_ROOT = /^(ctx|context|req|request|event|locals)$/;
@@ -151,12 +171,16 @@ function readsRequest(expr: ts.Expression): boolean {
   return found;
 }
 
-function sessionDerived(expr: ts.Expression, depth = 0): boolean {
+// `suffix` is the path the caller reads below `expr` (empty at the query); it only widens the path
+// the write check compares writes against.
+function sessionDerived(expr: ts.Expression, analysis: FileAnalysis, depth = 0, suffix: readonly string[] = []): boolean {
   const { root, members } = accessChain(expr);
   if (members.some((m) => REQUEST_BAG.test(m))) return false;
   if (ts.isIdentifier(root)) {
-    const init = depth < 4 ? bindingInitializer(root) : undefined;
-    if (init !== undefined) return sessionDerived(init, depth + 1);
+    const path = [...members, ...suffix];
+    if (!analysis.writesKeep(root, path)) return false;
+    const source = depth < 4 ? bindingSource(root) : undefined;
+    if (source !== undefined) return sessionDerived(source.init, analysis, depth + 1, [...source.path, ...path]);
     if (SESSION_ROOT.test(root.text)) return true;
     return CONTEXT_ROOT.test(root.text) && /^session$/i.test(members[0] ?? "");
   }
@@ -165,6 +189,561 @@ function sessionDerived(expr: ts.Expression, depth = 0): boolean {
     return ts.isIdentifier(callee) && SESSION_CALL.test(callee.text) && !root.arguments.some(readsRequest);
   }
   return false;
+}
+
+// ------------------------------------------------------------------------------------------------
+// GitLab #1984 / #2005: the writes a binding receives, resolved by JavaScript scope.
+//
+// A "place" is a declared binding plus a member path. A write changes the value read at (binding,
+// path) when it assigns the binding itself or a member on that path (a read through
+// `session.user.id` is changed by a write to `session`, `session.user` or `session.user.id`),
+// directly or through an ALIAS: another binding that holds the same object, made by
+// `const u = session.user`, `const { user } = session`, `const h = { s: session }`, `x = session`, or
+// `for (const s of sessions)`. Rebinding an alias (`u = {…}`) does not change its source; writing a
+// member through it (`u.id = …`) does. The writes recognised are: `=` and every compound assignment
+// (`||=`, `??=`, `&&=`, `+=`, …), `++`/`--`, `delete`, a destructuring-assignment target, a
+// `for…of`/`for…in` target, a mutating method call on it (MUTATING_METHODS), and the first argument
+// of Object.assign / Object.defineProperty / Reflect.set and their siblings. Writes inside nested
+// functions and closures count; a write to a shadowing inner binding of the same name does not
+// (references are resolved through the scopes that declare them). A write to an unrelated member
+// (`session.user.name` while `session.user.id` is read) does not count.
+//
+// Handing the binding to any other call as an argument (`switchOrg(session, …)`, 257-R4-1) counts as
+// a write of every member below what was handed over: the callee may set `session.user.orgId`. It
+// also reports correct code that only reads what it is handed (`audit(session)`). MEASURED
+// 2026-11-19 over the 17-target census: it moved no row on any target, the condition GitLab #2002's
+// phase-2 brief set for keeping it. An object literal HOLDING the binding handed to a call
+// (`check({ session: ctx.session })`) is not counted: counting it moved one correct Langfuse row
+// (organizationRouter.ts:136), so that shape stays a residual under GitLab #1984.
+//
+// Cost: one scope-resolving pass per file, built only when a candidate row needs it; per binding,
+// one classification of its references and one memo per (binding, path); recursion through
+// bindings uses an in-progress set, so a cycle of bindings written from each other ends. `steps`
+// counts every unit of that work (FileAnalysis.step). The memo does not bound the total: a group of
+// bindings assigned from each other is re-walked along every simple path (274-S1-1), so the walks
+// of one file stop after WRITE_WALK_BUDGET steps. From then on every answer the file still needs is
+// the one that reports (writesKeep false, requestData true), and each row reported on such an
+// answer says so in its evidence (BUDGET_NOTE).
+// ------------------------------------------------------------------------------------------------
+
+type Decl = ts.Identifier | string;
+
+interface Write {
+  path: string[];
+  // The value written, read at `valuePath` (a destructuring target picks a member of it). A write
+  // that has no single value this check can judge (`++`, `delete`, a mutating method) has none and
+  // never keeps a trusted binding trusted.
+  value?: ts.Expression;
+  valuePath: string[];
+}
+
+// (decl, aliasPath ++ R) is the same object as (owner, ownerPath ++ R) for every R.
+interface Alias {
+  decl: Decl;
+  aliasPath: string[];
+  ownerPath: string[];
+}
+
+const MUTATING_METHODS = new Set(["push", "unshift", "splice", "fill", "copyWithin", "sort", "reverse"]);
+const OBJECT_WRITERS = new Set(["Object.assign", "Object.defineProperty", "Object.defineProperties", "Object.setPrototypeOf", "Reflect.set", "Reflect.defineProperty", "Reflect.deleteProperty", "Reflect.setPrototypeOf"]);
+// Recursion through bindings deeper than this leaves the walk undecided, and an undecided walk
+// reports: writesKeep is false and requestData is true (a refusal; no measured code comes near it).
+const MAX_BINDING_DEPTH = 64;
+// The steps one file's write walks may take (274-S1-1). MEASURED 2026-11-20: the most any file took
+// is 47 over the 17 census targets (Langfuse inviteOrganizationMember.ts) and 129 over the committed
+// tenant-identity table (P2-2005-alias-depth-63); this is over 700 times the larger. A step costs up
+// to about a microsecond (a clique of 8 bindings: 800,623 steps in 0.9 s with no budget), so
+// spending it takes at most about a tenth of a second per file.
+const WRITE_WALK_BUDGET = 100_000;
+const BUDGET_NOTE = ` The check of the writes to the values this row's verdict reads stopped at its work budget for this file (${WRITE_WALK_BUDGET.toLocaleString("en-US")} steps) before it finished, so the row is reported without it: a refusal, neither a cleared row nor a measured defect.`;
+
+const segmentMatches = (a: string, b: string): boolean => a === b || a === ANY || b === ANY;
+function startsWithPath(path: readonly string[], prefix: readonly string[]): boolean {
+  return prefix.length <= path.length && prefix.every((p, i) => segmentMatches(p, path[i]!));
+}
+
+const isFunctionScope = (n: ts.Node): n is ts.FunctionLikeDeclaration =>
+  ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n) || ts.isConstructorDeclaration(n) || ts.isGetAccessorDeclaration(n) || ts.isSetAccessorDeclaration(n);
+
+function bindingIdentifiers(name: ts.BindingName, out: ts.Identifier[]): void {
+  if (ts.isIdentifier(name)) out.push(name);
+  else for (const el of name.elements) if (ts.isBindingElement(el)) bindingIdentifiers(el.name, out);
+}
+
+// `var` declarations hoisted to the function (or file) that contains them.
+function hoistedVars(body: ts.Node, out: ts.Identifier[]): void {
+  const visit = (n: ts.Node): void => {
+    if (isFunctionScope(n) || ts.isClassLike(n)) return;
+    if (ts.isVariableDeclarationList(n) && (n.flags & ts.NodeFlags.BlockScoped) === 0) for (const d of n.declarations) bindingIdentifiers(d.name, out);
+    ts.forEachChild(n, visit);
+  };
+  ts.forEachChild(body, visit);
+}
+
+function blockDeclarations(statements: readonly ts.Statement[], out: ts.Identifier[]): void {
+  for (const s of statements) {
+    if (ts.isVariableStatement(s) && (s.declarationList.flags & ts.NodeFlags.BlockScoped) !== 0) for (const d of s.declarationList.declarations) bindingIdentifiers(d.name, out);
+    else if ((ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) || ts.isEnumDeclaration(s)) && s.name) out.push(s.name);
+    else if (ts.isImportDeclaration(s) && s.importClause) {
+      const c = s.importClause;
+      if (c.name) out.push(c.name);
+      if (c.namedBindings && ts.isNamespaceImport(c.namedBindings)) out.push(c.namedBindings.name);
+      if (c.namedBindings && ts.isNamedImports(c.namedBindings)) for (const el of c.namedBindings.elements) out.push(el.name);
+    }
+  }
+}
+
+// The bindings a node introduces when it is a scope, or undefined when it is not one.
+function scopeDeclarations(n: ts.Node): ts.Identifier[] | undefined {
+  const out: ts.Identifier[] = [];
+  if (ts.isSourceFile(n)) {
+    hoistedVars(n, out);
+    blockDeclarations(n.statements, out);
+  } else if (isFunctionScope(n)) {
+    if (ts.isFunctionExpression(n) && n.name) out.push(n.name);
+    for (const p of n.parameters) bindingIdentifiers(p.name, out);
+    if (n.body) hoistedVars(n.body, out);
+  } else if (ts.isBlock(n) || ts.isModuleBlock(n)) {
+    blockDeclarations(n.statements, out);
+  } else if (ts.isCaseBlock(n)) {
+    for (const clause of n.clauses) blockDeclarations(clause.statements, out);
+  } else if ((ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n)) && n.initializer && ts.isVariableDeclarationList(n.initializer)) {
+    if ((n.initializer.flags & ts.NodeFlags.BlockScoped) !== 0) for (const d of n.initializer.declarations) bindingIdentifiers(d.name, out);
+  } else if (ts.isCatchClause(n)) {
+    if (n.variableDeclaration) bindingIdentifiers(n.variableDeclaration.name, out);
+  } else if (ts.isClassExpression(n) && n.name) {
+    out.push(n.name);
+  } else return undefined;
+  return out;
+}
+
+// An identifier that reads or writes a binding, as opposed to a member name, a key, a label or a
+// declaration's own name.
+function isReference(id: ts.Identifier): boolean {
+  const p = id.parent;
+  if ((ts.isPropertyAccessExpression(p) || ts.isQualifiedName(p)) && (ts.isPropertyAccessExpression(p) ? p.name : p.right) === id) return false;
+  if ((ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p) || ts.isMethodDeclaration(p) || ts.isPropertySignature(p) || ts.isMethodSignature(p) || ts.isGetAccessorDeclaration(p) || ts.isSetAccessorDeclaration(p) || ts.isEnumMember(p)) && p.name === id) return false;
+  if (ts.isBindingElement(p) && p.propertyName === id) return false;
+  if ((ts.isImportSpecifier(p) || ts.isExportSpecifier(p)) && p.propertyName === id) return false;
+  if ((ts.isLabeledStatement(p) || ts.isBreakOrContinueStatement(p)) && p.label === id) return false;
+  if (ts.isJsxAttribute(p) || ts.isMetaProperty(p)) return false;
+  return true;
+}
+
+// The outermost access chain a reference roots, through transparent wrappers, with the member path
+// it names (`session.user.id` -> ["user", "id"]).
+function placeOf(ref: ts.Identifier): { top: ts.Expression; path: string[] } {
+  let top: ts.Expression = ref;
+  const path: string[] = [];
+  for (;;) {
+    const p = top.parent;
+    if ((ts.isParenthesizedExpression(p) || ts.isNonNullExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isTypeAssertionExpression(p)) && p.expression === top) top = p;
+    else if (ts.isPropertyAccessExpression(p) && p.expression === top) {
+      path.push(p.name.text);
+      top = p;
+    } else if (ts.isElementAccessExpression(p) && p.expression === top) {
+      path.push(literalKey(p.argumentExpression));
+      top = p;
+    } else return { top, path };
+  }
+}
+
+// A value carried through unchanged (or as one of several candidates) to its parent.
+function carriesValue(p: ts.Node, n: ts.Node): boolean {
+  if (ts.isParenthesizedExpression(p) || ts.isNonNullExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isTypeAssertionExpression(p) || ts.isAwaitExpression(p)) return true;
+  if (ts.isConditionalExpression(p)) return p.condition !== n;
+  if (!ts.isBinaryExpression(p)) return false;
+  const op = p.operatorToken.kind;
+  if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken) return true;
+  return op === ts.SyntaxKind.CommaToken && p.right === n;
+}
+
+const isAssignment = (kind: ts.SyntaxKind): boolean => kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+const VALUE_ASSIGNMENTS = new Set([ts.SyntaxKind.EqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken]);
+
+// Each binding a destructuring target names, with the member of the assigned value it receives.
+function patternTargets(target: ts.Node, sub: string[], out: { target: ts.Expression | ts.Identifier; sub: string[] }[]): void {
+  if (ts.isObjectBindingPattern(target) || ts.isArrayBindingPattern(target)) {
+    target.elements.forEach((el) => {
+      if (!ts.isBindingElement(el)) return;
+      const seg = ts.isArrayBindingPattern(target) ? ANY : keyText(el.propertyName ?? el.name);
+      patternTargets(el.name, el.dotDotDotToken ? sub : [...sub, seg], out);
+    });
+  } else if (ts.isObjectLiteralExpression(target)) {
+    for (const prop of target.properties) {
+      if (ts.isPropertyAssignment(prop)) patternTargets(prop.initializer, [...sub, keyText(prop.name)], out);
+      else if (ts.isShorthandPropertyAssignment(prop)) out.push({ target: prop.name, sub: [...sub, prop.name.text] });
+      else if (ts.isSpreadAssignment(prop)) patternTargets(prop.expression, sub, out);
+    }
+  } else if (ts.isArrayLiteralExpression(target)) {
+    for (const el of target.elements) patternTargets(ts.isSpreadElement(el) ? el.expression : el, [...sub, ANY], out);
+  } else if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    patternTargets(target.left, sub, out);
+  } else if (ts.isIdentifier(target) || ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target) || ts.isParenthesizedExpression(target)) {
+    out.push({ target: target as ts.Expression, sub });
+  }
+}
+
+// When `top` sits inside a destructuring-assignment or for…of/for…in target pattern: the value the
+// pattern takes apart and the member of it `top` receives.
+function patternWrite(top: ts.Expression): { value?: ts.Expression; valuePath: string[] } | undefined {
+  let n: ts.Node = top;
+  const sub: string[] = [];
+  for (;;) {
+    const p = n.parent;
+    if (ts.isPropertyAssignment(p) && p.initializer === n) {
+      sub.unshift(keyText(p.name));
+      n = p.parent;
+    } else if (ts.isShorthandPropertyAssignment(p) && p.name === n) {
+      sub.unshift(p.name.text);
+      n = p.parent;
+    } else if (ts.isSpreadAssignment(p) || (ts.isSpreadElement(p) && ts.isArrayLiteralExpression(p.parent))) {
+      n = p.parent;
+    } else if (ts.isArrayLiteralExpression(p)) {
+      sub.unshift(ANY);
+      n = p;
+    } else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === n && (ts.isObjectLiteralExpression(p.parent) || ts.isArrayLiteralExpression(p.parent) || ts.isPropertyAssignment(p.parent))) {
+      n = p; // `{ a: x = 1 }`: a default inside the pattern
+    } else break;
+  }
+  if (n === top || !(ts.isObjectLiteralExpression(n) || ts.isArrayLiteralExpression(n))) return undefined;
+  const p = n.parent;
+  if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.left === n) return { value: p.right, valuePath: sub };
+  if (ts.isForOfStatement(p) && p.initializer === n) return { value: p.expression, valuePath: [ANY, ...sub] };
+  if (ts.isForInStatement(p) && p.initializer === n) return { valuePath: sub };
+  return undefined;
+}
+
+function calleeName(e: ts.Expression): string | undefined {
+  const c = unwrap(e);
+  if (ts.isIdentifier(c)) return c.text;
+  if (ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression)) return `${c.expression.text}.${c.name.text}`;
+  return undefined;
+}
+
+// Memoised recursion over (binding, key) that ends on a cycle. A call that reaches a binding still
+// being evaluated gets `onCycle`, and every frame since then is tentative: its result is not
+// memoised, so it is recomputed once the binding it leaned on is decided. Past MAX_BINDING_DEPTH a
+// call gets `tooDeep`, also tentatively.
+class CycleMemo<T> {
+  readonly #memo = new Map<Decl, Map<string, T>>();
+  readonly #active = new Map<Decl, number>();
+  readonly #frames: { low: number }[] = [];
+
+  run(decl: Decl, key: string, onCycle: T, tooDeep: T, compute: () => T): T {
+    const known = this.#memo.get(decl)?.get(key);
+    if (known !== undefined) return known;
+    const top = this.#frames[this.#frames.length - 1];
+    const at = this.#active.get(decl);
+    if (at !== undefined || this.#frames.length >= MAX_BINDING_DEPTH) {
+      if (top) top.low = Math.min(top.low, at ?? -1);
+      return at !== undefined ? onCycle : tooDeep;
+    }
+    const index = this.#frames.length;
+    const frame = { low: index };
+    this.#frames.push(frame);
+    this.#active.set(decl, index);
+    let result = tooDeep;
+    try {
+      result = compute();
+    } finally {
+      this.#active.delete(decl);
+      this.#frames.pop();
+      if (frame.low >= index) {
+        const byKey = this.#memo.get(decl) ?? new Map<string, T>();
+        byKey.set(key, result);
+        this.#memo.set(decl, byKey);
+      }
+      const parent = this.#frames[this.#frames.length - 1];
+      if (parent) parent.low = Math.min(parent.low, frame.low);
+    }
+    return result;
+  }
+}
+
+interface Affecting {
+  write: Write;
+  // The part of the read path below the written member (what the written value is read at); none
+  // when the write's own path has a computed member.
+  below?: string[];
+}
+
+class FileAnalysis {
+  #declOf?: Map<ts.Identifier, Decl>;
+  #refs = new Map<Decl, ts.Identifier[]>();
+  readonly #effects = new Map<Decl, { writes: Write[]; aliases: Alias[] }>();
+  readonly #writeMemo = new CycleMemo<Affecting[] | undefined>();
+  readonly #keepMemo = new CycleMemo<boolean>();
+  #taintAt?: (node: ts.Node) => ReadonlyMap<string, string>;
+  // Steps the write walks have taken (the one-pass index is linear and not counted here), and how
+  // many answers were the reporting one because those steps passed WRITE_WALK_BUDGET.
+  #walked = 0;
+  #refused = 0;
+
+  constructor(
+    readonly sf: ts.SourceFile,
+    readonly counters: { steps: number },
+  ) {}
+
+  get walked(): number {
+    return this.#walked;
+  }
+
+  get refused(): number {
+    return this.#refused;
+  }
+
+  step(): void {
+    this.counters.steps += 1;
+  }
+
+  #walk(): void {
+    this.step();
+    this.#walked += 1;
+  }
+
+  get #spent(): boolean {
+    return this.#walked > WRITE_WALK_BUDGET;
+  }
+
+  #refuse<T>(answer: T): T {
+    this.#refused += 1;
+    return answer;
+  }
+
+  declOf(id: ts.Identifier): Decl {
+    if (!this.#declOf) this.#index();
+    return this.#declOf!.get(id) ?? `global:${id.text}`;
+  }
+
+  // Is `id` declared at the top level of this file (an import, or a top-level statement's binding)?
+  declaredAtTopLevel(id: ts.Identifier): boolean {
+    const decl = this.declOf(id);
+    if (typeof decl === "string") return false;
+    let n: ts.Node = decl;
+    while (n.parent && !ts.isSourceFile(n.parent)) n = n.parent;
+    return n.parent !== undefined && (ts.isImportDeclaration(n) || ts.isVariableStatement(n));
+  }
+
+  // One pass over the file: every reference resolved to the declaration that introduces its name.
+  #index(): void {
+    const declOf = new Map<ts.Identifier, Decl>();
+    const refs = this.#refs;
+    const stack: Map<string, ts.Identifier>[] = [];
+    const addRef = (decl: Decl, id: ts.Identifier) => {
+      const list = refs.get(decl);
+      if (list) list.push(id);
+      else refs.set(decl, [id]);
+    };
+    const visit = (n: ts.Node): void => {
+      if (ts.isTypeNode(n) || ts.isTypeAliasDeclaration(n) || ts.isInterfaceDeclaration(n)) return;
+      this.step();
+      const declared = scopeDeclarations(n);
+      if (declared) {
+        const scope = new Map<string, ts.Identifier>();
+        for (const id of declared) {
+          const first = scope.get(id.text);
+          if (first) {
+            declOf.set(id, first);
+            addRef(first, id); // `var x = …` again: a write of the first declaration
+          } else {
+            scope.set(id.text, id);
+            declOf.set(id, id);
+          }
+        }
+        stack.push(scope);
+      }
+      if (ts.isIdentifier(n) && !declOf.has(n) && isReference(n)) {
+        let decl: Decl = `global:${n.text}`;
+        for (let i = stack.length - 1; i >= 0; i--) {
+          const hit = stack[i]!.get(n.text);
+          if (hit) {
+            decl = hit;
+            break;
+          }
+        }
+        declOf.set(n, decl);
+        addRef(decl, n);
+      }
+      ts.forEachChild(n, visit);
+      if (declared) stack.pop();
+    };
+    visit(this.sf);
+    this.#declOf = declOf;
+  }
+
+  // What each reference of `decl` does: the writes it makes and the aliases it creates.
+  #effectsOf(decl: Decl): { writes: Write[]; aliases: Alias[] } {
+    const known = this.#effects.get(decl);
+    if (known) return known;
+    if (!this.#declOf) this.#index();
+    const writes: Write[] = [];
+    const aliases: Alias[] = [];
+    const effects = { writes, aliases };
+    this.#effects.set(decl, effects);
+    for (const ref of this.#refs.get(decl) ?? []) {
+      this.#walk();
+      // A repeated `var` declaration with an initializer writes the first one.
+      if (ref !== decl && ts.isVariableDeclaration(ref.parent) && ref.parent.name === ref) {
+        if (ref.parent.initializer) writes.push({ path: [], value: ref.parent.initializer, valuePath: [] });
+        continue;
+      }
+      if (ts.isBindingElement(ref.parent) && ref.parent.name === ref) {
+        writes.push({ path: [], valuePath: [] });
+        continue;
+      }
+      const { top, path } = placeOf(ref);
+      const p = top.parent;
+      if (ts.isBinaryExpression(p) && p.left === top && isAssignment(p.operatorToken.kind)) {
+        writes.push({ path, value: VALUE_ASSIGNMENTS.has(p.operatorToken.kind) ? p.right : undefined, valuePath: [] });
+      } else if ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken)) {
+        writes.push({ path, valuePath: [] });
+      } else if (ts.isDeleteExpression(p)) {
+        writes.push({ path, valuePath: [] });
+      } else if ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer === top) {
+        writes.push({ path, value: ts.isForOfStatement(p) ? p.expression : undefined, valuePath: [ANY] });
+      } else if (ts.isCallExpression(p) && p.expression === top && path.length > 0 && MUTATING_METHODS.has(path[path.length - 1]!)) {
+        writes.push({ path: [...path.slice(0, -1), ANY], valuePath: [] });
+      } else if (ts.isCallExpression(p) && p.arguments[0] === top && OBJECT_WRITERS.has(calleeName(p.expression) ?? "")) {
+        const key = p.arguments[1];
+        const named = key && /^(Reflect\.set|Reflect\.defineProperty|Reflect\.deleteProperty|Object\.defineProperty)$/.test(calleeName(p.expression)!) ? literalKey(key) : ANY;
+        writes.push({ path: [...path, named], valuePath: [] });
+      } else {
+        const destructured = patternWrite(top);
+        if (destructured) writes.push({ path, value: destructured.value, valuePath: destructured.valuePath });
+        else this.#flowsInto(top, path, writes, aliases);
+      }
+    }
+    return effects;
+  }
+
+  // `top` (the value at `path` of the binding) flows into another binding: record the alias. Handed
+  // to a call as an argument, the callee may write any member of it.
+  #flowsInto(top: ts.Expression, path: string[], writes: Write[], aliases: Alias[]): void {
+    let n: ts.Node = top;
+    let held: string[] = []; // where the value sits inside the enclosing literal
+    const bind = (target: ts.Node, sub: string[]) => {
+      const targets: { target: ts.Expression | ts.Identifier; sub: string[] }[] = [];
+      patternTargets(target, sub, targets);
+      for (const t of targets) {
+        const { root, members } = accessChain(t.target as ts.Expression);
+        if (!ts.isIdentifier(root)) continue;
+        const decl = this.declOf(root);
+        // (target, t.sub ++ R) holds (literal, R); (literal, held ++ R') is (binding, path ++ R').
+        if (startsWithPath(t.sub, held)) aliases.push({ decl, aliasPath: members, ownerPath: [...path, ...t.sub.slice(held.length)] });
+        else if (startsWithPath(held, t.sub)) aliases.push({ decl, aliasPath: [...members, ...held.slice(t.sub.length)], ownerPath: path });
+      }
+    };
+    for (;;) {
+      const p = n.parent;
+      if (!p) return;
+      if (carriesValue(p, n)) n = p;
+      else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === n) {
+        bind(p.left, []);
+        n = p;
+      } else if (ts.isPropertyAssignment(p) && p.initializer === n) {
+        held = [keyText(p.name), ...held];
+        n = p.parent;
+      } else if (ts.isShorthandPropertyAssignment(p) && p.name === n) {
+        held = [p.name.text, ...held];
+        n = p.parent;
+      } else if (ts.isSpreadAssignment(p) || (ts.isSpreadElement(p) && ts.isArrayLiteralExpression(p.parent))) {
+        n = p.parent;
+      } else if (ts.isArrayLiteralExpression(p)) {
+        held = [ANY, ...held];
+        n = p;
+      } else if (ts.isVariableDeclaration(p) && p.initializer === n) {
+        bind(p.name, []);
+        return;
+      } else if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression !== n) {
+        if (held.length === 0) writes.push({ path: [...path, ANY], valuePath: [] });
+        return;
+      } else if ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.expression === n) {
+        if (ts.isForOfStatement(p)) {
+          const init = p.initializer;
+          if (ts.isVariableDeclarationList(init)) for (const d of init.declarations) bind(d.name, [ANY]);
+          else bind(init, [ANY]);
+        }
+        return;
+      } else return;
+    }
+  }
+
+  // The writes that change the value read at (decl, path): writes to `decl` at a member on the path
+  // (the whole binding counts only when `minLength` is 0), and, through every binding that holds part
+  // of its value (an alias), the member writes made through that binding. An alias of a member beside
+  // or below the read path is not followed. Each (binding, path, minLength) is computed once.
+  // undefined (undecided) past MAX_BINDING_DEPTH or once the file's walk budget is spent; both
+  // callers then report.
+  #writesTo(decl: Decl, path: readonly string[], minLength = 0): Affecting[] | undefined {
+    if (this.#spent) return undefined;
+    return this.#writeMemo.run(decl, `${minLength}\u0001${path.join("\u0000")}`, [], undefined, () => {
+      const effects = this.#effectsOf(decl);
+      const out: Affecting[] = [];
+      for (const write of effects.writes) {
+        this.#walk();
+        if (write.path.length < minLength || !startsWithPath(path, write.path)) continue;
+        out.push({ write, below: write.path.includes(ANY) ? undefined : path.slice(write.path.length) });
+      }
+      for (const a of effects.aliases) {
+        this.#walk();
+        // (a.decl, a.aliasPath ++ R) is (decl, a.ownerPath ++ R). Rebinding the alias's own slot
+        // (R empty) does not change `decl`.
+        if (!startsWithPath(path, a.ownerPath)) continue;
+        const through = this.#writesTo(a.decl, [...a.aliasPath, ...path.slice(a.ownerPath.length)], a.aliasPath.length + Math.max(1, minLength - a.ownerPath.length));
+        if (through === undefined) return undefined;
+        out.push(...through);
+      }
+      return out;
+    });
+  }
+
+  // GitLab #1984: true when every write that changes the value read at (root, path) assigns a value
+  // sessionDerived accepts. A binding currently being judged is assumed to hold (a cycle of bindings
+  // written only from each other adds no source); a verdict that leaned on that assumption is not
+  // memoised, so it is re-judged once the binding it assumed is decided.
+  writesKeep(root: ts.Identifier, path: readonly string[]): boolean {
+    if (this.#spent) return this.#refuse(false);
+    const keep = this.#keep(this.declOf(root), path);
+    return this.#spent ? this.#refuse(false) : keep;
+  }
+
+  #keep(decl: Decl, path: readonly string[]): boolean {
+    this.#walk();
+    return this.#keepMemo.run(decl, path.join("\u0000"), true, false, () => {
+      const writes = this.#writesTo(decl, path);
+      return writes !== undefined && writes.every(({ write, below }) => write.value !== undefined && below !== undefined && this.#valueKeeps(write.value, [...write.valuePath, ...below]));
+    });
+  }
+
+  // A written value keeps the binding trusted when it is session-derived; `a ?? b`, `a || b`,
+  // `a && b` and `c ? a : b` when every candidate is (GitLab #1984 criterion 2:
+  // `userId = session.impersonating?.id ?? userId`).
+  #valueKeeps(value: ts.Expression, suffix: string[]): boolean {
+    const v = unwrap(value);
+    if (ts.isBinaryExpression(v) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(v.operatorToken.kind)) {
+      return this.#valueKeeps(v.left, suffix) && this.#valueKeeps(v.right, suffix);
+    }
+    if (ts.isConditionalExpression(v)) return this.#valueKeeps(v.whenTrue, suffix) && this.#valueKeeps(v.whenFalse, suffix);
+    return sessionDerived(v, this, 0, suffix);
+  }
+
+  // GitLab #2005: the compared value is request data inside the handler, as client-supplied-tenant's
+  // request tracing recognises it, directly, through same-function bindings, or because a write
+  // assigns request data to the binding (or the member) it is read through. A walk that did not
+  // finish (too deep, or the budget spent) may have missed such a write, so it counts as request
+  // data and the owner check does not clear the row (274-S1-2).
+  requestData(expr: ts.Expression, at: ts.Node): boolean {
+    this.#taintAt ??= requestTaintIn(this.sf);
+    const tainted = this.#taintAt(at);
+    if (taintOf(expr, tainted) !== undefined) return true;
+    const { root, members } = accessChain(expr);
+    if (!ts.isIdentifier(root)) return false;
+    if (this.#spent) return this.#refuse(true);
+    const writes = this.#writesTo(this.declOf(root), members);
+    if (this.#spent) return this.#refuse(true);
+    return writes === undefined || writes.some(({ write }) => write.value !== undefined && taintOf(write.value, tainted) !== undefined);
+  }
 }
 
 function idValue(where: ts.ObjectLiteralExpression): ts.Expression | undefined {
@@ -194,25 +773,48 @@ function terminalName(expr: ts.Expression): string | undefined {
 }
 const PROCEDURE_ENTITY: Record<string, RegExp> = { project: /Project/, org: /Org/, tenant: /Tenant/, workspace: /Workspace/, team: /Team/, account: /Account/, company: /Company/, customer: /Customer/ };
 
+// The steps a procedure may take between its definition and its resolver without adding middleware.
+const PLAIN_STEP = /^(input|output|meta)$/;
+
 // The resolver of `<procedure>.input(...).query(({ input }) => ...)` encloses `node`, and the
-// procedure's name says it gates membership of `entity` (`protectedProjectProcedure`).
-function gatedByProcedure(node: ts.Node, entity: string): boolean {
+// procedure's name says it gates membership of `entity` (`protectedProjectProcedure`). `plain` is
+// false when the chain at the call site has any step other than PLAIN_STEP (a `.use(...)` there is
+// middleware of its own).
+function procedureGate(node: ts.Node, entity: string): { procedure: ts.Identifier; plain: boolean } | undefined {
   for (let n: ts.Node | undefined = node.parent; n && !ts.isSourceFile(n); n = n.parent) {
     if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || !/^(query|mutation|subscription)$/.test(n.expression.name.text)) continue;
     let receiver: ts.Expression = n.expression.expression;
-    while (ts.isCallExpression(receiver) || ts.isPropertyAccessExpression(receiver)) receiver = ts.isCallExpression(receiver) ? receiver.expression : receiver.expression;
-    if (ts.isIdentifier(receiver) && /^protected\w*Procedure$/.test(receiver.text) && (PROCEDURE_ENTITY[entity]?.test(receiver.text) ?? false)) return true;
+    let plain = true;
+    while (ts.isCallExpression(receiver) || ts.isPropertyAccessExpression(receiver)) {
+      if (ts.isCallExpression(receiver)) {
+        const callee = receiver.expression;
+        if (ts.isPropertyAccessExpression(callee)) {
+          if (!PLAIN_STEP.test(callee.name.text)) plain = false;
+          receiver = callee.expression;
+        } else {
+          plain = false;
+          receiver = callee;
+        }
+      } else {
+        plain = false;
+        receiver = receiver.expression;
+      }
+    }
+    if (ts.isIdentifier(receiver) && /^protected\w*Procedure$/.test(receiver.text) && (PROCEDURE_ENTITY[entity]?.test(receiver.text) ?? false)) return { procedure: receiver, plain };
   }
-  return false;
+  return undefined;
 }
 
-function tenantRowByOwnKey(model: string, id: ts.Expression, call: ts.Node): boolean {
+type OwnKey = "no" | "session" | { procedure: ts.Identifier; plain: boolean };
+
+function tenantRowByOwnKey(model: string, id: ts.Expression, call: ts.Node, analysis: FileAnalysis): OwnKey {
   const entity = TENANT_ENTITY[model.toLowerCase().replace(/s$/, "")];
   const key = /^(.+?)_?id$/i.exec(terminalName(id) ?? "");
-  if (entity === undefined || key === null || TENANT_ENTITY[key[1]!.toLowerCase()] !== entity) return false;
-  if (sessionDerived(id)) return true;
+  if (entity === undefined || key === null || TENANT_ENTITY[key[1]!.toLowerCase()] !== entity) return "no";
+  if (sessionDerived(id, analysis)) return "session";
   const { root, members } = accessChain(id);
-  return ts.isIdentifier(root) && root.text === "input" && members.length === 1 && gatedByProcedure(call, entity);
+  if (!(ts.isIdentifier(root) && root.text === "input" && members.length === 1)) return "no";
+  return procedureGate(call, entity) ?? "no";
 }
 const READ_VERBS = new Set(["findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow"]);
 
@@ -239,12 +841,13 @@ function rejects(statement: ts.Statement, row: string): boolean {
 const isLiteral = (e: ts.Expression): boolean =>
   ts.isLiteralExpression(e) || ts.isNoSubstitutionTemplateLiteral(e) || e.kind === ts.SyntaxKind.NullKeyword || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || (ts.isIdentifier(e) && e.text === "undefined");
 
-// `row.projectId !== projectId` (or `row?.projectId`), compared against a non-literal value.
-function ownerMismatch(e: ts.Expression, row: string): boolean {
+// `row.projectId !== projectId` (or `row?.projectId`), compared against a non-literal value that is
+// not request data (GitLab #2005: `row.orgId !== req.query.orgId` lets the caller pick both sides).
+function ownerMismatch(e: ts.Expression, row: string, isRequest: (b: ts.Expression) => boolean): boolean {
   if (!ts.isBinaryExpression(e) || ![ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(e.operatorToken.kind)) return false;
   const side = (a: ts.Expression, b: ts.Expression): boolean => {
     const left = unwrap(a);
-    return ts.isPropertyAccessExpression(left) && ts.isIdentifier(left.expression) && left.expression.text === row && TENANT_SCOPE_COLUMN.test(left.name.text) && !isLiteral(unwrap(b)) && !ownerAccess(unwrap(b), row);
+    return ts.isPropertyAccessExpression(left) && ts.isIdentifier(left.expression) && left.expression.text === row && TENANT_SCOPE_COLUMN.test(left.name.text) && !isLiteral(unwrap(b)) && !ownerAccess(unwrap(b), row) && !isRequest(b);
   };
   return side(e.left, e.right) || side(e.right, e.left);
 }
@@ -252,14 +855,14 @@ const ownerAccess = (e: ts.Expression, row: string): boolean => ts.isPropertyAcc
 
 // A guard condition the mismatch decides: the comparison alone, in a `||` (it alone still ends the
 // flow), or `&&`-joined only with a presence check of the row itself (`row && row.projectId !== p`).
-function guardCondition(expr: ts.Expression, row: string): boolean {
+function guardCondition(expr: ts.Expression, row: string, isRequest: (b: ts.Expression) => boolean): boolean {
   const e = unwrap(expr);
-  if (ownerMismatch(e, row)) return true;
+  if (ownerMismatch(e, row, isRequest)) return true;
   if (!ts.isBinaryExpression(e)) return false;
-  if (e.operatorToken.kind === ts.SyntaxKind.BarBarToken) return guardCondition(e.left, row) || guardCondition(e.right, row);
+  if (e.operatorToken.kind === ts.SyntaxKind.BarBarToken) return guardCondition(e.left, row, isRequest) || guardCondition(e.right, row, isRequest);
   if (e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
     const present = (x: ts.Expression) => { const u = unwrap(x); return ts.isIdentifier(u) && u.text === row; };
-    return (present(e.left) && guardCondition(e.right, row)) || (present(e.right) && guardCondition(e.left, row));
+    return (present(e.left) && guardCondition(e.right, row, isRequest)) || (present(e.right) && guardCondition(e.left, row, isRequest));
   }
   return false;
 }
@@ -268,7 +871,7 @@ function guardCondition(expr: ts.Expression, row: string): boolean {
 // statements by `if (row.projectId !== projectId) throw ...` is the post-fetch ownership check the
 // finding's own fix text names as a remedy, so it clears the read.
 const OWNER_CHECK_WINDOW = 3;
-function ownerCheckedAfterFetch(call: ts.CallExpression): boolean {
+function ownerCheckedAfterFetch(call: ts.CallExpression, analysis: FileAnalysis): boolean {
   let node: ts.Node = call;
   while (ts.isAwaitExpression(node.parent) || ts.isParenthesizedExpression(node.parent) || ts.isAsExpression(node.parent)) node = node.parent;
   const decl = node.parent;
@@ -278,7 +881,8 @@ function ownerCheckedAfterFetch(call: ts.CallExpression): boolean {
   if (!ts.isVariableStatement(statement) || !(ts.isBlock(block) || ts.isSourceFile(block))) return false;
   const row = decl.name.text;
   const index = block.statements.indexOf(statement);
-  return block.statements.slice(index + 1, index + 1 + OWNER_CHECK_WINDOW).some((s) => ts.isIfStatement(s) && guardCondition(s.expression, row) && rejects(s.thenStatement, row));
+  const isRequest = (b: ts.Expression) => analysis.requestData(b, call);
+  return block.statements.slice(index + 1, index + 1 + OWNER_CHECK_WINDOW).some((s) => ts.isIfStatement(s) && guardCondition(s.expression, row, isRequest) && rejects(s.thenStatement, row));
 }
 
 // The `prisma.<model>.<verb>` shape: a call whose callee is `<clientAccess>.<model>.<verb>`, with a
@@ -303,9 +907,277 @@ export function prismaModelCall(node: ts.CallExpression): { model: string; verb:
   return { model, verb };
 }
 
-function detectFile(path: string, sf: ts.SourceFile): Finding[] {
-  const findings: Finding[] = [];
+// ------------------------------------------------------------------------------------------------
+// GitLab #1845: a procedure whose name says it gates membership clears the row above only by that
+// name. The refusal: follow the name to its definition, and when the definition is a bare alias of
+// a procedure with no middleware (`const protectedProjectProcedure = publicProcedure`, where
+// `publicProcedure = t.procedure` and `t = initTRPC.…create()`), the row reports. Every other
+// outcome keeps the clearing: a definition with any `.use(…)`, any step other than PLAIN_STEP, an
+// import the shared resolver does not place (a package outside the scan), an ambient `declare`, a
+// `let`, a cycle, a chain longer than MAX_ALIAS_HOPS. "Could not resolve" is never read as "no
+// middleware". Imports resolve by the module their specifier names (relative, tsconfig `paths`,
+// workspace packages; ../detectors/app-router.ts#resolveImport), never by the imported name alone.
+// Whether a middleware that exists really rejects a non-member is not judged (GitLab #1845).
+//
+// Cost: each module's top-level declarations are summarised once, from the parse the detector
+// already made (or, for a file it does not report on, one parse through the shared cache); no
+// syntax tree is kept, only these summaries. A procedure is resolved once per run, and within a
+// resolution each (module, name, hops) re-export key is walked once (ProcedureResolver.#exported),
+// so one resolution enters at most modules x names x (MAX_ALIAS_HOPS + 1) keys, each costing its
+// module's `export *` lines.
+// ------------------------------------------------------------------------------------------------
+
+const MAX_ALIAS_HOPS = 8;
+
+type ConstDef = { kind: "alias"; target: string } | { kind: "procedure"; base: string } | { kind: "trpc-init" } | { kind: "other" };
+
+interface ModuleSummary {
+  consts: Map<string, ConstDef>;
+  imports: Map<string, { specifier: string; name: string }>;
+  exported: Set<string>; // top-level consts declared with `export`
+  localExports: Map<string, string>; // export { local as exported }
+  reExports: Map<string, { specifier: string; name: string }>; // export { a as b } from "…"
+  starExports: string[];
+  otherDecls: Set<string>; // any other top-level binding (let, var, function, class, declare, destructured)
+}
+
+function hasUseCall(node: ts.Node): boolean {
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found) return;
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "use") found = true;
+    else ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return found;
+}
+
+function classifyConst(init: ts.Expression, trpcInitNames: ReadonlySet<string>): ConstDef {
+  const e = unwrap(init);
+  if (ts.isIdentifier(e)) return { kind: "alias", target: e.text };
+  const steps: { name: string; call: boolean }[] = [];
+  let cur: ts.Expression = e;
+  for (;;) {
+    if (ts.isCallExpression(cur) && ts.isPropertyAccessExpression(cur.expression)) {
+      steps.unshift({ name: cur.expression.name.text, call: true });
+      cur = cur.expression.expression;
+    } else if (ts.isPropertyAccessExpression(cur)) {
+      steps.unshift({ name: cur.name.text, call: false });
+      cur = cur.expression;
+    } else break;
+  }
+  if (!ts.isIdentifier(cur) || steps.length === 0) return { kind: "other" };
+  const plain = (s: { name: string; call: boolean }) => s.call && PLAIN_STEP.test(s.name);
+  if (trpcInitNames.has(cur.text)) {
+    return steps.every((s) => s.call && /^(context|meta|create)$/.test(s.name)) && steps[steps.length - 1]!.name === "create" && !hasUseCall(e) ? { kind: "trpc-init" } : { kind: "other" };
+  }
+  if (!steps[0]!.call && steps[0]!.name === "procedure" && steps.slice(1).every(plain)) return hasUseCall(e) ? { kind: "other" } : { kind: "procedure", base: cur.text };
+  if (steps.every(plain)) return hasUseCall(e) ? { kind: "other" } : { kind: "alias", target: cur.text };
+  return { kind: "other" };
+}
+
+function summarise(sf: ts.SourceFile): ModuleSummary {
+  const s: ModuleSummary = { consts: new Map(), imports: new Map(), exported: new Set(), localExports: new Map(), reExports: new Map(), starExports: [], otherDecls: new Set() };
+  const trpcInitNames = new Set<string>();
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier) || !stmt.importClause || stmt.importClause.isTypeOnly) continue;
+    const specifier = stmt.moduleSpecifier.text;
+    const clause = stmt.importClause;
+    if (clause.name) s.imports.set(clause.name.text, { specifier, name: "default" });
+    if (clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) s.imports.set(clause.namedBindings.name.text, { specifier, name: "*" });
+    if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
+      for (const el of clause.namedBindings.elements) {
+        if (el.isTypeOnly) continue;
+        const name = (el.propertyName ?? el.name).text;
+        s.imports.set(el.name.text, { specifier, name });
+        if (name === "initTRPC" && /^@trpc\/server(\/|$)/.test(specifier)) trpcInitNames.add(el.name.text);
+      }
+    }
+  }
+  for (const stmt of sf.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      const mods = ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) ?? [] : [];
+      const ambient = mods.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword);
+      const exported = mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+      const isConst = (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0;
+      for (const d of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(d.name)) {
+          const ids: ts.Identifier[] = [];
+          bindingIdentifiers(d.name, ids);
+          for (const id of ids) s.otherDecls.add(id.text);
+          continue;
+        }
+        if (ambient || !isConst || !d.initializer) s.otherDecls.add(d.name.text);
+        else s.consts.set(d.name.text, classifyConst(d.initializer, trpcInitNames));
+        if (exported) s.exported.add(d.name.text);
+      }
+    } else if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt) || ts.isModuleDeclaration(stmt)) && stmt.name && ts.isIdentifier(stmt.name)) {
+      s.otherDecls.add(stmt.name.text);
+    } else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly) {
+      const specifier = stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier) ? stmt.moduleSpecifier.text : undefined;
+      if (!stmt.exportClause) {
+        if (specifier) s.starExports.push(specifier);
+      } else if (ts.isNamedExports(stmt.exportClause)) {
+        for (const el of stmt.exportClause.elements) {
+          if (el.isTypeOnly) continue;
+          const local = (el.propertyName ?? el.name).text;
+          if (specifier) s.reExports.set(el.name.text, { specifier, name: local });
+          else s.localExports.set(el.name.text, local);
+        }
+      }
+    }
+  }
+  return s;
+}
+
+type Resolution = "bare" | "trpc-init" | "unknown" | "not-found";
+
+// One resolution's bookkeeping: the (module, name) pairs `#local` has entered, and the (module,
+// name, hops) keys `#exported` has entered.
+interface Walk {
+  locals: Set<string>;
+  exported: Set<string>;
+}
+
+class ProcedureResolver {
+  readonly #summaries = new Map<string, ModuleSummary | undefined>();
+  readonly #procedures = new Map<string, Resolution>();
+  readonly #revisits = new Map<string, Resolution>();
+  readonly #paths: Set<string>;
+  #aliases?: PathAlias[];
+
+  constructor(
+    readonly files: readonly SourceInput[],
+    readonly aliasSource: () => PathAlias[],
+    readonly parseFile: (file: SourceInput) => ts.SourceFile,
+    readonly counters: { steps: number },
+  ) {
+    this.#paths = new Set(files.map((f) => f.path));
+  }
+
+  remember(path: string, summary: ModuleSummary | undefined): void {
+    this.#summaries.set(path, summary);
+  }
+
+  #summary(path: string): ModuleSummary | undefined {
+    if (this.#summaries.has(path)) return this.#summaries.get(path);
+    const file = SOURCE_EXT.test(path) ? this.files.find((f) => f.path === path) : undefined;
+    let summary: ModuleSummary | undefined;
+    try {
+      summary = file ? summarise(this.parseFile(file)) : undefined;
+    } catch {
+      summary = undefined;
+    }
+    this.#summaries.set(path, summary);
+    return summary;
+  }
+
+  #resolveImport(from: string, specifier: string): string | undefined {
+    this.#aliases ??= this.aliasSource();
+    return resolveImport(from, specifier, this.#paths, this.#aliases);
+  }
+
+  // The procedure named `name` at the top level of `path`: "bare" when it resolves to a tRPC base
+  // procedure with no middleware, "unknown" for everything this check does not follow.
+  // A pure function of (path, name): each resolution starts from an empty Walk, so it is computed
+  // once per run however many rows name the same procedure.
+  procedure(path: string, name: string): Resolution {
+    const key = `${path}\u0000${name}`;
+    let r = this.#procedures.get(key);
+    if (r === undefined) {
+      try {
+        r = this.#local(path, name, 0, { locals: new Set(), exported: new Set() }) === "bare" ? "bare" : "unknown";
+      } catch {
+        r = "unknown";
+      }
+      this.#procedures.set(key, r);
+    }
+    return r;
+  }
+
+  // `walk.locals` holds every pair entered in this resolution and is never emptied, so a pair met
+  // again, through a cycle or through a second path, is "unknown".
+  #local(path: string, name: string, hops: number, walk: Walk): Resolution {
+    this.counters.steps += 1;
+    const key = `${path}\u0000${name}`;
+    if (hops > MAX_ALIAS_HOPS || walk.locals.has(key)) return "unknown";
+    walk.locals.add(key);
+    const s = this.#summary(path);
+    if (!s) return "unknown";
+    if (s.otherDecls.has(name)) return "unknown";
+    const def = s.consts.get(name);
+    if (def) {
+      if (def.kind === "alias") return this.#local(path, def.target, hops + 1, walk);
+      if (def.kind === "trpc-init") return "trpc-init";
+      if (def.kind === "procedure") return this.#local(path, def.base, hops + 1, walk) === "trpc-init" ? "bare" : "unknown";
+      return "unknown";
+    }
+    const imp = s.imports.get(name);
+    if (imp) {
+      if (imp.name === "*" || imp.name === "default") return "unknown";
+      const target = this.#resolveImport(path, imp.specifier);
+      return target ? this.#exported(target, imp.name, hops + 1, walk) : "unknown";
+    }
+    return "not-found";
+  }
+
+  // 274-S1-1: entered once per (path, name, hops) in a resolution. A key met again (a diamond of
+  // re-exports, or a file re-exporting itself) gets what walking it again would give: every
+  // `#local` pair under it was entered the first time, so each answers "unknown". That answer does
+  // not depend on the resolution, so it is computed once per run (`walk` undefined below). Every
+  // call raises `hops` except `#exported` -> `#local` at the same hops, and `#local` -> `#exported`
+  // raises it, so no key is met again while it is still being walked.
+  #exported(path: string, name: string, hops: number, walk: Walk | undefined): Resolution {
+    this.counters.steps += 1;
+    if (hops > MAX_ALIAS_HOPS) return "unknown";
+    const key = `${path}\u0000${name}\u0000${hops}`;
+    if (walk !== undefined && !walk.exported.has(key)) {
+      walk.exported.add(key);
+      return this.#exportedFrom(path, name, hops, walk);
+    }
+    let again = this.#revisits.get(key);
+    if (again === undefined) {
+      again = this.#exportedFrom(path, name, hops, undefined);
+      this.#revisits.set(key, again);
+    }
+    return again;
+  }
+
+  #exportedFrom(path: string, name: string, hops: number, walk: Walk | undefined): Resolution {
+    const s = this.#summary(path);
+    if (!s) return "unknown";
+    const local = (n: string, h: number): Resolution => (walk ? this.#local(path, n, h, walk) : "unknown");
+    if (s.exported.has(name)) return local(name, hops);
+    const named = s.localExports.get(name);
+    if (named !== undefined) return local(named, hops + 1);
+    const re = s.reExports.get(name);
+    if (re) {
+      const target = this.#resolveImport(path, re.specifier);
+      return target ? this.#exported(target, re.name, hops + 1, walk) : "unknown";
+    }
+    const found: Resolution[] = [];
+    for (const specifier of s.starExports) {
+      const target = this.#resolveImport(path, specifier);
+      const r = target ? this.#exported(target, name, hops + 1, walk) : "unknown";
+      if (r !== "not-found") found.push(r);
+    }
+    if (found.length === 0) return "not-found";
+    return found.length === 1 ? found[0]! : "unknown";
+  }
+}
+
+interface Candidate {
+  finding: Finding;
+  // Set when main's rule clears the row by its procedure's name; the row reports only when that
+  // procedure resolves to a bare alias (GitLab #1845).
+  procedure?: { path: string; name: string };
+}
+
+function detectFile(path: string, sf: ts.SourceFile, counters: { steps: number; walks?: Record<string, number> }): Candidate[] {
+  const candidates: Candidate[] = [];
+  const analysis = new FileAnalysis(sf, counters);
   const visit = (node: ts.Node) => {
+    const refusedBefore = analysis.refused;
     if (ts.isCallExpression(node)) {
       const call = prismaModelCall(node);
       const shape = call && SCOPED_VERBS.has(call.verb) ? call : undefined;
@@ -314,11 +1186,10 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
         const whereProp = arg.properties.find((p) => propertyKeyName(p) === "where");
         if (whereProp && ts.isPropertyAssignment(whereProp) && ts.isObjectLiteralExpression(whereProp.initializer)) {
           const where = whereProp.initializer;
-          const id = idValue(where);
-          const ownRow = id !== undefined && ((USER_MODEL.test(shape.model) && sessionDerived(id)) || tenantRowByOwnKey(shape.model, id, node));
-          const ownerChecked = READ_VERBS.has(shape.verb) && ownerCheckedAfterFetch(node);
-          if (hasIdKey(where) && !hasTenantScopeKey(where) && !ownRow && !ownerChecked) {
-            findings.push(
+          if (hasIdKey(where) && !hasTenantScopeKey(where) && !(READ_VERBS.has(shape.verb) && ownerCheckedAfterFetch(node, analysis))) {
+            const id = idValue(where);
+            const own: OwnKey = id === undefined ? "no" : USER_MODEL.test(shape.model) && sessionDerived(id, analysis) ? "session" : tenantRowByOwnKey(shape.model, id, node, analysis);
+            const finding = (): Finding =>
               mechanicalFinding({
                 id: `AUTH-prisma-tenant-scope-${shape.model}-${path.replace(/[^a-zA-Z0-9]+/g, "-")}-${node.getStart(sf)}`,
                 title: `${path} — \`prisma.${shape.model}.${shape.verb}\` filters by \`id\` alone, with no tenant/owner scope`,
@@ -326,12 +1197,13 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
                 category: "Broken access control",
                 taxonomy: "Object-level authorization gap: Prisma query filtered by primary key with no tenant scope",
                 location: loc(path, sf, node),
-                evidence: `Heuristic "prisma-tenant-scope": \`prisma.${shape.model}.${shape.verb}({ where: { id, … } })\` filters by the primary key alone — no tenant/owner column (organizationId/tenantId/teamId/userId/…) appears anywhere in the where clause.`,
+                evidence: `Heuristic "prisma-tenant-scope": \`prisma.${shape.model}.${shape.verb}({ where: { id, … } })\` filters by the primary key alone — no tenant/owner column (organizationId/tenantId/teamId/userId/…) appears anywhere in the where clause.${analysis.refused > refusedBefore ? BUDGET_NOTE : ""}`,
                 impact: "A Prisma app has no database-level tenant enforcement (no RLS), so this query's where clause is the only isolation gate. Filtered by id alone, any authenticated user who substitutes another tenant's id reads or mutates that tenant's row — the cross-tenant BOLA/IDOR that made proposit Critical.",
                 fix: `Add the caller's tenant/owner to the filter (e.g. \`where: { id, organizationId }\` scoped from the verified session), or compare the fetched row's owner against the session and reject a mismatch before returning/mutating it. Prefer \`findFirst\`/\`updateMany\`/\`deleteMany\` for a non-unique tenant predicate.`,
                 precisionTier: "review",
-              }),
-            );
+              });
+            if (own === "no") candidates.push({ finding: finding() });
+            else if (own !== "session" && own.plain && analysis.declaredAtTopLevel(own.procedure)) candidates.push({ finding: finding(), procedure: { path, name: own.procedure.text } });
           }
         }
       }
@@ -339,7 +1211,8 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return findings;
+  if (counters.walks) counters.walks[path] = analysis.walked;
+  return candidates;
 }
 
 // #896 — non-shipping code, which this detector must not report on (an ORM test suite is wall-to-
@@ -424,10 +1297,34 @@ function wrapperDisclosure(signals: string[], withheld: Finding[]): Finding {
   };
 }
 
-export function detectPrismaTenantScopeFindings(files: SourceInput[]): Finding[] {
-  const matches = files
+// `pathAliases`: the scan's own path-alias inventory (the registry passes the shared context's);
+// without it the aliases are read from the tsconfig/jsconfig files among `files`. `counters` is
+// test instrumentation: the work done, the parses made per file, and (when `walks` is given) the
+// write-walk steps per file that WRITE_WALK_BUDGET bounds, in this run.
+export function detectPrismaTenantScopeFindings(
+  files: SourceInput[],
+  options: { pathAliases?: readonly PathAlias[]; counters?: { steps: number; parses: Record<string, number>; walks?: Record<string, number> } } = {},
+): Finding[] {
+  const counters = options.counters ?? { steps: 0, parses: {} };
+  const parseFile = (file: SourceInput): ts.SourceFile => {
+    counters.parses[file.path] = (counters.parses[file.path] ?? 0) + 1;
+    return parse(file.path, file.text);
+  };
+  const resolver = new ProcedureResolver(files, () => (options.pathAliases ? [...options.pathAliases] : collectPathAliases(files)), parseFile, counters);
+  const candidates = files
     .filter((f) => SOURCE_EXT.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path))
-    .flatMap((f) => detectFile(f.path, parse(f.path, f.text)));
+    .flatMap((f) => {
+      const sf = parseFile(f);
+      let summary: ModuleSummary | undefined;
+      try {
+        summary = summarise(sf);
+      } catch {
+        summary = undefined;
+      }
+      resolver.remember(f.path, summary);
+      return detectFile(f.path, sf, counters);
+    });
+  const matches = candidates.filter((c) => c.procedure === undefined || resolver.procedure(c.procedure.path, c.procedure.name) === "bare").map((c) => c.finding);
   const signals = tenantScopingWrapperSignals(files);
   return signals.length > 0 ? [wrapperDisclosure(signals, matches)] : matches;
 }

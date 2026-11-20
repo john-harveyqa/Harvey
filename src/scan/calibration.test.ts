@@ -40,6 +40,7 @@ import { m7InitplanStaticEntries } from "./calibration/m7-initplan-static.entrie
 import { checkLockfilePresence } from "./supply-chain.js";
 import { moduleMatches } from "./external-corpus.js";
 import type { Finding, PrecisionTier } from "../findings.js";
+import { negativeGateFailures } from "./calibration/scoring.js";
 
 // Recorded-output helper: a minimal Finding mirroring what the scan modules emit, so these
 // tests exercise the scorecard/mapping logic without invoking any external binary (the CI
@@ -1316,10 +1317,13 @@ describe("buildCoverageMatrix", () => {
     expect(withLocal.negativesTotal).toBe(offline.negativesTotal + localRows.filter((e) => e.kind === "negative").length);
   });
 
-  it("with zero findings: no positive is caught and every negative is cleared", () => {
+  it("with zero findings: no positive is caught and every negative is cleared but a known false alarm's", () => {
     const m = buildCoverageMatrix([], CORPUS);
     expect(m.positivesCaught).toBe(0);
-    expect(m.negativesCleared).toBe(m.negativesTotal);
+    // GitLab #2002: a known-false-alarm record with nothing firing is a stale record, never a clear.
+    const alarms = CORPUS.filter((e) => e.knownFalseAlarm !== undefined);
+    expect(alarms.map((e) => e.id)).toEqual(["N-OWASP-MT-SESSION-TENANT"]);
+    expect(m.negativesCleared).toBe(m.negativesTotal - alarms.length);
     expect(m.ok).toBe(false); // positives uncaught
   });
 
@@ -1337,11 +1341,15 @@ describe("buildCoverageMatrix", () => {
         precisionTier: "high",
       }),
     );
+    // GitLab #2002: each recorded known false alarm fires, exactly as recorded.
+    const alarms = CORPUS.filter((e) => e.knownFalseAlarm !== undefined);
+    for (const e of alarms) synth.push(finding({ location: e.knownFalseAlarm!.location, taxonomy: e.knownFalseAlarm!.taxonomy, precisionTier: "high" }));
     const m = buildCoverageMatrix(synth, CORPUS);
     expect(m.positivesCaught).toBe(m.positivesTotal);
     // Negatives whose location substring collides with a synthesized positive location would
-    // fail here; assert none do (guards against ambiguous corpus locations).
-    expect(m.negativesCleared).toBe(m.negativesTotal);
+    // fail here; assert none do (guards against ambiguous corpus locations). A firing known false
+    // alarm is the one negative not cleared.
+    expect(m.negativesCleared).toBe(m.negativesTotal - alarms.length);
     // No-rule gaps hold (nothing was fabricated at their class), so ok stays true.
     expect(m.noRuleHeld).toBe(m.noRuleTotal);
     expect(m.ok).toBe(true);
@@ -1786,5 +1794,70 @@ describe("darkenEntry (#1628's plant — the gate's negative control needs a rea
     const darkened = darkenEntry(e, [hit, elsewhere]);
     expect(darkened).toEqual([elsewhere]);
     expect(fatalRecallMisses([scoreEntry(e, darkened)]).map((r) => r.id)).toEqual(["P-SQLI"]);
+  });
+});
+
+// GitLab #2002 (operator ruling of 2026-11-19, Option A): N-OWASP-MT-SESSION-TENANT carries one
+// recorded free-count false alarm. It must stay visible (scored not cleared) and fail loud both ways:
+// a SECOND high-tier finding on the entry still fails, and the recorded one going stale fails.
+describe("knownFalseAlarm (GitLab #2002)", () => {
+  // Read inside each test, never at collection time (#1490).
+  const setup = () => {
+    const sessionTenant = CORPUS.find((e) => e.id === "N-OWASP-MT-SESSION-TENANT")!;
+    const alarm = sessionTenant.knownFalseAlarm!;
+    const recorded = finding({ location: `targets/calibration/${alarm.location}`, taxonomy: alarm.taxonomy, precisionTier: "high" });
+    return { sessionTenant, alarm, recorded };
+  };
+
+  it("records exactly the operator-accepted row, on one entry", () => {
+    const { sessionTenant, alarm } = setup();
+    expect(alarm).toEqual({
+      taxonomy: "Object-level authorization gap: tenant predicate populated from the request",
+      location: "src/owasp-mt/session-derived-tenant.ts:21",
+      ruling: "the operator ruling of 2026-11-19 (GitLab #2002, Option A)",
+      clearedBy: "an identity-source issue that covers this fixture's session library (GitLab #2021 to #2028)",
+    });
+    expect(CORPUS.filter((e) => e.knownFalseAlarm !== undefined).map((e) => e.id)).toEqual([sessionTenant.id]);
+  });
+
+  it("scores the recorded alarm NOT cleared, prints it as a known false alarm, and fails no gate", () => {
+    const { sessionTenant, recorded } = setup();
+    const row = scoreEntry(sessionTenant, [recorded]);
+    expect(row.pass).toBe(false);
+    expect(row.knownFalseAlarm).toBe("firing");
+    expect(row.highFlagged).toBe(false);
+    expect(row.detail).toContain("KNOWN FALSE ALARM");
+    const gate = negativeGateFailures([row]);
+    expect([gate.freeCount, gate.reviewDrift, gate.staleAlarms]).toEqual([[], [], []]);
+    const m = buildCoverageMatrix([recorded], [sessionTenant]);
+    expect([m.negativesCleared, m.negativesTotal, m.ok, m.metrics.fp]).toEqual([0, 1, true, 1]);
+  });
+
+  // 274-R1-1: the record excuses exactly ONE matching finding, so a second finding of the recorded
+  // taxonomy on the recorded line (another id, or the same id twice) fails like any other.
+  it("still fails the gate on any other high-tier finding on the entry, a second one matching the record included", () => {
+    const { sessionTenant, alarm, recorded } = setup();
+    const otherLine = finding({ location: "targets/calibration/src/owasp-mt/session-derived-tenant.ts:12", taxonomy: alarm.taxonomy, precisionTier: "high" });
+    const otherTaxonomy = finding({ location: recorded.location, taxonomy: "Cross-site scripting", precisionTier: "high" });
+    const sameLine = finding({ id: "AUTH-second-hit", location: recorded.location, taxonomy: alarm.taxonomy, precisionTier: "high" });
+    for (const second of [otherLine, otherTaxonomy, sameLine, recorded]) {
+      const label = `${second.id} ${second.location} ${second.taxonomy}`;
+      const row = scoreEntry(sessionTenant, [recorded, second]);
+      expect(row.highFlagged, label).toBe(true);
+      expect(row.knownFalseAlarm, label).toBeUndefined();
+      expect(negativeGateFailures([row]).freeCount.map((r) => r.id), label).toEqual([sessionTenant.id]);
+      expect(buildCoverageMatrix([recorded, second], [sessionTenant]).ok, label).toBe(false);
+    }
+    expect(scoreEntry(sessionTenant, [recorded, sameLine]).detail).toContain("(2 findings match the record, which excuses exactly one)");
+  });
+
+  it("fails the gate when the recorded alarm stops firing (a stale record)", () => {
+    const { sessionTenant } = setup();
+    const row = scoreEntry(sessionTenant, []);
+    expect(row.pass).toBe(false);
+    expect(row.knownFalseAlarm).toBe("stale");
+    expect(row.detail).toContain("STALE KNOWN-FALSE-ALARM RECORD");
+    expect(negativeGateFailures([row]).staleAlarms.map((r) => r.id)).toEqual([sessionTenant.id]);
+    expect(buildCoverageMatrix([], [sessionTenant]).ok).toBe(false);
   });
 });

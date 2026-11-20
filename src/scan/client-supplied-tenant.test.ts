@@ -31,7 +31,9 @@ describe("client-supplied-tenant — fires when the tenant value comes from the 
       }
     `);
     expect(out).toHaveLength(1);
-    expect(out[0]!.evidence).toContain('searchParams.get("org")');
+    // GitLab #2006: the key is source text, so it prints as the placeholder.
+    expect(out[0]!.evidence).toContain("searchParams.get([…])");
+    expect(out[0]!.evidence).not.toContain('"org"');
   });
 
   it("catches req.body without any intermediate binding", () => {
@@ -123,7 +125,10 @@ describe("client-supplied-tenant — silent on the correct forms", () => {
     ).toHaveLength(0);
   });
 
-  it("is silent when a caller-supplied tenant is compared against the session first", () => {
+  // GitLab #1983, operator ruling of 2026-11-19 (GitLab #2002, Option A): the check has no clearing
+  // step any more, so this correct comparison is REPORTED, an accepted false positive. It clears
+  // again only when an identity-source issue for its login library is built (GitLab #2021 to #2028).
+  it("reports a caller-supplied tenant compared against the session first: an accepted false positive (GitLab #1983)", () => {
     expect(
       scan(`
         export async function GET(req: Request) {
@@ -133,7 +138,7 @@ describe("client-supplied-tenant — silent on the correct forms", () => {
           return prisma.ledgerEntry.findMany({ where: { tenantId: body.tenantId } });
         }
       `),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
   });
 
   it("does not report a primary key taken from the request — that is the IDOR class other detectors own", () => {
@@ -211,5 +216,84 @@ describe("client-supplied-tenant — project-keyed predicates stay out of this p
   });
   it("still reports the same shape on a tenant column it does own", () => {
     expect(scan(route("organizationId"))).toHaveLength(1);
+  });
+});
+
+// GitLab #1983: the session-word clearing is gone. A word in a comment, or an equality anywhere in
+// the handler, used to clear a request-fed tenant read.
+describe("client-supplied-tenant — no comparison clears a row (GitLab #1983)", () => {
+  const repro = (comparison: string) => `
+    export default async function h(req, res) {
+      const orgId = req.body.orgId;
+      if (${comparison}) return res.status(403).end();
+      return res.json(await prisma.doc.findMany({ where: { orgId } }));
+    }
+  `;
+  it("reports the issue's reproduction with and without the comment", () => {
+    expect(scan(repro("orgId !== req.body /* session */ .other"), "src/pages/api/x.ts")).toHaveLength(1);
+    expect(scan(repro("orgId !== req.body.other"), "src/pages/api/x.ts")).toHaveLength(1);
+  });
+
+  it("reports the 2026-11-19 comment's shape: an equality after the query that rejects nothing", () => {
+    const out = scan(`
+      export default async function h(req, res) {
+        const session = await getServerSession(req, res, authOptions);
+        const orgId = req.body.orgId;
+        const rows = await prisma.doc.findMany({ where: { orgId } });
+        if (orgId === session.user.orgId) console.log("same org");
+        return res.json(rows);
+      }
+    `, "src/pages/api/x.ts");
+    expect(out.map((f) => f.location)).toEqual(["src/pages/api/x.ts:5"]);
+  });
+
+  it("reports a correct NextAuth guard before the query: an accepted false positive (operator ruling 2026-11-19, GitLab #2002 Option A)", () => {
+    expect(scan(repro("orgId !== session.user.orgId"), "src/pages/api/x.ts")).toHaveLength(1);
+  });
+});
+
+// GitLab #2006 / 257-S1-1: the request-source label is built from syntax and printed in the client
+// report, so it may carry identifiers and the placeholder only, never source text.
+describe("client-supplied-tenant — evidence prints no literal from the target's source (GitLab #2006)", () => {
+  const leaks = (out: { title: string; evidence: string }[], literal: string) => out.some((f) => f.title.includes(literal) || f.evidence.includes(literal));
+
+  it("prints a string element key as the placeholder (the issue's reproduction)", () => {
+    const out = scan(`
+      export default async function h(req, res) {
+        return res.json(await prisma.doc.findMany({ where: { orgId: req.headers["x-sk_live_FAKE0000"] } }));
+      }
+    `, "src/pages/api/x.ts");
+    expect(out).toHaveLength(1);
+    expect(leaks(out, "sk_live_FAKE0000")).toBe(false);
+    expect(out[0]!.evidence).toContain("`req.headers.[…]`");
+  });
+
+  it("prints a .get() key and a comment inside the chain as nothing but the placeholder", () => {
+    const get = scan(`
+      export async function POST(request: Request) {
+        const { searchParams } = new URL(request.url);
+        return Response.json(await prisma.doc.findMany({ where: { orgId: searchParams.get("sk_live_FAKE1111") } }));
+      }
+    `);
+    const comment = scan(`
+      export default async function h(req, res) {
+        return res.json(await prisma.doc.findMany({ where: { orgId: req.body /* sk_live_FAKE2222 */ .orgId } }));
+      }
+    `, "src/pages/api/x.ts");
+    expect([get.length, comment.length]).toEqual([1, 1]);
+    expect(leaks(get, "sk_live_FAKE1111")).toBe(false);
+    expect(get[0]!.evidence).toContain("`searchParams.get([…])`");
+    expect(leaks(comment, "sk_live_FAKE2222")).toBe(false);
+    expect(comment[0]!.evidence).toContain("`req.body.orgId`");
+  });
+
+  it("still reads a string element key as the member it names when deciding", () => {
+    const out = scan(`
+      export default async function h(req, res) {
+        return res.json(await prisma.doc.findMany({ where: { orgId: req["body"].orgId } }));
+      }
+    `, "src/pages/api/x.ts");
+    expect(out).toHaveLength(1);
+    expect(out[0]!.evidence).toContain("`req.[…].orgId`");
   });
 });

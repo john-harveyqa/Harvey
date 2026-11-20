@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseFresh, withSourceParseCache } from "../detectors/common.js";
 import { detectPrismaTenantScopeFindings } from "./prisma-tenant-scope.js";
 
 // Each negative differs from the positive by exactly one gate, so a single-gate regression fails a
@@ -250,5 +251,217 @@ describe("prisma-tenant-scope (#760 — Prisma query filtered by primary key alo
 `;
       expect(detectPrismaTenantScopeFindings(file(mutation))).toHaveLength(1);
     });
+  });
+});
+
+// GitLab #1984: a binding the session check trusts is trusted only when every write to it, or to a
+// member on the path it is read through, is itself session-derived. The full write list, one row per
+// form, is in src/scan/tenant-identity-table.test.ts (rows P2-W-*); these are the issue's own cases.
+describe("prisma-tenant-scope — writes to a trusted binding (GitLab #1984)", () => {
+  const h = (pre: string, read = "userId") => `import { prisma } from "./db";
+export async function h(req: any, session: any) {
+${pre}
+  return prisma.user.findUnique({ where: { id: ${read} } });
+}
+`;
+  const rows = (text: string) => detectPrismaTenantScopeFindings(file(text, "src/lib/h.ts")).length;
+
+  it("reports the issue's reproduction: a session id overwritten from the request (criterion 1)", () => {
+    expect(rows(h("  let userId = session.user.id;\n  if (req.query.as) userId = req.query.as;"))).toBe(1);
+  });
+
+  it("still clears when every write is itself from the session (criterion 2)", () => {
+    expect(rows(h("  let userId = session.user.id;\n  userId = session.impersonating?.id ?? userId;"))).toBe(0);
+  });
+
+  it("follows writes through aliases and closures, and ignores an unrelated member and a shadowing binding", () => {
+    expect(rows(h("  const u = session.user;\n  u.id = req.query.as;", "session.user.id"))).toBe(1);
+    expect(rows(h("  let userId = session.user.id;\n  const pick = () => { userId = req.query.as; };\n  pick();"))).toBe(1);
+    expect(rows(h("  session.user.name = req.body.name;", "session.user.id"))).toBe(0);
+    expect(rows(h("  let userId = session.user.id;\n  { let userId = 1; userId = req.query.as; }"))).toBe(0);
+  });
+
+  // 257-S4-3: one memo per (binding, path), so a chain of bindings each written from the next costs a
+  // fixed number of steps per binding. MEASURED: 25 + 20 per binding (k = 1 to 64); the alias walk
+  // this replaced cost 234 at k = 8 and grew fourfold per doubling.
+  it("judges a chain of bindings each written from the next in linear steps", () => {
+    const chain = (k: number) => h(`${Array.from({ length: k }, (_, i) => `  let s${i + 1} = session;`).join("\n")}\n${Array.from({ length: k - 1 }, (_, i) => `  s${i + 1} = s${i + 2};`).join("\n")}`, "s1.user.id");
+    const steps = (k: number) => {
+      const counters = { steps: 0, parses: {} as Record<string, number> };
+      expect(detectPrismaTenantScopeFindings(file(chain(k), "src/lib/h.ts"), { counters })).toHaveLength(0);
+      return counters.steps;
+    };
+    const [s4, s8, s16] = [steps(4), steps(8), steps(16)];
+    expect(s8).toBeLessThanOrEqual(200);
+    expect(s16 - s8).toBeLessThanOrEqual(2 * (s8 - s4));
+  });
+
+  it("ends on a cycle of bindings and on a chain past its depth bound without throwing", () => {
+    expect(rows(h("  let a = session; let b = session; let c = session;\n  a = b; b = c; c = a; c = req.body.s;", "a.user.id"))).toBe(1);
+    expect(rows(h("  let a = session; let b = session;\n  a = b; b = a;", "a.user.id"))).toBe(0);
+    const deep = h(`${Array.from({ length: 200 }, (_, i) => `  let s${i + 1} = session;`).join("\n")}\n${Array.from({ length: 199 }, (_, i) => `  s${i + 1} = s${i + 2};`).join("\n")}`, "s1.user.id");
+    expect(() => detectPrismaTenantScopeFindings(file(deep, "src/lib/h.ts"))).not.toThrow();
+  });
+
+  // 274-S1-1: bindings assigned from each other are re-walked along every simple path, so one file's
+  // write walks stop at WRITE_WALK_BUDGET (100,000 steps) and each answer still needed is the one
+  // that reports, with the reason in the row's evidence. MEASURED at the fix: a clique of 5, 6 and 8
+  // bindings walks 2,349, 14,045 and (stopped) about 100,000 steps; with no budget 8 takes 800,992
+  // and clears, as 5 and 6 do.
+  it("stops a file's write walks at the work budget and reports by refusal, saying so", () => {
+    const clique = (n: number) => {
+      const names = Array.from({ length: n }, (_, i) => `a${i}`);
+      return h(`  let ${names.map((x) => `${x} = session.user.id`).join(", ")};\n${names.flatMap((x) => names.filter((y) => y !== x).map((y) => `  ${x} = ${y};`)).join("\n")}`, "a0");
+    };
+    const notes: boolean[] = [];
+    for (const [n, expected] of [[5, 0], [6, 0], [8, 1]] as const) {
+      const counters = { steps: 0, parses: {} as Record<string, number>, walks: {} as Record<string, number> };
+      const out = detectPrismaTenantScopeFindings(file(clique(n), "src/lib/h.ts"), { counters });
+      expect(counters.walks["src/lib/h.ts"], `n = ${n}`).toBeLessThanOrEqual(100_000 + 1_000);
+      expect(out, `n = ${n}`).toHaveLength(expected);
+      notes.push(...out.map((f) => f.evidence.includes("stopped at its work budget for this file (100,000 steps)")));
+    }
+    expect(notes).toEqual([true]);
+  });
+});
+
+// GitLab #2005: the post-fetch owner check never clears on a compared value that is request data
+// inside the handler. Identity set by middleware and tRPC `input` keep main's answer.
+describe("prisma-tenant-scope — a post-fetch owner check against request data (GitLab #2005)", () => {
+  const handler = (compared: string, pre = "") => `export default async function handler(req, res) {${pre}
+  const row = await prisma.doc.findUnique({ where: { id: req.query.id } });
+  if (row.orgId !== ${compared}) throw new Error("forbidden");
+  return res.json(row);
+}
+`;
+  const rows = (text: string) => detectPrismaTenantScopeFindings(file(text, "src/pages/api/x.ts")).length;
+
+  it("reports the issue's reproduction and request data reached through bindings", () => {
+    expect(rows(handler("req.query.orgId"))).toBe(1);
+    expect(rows(handler("orgId", "\n  const { orgId } = req.body;"))).toBe(1);
+    expect(rows(handler("orgId", "\n  let orgId = req.user.orgId;\n  if (req.query.org) orgId = req.query.org;"))).toBe(1);
+  });
+
+  it("keeps clearing identity set by middleware and a function parameter (257-R2-1, calibration owner-checked-repo)", () => {
+    expect(rows(handler("req.user.orgId"))).toBe(0);
+    expect(rows(handler("req.auth.orgId"))).toBe(0);
+    expect(detectPrismaTenantScopeFindings(file(`export async function get(modelId, projectId) {
+  const existing = await prisma.pricingModel.findUnique({ where: { id: modelId } });
+  if (existing && existing.projectId !== projectId) throw new Error("Model not found");
+  return existing;
+}
+`))).toHaveLength(0);
+  });
+
+  // 274-S1-1 and 274-S1-2: a write walk that does not finish counts the compared value as request
+  // data, so the owner check does not clear. MEASURED at the fix: 7 bindings assigned from each other
+  // walk 23,569 steps and clear (the full walk finds no request write); 8 stop at the budget and
+  // report. With no budget 8 takes 192,284 steps and clears. The depth bound's rows are in the
+  // tenant-identity table (P2-2005-alias-depth-*).
+  it("does not clear on a compared value whose write walk stopped at the budget", () => {
+    const ring = (n: number) => {
+      const names = Array.from({ length: n }, (_, i) => `a${i}`);
+      return `export default async function handler(req, res) {
+  const scope = { orgId: req.user.orgId };
+  let ${names.map((x) => `${x} = scope`).join(", ")};
+${names.flatMap((x) => names.filter((y) => y !== x).map((y) => `  ${x} = ${y};`)).join("\n")}
+  const row = await prisma.doc.findUnique({ where: { id: req.query.id } });
+  if (row.orgId !== a0.orgId) throw new Error("forbidden");
+  return res.json(row);
+}
+`;
+    };
+    expect(rows(ring(7))).toBe(0);
+    const out = detectPrismaTenantScopeFindings(file(ring(8), "src/pages/api/x.ts"));
+    expect(out.map((f) => f.evidence.includes("stopped at its work budget"))).toEqual([true]);
+  });
+});
+
+// GitLab #1845: a procedure named like a membership gate clears its tenant-row read by that name.
+// The refusal: a procedure that is a bare alias of one with no middleware reports. Everything this
+// check does not follow keeps main's answer.
+describe("prisma-tenant-scope — a bare alias of an unprotected procedure (GitLab #1845)", () => {
+  const TRPC = `import { initTRPC } from "@trpc/server";\nconst t = initTRPC.context<any>().create();\nexport const publicProcedure = t.procedure;\n`;
+  const router = (imports: string, local = "") => `${imports}\n${local}\nexport const r = protectedProjectProcedure.input(schema).mutation(({ input }) => prisma.project.delete({ where: { id: input.projectId } }));\n`;
+  const scan = (files: Record<string, string>) => detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text }))).length;
+
+  it("reports the verifier's probe: a same-file alias of publicProcedure", () => {
+    expect(scan({ "src/server/trpc.ts": TRPC, "src/server/routers/docs.ts": router(`import { publicProcedure } from "../trpc";`, "const protectedProjectProcedure = publicProcedure;") })).toBe(1);
+  });
+
+  it("keeps the clearing for real middleware, an ambient declaration, a package import and an alias cycle", () => {
+    const withUse = `${TRPC}export const protectedProjectProcedure = t.procedure.use(isMember);\n`;
+    expect(scan({ "src/server/trpc.ts": withUse, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) })).toBe(0);
+    expect(scan({ "src/server/routers/docs.ts": router("", "declare const protectedProjectProcedure: any;") })).toBe(0);
+    expect(scan({ "src/other/trpc.ts": `${TRPC}export const protectedProjectProcedure = publicProcedure;\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "@acme/trpc";`) })).toBe(0);
+    expect(scan({ "src/server/trpc.ts": `${TRPC}export const a = b;\nexport const b = a;\nexport const protectedProjectProcedure = a;\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) })).toBe(0);
+  });
+
+  // 257-S1-2: a visited set and a hop bound; no exception escapes the detector.
+  it("ends on a cross-file re-export cycle and on a deep alias chain without throwing", () => {
+    const cyclic = { "src/server/a.ts": `export { protectedProjectProcedure } from "./b";\n`, "src/server/b.ts": `export { protectedProjectProcedure } from "./a";\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../a";`) };
+    expect(scan(cyclic)).toBe(0);
+    const deep = `${TRPC}export const a0 = publicProcedure;\n${Array.from({ length: 1000 }, (_, i) => `export const a${i + 1} = a${i};`).join("\n")}\nexport const protectedProjectProcedure = a1000;\n`;
+    expect(scan({ "src/server/trpc.ts": deep, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) })).toBe(0);
+  });
+
+  // 274-S1-1: one resolution walks each (module, name, hops) re-export key once. MEASURED at the fix:
+  // k barrels each `export *` from every other cost 120, 306 and 592 steps at k = 3, 5, 7 (about
+  // 12 k^2); without the memo, 556, 87,426 and 2,015,584. One file with k `export * from` itself costs
+  // 76, 106 and 136 at k = 2, 4, 6; without the memo, 556, 87,426 and 2,015,584.
+  it("walks mutual and duplicated `export *` lines in polynomial steps", () => {
+    const steps = (files: Record<string, string>) => {
+      const counters = { steps: 0, parses: {} as Record<string, number> };
+      expect(detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text })), { counters })).toHaveLength(0);
+      return counters.steps;
+    };
+    for (const k of [3, 5, 7]) {
+      const barrels = Object.fromEntries(Array.from({ length: k }, (_, i) => [`src/server/b${i}.ts`, Array.from({ length: k }, (_, j) => j).filter((j) => j !== i).map((j) => `export * from "./b${j}";`).join("\n")]));
+      expect(steps({ "src/server/trpc.ts": TRPC, ...barrels, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../b0";`) }), `k = ${k} barrels`).toBeLessThanOrEqual(25 * k * k);
+    }
+    for (const k of [2, 4, 6]) {
+      const self = `${TRPC.replace("export const publicProcedure", "const publicProcedure")}${Array.from({ length: k }, () => `export * from "./trpc";`).join("\n")}\n`;
+      expect(steps({ "src/server/trpc.ts": self, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) }), `k = ${k} lines`).toBeLessThanOrEqual(100 + 20 * k);
+    }
+  });
+
+  // A key met again answers as walking it again would: every name it reaches was entered the first
+  // time, so each is "unknown". Here x.ts's procedure aliases an undeclared name ("not-found" the
+  // first time); met again through b.ts it is "unknown", so m0.ts's `export *` lines find two
+  // answers and the row keeps main's clearing. A memo that handed back the first answer would find
+  // only t2.ts's and report. Through one branch only, the row reports.
+  it("answers a re-export met again the way walking it again would", () => {
+    const files = (lines: string) => ({
+      "src/server/trpc.ts": TRPC,
+      "src/server/m0.ts": lines,
+      "src/server/a.ts": `export * from "./x";\n`,
+      "src/server/b.ts": `export * from "./x";\n`,
+      "src/server/x.ts": `export const protectedProjectProcedure = undeclaredThing;\n`,
+      "src/server/t2.ts": `export { publicProcedure as protectedProjectProcedure } from "./trpc";\n`,
+      "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../m0";`),
+    });
+    expect(scan(files(`export * from "./a";\nexport * from "./b";\nexport * from "./t2";\n`))).toBe(0);
+    expect(scan(files(`export * from "./a";\nexport * from "./t2";\n`))).toBe(1);
+  });
+
+  // 257-S2-2 / 257-S1-3: every file is parsed at most once per run, through the shared parse cache,
+  // including a definition that lives in a file the detector does not report on.
+  it("parses each file at most once per run, through the shared parse cache", () => {
+    const files = [
+      { path: "src/server/trpc.ts", text: TRPC },
+      { path: "src/server/procedures.ts", text: `export { publicProcedure as protectedProjectProcedure } from "./trpc";\n` },
+      { path: "src/server/routers/docs.ts", text: router(`import { protectedProjectProcedure } from "../procedures";`) },
+      { path: "src/server/routers/more.ts", text: router(`import { protectedProjectProcedure } from "../procedures";`) },
+      ...Array.from({ length: 20 }, (_, i) => ({ path: `src/lib/where${i}.ts`, text: `export const where${i} = (orgId) => ({ orgId });\n` })),
+      { path: "scripts/def.ts", text: `export { publicProcedure as protectedProjectProcedure } from "../src/server/trpc";\n` },
+      { path: "src/server/routers/via-script.ts", text: router(`import { protectedProjectProcedure } from "../../../scripts/def";`) },
+    ];
+    const seen = new Map<string, number>();
+    const counters = { steps: 0, parses: {} as Record<string, number> };
+    const out = withSourceParseCache({ parse: (path, text) => { seen.set(path, (seen.get(path) ?? 0) + 1); return parseFresh(path, text); } }, () => detectPrismaTenantScopeFindings(files, { counters }));
+    expect(out.map((f) => f.location)).toEqual(["src/server/routers/docs.ts:3", "src/server/routers/more.ts:3", "src/server/routers/via-script.ts:3"]);
+    expect([...seen.values()].every((n) => n === 1)).toBe(true);
+    expect(seen).toEqual(new Map(Object.entries(counters.parses)));
+    expect(seen.get("scripts/def.ts")).toBe(1);
   });
 });

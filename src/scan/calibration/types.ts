@@ -110,6 +110,17 @@ export interface CorpusEntry {
   // src/scan/calibration.test.ts. ADDING a taxonomy from here on is a deliberate act and belongs in
   // the entry's `note` with the reason it is acceptable noise rather than a rule to narrow.
   reviewTierHits?: readonly string[];
+  // GitLab #2002 — NEGATIVES ONLY, and only for a free-count false alarm the OPERATOR has ruled
+  // acceptable: one finding, named by its exact taxonomy and `file:line` location (relative to the
+  // target), with the ruling that accepted it and the issue whose fix would clear it. The row is
+  // scored NOT cleared, so the negatives-cleared count drops by one and the row prints under KNOWN
+  // FALSE ALARM; the precision metrics count it as the false positive it is. It is not a silencer in
+  // either direction: it excuses exactly one matching finding, so any OTHER relevant high-tier
+  // finding on the entry, a second finding matching the record among them, still fails the gate as
+  // a free-count false positive, and no finding matching it any more fails it as a stale record
+  // (the way an `expectedTier: "none"` row flips). The first and only use is the operator ruling of
+  // 2026-11-19 (GitLab #2002, Option A) on N-OWASP-MT-SESSION-TENANT.
+  knownFalseAlarm?: { taxonomy: string; location: string; ruling: string; clearedBy: string };
   // #1677 — `expectedTier: "none"` ROWS ONLY. The taxonomies MEASURED to already fire on this row's
   // fixture for some OTHER class. `reviewTierHits` one tier over, and it exists for the mirror-image
   // reason: a `none` row's graduation guard used to be exactly as wide as its `match` key, so a row

@@ -159,7 +159,7 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
   detector({
     id: "prisma-tenant-scope", order: 70, module: "M1", implementation: { file: "src/scan/prisma-tenant-scope.ts", exportName: "detectPrismaTenantScopeFindings" }, findingIds: ["AUTH-prisma-tenant-scope-*", "M1-WRAPPER-00"], taxonomies: ["Object-level authorization gap: Prisma query filtered by primary key with no tenant scope", "Coverage — Prisma tenant-scope not assessed (wrapper-gated)"],
     applicableFiles: { description: "shared source inventory plus the root manifest used by the wrapper gate", select: (context) => context.sourceAndRootManifest },
-    invoke: (_context, selected) => detectPrismaTenantScopeFindings([...selected]),
+    invoke: (context, selected) => detectPrismaTenantScopeFindings([...selected], { pathAliases: context.pathAliases }),
   }),
   detector({ id: "drizzle-tenant-scope", order: 80, module: "M1", implementation: { file: "src/scan/drizzle-tenant-scope.ts", exportName: "detectDrizzleTenantScopeFindings" }, findingIds: ["AUTH-drizzle-tenant-scope-*"], taxonomies: ["Object-level authorization gap: Drizzle query filtered by primary key with no tenant scope"], invoke: (_context, selected) => detectDrizzleTenantScopeFindings([...selected]) }),
   detector({ id: "client-supplied-tenant", order: 90, module: "M1", implementation: { file: "src/scan/client-supplied-tenant.ts", exportName: "detectClientSuppliedTenantFindings" }, findingIds: ["AUTH-client-supplied-tenant-*"], taxonomies: ["Object-level authorization gap: tenant predicate populated from the request"], invoke: (_context, selected) => detectClientSuppliedTenantFindings([...selected]) }),

@@ -68,4 +68,13 @@ export const b19PrismaTenantScopeEntries: CorpusEntry[] = [
     expectedTier: "review",
     note: "GitLab #1714 fix round: prisma.organization.findUnique({ where: { id: req.query.orgId } }) reads whichever organization the caller names. The first #1714 version cleared every own-key tenant-row lookup whatever the key's source and went silent here (measured by the verifier: 1 finding on main, 0 at b0202182). It must report at review tier.",
   },
+  {
+    id: "P-PRISMA-OWNER-CHECK-REQUEST",
+    kind: "positive",
+    cls: "a post-fetch owner check whose compared value the request supplies (cross-tenant IDOR)",
+    location: "src/db/owner-checked-request.ts",
+    match: ["prisma-tenant-scope"],
+    expectedTier: "review",
+    note: "GitLab #2005 (row O-29 of the GitLab #2002 test table): prisma.doc.findUnique({ where: { id: req.query.id } }) followed by `if (row.orgId !== req.query.orgId) throw`. ownerCheckedAfterFetch() accepted any non-literal compared value, so it cleared this read although the caller chooses both the row and the organization it is compared with (MEASURED 2026-11-19 at 9d2ab06a3: 0 findings on this file). A compared value that is request data inside the handler, as src/scan/request-taint.ts recognises it, no longer clears. Twin of N-PRISMA-OWNER-CHECKED (owner-checked-repo.ts), whose compared value is a function parameter and stays clear.",
+  },
 ];

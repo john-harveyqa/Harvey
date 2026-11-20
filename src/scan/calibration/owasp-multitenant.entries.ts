@@ -194,7 +194,13 @@ export const owaspMultiTenantEntries: CorpusEntry[] = [
     kind: "negative",
     cls: "Tenant discriminator derived from the verified session, and the caller-supplied form guarded against it",
     location: "src/owasp-mt/session-derived-tenant.ts",
-    note: "The correct form of P-OWASP-MT-CLIENT-TENANT, and the negative #1194's detector had to clear to ship. Four shapes, all silent: (1) `where: { tenantId: session.user.tenantId }` — never touches the request; (2) a caller-supplied tenantId COMPARED against the session's before the query, which is the sheet's own remedy for an account switcher; (3) `where: { id: body.id, tenantId: … }` — a primary key from the request is the ordinary IDOR class that prisma-tenant-scope.ts and bola-owner.ts already own, and this detector must not double-report it; (4) added by #1210, the Supabase `.eq(\"tenant_id\", session.user.tenantId)` builder form. Without (1)/(2)/(4) a rule for this class would flag every tenant-scoped query in every multi-tenant codebase, which is the failure mode that makes such a rule unshippable.",
+    knownFalseAlarm: {
+      taxonomy: "Object-level authorization gap: tenant predicate populated from the request",
+      location: "src/owasp-mt/session-derived-tenant.ts:21",
+      ruling: "the operator ruling of 2026-11-19 (GitLab #2002, Option A)",
+      clearedBy: "an identity-source issue that covers this fixture's session library (GitLab #2021 to #2028)",
+    },
+    note: "The correct form of P-OWASP-MT-CLIENT-TENANT, and the negative #1194's detector had to clear to ship. Four shapes: (1) `where: { tenantId: session.user.tenantId }` — never touches the request; (2) a caller-supplied tenantId COMPARED against the session's before the query, which is the sheet's own remedy for an account switcher; (3) `where: { id: body.id, tenantId: … }` — a primary key from the request is the ordinary IDOR class that prisma-tenant-scope.ts and bola-owner.ts already own, and this detector must not double-report it; (4) added by #1210, the Supabase `.eq(\"tenant_id\", session.user.tenantId)` builder form. Without (1)/(2)/(4) a rule for this class would flag every tenant-scoped query in every multi-tenant codebase, which is the failure mode that makes such a rule unshippable. GitLab #1983 / #2002 (2026-11-19): shape (2) is now REPORTED at line 21 and recorded as a known false alarm, not a defect. The detector used to clear it by matching words such as `session` in the printed source of the comparison, which a comment or an unrelated property name also satisfied; the operator ruled (Option A) that the word match goes and no replacement is built until an identity source for the login library exists, accepting this one false alarm and a clean-code score one lower on this target. Shapes (1), (3) and (4) still stay silent, and any other free-count finding here still fails the gate.",
   },
   {
     id: "N-OWASP-MT-CACHE-SCOPED",
