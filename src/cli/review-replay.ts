@@ -69,8 +69,22 @@ function git(args: string[], cwd: string, extraEnv: NodeJS.ProcessEnv = {}): str
   return r.stdout.trim();
 }
 
+/**
+ * GitLab's free plan allows 100 requests per minute per user (MEASURED 2026-11-20: `Ratelimit-Name:
+ * burst_traffic_per_user_free_plan`, `Ratelimit-Limit: 100`), and --escapes reads one notes page per bug issue, so a run
+ * over a few hundred issues meets HTTP 429 unless it backs off. Four attempts in a row ended at issue 1830, 1856, 1706
+ * and 1814 on 2026-11-20. The waits (1, 2, 4 ... 64 s) add up to more than one window.
+ */
 function glab(path: string): unknown {
-  return JSON.parse(execFileSync("glab", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+  for (let waitSeconds = 1; ; waitSeconds *= 2) {
+    try {
+      return JSON.parse(execFileSync("glab", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+    } catch (e) {
+      if (!/HTTP 429/.test(String(e)) || waitSeconds > 64) throw e;
+      console.error(`review-replay --escapes: GitLab answered 429 (rate limit); retrying in ${waitSeconds} s`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitSeconds * 1000);
+    }
+  }
 }
 
 /**

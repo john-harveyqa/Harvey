@@ -34,6 +34,10 @@ const leakyVerdict = (key: string): string => JSON.stringify({ verdict: "block",
 const MULTILINE_HEADERS = "X-Fake-Auth: fake-header-0123456789\nX-Fake-Org: fake-org-9876543210";
 writeFileSync(join(bin, "claude"), `#!/bin/sh\nenv > "${dump}"\necho "$*" > "${argsFile}"\nls -A "$GLAB_CONFIG_DIR" | wc -l | tr -d " " > "${glabEntries}"\necho "{\\"type\\":\\"user\\",\\"tool_result\\":\\"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY\\"}"\n"${process.execPath}" -e 'console.log(JSON.stringify({ type: "user", tool_result: process.env.ANTHROPIC_CUSTOM_HEADERS }))'\necho "child env: $ANTHROPIC_API_KEY" >&2\ncase "$*" in *0e26ffed9a8f215fbfe196e843fb45e6370d01e7*) cat "${leakyAnswer}";; *) cat "${answer}";; esac\n`);
 chmodSync(join(bin, "claude"), 0o755);
+// A fake glab for --escapes: the first two calls answer HTTP 429 as GitLab's free plan does past 100 requests a minute, then an empty issue list.
+const glabCalls = join(scratch, "glab-calls.txt");
+writeFileSync(join(bin, "glab"), `#!/bin/sh\nn=$(cat "${glabCalls}" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > "${glabCalls}"\nif [ "$n" -le 2 ]; then echo "glab: HTTP 429" >&2; exit 1; fi\necho '[]'\n`);
+chmodSync(join(bin, "glab"), 0o755);
 
 // Values that must not cross: a Harvey credential, both GitLab token spellings, a Node option the
 // launch guard allows (so the CLI itself starts), and the nested-session marker.
@@ -156,5 +160,14 @@ describe("review-replay --execute (the shipping spawn)", () => {
     const r = await run(["--dry-run", "--case", "neg-1507-barrier-budget", "--reviewer", "acceptance"]);
     expect(r.code).toBe(2);
     expect(r.stderr).toContain("not recorded as clean for the acceptance reviewer");
+  });
+});
+
+describe("review-replay --escapes against GitLab's rate limit (GitLab #2004)", () => {
+  it("backs off and retries on HTTP 429 instead of ending with 'could not read GitLab'", async () => {
+    const r = await run(["--escapes", "--since", "2026-11-19T00:00:00Z"]);
+    expect({ code: r.code, stdout: r.stdout.trim() }).toEqual({ code: 0, stdout: "traced escapes since 2026-11-19T00:00:00.000Z: 0 (); without a replay case: 0" });
+    expect(r.stderr.match(/GitLab answered 429 \(rate limit\); retrying in \d+ s/g)).toHaveLength(2);
+    expect(readFileSync(glabCalls, "utf8").trim()).toBe("3");
   });
 });
