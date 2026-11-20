@@ -304,22 +304,22 @@ ${pre}
   });
 
   // 274-S1-1: bindings assigned from each other are re-walked along every simple path, so one file's
-  // write walks stop at WRITE_WALK_BUDGET (1,000,000 steps) and each answer still needed is the one
-  // that reports, with the reason in the row's evidence. MEASURED at the fix: a clique of 5, 7 and 9
-  // bindings walks 2,349, 99,077 and 1,000,003 (stopped) steps; with no budget 9 takes 7,272,341 and
-  // clears, as 5 and 7 do.
+  // write walks stop at WRITE_WALK_BUDGET (100,000 steps) and each answer still needed is the one
+  // that reports, with the reason in the row's evidence. MEASURED at the fix: a clique of 5, 6 and 8
+  // bindings walks 2,349, 14,045 and (stopped) about 100,000 steps; with no budget 8 takes 800,992
+  // and clears, as 5 and 6 do.
   it("stops a file's write walks at the work budget and reports by refusal, saying so", () => {
     const clique = (n: number) => {
       const names = Array.from({ length: n }, (_, i) => `a${i}`);
       return h(`  let ${names.map((x) => `${x} = session.user.id`).join(", ")};\n${names.flatMap((x) => names.filter((y) => y !== x).map((y) => `  ${x} = ${y};`)).join("\n")}`, "a0");
     };
     const notes: boolean[] = [];
-    for (const [n, expected] of [[5, 0], [7, 0], [9, 1]] as const) {
+    for (const [n, expected] of [[5, 0], [6, 0], [8, 1]] as const) {
       const counters = { steps: 0, parses: {} as Record<string, number>, walks: {} as Record<string, number> };
       const out = detectPrismaTenantScopeFindings(file(clique(n), "src/lib/h.ts"), { counters });
-      expect(counters.walks["src/lib/h.ts"], `n = ${n}`).toBeLessThanOrEqual(1_000_000 + 1_000);
+      expect(counters.walks["src/lib/h.ts"], `n = ${n}`).toBeLessThanOrEqual(100_000 + 1_000);
       expect(out, `n = ${n}`).toHaveLength(expected);
-      notes.push(...out.map((f) => f.evidence.includes("stopped at its work budget for this file (1,000,000 steps)")));
+      notes.push(...out.map((f) => f.evidence.includes("stopped at its work budget for this file (100,000 steps)")));
     }
     expect(notes).toEqual([true]);
   });
@@ -354,9 +354,9 @@ describe("prisma-tenant-scope — a post-fetch owner check against request data 
   });
 
   // 274-S1-1 and 274-S1-2: a write walk that does not finish counts the compared value as request
-  // data, so the owner check does not clear. MEASURED at the fix: 8 bindings assigned from each other
-  // walk 191,913 steps and clear (the full walk finds no request write); 9 stop at the budget and
-  // report. With no budget 9 walks 1,754,215 steps and clears. The depth bound's rows are in the
+  // data, so the owner check does not clear. MEASURED at the fix: 7 bindings assigned from each other
+  // walk 23,569 steps and clear (the full walk finds no request write); 8 stop at the budget and
+  // report. With no budget 8 takes 192,284 steps and clears. The depth bound's rows are in the
   // tenant-identity table (P2-2005-alias-depth-*).
   it("does not clear on a compared value whose write walk stopped at the budget", () => {
     const ring = (n: number) => {
@@ -371,8 +371,8 @@ ${names.flatMap((x) => names.filter((y) => y !== x).map((y) => `  ${x} = ${y};`)
 }
 `;
     };
-    expect(rows(ring(8))).toBe(0);
-    const out = detectPrismaTenantScopeFindings(file(ring(9), "src/pages/api/x.ts"));
+    expect(rows(ring(7))).toBe(0);
+    const out = detectPrismaTenantScopeFindings(file(ring(8), "src/pages/api/x.ts"));
     expect(out.map((f) => f.evidence.includes("stopped at its work budget"))).toEqual([true]);
   });
 });

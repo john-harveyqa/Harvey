@@ -250,10 +250,11 @@ const OBJECT_WRITERS = new Set(["Object.assign", "Object.defineProperty", "Objec
 // reports: writesKeep is false and requestData is true (a refusal; no measured code comes near it).
 const MAX_BINDING_DEPTH = 64;
 // The steps one file's write walks may take (274-S1-1). MEASURED 2026-11-20: the most any file took
-// is 47 over the 17 census targets (Langfuse inviteOrganizationMember.ts) and 75 over the committed
-// tenant-identity table (P2-C-chain-8); this is over 10,000 times the larger, and spending it takes
-// about 50 ms.
-const WRITE_WALK_BUDGET = 1_000_000;
+// is 47 over the 17 census targets (Langfuse inviteOrganizationMember.ts) and 129 over the committed
+// tenant-identity table (P2-2005-alias-depth-63); this is over 700 times the larger. A step costs up
+// to about a microsecond (a clique of 8 bindings: 800,623 steps in 0.9 s with no budget), so
+// spending it takes at most about a tenth of a second per file.
+const WRITE_WALK_BUDGET = 100_000;
 const BUDGET_NOTE = ` The check of the writes to the values this row's verdict reads stopped at its work budget for this file (${WRITE_WALK_BUDGET.toLocaleString("en-US")} steps) before it finished, so the row is reported without it: a refusal, neither a cleared row nor a measured defect.`;
 
 const segmentMatches = (a: string, b: string): boolean => a === b || a === ANY || b === ANY;
