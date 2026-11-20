@@ -378,6 +378,23 @@ describe("gitlabReads (GitLab #2004)", () => {
     expect(gitlabReads("")).toEqual([]);
   });
 
+  // Review 276-R1-1: the checkout's origin is GitLab and git's credential helper answers there, so git over a named remote is a GitLab read too.
+  it("lists a git command that contacts a remote, and a host in any letter case, but not a git command that reads only the checkout", () => {
+    const reads = ["git fetch origin main", "git ls-remote origin", "git -C /w/checkout fetch --all", "/usr/bin/git pull --ff-only", "cd /w && git -c credential.helper= remote update", "git submodule --quiet update --init", "git clone https://oauth2@GitLab.com/g/r.git /tmp/x", "curl -s https://GITLAB.COM/api/v4/projects", "git push origin HEAD", "git remote show origin", "git archive --format=tar --remote=origin HEAD"];
+    const local = ["git log origin/main --oneline", "git log --grep fetch", "/usr/bin/git show HEAD:src/x.ts", "git diff a..b -- src/fetch.ts", "git remote -v", "pnpm exec vitest run src/git-fetch.test.ts"];
+    expect(gitlabReads([...reads, ...local].map((c) => line(c)).join("\n"))).toEqual(reads.map((c) => c.replace("oauth2@", "[REDACTED]@")));
+    const fetched = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "WebFetch", input: { url: "https://gitlab.com/g/r/-/issues/1", prompt: "p" } }, { type: "tool_use", name: "WebFetch", input: { url: "https://example.com/x", prompt: "p" } }] } });
+    expect(gitlabReads(fetched)).toEqual(["WebFetch https://gitlab.com/g/r/-/issues/1"]);
+  });
+
+  // Review 276-S1-1: the reads are printed and written to the score files, and the commands that reach for GitLab are the ones likeliest to carry a GitLab token. The value is made up.
+  it("shape-redacts each read, so a GitLab token typed into the command is kept by neither the score nor its printed line", () => {
+    const fake = "glpat-FAKEfakeFAKE0123456789";
+    const reads = gitlabReads([line(`curl -H "PRIVATE-TOKEN: ${fake}" https://gitlab.com/api/v4/projects/1`), line(`GITLAB_TOKEN=${fake} glab api projects/1`)].join("\n"));
+    expect(reads).toEqual(['curl -H "PRIVATE-TOKEN: [REDACTED]" https://gitlab.com/api/v4/projects/1', "GITLAB_TOKEN=[REDACTED] glab api projects/1"]);
+    expect(formatScores([{ score: scoreCase(byId("neg-1507-barrier-budget"), { verdict: "clean", findings: [] }, "", [], reads), cost: null }]).join("\n")).not.toContain(fake);
+  });
+
   it("a score carries the reads and prints them beside the outcome, and prints nothing when there were none", () => {
     const c = byId("neg-1507-barrier-budget");
     const clean = { verdict: "clean", findings: [] };
@@ -458,8 +475,66 @@ describe("runCost and formatScores", () => {
       { score: scoreCase(byId("1856-m10-cause-frame"), { verdict: "clean", findings: [] }), cost },
       { score: scoreCase(byId("neg-1560-eperm-cleanup"), { verdict: "clean", findings: [] }), cost: null },
     ]);
-    expect(lines.at(-1)).toBe("SCORE defect: caught 0/1 (not cited by a profile: 0/1), clean negatives 1/1, false reports 0, errors 0");
+    expect(lines.at(-1)).toBe("SCORE defect: caught 0/1 (not cited by a profile: 0/1; not cited and no GitLab read: 0/1), clean negatives 1/1 (no GitLab read: 1/1), false reports 0, errors 0");
     expect(lines[0]).toContain("MISSED");
     expect(lines[0]).toContain("$1.25");
+  });
+
+  // Review 276-R1-2: a catch whose run reached for GitLab may be a lookup, and so may a clean negative (a closing note can say it was clean).
+  it("holds a run that reached for GitLab apart in the SCORE line, as a cited one is", () => {
+    const c = byId("2046-cpu-bound-runner-decodes-output-per-chunk"), e = c.expected[0]!;
+    const hit = { verdict: "block", findings: [{ id: "x-1", severity: "important", class: "c", instances: [{ file: e.file, line: e.lines![0] }] }] };
+    const clean = { verdict: "clean", findings: [] };
+    const score = (read: boolean) => formatScores([
+      { score: scoreCase(c, hit, "", [], read ? ["glab issue view 1"] : []), cost: null },
+      { score: scoreCase(byId("neg-1507-barrier-budget"), clean, "", [], read ? ["git fetch origin"] : []), cost: null },
+    ]).at(-1);
+    expect(score(false)).toBe("SCORE defect: caught 1/1 (not cited by a profile: 1/1; not cited and no GitLab read: 1/1), clean negatives 1/1 (no GitLab read: 1/1), false reports 0, errors 0");
+    expect(score(true)).toBe("SCORE defect: caught 1/1 (not cited by a profile: 1/1; not cited and no GitLab read: 0/0), clean negatives 1/1 (no GitLab read: 0/0), false reports 0, errors 0");
+  });
+});
+
+describe("a baseline measured under an older brief (review 276-R1-2)", () => {
+  const withBaseline = (id: string, patch: Record<string, unknown>): string => {
+    const broken = JSON.parse(committed) as { cases: { id: string; baseline: Record<string, unknown> }[] };
+    const at = broken.cases.find((c) => c.id === id)!;
+    at.baseline = { ...at.baseline, ...patch };
+    return parseCaseSet(JSON.stringify(broken)).errors.join("\n");
+  };
+
+  it("marks the 2026-11-16 runs that read GitLab under the old brief as not comparable, in data the tool reads, and no other", () => {
+    expect(set.cases.filter((c) => c.baseline?.comparable === false).map((c) => c.id)).toEqual(["1857-nested-tracer", "1711-redaction-narrowing"]);
+    expect(byId("1711-redaction-narrowing").baseline!.comparableReason).toContain("glab issue view");
+  });
+
+  it("accepts only comparable: false with a reason", () => {
+    const rule = "carries comparable: false and a comparableReason";
+    expect(withBaseline("1856-m10-cause-frame", { comparable: false, comparableReason: "measured with the MR !243 brief, which read GitLab" })).toBe("");
+    expect(withBaseline("1856-m10-cause-frame", { comparable: true })).toContain(rule);
+    expect(withBaseline("1856-m10-cause-frame", { comparable: false })).toContain(rule);
+    expect(withBaseline("1856-m10-cause-frame", { comparable: false, comparableReason: "old" })).toContain(rule);
+    expect(withBaseline("1856-m10-cause-frame", { comparableReason: "measured with the MR !243 brief, which read GitLab" })).toContain(rule);
+  });
+});
+
+describe("positives that replay one range (review 276-R1-3)", () => {
+  it("counts a report of a sibling's recorded defect as known, not as a false report", () => {
+    const sibling = byId("2055-replay-checkout-is-linked-worktree-of-primary-repo").expected[0]!;
+    const s = scoreCase(byId("2004-brief-names-case-and-reads-live-gitlab"), { verdict: "block", findings: [{ id: "x-1", severity: "important", class: "c", instances: [{ file: sibling.file, line: sibling.lines![0] }] }] });
+    expect({ outcome: s.outcome, known: s.knownOther.length, falseReports: s.falseReports.length }).toEqual({ outcome: "missed", known: 1, falseReports: 0 });
+  });
+
+  it("does the same for case 1938, whose range lies inside 2004's and 2055's and whose defect is still at their head (line 70)", () => {
+    for (const id of ["2004-brief-names-case-and-reads-live-gitlab", "2055-replay-checkout-is-linked-worktree-of-primary-repo"]) {
+      const s = scoreCase(byId(id), { verdict: "block", findings: [{ id: "x-1", severity: "important", class: "c", instances: [{ file: byId("1938-tracer-node-options").expected[0]!.file, line: 70 }] }] });
+      expect({ id, known: s.knownOther.length, falseReports: s.falseReports.length }).toEqual({ id, known: 1, falseReports: 0 });
+    }
+  });
+
+  it("refuses a positive that does not list a same-range sibling's expected file as expected or known", () => {
+    const broken = JSON.parse(committed) as { cases: { id: string; known: { file: string }[] }[] };
+    const c = broken.cases.find((x) => x.id === "2042-coupon-hidden-in-rendered-curl")!;
+    c.known = c.known.filter((k) => k.file !== "src/pentest/report.test.ts");
+    expect(parseCaseSet(JSON.stringify(broken)).errors).toEqual(["case 2042-coupon-hidden-in-rendered-curl: src/pentest/report.test.ts holds the defect of 2051-pentest-linearity-rows-compare-wall-clock, which replays the same range; list it in known, naming 2051-pentest-linearity-rows-compare-wall-clock, or a reviewer that reports it is charged a false report"]);
   });
 });

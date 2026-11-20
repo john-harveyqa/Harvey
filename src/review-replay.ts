@@ -18,6 +18,8 @@
 // - ERROR: the run produced no verdict that parses AND matches its reviewer's schema (verdictShapeError),
 //   or a verdict that blocks with nothing blocking in it. An error is not a miss and not a clean result.
 
+import { redactSecrets } from "./secret-redact.js";
+
 export const REVIEWERS = { defect: "defect-reviewer", security: "security-reviewer", acceptance: "acceptance-verifier" } as const;
 type Reviewer = keyof typeof REVIEWERS;
 
@@ -29,7 +31,12 @@ interface Expected { file: string; lines?: [number, number]; issue?: number; cri
  * entry, so a reader can tell a known list written before any run from one written to explain a run.
  */
 interface Known { file: string; note: string; issue?: number; criterion?: number; addedAfterRun?: string }
-interface Baseline { date: string; outcome: "caught" | "missed" | "clean" | "false-report"; finding: string | null; harness: string; evidence: string; wallMinutes: number | null }
+/**
+ * `comparable: false` marks a baseline measured under a brief that leaked what the current one withholds (the case id,
+ * a live GitLab lookup: GitLab #2004), so a run under the current brief is not compared with it; `comparableReason` says
+ * why. A comparable baseline writes neither field.
+ */
+interface Baseline { date: string; outcome: "caught" | "missed" | "clean" | "false-report"; finding: string | null; harness: string; evidence: string; wallMinutes: number | null; comparable?: false; comparableReason?: string }
 export interface ReplayCase {
   id: string; kind: "positive" | "negative"; reviewer: Reviewer; mr: number | null; issue: number;
   base: string; head: string; headMessage?: string;
@@ -114,6 +121,17 @@ export function parseCaseSet(text: string): { set: CaseSet; errors: string[] } {
     }
     if (typeof c.provenance !== "string" || c.provenance.length < 40) errors.push(`${at}: provenance must say why the case is what it claims (for a negative: why it is clean)`);
     if (c.baseline !== null && (typeof c.baseline !== "object" || !OUTCOMES.includes(c.baseline.outcome) || !c.baseline.evidence)) errors.push(`${at}: baseline needs an outcome and its evidence`);
+    else if (c.baseline !== null && (c.baseline.comparable !== undefined || c.baseline.comparableReason !== undefined) && (c.baseline.comparable !== false || typeof c.baseline.comparableReason !== "string" || c.baseline.comparableReason.length < 30)) errors.push(`${at}: a baseline a current run may not be compared with carries comparable: false and a comparableReason saying why; a comparable one writes neither`);
+  }
+  // Positives on one range share a diff, and the brief names no case, so a reviewer of that diff reports every real defect in it; a sibling's recorded defect is not a false report.
+  const positives = cases.filter((c) => c.kind === "positive" && Array.isArray(c.expected) && Array.isArray(c.known));
+  for (const c of positives) {
+    for (const sibling of positives) {
+      if (sibling === c || sibling.base !== c.base || sibling.head !== c.head) continue;
+      for (const file of new Set(sibling.expected.map((e) => e.file))) {
+        if (!c.expected.some((e) => e.file === file) && !c.known.some((k) => k.file === file)) errors.push(`case ${c.id}: ${file} holds the defect of ${sibling.id}, which replays the same range; list it in known, naming ${sibling.id}, or a reviewer that reports it is charged a false report`);
+      }
+    }
   }
   const escapeExclusions = Array.isArray(raw.escapeExclusions) ? (raw.escapeExclusions as CaseSet["escapeExclusions"]) : [];
   for (const x of escapeExclusions) if (!Number.isInteger(x.issue) || typeof x.reason !== "string" || x.reason.length < 30 || typeof x.falsifier !== "string" || x.falsifier.length < 10) errors.push(`escapeExclusions: #${x.issue} needs a reason that says what was measured, and a falsifier that exits 0 once the exclusion no longer holds`);
@@ -184,14 +202,17 @@ export function briefFor(c: ReplayCase, checkout: string, scratch: string, head:
  * With it set, claude forces the permission mode to `default`; the CLI passes --allowedTools, which
  * MEASURED 2026-11-16 keeps a headless `-p` run from stalling: Bash ran with no permission denial.
  *
- * `glabConfigDir`, an empty directory, makes the child's `glab` find no login, so the brief's "make no GitLab
- * read" is held for issues and merge requests by the environment and not only by the reviewer's obedience
+ * `glabConfigDir`, an empty directory, makes the child's `glab` find no login when the reviewer calls it as it is
  * (GitLab #2004). MEASURED 2026-11-20, three calls back to back: `glab api --include` of a merge request answered
  * HTTP 200 with its JSON under the normal config, and HTTP 429 (exit 1, none of the merge request) twice under an
  * empty GLAB_CONFIG_DIR: an anonymous call to the API is rate limited at GitLab's edge, so what refuses it is the
- * limit and not an authentication error, and no content reaches the reviewer either way. Not closed: git's own credential helper
- * still answers (`git ls-remote` of the private repository exits 0 with the empty directory), so git can still
- * fetch refs from GitLab; that stays an instruction, and gitlabReads() lists a command that tries.
+ * limit and not an authentication error. That is all the environment holds; the brief's "make no GitLab read" is
+ * otherwise an instruction. HOME is kept, and glab's default config under it takes the operator's login from the
+ * keychain, so a command that unsets GLAB_CONFIG_DIR reads GitLab as the operator (MEASURED 2026-11-20 by review
+ * 276-S1-2, HTTP 200, and again by its fix round: exit 1 with the variable set, the private merge request's iid
+ * with it unset). git's own credential helper also still answers (`git ls-remote` of the private repository exits 0
+ * with the empty directory), so git can fetch refs from GitLab. Closing those routes is GitLab #2055 and #2059;
+ * until then gitlabReads() lists every command of the run that tries either one.
  */
 export function replayEnv(env: NodeJS.ProcessEnv, glabConfigDir?: string): NodeJS.ProcessEnv {
   const keep = /^(HOME|PATH|USER|LOGNAME|SHELL|TMPDIR|LANG|LC_ALL|LC_CTYPE|TERM|CLAUDE_CONFIG_DIR|ANTHROPIC_[A-Z_]+)$/;
@@ -267,13 +288,20 @@ export function extractVerdict(text: string, reviewer: Reviewer): { verdict?: Re
 
 /** `criterion` is set for a verifier's criterion-level report, `concern` for a verifier's blocking concern. */
 interface Report { text: string; files: string[]; criterion?: { issue: number; index: number }; concern?: boolean }
-/** `gitlabReads` are the Bash commands of the run that reached for GitLab (see gitlabReads()), empty when none did. */
+/** `gitlabReads` are the commands of the run that reached for GitLab (see gitlabReads()), empty when none did. */
 export interface CaseScore { id: string; reviewer: Reviewer; kind: ReplayCase["kind"]; outcome: "caught" | "missed" | "clean" | "false-report" | "error"; matched: string[]; knownOther: string[]; falseReports: string[]; cited: string[]; gitlabReads: string[]; note?: string }
 
+const GITLAB = /\bglab\b|gitlab\.com/i;
+/** A git subcommand that contacts a remote, after any options (`-C <dir>`, `-c <name=value>`): the checkout's `origin` is GitLab, and git's credential helper answers there (see replayEnv). */
+const REMOTE_GIT = /(?:^|[^\w.-])git(?:\s+(?:-[Cc]\s+\S+|--(?:git-dir|work-tree|namespace)\s+\S+|-\S+))*\s+(?:fetch|pull|push|ls-remote|clone|remote\s+(?:update|show|prune)|submodule\s+(?:-\S+\s+)*update|archive\s+(?:\S+\s+)*?--remote)\b/;
+
 /**
- * Every Bash command in a saved stream-json transcript that names `glab` or `gitlab.com`: the GitLab reads the
- * reviewer attempted, whether or not they succeeded. A run whose brief closes GitLab is scored with this list, so
- * a catch that came through a lookup is visible beside it (GitLab #2004).
+ * The GitLab reads the reviewer attempted, whether or not they succeeded: every Bash command in a saved stream-json
+ * transcript that names `glab` or the GitLab host in any letter case or runs a git subcommand that contacts a remote,
+ * and every WebFetch of the GitLab host. A run whose brief closes GitLab is scored with this list, so a catch that
+ * came through a lookup is visible beside it (GitLab #2004). Each entry is the reviewer's own text, which can carry a
+ * GitLab token it brought, and it is printed and written to the score files: it is shape-redacted (redactSecrets)
+ * here, so --rescore gives what the run gave (review 276-S1-1).
  */
 export function gitlabReads(stream: string): string[] {
   const reads: string[] = [];
@@ -282,9 +310,11 @@ export function gitlabReads(stream: string): string[] {
     let event: { type?: unknown; message?: { content?: unknown } };
     try { event = JSON.parse(line) as typeof event; } catch { continue; }
     if (event.type !== "assistant" || !Array.isArray(event.message?.content)) continue;
-    for (const part of event.message.content as { type?: unknown; name?: unknown; input?: { command?: unknown } }[]) {
-      const command = part?.input?.command;
-      if (part?.type === "tool_use" && part.name === "Bash" && typeof command === "string" && /\bglab\b|gitlab\.com/.test(command)) reads.push(command.slice(0, 200));
+    for (const part of event.message.content as { type?: unknown; name?: unknown; input?: { command?: unknown; url?: unknown } }[]) {
+      if (part?.type !== "tool_use") continue;
+      const command = part.input?.command, url = part.input?.url;
+      const read = part.name === "Bash" && typeof command === "string" && (GITLAB.test(command) || REMOTE_GIT.test(command)) ? command : part.name === "WebFetch" && typeof url === "string" && GITLAB.test(url) ? `WebFetch ${url}` : undefined;
+      if (read !== undefined) reads.push(redactSecrets(read).slice(0, 200));
     }
   }
   return reads;
@@ -385,7 +415,10 @@ export function formatScores(rows: readonly { score: CaseScore; cost: RunCost | 
     const mine = rows.filter((r) => r.score.reviewer === reviewer).map((r) => r.score);
     if (mine.length === 0) continue;
     const pos = mine.filter((s) => s.kind === "positive"), neg = mine.filter((s) => s.kind === "negative");
-    lines.push(`SCORE ${reviewer}: caught ${pos.filter((s) => s.outcome === "caught").length}/${pos.length} (not cited by a profile: ${pos.filter((s) => s.cited.length === 0 && s.outcome === "caught").length}/${pos.filter((s) => s.cited.length === 0).length}), clean negatives ${neg.filter((s) => s.outcome === "clean").length}/${neg.length}, false reports ${mine.reduce((n, s) => n + s.falseReports.length, 0)}, errors ${mine.filter((s) => s.outcome === "error").length}`);
+    // A run that reached for GitLab may have read the answer (or, on a negative, that the change was clean), so it is held apart as a cited one is (review 276-R1-2).
+    const uncited = pos.filter((s) => s.cited.length === 0), unread = (s: CaseScore): boolean => s.gitlabReads.length === 0;
+    const caught = (of: CaseScore[]): string => `${of.filter((s) => s.outcome === "caught").length}/${of.length}`, clean = (of: CaseScore[]): string => `${of.filter((s) => s.outcome === "clean").length}/${of.length}`;
+    lines.push(`SCORE ${reviewer}: caught ${caught(pos)} (not cited by a profile: ${caught(uncited)}; not cited and no GitLab read: ${caught(uncited.filter(unread))}), clean negatives ${clean(neg)} (no GitLab read: ${clean(neg.filter(unread))}), false reports ${mine.reduce((n, s) => n + s.falseReports.length, 0)}, errors ${mine.filter((s) => s.outcome === "error").length}`);
   }
   return lines;
 }

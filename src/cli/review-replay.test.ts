@@ -24,11 +24,14 @@ mkdirSync(bin);
 // verdicts do (review 247-R2-1): shape-based redaction of the saved JSON lines crossed those string
 // boundaries, so --rescore read the saved verdict as an ERROR while the run scored it CLEAN.
 const verdictText = JSON.stringify({ verdict: "clean", findings: [], summary: "probed password=abcdefgh1 against the base; thread https://gitlab.example/h/-/merge_requests/83#note_1" });
-writeFileSync(answer, `${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: `\`\`\`json\n${verdictText}\n\`\`\``, total_cost_usd: 0, num_turns: 1, duration_ms: 1, usage: {} })}\n`);
+// The fake reviewer also reaches for GitLab with a made-up token in its command, which the score prints and saves (review 276-S1-1), and over git's origin (276-R1-1).
+const FAKE_GITLAB_TOKEN = "glpat-FAKEreplayFAKE0123456789";
+const reachesForGitLab = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: `curl -s -H "PRIVATE-TOKEN: ${FAKE_GITLAB_TOKEN}" https://gitlab.com/api/v4/projects/1` } }, { type: "tool_use", name: "Bash", input: { command: "git fetch origin main" } }] } });
+writeFileSync(answer, `${reachesForGitLab}\n${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: `\`\`\`json\n${verdictText}\n\`\`\``, total_cost_usd: 0, num_turns: 1, duration_ms: 1, usage: {} })}\n`);
 // For neg-1507 (found by its base sha: the brief no longer carries the case id) the fake reviewer blocks on a finding whose class quotes its own credential, so the
 // false-report text the CLI builds (score.json, summary.json) carries it unless the CLI redacts it.
 const leakyAnswer = join(scratch, "answer-leaky.jsonl");
-const leakyVerdict = (key: string): string => JSON.stringify({ verdict: "block", findings: [{ id: "123-R1-1", severity: "important", class: `printed ANTHROPIC_API_KEY=${key} from the child`, instances: [{ file: "src/x.ts", line: 1 }] }] });
+const leakyVerdict = (key: string): string => JSON.stringify({ verdict: "block", findings: [{ id: "123-R1-1", severity: "important", class: `printed ANTHROPIC_API_KEY=${key} from the child, and PRIVATE-TOKEN: ${FAKE_GITLAB_TOKEN}`, instances: [{ file: "src/x.ts", line: 1 }] }] });
 // A kept value with a newline reaches the saved transcript only JSON-escaped (`\n`), the way claude writes a
 // tool result into stream-json; the fake serializes it with JSON.stringify as claude does (GitLab #1937).
 const MULTILINE_HEADERS = "X-Fake-Auth: fake-header-0123456789\nX-Fake-Org: fake-org-9876543210";
@@ -147,7 +150,26 @@ describe("review-replay --execute (the shipping spawn)", () => {
     }
     // GitLab #1937: the summary printed to the terminal quotes the same false-report text, and the operator
     // may tee it into a file with the default umask.
-    expect({ leaked: r2.stdout.includes(ANTHROPIC_KEY), redacted: r2.stdout.includes("ANTHROPIC_API_KEY=[REDACTED]") }).toEqual({ leaked: false, redacted: true });  });
+    expect({ leaked: r2.stdout.includes(ANTHROPIC_KEY), redacted: r2.stdout.includes("ANTHROPIC_API_KEY=[REDACTED]") }).toEqual({ leaked: false, redacted: true });
+    // Review 276-S1-1: the printed line is shape-redacted too, so a GitLab token a report quotes stays off the terminal.
+    expect({ leaked: r2.stdout.includes(FAKE_GITLAB_TOKEN), redacted: r2.stdout.includes("PRIVATE-TOKEN: [REDACTED]") }).toEqual({ leaked: false, redacted: true });
+  });
+
+  it("lists the run's GitLab reads, and neither the printed score nor a score file carries the GitLab token one of them typed", () => {
+    expect(r.stdout).toContain(`GITLAB READS 2: curl -s -H "PRIVATE-TOKEN: [REDACTED]" https://gitlab.com/api/v4/projects/1 | git fetch origin main`);
+    expect(r.stdout).toContain("not cited and no GitLab read: 0/0), clean negatives 1/1 (no GitLab read: 0/0)");
+    const files = Object.fromEntries(["neg-1560-eperm-cleanup.score.json", "summary.json"].map((name) => [name, readFileSync(join(out, name), "utf8")]));
+    expect(Object.values(files).every((text) => text.includes("PRIVATE-TOKEN: [REDACTED]"))).toBe(true);
+    expect({ stdout: r.stdout.includes(FAKE_GITLAB_TOKEN), ...Object.fromEntries(Object.entries(files).map(([name, text]) => [name, text.includes(FAKE_GITLAB_TOKEN)])) }).toEqual({ stdout: false, "neg-1560-eperm-cleanup.score.json": false, "summary.json": false });
+  });
+
+  it("the list mode says which baseline a current run may not be compared with", async () => {
+    const list = await run([]);
+    expect(list.code).toBe(0);
+    const row = (id: string): string => list.stdout.split("\n").find((l) => l.startsWith(`${id}  `)) ?? "";
+    expect(row("1711-redaction-narrowing")).toContain("baseline: caught (2026-11-16; NOT COMPARABLE with a run under the current brief: measured with the MR !243 brief");
+    expect(row("1856-m10-cause-frame")).toContain("baseline: caught (2026-11-16)");
+  });
 
   it("writes the evidence owner-only: files 0600 in a 0700 directory, even one that existed", () => {
     expect(((statSafe(out)?.mode ?? 0) & 0o777).toString(8)).toBe("700");

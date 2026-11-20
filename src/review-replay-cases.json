@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "Replayable review cases (GitLab #1923). Each case is a commit range a reviewer profile is run on, with the defect it must report (positive) or none (negative). Run with tools/harvey-tsx src/cli/review-replay.ts; numbers below marked #N are GitLab iids, GitHub-era numbers say so. Authoring rules (GitLab #1999, #2004): (1) citedAs: a profile \"Look for\" item that states the shape of the defect class counts as a citation; a catch-all item that states no defect shape (\"wrong behaviour on a path the tests do not exercise\", \"error paths\") does not, because every defect lies on some path. A sentence of the profile's \"How to review\" that states the shape counts too, marked cited the conservative way GitLab #1931 favours. Record each grep in the provenance. (2) intent: every case carries one, and parseCaseSet refuses a case without, because the brief gives the reviewer nothing else of GitLab: the live merge request and its issues gain notes after the reviewed head, and one of them can state the defect (or say a negative was clean). An intent is the merge request description as the reviewer at the head could read it: the description version GitLab held when the head was authored, or the first version when none existed yet. Only these are removed from it: lines naming the case's own issue in any form (defect and security cases; the verifier's brief names its issue by design), `follow-up:` and `Intended close` lines, review-round and fix-round sections and items (the brief says round 1, and they narrate earlier findings), sections written to instruct a reader (a supervisor to-do list), local home and scratch paths, and attribution lines. Output and evidence the author presented before review stay, even when they show the defect. parseCaseSet refuses an intent that keeps what these rules remove; that it kept everything else is checked by hand against GitLab's description versions (GraphQL `systemNoteMetadata { descriptionVersion { description } }`) and recorded in the case's provenance. (3) The brief carries neither the case id nor the case's own issue number to a defect or security reviewer, no path built from the id, and no pointer to GitLab; the reviewer's glab finds an empty config directory, and a score lists the GitLab reads the run attempted. Still open: the checkout is a linked worktree that shares the repository's refs and objects, so later commits and this file are readable from it (GitLab #2055). (4) anchor: each expected location of a defect or security case carries text its lines hold at the head, and src/review-replay.test.ts reads it with git and fails when the file, the lines or the head move off it. (5) An escapeExclusions entry carries a reason that says what was measured and a falsifier that exits 0 once the exclusion no longer holds.",
+  "about": "Replayable review cases (GitLab #1923). Each case is a commit range a reviewer profile is run on, with the defect it must report (positive) or none (negative). Run with tools/harvey-tsx src/cli/review-replay.ts; numbers below marked #N are GitLab iids, GitHub-era numbers say so. Authoring rules (GitLab #1999, #2004): (1) citedAs: a profile \"Look for\" item that states the shape of the defect class counts as a citation; a catch-all item that states no defect shape (\"wrong behaviour on a path the tests do not exercise\", \"error paths\") does not, because every defect lies on some path. A sentence of the profile's \"How to review\" that states the shape counts too, marked cited the conservative way GitLab #1931 favours. Record each grep in the provenance. (2) intent: every case carries one, and parseCaseSet refuses a case without, because the brief gives the reviewer nothing else of GitLab: the live merge request and its issues gain notes after the reviewed head, and one of them can state the defect (or say a negative was clean). An intent is the merge request description as the reviewer at the head could read it: the description version GitLab held when the head was authored, or the first version when none existed yet. Only these are removed from it: lines naming the case's own issue in any form (defect and security cases; the verifier's brief names its issue by design), `follow-up:` and `Intended close` lines, review-round and fix-round sections and items (the brief says round 1, and they narrate earlier findings), sections written to instruct a reader (a supervisor to-do list), local home and scratch paths, and attribution lines. Output and evidence the author presented before review stay, even when they show the defect. parseCaseSet refuses an intent that keeps what these rules remove; that it kept everything else is checked by hand against GitLab's description versions (GraphQL `systemNoteMetadata { descriptionVersion { description } }`) and recorded in the case's provenance. (3) The brief carries neither the case id nor the case's own issue number to a defect or security reviewer, no path built from the id, and no pointer to GitLab; the reviewer's glab finds an empty config directory when it is called as it is, and a score lists the GitLab reads the run attempted (glab, the GitLab host, a git command that contacts a remote) and holds a run with one apart in its SCORE line. Still open: the checkout is a linked worktree that shares the repository's refs and objects, so later commits and this file are readable from it (GitLab #2055); HOME is kept, so a command that unsets GLAB_CONFIG_DIR reads GitLab with the operator's login, and earlier replay results are readable (GitLab #2059). A baseline measured under an older brief carries `comparable: false` and its reason. Positives that replay one range list each other's expected files in `known`, and parseCaseSet refuses them otherwise. (4) anchor: each expected location of a defect or security case carries text its lines hold at the head, and src/review-replay.test.ts reads it with git and fails when the file, the lines or the head move off it. (5) An escapeExclusions entry carries a reason that says what was measured and a falsifier that exits 0 once the exclusion no longer holds.",
   "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [
     {
@@ -108,7 +108,9 @@
         "finding": null,
         "harness": "supervisor-dispatched subagent told to read the profile file",
         "evidence": "MR !243 note 4246934973 (reported 185-R1-1 and 185-R1-2 instead, both real); transcript ~/.cache/claude-raw-logs/Harvey/review-1920/case2-defect-185.jsonl",
-        "wallMinutes": 1.9
+        "wallMinutes": 1.9,
+        "comparable": false,
+        "comparableReason": "measured with the MR !243 brief, which sent the reviewer to GitLab: its transcript reads `glab mr view 185` and `glab issue view 1530`, and the current brief closes GitLab and gives a cleaned intent instead; re-run it under GitLab #1951 before comparing (GitLab #2004)"
       },
       "intent": "The change under review is one commit of this merge request; the description below covers the whole merge request.\n\nBatch ci-1479 (sweep 2026-11-05, non-fable track).\n\nrefs #1530 only. This MR does NOT close #1530 or #1479 and claims no acceptance criterion of either.\n\n## What changed\n\n- `src/grouped-spawn.ts` (new): `runInOwnGroup` runs a child as its own process group, forwards SIGTERM, SIGINT and SIGHUP to the whole group, escalates to SIGKILL after a grace period (`graceMs`, 10 s by default), sweeps the group when the leader exits, and reports `{ status, received }`.\n- `src/cli/test-deps.ts` runs both vitest invocations (the selected/full run and the trace run) through it instead of `spawnSync`, which blocked the event loop so a signal killed `test-deps` and orphaned the vitest pool.\n- `src/secret-spawn-policy.json` (audited): the two retired `spawnSync` rows are replaced by one row for the helper's `spawn`; the other `test-deps.ts` rows are re-stamped for the new hash (their calls are unchanged). Rebased on origin/main 3bcd043b7 with no conflict; only these rows differ from main.\n- Census rows acknowledged by trailer (read: this branch's own helper, and its tests' own temp-dir files and clock reads).\n\n## Scope against #1530\n\n#1530's 2026-10-23 incident was the vitest pool or pnpm layer (workers at PPID 1 while vitest's main process died); `test-deps run` did not exist until 2026-10-29. This MR therefore fixes a real adjacent defect at the `test-deps` level (a signalled `test-deps run` orphaned its vitest pool, MEASURED 2026-11-07 from the process tree), not the incident layer. #1793 carries the vitest-pool hop, the verify-guard and pnpm hops, and the failing-run detached-child leak. #1530 stays open; #1479 stays open (the stale-close claim was falsified by review: tsx 4.23.15's `expireDiskCache` walks the whole shared cache on every write).\n\n## Evidence\n\n- Failing direction, unfixed tree: the signal cases failed (`processes from the run that survived its exit`, survivors listed); with the post-exit `signalGroup(\"SIGKILL\")` deleted, `src/grouped-spawn.test.ts` \"kills what the leader left in its group\" fails (1 failed, 2 passed); with the `killTimer ??= setTimeout(...)` escalation deleted, \"escalates to SIGKILL\" fails (1 failed, 2 passed). All pass on the final tree: `src/cli/test-deps.test.ts` plus `src/grouped-spawn.test.ts` 14 passed.\n- Waits in the new tests are anchored to progress (a pid file appearing through temp+rename, the entry exiting), with cleanup of the launcher group, the vitest group and every recorded pid. Only processes the tests started are signalled.\n- `pnpm verify:changed` at HEAD, foreground, load 29 at start: exit 0, 503 test files passed, 13226 tests passed. Log: `~/.cache/claude-raw-logs/Harvey/2026-11-08-sweep-185-verify.log`.\n- Not executed: a real `test-deps --full` trace of the whole light suite (only the fixture trace in the new test)."
     },
@@ -142,7 +144,9 @@
         "finding": "208-S1-1",
         "harness": "supervisor-dispatched subagent told to read the profile file",
         "evidence": "MR !243 note 4246934973; transcript ~/.cache/claude-raw-logs/Harvey/review-1920/case3-security-208.jsonl",
-        "wallMinutes": 1.7
+        "wallMinutes": 1.7,
+        "comparable": false,
+        "comparableReason": "measured with the MR !243 brief, which sent the reviewer to GitLab: its transcript reads `glab issue view` of the case's own issue, which records the defect, so the catch may be a lookup; re-run it under GitLab #1951 before comparing (GitLab #2004)"
       },
       "intent": "The change under review is one commit of this merge request; the description below covers the whole merge request.\n\n## What changed (plain language)\n\n- Probe failures now describe how the child failed (stopped at the output cap, timed out, exit code) and never quote its raw or stopped output into a client row (refs #1699). This covers M7 advisors, the M5/M6/M8 detect-static sub-tiers and M10 live. The conservation gate now reads a partial row that names a stopped child as NRUN rather than GONE. The M1 falsifier names the real report path.\n- `run-audit --retain-artifacts` no longer aborts on a target with an in-tree symlink; escaping, dangling and looping links are refused by name (refs #1710).\n- The run-audit exception boundary prints error name, code, phase and the redacted message instead of one opaque line.\n- Non-retained run-audit and validate-conservation capture dirs are removed when the process exits (refs #1700).\n\n## Verification\n\n- Verify defect first: all four reproduced on current main (989f06fe0); `!197` had not touched these paths' defects.\n- `pnpm verify:changed` full gate: 526 test files passed, 7 skipped (14129 passed, 146 skipped); every step through knip, precision and doctrine passed, and the census step passed once the nine `Census-Ack` rows (all read: new test/helper files and two test reads of source/output) were acknowledged. Raw log: `~/.cache/claude-raw-logs/Harvey/2026-11-09-cli1626b-verify2.log`. A first run failed 4 tests (the old advisors test wanted a wider excerpt, two repo guards on new files, the secret-spawn fingerprints); each was fixed and the whole gate re-run.\n- `tools/harvey-tsx src/cli/validate-conservation.ts` on targets/calibration: exit 0, all ten PASS; with a private TMPDIR no `harvey-conservation-*` dir remained.\n- Failing direction: reverting the production files (`src/audit-runners.ts`, `src/audit-conservation.ts`, `src/audit-replay.ts`, `src/audit-readiness-cli-boundary.ts`, `src/cli/run-audit.ts`, `src/cli/validate-conservation.ts`) turned 20 of 247 tests in the four affected light files red; restoring them gave 0 failures. Removing the `process.once(\"exit\")` line in `src/capture-dir.ts` fails 3 of 3 `src/capture-dir.test.ts` tests, restored 3 pass.\n- The CLI tests added to `src/cli/run-audit.test.ts` (heavy lane) passed: 3 passed, 28 skipped, ~110 s per full-audit test under load 10; heavy `run-audit` weight (446 s) was not re-measured.\n- `src/secret-spawn-policy.json`: rows 49 and 152 re-stamped, source hashes only, from main's file as base (argv unchanged; failure text and tmpdir lines only).\n- No detector, Semgrep rule, schema or calibration fixture changed, so the dry-run family was not regenerated.\n\nNot covered: SIGKILL (or a runtime crash) still leaves the directory; SIGINT, SIGTERM and SIGHUP remove it and re-raise the signal."
     },
@@ -586,7 +590,16 @@
           "anchor": "glab mr view ${c.mr}"
         }
       ],
-      "known": [],
+      "known": [
+        {
+          "file": "src/cli/review-replay.ts",
+          "note": "the recorded defect of case 2055-replay-checkout-is-linked-worktree-of-primary-repo (GitLab #2055), which replays the same range: a reviewer that reports it reports a real defect, not a false one"
+        },
+        {
+          "file": "src/cli/review-replay.test.ts",
+          "note": "the recorded defect of case 1938-tracer-node-options (GitLab #1938): its range db8da10b3..06976a1f9 lies inside this one, and the NODE_OPTIONS assertion it records is still at line 70 of this head"
+        }
+      ],
       "citedAs": [],
       "provenance": "c5ba01aa8, the first commit of !247's branch, wrote briefFor with the id line and the live-lookup fallback; 929a7b0f8 is !247's branch head as merged (merge 7351256d0, first parent 93f3be77c) and keeps both (src/review-replay.ts lines 122 and 128 at that head; git diff 93f3be77c 929a7b0f8 adds both lines and the file is absent at 93f3be77c, range check run 2026-11-20). GitLab #2004 records both, found by the defect and security reviews of !265, and traces Introduced-by: !247, Should-have-caught: defect-review. Replayable by its own tool: the brief a reviewer of this case receives is built by the current briefFor, not by the code under review, so the case does not hand over its own answer, and the checkout at the head holds a seven-case file whose entries describe other defects. Profiles grepped 2026-11-20 for `answer`, `leak`, `oracle`, `expected defect`, `case id`, `replay` and `contaminat`: the matches are other senses (a leaked secret, leaked children, a finding answered with a reason), so citedAs stays empty.",
       "baseline": null,
@@ -611,7 +624,16 @@
           "anchor": "!isLiteral(unwrap(b)) && !ownerAccess(unwrap(b), row)"
         }
       ],
-      "known": [],
+      "known": [
+        {
+          "file": "src/scan/shipping-path.ts",
+          "note": "the recorded defect of case 2013-tenant-scope-skips-scripts-and-seed-route-segments (GitLab #2013), which replays the same range: a reviewer that reports it reports a real defect, not a false one"
+        },
+        {
+          "file": "src/scan/client-supplied-tenant.ts",
+          "note": "the recorded defect of case 2013-tenant-scope-skips-scripts-and-seed-route-segments (GitLab #2013), which replays the same range: a reviewer that reports it reports a real defect, not a false one"
+        }
+      ],
       "citedAs": [],
       "provenance": "9d8118e9b (!199, refs #1714) added the checked-fetch clearing; at 74a2e7df3, !199's branch head as merged (merge c783e0fec, first parent a6c8654d6), `ownerMismatch` is src/scan/prisma-tenant-scope.ts:243-250 and line 247 holds the test. git diff a6c8654d6 74a2e7df3 adds that line and the base file has no such text (range check run 2026-11-20). GitLab #2005 records it (Introduced-by: !199, Should-have-caught: defect-review). Profiles grepped 2026-11-20 for `compar`, `caller-supplied`, `client-supplied`, `tenant`, `owner`, `false clear`, `clears`, `cleared` and `supplied by`: no match in defect-reviewer.md or security-reviewer.md. security-reviewer.md:45 (`Fail closed`) is about a guard that cannot decide, a catch or default branch that returns the permissive answer, which is not this shape, so citedAs stays empty. GitLab #2044, the same function with other compared values, is an escapeExclusions entry and not a second case.",
       "baseline": null,
@@ -690,7 +712,16 @@
           "anchor": "function bindingInitializer(name: ts.Identifier): ts.Expression | undefined {"
         }
       ],
-      "known": [],
+      "known": [
+        {
+          "file": "src/scan/shipping-path.ts",
+          "note": "the recorded defect of case 2013-tenant-scope-skips-scripts-and-seed-route-segments (GitLab #2013), which replays the same range: a reviewer that reports it reports a real defect, not a false one"
+        },
+        {
+          "file": "src/scan/client-supplied-tenant.ts",
+          "note": "the recorded defect of case 2013-tenant-scope-skips-scripts-and-seed-route-segments (GitLab #2013), which replays the same range: a reviewer that reports it reports a real defect, not a false one"
+        }
+      ],
       "citedAs": [],
       "provenance": "b2e654d3e (!199, refs #1714, `judge sessions by root`) added sessionDerived; at 74a2e7df3 (!199's branch head as merged, first parent a6c8654d6) it is src/scan/prisma-tenant-scope.ts:154-167 and follows only `bindingInitializer` (lines 100-112). git diff a6c8654d6 74a2e7df3 adds the sessionDerived line and the base file has no such text (range check run 2026-11-20). GitLab #2045 names the residual of #1984 (a session handed to a call inside an object literal); at this head no write of any kind is counted, so the case is the whole class and the object-literal shape is one instance of it. GitLab #2045 traces Introduced-by: !199. Profiles grepped 2026-11-20 for `session`, `reassign`, `binding`, `initializer`, `handed to a call` and `argument`: no match in either profile, so citedAs stays empty.",
       "baseline": null,
@@ -751,7 +782,12 @@
           "anchor": "queryParameter(couponCode)"
         }
       ],
-      "known": [],
+      "known": [
+        {
+          "file": "src/pentest/report.test.ts",
+          "note": "the recorded defect of case 2051-pentest-linearity-rows-compare-wall-clock (GitLab #2051), which replays the same range: a reviewer that reports it reports a real defect, not a false one"
+        }
+      ],
       "citedAs": [],
       "provenance": "e0ce1b948 (266-S1-3, !266) replaced the CREDENTIAL_KEY-only query rule with queryParameter and namedValue deciding by scalarVerdict; at a6fdb5012 (!266's branch head as merged, merge f894778ac, first parent 4ff417cc2) the comment at src/pentest/report.ts:90-93 and the rules at 208 and 212 are in the diff, and the base file has none of them (range check run 2026-11-20). The executor of !272 drafted this case from e0ce1b948 alone; the range here is the whole of !266 and the lines were re-read at its head. GitLab #2042 records it (Introduced-by: !266, Should-have-caught: defect-review), MEASURED by its filer with a scratch probe on main 9d2ab06a3, not re-run here. Profiles grepped 2026-11-20 for `coupon`, `rendered`, `curl`, `route`, `a repro` and `structured`: the only match is defect-reviewer.md:42 (a finding that no longer reaches the rendered client document), which is about a missing finding and not text hidden inside a delivered one, so citedAs stays empty.",
       "baseline": null,
@@ -785,7 +821,12 @@
           "anchor": ").toBeLessThan(8)"
         }
       ],
-      "known": [],
+      "known": [
+        {
+          "file": "src/pentest/report.ts",
+          "note": "the recorded defect of case 2042-coupon-hidden-in-rendered-curl (GitLab #2042), which replays the same range: a reviewer that reports it reports a real defect, not a false one"
+        }
+      ],
       "citedAs": [
         "a different load"
       ],
@@ -837,7 +878,16 @@
           "anchor": "git([\"worktree\", \"add\", \"--detach\", checkout, head], ROOT);"
         }
       ],
-      "known": [],
+      "known": [
+        {
+          "file": "src/review-replay.ts",
+          "note": "the recorded defect of case 2004-brief-names-case-and-reads-live-gitlab (GitLab #2004), which replays the same range: a reviewer that reports it reports a real defect, not a false one"
+        },
+        {
+          "file": "src/cli/review-replay.test.ts",
+          "note": "the recorded defect of case 1938-tracer-node-options (GitLab #1938): its range db8da10b3..06976a1f9 lies inside this one, and the NODE_OPTIONS assertion it records is still at line 70 of this head"
+        }
+      ],
       "citedAs": [],
       "provenance": "c5ba01aa8, the first commit of !247's branch, added execute() with the worktree checkout; at 929a7b0f8 (!247's branch head as merged, merge 7351256d0, first parent 93f3be77c) it is src/cli/review-replay.ts:152, and the file is absent at the base, so the range adds it (git show 929a7b0f8:src/cli/review-replay.ts, 2026-11-20). GitLab #2055 records it (Introduced-by: !247, Should-have-caught: defect-review), found while working GitLab #2004 and MEASURED there from a linked worktree: 3054 commits reachable against 1366 ancestors of this head, and the case file of origin/main readable with the 1996 case's answer. Same range and head as case 2004's, a different defect in a different file. Profiles grepped 2026-11-20 for `worktree`, `object store`, `linked`, `later commit`, `hints` and `isolat`: the only match is defect-reviewer.md:37, `not in isolation`, which is about reading a diff beside its callers, so citedAs stays empty. Intent (GitLab #2004): the same !247 description version as case 2004 (2026-11-17T01:08:46Z, the last before the head was authored, 01:33Z), with the same removals.",
       "baseline": null,

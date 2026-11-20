@@ -15,11 +15,13 @@ import "./sync-stdio.js";
 // from a schedule, never in a merge-request pipeline, and count it against the host's two
 // test-running agents. The full stream-json transcript, the score and the run's cost are written to
 // --out (default ~/.cache/claude-raw-logs/Harvey/review-replay/<timestamp>), owner-only (0600 files in a 0700 directory) with the
-// child's own ANTHROPIC_* values redacted; no other credential shape is redacted (see writeCapture).
+// child's own ANTHROPIC_* values redacted; the transcript gets no other redaction (see writeCapture), and the
+// printed score lines and a score's GitLab reads are also shape-redacted.
 //
 // The child gets an allowlisted environment (replayEnv): no HARVEY_*, GitLab token or NODE_OPTIONS, and
 // CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 so its own ANTHROPIC_* credentials do not reach its tool subprocesses.
-// Its glab finds an empty config directory, and a score lists the GitLab commands the run tried (GitLab #2004).
+// Its glab finds an empty config directory unless it unsets the variable, and a score lists the GitLab
+// commands the run tried (GitLab #2004; see replayEnv for what stays open).
 //
 // Exit: 0 every selected case ran and was scored (the score itself is a measurement, not a gate);
 // 1 a case could not run or produced no verdict, or --escapes found an escape with no case;
@@ -32,7 +34,7 @@ import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
 import { readBugIssues, summarizeBugs } from "../escape-rate.js";
 import { signalOwnedGroup } from "../process-group-signal.js";
-import { redactConfiguredSecrets, redactJsonStrings } from "../secret-redact.js";
+import { redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "../secret-redact.js";
 import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, gitlabReads, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
 
 const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--json"] as const;
@@ -98,8 +100,12 @@ function glab(path: string): unknown {
  * on create, so an existing file is chmodded too.
  */
 const keptCredentials = keptCredentialForms(process.env);
-/** The score lines the terminal gets: `falseReports` can quote reviewer output, and the operator may tee stdout into a file with the default umask (GitLab #1937). */
-const printScores = (rows: Parameters<typeof formatScores>[0]): void => { for (const line of formatScores(rows)) console.log(redactConfiguredSecrets(line, keptCredentials)); };
+/**
+ * The score lines the terminal gets: `falseReports` and `gitlabReads` quote text the reviewer wrote, which can carry a
+ * GitLab token it brought, and stdout is not owner-only (GitLab #1937, review 276-S1-1). A printed line is never
+ * parsed again, so the shape rules apply here, unlike in the saved stream.
+ */
+const printScores = (rows: Parameters<typeof formatScores>[0]): void => { for (const line of formatScores(rows)) console.log(redactSecrets(line, keptCredentials)); };
 function writeOwnerOnly(path: string, text: string): void {
   writeFileSync(path, text, { mode: 0o600 });
   chmodSync(path, 0o600);
@@ -262,4 +268,4 @@ if (process.argv.includes("--execute")) {
 }
 
 if (process.argv.includes("--json")) console.log(JSON.stringify(selected, null, 2));
-else for (const c of selected) console.log(`${c.id}  ${c.kind} ${c.reviewer}  #${c.issue}${c.mr ? ` !${c.mr}` : ""}  ${c.base.slice(0, 9)}..${c.head.slice(0, 9)}  baseline: ${c.baseline ? `${c.baseline.outcome} (${c.baseline.date})` : "none yet"}`);
+else for (const c of selected) console.log(`${c.id}  ${c.kind} ${c.reviewer}  #${c.issue}${c.mr ? ` !${c.mr}` : ""}  ${c.base.slice(0, 9)}..${c.head.slice(0, 9)}  baseline: ${c.baseline ? `${c.baseline.outcome} (${c.baseline.date}${c.baseline.comparable === false ? `; NOT COMPARABLE with a run under the current brief: ${c.baseline.comparableReason}` : ""})` : "none yet"}`);
