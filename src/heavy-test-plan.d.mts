@@ -20,7 +20,8 @@ export interface HeavyRegistry {
     planDigest: string;
     run: string;
     method: string;
-    jobs: { id: number; shard: number; wallSeconds: number; suiteSeconds: number; note: string }[];
+    jobs: { id: number; shard: number; wallSeconds: number; suiteSeconds: number; overheadSeconds?: number; source?: string; note?: string }[];
+    workloadEvidence?: { pipelines: number[]; head: string; capturedAt: string; event: string; method: string };
     workloads: { id: string; observedSeconds: number; jobId: number }[];
     gates: { id: string; observedSeconds: number; jobId: number }[];
   };

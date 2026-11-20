@@ -22,10 +22,58 @@ function assertQuickScanCoverage(candidate: typeof registry): void {
   expect(candidate.workloads.filter((workload) => selected.includes(workload.id) && workload.id.startsWith("quick-scan")).map((workload) => workload.testFile).sort()).toEqual(quickScanFiles);
 }
 
+// GitLab #2014: the heavy:cli job limit and shard count come from .gitlab-ci.yml each time, so a
+// later CI change moves the guard with it instead of leaving a copy of "30m" and "3" behind.
+const TIMEOUT_UNIT_SECONDS: Record<string, number> = { h: 3600, hr: 3600, hrs: 3600, hour: 3600, hours: 3600, m: 60, min: 60, mins: 60, minute: 60, minutes: 60, s: 1, sec: 1, secs: 1, second: 1, seconds: 1 };
+
+function timeoutSeconds(text: string): number {
+  const parts = [...text.matchAll(/(\d+)\s*([a-z]+)/gi)];
+  const leftover = text.replace(/(\d+)\s*([a-z]+)/gi, "").trim();
+  if (parts.length === 0 || leftover !== "" || parts.some((part) => !Object.hasOwn(TIMEOUT_UNIT_SECONDS, part[2]!.toLowerCase()))) {
+    throw new Error(`cannot read the heavy:cli job timeout ${JSON.stringify(text)}`);
+  }
+  return parts.reduce((sum, part) => sum + Number(part[1]) * TIMEOUT_UNIT_SECONDS[part[2]!.toLowerCase()]!, 0);
+}
+
+function heavyCliJob(ciText: string): { limitSeconds: number; shardCount: number; scriptTotal: number } {
+  const job = (parse(ciText) as Record<string, { timeout?: string; parallel?: { matrix?: { SHARD?: string[] }[] }; script?: string[] }>)["heavy:cli"];
+  if (!job?.timeout) throw new Error("heavy:cli has no timeout in .gitlab-ci.yml");
+  return {
+    limitSeconds: timeoutSeconds(job.timeout),
+    shardCount: job.parallel?.matrix?.[0]?.SHARD?.length ?? 0,
+    scriptTotal: Number(/ci\/gitlab\/run-heavy-shard\.sh "\$SHARD" (\d+)/.exec(job.script?.join("\n") ?? "")?.[1]),
+  };
+}
+
+const HEAVY_CLI_JOB = heavyCliJob(readFileSync(".gitlab-ci.yml", "utf8"));
+// GitLab #2014 criterion 2 asks for every shard at or under 75% of the limit. The 25% left over is
+// what absorbs host speed: the same shard's test window moved by up to 20% between nights (shard 3,
+// 1014 s to 1219 s), a shard of the first three-way split ran 1387 s against 1184 s planned (+17%,
+// job 18189546654), and the CI machine is a virtual machine on a shared host.
+const HEAVY_SHARD_BUDGET_FRACTION = 0.75;
+
+/**
+ * Planned seconds per shard are the registry weights of its files plus the largest fixed job
+ * overhead measured in a hosted job (checkout, install, tool setup, artifact upload). The scored
+ * gates are not added: heavy:cli never runs them (they belong to heavy:calibration-and-recall).
+ */
+function heavyShardBudgetBreaches(candidate: typeof registry, shards: string[][], limitSeconds: number, fraction: number): string[] {
+  const overheads = candidate.weightProvenance.jobs.flatMap((job) => (job.overheadSeconds === undefined ? [] : [job.overheadSeconds]));
+  if (overheads.length === 0) throw new Error("no hosted job overhead is recorded in weightProvenance");
+  const overhead = Math.max(...overheads);
+  const weights = new Map(candidate.workloads.map((workload) => [workload.testFile, workload.weightSeconds]));
+  return shards.flatMap((files, index) => {
+    const planned = files.reduce((sum, file) => sum + (weights.get(file) ?? Number.POSITIVE_INFINITY), 0) + overhead;
+    return planned > fraction * limitSeconds
+      ? [`shard ${index + 1}/${shards.length} plans ${planned} s (weights plus ${overhead} s job overhead), above ${fraction * 100}% of the ${limitSeconds} s job limit`]
+      : [];
+  });
+}
+
 function assertRunnerBudget(matrix: ReturnType<typeof shardSelectedWorkloads>): void {
   // Reserve three minutes for setup, Vitest/file startup, publication, and runner teardown.
   // n=1 workload samples are estimates, so hosted completion remains the acceptance proof.
-  for (const group of matrix.include) expect(group.estimatedSeconds + 180).toBeLessThan(30 * 60);
+  for (const group of matrix.include) expect(group.estimatedSeconds + 180).toBeLessThan(HEAVY_CLI_JOB.limitSeconds);
 }
 
 
@@ -227,7 +275,9 @@ describe("heavy PR impact planner", () => {
       expect(group.total).toBe(3);
     }
     expect(matrix.include.flatMap((group) => group.gates).sort()).toEqual(registry.gates.map((gate) => gate.id).sort());
-    expect(matrix.include.find((group) => group.workloadIds.includes("quality-scan"))?.gates).toEqual([]);
+    // Each gate goes to the lightest lane, so the lanes end within the weight of the heaviest gate of one another.
+    const lanes = matrix.include.map((group) => group.estimatedSeconds);
+    expect(Math.max(...lanes) - Math.min(...lanes)).toBeLessThanOrEqual(Math.max(...registry.gates.map((gate) => gate.weightSeconds)));
   });
 
   it("uses one runner for one selected workload and refuses an empty matrix", () => {
@@ -257,10 +307,14 @@ describe("heavy PR impact planner", () => {
     ]);
   });
 
-  it("keeps run-audit alone in a three-runner full plan", () => {
-    const plan = buildHeavyPlan(registry, ["package.json"], { maxShards: 3 });
-    expect(plan.mode).toBe("full");
-    expect(plan.matrix.include.find((group) => group.workloadIds.includes("run-audit"))?.workloadIds).toEqual(["run-audit"]);
+  // GitLab #2014: with run-audit at its hosted 730 s, a runner of its own at three runners left the
+  // other two at 80% of the job limit. It is reserved only where a fourth runner pays for that.
+  it("packs run-audit by weight at three runners and keeps it alone only from four", () => {
+    const three = buildHeavyPlan(registry, ["package.json"], { maxShards: 3 });
+    expect(three.mode).toBe("full");
+    expect(three.matrix.include.find((group) => group.workloadIds.includes("run-audit"))?.workloadIds.length).toBeGreaterThan(1);
+    const four = buildHeavyPlan(registry, ["package.json"], { maxShards: 4 });
+    expect(four.matrix.include.find((group) => group.workloadIds.includes("run-audit"))?.workloadIds).toEqual(["run-audit"]);
   });
 
   it.each(["scoped", "full"])("isolates both long suites and conserves the four-lane %s population", (mode) => {
@@ -314,7 +368,7 @@ describe("heavy PR impact planner", () => {
     expect(plan.mode).toBe("full");
     expect(plan.matrix.include).toHaveLength(3);
     assertRunnerBudget(plan.matrix);
-    expect(plan.matrix.include.filter((group) => group.workloadIds.some((id) => quickScanOwners.includes(id)))).toHaveLength(2);
+    expect(plan.matrix.include.filter((group) => group.workloadIds.some((id) => quickScanOwners.includes(id))).length).toBeGreaterThanOrEqual(2);
     expect(plan.matrix.include.flatMap((group) => group.files).filter((file) => quickScanFiles.includes(file)).sort()).toEqual(quickScanFiles);
     expect(plan.matrix.include.flatMap((group) => group.gates).sort()).toEqual(registry.gates.map((gate) => gate.id).sort());
     expect(shardHeavyTests(3).flat().filter((file) => quickScanFiles.includes(file)).sort()).toEqual(quickScanFiles);
@@ -516,7 +570,40 @@ describe("GitLab heavy:cli shard contract", () => {
     const groups = shardHeavyTests(shards.length);
     expect(groups.flat().sort()).toEqual([...HEAVY_CLI_TESTS].sort());
     expect(groups.every((group) => group.length > 0)).toBe(true);
-    expect(job.timeout).toBe("30m");
     assertRunnerBudget(buildHeavyPlan(registry, [], { forceFull: true, maxShards: shards.length }).matrix);
+  });
+
+  it("reads the job limit and shard count from .gitlab-ci.yml, so a CI change moves the guard", () => {
+    expect(HEAVY_CLI_JOB.shardCount).toBe(shards.length);
+    expect(HEAVY_CLI_JOB.scriptTotal).toBe(shards.length);
+    expect(HEAVY_CLI_JOB.limitSeconds).toBe(timeoutSeconds(job.timeout ?? ""));
+    const original = readFileSync(".gitlab-ci.yml", "utf8");
+    const edited = original.replace(/(\nheavy:cli:\n(?:.*\n)*? {2}timeout: )[^\n]+/, (_, head: string) => `${head}1h 15m`);
+    expect(edited).not.toBe(original);
+    expect(heavyCliJob(edited).limitSeconds).toBe(4500);
+    expect(() => timeoutSeconds("a while")).toThrow(/cannot read the heavy:cli job timeout/);
+  });
+
+  it("records the fixed job overhead from hosted jobs of every shard", () => {
+    const measured = registry.weightProvenance.jobs.filter((entry) => entry.overheadSeconds !== undefined);
+    // Every shard runs the same setup, so a shard added after the last hosted run reuses the others' measurement.
+    expect([...new Set(measured.map((entry) => entry.shard))].sort()).toEqual(shards.slice(0, 3).map((_, index) => index + 1));
+    for (const entry of measured) {
+      expect(entry.overheadSeconds, `job ${entry.id}`).toBeGreaterThan(0);
+      expect(entry.overheadSeconds).toBe(entry.wallSeconds - entry.suiteSeconds);
+    }
+  });
+
+  it("every planned shard, plus the measured fixed job overhead, is at most 75% of the job limit", () => {
+    expect(heavyShardBudgetBreaches(registry, shardHeavyTests(HEAVY_CLI_JOB.shardCount), HEAVY_CLI_JOB.limitSeconds, HEAVY_SHARD_BUDGET_FRACTION)).toEqual([]);
+  });
+
+  it("fails when a plan does not fit: fewer shards, a shorter limit, or a heavier file", () => {
+    const limit = HEAVY_CLI_JOB.limitSeconds;
+    expect(heavyShardBudgetBreaches(registry, shardHeavyTests(2), limit, HEAVY_SHARD_BUDGET_FRACTION)).not.toEqual([]);
+    expect(heavyShardBudgetBreaches(registry, shardHeavyTests(HEAVY_CLI_JOB.shardCount), limit / 2, HEAVY_SHARD_BUDGET_FRACTION)).not.toEqual([]);
+    const heavier = structuredClone(registry);
+    heavier.workloads.find((workload) => workload.id === "validate-calibration")!.weightSeconds += 400;
+    expect(heavyShardBudgetBreaches(heavier, shardHeavyTests(HEAVY_CLI_JOB.shardCount), limit, HEAVY_SHARD_BUDGET_FRACTION)).not.toEqual([]);
   });
 });

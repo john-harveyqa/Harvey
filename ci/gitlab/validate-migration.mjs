@@ -38,7 +38,7 @@ const exactScripts = new Map([
     'gate conditional-scan-seeded-omission ci/gitlab/expect-failure.sh --exit 1 "conditional scan seeded omission" tools/harvey-tsx src/cli/validate-conditional-scan.ts --seed-omission',
     "gates_verdict disclosure-venue disclosure-venue-seeded-violation conditional-scan conditional-scan-seeded-omission",
   ]],
-  ["heavy:cli", ["source ci/gitlab/install-mechanical-binaries.sh", 'HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 3']],
+  ["heavy:cli", ["source ci/gitlab/install-mechanical-binaries.sh", 'HARVEY_HEAVY_CLI_TESTS=1 ci/gitlab/run-heavy-shard.sh "$SHARD" 4']],
   ["heavy:calibration-and-recall", ["source ci/gitlab/install-mechanical-binaries.sh", "ci/gitlab/run-scored-source-gates.sh"]],
   ["heavy:conservation", [
     "source ci/gitlab/install-mechanical-binaries.sh", "source ci/gitlab/install-vitals.sh",
@@ -209,7 +209,7 @@ function functionalControls() {
     writeFileSync(fakePnpm, `#!/usr/bin/env bash
 set -euo pipefail
 case "$*" in
-  "exec tsx src/cli/heavy-shard.ts --shard "*" --of 3") printf 'src/fake-heavy.test.ts\\n' ;;
+  "exec tsx src/cli/heavy-shard.ts --shard "*" --of 4") printf 'src/fake-heavy.test.ts\\n' ;;
   "osv-staleness"|"runtime-feed-staleness")
     # Real pnpm 11 rewrites a script's exit 127 to 1; model it so a job that calls a 127-signalling CLI through pnpm cannot pass.
     code="\${FAKE_OSV_EXIT:-0}"; [ "$*" = "runtime-feed-staleness" ] && code="\${FAKE_RUNTIME_EXIT:-0}"
@@ -239,15 +239,15 @@ if [ -n "\${gate:-}" ] && [ "\${FAKE_FAIL_GATE:-}" = "$gate" ]; then exit 1; fi
     }
     const head = run("git", ["rev-parse", "HEAD"]).stdout.trim();
     const baseEnv = { PATH: `${bin}:${process.env.PATH}`, CI_COMMIT_SHA: head };
-    for (const shard of ["1", "2", "3"]) {
+    for (const shard of ["1", "2", "3", "4"]) {
       const project = join(root, `heavy-${shard}`); mkdirSync(project);
-      const result = run("ci/gitlab/run-heavy-shard.sh", [shard, "3"], { ...baseEnv, CI_PROJECT_DIR: project, FAKE_TEST_COUNT: "2" });
+      const result = run("ci/gitlab/run-heavy-shard.sh", [shard, "4"], { ...baseEnv, CI_PROJECT_DIR: project, FAKE_TEST_COUNT: "2" });
       if (result.status !== 0 || !existsSync(join(project, `.heavy-shard-${shard}.provenance.json`))) fail(`heavy shard ${shard} functional control failed: ${result.stderr}`);
     }
     const zero = join(root, "zero"); mkdirSync(zero);
-    if (run("ci/gitlab/run-heavy-shard.sh", ["1", "3"], { ...baseEnv, CI_PROJECT_DIR: zero, FAKE_TEST_COUNT: "0" }).status === 0) fail("heavy runner accepted zero executed tests");
+    if (run("ci/gitlab/run-heavy-shard.sh", ["1", "4"], { ...baseEnv, CI_PROJECT_DIR: zero, FAKE_TEST_COUNT: "0" }).status === 0) fail("heavy runner accepted zero executed tests");
     const planted = join(root, "planted"); mkdirSync(planted);
-    if (run("ci/gitlab/run-heavy-shard.sh", ["1", "3"], { ...baseEnv, CI_PROJECT_DIR: planted, FAKE_VITEST_EXIT: "1" }).status === 0) fail("heavy runner swallowed a planted test failure");
+    if (run("ci/gitlab/run-heavy-shard.sh", ["1", "4"], { ...baseEnv, CI_PROJECT_DIR: planted, FAKE_VITEST_EXIT: "1" }).status === 0) fail("heavy runner swallowed a planted test failure");
     const scored = join(root, "scored"); mkdirSync(scored);
     if (run("ci/gitlab/run-scored-source-gates.sh", [], { ...baseEnv, CI_PROJECT_DIR: scored, FAKE_TEST_COUNT: "3" }).status !== 0) fail("scored-source helper did not reach every liveness consumer");
     const missing = join(root, "missing"); mkdirSync(missing);
@@ -406,7 +406,7 @@ expectRejected("required job disabled", config, map, sourceWorkflows, (c) => { c
 expectRejected("light suite path-filtered to a source domain", config, map, sourceWorkflows, (c) => { c["light:verify"].rules = [{ if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" }, { if: '$CI_PIPELINE_SOURCE == "merge_request_event"', changes: ["src/**/*"] }, { if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }]; });
 expectRejected("required job allowed to fail", config, map, sourceWorkflows, (c) => { c["light:verify"].allow_failure = true; });
 expectRejected("controlled job allowed to fail", config, map, sourceWorkflows, (c) => { c["heavy:cli"].allow_failure = true; });
-expectRejected("heavy job stops executing tests", config, map, sourceWorkflows, (c) => { c["heavy:cli"].script[1] = 'pnpm exec tsx src/cli/heavy-shard.ts --shard "$SHARD" --of 3'; });
+expectRejected("heavy job stops executing tests", config, map, sourceWorkflows, (c) => { c["heavy:cli"].script[1] = 'pnpm exec tsx src/cli/heavy-shard.ts --shard "$SHARD" --of 4'; });
 expectRejected("source-match consumer removed", config, map, sourceWorkflows, (c) => { c["heavy:calibration-and-recall"].script.pop(); });
 expectRejected("deploy bypasses acceptance", config, map, sourceWorkflows, (c) => { c["deploy:production"].needs = []; });
 expectRejected("any schedule admitted", config, map, sourceWorkflows, (c) => { c.workflow.rules[0].if = '$CI_PIPELINE_SOURCE == "schedule"'; });

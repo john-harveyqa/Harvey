@@ -142,7 +142,7 @@ export function shardSelectedWorkloads(registry, selectedIds, maxShards = 3) {
   // The inventory suite expanded beyond the population behind its historical scheduling sample.
   // Give it its own lane without displacing run-audit or treating that sample as an upper bound.
   const reserved = [
-    ...(count >= 3 ? ordered.filter((workload) => workload.id === "run-audit") : []),
+    ...(count >= 4 ? ordered.filter((workload) => workload.id === "run-audit") : []),
     ...(count >= 4 ? ordered.filter((workload) => workload.id === "quick-scan-inventory") : []),
   ];
   reserved.forEach((workload, index) => {

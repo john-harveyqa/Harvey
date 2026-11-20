@@ -200,7 +200,7 @@ the root-owned Corepack cache does not need broader permissions. Native Yarn is 
 official image build: https://github.com/nodejs/docker-node/blob/main/24/bookworm/Dockerfile
 
 Heavy CLI shards, calibration/recall, conservation, and dry-run drift are real controlled jobs.
-The three heavy shards feed the registry-derived file lists to Vitest, retain JSON counts bound to
+The four heavy shards feed the registry-derived file lists to Vitest, retain JSON counts bound to
 the tested Git commit and tree, and reject zero executed tests. The calibration/recall job also runs
 M2 coverage and the real-Semgrep shared request-source probes, then requires all four liveness
 receipts. These jobs install and prove the same pinned scanner identities used by the recovered workflows. They are
@@ -225,7 +225,7 @@ ci-infrastructure dependency first, failing loudly if the token cannot read it; 
 update for @harvieux/verify-guard died on a credentials prompt (GitLab #1382, !136). They remain partial until planted-failure and merge-request-creation acceptance runs close the
 provider-equivalence gaps recorded in migration-map.json.
 
-Five schedule kinds are admitted: dependencies and freshness below, light (light:verify, the full light suite with no test selection, weekly on Wednesday on the default branch, #1613; operator-created, alert is the pipeline-failure email), heavy (heavy:cli's three shards,
+Five schedule kinds are admitted: dependencies and freshness below, light (light:verify, the full light suite with no test selection, weekly on Wednesday on the default branch, #1613; operator-created, alert is the pipeline-failure email), heavy (heavy:cli's four shards,
 heavy:render-fidelity and heavy:journey-runners on main, #1323, #1041 and #1867), and connected (heavy:connected, the live-tier
 corpus gate against a Supabase stack stood up inside the dind service, #887; its schedule is
 operator-created, daily, on the default branch, carrying HARVEY_SCHEDULE_KIND=connected, and its

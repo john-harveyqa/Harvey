@@ -41,8 +41,10 @@ const WEIGHT_HINT_SECONDS: Record<string, number> = Object.fromEntries(
 );
 
 /**
- * Reserve run-audit at three shards and the expanded inventory suite at four, then use
- * longest-processing-time bin packing for every other file. Deterministic — ties break on path —
+ * Reserve run-audit and the expanded inventory suite a shard each from four shards up, then use
+ * longest-processing-time bin packing for every other file. At three shards nothing is reserved:
+ * with run-audit at its hosted 730 s (GitLab #2014) a reserved shard left the other two above the
+ * budget heavy-test-plan.test.ts holds, so the weights decide. Deterministic — ties break on path —
  * so shard N holds the same files on every run and a failure is reproducible from the shard index.
  */
 export function shardHeavyTests(shardCount: number): string[][] {
@@ -53,7 +55,7 @@ export function shardHeavyTests(shardCount: number): string[][] {
   const weightOf = (f: string) => WEIGHT_HINT_SECONDS[f] ?? heaviestKnown;
 
   const reserved = [
-    ...(shardCount >= 3 ? ["src/cli/run-audit.test.ts"] : []),
+    ...(shardCount >= 4 ? ["src/cli/run-audit.test.ts"] : []),
     ...(shardCount >= 4 ? ["src/cli/quick-scan-inventory.test.ts"] : []),
   ];
   const ordered = HEAVY_CLI_TESTS.filter((file) => !reserved.includes(file)).sort(

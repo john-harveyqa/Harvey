@@ -31,15 +31,12 @@ describe("heavy CLI test sharding", () => {
     expect(shardHeavyTests(3)).toEqual(shardHeavyTests(3));
   });
 
-  it("preserves run-audit isolation in the three-runner compatibility partition", () => {
-    // The registry reserves a runner for run-audit. The retained hosted receipts and
-    // current/stale status live with the planner; this test protects assignment, not duration.
-    const shards = shardHeavyTests(3);
-    const withRunAudit = shards.find((s) => s.includes("src/cli/run-audit.test.ts"));
+  it("packs run-audit by weight at three runners; only a fourth runner reserves one for it (GitLab #2014)", () => {
+    // At its hosted 730 s a reserved runner left the other two at 80% of the job limit. The budget
+    // itself is asserted in heavy-test-plan.test.ts; this pins the assignment rule.
+    const withRunAudit = shardHeavyTests(3).find((s) => s.includes("src/cli/run-audit.test.ts"));
     expect(withRunAudit, "run-audit.test.ts is not in any shard").toBeDefined();
-    expect(withRunAudit, "run-audit must retain its reserved shard").toEqual([
-      "src/cli/run-audit.test.ts",
-    ]);
+    expect(withRunAudit!.length, "run-audit must share its shard at three runners").toBeGreaterThan(1);
   });
 
   it("gives the expanded inventory its own fourth lane without displacing run-audit", () => {

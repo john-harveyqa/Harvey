@@ -13,12 +13,31 @@
 // always fails would satisfy it.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { signalOwnedGroup } from "../process-group-signal.js";
+import { ownGroupUntilExit } from "./cpu-bound-child-test-support.js";
 import { pinnedSemgrepVersion } from "../scan/semgrep-pin.js";
+
+// A passthrough that records each group run() registers and each release it gets back, so a test can say
+// that run() owns its group (#1831): the signal behaviour of the hook itself is covered by the "a worker
+// stopped by SIGTERM/SIGINT/SIGHUP (#1831)" controls in cpu-bound-child-test-support.test.ts.
+const ownership = vi.hoisted(() => ({ owned: [] as { pid: number; released: boolean }[] }));
+vi.mock("./cpu-bound-child-test-support.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./cpu-bound-child-test-support.js")>();
+  return {
+    ...actual,
+    ownGroupUntilExit: (pid: number) => {
+      const entry = { pid, released: false };
+      ownership.owned.push(entry);
+      const release = actual.ownGroupUntilExit(pid);
+      return () => { entry.released = true; release(); };
+    },
+  };
+});
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "validate-calibration.ts");
@@ -40,12 +59,42 @@ if (!MECHANICAL_BINARIES_PRESENT) {
   console.warn("⚠ validate-calibration.test.ts SKIPPED: semgrep/trufflehog/gitleaks/osv-scanner are not all on PATH, so the gate cannot run.");
 }
 
+// GitLab #2015: how long ONE run of the CLI may take before the test stops it. A calibration run is a
+// real mechanical scan on a shared machine. MEASURED 2026-11-19 in hosted heavy:cli shard 2: 87.8 s to
+// 91.7 s in the two jobs on a quiet host (18173756822, 18177260095), 137.8 s once (18177260095), and
+// 180 s without finishing in the retry 18185599263 while the host's 1-minute load was 41 to 53.
+// 360 s is four times the quiet run and 2.6 times the slowest run that finished. A run that needs
+// longer is the machine's doing or a hang, and the job's own limit is the backstop.
+const RUN_LIMIT_MS = 360_000;
+// The shim tests finish within seconds (MEASURED 2026-11-19: 19 s for the crash shim in 18177260095).
+const SHIM_RUN_LIMIT_MS = 100_000;
+// A vitest timeout shorter than a run's own limit would fire first with its generic message, so each
+// test gets the limits of the runs it makes plus this much for its assertions.
+const TEST_SLACK_MS = 30_000;
+
 // Awaited spawn, never execFileSync: the standing constraint for every file in HEAVY_CLI_TESTS is
 // that no single blocking window may approach vitest's hardcoded 60s worker→main ack (#1120/#1134).
-function run(args: string[], env?: NodeJS.ProcessEnv): Promise<{ code: number; out: string }> {
+// A run over `limitMs` is killed, its whole process group so the scan's own children go too, and
+// REJECTS with a message saying the limit is machine time: a test named "recall regression" that
+// failed on a clock must not read as a calibration result.
+// This file is not on startCpuBoundedChild (flaky-test-policy.md, "Do not add another runner") for one
+// measured reason: that runner decodes each stdout chunk on its own (`chunk.toString`), so a multi-byte
+// character split across two writes comes back as U+FFFD (MEASURED 2026-11-19: an em dash written in two
+// parts came back as three replacement characters), and every verdict asserted here carries an em dash.
+// It shares that runner's group ownership instead: ownGroupUntilExit kills the detached group when this
+// worker exits or is stopped by SIGTERM, SIGINT or SIGHUP (#1831), and the group is killed when the
+// leader closes so scanners a crashed CLI left behind do not outlive it either.
+function run(
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+  { limitMs = RUN_LIMIT_MS, command = ["node_modules/.bin/tsx", CLI] }: { limitMs?: number; command?: string[] } = {},
+): Promise<{ code: number; out: string }> {
   return new Promise((res, rej) => {
-    const child = spawn("node_modules/.bin/tsx", [CLI, ...args], { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"], env: env ?? process.env });
+    const started = performance.now();
+    const child = spawn(command[0]!, [...command.slice(1), ...args], { cwd: REPO_ROOT, stdio: ["ignore", "pipe", "pipe"], env: env ?? process.env, detached: true });
+    const release = ownGroupUntilExit(child.pid ?? 0);
     let out = "";
+    let timedOut = false;
     // setEncoding, never `out += <Buffer>`: string-concatenating a Buffer decodes THAT CHUNK in
     // isolation, so a multi-byte character straddling a chunk boundary decodes to U+FFFD on both
     // sides and the assembled string no longer contains it. Every verdict this file asserts on
@@ -56,10 +105,118 @@ function run(args: string[], env?: NodeJS.ProcessEnv): Promise<{ code: number; o
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d: string) => (out += d));
     child.stderr.on("data", (d: string) => (out += d));
-    child.on("error", rej);
-    child.on("close", (code) => res({ code: code ?? -1, out }));
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (child.pid !== undefined) void signalOwnedGroup(child.pid, "SIGKILL").catch(() => undefined);
+    }, limitMs);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      release();
+      rej(error);
+    });
+    // On the leader's 'exit', not only its 'close': a scanner it left behind holds the output pipes open,
+    // so 'close' would wait for that scanner and the run would sit until its limit.
+    child.on("exit", () => {
+      if (child.pid !== undefined) void signalOwnedGroup(child.pid, "SIGKILL").catch(() => undefined);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const groupGone = child.pid === undefined ? Promise.resolve() : signalOwnedGroup(child.pid, "SIGKILL").catch(() => undefined);
+      void groupGone.then(() => {
+        release();
+        settle(code);
+      });
+    });
+    const settle = (code: number | null): void => {
+      if (!timedOut) {
+        res({ code: code ?? -1, out });
+        return;
+      }
+      const elapsed = ((performance.now() - started) / 1000).toFixed(1);
+      rej(new Error(
+        `machine-time limit: the calibration CLI was stopped after ${elapsed} s (limit ${limitMs / 1000} s). This is a limit on how long the machine took, ` +
+        "not a calibration result: it printed no verdict, so it says nothing about recall. A quiet host finishes a run in about 90 s; " +
+        `check the host's load before reading this as a regression. Last 1000 chars of its output:\n${out.slice(-1000)}`,
+      ));
+    };
   });
 }
+
+// The unseeded run is read by two tests: exit 0 with the review-tier gate fired, and the M5 knip rows.
+// Neither passes a flag or changes what the run reads, so one run serves both. That removes about 90 s
+// (MEASURED 2026-11-19: 89.3 s to 91.7 s) from a file that took 467 s in hosted job 18173756822.
+// A rejection (the machine-time limit) is shared too: both tests would have met the same clock.
+let cleanRun: Promise<{ code: number; out: string }> | undefined;
+function sharedCleanRun(): Promise<{ code: number; out: string }> {
+  cleanRun ??= run([]);
+  return cleanRun;
+}
+
+describe("the run helper's machine-time limit (GitLab #2015)", () => {
+  it("stops a run over its limit, kills its whole process group, and says the limit is machine time", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-run-limit-"));
+    const pidFile = join(dir, "grandchild.pid");
+    try {
+      const started = performance.now();
+      const failure = await run([], undefined, { limitMs: 500, command: ["sh", "-c", `sleep 30 & echo $! > "${pidFile}"; wait`] }).then(
+        () => undefined,
+        (error: Error) => error,
+      );
+      expect(failure, "a run over its limit must reject").toBeInstanceOf(Error);
+      expect(failure!.message).toMatch(/^machine-time limit: the calibration CLI was stopped after \d+\.\d s \(limit 0\.5 s\)/);
+      expect(failure!.message).toContain("a limit on how long the machine took, not a calibration result");
+      expect(performance.now() - started, "the child is killed at the limit, not waited out").toBeLessThan(10_000);
+      const grandchild = Number(readFileSync(pidFile, "utf8").trim());
+      expect(Number.isSafeInteger(grandchild) && grandchild > 1).toBe(true);
+      const alive = (): boolean => {
+        try {
+          process.kill(grandchild, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      for (let waited = 0; alive() && waited < 3_000; waited += 50) await new Promise((done) => setTimeout(done, 50));
+      expect(alive(), "the scan's own children must not outlive the limit").toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  it("owns the group it starts and kills what a leader that closed normally left behind (#1831)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-run-own-"));
+    const pidFile = join(dir, "grandchild.pid");
+    try {
+      const before = ownership.owned.length;
+      const { code } = await run([], undefined, { limitMs: 20_000, command: ["sh", "-c", `sleep 30 & echo $! > "${pidFile}"; exit 0`] });
+      expect(code).toBe(0);
+      const registered = ownership.owned.slice(before);
+      expect(registered, "run() registers exactly the group it spawned").toHaveLength(1);
+      expect(registered[0]!.pid).toBeGreaterThan(1);
+      expect(registered[0]!.released, "and releases it once the group is gone").toBe(true);
+      const grandchild = Number(readFileSync(pidFile, "utf8").trim());
+      expect(Number.isSafeInteger(grandchild) && grandchild > 1).toBe(true);
+      const alive = (): boolean => {
+        try {
+          process.kill(grandchild, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      for (let waited = 0; alive() && waited < 3_000; waited += 50) await new Promise((done) => setTimeout(done, 50));
+      expect(alive(), "a process the leader left behind must not outlive a normal close").toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("returns the output and exit code of a run that finishes inside its limit", async () => {
+    const { code, out } = await run([], undefined, { limitMs: 20_000, command: ["sh", "-c", "echo finished; exit 3"] });
+    expect(code).toBe(3);
+    expect(out).toContain("finished");
+  }, 30_000);
+});
 
 // GitLab #1655: validate-source-recall's pin refusal is tested; this call site was not, so deleting
 // `requirePinnedSemgrep("validate:calibration")` left every test green. A fake semgrep reporting another
@@ -69,7 +226,7 @@ describe("validate-calibration runs only on the pinned Semgrep engine (GitLab #1
     const shimDir = mkdtempSync(join(tmpdir(), "harvey-semgrep-pin-shim-"));
     try {
       writeFileSync(join(shimDir, "semgrep"), '#!/bin/bash\necho "1.164.0"\n', { mode: 0o755 });
-      const { code, out } = await run([], { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ""}` });
+      const { code, out } = await run([], { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ""}` }, { limitMs: SHIM_RUN_LIMIT_MS });
       expect(out).toContain(`validate:calibration REFUSED: the semgrep on PATH is 1.164.0, not the pinned ${pinnedSemgrepVersion()}`);
       expect(out).not.toContain("Calibration coverage matrix");
       expect(out).not.toContain("GATE PASS");
@@ -77,16 +234,16 @@ describe("validate-calibration runs only on the pinned Semgrep engine (GitLab #1
     } finally {
       rmSync(shimDir, { recursive: true, force: true });
     }
-  }, 120000);
+  }, SHIM_RUN_LIMIT_MS + TEST_SLACK_MS);
 });
 
 describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a review-tier recall regression (#1628)", () => {
   it("exits 0 on the committed corpus, and reports the review-tier population it now holds fatal", async () => {
-    const { code, out } = await run([]);
+    const { code, out } = await sharedCleanRun();
     expect(out).toMatch(/REVIEW-TIER RECALL GATE \(#1628, \d+ review-tier positives now fatal on a miss\).*FIRED/);
     expect(out).toContain("GATE PASS");
     expect(code).toBe(0);
-  }, 180000);
+  }, RUN_LIMIT_MS + TEST_SLACK_MS);
 
   it("exits 1 when one caught review-tier positive is darkened, naming the row", async () => {
     const { code, out } = await run(["--seed-dark-review"]);
@@ -118,7 +275,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a
     expect(out).toContain(`${verdict}: ${seeded}`);
     expect(out).not.toContain("GATE PASS");
     expect(code).toBe(1);
-  }, 180000);
+  }, RUN_LIMIT_MS + TEST_SLACK_MS);
 
   // #1447: the explicitly M1-tagged rows (M1EXC-*) are scored by their own block, not by mechanicalCorpus().
   // Darkening one of them must fail the process, naming the row: a green seeded run means the block is inert.
@@ -130,19 +287,19 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a
     expect(out).toContain(`GATE FAIL — explicitly M1-tagged rows (#1447): ${seeded}`);
     expect(out).not.toContain("GATE PASS");
     expect(code).toBe(1);
-  }, 180000);
+  }, RUN_LIMIT_MS + TEST_SLACK_MS);
 
   // #1448: the five M5 knip rows are scored by running the real quality-scan over the calibration target's
   // dead/ + pages/ subtree. Deleting dead/orphan.ts's planted dead export from the scanned copy must fail
   // the process and name M5-P-DEAD-EXPORT; the unseeded run (above) reports both positives caught.
   it("scores the M5 knip rows, and exits 1 when the planted dead export is deleted (--seed-dark-knip)", async () => {
-    const clean = await run([]);
+    const clean = await sharedCleanRun();
     expect(clean.out).toMatch(/M5 KNIP ROWS \(#1448\).*:\n\s+positives caught: 2\/2\s+negatives cleared: 3\/3/);
     const { code, out } = await run(["--seed-dark-knip"]);
     expect(out).toContain("GATE FAIL — M5 knip rows (#1448): M5-P-DEAD-EXPORT");
     expect(out).not.toContain("GATE PASS");
     expect(code).toBe(1);
-  }, 360000);
+  }, 2 * RUN_LIMIT_MS + TEST_SLACK_MS);
 
   // #1664: the wiring of the SCAN-DID-NOT-RUN halt, proven through the process like the two runs
   // above — the unit tests on scanDidNotRun cover the predicate, and #1407's lesson is that a
@@ -173,7 +330,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a
         ].join("\n"),
         { mode: 0o755 },
       );
-      const { code, out } = await run([], { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ""}` });
+      const { code, out } = await run([], { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? ""}` }, { limitMs: SHIM_RUN_LIMIT_MS });
       expect(out).toContain("THE SCAN DID NOT RUN");
       expect(out).toContain("semgrep-core exited with -10!");
       expect(out, "a gate that cannot measure must not report a measurement").not.toContain("Calibration coverage matrix");
@@ -182,5 +339,5 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a
     } finally {
       rmSync(shimDir, { recursive: true, force: true });
     }
-  }, 180000);
+  }, SHIM_RUN_LIMIT_MS + TEST_SLACK_MS);
 });
