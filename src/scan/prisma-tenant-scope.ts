@@ -219,7 +219,11 @@ function sessionDerived(expr: ts.Expression, analysis: FileAnalysis, depth = 0, 
 // Cost: one scope-resolving pass per file, built only when a candidate row needs it; per binding,
 // one classification of its references and one memo per (binding, path); recursion through
 // bindings uses an in-progress set, so a cycle of bindings written from each other ends. `steps`
-// counts every unit of that work (FileAnalysis.step).
+// counts every unit of that work (FileAnalysis.step). The memo does not bound the total: a group of
+// bindings assigned from each other is re-walked along every simple path (274-S1-1), so the walks
+// of one file stop after WRITE_WALK_BUDGET steps. From then on every answer the file still needs is
+// the one that reports (writesKeep false, requestData true), and each row reported on such an
+// answer says so in its evidence (BUDGET_NOTE).
 // ------------------------------------------------------------------------------------------------
 
 type Decl = ts.Identifier | string;
@@ -242,9 +246,15 @@ interface Alias {
 
 const MUTATING_METHODS = new Set(["push", "unshift", "splice", "fill", "copyWithin", "sort", "reverse"]);
 const OBJECT_WRITERS = new Set(["Object.assign", "Object.defineProperty", "Object.defineProperties", "Object.setPrototypeOf", "Reflect.set", "Reflect.defineProperty", "Reflect.deleteProperty", "Reflect.setPrototypeOf"]);
-// Recursion through bindings deeper than this keeps the finding (a refusal; no measured code comes
-// near it).
+// Recursion through bindings deeper than this leaves the walk undecided, and an undecided walk
+// reports: writesKeep is false and requestData is true (a refusal; no measured code comes near it).
 const MAX_BINDING_DEPTH = 64;
+// The steps one file's write walks may take (274-S1-1). MEASURED 2026-11-20: the most any file took
+// is 47 over the 17 census targets (Langfuse inviteOrganizationMember.ts) and 75 over the committed
+// tenant-identity table (P2-C-chain-8); this is over 10,000 times the larger, and spending it takes
+// about 50 ms.
+const WRITE_WALK_BUDGET = 1_000_000;
+const BUDGET_NOTE = ` The check of the writes to the values this row's verdict reads stopped at its work budget for this file (${WRITE_WALK_BUDGET.toLocaleString("en-US")} steps) before it finished, so the row is reported without it: a refusal, neither a cleared row nor a measured defect.`;
 
 const segmentMatches = (a: string, b: string): boolean => a === b || a === ANY || b === ANY;
 function startsWithPath(path: readonly string[], prefix: readonly string[]): boolean {
@@ -464,14 +474,40 @@ class FileAnalysis {
   readonly #writeMemo = new CycleMemo<Affecting[] | undefined>();
   readonly #keepMemo = new CycleMemo<boolean>();
   #taintAt?: (node: ts.Node) => ReadonlyMap<string, string>;
+  // Steps the write walks have taken (the one-pass index is linear and not counted here), and how
+  // many answers were the reporting one because those steps passed WRITE_WALK_BUDGET.
+  #walked = 0;
+  #refused = 0;
 
   constructor(
     readonly sf: ts.SourceFile,
     readonly counters: { steps: number },
   ) {}
 
+  get walked(): number {
+    return this.#walked;
+  }
+
+  get refused(): number {
+    return this.#refused;
+  }
+
   step(): void {
     this.counters.steps += 1;
+  }
+
+  #walk(): void {
+    this.step();
+    this.#walked += 1;
+  }
+
+  get #spent(): boolean {
+    return this.#walked > WRITE_WALK_BUDGET;
+  }
+
+  #refuse<T>(answer: T): T {
+    this.#refused += 1;
+    return answer;
   }
 
   declOf(id: ts.Identifier): Decl {
@@ -545,7 +581,7 @@ class FileAnalysis {
     const effects = { writes, aliases };
     this.#effects.set(decl, effects);
     for (const ref of this.#refs.get(decl) ?? []) {
-      this.step();
+      this.#walk();
       // A repeated `var` declaration with an initializer writes the first one.
       if (ref !== decl && ts.isVariableDeclaration(ref.parent) && ref.parent.name === ref) {
         if (ref.parent.initializer) writes.push({ path: [], value: ref.parent.initializer, valuePath: [] });
@@ -636,18 +672,20 @@ class FileAnalysis {
   // (the whole binding counts only when `minLength` is 0), and, through every binding that holds part
   // of its value (an alias), the member writes made through that binding. An alias of a member beside
   // or below the read path is not followed. Each (binding, path, minLength) is computed once.
-  // undefined past MAX_BINDING_DEPTH (the caller then keeps the finding).
+  // undefined (undecided) past MAX_BINDING_DEPTH or once the file's walk budget is spent; both
+  // callers then report.
   #writesTo(decl: Decl, path: readonly string[], minLength = 0): Affecting[] | undefined {
+    if (this.#spent) return undefined;
     return this.#writeMemo.run(decl, `${minLength}\u0001${path.join("\u0000")}`, [], undefined, () => {
       const effects = this.#effectsOf(decl);
       const out: Affecting[] = [];
       for (const write of effects.writes) {
-        this.step();
+        this.#walk();
         if (write.path.length < minLength || !startsWithPath(path, write.path)) continue;
         out.push({ write, below: write.path.includes(ANY) ? undefined : path.slice(write.path.length) });
       }
       for (const a of effects.aliases) {
-        this.step();
+        this.#walk();
         // (a.decl, a.aliasPath ++ R) is (decl, a.ownerPath ++ R). Rebinding the alias's own slot
         // (R empty) does not change `decl`.
         if (!startsWithPath(path, a.ownerPath)) continue;
@@ -664,11 +702,13 @@ class FileAnalysis {
   // written only from each other adds no source); a verdict that leaned on that assumption is not
   // memoised, so it is re-judged once the binding it assumed is decided.
   writesKeep(root: ts.Identifier, path: readonly string[]): boolean {
-    return this.#keep(this.declOf(root), path);
+    if (this.#spent) return this.#refuse(false);
+    const keep = this.#keep(this.declOf(root), path);
+    return this.#spent ? this.#refuse(false) : keep;
   }
 
   #keep(decl: Decl, path: readonly string[]): boolean {
-    this.step();
+    this.#walk();
     return this.#keepMemo.run(decl, path.join("\u0000"), true, false, () => {
       const writes = this.#writesTo(decl, path);
       return writes !== undefined && writes.every(({ write, below }) => write.value !== undefined && below !== undefined && this.#valueKeeps(write.value, [...write.valuePath, ...below]));
@@ -689,15 +729,19 @@ class FileAnalysis {
 
   // GitLab #2005: the compared value is request data inside the handler, as client-supplied-tenant's
   // request tracing recognises it, directly, through same-function bindings, or because a write
-  // assigns request data to the binding (or the member) it is read through.
+  // assigns request data to the binding (or the member) it is read through. A walk that did not
+  // finish (too deep, or the budget spent) may have missed such a write, so it counts as request
+  // data and the owner check does not clear the row (274-S1-2).
   requestData(expr: ts.Expression, at: ts.Node): boolean {
     this.#taintAt ??= requestTaintIn(this.sf);
     const tainted = this.#taintAt(at);
     if (taintOf(expr, tainted) !== undefined) return true;
     const { root, members } = accessChain(expr);
     if (!ts.isIdentifier(root)) return false;
+    if (this.#spent) return this.#refuse(true);
     const writes = this.#writesTo(this.declOf(root), members);
-    return (writes ?? []).some(({ write }) => write.value !== undefined && taintOf(write.value, tainted) !== undefined);
+    if (this.#spent) return this.#refuse(true);
+    return writes === undefined || writes.some(({ write }) => write.value !== undefined && taintOf(write.value, tainted) !== undefined);
   }
 }
 
@@ -876,7 +920,10 @@ export function prismaModelCall(node: ts.CallExpression): { model: string; verb:
 //
 // Cost: each module's top-level declarations are summarised once, from the parse the detector
 // already made (or, for a file it does not report on, one parse through the shared cache); no
-// syntax tree is kept, only these summaries.
+// syntax tree is kept, only these summaries. A procedure is resolved once per run, and within a
+// resolution each (module, name, hops) re-export key is walked once (ProcedureResolver.#exported),
+// so one resolution enters at most modules x names x (MAX_ALIAS_HOPS + 1) keys, each costing its
+// module's `export *` lines.
 // ------------------------------------------------------------------------------------------------
 
 const MAX_ALIAS_HOPS = 8;
@@ -984,8 +1031,17 @@ function summarise(sf: ts.SourceFile): ModuleSummary {
 
 type Resolution = "bare" | "trpc-init" | "unknown" | "not-found";
 
+// One resolution's bookkeeping: the (module, name) pairs `#local` has entered, and the (module,
+// name, hops) keys `#exported` has entered.
+interface Walk {
+  locals: Set<string>;
+  exported: Set<string>;
+}
+
 class ProcedureResolver {
   readonly #summaries = new Map<string, ModuleSummary | undefined>();
+  readonly #procedures = new Map<string, Resolution>();
+  readonly #revisits = new Map<string, Resolution>();
   readonly #paths: Set<string>;
   #aliases?: PathAlias[];
 
@@ -1022,56 +1078,86 @@ class ProcedureResolver {
 
   // The procedure named `name` at the top level of `path`: "bare" when it resolves to a tRPC base
   // procedure with no middleware, "unknown" for everything this check does not follow.
+  // A pure function of (path, name): each resolution starts from an empty Walk, so it is computed
+  // once per run however many rows name the same procedure.
   procedure(path: string, name: string): Resolution {
-    try {
-      const r = this.#local(path, name, 0, new Set());
-      return r === "bare" ? "bare" : "unknown";
-    } catch {
-      return "unknown";
+    const key = `${path}\u0000${name}`;
+    let r = this.#procedures.get(key);
+    if (r === undefined) {
+      try {
+        r = this.#local(path, name, 0, { locals: new Set(), exported: new Set() }) === "bare" ? "bare" : "unknown";
+      } catch {
+        r = "unknown";
+      }
+      this.#procedures.set(key, r);
     }
+    return r;
   }
 
-  #local(path: string, name: string, hops: number, seen: Set<string>): Resolution {
+  // `walk.locals` holds every pair entered in this resolution and is never emptied, so a pair met
+  // again, through a cycle or through a second path, is "unknown".
+  #local(path: string, name: string, hops: number, walk: Walk): Resolution {
     this.counters.steps += 1;
     const key = `${path}\u0000${name}`;
-    if (hops > MAX_ALIAS_HOPS || seen.has(key)) return "unknown";
-    seen.add(key);
+    if (hops > MAX_ALIAS_HOPS || walk.locals.has(key)) return "unknown";
+    walk.locals.add(key);
     const s = this.#summary(path);
     if (!s) return "unknown";
     if (s.otherDecls.has(name)) return "unknown";
     const def = s.consts.get(name);
     if (def) {
-      if (def.kind === "alias") return this.#local(path, def.target, hops + 1, seen);
+      if (def.kind === "alias") return this.#local(path, def.target, hops + 1, walk);
       if (def.kind === "trpc-init") return "trpc-init";
-      if (def.kind === "procedure") return this.#local(path, def.base, hops + 1, seen) === "trpc-init" ? "bare" : "unknown";
+      if (def.kind === "procedure") return this.#local(path, def.base, hops + 1, walk) === "trpc-init" ? "bare" : "unknown";
       return "unknown";
     }
     const imp = s.imports.get(name);
     if (imp) {
       if (imp.name === "*" || imp.name === "default") return "unknown";
       const target = this.#resolveImport(path, imp.specifier);
-      return target ? this.#exported(target, imp.name, hops + 1, seen) : "unknown";
+      return target ? this.#exported(target, imp.name, hops + 1, walk) : "unknown";
     }
     return "not-found";
   }
 
-  #exported(path: string, name: string, hops: number, seen: Set<string>): Resolution {
+  // 274-S1-1: entered once per (path, name, hops) in a resolution. A key met again (a diamond of
+  // re-exports, or a file re-exporting itself) gets what walking it again would give: every
+  // `#local` pair under it was entered the first time, so each answers "unknown". That answer does
+  // not depend on the resolution, so it is computed once per run (`walk` undefined below). Every
+  // call raises `hops` except `#exported` -> `#local` at the same hops, and `#local` -> `#exported`
+  // raises it, so no key is met again while it is still being walked.
+  #exported(path: string, name: string, hops: number, walk: Walk | undefined): Resolution {
     this.counters.steps += 1;
     if (hops > MAX_ALIAS_HOPS) return "unknown";
+    const key = `${path}\u0000${name}\u0000${hops}`;
+    if (walk !== undefined && !walk.exported.has(key)) {
+      walk.exported.add(key);
+      return this.#exportedFrom(path, name, hops, walk);
+    }
+    let again = this.#revisits.get(key);
+    if (again === undefined) {
+      again = this.#exportedFrom(path, name, hops, undefined);
+      this.#revisits.set(key, again);
+    }
+    return again;
+  }
+
+  #exportedFrom(path: string, name: string, hops: number, walk: Walk | undefined): Resolution {
     const s = this.#summary(path);
     if (!s) return "unknown";
-    if (s.exported.has(name)) return this.#local(path, name, hops, seen);
-    const local = s.localExports.get(name);
-    if (local !== undefined) return this.#local(path, local, hops + 1, seen);
+    const local = (n: string, h: number): Resolution => (walk ? this.#local(path, n, h, walk) : "unknown");
+    if (s.exported.has(name)) return local(name, hops);
+    const named = s.localExports.get(name);
+    if (named !== undefined) return local(named, hops + 1);
     const re = s.reExports.get(name);
     if (re) {
       const target = this.#resolveImport(path, re.specifier);
-      return target ? this.#exported(target, re.name, hops + 1, seen) : "unknown";
+      return target ? this.#exported(target, re.name, hops + 1, walk) : "unknown";
     }
     const found: Resolution[] = [];
     for (const specifier of s.starExports) {
       const target = this.#resolveImport(path, specifier);
-      const r = target ? this.#exported(target, name, hops + 1, seen) : "unknown";
+      const r = target ? this.#exported(target, name, hops + 1, walk) : "unknown";
       if (r !== "not-found") found.push(r);
     }
     if (found.length === 0) return "not-found";
@@ -1086,10 +1172,11 @@ interface Candidate {
   procedure?: { path: string; name: string };
 }
 
-function detectFile(path: string, sf: ts.SourceFile, counters: { steps: number }): Candidate[] {
+function detectFile(path: string, sf: ts.SourceFile, counters: { steps: number; walks?: Record<string, number> }): Candidate[] {
   const candidates: Candidate[] = [];
   const analysis = new FileAnalysis(sf, counters);
   const visit = (node: ts.Node) => {
+    const refusedBefore = analysis.refused;
     if (ts.isCallExpression(node)) {
       const call = prismaModelCall(node);
       const shape = call && SCOPED_VERBS.has(call.verb) ? call : undefined;
@@ -1109,7 +1196,7 @@ function detectFile(path: string, sf: ts.SourceFile, counters: { steps: number }
                 category: "Broken access control",
                 taxonomy: "Object-level authorization gap: Prisma query filtered by primary key with no tenant scope",
                 location: loc(path, sf, node),
-                evidence: `Heuristic "prisma-tenant-scope": \`prisma.${shape.model}.${shape.verb}({ where: { id, … } })\` filters by the primary key alone — no tenant/owner column (organizationId/tenantId/teamId/userId/…) appears anywhere in the where clause.`,
+                evidence: `Heuristic "prisma-tenant-scope": \`prisma.${shape.model}.${shape.verb}({ where: { id, … } })\` filters by the primary key alone — no tenant/owner column (organizationId/tenantId/teamId/userId/…) appears anywhere in the where clause.${analysis.refused > refusedBefore ? BUDGET_NOTE : ""}`,
                 impact: "A Prisma app has no database-level tenant enforcement (no RLS), so this query's where clause is the only isolation gate. Filtered by id alone, any authenticated user who substitutes another tenant's id reads or mutates that tenant's row — the cross-tenant BOLA/IDOR that made proposit Critical.",
                 fix: `Add the caller's tenant/owner to the filter (e.g. \`where: { id, organizationId }\` scoped from the verified session), or compare the fetched row's owner against the session and reject a mismatch before returning/mutating it. Prefer \`findFirst\`/\`updateMany\`/\`deleteMany\` for a non-unique tenant predicate.`,
                 precisionTier: "review",
@@ -1123,6 +1210,7 @@ function detectFile(path: string, sf: ts.SourceFile, counters: { steps: number }
     ts.forEachChild(node, visit);
   };
   visit(sf);
+  if (counters.walks) counters.walks[path] = analysis.walked;
   return candidates;
 }
 
@@ -1210,10 +1298,11 @@ function wrapperDisclosure(signals: string[], withheld: Finding[]): Finding {
 
 // `pathAliases`: the scan's own path-alias inventory (the registry passes the shared context's);
 // without it the aliases are read from the tsconfig/jsconfig files among `files`. `counters` is
-// test instrumentation: the work done, and the parses made per file, in this run.
+// test instrumentation: the work done, the parses made per file, and (when `walks` is given) the
+// write-walk steps per file that WRITE_WALK_BUDGET bounds, in this run.
 export function detectPrismaTenantScopeFindings(
   files: SourceInput[],
-  options: { pathAliases?: readonly PathAlias[]; counters?: { steps: number; parses: Record<string, number> } } = {},
+  options: { pathAliases?: readonly PathAlias[]; counters?: { steps: number; parses: Record<string, number>; walks?: Record<string, number> } } = {},
 ): Finding[] {
   const counters = options.counters ?? { steps: 0, parses: {} };
   const parseFile = (file: SourceInput): ts.SourceFile => {

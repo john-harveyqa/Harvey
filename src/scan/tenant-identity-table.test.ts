@@ -12,8 +12,10 @@
 //     so a change to them is seen; the row's `residual` names the defect and the issue that owns it.
 //     None of them is correct code.
 //   - pinned (193): rows main reports. A refusal-only change can never clear one.
-//   - p2 (65): the rows the design table lacked (the issues' reproductions, every write form of
-//     GitLab #1984, and the controls).
+//   - p2 (68): the rows the design table lacked (the issues' reproductions, every write form of
+//     GitLab #1984, and the controls), and 274-S1-2's request write reached through 63, 64 and 70
+//     aliases (P2-2005-alias-depth-*), which main clears and a walk that stops at the depth bound
+//     must report.
 // The 42 rows that exercise only the unbuilt Clerk engine (A2-01..A2-24, A2-30..A2-47) are left out.
 
 import { readFileSync } from "node:fs";

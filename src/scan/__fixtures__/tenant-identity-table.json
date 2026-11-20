@@ -5448,6 +5448,51 @@
     "src/lib/auth-options.ts": "5f334a61e9d3ac9f",
     "src/pages/api/x.ts": "80c9aac3be356ba1"
    }
+  },
+  {
+   "id": "P2-2005-alias-depth-63",
+   "detector": "prisma-tenant-scope",
+   "group": "p2",
+   "from": "274-S1-2 (a request write through 63 aliases, one under MAX_BINDING_DEPTH)",
+   "subject": "src/app/api/files/route.ts:68",
+   "main": "clear",
+   "expected": "report",
+   "locations": [
+    "src/app/api/files/route.ts:68"
+   ],
+   "files": {
+    "src/app/api/files/route.ts": "07e951ba227b6f7e"
+   }
+  },
+  {
+   "id": "P2-2005-alias-depth-64",
+   "detector": "prisma-tenant-scope",
+   "group": "p2",
+   "from": "274-S1-2 (a request write through 64 aliases, at MAX_BINDING_DEPTH)",
+   "subject": "src/app/api/files/route.ts:69",
+   "main": "clear",
+   "expected": "report",
+   "locations": [
+    "src/app/api/files/route.ts:69"
+   ],
+   "files": {
+    "src/app/api/files/route.ts": "7cafa94b26cc7331"
+   }
+  },
+  {
+   "id": "P2-2005-alias-depth-70",
+   "detector": "prisma-tenant-scope",
+   "group": "p2",
+   "from": "274-S1-2 (a request write through 70 aliases, past MAX_BINDING_DEPTH)",
+   "subject": "src/app/api/files/route.ts:75",
+   "main": "clear",
+   "expected": "report",
+   "locations": [
+    "src/app/api/files/route.ts:75"
+   ],
+   "files": {
+    "src/app/api/files/route.ts": "72a639f239ca69f8"
+   }
   }
  ],
  "blobs": {
@@ -5845,6 +5890,9 @@
   "4dbaec4dcca5730a": "import { prisma } from \"@/lib/db\";\nimport { getServerSession } from \"next-auth\";\nimport { authOptions } from \"@/lib/auth-options\";\nexport default async function h(req, res) {\n  const session = await getServerSession(req, res, authOptions);\n  const orgId = req.body.orgId;\n/*S*/  const rows = await prisma.doc.findMany({ where: { orgId } });\n  if (orgId === session.user.orgId) console.log(\"same org\");\n  return res.json(rows);\n}\n",
   "3fbc52912e93d2a4": "import { prisma } from \"@/lib/db\";\nexport default async function h(req, res) {\n/*S*/  return res.json(await prisma.doc.findMany({ where: { orgId: req.headers[\"x-sk_live_FAKE0000\"] } }));\n}\n",
   "6b8273961d7c1b58": "import { prisma } from \"@/lib/db\";\nexport async function POST(request: Request) {\n  const { searchParams } = new URL(request.url);\n/*S*/  return Response.json(await prisma.doc.findMany({ where: { orgId: searchParams.get(\"sk_live_FAKE1111\") } }));\n}\n",
-  "80c9aac3be356ba1": "import { prisma } from \"@/lib/db\";\nexport default async function handler(req, res) {\n/*S*/  return res.json(await prisma.doc.findMany({ where: { orgId: req.body /* sk_live_FAKE2222 */ .orgId } }));\n}\n"
+  "80c9aac3be356ba1": "import { prisma } from \"@/lib/db\";\nexport default async function handler(req, res) {\n/*S*/  return res.json(await prisma.doc.findMany({ where: { orgId: req.body /* sk_live_FAKE2222 */ .orgId } }));\n}\n",
+  "07e951ba227b6f7e": "export async function POST(req: Request) {\n  const body = (await req.json()) as { docId: string; workspaceId: string };\n  const ctx: { workspaceId?: string } = {};\n  let h1 = ctx;\n  let h2 = h1;\n  let h3 = h2;\n  let h4 = h3;\n  let h5 = h4;\n  let h6 = h5;\n  let h7 = h6;\n  let h8 = h7;\n  let h9 = h8;\n  let h10 = h9;\n  let h11 = h10;\n  let h12 = h11;\n  let h13 = h12;\n  let h14 = h13;\n  let h15 = h14;\n  let h16 = h15;\n  let h17 = h16;\n  let h18 = h17;\n  let h19 = h18;\n  let h20 = h19;\n  let h21 = h20;\n  let h22 = h21;\n  let h23 = h22;\n  let h24 = h23;\n  let h25 = h24;\n  let h26 = h25;\n  let h27 = h26;\n  let h28 = h27;\n  let h29 = h28;\n  let h30 = h29;\n  let h31 = h30;\n  let h32 = h31;\n  let h33 = h32;\n  let h34 = h33;\n  let h35 = h34;\n  let h36 = h35;\n  let h37 = h36;\n  let h38 = h37;\n  let h39 = h38;\n  let h40 = h39;\n  let h41 = h40;\n  let h42 = h41;\n  let h43 = h42;\n  let h44 = h43;\n  let h45 = h44;\n  let h46 = h45;\n  let h47 = h46;\n  let h48 = h47;\n  let h49 = h48;\n  let h50 = h49;\n  let h51 = h50;\n  let h52 = h51;\n  let h53 = h52;\n  let h54 = h53;\n  let h55 = h54;\n  let h56 = h55;\n  let h57 = h56;\n  let h58 = h57;\n  let h59 = h58;\n  let h60 = h59;\n  let h61 = h60;\n  let h62 = h61;\n  let h63 = h62;\n  h63.workspaceId = body.workspaceId;\n  const row = await prisma.document.findUnique({ where: { id: body.docId } });\n  if (row.workspaceId !== ctx.workspaceId) throw new Error(\"forbidden\");\n  return row;\n}\n",
+  "7cafa94b26cc7331": "export async function POST(req: Request) {\n  const body = (await req.json()) as { docId: string; workspaceId: string };\n  const ctx: { workspaceId?: string } = {};\n  let h1 = ctx;\n  let h2 = h1;\n  let h3 = h2;\n  let h4 = h3;\n  let h5 = h4;\n  let h6 = h5;\n  let h7 = h6;\n  let h8 = h7;\n  let h9 = h8;\n  let h10 = h9;\n  let h11 = h10;\n  let h12 = h11;\n  let h13 = h12;\n  let h14 = h13;\n  let h15 = h14;\n  let h16 = h15;\n  let h17 = h16;\n  let h18 = h17;\n  let h19 = h18;\n  let h20 = h19;\n  let h21 = h20;\n  let h22 = h21;\n  let h23 = h22;\n  let h24 = h23;\n  let h25 = h24;\n  let h26 = h25;\n  let h27 = h26;\n  let h28 = h27;\n  let h29 = h28;\n  let h30 = h29;\n  let h31 = h30;\n  let h32 = h31;\n  let h33 = h32;\n  let h34 = h33;\n  let h35 = h34;\n  let h36 = h35;\n  let h37 = h36;\n  let h38 = h37;\n  let h39 = h38;\n  let h40 = h39;\n  let h41 = h40;\n  let h42 = h41;\n  let h43 = h42;\n  let h44 = h43;\n  let h45 = h44;\n  let h46 = h45;\n  let h47 = h46;\n  let h48 = h47;\n  let h49 = h48;\n  let h50 = h49;\n  let h51 = h50;\n  let h52 = h51;\n  let h53 = h52;\n  let h54 = h53;\n  let h55 = h54;\n  let h56 = h55;\n  let h57 = h56;\n  let h58 = h57;\n  let h59 = h58;\n  let h60 = h59;\n  let h61 = h60;\n  let h62 = h61;\n  let h63 = h62;\n  let h64 = h63;\n  h64.workspaceId = body.workspaceId;\n  const row = await prisma.document.findUnique({ where: { id: body.docId } });\n  if (row.workspaceId !== ctx.workspaceId) throw new Error(\"forbidden\");\n  return row;\n}\n",
+  "72a639f239ca69f8": "export async function POST(req: Request) {\n  const body = (await req.json()) as { docId: string; workspaceId: string };\n  const ctx: { workspaceId?: string } = {};\n  let h1 = ctx;\n  let h2 = h1;\n  let h3 = h2;\n  let h4 = h3;\n  let h5 = h4;\n  let h6 = h5;\n  let h7 = h6;\n  let h8 = h7;\n  let h9 = h8;\n  let h10 = h9;\n  let h11 = h10;\n  let h12 = h11;\n  let h13 = h12;\n  let h14 = h13;\n  let h15 = h14;\n  let h16 = h15;\n  let h17 = h16;\n  let h18 = h17;\n  let h19 = h18;\n  let h20 = h19;\n  let h21 = h20;\n  let h22 = h21;\n  let h23 = h22;\n  let h24 = h23;\n  let h25 = h24;\n  let h26 = h25;\n  let h27 = h26;\n  let h28 = h27;\n  let h29 = h28;\n  let h30 = h29;\n  let h31 = h30;\n  let h32 = h31;\n  let h33 = h32;\n  let h34 = h33;\n  let h35 = h34;\n  let h36 = h35;\n  let h37 = h36;\n  let h38 = h37;\n  let h39 = h38;\n  let h40 = h39;\n  let h41 = h40;\n  let h42 = h41;\n  let h43 = h42;\n  let h44 = h43;\n  let h45 = h44;\n  let h46 = h45;\n  let h47 = h46;\n  let h48 = h47;\n  let h49 = h48;\n  let h50 = h49;\n  let h51 = h50;\n  let h52 = h51;\n  let h53 = h52;\n  let h54 = h53;\n  let h55 = h54;\n  let h56 = h55;\n  let h57 = h56;\n  let h58 = h57;\n  let h59 = h58;\n  let h60 = h59;\n  let h61 = h60;\n  let h62 = h61;\n  let h63 = h62;\n  let h64 = h63;\n  let h65 = h64;\n  let h66 = h65;\n  let h67 = h66;\n  let h68 = h67;\n  let h69 = h68;\n  let h70 = h69;\n  h70.workspaceId = body.workspaceId;\n  const row = await prisma.document.findUnique({ where: { id: body.docId } });\n  if (row.workspaceId !== ctx.workspaceId) throw new Error(\"forbidden\");\n  return row;\n}\n"
  }
 }
