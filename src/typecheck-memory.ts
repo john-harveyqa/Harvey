@@ -15,7 +15,7 @@ export interface TypecheckMemoryBaseline {
   measured: string;
 }
 
-export const MIN_HEADROOM_FRACTION = 0.25;
+const MIN_HEADROOM_FRACTION = 0.25;
 
 const MEMORY_USED = /^Memory used:\s+(\d+)K\s*$/m;
 const HEAP_LIMIT = /--max-old-space-size=(\d+)\b/;
@@ -32,7 +32,7 @@ export function parseHeapLimitMegabytes(typecheckScript: string | undefined): nu
   return match ? Number(match[1]) : null;
 }
 
-export interface TypecheckMemoryVerdict {
+interface TypecheckMemoryVerdict {
   ok: boolean;
   messages: string[];
 }
