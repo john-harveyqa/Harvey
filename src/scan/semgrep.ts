@@ -595,8 +595,9 @@ const CI_WORKFLOW_PATH = /(^|\/)\.github\/workflows\//;
 // is served by its path without ever calling createServer.
 //
 // GitLab #1844: the folder name alone does not decide it. A file keeps the rule's severity when a shipping
-// module imports it, directly or through other modules (the shared import graph, tsconfig paths and
-// workspace packages included), and when it is a request entry mounted by code: it sits under a
+// module imports it, directly or through other modules (the shared import graph of `import` statements,
+// tsconfig paths and workspace packages included; `require`, `import()` and re-exports are not edges in
+// it), and when it is a request entry mounted by code: it sits under a
 // CODE_HANDLER_TREE, registers a route on an app or router (`app.get("/docs/:slug", ...)`,
 // `router.use(...)`), or exports a serverless `handler`. A shipping module is a file whose path does not
 // read as non-shipping, a framework route file, or such a request entry; test code and `*.config.*` files
@@ -613,9 +614,10 @@ const NON_SHIPPING_PATH_TRAVERSAL_SUFFIX =
 const NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX =
   " Reported at Low (GitLab #1715, #1844): this file is test, seed or dev-tooling code that does not ship in the " +
   "deployed application. It starts no server, mounts no route, exports no serverless handler, and no shipping module " +
-  "of the scan imports it, so the path reaches the sink from whoever runs the tool, not from a request. An import this " +
-  "scan could not resolve (a loader alias, a dynamic import) is not seen: if a shipping module loads this code that way, " +
-  "treat it at the rule's own severity.";
+  "of the scan imports it, so the path reaches the sink from whoever runs the tool, not from a request. The import graph " +
+  "follows `import` statements only: a `require` call, a dynamic `import()`, a re-export (`export ... from`) or a loader " +
+  "alias the scan could not resolve is not seen, so if a shipping module loads this code that way, treat it at the rule's " +
+  "own severity.";
 
 /** A file that takes requests by code: under a code-mounted handler tree, registering a route, or exporting a serverless handler. */
 function isCodeMountedEntry(path: string, text: string | undefined): boolean {
