@@ -202,8 +202,7 @@ light:site-build:
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      cd site
-      pnpm run build
+      ci/gitlab/site-build-memory-experiment.sh
       HARVEY_CI_SCRIPT
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
