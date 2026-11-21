@@ -1,9 +1,11 @@
+import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   CapacityDatabaseRefusal,
   capacityDatabaseOptions,
   classifyCapacityStatement,
   collectCapacityPlans,
+  openCapacitySqlSession,
   type CapacityPlanResult,
   type CapacitySqlSession,
 } from "./capacity-postgres.js";
@@ -346,6 +348,63 @@ describe("capacity database identity", () => {
       const identity = { ...DATABASE, host };
       expect(() => capacityDatabaseOptions("postgresql://made_up_role@[fd00::5]:54322/postgres", identity)).toThrow(CapacityDatabaseRefusal);
       expect(() => capacityDatabaseOptions("postgresql://made_up_role@[fd00::5]:54322/postgres", identity)).toThrow(/^the contract's database host holds a colon, comma or slash/);
+    }
+  });
+});
+
+// 288-S2-1. The database host is a client's, often production, and the contract bounds what Harvey
+// sends to it. postgres.js redials with no delay and no limit while its first login is pending, so an
+// endpoint that accepts and then closes (a proxy with no healthy backend) used to take hundreds of
+// connections a second until the process was killed. Both listeners here are local and speak only
+// what the case needs.
+describe("opening the capacity database session", () => {
+  const sockets = new Set<Socket>();
+  async function listen(onConnection: (socket: Socket) => void): Promise<{ server: Server; port: number; accepted: () => number }> {
+    let accepted = 0;
+    const server = createServer((socket) => {
+      accepted += 1;
+      sockets.add(socket);
+      socket.on("error", () => undefined);
+      onConnection(socket);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { server, port: (server.address() as AddressInfo).port, accepted: () => accepted };
+  }
+  // A connection the session left open would keep the listener from closing, so a failing case ends here and does not hang.
+  const close = (server: Server): Promise<void> =>
+    new Promise((resolve) => {
+      for (const socket of sockets) socket.destroy();
+      sockets.clear();
+      server.close(() => resolve());
+    });
+  const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 100));
+
+  it("stops after three connections when the endpoint accepts and then closes before login, and dials nothing afterwards", async () => {
+    const { server, port, accepted } = await listen((socket) => socket.once("data", () => socket.destroy()));
+    try {
+      await expect(openCapacitySqlSession(`postgresql://made_up_role:made-up-password@127.0.0.1:${port}/app`, { host: "127.0.0.1", port, name: "app" })).rejects.toMatchObject({ code: "CONNECT_ATTEMPT_LIMIT" });
+      expect(accepted()).toBe(3);
+      await settled();
+      expect(accepted()).toBe(3);
+    } finally {
+      await close(server);
+    }
+  });
+
+  it("gives up at its deadline when the server logs in and then stops answering, and closes the one connection it opened", async () => {
+    // AuthenticationOk and ReadyForQuery, then silence: the per-attempt connect timeout is satisfied, so only the deadline ends this.
+    const loggedIn = Buffer.concat([Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0]), Buffer.from([0x5a, 0, 0, 0, 5, 0x49])]);
+    let closed = 0;
+    const { server, port, accepted } = await listen((socket) => {
+      socket.once("data", () => socket.write(loggedIn));
+      socket.once("close", () => { closed += 1; });
+    });
+    try {
+      await expect(openCapacitySqlSession(`postgresql://made_up_role:made-up-password@127.0.0.1:${port}/app`, { host: "127.0.0.1", port, name: "app" }, 300)).rejects.toMatchObject({ code: "CONNECT_DEADLINE" });
+      await settled();
+      expect({ accepted: accepted(), closed }).toEqual({ accepted: 1, closed: 1 });
+    } finally {
+      await close(server);
     }
   });
 });

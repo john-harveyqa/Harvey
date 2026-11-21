@@ -233,6 +233,47 @@ describe("capacity-scan CLI", () => {
     }
   });
 
+  // 288-S2-1. A database endpoint that accepts and then closes before login (a proxy with no healthy
+  // backend) made the driver redial without limit: the run never wrote the evidence of the load it had
+  // already sent, and kept connecting to the client's database host. Three connections is the limit
+  // capacity-postgres.ts holds; the time bound is loose on purpose, it is the open's 30 s deadline.
+  it("stops after at most three connections to a database endpoint that accepts and then closes, writes the evidence and exits", async () => {
+    let connections = 0;
+    const listener = createServer((socket) => {
+      connections += 1;
+      socket.on("error", () => undefined);
+      socket.once("data", () => socket.destroy());
+    });
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const { port } = listener.address() as AddressInfo;
+    const started = performance.now();
+    try {
+      const { code, stdout, stderr, outDir } = await scan(
+        (contract) => {
+          withPlans(contract);
+          Object.assign(contract.evidence.plans as object, { database: { host: "127.0.0.1", port, name: "app" } });
+        },
+        (out) => ["--out", out],
+        `postgresql://made_up_role:${MADE_UP_PASSWORD}@127.0.0.1:${port}/app`,
+      );
+
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+      expect(performance.now() - started).toBeLessThan(30_000);
+      expect(connections).toBeGreaterThan(0);
+      expect(connections).toBeLessThanOrEqual(3);
+      expect((JSON.parse(stdout) as Summary).notAssessed).toEqual([{
+        subject: "query plans",
+        status: "not-assessed",
+        reason: "The database could not be reached, so no query plan was collected.",
+        provenance: "TRIED: connecting with HARVEY_CAPACITY_DB_URL failed (CONNECT_ATTEMPT_LIMIT).",
+        falsifier: `Set HARVEY_CAPACITY_DB_URL to a connection URI for 127.0.0.1:${port}/app, the database the contract names, and rerun.`,
+      }]);
+      expect(readNamesSafe(outDir).sort()).toEqual(["evidence.json", "plans.json", "pool.json", "queries.json", "resources.json", "samples.json"]);
+    } finally {
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    }
+  });
+
   // 288-S1-1. The connection string is in scope from the moment the run starts, so a failure Harvey
   // did not write prints its name and code and never its text. The failure here is the writer's
   // mkdir (EEXIST, whose text quotes a path): the output directory is swapped for a file once the

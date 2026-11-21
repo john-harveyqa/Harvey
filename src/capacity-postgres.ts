@@ -30,6 +30,7 @@
 // Planning runs code too: PostgreSQL evaluates a function declared IMMUTABLE over constant arguments
 // while it plans, so plain EXPLAIN calls one that the statement names.
 import { createHash } from "node:crypto";
+import { connect, type Socket } from "node:net";
 import type { CapacityDatabaseIdentity, CapacityEvidenceTerms, CapacityHotQuery } from "./capacity-contract.js";
 import { capacityNotAssessed, type CapacityNotAssessed } from "./capacity-metrics.js";
 
@@ -495,35 +496,83 @@ export function capacityDatabaseOptions(connectionString: string, database: Capa
 }
 
 /**
+ * A healthy open dials once. Two more allow for a connection dropped during login (a restart or a
+ * failover under way); after the third nothing dials again.
+ */
+const OPEN_ATTEMPT_LIMIT = 3;
+const CONNECT_TIMEOUT_SECONDS = 10;
+/** Every attempt at its connect timeout. It ends an open the per-attempt limits did not, such as a server that logs in and then stops answering. */
+const OPEN_DEADLINE_MS = OPEN_ATTEMPT_LIMIT * CONNECT_TIMEOUT_SECONDS * 1_000;
+
+/** An error whose text is its code: once the connection string is in scope the CLI keeps only the code. */
+const coded = (code: string): Error => Object.assign(new Error(code), { code });
+
+/**
  * Opens the one connection the plan collector uses. Refuses (CapacityDatabaseRefusal) before dialing
  * when the URI is not the contract's database, and after connecting when the server reports another.
  * "Before dialing" holds because the host handed to the driver is the contract's own and is one the
  * driver dials as written: capacity-postgres.test.ts reads the driver's parsed host back for that.
+ *
+ * What it sends to the database host is bounded (288-S2-1): at most OPEN_ATTEMPT_LIMIT connections
+ * for the whole session, each given CONNECT_TIMEOUT_SECONDS to connect and again to log in, and
+ * `deadlineMs` for the open as a whole. On any failure the driver is torn down at once.
  */
-export async function openCapacitySqlSession(connectionString: string, database: CapacityDatabaseIdentity): Promise<CapacitySqlSession> {
+export async function openCapacitySqlSession(connectionString: string, database: CapacityDatabaseIdentity, deadlineMs = OPEN_DEADLINE_MS): Promise<CapacitySqlSession> {
   const options = capacityDatabaseOptions(connectionString, database);
   const { default: postgres } = await import("postgres");
   let connectionClosed = false;
+  // postgres.js 3.4.9 redials with no delay and no limit while its first login is pending: a listener
+  // that accepts and then closes took 14,040 connections in 20 s (MEASURED 2026-11-21). The driver
+  // asks this function for every connection it opens, so the limit is held where it is counted.
+  let attempts = 0;
+  const dialOnce = (): Promise<Socket> =>
+    new Promise((resolve, reject) => {
+      if (attempts >= OPEN_ATTEMPT_LIMIT) {
+        reject(coded("CONNECT_ATTEMPT_LIMIT"));
+        return;
+      }
+      attempts += 1;
+      // The driver reads `host` off the socket for the TLS server name, as on a socket it dialed itself.
+      const socket = Object.assign(connect({ host: options.host, port: options.port }), { host: options.host, port: options.port });
+      // The driver's own connect timeout starts once it is handed a connected socket, so the dial has this one.
+      const timer = setTimeout(() => socket.destroy(coded("CONNECT_TIMEOUT")), CONNECT_TIMEOUT_SECONDS * 1_000);
+      const failed = (error: Error): void => {
+        clearTimeout(timer);
+        reject(error);
+      };
+      socket.once("error", failed);
+      socket.once("connect", () => {
+        clearTimeout(timer);
+        socket.removeListener("error", failed);
+        resolve(socket);
+      });
+    });
   const sql = postgres({
     ...options,
     max: 1,
-    // `fetch_types` stays at its default: the driver reads pg_type once when it connects. With it off,
-    // postgres.js 3.4.9 never resolves reserve() on a pool that has not connected yet (MEASURED
-    // 2026-11-21 against PostgreSQL 17.10: the call below hung until the process was killed).
+    // `socket` is a postgres.js option its type declarations leave out.
+    ...({ socket: dialOnce } as object),
+    // Off, so that every statement in flight is one this module awaits. The driver's own pg_type read
+    // is a promise it drops: tearing the connection down under it ends the process on an unhandled
+    // rejection (MEASURED 2026-11-21: a listener that logs in and then stops answering).
+    fetch_types: false,
     onnotice: () => {},
     onclose: () => {
       connectionClosed = true;
     },
-    connect_timeout: 10,
+    connect_timeout: CONNECT_TIMEOUT_SECONDS,
     // A reconnect resends these, so a dropped connection comes back read-only as well.
     connection: { application_name: "harvey-capacity-scan", default_transaction_read_only: true },
   });
 
-  try {
-    // A reserved connection is the same server session for every statement, so BEGIN and the EXPLAIN after it always land on the same one.
-    const reserved = await sql.reserve();
+  const open = async (): Promise<CapacitySqlSession> => {
     // `simple: false` selects the extended protocol; postgres.js would otherwise send a parameterless statement as a simple query.
     const extended = { simple: false } as { prepare?: boolean };
+    // One statement first, to connect: with `fetch_types` off, postgres.js 3.4.9 never resolves
+    // reserve() on a pool that has not connected yet (MEASURED 2026-11-21 against PostgreSQL 17.10).
+    await sql.unsafe("select 1", [], extended);
+    // A reserved connection is the same server session for every statement, so BEGIN and the EXPLAIN after it always land on the same one.
+    const reserved = await sql.reserve();
     const query = async (text: string): Promise<readonly Record<string, unknown>[]> => {
       // postgres.js 3.4.9 writes to a reserved connection's socket after the server has closed it, and
       // that throws outside any promise and ends the process (MEASURED 2026-11-21: pg_terminate_backend
@@ -544,8 +593,19 @@ export async function openCapacitySqlSession(connectionString: string, database:
         await sql.end({ timeout: 5 });
       },
     };
+  };
+
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    deadline = setTimeout(() => reject(coded("CONNECT_DEADLINE")), deadlineMs);
+  });
+  try {
+    return await Promise.race([open(), expired]);
   } catch (error) {
-    await sql.end({ timeout: 5 });
+    // Whatever failed, the driver has nothing left to finish: it is torn down at once, not drained.
+    await sql.end({ timeout: 0 });
     throw error;
+  } finally {
+    clearTimeout(deadline);
   }
 }
