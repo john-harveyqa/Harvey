@@ -14,9 +14,13 @@ const GITLAB_VENUES = [
   ".gitlab-ci.yml",
   "ci/gitlab/README.txt",
   "ci/gitlab/bootstrap-runtime.sh",
+  // #1872: the container's own memory figures, printed after light:site-build.
+  "ci/gitlab/cgroup-memory-readout.sh",
   "ci/gitlab/deploy-production.sh",
   "ci/gitlab/empty-store-install-falsifier.sh",
   "ci/gitlab/expect-failure.sh",
+  // #1809: retry, cache and checksum rules for every pinned release asset the installers download.
+  "ci/gitlab/fetch-release-asset.sh",
   "ci/gitlab/gate-liveness.sh",
   // GitLab #1042 (independent gates) and #887 (the connected venue's CLI pin and stand-up).
   "ci/gitlab/independent-gates.sh",
