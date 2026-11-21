@@ -160,17 +160,22 @@ describe("a piped CI command keeps its first stage's exit code (#1422)", () => {
   // GitLab scripts really do pipe gate output, and those pipelines really are guarded.
   it("the rule has a live population — piped commands exist in both venues and are guarded", () => {
     const piped = realScripts().filter((script) => shellLines(script.text).some((line) => PIPELINE.test(line)));
-    expect(piped.map((s) => s.file)).toEqual(expect.arrayContaining([".gitlab-ci.yml", "ci/gitlab/install-mechanical-binaries.sh"]));
+    expect(piped.map((s) => s.file)).toEqual(expect.arrayContaining([".gitlab-ci.yml", "ci/gitlab/install-supabase-cli.sh"]));
     expect(piped.find((s) => s.where.startsWith("manual:osv-staleness"))?.text).toContain("pnpm osv-staleness 2>&1 | tee osv-staleness.log");
     expect(piped.length).toBeGreaterThan(3);
   });
 
-  // The reach the header claims, asserted rather than described: helpers are read, and the
-  // pipelines found there are the line-continuation shape a trim-then-match could not see.
-  it("reads the ci/gitlab helpers, and sees their line-continuation pipelines", () => {
-    const installer = realScripts().find((s) => s.file === "ci/gitlab/install-mechanical-binaries.sh");
-    const continued = shellLines(installer?.text ?? "").filter((l) => PIPELINE.test(l));
-    expect(continued.filter((l) => l.startsWith("curl ") && l.includes("| tar -xz")).length).toBeGreaterThanOrEqual(2);
+  // The reach the header claims, asserted rather than described: helpers are read, the mechanical-binaries
+  // installer and its fetch helper among them. Until GitLab #1809 the installer streamed a `curl ... | tar -xz`
+  // split across a line continuation, the shape this suite was first pointed at. It now downloads to a checked
+  // file, so that shape is held by the synthetic case above ("sees a pipeline split across a line continuation")
+  // and the real helpers are held to streaming no download through a pipe.
+  it("reads the ci/gitlab helpers, installer and fetch helper included, and finds no streamed download in them", () => {
+    const files = realScripts().map((s) => s.file);
+    expect(files).toEqual(expect.arrayContaining(["ci/gitlab/install-mechanical-binaries.sh", "ci/gitlab/fetch-release-asset.sh"]));
+    const downloaders = realScripts().filter((s) => s.file.startsWith("ci/gitlab/") && /^\s*curl\b/m.test(s.text));
+    expect(downloaders.length).toBeGreaterThanOrEqual(2);
+    expect(downloaders.flatMap((s) => shellLines(s.text)).filter((l) => l.startsWith("curl ") && PIPELINE.test(l))).toEqual([]);
   });
 
   it("scores a heredoc entry by the flags of the bash it feeds", () => {

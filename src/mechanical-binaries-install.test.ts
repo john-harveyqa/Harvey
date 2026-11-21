@@ -8,14 +8,16 @@
 //   #1978 — TruffleHog must be the exact release whose output the captured fixtures vouch for, from
 //   a versioned release URL, and the installed binary must report that identity.
 //
-// GitLab installs per job and caches no binaries, so the GitHub cache-save ordering guards have no
-// equivalent here and were retired with the action.
+// The GitHub cache-save ordering guards were retired with the action. Since GitLab #1809 the installer
+// does keep the release assets it downloads where a GitLab cache can carry them to the next job, and
+// trusts a kept file only when its SHA-256 matches the pin (the "#1809" block below runs that code).
 //
 // The completeness check is EXECUTED, not paraphrased: the installer's tail (everything from the
 // PATH export on) is run against fixture trees, so the assertion is about the shipped shell.
 
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -143,5 +145,118 @@ describe("the GitLab vitals installer pins a fetchable commit", () => {
     const shipped = VITALS.replace(/^readonly vitals_revision=\S+$/m, "readonly vitals_revision=109c580c8160c7c58cbf2cef821a8d92cfcbb2fd62")
       .replace("chopratejas/vitals", "openai/vitals");
     expect(revisionErrors(shipped)).toEqual(["40-hex commit pin", "public upstream"]);
+  });
+});
+
+// GitLab #1809: github.com answered 504 on two nights running and every heavy job died at the first
+// download, with no retry and no cache. These cases EXECUTE the shipped fetch_asset
+// (ci/gitlab/fetch-release-asset.sh) against a stand-in curl, so each says what the job would do.
+describe("#1809 the installer retries a failed download, caches the asset, and trusts only a matching checksum", () => {
+  const HELPER = join(process.cwd(), "ci", "gitlab", "fetch-release-asset.sh");
+  const BODY = "pinned release asset bytes\n";
+  const SHA = createHash("sha256").update(BODY).digest("hex");
+  const URL = "https://example.invalid/releases/download/v1/asset.tar.gz";
+
+  /** A curl that answers 504 for its first `fails` calls (leaving a half-written file, as a dropped
+   *  connection does), then writes `body`; it counts its calls. */
+  function fixture(): { dir: string; asset: string; calls: () => number } {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-fetch-asset-"));
+    mkdirSync(join(dir, "bin"));
+    writeFileSync(join(dir, "bin", "curl"), `#!/usr/bin/env bash
+out=""; while [ "$#" -gt 0 ]; do case "$1" in --output) out="$2"; shift ;; esac; shift; done
+n=$(( $(cat "${join(dir, "calls")}" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${join(dir, "calls")}"
+if [ "$n" -le "${"${FAKE_CURL_FAILS:-0}"}" ]; then
+  printf 'half' > "$out"
+  echo "curl: (22) The requested URL returned error: 504" >&2
+  exit 22
+fi
+printf '%s' "${"${FAKE_CURL_BODY}"}" > "$out"
+`, { mode: 0o755 });
+    return { dir, asset: join(dir, "downloads", "asset.tar.gz"), calls: () => (existsSync(join(dir, "calls")) ? Number(readFileSync(join(dir, "calls"), "utf8")) : 0) };
+  }
+
+  function fetch(f: { dir: string; asset: string }, env: Record<string, string> = {}, sha = SHA): { status: number; out: string } {
+    mkdirSync(join(f.dir, "downloads"), { recursive: true });
+    const r = spawnSync("bash", ["-euo", "pipefail", "-c", `source ${JSON.stringify(HELPER)}; fetch_asset ${JSON.stringify(URL)} ${JSON.stringify(f.asset)} ${sha}`], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${join(f.dir, "bin")}:${process.env["PATH"]}`, HARVEY_DOWNLOAD_RETRY_DELAY: "0", FAKE_CURL_BODY: BODY, ...env },
+    });
+    return { status: r.status ?? 1, out: `${r.stdout}${r.stderr}` };
+  }
+
+  const withFixture = (body: (f: ReturnType<typeof fixture>) => void): void => {
+    const f = fixture();
+    try { body(f); } finally { rmSync(f.dir, { recursive: true, force: true }); }
+  };
+
+  it("passes when the host answers 504 twice and then serves the asset", () => withFixture((f) => {
+    const r = fetch(f, { FAKE_CURL_FAILS: "2" });
+    expect(r.status, r.out).toBe(0);
+    expect(f.calls()).toBe(3);
+    expect(readFileSync(f.asset, "utf8")).toBe(BODY);
+    expect(existsSync(`${f.asset}.partial`)).toBe(false);
+    expect(r.out).toContain("retrying in");
+  }));
+
+  it("still fails, naming the URL, when every attempt fails, after exactly the bounded number of attempts", () => withFixture((f) => {
+    const r = fetch(f, { FAKE_CURL_FAILS: "999", HARVEY_DOWNLOAD_ATTEMPTS: "4" });
+    expect(r.status, r.out).not.toBe(0);
+    expect(f.calls()).toBe(4);
+    expect(r.out).toContain(`Download of asset.tar.gz failed after 4 attempt(s): ${URL}`);
+    expect(existsSync(f.asset)).toBe(false);
+    expect(existsSync(`${f.asset}.partial`)).toBe(false);
+  }));
+
+  it("stops retrying once the shared time budget is spent, even with attempts left", () => withFixture((f) => {
+    const r = fetch(f, { FAKE_CURL_FAILS: "999", HARVEY_DOWNLOAD_BUDGET: "0" });
+    expect(r.status, r.out).not.toBe(0);
+    expect(f.calls()).toBe(1);
+  }));
+
+  it("fails at once, without a retry, when a complete download is not the pinned asset", () => withFixture((f) => {
+    const r = fetch(f, { FAKE_CURL_BODY: "a different file" });
+    expect(r.status, r.out).not.toBe(0);
+    expect(f.calls()).toBe(1);
+    expect(r.out).toContain("Checksum mismatch for asset.tar.gz");
+    expect(existsSync(f.asset)).toBe(false);
+  }));
+
+  it("uses a cached asset whose checksum matches and never calls curl", () => withFixture((f) => {
+    mkdirSync(join(f.dir, "downloads"), { recursive: true });
+    writeFileSync(f.asset, BODY);
+    const r = fetch(f, { FAKE_CURL_FAILS: "999" });
+    expect(r.status, r.out).toBe(0);
+    expect(f.calls()).toBe(0);
+    expect(r.out).toContain("Using the cached asset.tar.gz");
+  }));
+
+  it("discards a truncated or corrupted cache entry and downloads the asset again instead of using it", () => {
+    for (const damaged of ["pinned release", "", "tampered bytes of the same sort\n"]) withFixture((f) => {
+      mkdirSync(join(f.dir, "downloads"), { recursive: true });
+      writeFileSync(f.asset, damaged);
+      const r = fetch(f);
+      expect(r.status, `${JSON.stringify(damaged)}: ${r.out}`).toBe(0);
+      expect(f.calls()).toBe(1);
+      expect(readFileSync(f.asset, "utf8")).toBe(BODY);
+      expect(r.out).toContain("fails its checksum; discarding it");
+    });
+  });
+
+  it("a damaged cache entry whose replacement download also fails still fails the job", () => withFixture((f) => {
+    mkdirSync(join(f.dir, "downloads"), { recursive: true });
+    writeFileSync(f.asset, "truncated");
+    const r = fetch(f, { FAKE_CURL_FAILS: "999", HARVEY_DOWNLOAD_ATTEMPTS: "2" });
+    expect(r.status, r.out).not.toBe(0);
+    expect(existsSync(f.asset)).toBe(false);
+  }));
+
+  it("routes every download of the installer through fetch_asset and pins both architectures of every asset", () => {
+    const code = INSTALLER.split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n");
+    expect(code).not.toMatch(/\bcurl\b/);
+    expect(code.match(/^fetch_asset /gm)).toHaveLength(3);
+    expect(code).toContain('source "${BASH_SOURCE[0]%/*}/fetch-release-asset.sh"');
+    expect(INSTALLER.match(/_sha256=[0-9a-f]{64}\b/g)).toHaveLength(6);
+    // The extraction reads the checked copy in the download directory, never a byte stream straight off the network.
+    expect(code).not.toMatch(/\|\s*tar\b/);
   });
 });

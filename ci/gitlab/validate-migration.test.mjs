@@ -199,6 +199,16 @@ mutation("unreviewed runner hook", (c) => { c.default.hooks = { pre_get_sources_
 mutation("external include can rewrite effective jobs", (c) => { c.include = [{ local: "other.yml" }]; }, /include must be a mapping/);
 mutation("unreviewed destination job", (c) => { c["alternate:deploy"] = { script: ["true"], rules: [{ when: "manual" }] }; }, /destination job population/);
 mutation("default inheritance omitted", (c) => { c["light:verify"].inherit = { default: false }; }, /light:verify.image/);
+// GitLab #1809: every job that sources the mechanical-binaries installer carries the download cache.
+for (const job of ["security:semgrep-ast", "heavy:cli", "heavy:calibration-and-recall", "heavy:conservation", "heavy:render-fidelity", "heavy:dry-run-drift", "schedule:dry-run-advisory", "schedule:semgrep-fixture-drift"]) {
+  mutation(`${job} loses the mechanical-binaries download cache`, (c) => { c[job].extends = ".manual-controlled-compute"; }, new RegExp(`${job}.cache`));
+}
+mutation("download cache keyed on something other than the pinned installer files", (c) => { c[".mechanical-binaries-cache"].cache[1].key = "mechanical-binaries"; }, /security:semgrep-ast.cache differs/);
+mutation("download cache key drops the helper that holds the retry and checksum rules", (c) => { c[".mechanical-binaries-cache"].cache[1].key.files.pop(); }, /security:semgrep-ast.cache differs/);
+mutation("download cache replaces the pnpm store instead of joining it", (c) => { c[".mechanical-binaries-cache"].cache.shift(); }, /security:semgrep-ast.cache differs/);
+// GitLab #1872: the site build keeps the build's exit status and prints the container's memory figures.
+mutation("site build swallows the build's exit status", (c) => { c["light:site-build"].script[0] = c["light:site-build"].script[0].replace('exit "$status"', "exit 0"); }, /light:site-build.script/);
+mutation("site build drops the memory readout", (c) => { c["light:site-build"].script[0] = c["light:site-build"].script[0].replace(/ci\/gitlab\/cgroup-memory-readout\.sh report [^\n]*\n/, ""); }, /light:site-build.script/);
 mutation("circular inheritance", (c) => { c[".automatic"].extends = ".loop"; c[".loop"] = { extends: ".automatic" }; }, /invalid extends chain/);
 mutation("unknown inheritance target", (c) => { c["light:verify"].extends = ".missing"; }, /unknown extends target/);
 mutation("outside-rules manual deployment implicitly allows failure", (c) => { c["deploy:production"].when = "manual"; delete c["deploy:production"].rules[0].when; delete c["deploy:production"].rules[0].allow_failure; }, /deploy:production first-match/);

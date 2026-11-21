@@ -1,6 +1,13 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // GitLab #1872: run webpack in a worker process that exits when the compilation is done. Next turns
+  // this on by itself unless a project customises `webpack`, as the function below does, so without this
+  // line the main process kept webpack's finished compilation (about 550 MiB) alive through the type-check
+  // and lint step, and the three together peaked at 1007 to 1161 MiB of unreclaimable memory under the
+  // CI job container's 1200 MiB limit (MEASURED in the job, 6 builds). With it the same step peaked at
+  // 745 to 770 MiB (3 builds). The compiled output is the same: static/chunks is byte-identical.
+  experimental: { webpackBuildWorker: true },
   // GitLab #410: /api/scan emails this file as an attachment, so it has to be inside that
   // function's bundle and not only in the static output. Naming it here means packaging does not
   // rest on the file tracer recognising how boundaries.ts builds the path.
