@@ -35,13 +35,33 @@ const SECRET_PATTERNS: readonly RegExp[] = [
 // (`HARVEY_APP_COOKIE_A`, `HARVEY_APP_JWT_B`, `HARVEY_JWT_ADMIN`), which none of the general words names.
 const SECRET_ENV_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|API_?KEY|SERVICE_ROLE|DB_URL|DATABASE_URL|CREDENTIAL|ACCESS_KEY|AUTH|^HARVEY_\w*(?:COOKIE|JWT))/i;
 
+// 283-S1-3: a Cookie header holds several cookies (`sb-<ref>-auth-token.0=<URI-encoded JSON>; sb-<ref>-auth-token.1=...`),
+// and a child or an app log can print one of them alone. Each `name=value` pair and each value, raw and URI-decoded,
+// is held too, of 8 or more characters, as credentialSecretsFromHeaders splits a header value.
+function cookieParts(value: string): string[] {
+  const parts = value.split(";").flatMap((pair) => {
+    const trimmed = pair.trim();
+    const eq = trimmed.indexOf("=");
+    return eq >= 0 ? [trimmed, trimmed.slice(eq + 1)] : [trimmed];
+  });
+  const decoded = parts.map((part) => {
+    try {
+      return decodeURIComponent(part);
+    } catch {
+      return part;
+    }
+  });
+  return [...parts, ...decoded].filter((part) => part.length >= MIN_BARE_SECRET);
+}
+
 /**
  * The credential values an environment holds, for redaction by value: each secret-named variable's value of 8 or
- * more characters, and for a URL-valued one its password alone too, which a message may quote without the URL.
+ * more characters, for a URL-valued one its password alone too, which a message may quote without the URL, and for a
+ * cookie-named one each cookie in it.
  */
 export function environmentCredentialValues(environment: Readonly<Record<string, string | undefined>>): string[] {
   return Object.entries(environment).flatMap(([name, value]) => SECRET_ENV_NAME.test(name) && typeof value === "string" && value.length >= MIN_BARE_SECRET
-    ? [value, ...(value.includes("://") ? credentialSecretsFromUrl(value) : [])]
+    ? [value, ...(value.includes("://") ? credentialSecretsFromUrl(value) : []), ...(/COOKIE/i.test(name) ? cookieParts(value) : [])]
     : []);
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createBoundedLineRedactor, credentialSecretsFromUrl, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -430,5 +430,27 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
       expect(redactSecrets(text), text).toBe(text);
       expect(redactAdjacentHexTokens(text), text).toBe(text);
     }
+  });
+});
+
+// 283-S1-3: HARVEY_APP_COOKIE_* is a Cookie header of several cookies (supabaseSsrSessionCookie builds
+// `sb-<ref>-auth-token.0=<URI-encoded JSON>; sb-<ref>-auth-token.1=...`). A child or an app log can print one cookie
+// alone, raw or decoded; each is held by value. Made-up values.
+describe("environmentCredentialValues holds each cookie of a held Cookie header (283-S1-3)", () => {
+  const cookie = "sb-ref-auth-token.0=%7B%22access_token%22%3A%22opaqueAccessZq9%22; sb-ref-auth-token.1=%22refresh_token%22%3A%22Zq9refreshTok12%22%7D; sb-ref-chunk=%5B%22Zq9chunkValue77%22%2C%22Zq9more%22%5D";
+  const values = environmentCredentialValues({ HARVEY_APP_COOKIE_A: cookie, HOME: "/Users/someone" });
+  it.each([
+    ["one cookie as a name=value pair", "app log: cookie sb-ref-auth-token.1=%22refresh_token%22%3A%22Zq9refreshTok12%22%7D rejected", "Zq9refreshTok12"],
+    ["one cookie's value alone", "value %7B%22access_token%22%3A%22opaqueAccessZq9%22 expired", "opaqueAccessZq9"],
+    // Decoded, with no credential word in it, so only the held value can hide it.
+    ["one cookie's value decoded", 'parsed ["Zq9chunkValue77","Zq9more"] from the cookie', "Zq9chunkValue77"],
+    ["the whole header", `session ${cookie} rejected`, "opaqueAccessZq9"],
+  ])("redacts %s", (_label, text, secret) => {
+    expect(redactSecrets(text, values)).not.toContain(secret);
+  });
+
+  it("splits only cookie-named variables, and holds no part under 8 characters", () => {
+    expect(environmentCredentialValues({ API_TOKEN: "abcdefgh12; x=yz123456789" })).toEqual(["abcdefgh12; x=yz123456789"]);
+    expect(environmentCredentialValues({ HARVEY_APP_COOKIE_B: "a=b; longcookie=Zq9value1234" })).not.toContain("b");
   });
 });
