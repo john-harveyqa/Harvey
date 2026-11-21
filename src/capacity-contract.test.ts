@@ -97,9 +97,10 @@ describe("capacity engagement contract", () => {
   });
 
   it("rejects unsupported versions and contracts with neither a request nor duration cap", () => {
+    // Version 2 exists since GitLab #1150 (the evidence terms), so the first unsupported version is 3.
     const future = validContract();
-    future.version = 2;
-    expect(() => parseCapacityContract(future)).toThrow(/unsupported version 2/);
+    future.version = 3;
+    expect(() => parseCapacityContract(future)).toThrow(/unsupported version 3; expected 1 or 2/);
 
     const unbounded = validContract();
     (unbounded.budget as Record<string, unknown>).maxRequests = null;
@@ -183,5 +184,153 @@ describe("capacity engagement contract", () => {
       }),
     ).rejects.toThrow(/must not override the authorized origin/);
     expect(transportCalls).toBe(0);
+  });
+});
+
+// GitLab #1150: version 2 adds the evidence terms. Every budget, observer and hot query the
+// collectors act on is stated here, so these cases pin that nothing outside the contract is accepted.
+const HOT_QUERY = "select id from made_up_orders where note = 'made-up-note-17'";
+const APPROVAL = "made-up-analyze-approval-31";
+
+function evidenceContract(): Record<string, unknown> {
+  const observer = (path: string): Record<string, unknown> => ({ adapter: "http-json", path, sampleIntervalMs: 50, maxSamples: 100 });
+  return {
+    ...validContract(),
+    version: 2,
+    evidence: {
+      budgets: [{ path: "/fast", method: "GET", phase: "measure", latencyMs: { p50: null, p95: 120.5, p99: null }, minThroughputPerSecond: 5, maxErrorRate: 0.01, maxTimeouts: 0, maxAborted: null }],
+      targetResources: { ...observer("/__harvey/process"), budget: { maxRssBytes: 1_000_000, maxCpuUtilization: 1.5 } },
+      pool: { ...observer("/__harvey/pool"), budget: { maxSaturation: 0.8, maxWaiting: 0 } },
+      queryCounts: { trace: { adapter: "http-json", path: "/__harvey/query-trace" }, goldenPaths: [{ path: "/fast", method: "GET", maxQueriesPerRequest: 4 }] },
+      plans: {
+        database: { host: "127.0.0.1", port: 54322, name: "postgres" },
+        statementTimeoutMs: 2_000,
+        analyzeAuthorization: APPROVAL,
+        hotQueries: [{ id: "orders-by-note", sql: HOT_QUERY, maxTotalCost: 150, analyze: { maxExecutionMs: 20 } }],
+      },
+    },
+  };
+}
+
+function setPath(input: Record<string, unknown>, dottedPath: string, value: unknown): void {
+  const parts = dottedPath.split(".");
+  const leaf = parts.pop()!;
+  let cursor = input;
+  for (const part of parts) cursor = cursor[part] as Record<string, unknown>;
+  cursor[leaf] = value;
+}
+
+function listAt(input: Record<string, unknown>, dottedPath: string): unknown[] {
+  return dottedPath.split(".").reduce<unknown>((cursor, part) => (cursor as Record<string, unknown>)[part], input) as unknown[];
+}
+
+const NO_ROUTE_BUDGET = { latencyMs: { p50: null, p95: null, p99: null }, minThroughputPerSecond: null, maxErrorRate: null, maxTimeouts: null, maxAborted: null };
+
+describe("capacity engagement contract version 2: evidence terms (GitLab #1150)", () => {
+  it("parses every stated budget and observer, and its trace keeps a digest in place of statement text and the approval reference", () => {
+    const parsed = parseCapacityContract(evidenceContract());
+    expect(parsed.evidence?.budgets).toEqual([{ path: "/fast", method: "GET", phase: "measure", latencyMs: { p50: null, p95: 120.5, p99: null }, minThroughputPerSecond: 5, maxErrorRate: 0.01, maxTimeouts: 0, maxAborted: null }]);
+    expect(parsed.evidence?.plans?.hotQueries[0]).toEqual({ id: "orders-by-note", sql: HOT_QUERY, maxTotalCost: 150, analyze: { maxExecutionMs: 20 } });
+
+    const trace = capacityContractTrace(parsed);
+    expect(trace.evidence?.plans).toEqual({
+      database: { host: "127.0.0.1", port: 54322, name: "postgres" },
+      statementTimeoutMs: 2_000,
+      analyzeAuthorizationRecorded: true,
+      hotQueries: [{ id: "orders-by-note", sqlSha256: expect.stringMatching(/^[0-9a-f]{64}$/), maxTotalCost: 150, analyze: { maxExecutionMs: 20 } }],
+    });
+    expect(JSON.stringify(trace)).not.toContain("made-up-note-17");
+    expect(JSON.stringify(trace)).not.toContain(APPROVAL);
+  });
+
+  it("keeps version 1 closed to evidence terms and makes version 2 state them", () => {
+    expect(() => parseCapacityContract({ ...evidenceContract(), version: 1 })).toThrow(/unknown field.*evidence/);
+
+    const unstated = evidenceContract();
+    delete unstated.evidence;
+    expect(() => parseCapacityContract(unstated)).toThrow(/missing field.*evidence/);
+
+    expect(parseCapacityContract(validContract()).evidence).toBeNull();
+    expect(capacityContractTrace(parseCapacityContract(validContract()))).not.toHaveProperty("evidence");
+  });
+
+  it.each([
+    "evidence.budgets",
+    "evidence.targetResources",
+    "evidence.pool",
+    "evidence.queryCounts",
+    "evidence.plans",
+    "evidence.pool.budget",
+    "evidence.pool.budget.maxSaturation",
+    "evidence.pool.sampleIntervalMs",
+    "evidence.pool.maxSamples",
+    "evidence.targetResources.budget.maxRssBytes",
+    "evidence.queryCounts.trace",
+    "evidence.queryCounts.goldenPaths",
+    "evidence.plans.database",
+    "evidence.plans.database.port",
+    "evidence.plans.statementTimeoutMs",
+    "evidence.plans.analyzeAuthorization",
+    "evidence.plans.hotQueries",
+  ])("fails closed when evidence field %s is missing: a budget is null on purpose, never absent", (path) => {
+    const input = evidenceContract();
+    deletePath(input, path);
+    expect(() => parseCapacityContract(input)).toThrow(CapacityContractError);
+  });
+
+  it.each([
+    ["a budget for a route the contract does not admit", "evidence.budgets", [{ path: "/not-admitted", method: "GET", phase: "measure", ...NO_ROUTE_BUDGET }], /not one of contract\.routes/],
+    ["a golden path the contract does not admit", "evidence.queryCounts.goldenPaths", [{ path: "/not-admitted", method: "GET", maxQueriesPerRequest: 1 }], /not one of contract\.routes/],
+    ["an observer on another origin", "evidence.pool.path", "//capacity.invalid/pool", /must not override the authorized origin/],
+    ["an observer adapter Harvey does not have", "evidence.pool.adapter", "pgbouncer", /must be http-json/],
+    ["an observer sampling faster than the floor", "evidence.pool.sampleIntervalMs", 1, /integer from 10 through/],
+    ["an error-rate budget above 1", "evidence.budgets", [{ path: "/fast", method: "GET", phase: "measure", ...NO_ROUTE_BUDGET, maxErrorRate: 1.5 }], /maxErrorRate/],
+    ["a phase that is not warmup or measure", "evidence.budgets", [{ path: "/fast", method: "GET", phase: "soak", ...NO_ROUTE_BUDGET }], /warmup, measure/],
+    ["an empty hot-query allowlist", "evidence.plans.hotQueries", [], /1 through 50 allowlisted statements/],
+    ["a hot-query id that is not a plain slug", "evidence.plans.hotQueries", [{ id: "Orders By Note", sql: HOT_QUERY, maxTotalCost: null, analyze: null }], /lower-case letters, digits or hyphens/],
+    ["a database host carrying a path", "evidence.plans.database.host", "127.0.0.1/other", /bare host name/],
+  ])("refuses %s", (_label, path, value, message) => {
+    const input = evidenceContract();
+    setPath(input, path, value);
+    expect(() => parseCapacityContract(input)).toThrow(message);
+  });
+
+  it.each(["evidence.budgets", "evidence.queryCounts.goldenPaths", "evidence.plans.hotQueries"])("refuses a duplicate entry in %s, which would leave two answers for one metric", (path) => {
+    const input = evidenceContract();
+    const list = listAt(input, path);
+    list.push(structuredClone(list[0]));
+    expect(() => parseCapacityContract(input)).toThrow(/duplicates/);
+  });
+
+  it("refuses a hot query that asks to be executed when the contract carries no separate approval for EXPLAIN ANALYZE", () => {
+    const input = evidenceContract();
+    setPath(input, "evidence.plans.analyzeAuthorization", null);
+    expect(() => parseCapacityContract(input)).toThrow(/analyze: requires contract\.evidence\.plans\.analyzeAuthorization/);
+
+    // The same contract parses once the statement no longer asks for execution: the approval gates ANALYZE, not EXPLAIN.
+    setPath(input, "evidence.plans.hotQueries", [{ id: "orders-by-note", sql: HOT_QUERY, maxTotalCost: 150, analyze: null }]);
+    expect(parseCapacityContract(input).evidence?.plans?.analyzeAuthorization).toBeNull();
+  });
+
+  it("treats a database off this machine as a connected target: no admission without the opt-in and the written authorization", () => {
+    const remote = evidenceContract();
+    setPath(remote, "evidence.plans.database.host", "db.capacity.invalid");
+    expect(() => admitCapacityContract(parseCapacityContract(remote))).toThrow(/a non-loopback database requires connectedOptIn=true/);
+
+    setPath(remote, "authorization.connectedOptIn", true);
+    expect(() => admitCapacityContract(parseCapacityContract(remote))).toThrow(/a non-loopback database requires a writtenAuthorization reference/);
+
+    setPath(remote, "authorization.writtenAuthorization", "made-up-engagement-approval-9");
+    expect(admitCapacityContract(parseCapacityContract(remote)).trace).toMatchObject({
+      loopback: true,
+      connected: "accepted",
+      writtenAuthorization: "recorded",
+      database: { host: "db.capacity.invalid", port: 54322, name: "postgres", loopback: false },
+    });
+
+    expect(admitCapacityContract(parseCapacityContract(evidenceContract())).trace).toMatchObject({
+      connected: "local-not-required",
+      database: { host: "127.0.0.1", loopback: true },
+    });
   });
 });
