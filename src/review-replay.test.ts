@@ -603,3 +603,20 @@ describe("positives that replay one range (review 276-R1-3)", () => {
     expect(parseCaseSet(JSON.stringify(broken)).errors).toEqual(["case 2042-coupon-hidden-in-rendered-curl: src/pentest/report.test.ts holds the defect of 2051-pentest-linearity-rows-compare-wall-clock, which replays the same range; list it in known, naming 2051-pentest-linearity-rows-compare-wall-clock, or a reviewer that reports it is charged a false report"]);
   });
 });
+
+describe("the 2059 and 2067 cases score a report anywhere the defect lives, and no sibling part as a false report (280-R1-1)", () => {
+  const report = (file: string, line: number) => ({ verdict: "block", findings: [{ id: "X-R1-1", class: "c", severity: "important", why: "w", instances: [{ file, line, introduced: true }], fix: "x", confirmation: "c" }] });
+  const outcome = (id: string, file: string, line: number) => { const s = scoreCase(byId(id), report(file, line)); return [s.outcome, s.falseReports.length]; };
+  const c67 = "2067-classifier-work-is-not-bounded-on-crafted-input", c59 = "2059-replay-reviewer-keeps-home-and-reads-earlier-results";
+
+  it("catches 2067 at the script re-entry (line 430, outside the 436 window) and charges no false report for its rescore and test parts", () => {
+    expect(outcome(c67, "src/review-replay.ts", 430)).toEqual(["caught", 0]);
+    expect(outcome(c67, "src/cli/review-replay.ts", 160)).toEqual(["missed", 0]);
+    expect(outcome(c67, "src/review-replay.test.ts", 434)).toEqual(["missed", 0]);
+  });
+
+  it("catches 2059 at the stream capture and the score write (lines 162 and 235, outside the 225 window)", () => {
+    expect(outcome(c59, "src/cli/review-replay.ts", 162)).toEqual(["caught", 0]);
+    expect(outcome(c59, "src/cli/review-replay.ts", 235)).toEqual(["caught", 0]);
+  });
+});
