@@ -32,8 +32,16 @@ interface Run {
   outDir: string;
 }
 
-/** Starts a fixture, writes its contract (after `adjust`), and runs the CLI with `--contract` plus `args(outDir)`. */
-async function scan(adjust: (contract: ReturnType<typeof capacityFixtureContract>) => unknown, args: (outDir: string) => string[], databaseUrl?: string): Promise<Run> {
+/**
+ * Starts a fixture, writes its contract (after `adjust`), and runs the CLI with `--contract` plus
+ * `args(outDir)`. `during` is called once the child is started, for a case that acts while it runs.
+ */
+async function scan(
+  adjust: (contract: ReturnType<typeof capacityFixtureContract>) => unknown,
+  args: (outDir: string) => string[],
+  databaseUrl?: string,
+  during?: (fixture: CapacityFixture, outDir: string) => void,
+): Promise<Run> {
   const fixture = await startCapacityFixture();
   fixtures.push(fixture);
   const dir = mkdtempSync(join(tmpdir(), "harvey-capacity-cli-"));
@@ -55,7 +63,17 @@ async function scan(adjust: (contract: ReturnType<typeof capacityFixtureContract
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk.toString(); });
     child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString(); });
     child.on("close", (code) => resolve({ code, stdout, stderr, fixture, outDir }));
+    during?.(fixture, outDir);
   });
+}
+
+/** A PostgreSQL ErrorResponse message: what a server sends instead of accepting a login. */
+function errorResponse(code: string, message: string): Buffer {
+  const fields = Buffer.from(`SFATAL\0VFATAL\0C${code}\0M${message}\0\0`, "utf8");
+  const header = Buffer.alloc(5);
+  header.write("E", 0);
+  header.writeInt32BE(fields.length + 4, 1);
+  return Buffer.concat([header, fields]);
 }
 
 const withPlans = (contract: ReturnType<typeof capacityFixtureContract>): void => {
@@ -177,6 +195,62 @@ describe("capacity-scan CLI", () => {
         expect(outputs.filter((text) => text.includes(piece)), `"${piece}" of the password`).toEqual([]);
       }
     }
+  });
+
+  // 288-S1-1. A server's error text is whatever the server chooses to send, and a driver's can quote
+  // what it was given, so neither is printed or written: the record keeps a code, and only when the
+  // code has the shape of one. The listener here answers the login with an error, as a server does
+  // for a wrong password.
+  it.each([
+    ["a code and its own text", "28P01", `password authentication failed, made-up-server-text-51 ${MADE_UP_PASSWORD}`, "TRIED: connecting with HARVEY_CAPACITY_DB_URL failed (28P01)."],
+    ["its own text where the code belongs", "made-up-server-text-51", "made-up-server-text-51", "TRIED: connecting with HARVEY_CAPACITY_DB_URL failed (no error code)."],
+  ])("keeps only a well-formed code when the database server answers the login with %s", async (_label, serverCode, serverText, provenance) => {
+    const listener = createServer((socket) => {
+      socket.on("error", () => undefined);
+      socket.once("data", () => socket.end(errorResponse(serverCode, serverText)));
+    });
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const { port } = listener.address() as AddressInfo;
+    try {
+      const { code, stdout, stderr, outDir } = await scan(
+        (contract) => {
+          withPlans(contract);
+          Object.assign(contract.evidence.plans as object, { database: { host: "127.0.0.1", port, name: "app" } });
+        },
+        (out) => ["--out", out],
+        `postgresql://made_up_role:${MADE_UP_PASSWORD}@127.0.0.1:${port}/app`,
+      );
+
+      expect(code).toBe(0);
+      expect((JSON.parse(stdout) as Summary).notAssessed).toMatchObject([{ subject: "query plans", reason: "The database could not be reached, so no query plan was collected.", provenance }]);
+      const outputs = [stdout, stderr, ...readNamesSafe(outDir).map((name) => readFileSync(join(outDir, name), "utf8"))];
+      expect(outputs).toHaveLength(8);
+      for (const piece of ["made-up-server-text-51", "authentication failed", MADE_UP_PASSWORD]) {
+        expect(outputs.filter((text) => text.includes(piece)), piece).toEqual([]);
+      }
+    } finally {
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+    }
+  });
+
+  // 288-S1-1. The connection string is in scope from the moment the run starts, so a failure Harvey
+  // did not write prints its name and code and never its text. The failure here is the writer's
+  // mkdir (EEXIST, whose text quotes a path): the output directory is swapped for a file once the
+  // load is under way.
+  it("prints a name and a code, not the error's text, for a failure after the run started that is not Harvey's own", async () => {
+    let swap: ReturnType<typeof setInterval> | undefined;
+    const { code, stdout, stderr, fixture } = await scan(() => undefined, (out) => ["--out", out], undefined, (running, outDir) => {
+      swap = setInterval(() => {
+        if (running.oracle().load.total === 0) return;
+        clearInterval(swap);
+        rmSync(outDir, { recursive: true });
+        writeFileSync(outDir, "");
+      }, 1);
+    });
+    clearInterval(swap);
+
+    expect(fixture.oracle().load.total).toBe(16);
+    expect({ code, stdout, stderr }).toEqual({ code: 1, stdout: "", stderr: "capacity scan failed after it started: Error (EEXIST)\n" });
   });
 
   it("refuses an output directory that already holds something, before any request", async () => {
