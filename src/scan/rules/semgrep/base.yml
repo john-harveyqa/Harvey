@@ -796,7 +796,11 @@ rules:
       baseUrl path), an import written through a path alias (`~/utils/path`) when none of the files
       of the scan whose path ends that way sits in the importing file's own project (the directory
       above the one the alias maps to, `apps/erp` for `apps/erp/app/utils/path.ts`; that project's
-      own module is then outside the scan) or when those files do
+      own module is then outside the scan; NOT covered, GitLab #2094: with an alias mapped to the
+      app root itself, `@/*` to `./*` in a monorepo, the directory above is the apps folder, so a
+      sibling app's builder still counts, and an importing app's own module that re-exports the
+      builder rather than declaring it is not a candidate, so another file's builder can decide; in
+      both cases the redirect can be cleared by reading another app's file) or when those files do
       not all agree (each one that
       holds the builder must give it such a head; one whose object has no such key, or a string
       there, is not the imported module), a builder object or head object written through after

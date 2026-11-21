@@ -140,7 +140,8 @@ export function crossFileMutatedGuardLists(files: readonly GuardListSource[]): M
 // file whose object lacks the key, or holds a non-callable literal there, is not a candidate: carbon's four
 // apps each export a `path`), a builder or head object some file writes through (GitLab #1891), a chain
 // whose reading runs out of PREFIX_STEP_BUDGET (MR !287, 287-S1-1), and a head that is not literal
-// (`${target}/x`, `/${id}`).
+// (`${target}/x`, `/${id}`). Still read although they should not be (GitLab #2094): another app's builder
+// when the alias maps to the app root (`@/*` to `./*`), and when the importer's own module re-exports.
 
 /** How a builder's output begins: a path-absolute reference, or a query or fragment of the current page. */
 type HeadClass = "path" | "local";
