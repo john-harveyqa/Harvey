@@ -56,8 +56,10 @@ function specifierNames(specifier: string, importer: string, exporter: string): 
     return resolved === target || `${resolved}/index` === target;
   }
   // An alias (`@/lib/types`, `~/lib/types`, a baseUrl-relative path) is not resolvable without the
-  // project's tsconfig, so it counts when its tail names the exporter's path. A bare package name that
-  // happens to end the same way is a precision cost only: the rule still has to fire on the scratch copy.
+  // project's tsconfig, so it counts when its tail names the exporter's path. For the guard-list reader a
+  // bare package name that happens to end the same way is a precision cost only: the rule still has to fire
+  // on the scratch copy. For the builder reader a wrong match clears a finding, so it narrows this match
+  // (PathBuilderResolver.reachable, GitLab #1891).
   const tail = stripExtension(normalizeSegments(specifier.replace(/^[@~]\//, "")));
   return tail !== "" && (target === tail || target.endsWith(`/${tail}`) || `${tail}/index` === target || target.endsWith(`/${tail}/index`));
 }
@@ -130,9 +132,12 @@ export function crossFileMutatedGuardLists(files: readonly GuardListSource[]): M
 // another builder this reader resolves. A function is a builder only when EVERY return has such a head.
 // Not read, so the redirect stays reported: a computed key (`path.to[k]`), an object holding a spread, a
 // getter, a re-export through a barrel file or `export { NAME }`, a default export, `require`, a builder
-// module outside the scan or over the size cap, an import whose path alias names several files of the
-// scan that disagree (a file whose object lacks the key, or holds a non-callable literal there, is not a
-// candidate: carbon's four apps each export a `path`), and a head that is not literal (`${target}/x`, `/${id}`).
+// module outside the scan or over the size cap (GitLab #1891: a bare module name, a relative path above
+// the scan root, an import that could name a file skipped for size, and an alias none of whose files sits
+// in the importer's project), an import whose path alias names several files of the scan that disagree (a
+// file whose object lacks the key, or holds a non-callable literal there, is not a candidate: carbon's four
+// apps each export a `path`), a builder or head object some file writes through (GitLab #1891), and a head
+// that is not literal (`${target}/x`, `/${id}`).
 
 /** How a builder's output begins: a path-absolute reference, or a query or fragment of the current page. */
 type HeadClass = "path" | "local";
@@ -154,14 +159,77 @@ interface ModuleIndex {
   exported: Set<string>;
   imports: Map<string, { specifier: string; name: string }>;
   namespaces: Map<string, string>;
+  /** Names this module writes through (`name.a = ...`, `delete name.a`, `Object.assign(name, ...)`), aliases included. */
+  mutated: Set<string>;
 }
 
 const hasExport = (node: ts.Node): boolean =>
   ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword);
 
+// GitLab #1891: a builder object or head object written through after its declaration may no longer hold
+// what its literal says (`cfg.base = next`, `path.to.a = (t) => t`), so a chain rooted at it is not read.
+const MUTATING_CALLS = new Set(["Object.assign", "Object.defineProperty", "Object.defineProperties", "Object.setPrototypeOf", "Reflect.set", "Reflect.defineProperty", "Reflect.deleteProperty", "Reflect.setPrototypeOf"]);
+
+function rootOf(node: ts.Expression): string | undefined {
+  let current = unwrap(node);
+  while (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current)) current = unwrap(current.expression);
+  return ts.isIdentifier(current) ? current.text : undefined;
+}
+
+/**
+ * Every name the file writes through, anywhere in it (nested functions included), and every name such a
+ * written name aliases: `const to = path.to; to.a = x` writes through `path`. An alias is followed only when
+ * it is a plain chain; a builder handed to a function, or held by another object, is not followed.
+ */
+function mutatedRoots(sourceFile: ts.SourceFile): Set<string> {
+  const roots = new Set<string>();
+  const aliases = new Map<string, Set<string>>();
+  const writeTarget = (node: ts.Expression): void => {
+    const target = unwrap(node);
+    if (ts.isArrayLiteralExpression(target)) for (const element of target.elements) writeTarget(ts.isSpreadElement(element) ? element.expression : element);
+    else if (ts.isObjectLiteralExpression(target)) {
+      for (const property of target.properties) {
+        if (ts.isPropertyAssignment(property)) writeTarget(property.initializer);
+        else if (ts.isSpreadAssignment(property)) writeTarget(property.expression);
+      }
+    } else if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.EqualsToken) writeTarget(target.left);
+    else if (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) {
+      const root = rootOf(target);
+      if (root) roots.add(root);
+    }
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) writeTarget(node.left);
+    else if (ts.isDeleteExpression(node)) writeTarget(node.expression);
+    else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) writeTarget(node.operand);
+    else if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) writeTarget(node.initializer);
+    else if (ts.isCallExpression(node)) {
+      const callee = chainOf(node.expression)?.join(".");
+      const root = callee && MUTATING_CALLS.has(callee) && node.arguments[0] ? rootOf(node.arguments[0]) : undefined;
+      if (root) roots.add(root);
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const aliased = chainOf(node.initializer)?.[0];
+      if (aliased) aliases.set(node.name.text, (aliases.get(node.name.text) ?? new Set()).add(aliased));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  for (const pending = [...roots]; pending.length > 0;) {
+    for (const aliased of aliases.get(pending.pop()!) ?? []) {
+      if (!roots.has(aliased)) {
+        roots.add(aliased);
+        pending.push(aliased);
+      }
+    }
+  }
+  return roots;
+}
+
 function indexModule(path: string, text: string): ModuleIndex {
-  const index: ModuleIndex = { path, consts: new Map(), functions: new Map(), exported: new Set(), imports: new Map(), namespaces: new Map() };
-  for (const statement of parseFresh(path, text).statements) {
+  const sourceFile = parseFresh(path, text);
+  const index: ModuleIndex = { path, consts: new Map(), functions: new Map(), exported: new Set(), imports: new Map(), namespaces: new Map(), mutated: mutatedRoots(sourceFile) };
+  for (const statement of sourceFile.statements) {
     if (ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.Const) !== 0) {
       for (const declaration of statement.declarationList.declarations) {
         if (!ts.isIdentifier(declaration.name) || !declaration.initializer) continue;
@@ -220,13 +288,44 @@ function boundNames(node: ts.Node): Set<string> {
   return names;
 }
 
+// GitLab #1891: for the builder reader a wrong module match CLEARS a finding, so the shared tail match is
+// narrowed here. Only a relative specifier and a `~/` or `@/` alias are resolved; a bare name (`utils/path`,
+// `@scope/pkg`) may be a package outside the scan and is not read.
+const BUILDER_ALIAS = /^[@~]\//;
+
+/** Whether a relative specifier climbs above the scan root, where the module it names is outside the scan. */
+function climbsAboveRoot(importer: string, specifier: string): boolean {
+  let depth = 0;
+  for (const segment of `${dirnameOf(importer)}/${specifier}`.split("/")) {
+    if (segment === "..") depth -= 1;
+    else if (segment !== "" && segment !== ".") depth += 1;
+    if (depth < 0) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether `importer` can sit in the project whose alias maps onto `exporter`. The alias names a directory R
+ * (the exporter's path with the alias's tail removed: `apps/erp/app` for `~/utils/path`); an importer outside
+ * R's parent (`apps/erp`) is in another project, whose own aliased module is not in the scan.
+ */
+function aliasReaches(importer: string, specifier: string, exporter: string): boolean {
+  const tail = stripExtension(normalizeSegments(specifier.replace(BUILDER_ALIAS, "")));
+  const target = stripExtension(exporter);
+  const base = [tail, `${tail}/index`].map((name) => target === name ? "" : target.endsWith(`/${name}`) ? target.slice(0, -name.length - 1) : undefined).find((root) => root !== undefined);
+  if (base === undefined) return false;
+  const project = dirnameOf(base);
+  return project === "" || importer.startsWith(`${project}/`);
+}
+
 class PathBuilderResolver {
   private readonly modules = new Map<string, ModuleIndex | undefined>();
   private readonly memo = new Map<string, Resolution>();
   private readonly active = new Set<string>();
   private readonly exporterMemo = new Map<string, ModuleIndex[]>();
+  private readonly mutationMemo = new Map<string, boolean>();
 
-  constructor(private readonly files: ReadonlyMap<string, string>) {}
+  constructor(private readonly files: ReadonlyMap<string, string>, private readonly skipped: readonly string[] = []) {}
 
   module(path: string): ModuleIndex | undefined {
     if (!this.modules.has(path)) {
@@ -253,6 +352,49 @@ class PathBuilderResolver {
     return out;
   }
 
+  /**
+   * GitLab #1891: the exporters, or none (unresolved) when the module the specifier names may be one the scan
+   * did not read: a bare name, a relative path above the scan root, a file of the scan skipped for its size
+   * that the specifier could name, or an export another file writes through.
+   */
+  private reachable(importer: string, specifier: string, name: string): ModuleIndex[] {
+    const relative = specifier.startsWith(".");
+    if (relative ? climbsAboveRoot(importer, specifier) : !BUILDER_ALIAS.test(specifier)) return [];
+    if (this.skipped.some((path) => specifierNames(specifier, importer, path))) return [];
+    const out = this.exporters(importer, specifier, name);
+    return out.some((target) => this.mutatedElsewhere(target.path, name)) ? [] : out;
+  }
+
+  /** Whether a file other than `exporter` imports `name` from it and writes through it. */
+  private mutatedElsewhere(exporter: string, name: string): boolean {
+    const key = `${exporter}\0${name}`;
+    const known = this.mutationMemo.get(key);
+    if (known !== undefined) return known;
+    const imports = new RegExp(`\\bimport\\b[^;]*?(?:\\b${escapeRegExp(name)}\\b|\\*\\s*as\\b)`);
+    let verdict = false;
+    for (const [path, text] of this.files) {
+      if (path === exporter || !imports.test(text)) continue;
+      const index = this.module(path);
+      if (!index || index.mutated.size === 0) continue;
+      const named = [...index.imports].some(([local, imported]) => imported.name === name && index.mutated.has(local) && specifierNames(imported.specifier, path, exporter));
+      if (named || [...index.namespaces].some(([local, specifier]) => index.mutated.has(local) && specifierNames(specifier, path, exporter))) {
+        verdict = true;
+        break;
+      }
+    }
+    this.mutationMemo.set(key, verdict);
+    return verdict;
+  }
+
+  /** The verdict through an import: every module it can name, with an alias also needing one in the importer's project. */
+  private imported(mod: ModuleIndex, specifier: string, name: string, members: readonly string[], call: boolean, depth: number): Resolution {
+    const targets = this.reachable(mod.path, specifier, name);
+    const verdicts = targets.map((target) => this.chain(target, name, members, call, depth + 1));
+    const present = targets.filter((_, index) => verdicts[index] !== "absent");
+    if (!specifier.startsWith(".") && present.length > 0 && !present.some((target) => aliasReaches(mod.path, specifier, target.path))) return undefined;
+    return this.candidates(verdicts);
+  }
+
   /** The head class of `root.members...`, called when `call`, as module `mod` sees it. Undefined when unresolved. */
   chain(mod: ModuleIndex, root: string, members: readonly string[], call: boolean, depth = 0): Resolution {
     const key = `${mod.path}\0${root}\0${members.join(".")}\0${call}`;
@@ -270,13 +412,14 @@ class PathBuilderResolver {
   }
 
   private resolveChain(mod: ModuleIndex, root: string, members: readonly string[], call: boolean, depth: number): Resolution {
+    if (mod.mutated.has(root)) return undefined;
     const namespace = mod.namespaces.get(root);
     if (namespace !== undefined) {
       const [name, ...rest] = members;
-      return name === undefined ? undefined : this.candidates(this.exporters(mod.path, namespace, name).map((target) => this.chain(target, name, rest, call, depth + 1)));
+      return name === undefined ? undefined : this.imported(mod, namespace, name, rest, call, depth);
     }
     const imported = mod.imports.get(root);
-    if (imported) return this.candidates(this.exporters(mod.path, imported.specifier, imported.name).map((target) => this.chain(target, imported.name, members, call, depth + 1)));
+    if (imported) return this.imported(mod, imported.specifier, imported.name, members, call, depth);
     const fn = mod.functions.get(root);
     if (fn) return members.length === 0 && call ? this.functionHead(mod, fn, depth) : undefined;
     const init = mod.consts.get(root);
@@ -397,9 +540,11 @@ class PathBuilderResolver {
  * `value:path.to.list`) mapped to whether it is a builder that resolves to a same-origin head. Only a
  * chain rooted at an import can be true, and never one rooted at an imported name the file rebinds
  * anywhere (a parameter or local of the same name would make the chain mean something else there).
+ * `skipped` names the files of the scan that were not read (over the size cap): an import that could name
+ * one of them is unresolved.
  */
-export function crossFilePathBuilders(files: readonly GuardListSource[], importers: readonly string[]): Map<string, Map<string, boolean>> {
-  const resolver = new PathBuilderResolver(new Map(files.map((file) => [file.path, file.text])));
+export function crossFilePathBuilders(files: readonly GuardListSource[], importers: readonly string[], skipped: readonly string[] = []): Map<string, Map<string, boolean>> {
+  const resolver = new PathBuilderResolver(new Map(files.map((file) => [file.path, file.text])), skipped);
   const out = new Map<string, Map<string, boolean>>();
   for (const importer of importers) {
     const text = files.find((file) => file.path === importer)?.text;

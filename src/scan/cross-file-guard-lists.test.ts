@@ -165,6 +165,64 @@ describe("crossFilePathBuilders (GitLab #1746)", () => {
     expect(verdict(erp, rebound, "call:path.to.a")).toBe(false);
   });
 
+  // GitLab #1891: a wrong module match clears a finding here, so every case below must stay unresolved.
+  describe("modules the scan may not have read (GitLab #1891)", () => {
+    const ERP = "export const path = { to: { a: (id: string) => `/x/${id}` } };\n";
+    const at = (files: GuardListSource[], importer: string, chain = "call:path.to.a", skipped: string[] = []): boolean | undefined =>
+      crossFilePathBuilders(files, [importer], skipped).get(importer)?.get(chain);
+    const use = (specifier: string): string => `import { path } from "${specifier}";\nexport const go = (v: string) => path.to.a(v);\n`;
+
+    it("does not read a bare module name whose tail matches a file of the scan", () => {
+      const files = [{ path: "vendor/redirect-links.ts", text: ERP }, { path: "app/go.ts", text: use("redirect-links") }];
+      expect(at(files, "app/go.ts")).toBe(false);
+      expect(at([files[0]!, { path: "app/go.ts", text: use("@acme/redirect-links") }], "app/go.ts")).toBe(false);
+      // The same module named through a `~/` alias or a relative path is read.
+      expect(at([files[0]!, { path: "app/go.ts", text: use("~/vendor/redirect-links") }], "app/go.ts")).toBe(true);
+      expect(at([files[0]!, { path: "app/go.ts", text: use("../vendor/redirect-links") }], "app/go.ts")).toBe(true);
+    });
+
+    it("does not read an alias whose only matching module sits in another project", () => {
+      const erp = { path: "apps/erp/app/utils/path.ts", text: ERP };
+      expect(at([erp, { path: "apps/academy/app/routes/go.ts", text: use("~/utils/path") }], "apps/academy/app/routes/go.ts")).toBe(false);
+      expect(at([erp, { path: "apps/erp/app/routes/go.ts", text: use("~/utils/path") }], "apps/erp/app/routes/go.ts")).toBe(true);
+      // An importer at its project's root, beside the aliased directory (`@/` onto `src/`), is in that project.
+      expect(at([{ path: "src/lib/path.ts", text: ERP }, { path: "middleware.ts", text: use("@/lib/path") }], "middleware.ts")).toBe(true);
+    });
+
+    it("does not read an import that could name a file skipped for its size", () => {
+      const files = [{ path: "apps/erp/app/utils/path.ts", text: ERP }, { path: "apps/erp/app/routes/go.ts", text: use("~/utils/path") }];
+      expect(at(files, "apps/erp/app/routes/go.ts", "call:path.to.a", ["apps/mes/app/utils/path.ts"])).toBe(false);
+      expect(at(files, "apps/erp/app/routes/go.ts", "call:path.to.a", ["apps/erp/app/utils/other.ts"])).toBe(true);
+    });
+
+    it("does not read a relative import that climbs above the scan root", () => {
+      const files = [{ path: "utils/path.ts", text: ERP }, { path: "app/go.ts", text: use("../../utils/path") }];
+      expect(at(files, "app/go.ts")).toBe(false);
+      expect(at([files[0]!, { path: "app/go.ts", text: use("../utils/path") }], "app/go.ts")).toBe(true);
+    });
+
+    it.each([
+      ["a head object member reassigned in its module", 'export const cfg = { base: "/x" };\nexport const path = { to: { a: (id: string) => `${cfg.base}/${id}` } };\nexport function setBase(b: string) { cfg.base = b; }\n'],
+      ["a builder member reassigned in its module", "export const path = { to: { a: (id: string) => `/x/${id}` } };\npath.to.a = (t: string) => t;\n"],
+      ["a builder written through an alias of its object", "export const path = { to: { a: (id: string) => `/x/${id}` } };\nconst to = path.to;\nto[\"a\"] = (t: string) => t;\n"],
+      ["a builder object handed to Object.assign", "export const path = { to: { a: (id: string) => `/x/${id}` } };\nObject.assign(path.to, { a: (t: string) => t });\n"],
+      ["a builder member deleted", "export const path = { to: { a: (id: string) => `/x/${id}` } };\ndelete (path.to as { a?: unknown }).a;\n"],
+    ])("does not read %s", (_label, builders) => {
+      expect(at([{ path: "app/utils/path.ts", text: builders }, { path: "app/routes/new.ts", text: use("../utils/path") }], "app/routes/new.ts")).toBe(false);
+    });
+
+    it("does not read a builder the importing file, or a third file, writes through", () => {
+      const builders = { path: "app/utils/path.ts", text: ERP };
+      const own = 'import { path } from "../utils/path";\npath.to.a = (t: string) => t;\nexport const go = (v: string) => path.to.a(v);\n';
+      expect(at([builders, { path: "app/routes/new.ts", text: own }], "app/routes/new.ts")).toBe(false);
+      const third = { path: "app/boot.ts", text: 'import * as paths from "./utils/path";\nexport function boot(t: string) { paths.path.to.a = () => t; }\n' };
+      expect(at([builders, third, { path: "app/routes/new.ts", text: use("../utils/path") }], "app/routes/new.ts")).toBe(false);
+      // A third file that only reads the builder, or writes through an unrelated object, changes nothing.
+      const reader = { path: "app/boot.ts", text: 'import { path } from "./utils/path";\nconst state = { last: "" };\nexport function boot(v: string) { state.last = path.to.a(v); }\n' };
+      expect(at([builders, reader, { path: "app/routes/new.ts", text: use("../utils/path") }], "app/routes/new.ts")).toBe(true);
+    });
+  });
+
   it("records every chain, so a caller pooling files can see one that is not a builder", () => {
     const verdicts = crossFilePathBuilders([
       { path: "app/utils/path.ts", text: "export const path = { to: { a: (id: string) => `/x/${id}` } };" },

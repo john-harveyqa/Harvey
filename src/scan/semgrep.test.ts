@@ -2867,6 +2867,35 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
     runCrossFilePathBuilderPass(dir, { results: [row(dir, "erp/routes/a.ts", 2), row(dir, "erp/routes/b.ts", 2), row(dir, "mes/routes/c.ts", 2)] });
     expect(runs).toEqual([["erp/routes/a.ts", "erp/routes/b.ts"], ["mes/routes/c.ts"]]);
   }));
+
+  // GitLab #1891: a file whose chains are all unread has nothing to gain from the re-run, and a re-run that
+  // differs from the directory scan would clear its rows. Its chain agrees with use.ts's verdicts, so only the
+  // early skip keeps it out of use.ts's pool.
+  it("never re-runs a file none of whose chains is a same-origin builder, even one that would pool cleanly", () => tree({
+    "paths.ts": BUILDERS,
+    "use.ts": USE,
+    "other.ts": 'import { path } from "./paths";\nexport const go = (v: string) => path.to.b(v);\n',
+  }, (dir) => {
+    const runs: string[][] = [];
+    semgrepMock.handler = (args) => {
+      runs.push(args.filter((arg) => arg.endsWith(".ts")).map((file) => relative(dir, file)));
+      return JSON.stringify({ results: [] });
+    };
+    const pass = runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2), row(dir, "other.ts", 2)] });
+    expect(runs).toEqual([["use.ts"]]);
+    expect(pass.cleared?.map((r) => relative(dir, r.path))).toEqual(["use.ts"]);
+  }));
+
+  // GitLab #1891: the builder module is over the 1 MB read cap, so the import that names it is unresolved even
+  // though another file of the scan, in the same project, ends the same way and holds a same-origin builder.
+  it("leaves an import unresolved when a file it could name was skipped for its size", () => tree({
+    "apps/erp/app/utils/path.ts": `${BUILDERS}// ${"x".repeat(1_000_001)}\n`,
+    "apps/erp/app/lib/utils/path.ts": BUILDERS,
+    "apps/erp/app/routes/use.ts": 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.a(v);\n',
+  }, (dir) => {
+    semgrepMock.handler = () => { throw new Error("semgrep must not run"); };
+    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "apps/erp/app/routes/use.ts", 2)] })).toEqual({ results: [], scanned: [] });
+  }));
 });
 
 // #1077: MEASURED 2026-07-25 (semgrep 1.164.0) — a file with a syntax error still appears in

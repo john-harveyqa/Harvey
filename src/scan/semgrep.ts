@@ -2291,15 +2291,21 @@ const GUARD_LIST_RULE = "harvey-jsx-prop-allowlist-admits-type";
 const CROSS_FILE_MUTATION_MARKER = "__harvey_cross_file_mutation__";
 const CROSS_FILE_SOURCE_BYTES = 1_000_000;
 
-function crossFileSources(dir: string): GuardListSource[] {
+/** The scan's source files; a file over the size cap or unreadable is named in `skipped` when one is passed. */
+function crossFileSources(dir: string, skipped?: string[]): GuardListSource[] {
   const sources: GuardListSource[] = [];
   for (const file of analysableFiles(dir)) {
+    const path = relative(dir, file).split(sep).join("/");
     const stats = statSafe(file);
-    if (!stats?.isFile() || stats.size > CROSS_FILE_SOURCE_BYTES) continue;
-    try {
-      sources.push({ path: relative(dir, file).split(sep).join("/"), text: readFileSync(file, "utf8") });
-    } catch {
+    if (!stats?.isFile()) continue;
+    if (stats.size > CROSS_FILE_SOURCE_BYTES) {
+      skipped?.push(path);
       continue;
+    }
+    try {
+      sources.push({ path, text: readFileSync(file, "utf8") });
+    } catch {
+      skipped?.push(path);
     }
   }
   return sources;
@@ -2395,7 +2401,9 @@ export function runCrossFilePathBuilderPass(dir: string, output: SemgrepOutput):
   const reported = (output.results ?? []).filter((result) => result.check_id.endsWith(OPEN_REDIRECT_RULE));
   if (reported.length === 0) return { results: [], scanned: [] };
   const importers = [...new Set(reported.map((result) => relativePath(result.path)))];
-  const pools = poolBuilderFiles(crossFilePathBuilders(crossFileSources(dir), importers));
+  const skipped: string[] = [];
+  const sources = crossFileSources(dir, skipped);
+  const pools = poolBuilderFiles(crossFilePathBuilders(sources, importers, skipped));
   if (pools.length === 0) return { results: [], scanned: [] };
   const document = parseYaml(readFileSync(join(CUSTOM_RULES, "base.yml"), "utf8"), { maxAliasCount: -1 }) as { rules: Record<string, unknown>[] };
   const rule = document.rules.find((candidate) => candidate.id === OPEN_REDIRECT_RULE)!;
