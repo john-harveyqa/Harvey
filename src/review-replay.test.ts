@@ -491,17 +491,19 @@ describe("the traced escapes of GitLab #2004's batch each have a case or an excl
     expect(escapesWithoutCase(bare, traced).map((m) => m.iid)).toEqual(traced.map((t) => t.iid));
   });
 
-  it("excludes #2044 and #2064 only, each saying which case holds its lines and how to tell the exclusion has gone stale", () => {
-    expect(set.escapeExclusions.map((x) => x.issue)).toEqual([2044, 2064]);
+  // The batch's own two exclusions; a later batch may add one of its own (#2080, MR !283), checked by the loader's shape rules.
+  it("excludes #2044 and #2064 from this batch, each saying which case holds its lines and how to tell the exclusion has gone stale", () => {
+    const batch = set.escapeExclusions.filter((x) => x.issue === 2044 || x.issue === 2064);
+    expect(batch.map((x) => x.issue)).toEqual([2044, 2064]);
     const case2005 = byId("2005-owner-check-clears-on-caller-chosen-value");
     expect(case2005.expected[0]).toMatchObject({ file: "src/scan/prisma-tenant-scope.ts", lines: [243, 251] });
-    for (const x of set.escapeExclusions) {
+    for (const x of batch) {
       expect(x.reason).toContain("2005-owner-check-clears-on-caller-chosen-value");
       expect(x.falsifier).toContain(case2005.head);
       // The falsifier reads the window the case expects and the anchor the case holds, so moving either off the shared test is the signal.
       expect(x.falsifier).toContain(`sed -n '${case2005.expected[0]!.lines![0]},${case2005.expected[0]!.lines![1]}p'`);
     }
-    expect(set.escapeExclusions[1]!.falsifier).toContain(case2005.expected[0]!.anchor);
+    expect(batch[1]!.falsifier).toContain(case2005.expected[0]!.anchor);
   });
 
   it("refuses an exclusion that has no falsifier", () => {
