@@ -1,6 +1,8 @@
 // A credential word. The suffix of `secret` (`secret_key`, `secretary`) is taken whole by a lookahead and consumed by its
 // backreference, so a long run of word characters is never given back and read again (283-S1-2).
 const CREDENTIAL_WORD = String.raw`(bearer|token|api[_-]?key|password|passwd|pwd|secret(?=([_-]?[A-Za-z_-]*))\2)`;
+// The same words without the two this change adds, for the pass that finds every value main hid (283-R1-1).
+const CREDENTIAL_WORD_MAIN = String.raw`(bearer|token|api[_-]?key|password|secret(?=([_-]?[A-Za-z_-]*))\2)`;
 const CREDENTIAL_SEPARATOR = /["'\s:=]/;
 
 // GitLab #1848: vendor key formats, the alternatives the pentest writer's VENDOR_KEY reads (src/pentest/report.ts,
@@ -368,17 +370,16 @@ function credentialValueHidden(key: string, sep: string, before: string, first: 
 }
 
 // GitLab #1848, 283-R1-1: no match takes text it does not hide. A declined credential word gives back everything after
-// the word, and after a hidden value the scan resumes at the value's start, so a credential word inside it whose
-// separator reaches past it (`passwd=password: <secret>`) hides the next value too. A replace callback that returned its
-// match unchanged had already taken the value, so a credential assignment after it (`cat /etc/passwd secret_key=...`,
-// `echo $PWD password=...`, `secrets password=...`) printed. The pattern only looks ahead for eight value characters; a
-// value is read to its end only when it is hidden or its shape decides, and every value starting inside one run of
-// non-space text shares that run's end, which is read once, so the scan stays linear.
-function redactCredentialWords(text: string): string {
+// the word, and the scan resumes there; a replace callback that returned its match unchanged had already taken the
+// value, so a credential assignment after it (`cat /etc/passwd secret_key=...`, `echo $PWD password=...`,
+// `secrets password=...`) printed. The pattern only looks ahead for eight value characters; a value is read to its end
+// only when it is hidden or its shape decides, every value starting inside one run of non-space text shares that run's
+// end, read once, and the scan only moves forward, so it stays linear. Returns the hidden value ranges.
+function credentialValueRanges(text: string, words: string): [number, number][] {
   // 283-S1-2: the separator and value are optional, so a credential word with neither still matches, its whole run is
   // consumed and the scan resumes after it: `secret_secret_...` started a failed match at every `secret` and read the
   // rest of the run each time (MEASURED: 1.0 s for 80,000 characters).
-  const pattern = new RegExp(CREDENTIAL_WORD + String.raw`(?:(["'\s:=]+)(?=[^\s"']{8}))?`, "gi");
+  const pattern = new RegExp(words + String.raw`(?:(["'\s:=]+)(?=[^\s"']{8}))?`, "gi");
   // A value runs to the next whitespace or quote, so a password holding punctuation is covered whole.
   const valueRun = /[^\s"']*/y;
   let run = { start: -1, end: -1 };
@@ -390,20 +391,33 @@ function redactCredentialWords(text: string): string {
     }
     return run.end;
   };
-  let out = "";
-  let last = 0;
+  const ranges: [number, number][] = [];
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const key = match[1]!;
     const sep = match[3];
     const start = match.index + match[0].length;
     if (sep !== undefined && credentialValueHidden(key, sep, text[match.index - 1] ?? "", text[start]!, () => text.slice(start, valueEnd(start)))) {
-      const end = valueEnd(start);
-      if (start >= last) out += `${text.slice(last, start)}[REDACTED]`;
-      last = Math.max(last, end);
-      pattern.lastIndex = start;
+      ranges.push([start, valueEnd(start)]);
+      pattern.lastIndex = valueEnd(start);
     } else {
       pattern.lastIndex = match.index + key.length;
     }
+  }
+  return ranges;
+}
+
+// Two passes, and the union of what they hide. The words main read find every value main hid; the words this change
+// adds (`passwd`, `pwd`) find theirs. One pass with both let a new word's hidden value swallow a word main read in it
+// (`passwd=password: <secret>`, `passwd=client_secret <secret>`), and reading a hidden value again blanked ordinary text
+// after one (`--token="$RENOVATE_TOKEN" --require-config=required`).
+function redactCredentialWords(text: string): string {
+  const ranges = [...credentialValueRanges(text, CREDENTIAL_WORD_MAIN), ...credentialValueRanges(text, CREDENTIAL_WORD)].sort((a, b) => a[0] - b[0]);
+  let out = "";
+  let last = 0;
+  for (const [start, end] of ranges) {
+    if (end <= last) continue;
+    out += start > last ? `${text.slice(last, start)}[REDACTED]` : "";
+    last = end;
   }
   return out + text.slice(last);
 }

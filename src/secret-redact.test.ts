@@ -337,6 +337,12 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(redactSecrets(text)).not.toContain(secret);
   });
 
+  // A word inside a hidden value (`$RENOVATE_TOKEN`) takes nothing after the value; a single pass that read hidden values
+  // again blanked this flag (measured in .gitlab-ci.yml:306 during round 2).
+  it("keeps the flag after a hidden token value readable (283-R1-1)", () => {
+    expect(redactSecrets('renovate --token="$RENOVATE_TOKEN" --require-config=required')).toBe('renovate --token="[REDACTED]" --require-config=required');
+  });
+
   it.each([
     ["a word that ends in sk_test_", "ran task_test_runnerabcdefghij twice"],
     ["AIza inside a word", "xAIzaSyQwErTyUiOp1234567890AsDfGhJkL"],
