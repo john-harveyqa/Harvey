@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { writeCapacityArtifacts, type CapacityVerdictRow } from "./capacity-artifact.js";
-import { CapacityAdmissionError } from "./capacity-contract.js";
+import { CapacityAdmissionError, parseCapacityContract } from "./capacity-contract.js";
 import { collectCapacityEvidence, type CapacityEvidence } from "./capacity-evidence.js";
 import {
   CAPACITY_FIXTURE_PATHS,
@@ -251,6 +251,53 @@ describe("capacity evidence refusal", () => {
     await expect(collectCapacityEvidence(contract, { openSqlSession: async () => { throw new Error("unreachable"); } })).rejects.toBeInstanceOf(CapacityAdmissionError);
     // Exact, not a subset match: an observer request would show up as a key under observerRequests.
     expect(fixture.oracle()).toEqual({ load: { total: 0, maxActive: 0, byPath: {} }, observerRequests: {}, queriesByToken: {}, pool: { maxInUse: 0, maxWaiting: 0 } });
+  });
+});
+
+// 288-R1-3. The budgets are found by walking the parsed contract, not by asking the code under test
+// which budgets it knows, so a budget kind the verdict table forgets shows up here.
+const NOT_A_BUDGET = new Set(["sampleIntervalMs", "maxSamples", "port", "statementTimeoutMs"]);
+function statedBudgets(value: unknown, path: string): string[] {
+  if (typeof value === "number") return [path];
+  if (Array.isArray(value)) return value.flatMap((entry, index) => statedBudgets(entry, `${path}[${index}]`));
+  if (value === null || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, entry]) => (NOT_A_BUDGET.has(key) ? [] : statedBudgets(entry, `${path}.${key}`)));
+}
+
+describe("every budget an accepted contract states", () => {
+  it("has a row in the verdict table naming it, in both phases and for every kind of budget", async () => {
+    const fixture = await startCapacityFixture();
+    fixtures.push(fixture);
+    const contract = capacityFixtureContract(fixture.origin);
+    contract.warmup.requests = 4;
+    contract.evidence.budgets = [CAPACITY_FIXTURE_PATHS.fast, CAPACITY_FIXTURE_PATHS.orders].flatMap((path) =>
+      ["warmup", "measure"].map((phase) => ({ path, method: "GET", phase, latencyMs: { p50: 2_000, p95: 2_000, p99: 2_000 }, minThroughputPerSecond: 1, maxErrorRate: 0, maxTimeouts: 0, maxAborted: 0 })),
+    );
+    contract.evidence.targetResources = { adapter: "http-json", path: CAPACITY_FIXTURE_PATHS.process, sampleIntervalMs: 10, maxSamples: 2_000, budget: { maxRssBytes: 64 * 1024 ** 3, maxCpuUtilization: 1_000 } };
+    contract.evidence.plans = {
+      database: { host: "127.0.0.1", port: 54322, name: "postgres" },
+      statementTimeoutMs: 1_000,
+      analyzeAuthorization: "made-up-analyze-approval-31",
+      hotQueries: [{ id: "orders-by-id", sql: "select id from made_up_orders where id = 42", maxTotalCost: 20, analyze: { maxExecutionMs: 50 } }],
+    };
+
+    const evidence = await collectCapacityEvidence(contract, {
+      openSqlSession: async () => ({
+        query: async (text) => {
+          if (text === "SHOW transaction_read_only") return [{ transaction_read_only: "on" }];
+          return text.startsWith("EXPLAIN") ? [{ "QUERY PLAN": [{ Plan: { "Node Type": "Index Scan", "Total Cost": 8.3 }, "Execution Time": 0.2 }] }] : [];
+        },
+        close: async () => {},
+      }),
+    });
+
+    const stated = statedBudgets(parseCapacityContract(contract).evidence, "contract.evidence");
+    // 4 route-and-phase budgets of 7 numbers each, 2 for the target's resources, 2 for the pool, 1 golden path, 2 for the hot query.
+    expect(stated).toHaveLength(35);
+    const named = new Set(evidence.normalized.verdicts.map((row) => row.budgetSource));
+    expect(stated.filter((path) => !named.has(path))).toEqual([]);
+    // And no row names a budget the contract does not state.
+    expect([...named].filter((path) => path !== null && !stated.includes(path))).toEqual([]);
   });
 });
 

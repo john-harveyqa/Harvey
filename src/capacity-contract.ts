@@ -331,7 +331,10 @@ function admittedRoute(record: JsonRecord, path: string, routes: readonly Capaci
   return named;
 }
 
-function parseRouteBudgets(value: unknown, routes: readonly CapacityRoute[]): readonly CapacityRouteBudget[] {
+/** Requests the contract leaves each phase. `null`: only a duration cap bounds the measure phase, so its count is not known here. */
+type PhaseRequests = Readonly<Record<CapacityPhase, number | null>>;
+
+function parseRouteBudgets(value: unknown, routes: readonly CapacityRoute[], phaseRequests: PhaseRequests): readonly CapacityRouteBudget[] {
   if (!Array.isArray(value)) return contractError("contract.evidence.budgets", "must be an array");
 
   const seen = new Set<string>();
@@ -340,6 +343,12 @@ function parseRouteBudgets(value: unknown, routes: readonly CapacityRoute[]): re
     const budget = strictObject(candidate, path, ["path", "method", "phase", "latencyMs", "minThroughputPerSecond", "maxErrorRate", "maxTimeouts", "maxAborted"]);
     const route = admittedRoute(budget, path, routes);
     const phase = parsePhase(budget.phase, `${path}.phase`);
+    // A budget for a phase with no requests would be compared with nothing and appear in no verdict row,
+    // while the client believes it was checked (288-R1-3). Refused here, where the mistake is cheap.
+    if (phaseRequests[phase] === 0) {
+      const why = phase === "warmup" ? "contract.warmup.requests is 0" : "contract.warmup.requests uses all of contract.budget.maxRequests";
+      contractError(`${path}.phase`, `names ${phase}, and ${why}, so no request runs in that phase and the budget would be compared with nothing`);
+    }
     const identity = `${route.method} ${route.path} ${phase}`;
     if (seen.has(identity)) contractError(path, `duplicates the budget for ${identity}`);
     seen.add(identity);
@@ -500,10 +509,10 @@ function parsePlans(value: unknown): CapacityEvidenceTerms["plans"] {
   });
 }
 
-function parseEvidence(value: unknown, routes: readonly CapacityRoute[]): CapacityEvidenceTerms {
+function parseEvidence(value: unknown, routes: readonly CapacityRoute[], phaseRequests: PhaseRequests): CapacityEvidenceTerms {
   const evidence = strictObject(value, "contract.evidence", ["budgets", "targetResources", "pool", "queryCounts", "plans"]);
   return Object.freeze({
-    budgets: parseRouteBudgets(evidence.budgets, routes),
+    budgets: parseRouteBudgets(evidence.budgets, routes, phaseRequests),
     targetResources: parseTargetResources(evidence.targetResources),
     pool: parsePool(evidence.pool),
     queryCounts: parseQueryCounts(evidence.queryCounts, routes),
@@ -570,7 +579,7 @@ export function parseCapacityContract(input: unknown): CapacityEngagementContrac
       maxTimeouts: strictInteger(abort.maxTimeouts, "contract.abort.maxTimeouts", 1, CAPACITY_HARD_LIMITS.maxRequests),
       maxLatencyMs: strictInteger(abort.maxLatencyMs, "contract.abort.maxLatencyMs", 1, CAPACITY_HARD_LIMITS.requestTimeoutMs),
     }),
-    evidence: version === 2 ? parseEvidence(root.evidence, routes) : null,
+    evidence: version === 2 ? parseEvidence(root.evidence, routes, { warmup: warmupRequests, measure: maxRequests === null ? null : maxRequests - warmupRequests }) : null,
   });
 }
 

@@ -302,6 +302,30 @@ describe("capacity engagement contract version 2: evidence terms (GitLab #1150)"
     expect(() => parseCapacityContract(input)).toThrow(/duplicates/);
   });
 
+  // 288-R1-3: a budget that no verdict row could ever carry is refused, not accepted and then dropped.
+  it("refuses a budget for a phase the contract gives no request, naming the budget", () => {
+    const warmupBudget = [{ path: "/fast", method: "GET", phase: "warmup", ...NO_ROUTE_BUDGET, latencyMs: { p50: 1, p95: 1, p99: 1 } }];
+
+    const noWarmup = evidenceContract();
+    setPath(noWarmup, "warmup.requests", 0);
+    setPath(noWarmup, "evidence.budgets", warmupBudget);
+    expect(() => parseCapacityContract(noWarmup)).toThrow(CapacityContractError);
+    expect(() => parseCapacityContract(noWarmup)).toThrow(/^contract\.evidence\.budgets\[0\]\.phase: names warmup, and contract\.warmup\.requests is 0/);
+
+    // The same budget is accepted once the contract has a warm-up for it to be compared with.
+    setPath(noWarmup, "warmup.requests", 1);
+    expect(parseCapacityContract(noWarmup).evidence?.budgets[0]?.phase).toBe("warmup");
+
+    // The measure phase is left no request when the warm-up uses the whole request cap.
+    const allWarmup = evidenceContract();
+    setPath(allWarmup, "warmup.requests", 4);
+    expect(() => parseCapacityContract(allWarmup)).toThrow(/^contract\.evidence\.budgets\[0\]\.phase: names measure, and contract\.warmup\.requests uses all of contract\.budget\.maxRequests/);
+
+    // Under a duration cap alone the measure phase's request count is not known when the contract is read, so its budget stands.
+    setPath(allWarmup, "budget.maxRequests", null);
+    expect(parseCapacityContract(allWarmup).evidence?.budgets[0]?.phase).toBe("measure");
+  });
+
   it("refuses a hot query that asks to be executed when the contract carries no separate approval for EXPLAIN ANALYZE", () => {
     const input = evidenceContract();
     setPath(input, "evidence.plans.analyzeAuthorization", null);
