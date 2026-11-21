@@ -65,7 +65,9 @@ and leaving the site's test files out of the type-check (three builds) did not l
 site/next.config.mjs `experimental.webpackBuildWorker: true`, which runs webpack in a worker that exits first:
 745 to 770 MiB in three builds, about 430 MiB of headroom. light:site-build now prints, after the build and
 whatever its result, the limit, the sampled anon peak, the headroom and the kernel's out-of-memory kill
-count for its container, and says so when the container's own limit ended a process; the next figure
+counts for its container (`oom`, the times it reached its own limit, and `oom_kill`, the processes any
+out-of-memory killer ended), and says it was this job's own limit only when `oom` is above 0 (a kill with `oom` 0 is the
+machine as a whole running out, which a bigger job limit does not fix); the next figure
 for any owned-light job is therefore in its own log, and a job that moves here should be given the same
 readout and a measured budget before it moves.
 

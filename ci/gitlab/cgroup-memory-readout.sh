@@ -55,10 +55,19 @@ case $mode in
     status=${4:-0}
     read -r limit < "$cg/memory.max" 2>/dev/null || limit=max
     read -r peak < "$cg/memory.peak" 2>/dev/null || peak=
-    oom_kill=0
+    # memory.events keeps two separate counters, and a kill says nothing about which one moved: `oom` counts
+    # the times THIS container reached its own limit, `oom_kill` counts processes ended by ANY out-of-memory
+    # killer, the virtual machine's own included. A kill with `oom` still 0 is the machine running out, and
+    # raising this job's limit would make that worse. `oom` can also rise with no kill. Each is read and
+    # printed on its own and neither is inferred from the other; a missing line stays unknown.
+    oom=
+    oom_kill=
     while read -r key value; do
+      [[ $key == oom ]] && oom=$value
       [[ $key == oom_kill ]] && oom_kill=$value
-    done < "$cg/memory.events"
+    done < "$cg/memory.events" 2>/dev/null
+    [[ $oom =~ ^[0-9]+$ ]] || oom=
+    [[ $oom_kill =~ ^[0-9]+$ ]] || oom_kill=
     anon_peak=
     [[ -n $file && -r $file ]] && read -r anon_peak < "$file"
     mib() { printf '%s MiB' "$(( $1 / 1048576 ))"; }
@@ -71,12 +80,19 @@ case $mode in
       line+=", unreclaimable peak not sampled"
     fi
     if [[ $peak =~ ^[0-9]+$ ]]; then line+=", container peak $(mib "$peak") (since the job started, page cache included, so it can read the limit on a healthy run)"; fi
-    line+=", kernel out-of-memory kills in this container $oom_kill"
+    line+=", times this container reached its own limit (oom) ${oom:-not reported}, processes ended by an out-of-memory killer (oom_kill) ${oom_kill:-not reported}"
     printf '%s\n' "$line"
-    if (( oom_kill > 0 )); then
-      printf '%s: the kernel ended %s process(es) of this container for reaching its memory limit; the command exited %s. Raise the job'"'"'s memory limit or shrink the command'"'"'s footprint (GitLab #1872).\n' "$label" "$oom_kill" "$status"
+    if [[ -n $oom && $oom -gt 0 && -n $oom_kill && $oom_kill -gt 0 ]]; then
+      printf '%s: this job reached its own memory limit and the kernel ended %s process(es) of it; the command exited %s. Raise the job'"'"'s memory limit or shrink the command'"'"'s footprint (GitLab #1872).\n' "$label" "$oom_kill" "$status"
+    elif [[ -n $oom && $oom -gt 0 ]]; then
+      printf '%s: this job reached its own memory limit %s time(s) but no process of it was ended by an out-of-memory killer; the command exited %s.\n' "$label" "$oom" "$status"
+      [[ $status == 137 ]] && printf '%s: the command exited 137 (killed), so something other than this container'"'"'s out-of-memory killer ended it.\n' "$label"
+    elif [[ -n $oom_kill && $oom_kill -gt 0 && $oom == 0 ]]; then
+      printf '%s: an out-of-memory killer ended %s process(es) of this container but the container never reached its own limit (oom 0), so the machine as a whole ran out of memory; raising this job'"'"'s limit will not help, look at what else was running on the runner machine; the command exited %s.\n' "$label" "$oom_kill" "$status"
+    elif [[ -n $oom_kill && $oom_kill -gt 0 ]]; then
+      printf '%s: an out-of-memory killer ended %s process(es) of this container; memory.events has no oom line, so whether this container reached its own limit is not known; the command exited %s.\n' "$label" "$oom_kill" "$status"
     elif [[ $status == 137 ]]; then
-      printf '%s: the command exited 137 (killed) with no out-of-memory kill counted in this container, so the kill came from outside it (host or runner), not from this container'"'"'s own limit.\n' "$label"
+      printf '%s: the command exited 137 (killed) with no out-of-memory kill counted in this container, so it was not an out-of-memory kill of this container (a kill of the build by something else, or an out-of-memory kill the container did not count).\n' "$label"
     fi
     ;;
   *)
