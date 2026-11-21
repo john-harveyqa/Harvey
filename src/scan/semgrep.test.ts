@@ -3074,6 +3074,32 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
 
   // GitLab #1891: the builder module is over the 1 MB read cap, so the import that names it is unresolved even
   // though another file of the scan, in the same project, ends the same way and holds a same-origin builder.
+  // MR !287 round 3 (287-S1-1(c)), hostile input: many imported builder names against a large filler file. The
+  // write-through check once tested every name against every file's text (names x bytes); the identifier index
+  // makes the cost grow with the bytes once and with the names by lookup. Ten times the names may cost at most 4x
+  // plus a 250 ms floor, and twice the filler likewise, so host load scales every run alike.
+  it("checks writes through many imported builders in time that does not grow as names x bytes (287-S1-1(c))", () => {
+    const run = (names: number, megabytes: number): number => {
+      let ms = 0;
+      const ids = Array.from({ length: names }, (_, i) => `b${i}`);
+      tree({
+        "paths.ts": ids.map((id) => `export const ${id} = (t: string) => t;\n`).join(""),
+        "use.ts": `import { ${ids.join(", ")} } from "./paths";\nexport const go = (v: string) => [${ids.map((id) => `${id}(v)`).join(", ")}];\n`,
+        "filler.ts": `// ${"b".repeat(megabytes * 900_000)}\n`,
+      }, (dir) => {
+        semgrepMock.handler = () => { throw new Error("semgrep must not run: every builder returns its argument"); };
+        const started = performance.now();
+        expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] })).toEqual({ results: [], scanned: [] });
+        ms = performance.now() - started;
+      });
+      return ms;
+    };
+    const [few, many, manyLarge] = [run(50, 1), run(500, 1), run(500, 2)];
+    const shown = `${few.toFixed(0)} ms (50 names, 1 MB), ${many.toFixed(0)} ms (500, 1 MB), ${manyLarge.toFixed(0)} ms (500, 2 MB)`;
+    expect(many <= 4 * few + 250, shown).toBe(true);
+    expect(manyLarge <= 4 * many + 250, shown).toBe(true);
+  });
+
   it("leaves an import unresolved when a file it could name was skipped for its size", () => tree({
     "apps/erp/app/utils/path.ts": `${BUILDERS}// ${"x".repeat(1_000_001)}\n`,
     "apps/erp/app/lib/utils/path.ts": BUILDERS,

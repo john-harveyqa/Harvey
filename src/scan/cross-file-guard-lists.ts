@@ -161,6 +161,7 @@ const MAX_RESOLUTION_DEPTH = 12;
 // which leaves the builder unresolved and the redirect REPORTED, the conservative direction; the rule message
 // names the bound.
 const PREFIX_STEP_BUDGET = 20_000;
+const IDENTIFIER_TOKEN = /[A-Za-z_$][\w$]*/g;
 
 interface ModuleIndex {
   path: string;
@@ -399,6 +400,7 @@ class PathBuilderResolver {
   private readonly active = new Set<string>();
   private readonly exporterMemo = new Map<string, ModuleIndex[]>();
   private readonly mutationMemo = new Map<string, boolean>();
+  private tokenIndex?: Map<string, string[]>;
   private readonly activeLocals = new Set<LocalBinding>();
   private steps = 0;
   /** Set when the current query ran out of prefix steps (PREFIX_STEP_BUDGET). */
@@ -455,12 +457,13 @@ class PathBuilderResolver {
     const key = `${exporter}\0${name}`;
     const known = this.mutationMemo.get(key);
     if (known !== undefined) return known;
-    // MR !287 fix round 2 (287-S1-1(c)): a file that never spells the name has no write through it (a namespace
-    // write `ns.name.a = v` spells it too). The round-1 regex `\bimport\b[^;]*?` was quadratic on a file of
-    // `import` words with no `;`; a substring test is linear, and the parsed imports below decide.
+    // MR !287 fix rounds 2 and 3 (287-S1-1(c)): a file that never spells the name as an identifier has no write
+    // through it (a namespace write `ns.name.a = v` spells it too). Round 2 tested `text.includes(name)` on every
+    // file for every name, names x repository bytes; round 3 looks the name up in an identifier index built once.
+    // The parsed imports below decide, as before.
     let verdict = false;
-    for (const [path, text] of this.files) {
-      if (path === exporter || !text.includes(name)) continue;
+    for (const path of this.filesNaming(name)) {
+      if (path === exporter) continue;
       const index = this.module(path);
       if (!index || index.mutated.size === 0) continue;
       const named = [...index.imports].some(([local, imported]) => imported.name === name && index.mutated.has(local) && specifierNames(imported.specifier, path, exporter));
@@ -471,6 +474,21 @@ class PathBuilderResolver {
     }
     this.mutationMemo.set(key, verdict);
     return verdict;
+  }
+
+  /** Every file of the scan whose text holds `name` as an identifier token, from an index built once (287-S1-1(c)). */
+  private filesNaming(name: string): readonly string[] {
+    if (!this.tokenIndex) {
+      this.tokenIndex = new Map();
+      for (const [path, text] of this.files) {
+        for (const token of new Set(text.match(IDENTIFIER_TOKEN))) {
+          const paths = this.tokenIndex.get(token);
+          if (paths) paths.push(path);
+          else this.tokenIndex.set(token, [path]);
+        }
+      }
+    }
+    return this.tokenIndex.get(name) ?? [];
   }
 
   /** The verdict through an import: every module it can name, with an alias also needing one in the importer's project. */
