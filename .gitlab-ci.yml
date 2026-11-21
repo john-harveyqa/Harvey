@@ -105,6 +105,29 @@ default:
 .manual-controlled-compute:
   interruptible: false
 
+# GitLab #1809: the jobs that source ci/gitlab/install-mechanical-binaries.sh keep the three release
+# assets it downloads (trufflehog, osv-scanner, gitleaks) in .harvey-tools/downloads/, so a healthy run
+# does not depend on github.com. GitLab computes the key from the commits that last changed the two files
+# that hold every pinned version, URL and SHA-256 (not from their contents), so a commit that changes either
+# starts a new cache and the old one is never read. A job-level cache
+# replaces the default one, so the pnpm store is listed again here exactly as the default has it. The
+# script trusts a cached file only when its SHA-256 matches its pin, and downloads it again (retried)
+# when it does not, so a missing, truncated or tampered cache costs one download and never a failure.
+.mechanical-binaries-cache:
+  cache:
+    - key: pnpm-store
+      paths:
+        - node_modules/.cache/pnpm/
+      policy: pull-push
+    - key:
+        files:
+          - ci/gitlab/install-mechanical-binaries.sh
+          - ci/gitlab/fetch-release-asset.sh
+        prefix: mechanical-binaries
+      paths:
+        - .harvey-tools/downloads/
+      policy: pull-push
+
 ci:migration-contract:
   extends: .automatic
   tags:
@@ -193,6 +216,12 @@ light:delivery:
     - MALLOC_MMAP_THRESHOLD_=65536 ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile
     - pnpm exec playwright install-deps chromium
 
+# GitLab #1872: this job was ended by its container's own 1200m memory limit (exit 137 at Next's lint and
+# type-check step) on most runs of 2026-11-21. MEASURED in the job itself (MR !286): the step's unreclaimable
+# memory peaked at 1007 to 1161 MiB in 12 builds because Next held webpack's finished compilation in the main
+# process beside the type-check and lint workers; Node heap ceilings and a smaller type-check did not move it.
+# site/next.config.mjs now runs webpack in a worker that exits first (experimental.webpackBuildWorker), and
+# the script below prints the container's memory figures after the build whatever its result.
 light:site-build:
   extends: .automatic
   tags:
@@ -202,8 +231,14 @@ light:site-build:
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      cd site
-      pnpm run build
+      peak_file=$(mktemp)
+      ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &
+      sampler=$!
+      status=0
+      (cd site && pnpm run build) || status=$?
+      kill "$sampler" || true
+      ci/gitlab/cgroup-memory-readout.sh report light:site-build "$peak_file" "$status"
+      exit "$status"
       HARVEY_CI_SCRIPT
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
@@ -267,7 +302,9 @@ policy:disclosure-and-conditional-scans:
       HARVEY_CI_SCRIPT
 
 security:semgrep-ast:
-  extends: .manual-controlled-compute
+  extends:
+    - .manual-controlled-compute
+    - .mechanical-binaries-cache
   stage: heavy
   script:
     - |-
@@ -309,7 +346,9 @@ dependency:renovate:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'
 
 heavy:cli:
-  extends: .manual-controlled-compute
+  extends:
+    - .manual-controlled-compute
+    - .mechanical-binaries-cache
   stage: heavy
   timeout: 30m
   parallel:
@@ -337,7 +376,9 @@ heavy:cli:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
 
 heavy:calibration-and-recall:
-  extends: .manual-controlled-compute
+  extends:
+    - .manual-controlled-compute
+    - .mechanical-binaries-cache
   stage: heavy
   timeout: 30m
   script:
@@ -357,7 +398,9 @@ heavy:calibration-and-recall:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "calibration-recall"'
 
 heavy:conservation:
-  extends: .manual-controlled-compute
+  extends:
+    - .manual-controlled-compute
+    - .mechanical-binaries-cache
   stage: heavy
   timeout: 30m
   script:
@@ -383,7 +426,9 @@ heavy:conservation:
 # for heavy:cli. Whether it should block is an open operator question recorded on #1041. The seeded
 # arm removes one coverage row's own words from the rendered report and must turn the CLI red.
 heavy:render-fidelity:
-  extends: .manual-controlled-compute
+  extends:
+    - .manual-controlled-compute
+    - .mechanical-binaries-cache
   stage: heavy
   timeout: 20m
   script:
@@ -456,7 +501,9 @@ heavy:journey-runners:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
 
 heavy:dry-run-drift:
-  extends: .manual-controlled-compute
+  extends:
+    - .manual-controlled-compute
+    - .mechanical-binaries-cache
   stage: heavy
   timeout: 20m
   script:
@@ -481,7 +528,9 @@ heavy:dry-run-drift:
 # with src/cli/dry-run-advisory-snapshot.ts and regenerate. It rides the freshness schedule on main and
 # GitLab's pipeline-failure email to the schedule owner is the alert, as for schedule:freshness.
 schedule:dry-run-advisory:
-  extends: .manual-controlled-compute
+  extends:
+    - .manual-controlled-compute
+    - .mechanical-binaries-cache
   stage: campaign
   timeout: 20m
   script:
@@ -662,7 +711,9 @@ schedule:coverage-light:
 # (HARVEY_RUN_JOB=semgrep-fixture-drift). It is never in a merge-request pipeline, so it blocks no merge;
 # GitLab's pipeline-failure email to the schedule owner is the alert, as for schedule:coverage-light.
 schedule:semgrep-fixture-drift:
-  extends: .manual-controlled-compute
+  extends:
+    - .manual-controlled-compute
+    - .mechanical-binaries-cache
   stage: campaign
   needs: []
   timeout: 20m

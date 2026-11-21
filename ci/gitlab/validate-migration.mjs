@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,7 +30,18 @@ const exactScripts = new Map([
     'gate report-pdf-acceptance env HARVEY_PDF_PYTHON="$CI_PROJECT_DIR/.report-pdf-venv/bin/python" node tools/report-pdf-acceptance.mjs "$CI_PROJECT_DIR/.report-pdf-acceptance"',
     "gates_verdict pg-controls site-forms journey-browser report-pdf-acceptance",
   ]],
-  ["light:site-build", ["cd site", "pnpm run build"]],
+  // GitLab #1872: the build's own exit status is kept and returned; between them the job prints the container's
+  // memory figures (ci/gitlab/cgroup-memory-readout.sh), so a kill reads as a figure and not as a bare `Killed`.
+  ["light:site-build", [
+    "peak_file=$(mktemp)",
+    'ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &',
+    "sampler=$!",
+    "status=0",
+    "(cd site && pnpm run build) || status=$?",
+    'kill "$sampler" || true',
+    'ci/gitlab/cgroup-memory-readout.sh report light:site-build "$peak_file" "$status"',
+    'exit "$status"',
+  ]],
   ["policy:disclosure-and-conditional-scans", [
     "source ci/gitlab/independent-gates.sh",
     "gate disclosure-venue tools/harvey-tsx src/cli/validate-disclosure-venue.ts --list",
@@ -347,6 +359,50 @@ done
     writeFileSync(shimOnlyInstaller, shimOnlySource);
     const shimOnly = sourced(shimOnlyInstaller);
     if (shimOnly.status === 0 || !/supabase-go/.test(shimOnly.stderr)) fail(`the installer control did not catch a tarball extraction that leaves out supabase-go: ${shimOnly.stderr}`);
+    // GitLab #1809: every pinned release asset comes through fetch_asset (ci/gitlab/fetch-release-asset.sh), which
+    // retries a failed download a bounded number of times, takes a cached file only when its SHA-256 matches the
+    // pin, and fails at once on a complete download that is the wrong file. Executed here against a stand-in curl
+    // that answers 504 for its first N calls. Two planted copies prove the checks can fail: one that never retries,
+    // one that trusts a cached file without its checksum.
+    const fetchHelper = readFileSync("ci/gitlab/fetch-release-asset.sh", "utf8");
+    const installerText = readFileSync("ci/gitlab/install-mechanical-binaries.sh", "utf8");
+    const fetchBody = "pinned release asset bytes\n";
+    const fetchSha = createHash("sha256").update(fetchBody).digest("hex");
+    const fetchBin = join(root, "fetch-bin"); mkdirSync(fetchBin);
+    const fetchCalls = join(root, "fetch-curl-calls");
+    writeFileSync(join(fetchBin, "curl"), `#!/usr/bin/env bash
+out=""; while [ "$#" -gt 0 ]; do case "$1" in --output) out="$2"; shift ;; esac; shift; done
+n=$(( $(cat '${fetchCalls}' 2>/dev/null || echo 0) + 1 )); echo "$n" > '${fetchCalls}'
+if [ "$n" -le "\${FAKE_CURL_FAILS:-0}" ]; then printf 'half' > "$out"; echo "curl: (22) The requested URL returned error: 504" >&2; exit 22; fi
+printf '%s' "\${FAKE_CURL_BODY}" > "$out"
+`); chmodSync(join(fetchBin, "curl"), 0o755);
+    const fetchAsset = (helperText, { fails = 0, body = fetchBody, cached, attempts = 3 }) => {
+      const dir = mkdtempSync(join(root, "fetch-case-")); const helper = join(dir, "helper.sh"); const asset = join(dir, "asset.tar.gz");
+      writeFileSync(helper, helperText); rmSync(fetchCalls, { force: true });
+      if (cached !== undefined) writeFileSync(asset, cached);
+      const result = spawnSync("bash", ["-euo", "pipefail", "-c", `source '${helper}'; fetch_asset https://example.invalid/asset.tar.gz '${asset}' ${fetchSha}`], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${fetchBin}:${process.env.PATH}`, HARVEY_DOWNLOAD_RETRY_DELAY: "0", HARVEY_DOWNLOAD_ATTEMPTS: String(attempts), FAKE_CURL_FAILS: String(fails), FAKE_CURL_BODY: body },
+      });
+      return { status: result.status, stderr: result.stderr, calls: existsSync(fetchCalls) ? Number(readFileSync(fetchCalls, "utf8")) : 0, content: existsSync(asset) ? readFileSync(asset, "utf8") : null };
+    };
+    const retried = fetchAsset(fetchHelper, { fails: 2 });
+    if (retried.status !== 0 || retried.calls !== 3 || retried.content !== fetchBody) fail(`fetch_asset did not recover from two 504s (status ${retried.status}, ${retried.calls} calls): ${retried.stderr}`);
+    const exhausted = fetchAsset(fetchHelper, { fails: 99 });
+    if (exhausted.status === 0 || exhausted.calls !== 3 || exhausted.content !== null || !/Download of asset\.tar\.gz failed after 3 attempt/.test(exhausted.stderr)) fail(`fetch_asset did not fail loud after its bounded attempts (status ${exhausted.status}, ${exhausted.calls} calls): ${exhausted.stderr}`);
+    const wrongFile = fetchAsset(fetchHelper, { body: "a different file" });
+    if (wrongFile.status === 0 || wrongFile.calls !== 1 || !/Checksum mismatch/.test(wrongFile.stderr)) fail(`fetch_asset accepted or retried a complete download with the wrong checksum (status ${wrongFile.status}, ${wrongFile.calls} calls)`);
+    const cacheHit = fetchAsset(fetchHelper, { fails: 99, cached: fetchBody });
+    if (cacheHit.status !== 0 || cacheHit.calls !== 0) fail(`fetch_asset did not use a cached asset whose checksum matches (status ${cacheHit.status}, ${cacheHit.calls} calls)`);
+    for (const damaged of ["pinned release", "", "tampered bytes\n"]) {
+      const healed = fetchAsset(fetchHelper, { cached: damaged });
+      if (healed.status !== 0 || healed.calls !== 1 || healed.content !== fetchBody) fail(`fetch_asset used or choked on a damaged cache entry ${JSON.stringify(damaged)} (status ${healed.status}, ${healed.calls} calls): ${healed.stderr}`);
+    }
+    const neverRetries = fetchHelper.replace("attempt >= fetch_attempts || SECONDS >= fetch_deadline", "true");
+    if (neverRetries === fetchHelper || fetchAsset(neverRetries, { fails: 2 }).status === 0) fail("the planted never-retrying fetch_asset passed the 504-twice case; the retry control cannot fail");
+    const trustsCache = fetchHelper.replace('if fetch_sha256_matches "$file" "$sha256"; then\n      printf \'Using the cached', 'if true; then\n      printf \'Using the cached');
+    if (trustsCache === fetchHelper || fetchAsset(trustsCache, { cached: "truncated" }).content !== "truncated") fail("the planted cache-trusting fetch_asset did not keep the damaged entry; the checksum-on-cache control cannot fail");
+    if (!/^source "\$\{BASH_SOURCE\[0\]%\/\*\}\/fetch-release-asset\.sh"$/m.test(installerText) || /^[^#\n]*\bcurl\b/m.test(installerText)) fail("install-mechanical-binaries.sh must take its downloads through fetch_asset and call curl nowhere itself");
     // #1503: the scheduled freshness body runs every check, keeps both logs, and fails if any fails.
     const freshness = /<<'HARVEY_CI_SCRIPT'\n([\s\S]*?)\nHARVEY_CI_SCRIPT/.exec(exactScripts.get("schedule:freshness")[0])[1];
     const freshnessProject = (name) => {

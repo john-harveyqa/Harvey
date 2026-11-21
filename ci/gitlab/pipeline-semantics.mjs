@@ -44,6 +44,13 @@ const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_
 const setup = ["ci/gitlab/bootstrap-runtime.sh", "export COREPACK_HOME=/opt/harvey-corepack", "corepack enable pnpm", "corepack prepare pnpm@11.1.3 --activate", 'test "$(realpath "$(command -v yarn)")" = /opt/yarn-v1.22.22/bin/yarn', 'test "$(yarn --version)" = 1.22.22', "ci/gitlab/prepare-unprivileged.sh", 'ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"', 'ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"', "MALLOC_MMAP_THRESHOLD_=65536 ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile"];
 // A stable key, not the lockfile hash: a lockfile change must restore the previous store, not start empty (GitLab #1523).
 const cache = { key: "pnpm-store", paths: ["node_modules/.cache/pnpm/"], policy: "pull-push" };
+// GitLab #1809: a job that sources the mechanical-binaries installer also keeps the assets it downloads
+// (checksum-verified by the script before every use), keyed on the two files that pin them.
+const binariesCache = {
+  key: { files: ["ci/gitlab/install-mechanical-binaries.sh", "ci/gitlab/fetch-release-asset.sh"], prefix: "mechanical-binaries" },
+  paths: [".harvey-tools/downloads/"], policy: "pull-push",
+};
+const sourcesMechanicalBinaries = (script) => script.some((entry) => /^source ci\/gitlab\/install-mechanical-binaries\.sh$/m.test(entry));
 const deployNeeds = [
   { job: "ci:migration-contract" }, { job: "light:verify" }, { job: "light:delivery" },
   { job: "policy:disclosure-and-conditional-scans" }, { job: "light:site-build", optional: true },
@@ -281,6 +288,7 @@ export function validateEffectivePipeline(config, scripts) {
       interruptible: automatic.has(name) || Object.hasOwn(changeDomains, name), before_script: setup,
       script: scripts.get(name), after_script: [], cache, variables: globalVariables, ...extras[name],
     };
+    if (sourcesMechanicalBinaries(scripts.get(name))) expected.cache = [cache, binariesCache];
     if (noStageWait.has(name)) expected.needs = [];
     for (const key of executionKeys) equal(job[key], expected[key], `${name}.${key}`);
     evaluators.set(name, compileRules(job.rules, job, name));

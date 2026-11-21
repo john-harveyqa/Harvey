@@ -16,3 +16,9 @@ describe("site TypeScript ESM resolution", () => {
     });
   });
 });
+
+describe("site build memory (GitLab #1872)", () => {
+  it("runs webpack in a worker that exits first, so the type-check and lint workers do not share memory with the finished compilation", () => {
+    expect(nextConfig.experimental?.webpackBuildWorker).toBe(true);
+  });
+});

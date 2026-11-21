@@ -48,6 +48,43 @@ from the validate stage: they start with the pipeline instead of queueing behind
 ci:migration-contract. Merge gating is unchanged, since a pipeline succeeds only when every job
 does, and validate-migration.mjs asserts the needs shape.
 
+Per-job memory budget on owned-light (GitLab #1872). The 1200m limit is the job container's own
+(cgroup v2 memory.max = 1258291200 bytes, MEASURED inside job 18243231008), and a job that reaches it
+loses its largest process to the kernel with only `Killed` and exit 137 in the log. light:site-build was
+ended that way on most runs of 2026-11-21, at Next's "Linting and checking validity of types" step. Two
+measurements decide how to read the budget. First, memory.peak is no headroom figure: it is the container's
+high-water mark since the job started and it counts page cache, which the kernel hands back before it kills
+anything. It read 1113 and 1130 MiB before the first build had begun (the dependency install) and the limit,
+1200 MiB, after each of the 12 builds of job 18243231008, none of them killed. The figure that matters is
+`anon` (unreclaimable) memory, which the kernel keeps no high-water mark for, so
+ci/gitlab/cgroup-memory-readout.sh samples it every 0.25 s. Second, before the fix the step peaked at 1007 to 1161 MiB of anon in six builds
+(plus about 48 MiB of kernel memory), 40 to 190 MiB under the limit, with Next's main process holding
+webpack's finished compilation (about 550 MiB) beside the type-check worker (about 370 MiB), the lint worker
+(about 300 MiB) and pnpm (about 150 MiB). Node heap ceilings (--max-old-space-size 384 and 256, nine builds)
+and leaving the site's test files out of the type-check (three builds) did not lower that peak. What did is
+site/next.config.mjs `experimental.webpackBuildWorker: true`, which runs webpack in a worker that exits first:
+745 to 770 MiB in three builds, about 430 MiB of headroom. light:site-build now prints, after the build and
+whatever its result, the limit, the sampled anon peak, the headroom and the kernel's out-of-memory kill
+counts for its container (`oom`, the times it reached its own limit, and `oom_kill`, the processes any
+out-of-memory killer ended), and says it was this job's own limit only when `oom` is above 0 (a kill with `oom` 0 is the
+machine as a whole running out, which a bigger job limit does not fix); the next figure
+for any owned-light job is therefore in its own log, and a job that moves here should be given the same
+readout and a measured budget before it moves.
+
+The jobs that source ci/gitlab/install-mechanical-binaries.sh download three pinned release assets
+(trufflehog, osv-scanner, gitleaks) from github.com, which answered 504 on 2026-11-08 and 2026-11-09 and
+ended every heavy job before its first test (GitLab #1809). Every download now goes through fetch_asset in
+ci/gitlab/fetch-release-asset.sh: a failed attempt is repeated after 5, 10, 20 and 40 s pauses while attempts
+and a 240 s budget shared by the three downloads remain (worst case 640 s if every attempt hangs to its 120 s
+limit, against job limits of 20 to 30 minutes), a missing asset still fails the job naming its URL, and a
+complete download whose SHA-256 differs from the pin fails at once and is not retried. The pins are the
+SHA-256 of both architectures of each asset (MEASURED 2026-11-21: each equals the checksum its project
+publishes beside the release). Those jobs also carry a GitLab cache (`.mechanical-binaries-cache` in
+.gitlab-ci.yml) of the downloaded assets, keyed on the hash of the installer and fetch helper. A cached
+file is used only after its SHA-256 matches its pin; a missing, truncated or tampered one is deleted and
+downloaded again, so a bad cache costs one retried download and never a failure or a run of unchecked bytes.
+The cache is a stanza of the effective pipeline contract (pipeline-semantics.mjs `binariesCache`).
+
 A job that carries two or more INDEPENDENT gates sources ci/gitlab/independent-gates.sh and runs
 each through `gate <id> <command>`, closing with `gates_verdict <id>...` (GitLab #1042). Under
 `bash -euo pipefail` the first failing command ends the body, which is the GitHub `success()`
