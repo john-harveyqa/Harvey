@@ -490,29 +490,22 @@ function redactCredentialWords(text: string, asMain: string): string {
     found.set(value, left - 1);
     return left <= 0;
   })
-    .flatMap((value) => value.split("[REDACTED]")).filter((piece) => piece.length >= 4);
+    .flatMap((value) => value.split("[REDACTED]")).filter(Boolean);
   if (lost.length === 0) return out;
-  // 283-R4-1, 283-S4-1: a piece still in the output whole is carried by its text, at most CARRIED_BY_TEXT of them
-  // (searching once per piece grows with their number). A piece not in the output whole is hidden already, unless part of
-  // it still shows: a run of 4 or more letters and digits of it is a run of the output, or what this change's token
-  // patterns leave of it is in the output (`token AIza<key>.Hunter.2024!`, `glpat-<token>:Zq9.pw!`). Then, or past the
-  // bound, the input fails closed: main's own hiding, by position, with this change's vendor and credential-word rules
-  // over it.
+  // 283-R4-1, 283-S4-1, 283-R5-1, 283-S5-1: a piece still in the output whole is carried by its text, at most
+  // CARRIED_BY_TEXT of them (searching once per piece grows with their number). A piece of any length not in the output
+  // whole fails the input closed: this change's rules hid part of it, and what they left can be a single character
+  // (`glpat-<token>:Zq`, `Hu!sk_live_<key>!n!`, `ab,pwd=<value>`). So does passing the bound. Failing closed is main's
+  // own hiding, by position, with this change's vendor and credential-word rules over it.
   const pieces = [...new Set(lost)];
   if (pieces.length > CARRIED_BY_TEXT) return failClosed(asMain, mainRanges);
-  const visibleRuns = new Set(out.match(/[A-Za-z0-9]{4,}/g) ?? []);
-  const carried = pieces.filter((piece) => out.includes(piece));
-  const remainders = (piece: string): string[] => SECRET_PATTERNS.reduce((rest, pattern) => rest.replace(pattern, "[REDACTED]"), piece).split("[REDACTED]").filter((part) => part.length >= 4);
-  const partlyShown = pieces.some((piece) => !out.includes(piece)
-    && ((piece.match(/[A-Za-z0-9]{4,}/g) ?? []).some((run) => visibleRuns.has(run)) || remainders(piece).some((part) => part !== piece && out.includes(part))));
-  if (partlyShown) return failClosed(asMain, mainRanges);
-  if (carried.length === 0) return out;
+  if (pieces.some((piece) => !out.includes(piece))) return failClosed(asMain, mainRanges);
   // 283-R4-2: a piece main's own output still shows somewhere (`https://` and `github.com/acme/repo.git` after a token
   // variable holding a user-only URL; `required` in a later error line) is ordinary text there, so carrying it by its
   // text would blank that text too. The input fails closed instead, which hides only the place main hid.
   const mainOutput = hideRanges(asMain, mainRanges);
-  if (carried.some((piece) => mainOutput.includes(piece))) return failClosed(asMain, mainRanges);
-  return redactConfiguredSecrets(out, carried);
+  if (pieces.some((piece) => mainOutput.includes(piece))) return failClosed(asMain, mainRanges);
+  return redactConfiguredSecrets(out, pieces);
 }
 const CARRIED_BY_TEXT = 64;
 

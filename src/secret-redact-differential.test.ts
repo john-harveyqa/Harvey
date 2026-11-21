@@ -196,6 +196,29 @@ describe("redactSecrets hides everything main hid (GitLab #1848, #1853)", () => 
     }
   });
 
+  // 283-R5-1, 283-S5-1: the windows above are 4 characters, longer than a piece of 1 to 3 characters. Here a
+  // value main hid is keys this change hides with short fragments around and between them, or a fragment before a
+  // credential word inside the value. Each fragment is text no other part of the input holds, so wherever main's
+  // output does not show it, this tree's must not either.
+  it("shows no fragment of 1 to 3 characters of a value main hid, cut short by this change's rules", () => {
+    const keys = ["glpat-ABCDEFGHIJKLMNOPQRST", "AIzaSyQwErTyUiOp1234567890AsDf", "ghp_ABCDEFGHIJKLMNOPQRSTUx99", "sk_live_ABCDEFGHIJ5678", `whsec_${"A".repeat(18)}`];
+    const leads = ["https://h?x=a@b,", "GET https://api.example.com?invite=bob@corp.com,", "https://h?x=a@b;", "sk_live_ABCDEFGHIJ1234", "log url=\"https://h?x=a@b\","];
+    let mainHid = 0;
+    const leaked: string[] = [];
+    for (const lead of leads) for (const word of CREDENTIAL_WORDS) for (const sep of [" ", "=", ": "]) for (const fragment of ["~", "%Q~", "^k", ":~q"]) {
+      const values = [...keys.flatMap((key) => [`${key}${fragment}`, `${fragment}${key}${fragment}${key}${fragment}`]), `${fragment},pwd=Kx7RealSecret1`];
+      for (const value of values) {
+        const text = `${lead}${word}${sep}${value}`;
+        if (mainRedact(text).includes(fragment)) continue;
+        mainHid++;
+        const head = redactSecrets(text);
+        if (head.includes(fragment)) leaked.push(`${JSON.stringify(text)} -> ${JSON.stringify(head)}`);
+      }
+    }
+    expect(mainHid).toBeGreaterThan(1_000);
+    expect(leaked.length, leaked.slice(0, 10).join("\n")).toBe(0);
+  });
+
   // 283-S1-2: the line redactor holds a line's trailing credential label back for the value on the next line; the
   // label is now found by reading backwards. Over generated label lines and value lines, it hides what main's hid.
   it("the bounded line redactor hides every planted value main's hid, a label and its value on separate lines", () => {

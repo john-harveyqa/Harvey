@@ -426,14 +426,36 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(values.filter((value) => out.includes(value))).toEqual([]);
   });
 
+  // 283-R5-1, 283-S5-1: what this change's rules leave of a value main hid can be 1 to 3 characters (a tail after a key,
+  // text between keys, the rest of a value a credential word inside it took), and those printed. Any piece not in the
+  // output whole now fails the input closed. The reviewers' inputs, made up; each printed at round 5. The last three
+  // rows are round-3 neighbours that the query rule hid whole: they now fail closed too, and print main's text.
+  it.each([
+    ["https://h?x=a@b,password glpat-ABCDEFGHIJKLMNOPQRST:Zq", "https://[REDACTED]@b,password [REDACTED]"],
+    ["GET https://api.example.com?invite=bob@corp.com,token AIzaSyQwErTyUiOp1234567890AsDf.P!", "GET https://[REDACTED]@corp.com,token [REDACTED]"],
+    [`https://h?x=a@b,secret\nwhsec_${"A".repeat(18)}7%Q_ghp_${"B".repeat(21)}@K: ok`, "https://[REDACTED]@b,secret\n[REDACTED] ok"],
+    ["https://h?x=a@b,token Hu!sk_live_ABCDEFGHIJ5678!n!sk_live_ABCDEFGHIJ9999!er", "https://[REDACTED]@b,token [REDACTED]"],
+    ["https://h?x=a@b,token ab,pwd=Hunter2hunter", "https://[REDACTED]@b,token [REDACTED]"],
+    ["https://h?x=a@b,token=Zq9wX7vB3nM5kL2p", "https://[REDACTED]@b,token=[REDACTED]"],
+    ["{\"url\":\"https://h?x=a@b\",\"token\":\"Zq9wX7vB3nM5kL2p\"}", "{\"url\":\"https://[REDACTED]@b\",\"token\":\"[REDACTED]\"}"],
+    ["url=https://h?x=a@b&token=Zq9wX7vB3nM5kL2p", "url=https://[REDACTED]@b&token=[REDACTED]"],
+  ])("prints main's text when a piece of a value main hid is cut short: %s (283-R5-1, 283-S5-1)", (text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  // Two of the reviewers' inputs come out hiding more than main: this change also hides the keys main printed or left.
+  it.each([
+    ["https://h?x=a@b,token ghp_ABCDEFGHIJKLMNOPQRSTUx99!xQ", "https://h?[REDACTED] [REDACTED][REDACTED]"],
+    ["sk_live_ABCDEFGHIJ1234password=Hu!sk_live_ABCDEFGHIJ5678!n!sk_live_ABCDEFGHIJ9999!er", "[REDACTED]=[REDACTED]"],
+  ])("hides every short piece of a value main hid: %s (283-R5-1, 283-S5-1)", (text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
   // Their non-leaking neighbours come out exactly as before this change.
   it.each([
     ["https://h?x=a@b token Zq9wX7vB3nM5kL2p", "https://h?[REDACTED] token [REDACTED]"],
     ["https://h?x=a@b token=Zq9wX7vB3nM5kL2p", "https://h?[REDACTED] token=[REDACTED]"],
-    ["https://h?x=a@b,token=Zq9wX7vB3nM5kL2p", "https://h?[REDACTED]"],
-    ["{\"url\":\"https://h?x=a@b\",\"token\":\"Zq9wX7vB3nM5kL2p\"}", "{\"url\":\"https://h?[REDACTED]"],
     ["log url=\"https://h?x=a@b\" token Zq9wX7vB3nM5kL2p", "log url=\"https://h?[REDACTED] token [REDACTED]"],
-    ["url=https://h?x=a@b&token=Zq9wX7vB3nM5kL2p", "url=https://h?[REDACTED]"],
     ["sk_live_Mn4Bv8Cx2Zq7Lk9a password=Zq9wX7vB3nM5kL2p", "[REDACTED] password=[REDACTED]"],
     ["sk_live_Mn4Bv8Cx2Zq7Lk9a, password: Zq9wX7vB3nM5kL2p", "[REDACTED], password: [REDACTED]"],
     ["sk_live_Mn4Bv8Cx2Zq7Lk9a\" password Zq9wX7vB3nM5kL2p", "[REDACTED]\" password [REDACTED]"],
