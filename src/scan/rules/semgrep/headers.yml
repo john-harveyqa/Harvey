@@ -1038,9 +1038,13 @@ rules:
   # Server Actions allowedOrigins: ['*'] disables the origin allowlist that protects Server Action
   # POSTs from cross-site invocation (CSRF). A bare '*' element is the unambiguous signal; an
   # explicit host list does not match. HIGH → free count.
-  # GitLab #1900: scoped to the serverActions setting (written inline, or a module object assigned to
-  # serverActions later in the same file), the scope the sibling origin-env rule carries, so a CORS
-  # options object with allowedOrigins ['*'] is not read as one.
+  # GitLab #1900 (fix round 2 of MR !287, finding 287-R1-1): the rule reads every object with
+  # allowedOrigins ['*'], as it did before #1900, and leaves out only a CORS options object, which is scoped
+  # to its own middleware: one holding a CORS-only key, one bound to a name ending in cors, one under a cors
+  # key, or one passed straight to a call whose name contains cors. Next.js accepts only allowedOrigins and
+  # bodySizeLimit in serverActions, so a CORS-only key cannot belong to a Server Actions object, and an
+  # object written inside serverActions is always read. The first cut allow-listed the shapes that reach
+  # serverActions and lost a spread, a member assignment and a `satisfies` binding.
   - id: harvey-serveractions-origin-wild
     languages: [javascript, typescript]
     severity: ERROR
@@ -1054,18 +1058,53 @@ rules:
       experimental.serverActions.allowedOrigins includes '*' — this disables the Server Actions
       origin allowlist and lets any site invoke your Server Actions cross-origin (CSRF). List the
       exact allowed origins instead.
-      SCOPE OF THIS CHECK: it reads an allowedOrigins list written inside the serverActions setting,
-      or in a module object assigned to serverActions later in the same file. An allowedOrigins list
-      on any other object (a CORS options object) is not a Server Actions setting and is not read, and
-      neither is a list that reaches serverActions through a function call or an import.
+      SCOPE OF THIS CHECK: every object holding allowedOrigins ['*'] is read, wherever it is built
+      (inline, spread, assigned later, held in a typed or `satisfies` constant, or exported from another
+      module), except a CORS options object: one holding a CORS-only key (credentials, methods,
+      allowedHeaders, exposedHeaders, origin and the like, which a Server Actions setting cannot carry), one bound
+      to a name ending in cors (cors, corsOptions, apiCorsConfig), one under a cors or corsOptions key, or
+      one passed straight to a call whose name contains cors. An object written inside serverActions is
+      always read. A CORS options object that matches none of these is reported here; dismiss it if it
+      never reaches serverActions.
     patterns:
+      - pattern: "{ ..., allowedOrigins: [..., \"*\", ...], ... }"
       - pattern-either:
           - pattern-inside: "{ ..., serverActions: { ... }, ... }"
-          - pattern-inside: |
-              $SA = { ... };
-              ...
-              { ..., serverActions: $SA, ... }
-      - pattern: "{ ..., allowedOrigins: [..., \"*\", ...], ... }"
+          - patterns:
+              - pattern: "{ ... }"
+              - pattern-not: "{ ..., credentials: $X, ... }"
+              - pattern-not: "{ ..., allowCredentials: $X, ... }"
+              - pattern-not: "{ ..., allowedMethods: $X, ... }"
+              - pattern-not: "{ ..., allowMethods: $X, ... }"
+              - pattern-not: "{ ..., methods: $X, ... }"
+              - pattern-not: "{ ..., allowedHeaders: $X, ... }"
+              - pattern-not: "{ ..., allowHeaders: $X, ... }"
+              - pattern-not: "{ ..., exposedHeaders: $X, ... }"
+              - pattern-not: "{ ..., exposeHeaders: $X, ... }"
+              - pattern-not: "{ ..., origin: $X, ... }"
+              - pattern-not: "{ ..., optionsSuccessStatus: $X, ... }"
+              - pattern-not: "{ ..., preflightContinue: $X, ... }"
+              - pattern-not-inside: "{ ..., cors: $C, ... }"
+              - pattern-not-inside: "{ ..., corsOptions: $C, ... }"
+              - pattern-either:
+                  # Bound to a name that does not end in cors (cors, corsOptions, apiCorsConfig, ...).
+                  - patterns:
+                      - pattern-inside: "$V = $E"
+                      - metavariable-regex:
+                          metavariable: $V
+                          regex: (?i)^(?!.*cors(?:opts|options|config|configuration|settings|policy)?$).*$
+                  # Not bound, and not passed straight to a call.
+                  - patterns:
+                      - pattern: "{ ... }"
+                      - pattern-not-inside: "$V = $E"
+                      - pattern-not-inside: "$F(..., { ..., allowedOrigins: [..., \"*\", ...], ... }, ...)"
+                  # Passed straight to a call whose name does not contain cors.
+                  - patterns:
+                      - pattern-not-inside: "$V = $E"
+                      - pattern-inside: "$F(..., { ..., allowedOrigins: [..., \"*\", ...], ... }, ...)"
+                      - metavariable-regex:
+                          metavariable: $F
+                          regex: (?i)^(?!.*cors).*$
 
   # GitLab #1893 (operator ruling 2026-11-10): a Server Actions origin allow-list whose members come
   # straight from the environment is REPORTED at review tier. Scoped to the value of `serverActions: {...}`

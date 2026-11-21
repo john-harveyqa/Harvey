@@ -721,6 +721,10 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
     error("harvey-serveractions-origin-wild", "config-variants/insecure.config.js"),
     // GitLab #1900: the assigned-object arm of the serverActions scope (the CORS-object twin draws nothing).
     error("harvey-serveractions-origin-wild", "config-variants/server-actions-assigned.config.js"),
+    // MR !287 fix round 2 (287-R1-1): the spread, member-assignment and satisfies shapes main reported.
+    error("harvey-serveractions-origin-wild", "config-variants/server-actions-shapes/spread.config.js"),
+    error("harvey-serveractions-origin-wild", "config-variants/server-actions-shapes/member-assign.config.js"),
+    error("harvey-serveractions-origin-wild", "config-variants/server-actions-shapes/satisfies.config.ts"),
     error("harvey-signed-url-ttl", "lib/signed-url-ttl.js"),
     error("harvey-postmessage-wildcard", "components/PostMessageWild.jsx"),
     warning("harvey-token-in-webstorage", "lib/webstorage-token.js"),
@@ -753,11 +757,11 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
     }
   });
 
-  it("promotes only the exact config-parse / literal / filesystem sinks to the free count (7 high, 7 review)", () => {
+  it("promotes only the exact config-parse / literal / filesystem sinks to the free count (10 high, 7 review)", () => {
     const m = buildCoverageMatrix(findings, b12NextconfigEntries);
     const positives = b12NextconfigEntries.filter((e) => e.kind === "positive");
     expect(m.positivesCaught).toBe(positives.length);
-    expect(m.positivesCaughtHigh).toBe(7);
+    expect(m.positivesCaughtHigh).toBe(10);
     expect(positives.filter((e) => e.expectedTier === "review")).toHaveLength(7);
     expect(m.negativesCleared).toBe(m.negativesTotal);
     expect(m.ok).toBe(true);

@@ -1090,7 +1090,10 @@ B9's `P-SIGNED-URL-TOKEN-SRC` (a committed signed-URL token) — different file,
 | P-IMG-REMOTEPATTERNS-WILD | `config-variants/insecure.config.js:16` | Semgrep `harvey-img-remotepatterns-wild` (all-asterisks `hostname` inside a `remotePatterns` element) | high |
 | P-PROD-SOURCEMAPS | `config-variants/insecure.config.js:13` | Semgrep `harvey-prod-sourcemaps` (literal `productionBrowserSourceMaps: true`) | high |
 | P-SERVERACTIONS-ORIGIN-WILD | `config-variants/insecure.config.js:19` | Semgrep `harvey-serveractions-origin-wild` (bare `"*"` in `allowedOrigins`) | high |
-| P-SERVERACTIONS-ORIGIN-WILD-ASSIGNED | `config-variants/server-actions-assigned.config.js:7` | Semgrep `harvey-serveractions-origin-wild` (module object with a bare `"*"` assigned to `serverActions` later in the file; mustCatch soundness row for the GitLab #1900 scope) | high |
+| P-SERVERACTIONS-ORIGIN-WILD-ASSIGNED | `config-variants/server-actions-assigned.config.js:7` | Semgrep `harvey-serveractions-origin-wild` (module object with a bare `"*"` assigned to `serverActions` later in the file; mustCatch soundness row for the GitLab #1900 CORS exclusion) | high |
+| P-SERVERACTIONS-ORIGIN-WILD-SPREAD | `config-variants/server-actions-shapes/spread.config.js:4` | Semgrep `harvey-serveractions-origin-wild` (object spread into `serverActions`; mustCatch, MR !287 287-R1-1) | high |
+| P-SERVERACTIONS-ORIGIN-WILD-MEMBER-ASSIGN | `config-variants/server-actions-shapes/member-assign.config.js:6` | Semgrep `harvey-serveractions-origin-wild` (`nextConfig.experimental.serverActions = {...}`; mustCatch, 287-R1-1) | high |
+| P-SERVERACTIONS-ORIGIN-WILD-SATISFIES | `config-variants/server-actions-shapes/satisfies.config.ts:6` | Semgrep `harvey-serveractions-origin-wild` (`satisfies` constant in next.config.ts; mustCatch, 287-R1-1) | high |
 | P-PUBLIC-DIR-SENSITIVE | `public/backup.sql`, `public/.env.production` | `checkPublicDirSensitive` (filesystem walk of `public/`) | high |
 | P-SIGNED-URL-TTL | `lib/signed-url-ttl.js:11` | Semgrep `harvey-signed-url-ttl` (`createSignedUrl($P, $N)`, `$N > 604800`) | high |
 | P-POSTMESSAGE-WILDCARD | `components/PostMessageWild.jsx:6` | Semgrep `harvey-postmessage-wildcard` (literal `"*"` targetOrigin; #996: still high tier / detected, but routed non-grading/informational — the data's sensitivity is a paid-LLM-tier judgment) | high |
@@ -1108,7 +1111,9 @@ B9's `P-SIGNED-URL-TOKEN-SRC` (a committed signed-URL token) — different file,
 | N-IMG-REMOTEPATTERNS-OK | `config-variants/hardened.config.js` | `hostname: 'images.example.com'` — an explicit host; the hostname regex (`^['"]?\*+['"]?$`) matches only all-asterisks. |
 | N-PROD-SOURCEMAPS-OFF | `config-variants/hardened.config.js` | `productionBrowserSourceMaps: false` (also the absent-key default); the rule matches only the literal `true`. |
 | N-SERVERACTIONS-ORIGIN-OK | `config-variants/hardened.config.js` | `allowedOrigins: ['app.example.com','admin.example.com']` — no bare `"*"` element to match. |
-| N-SERVERACTIONS-ORIGIN-WILD-CORS-OBJECT | `config-variants/cors-allowed-origins.config.js` | a CORS options object with `allowedOrigins: ["*"]` that never reaches `serverActions`; the rule is scoped to the `serverActions` value (GitLab #1900). |
+| N-SERVERACTIONS-ORIGIN-WILD-CORS-OBJECT | `config-variants/cors-allowed-origins.config.js` | a CORS options object with `allowedOrigins: ["*"]` and the CORS-only key `allowCredentials`; the rule leaves out a CORS options object (GitLab #1900). |
+| N-SERVERACTIONS-ORIGIN-WILD-CORS-NAMED | `config-variants/server-actions-shapes/cors-named.js` | `const cors = { allowedOrigins: ["*"] }`, the issue's example; left out by its cors binding name. |
+| N-SERVERACTIONS-ORIGIN-WILD-CORS-CALL | `config-variants/server-actions-shapes/cors-call.js` | options passed straight to `createCorsHandler(...)`; left out as an argument of a cors-named call. |
 | N-PUBLIC-DIR-BENIGN | `public/favicon.ico` | `favicon.ico`, `fonts/inter.woff2`, `robots.txt` are benign assets; none match `checkPublicDirSensitive`'s sensitive-name patterns. |
 | N-SIGNED-URL-TTL-OK | `lib/signed-url-ttl-ok.js` | `createSignedUrl(path, 300)` — a 5-min TTL; the `metavariable-comparison` fires only above 7 days. |
 | N-POSTMESSAGE-ORIGIN-OK | `components/PostMessageOrigin.jsx` | `postMessage(session, 'https://app.example.com')` — an explicit origin; `harvey-postmessage-wildcard` matches only `"*"`. |
