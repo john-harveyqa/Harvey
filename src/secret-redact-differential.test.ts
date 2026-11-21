@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { redactSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, redactSecrets } from "./secret-redact.js";
 
 // GitLab #1848 and #1853: the rules these issues add or rewrite must hide everything main's redactSecrets hid.
 // Main's redactor (pinned byte for byte below, checked by git blob id against main f89ca6ef1) and this tree's run
@@ -18,6 +18,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(HERE, "__fixtures__", "secret-redact-main-f89ca6ef1", "secret-redact.ts.pinned");
 
 let mainRedact: typeof redactSecrets;
+let mainLines: typeof createBoundedLineRedactor;
 let mainDir: string;
 const gitBlobId = (bytes: Buffer): string => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 
@@ -26,7 +27,9 @@ beforeAll(async () => {
   expect(gitBlobId(bytes), "secret-redact.ts.pinned is not main's src/secret-redact.ts byte for byte").toBe(MAIN_BLOB);
   mainDir = mkdtempSync(join(tmpdir(), "harvey-secret-redact-main-"));
   writeFileSync(join(mainDir, "secret-redact.ts"), bytes);
-  mainRedact = ((await import(join(mainDir, "secret-redact.ts"))) as { redactSecrets: typeof redactSecrets }).redactSecrets;
+  const main = (await import(join(mainDir, "secret-redact.ts"))) as { redactSecrets: typeof redactSecrets; createBoundedLineRedactor: typeof createBoundedLineRedactor };
+  mainRedact = main.redactSecrets;
+  mainLines = main.createBoundedLineRedactor;
 });
 afterAll(() => {
   rmSync(mainDir, { recursive: true, force: true });
@@ -161,6 +164,33 @@ describe("redactSecrets hides everything main hid (GitLab #1848, #1853)", () => 
       const head = redactSecrets(text);
       for (const hiddenPart of ["Qz8user", "Qz8a", "Hunter2024", "Spring2024Secret"]) if (text.includes(hiddenPart)) expect(head, text).not.toContain(hiddenPart);
     }
+  });
+
+  // 283-S1-2: the line redactor holds a line's trailing credential label back for the value on the next line; the
+  // label is now found by reading backwards. Over generated label lines and value lines, it hides what main's hid.
+  it("the bounded line redactor hides every planted value main's hid, a label and its value on separate lines", () => {
+    const linesOf = (make: typeof createBoundedLineRedactor, text: string): string => {
+      let out = "";
+      const redactor = make({ write: (chunk) => { out += chunk; } });
+      redactor.write(text);
+      redactor.end();
+      return out;
+    };
+    const labels = [...LEADING_WORDS, "mytoken", "secret_secret_key", "my-api-key", "x"];
+    const secret = "Zq9wX7vB3nM5kL2p";
+    let compared = 0;
+    let mainHid = 0;
+    for (const label of labels) for (const sep of [...SEPARATORS, ":\n", "=\n\n", ": \n"]) for (const lead of ["", "log: ", "a "]) {
+      const text = `${lead}${label}${sep}\n${secret}\nnext line\n`;
+      const main = linesOf(mainLines, text), head = linesOf(createBoundedLineRedactor, text);
+      compared++;
+      if (!main.includes(secret)) {
+        mainHid++;
+        expect(head, JSON.stringify(text)).not.toContain(secret);
+      }
+    }
+    expect(compared).toBeGreaterThan(500);
+    expect(mainHid).toBeGreaterThan(100);
   });
 
   // With no @ in the text the userinfo rule fires on neither side, so every other rule this change keeps, and

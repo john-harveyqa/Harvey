@@ -1,4 +1,7 @@
-const CREDENTIAL_PREFIX = String.raw`(bearer|token|api[_-]?key|password|passwd|pwd|secret[_-]?[A-Za-z_-]*)(["'\s:=]+)`;
+// A credential word. The suffix of `secret` (`secret_key`, `secretary`) is taken whole by a lookahead and consumed by its
+// backreference, so a long run of word characters is never given back and read again (283-S1-2).
+const CREDENTIAL_WORD = String.raw`(bearer|token|api[_-]?key|password|passwd|pwd|secret(?=([_-]?[A-Za-z_-]*))\2)`;
+const CREDENTIAL_SEPARATOR = /["'\s:=]/;
 
 // GitLab #1848: vendor key formats, the alternatives the pentest writer's VENDOR_KEY reads (src/pentest/report.ts,
 // GitLab #2011), plus SendGrid. Each needs its full minimum length after the prefix (a bounded lookahead), then
@@ -352,7 +355,10 @@ function credentialValueHidden(key: string, sep: string, before: string, first: 
 // value is read to its end only when it is hidden or its shape decides, and every value starting inside one run of
 // non-space text shares that run's end, which is read once, so the scan stays linear.
 function redactCredentialWords(text: string): string {
-  const pattern = new RegExp(CREDENTIAL_PREFIX + String.raw`(?=[^\s"']{8})`, "gi");
+  // 283-S1-2: the separator and value are optional, so a credential word with neither still matches, its whole run is
+  // consumed and the scan resumes after it: `secret_secret_...` started a failed match at every `secret` and read the
+  // rest of the run each time (MEASURED: 1.0 s for 80,000 characters).
+  const pattern = new RegExp(CREDENTIAL_WORD + String.raw`(?:(["'\s:=]+)(?=[^\s"']{8}))?`, "gi");
   // A value runs to the next whitespace or quote, so a password holding punctuation is covered whole.
   const valueRun = /[^\s"']*/y;
   let run = { start: -1, end: -1 };
@@ -368,8 +374,9 @@ function redactCredentialWords(text: string): string {
   let last = 0;
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const key = match[1]!;
+    const sep = match[3];
     const start = match.index + match[0].length;
-    if (credentialValueHidden(key, match[2]!, text[match.index - 1] ?? "", text[start]!, () => text.slice(start, valueEnd(start)))) {
+    if (sep !== undefined && credentialValueHidden(key, sep, text[match.index - 1] ?? "", text[start]!, () => text.slice(start, valueEnd(start)))) {
       const end = valueEnd(start);
       if (start >= last) out += `${text.slice(last, start)}[REDACTED]`;
       last = Math.max(last, end);
@@ -392,6 +399,22 @@ export function redactJsonStrings(value: unknown, configuredSecrets: readonly st
   if (Array.isArray(value)) return value.map((entry) => redactJsonStrings(entry, configuredSecrets));
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redactJsonStrings(entry, configuredSecrets)]));
+}
+
+// Where the credential label a text ends with starts (`password: `, `secret_key=`), or -1: a credential word followed by
+// separators to the end, whose value is on the next line. Read backwards from the end, the separators and then the run
+// of word characters before them, so a long run is read once; an end-anchored pattern started at every `secret` in a
+// `secret_secret_...` line and read the rest each time (283-S1-2). The word is the earliest that reaches the separators:
+// any `secret` in the run (its suffix runs to the run's end), or a fixed word the run ends with.
+function unfinishedCredentialLabel(text: string): number {
+  let separators = text.length;
+  while (separators > 0 && CREDENTIAL_SEPARATOR.test(text[separators - 1]!)) separators--;
+  if (separators === text.length) return -1;
+  let runStart = separators;
+  while (runStart > 0 && /[A-Za-z_-]/.test(text[runStart - 1]!)) runStart--;
+  const run = text.slice(runStart, separators);
+  const starts = [run.search(/secret/i), /(?:bearer|token|api[_-]?key|password|passwd|pwd)$/i.exec(run)?.index ?? -1].filter((index) => index >= 0);
+  return starts.length > 0 ? runStart + Math.min(...starts) : -1;
 }
 
 interface BoundedLineRedactor {
@@ -451,10 +474,10 @@ export function createBoundedLineRedactor(options: {
     const safe = redactSecrets(pendingPrefix() + line);
     const suppressed = suppressedBlankLines;
     clearPending();
-    const unfinished = new RegExp(CREDENTIAL_PREFIX + "$", "i").exec(safe);
-    if (unfinished) {
-      emit(safe.slice(0, unfinished.index));
-      pendingSecretLabel = unfinished[0];
+    const unfinished = unfinishedCredentialLabel(safe);
+    if (unfinished >= 0) {
+      emit(safe.slice(0, unfinished));
+      pendingSecretLabel = safe.slice(unfinished);
     } else {
       emit(safe);
     }

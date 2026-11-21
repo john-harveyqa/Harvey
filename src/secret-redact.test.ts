@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { credentialSecretsFromUrl, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, credentialSecretsFromUrl, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -379,11 +379,40 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     ["a hidden passwd value holding a credential label at every start", (n: number) => fill("passwd=password: ", n)],
     ["password= at every start in one run", (n: number) => fill("password=", n)],
     ["a declined suffixed word before an assignment at every start", (n: number) => fill("secrets token=Ab12Cd34Ef ", n)],
+    // 283-S1-2 (older than this branch): one run of secret_ or secreta was read again from every `secret` in it.
+    ["secret_ repeated in one run", (n: number) => fill("secret_", n)],
+    ["secreta repeated in one run", (n: number) => fill("secreta", n)],
   ])("grows linearly on a hostile %s input (GitLab #1848)", (_label, make) => {
     const sizes = [2_000, 20_000, 80_000];
     const times = sizes.map((n) => Math.max(steadiest(make(n)), 0.05));
     const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
     expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 2,000, 20,000 and 80,000 characters`).toBeLessThan(1.5);
+  });
+
+  // 283-S1-2: the bounded line redactor's held-label check read a `secret_secret_...` line again from every `secret`.
+  it.each([
+    ["secret_ repeated, then a label separator", (n: number) => `${fill("secret_", n)}:\n`],
+    ["secreta repeated, then a label separator", (n: number) => `${fill("secreta", n)}:\n`],
+    ["separators with no word before them", (n: number) => `${fill(" :", n)}\n`],
+    // An end-anchored pattern matches at the first secret when the run ends the line; these make every secret fail.
+    ["secret_ repeated, then a separator and more text", (n: number) => `${fill("secret_", n)}:x\n`],
+    ["secreta repeated, then a space and more text", (n: number) => `${fill("secreta", n)} x\n`],
+  ])("the line redactor grows linearly on a hostile %s line (283-S1-2)", (_label, make) => {
+    const sizes = [2_000, 20_000, 60_000];
+    const once = (text: string): number => {
+      let fastest = Infinity;
+      for (let passes = 0; passes < 3; passes++) {
+        const started = performance.now();
+        const redactor = createBoundedLineRedactor({ write: () => {}, maxLineChars: 64 * 1024 });
+        redactor.write(text);
+        redactor.end();
+        fastest = Math.min(fastest, performance.now() - started);
+      }
+      return Math.max(fastest, 0.05);
+    };
+    const times = sizes.map((n) => once(make(n)));
+    const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
+    expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 2,000, 20,000 and 60,000 characters`).toBeLessThan(1.5);
   });
 
   it("leaves what is not a credential: a git sha in a sentence, scp and file and jdbc and s3 and mailto forms, public keys and certificates", () => {
