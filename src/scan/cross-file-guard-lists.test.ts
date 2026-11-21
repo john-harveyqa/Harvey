@@ -263,6 +263,59 @@ describe("crossFilePathBuilders (GitLab #1746)", () => {
     });
   });
 
+  // MR !287 fix round 2 (287-S1-1): hostile client source must not make the reader's work grow faster than the
+  // file. Each case runs three sizes. The assertion is on growth between sizes (the largest may take at most 8x
+  // the smallest plus a 250 ms floor, where the unfixed code grows 16x or exponentially), and on the budget
+  // tripping, not on a tight absolute time, so host load scales every size alike.
+  describe("hostile input (287-S1-1)", () => {
+    const timed = <T>(run: () => T): { value: T; ms: number } => {
+      const started = performance.now();
+      const value = run();
+      return { value, ms: performance.now() - started };
+    };
+    const linearEnough = (small: number, large: number): boolean => large <= 8 * small + 250;
+
+    // (a) Locals that read locals: `let a1 = a0; a1 = a0; ...`, k writes per level, L levels. Unbounded, the
+    // reader walked writes^levels prefixes. The returned value is same-origin by construction (`/x/` heads it),
+    // so a reader that ran out of budget and still cleared it would be the unsafe direction.
+    const localsChain = (k: number, levels: number): string => {
+      const lines = ["let a0 = String(id);"];
+      for (let i = 1; i <= levels; i++) {
+        lines.push(`let a${i} = a${i - 1};`);
+        for (let j = 1; j < k; j++) lines.push(`a${i} = a${i - 1};`);
+      }
+      return `export const path = { to: { a: (id: string) => { ${lines.join(" ")} return \`/x/\${a${levels}}\`; } } };\n`;
+    };
+    it("(a) bounds the work of reading locals that read locals, and keeps the redirect when the budget trips", () => {
+      const runs = [4, 6, 7].map((levels) => {
+        const exhausted: string[] = [];
+        const files = [{ path: "app/utils/path.ts", text: localsChain(8, levels) }, { path: "app/routes/new.ts", text: 'import { path } from "../utils/path";\nexport const go = (v: string) => path.to.a(v);\n' }];
+        const { value, ms } = timed(() => crossFilePathBuilders(files, ["app/routes/new.ts"], [], (_importer, chain) => exhausted.push(chain)));
+        return { verdict: value.get("app/routes/new.ts")?.get("call:path.to.a"), exhausted, ms };
+      });
+      // 8^4 prefix steps fit the budget and the builder reads as same-origin; 8^6 and 8^7 do not, and stay unresolved.
+      // (Small enough that the unbounded reader still finishes, in seconds, so the reverted fix fails here rather than hangs.)
+      expect(runs.map((run) => run.verdict)).toEqual([true, false, false]);
+      expect(runs.map((run) => run.exhausted)).toEqual([[], ["call:path.to.a"], ["call:path.to.a"]]);
+      expect(linearEnough(runs[0]!.ms, runs[2]!.ms), runs.map((run) => `${run.ms.toFixed(0)} ms`).join(", ")).toBe(true);
+    }, 60_000);
+
+    // (c) A file of `import` words with no `;` and no mention of the imported name. The round-1 prefilter regex
+    // `\bimport\b[^;]*?` was quadratic on it; the substring test skips it.
+    it("(c) does not slow down on a file of imports with no semicolon", () => {
+      const runs = [10_000, 20_000, 40_000].map((lines) => {
+        const files = [
+          { path: "app/utils/path.ts", text: "export const path = { to: { a: (id: string) => `/x/${id}` } };\n" },
+          { path: "app/routes/new.ts", text: 'import { path } from "../utils/path";\nexport const go = (v: string) => path.to.a(v);\n' },
+          { path: "app/hostile.ts", text: "import {a} from 'q'\n".repeat(lines) },
+        ];
+        return timed(() => crossFilePathBuilders(files, ["app/routes/new.ts"]).get("app/routes/new.ts")?.get("call:path.to.a"));
+      });
+      expect(runs.map((run) => run.value)).toEqual([true, true, true]);
+      expect(linearEnough(runs[0]!.ms, runs[2]!.ms), runs.map((run) => `${run.ms.toFixed(0)} ms`).join(", ")).toBe(true);
+    }, 60_000);
+  });
+
   it("records every chain, so a caller pooling files can see one that is not a builder", () => {
     const verdicts = crossFilePathBuilders([
       { path: "app/utils/path.ts", text: "export const path = { to: { a: (id: string) => `/x/${id}` } };" },

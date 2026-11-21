@@ -788,14 +788,16 @@ rules:
       default export or require, an object that holds a spread, a builder whose head is not literal
       (`/${id}`, `${base}/x` with a base that is not a module const), a function-local binding
       written inside a nested function, by destructuring, by a loop head or by `++`, or in a builder
-      that calls eval (GitLab #1875), a builder in a file outside
-      the scan or over 1 MB (GitLab #1891: an import that could name a file of the scan over 1 MB is
+      that calls eval (GitLab #1875), a builder whose reading takes more than 20,000 steps (locals
+      that read locals many times over; the redirect stays reported), a builder over 1 MB (GitLab
+      #1891: an import that could name a file of the scan over 1 MB is
       not read, nor is a relative path that climbs above the scanned directory, nor a bare module
       name such as `utils/path` or `@scope/links`, which may be a package outside the scan or a
       baseUrl path), an import written through a path alias (`~/utils/path`) when none of the files
       of the scan whose path ends that way sits in the importing file's own project (the directory
       above the one the alias maps to, `apps/erp` for `apps/erp/app/utils/path.ts`; that project's
-      own module is then outside the scan) or when those files do not all agree (each one that
+      own module is then outside the scan) or when those files do
+      not all agree (each one that
       holds the builder must give it such a head; one whose object has no such key, or a string
       there, is not the imported module), a builder object or head object written through after
       its declaration by any file of the scan (`path.to.a = ...`, `cfg.base = ...`, `delete`,

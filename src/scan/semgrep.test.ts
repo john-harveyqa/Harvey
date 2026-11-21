@@ -758,6 +758,31 @@ describe("parseSemgrepFindings", () => {
     }
   });
 
+  // MR !287 fix round 2 (287-S1-1(b)): the route-registration pattern runs over client source. A long `a$a$...` run
+  // made the round-1 pattern's leading `\b[\w$]*` backtrack quadratically. Three sizes; the largest may take at most
+  // 8x the smallest plus a 250 ms floor (the unfixed pattern grows 16x), so host load scales every size alike.
+  it("#1844: reads a path-traversal row's file in linear time however long its identifier runs are (287-S1-1(b))", () => {
+    const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    try {
+      const runs = [20_000, 40_000, 80_000].map((pairs) => {
+        const rel = `scripts/hostile-${pairs}.mjs`;
+        mkdirSync(join(scope, "scripts"), { recursive: true });
+        writeFileSync(join(scope, rel), `export function load(p) { return fs.readFileSync(p); }\nconst x = ${"a$".repeat(pairs)};\n`);
+        const result = {
+          check_id: "src.scan.rules.semgrep.harvey-lib-path-traversal", path: join(scope, rel), start: { line: 1, col: 1 }, end: { line: 1, col: 9 },
+          extra: { message: "A library entry-point parameter reaches a filesystem read", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
+        } satisfies SemgrepResult;
+        const started = performance.now();
+        const [finding] = parseSemgrepFindings({ results: [result] });
+        return { severity: finding?.severity, ms: performance.now() - started };
+      });
+      expect(runs.map((run) => run.severity)).toEqual(["Low", "Low", "Low"]);
+      expect(runs[2]!.ms <= 8 * runs[0]!.ms + 250, runs.map((run) => `${run.ms.toFixed(0)} ms`).join(", ")).toBe(true);
+    } finally {
+      rmSync(scope, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   // GitLab #1844: the import-graph arm, through parseSemgrepFindings as the mechanical registry calls it. Every
   // file is written to disk (an unreadable one would read as a server), and the graph is the scan-relative map
   // the mechanical context builds.

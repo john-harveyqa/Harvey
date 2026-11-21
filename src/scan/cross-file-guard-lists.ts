@@ -138,8 +138,9 @@ export function crossFileMutatedGuardLists(files: readonly GuardListSource[]): M
 // the scan root, an import that could name a file skipped for size, and an alias none of whose files sits
 // in the importer's project), an import whose path alias names several files of the scan that disagree (a
 // file whose object lacks the key, or holds a non-callable literal there, is not a candidate: carbon's four
-// apps each export a `path`), a builder or head object some file writes through (GitLab #1891), and a head
-// that is not literal (`${target}/x`, `/${id}`).
+// apps each export a `path`), a builder or head object some file writes through (GitLab #1891), a chain
+// whose reading runs out of PREFIX_STEP_BUDGET (MR !287, 287-S1-1), and a head that is not literal
+// (`${target}/x`, `/${id}`).
 
 /** How a builder's output begins: a path-absolute reference, or a query or fragment of the current page. */
 type HeadClass = "path" | "local";
@@ -153,6 +154,12 @@ const PATH_HEAD = /^\/[A-Za-z0-9_.~-]/;
 const LOCAL_HEAD = /^[?#]/;
 const PATH_GENERATOR_MODULES = /^(?:react-router(?:-dom)?|@remix-run\/(?:router|react))$/;
 const MAX_RESOLUTION_DEPTH = 12;
+// MR !287 fix round 2 (287-S1-1(a)): the prefix steps one chain query may take. Reading function-local bindings
+// re-walks a binding each time another binding reads it, so a sub-kilobyte builder of locals that read locals
+// grew as writes^levels (MEASURED by the security review: 37 s at 720 bytes). Past the budget a prefix is unknown,
+// which leaves the builder unresolved and the redirect REPORTED, the conservative direction; the rule message
+// names the bound.
+const PREFIX_STEP_BUDGET = 20_000;
 
 interface ModuleIndex {
   path: string;
@@ -392,8 +399,17 @@ class PathBuilderResolver {
   private readonly exporterMemo = new Map<string, ModuleIndex[]>();
   private readonly mutationMemo = new Map<string, boolean>();
   private readonly activeLocals = new Set<LocalBinding>();
+  private steps = 0;
+  /** Set when the current query ran out of prefix steps (PREFIX_STEP_BUDGET). */
+  exhausted = false;
 
   constructor(private readonly files: ReadonlyMap<string, string>, private readonly skipped: readonly string[] = []) {}
+
+  /** Start a top-level chain query with a fresh step budget. */
+  startQuery(): void {
+    this.steps = 0;
+    this.exhausted = false;
+  }
 
   module(path: string): ModuleIndex | undefined {
     if (!this.modules.has(path)) {
@@ -438,10 +454,12 @@ class PathBuilderResolver {
     const key = `${exporter}\0${name}`;
     const known = this.mutationMemo.get(key);
     if (known !== undefined) return known;
-    const imports = new RegExp(`\\bimport\\b[^;]*?(?:\\b${escapeRegExp(name)}\\b|\\*\\s*as\\b)`);
+    // MR !287 fix round 2 (287-S1-1(c)): a file that never spells the name cannot write through it (a namespace
+    // write `ns.name.a = v` spells it too). The round-1 regex `\bimport\b[^;]*?` was quadratic on a file of
+    // `import` words with no `;`; a substring test is linear, and the parsed imports below decide.
     let verdict = false;
     for (const [path, text] of this.files) {
-      if (path === exporter || !imports.test(text)) continue;
+      if (path === exporter || !text.includes(name)) continue;
       const index = this.module(path);
       if (!index || index.mutated.size === 0) continue;
       const named = [...index.imports].some(([local, imported]) => imported.name === name && index.mutated.has(local) && specifierNames(imported.specifier, path, exporter));
@@ -561,6 +579,10 @@ class PathBuilderResolver {
   private prefix(mod: ModuleIndex, node: ts.Expression, shadow: ReadonlySet<string>, depth: number, locals: ReadonlyMap<string, LocalBinding> = NO_LOCALS): Prefix {
     const unknown: Prefix = { text: "", complete: false };
     if (depth > MAX_RESOLUTION_DEPTH) return unknown;
+    if (++this.steps > PREFIX_STEP_BUDGET) {
+      this.exhausted = true;
+      return unknown;
+    }
     const target = unwrap(node);
     if (ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target)) return { text: target.text, complete: true };
     if (ts.isTemplateExpression(target)) {
@@ -636,9 +658,10 @@ class PathBuilderResolver {
  * chain rooted at an import can be true, and never one rooted at an imported name the file rebinds
  * anywhere (a parameter or local of the same name would make the chain mean something else there).
  * `skipped` names the files of the scan that were not read (over the size cap): an import that could name
- * one of them is unresolved.
+ * one of them is unresolved. A chain whose reading runs out of its step budget (PREFIX_STEP_BUDGET) is
+ * unresolved too, and `onExhausted` is told which.
  */
-export function crossFilePathBuilders(files: readonly GuardListSource[], importers: readonly string[], skipped: readonly string[] = []): Map<string, Map<string, boolean>> {
+export function crossFilePathBuilders(files: readonly GuardListSource[], importers: readonly string[], skipped: readonly string[] = [], onExhausted?: (importer: string, chain: string) => void): Map<string, Map<string, boolean>> {
   const resolver = new PathBuilderResolver(new Map(files.map((file) => [file.path, file.text])), skipped);
   const out = new Map<string, Map<string, boolean>>();
   for (const importer of importers) {
@@ -658,7 +681,16 @@ export function crossFilePathBuilders(files: readonly GuardListSource[], importe
       // clears and another uses with a different meaning (a local `path`, another module's builder).
       if (chain && (call || chain.length > 1)) {
         const key = `${call ? "call" : "value"}:${chain.join(".")}`;
-        if (!verdicts.has(key)) verdicts.set(key, roots.has(chain[0]!) && isHead(resolver.chain(mod, chain[0]!, chain.slice(1), call)));
+        if (!verdicts.has(key)) {
+          let sameOrigin = false;
+          if (roots.has(chain[0]!)) {
+            resolver.startQuery();
+            const head = resolver.chain(mod, chain[0]!, chain.slice(1), call);
+            if (resolver.exhausted) onExhausted?.(importer, key);
+            sameOrigin = !resolver.exhausted && isHead(head);
+          }
+          verdicts.set(key, sameOrigin);
+        }
       }
       ts.forEachChild(node, visit);
     };
