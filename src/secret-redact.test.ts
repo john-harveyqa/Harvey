@@ -406,6 +406,19 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(redactSecrets(text)).not.toContain(secret);
   });
 
+  // 283-R4-2: a value main hid whose text main's output still shows elsewhere is not carried by its text, so that text
+  // stays. The clone lines come out exactly as at round 3; in the two glued lines the glued value stays hidden (main
+  // hides it; round 3 printed it, the 283-R3-1 leak) and the later error line reads as at round 3.
+  it.each([
+    ["export GIT_TOKEN=https://x-access-token@github.com/acme/widgets-service.git; git clone https://github.com/acme/widgets-service.git", "export GIT_TOKEN=[REDACTED] git clone https://github.com/acme/widgets-service.git"],
+    ["TOKEN=https://git@github.com/acme/widgets-service.git git clone https://github.com/acme/widgets-service.git", "TOKEN=[REDACTED] git clone https://github.com/acme/widgets-service.git"],
+    ["token=https://git@github.com/org/repo.git cloned; see https://docs.github.com/en for help", "token=[REDACTED] cloned; see https://docs.github.com/en for help"],
+    ["https://h?x=a@b,secret undefined\nTypeError: cannot read properties of undefined", "https://[REDACTED]@b,secret [REDACTED]\nTypeError: cannot read properties of undefined"],
+    ["https://h?x=a@b,token required\nerror: field email is required", "https://[REDACTED]@b,token [REDACTED]\nerror: field email is required"],
+  ])("keeps text main's output shows: %s (283-R4-2)", (text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
   it("hides every one of 200 glued short values, as main does (283-R4-1)", () => {
     // Main hides a value of 8 or more characters; the first ten here are shorter, and main prints them too.
     const values = Array.from({ length: 200 }, (_, i) => `q!${i}x#z${i}`).filter((value) => value.length >= 8);

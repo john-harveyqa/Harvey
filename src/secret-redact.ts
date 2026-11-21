@@ -485,7 +485,13 @@ function redactCredentialWords(text: string, asMain: string): string {
   const partlyShown = pieces.some((piece) => !out.includes(piece)
     && ((piece.match(/[A-Za-z0-9]{4,}/g) ?? []).some((run) => visibleRuns.has(run)) || remainders(piece).some((part) => part !== piece && out.includes(part))));
   if (partlyShown) return failClosed(asMain, mainRanges);
-  return carried.length > 0 ? redactConfiguredSecrets(out, carried) : out;
+  if (carried.length === 0) return out;
+  // 283-R4-2: a piece main's own output still shows somewhere (`https://` and `github.com/acme/repo.git` after a token
+  // variable holding a user-only URL; `required` in a later error line) is ordinary text there, so carrying it by its
+  // text would blank that text too. The input fails closed instead, which hides only the place main hid.
+  const mainOutput = hideRanges(asMain, mainRanges);
+  if (carried.some((piece) => mainOutput.includes(piece))) return failClosed(asMain, mainRanges);
+  return redactConfiguredSecrets(out, carried);
 }
 const CARRIED_BY_TEXT = 64;
 
