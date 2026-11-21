@@ -740,6 +740,14 @@ describe("parseSemgrepFindings", () => {
         hit(write("examples/lambda-docs/notes.mjs", "export const handlerName = 'x';\n" + fn)),
         // A lookup keyed by a path, with no handler argument, is not a route registration.
         hit(write("scripts/cache-read.mjs", 'const index = cache.get("/docs/index");\n' + fn)),
+        // MR !287 round 2, 287-R1-2: outbound HTTP client calls pass an object or a value after the path, not a
+        // handler; a yargs command module exports `handler` taking argv; neither takes requests.
+        hit(write("scripts/fetch-docs.mjs", 'const api = axios.create({ baseURL: "https://cms" });\nexport const pull = (file) => api.get("/v1/docs", { params: { file } });\n' + fn)),
+        hit(write("scripts/post.mjs", 'export const push = (body) => client.post("/v1/export", body);\n' + fn)),
+        hit(write("scripts/commands/sync.js", 'exports.command = "sync <file>";\nexports.handler = (argv) => fs.readFileSync(argv.file);\n')),
+        hit(write("scripts/commands/plain-handler.js", "exports.handler = (argv) => fs.readFileSync(argv.file);\n")),
+        // The `exports.command` export decides, whatever the handler's parameter is called.
+        hit(write("scripts/commands/request-named.js", 'exports.command = "fetch <file>";\nexports.handler = (request) => fs.readFileSync(request.file);\n')),
       ] });
       for (const f of lowered) {
         expect(f.severity, f.location).toBe("Low");
@@ -800,13 +808,20 @@ describe("parseSemgrepFindings", () => {
       "next.config.js": "", "scripts/cfg.mjs": readsItsArgument,
       "docs/preview-server.ts": "server.listen(3000);\n", "docs/preview-helper.ts": readsItsArgument,
       "scripts/mount.mjs": 'router.get("/x", h);\n', "scripts/mount-impl.mjs": readsItsArgument,
+      // MR !287 round 2, 287-R1-2: test-runner setup and support files are test code, never shipping roots.
+      "vitest.setup.ts": "", "jest.setup.js": "", "src/setupTests.ts": "", "cypress/support/e2e.ts": "",
+      "scripts/vitest-helper.mjs": readsItsArgument, "scripts/jest-helper.mjs": readsItsArgument,
+      "scripts/cra-helper.mjs": readsItsArgument, "scripts/cypress-helper.mjs": readsItsArgument,
     };
     const edges = {
       "app/api/docs/route.ts": ["src/lib/scripts/read-doc.ts"], "src/lib/scripts/read-doc.ts": ["scripts/util.mjs"],
       "scripts/build.mjs": ["src/lib/x.ts"], "test/docs.test.ts": ["scripts/helper.mjs"], "next.config.js": ["scripts/cfg.mjs"],
       "docs/preview-server.ts": ["docs/preview-helper.ts"], "scripts/mount.mjs": ["scripts/mount-impl.mjs"],
+      "vitest.setup.ts": ["scripts/vitest-helper.mjs"], "jest.setup.js": ["scripts/jest-helper.mjs"],
+      "src/setupTests.ts": ["scripts/cra-helper.mjs"], "cypress/support/e2e.ts": ["scripts/cypress-helper.mjs"],
     };
-    const hits = ["scripts/util.mjs", "docs/preview-helper.ts", "scripts/mount-impl.mjs", "scripts/build.mjs", "scripts/helper.mjs", "scripts/cfg.mjs"];
+    const setupHelpers = ["scripts/vitest-helper.mjs", "scripts/jest-helper.mjs", "scripts/cra-helper.mjs", "scripts/cypress-helper.mjs"];
+    const hits = ["scripts/util.mjs", "docs/preview-helper.ts", "scripts/mount-impl.mjs", "scripts/build.mjs", "scripts/helper.mjs", "scripts/cfg.mjs", ...setupHelpers];
     const { findings } = graphScan(files, edges, hits);
     const at = (rel: string): Finding | undefined => findings[hits.indexOf(rel)];
     expect(at("scripts/util.mjs")?.impact).toContain("is imported by the shipping module app/api/docs/route.ts");
@@ -814,7 +829,7 @@ describe("parseSemgrepFindings", () => {
     expect(at("scripts/mount-impl.mjs")?.impact).toContain("is imported by the shipping module scripts/mount.mjs");
     for (const rel of ["scripts/util.mjs", "docs/preview-helper.ts", "scripts/mount-impl.mjs"]) expect(at(rel)?.severity, rel).toBe("High");
     // A dev tool that imports shipping code does not ship; neither does what a test or a build config imports.
-    for (const rel of ["scripts/build.mjs", "scripts/helper.mjs", "scripts/cfg.mjs"]) expect(at(rel)?.severity, rel).toBe("Low");
+    for (const rel of ["scripts/build.mjs", "scripts/helper.mjs", "scripts/cfg.mjs", ...setupHelpers]) expect(at(rel)?.severity, rel).toBe("Low");
   });
 
   // MR !260 round 2 (260-S2-1, 260-R2-3): the path-traversal rules keep main's rule, so no path reads

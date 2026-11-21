@@ -604,11 +604,22 @@ const CI_WORKFLOW_PATH = /(^|\/)\.github\/workflows\//;
 // are never one, so a test or a build config that imports a helper does not make the helper ship.
 const PATH_TRAVERSAL_RULES = ["harvey-path-traversal", "harvey-lib-path-traversal"];
 const STARTS_A_SERVER = /\bcreateServer\s*\(|\.listen\s*\(/;
-// A route registration: a method call on a receiver named like an app, router or server, or on any receiver
-// when the first argument is a path literal followed by a handler (`docsPreview.get("/docs/:slug", h)`).
-const MOUNTS_A_ROUTE = /\b[\w$]*(?:app|router|server)\s*\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(|\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(\s*["'`]\/[^"'`\s]*["'`]\s*,/i;
-const SERVERLESS_HANDLER = /\bexport\s+(?:const|let|var|async\s+function|function)\s+handler\b|\b(?:module\s*\.\s*)?exports\s*\.\s*handler\s*=/;
+// A route registration (MR !287 fix round 2, 287-R1-2 and 287-S1-1(b)): a method call on a receiver whose name
+// ends in app, router or server, or, on any receiver, a path literal followed (after up to four middleware
+// names) by a function literal handler: `docsPreview.get("/docs/:slug", (req, res) => ...)`. An HTTP client
+// call such as `api.get("/v1/docs", { params })` or `client.post("/v1/export", body)` passes an object or a
+// value, not a function, and is not a route. No unbounded run precedes a literal, so the match is linear in the
+// text: the round-1 `\b[\w$]*` prefix backtracked quadratically on a long `a$a$...` run.
+const MOUNTS_A_ROUTE = /(?:app|router|server)\s*\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(|\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(\s*["'`]\/[^"'`\s]*["'`](?:\s*,\s*[\w$.]+){0,4}\s*,\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*(?::[^=()]*)?=>|[\w$]+\s*=>)/i;
+// A serverless handler (287-R1-2): an exported `handler` whose first parameter is the platform's event or
+// request (`export const handler = async (event) => ...`, `exports.handler = function (event, context)`).
+// A yargs command module also exports `handler`, taking `argv`; it is a CLI command, not a request entry,
+// and a file that exports `command` is never read as serverless.
+const SERVERLESS_HANDLER = /(?:\bexport\s+(?:async\s+)?function\s+handler\s*\(|\bexport\s+(?:const|let|var)\s+handler\b[^=\n]{0,200}=\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?\(|\b(?:module\s*\.\s*)?exports\s*\.\s*handler\s*=\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?\()\s*(?:event|evt|req|request)\b/;
+const YARGS_COMMAND_MODULE = /\b(?:(?:module\s*\.\s*)?exports\s*\.\s*command\s*=|export\s+(?:const|let|var)\s+command\b)/;
 const BUILD_CONFIG_FILE = /(^|\/)[^/]+\.config\.[cm]?[jt]s$/;
+// Test-runner setup and support files (287-R1-2): test code that the runner loads, never a shipping root.
+const TEST_RUNNER_SETUP = /(^|\/)(?:(?:vitest|jest)\.setup(?:\.[\w-]+)?\.[cm]?[jt]sx?|setupTests\.[cm]?[jt]sx?)$|(^|\/)cypress\/support\//;
 const NON_SHIPPING_PATH_TRAVERSAL_SUFFIX =
   " Reported at Low (GitLab #1715): this file is test, seed or dev-tooling code that does not ship in the " +
   "deployed application and starts no server, so the path reaches the sink from whoever runs the tool, not from a request. " +
@@ -624,7 +635,7 @@ const NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX =
 /** A file that takes requests by code: under a code-mounted handler tree, registering a route, or exporting a serverless handler. */
 function isCodeMountedEntry(path: string, text: string | undefined): boolean {
   if (isTestPath(path)) return false;
-  return CODE_HANDLER_TREE.test(path) || (text !== undefined && (MOUNTS_A_ROUTE.test(text) || SERVERLESS_HANDLER.test(text)));
+  return CODE_HANDLER_TREE.test(path) || (text !== undefined && (MOUNTS_A_ROUTE.test(text) || (SERVERLESS_HANDLER.test(text) && !YARGS_COMMAND_MODULE.test(text))));
 }
 
 /**
@@ -635,7 +646,7 @@ function shippingImporters(sources: readonly { path: string; text: string }[], i
   const reached = new Map<string, string>();
   const queue: string[] = [];
   for (const { path, text } of sources) {
-    if (BUILD_CONFIG_FILE.test(path) || isTestPath(path)) continue;
+    if (BUILD_CONFIG_FILE.test(path) || TEST_RUNNER_SETUP.test(path) || isTestPath(path)) continue;
     if (!isNonShippingPath(path) || FRAMEWORK_ROUTE_PATH.test(path) || STARTS_A_SERVER.test(text) || isCodeMountedEntry(path, text)) {
       reached.set(path, path);
       queue.push(path);
