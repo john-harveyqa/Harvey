@@ -80,7 +80,7 @@ describe("capacity metrics from raw samples", () => {
 
   // Rewritten for 288-R1-1. This case used to pin the opposite: the timeout and the aborts were left out
   // of the distribution, which let a route with timed-out requests show a fast p99.
-  it("ranks timed-out and aborted attempts at the time they waited, as lower bounds, and leaves only transport errors out", () => {
+  it("ranks every attempt: timed-out, aborted and transport-failed ones at the time they waited, as lower bounds", () => {
     const samples = [
       sample(1, { durationMs: 10 }),
       sample(2, { durationMs: 20 }),
@@ -94,8 +94,8 @@ describe("capacity metrics from raw samples", () => {
     ];
     const [row] = summarizeCapacitySamples(contract(["/fast"]), trace(samples)).rows;
 
-    // Ranked: 7, 8 (aborted), 10, 20, 30, 40, 50, 1000 (timed out). The 5 ms transport error is not a wait for an answer.
-    expect(row?.latency).toEqual({ samples: 8, boundedSamples: 3, minMs: 7, p50Ms: 20, p95Ms: 1_000, p99Ms: 1_000, maxMs: 1_000 });
+    // Ranked: 5 (failed in transport), 7, 8 (aborted), 10, 20, 30, 40, 50, 1000 (timed out). Four of the nine got no answer.
+    expect(row?.latency).toEqual({ samples: 9, boundedSamples: 4, minMs: 5, p50Ms: 20, p95Ms: 1_000, p99Ms: 1_000, maxMs: 1_000 });
     expect(row?.outcomes).toEqual({ success: 4, httpError: 1, transportError: 1, timeout: 1, aborted: 2 });
     // Three failures over the seven attempts the scheduler did not itself abort.
     expect(row?.errorRate).toBe(3 / 7);
@@ -114,8 +114,8 @@ describe("capacity metrics from raw samples", () => {
     expect(summary.rows.find((row) => row.path === "/a" && row.phase === "measure")).toMatchObject({ attempts: 0, latency: null, windowMs: null, throughputPerSecond: null, errorRate: null });
     // Aborted by the scheduler: its wait is a lower bound, and there is nothing to judge an error rate on.
     expect(summary.rows.find((row) => row.path === "/c" && row.phase === "measure")).toMatchObject({ attempts: 1, latency: { samples: 1, boundedSamples: 1 }, errorRate: null });
-    // A route whose every attempt failed in transport has nothing to rank.
-    expect(summarizeCapacitySamples(contract(["/fast"]), trace([sample(1, { outcome: "transport-error", status: undefined })])).rows[0]?.latency).toBeNull();
+    // A route whose every attempt failed in transport is ranked at the time it waited, all of it a lower bound (288-R2-1).
+    expect(summarizeCapacitySamples(contract(["/fast"]), trace([sample(1, { outcome: "transport-error", status: undefined })])).rows[0]?.latency).toMatchObject({ samples: 1, boundedSamples: 1 });
     expect(summary.conservation).toEqual({ attempted: 3, samples: 3, inRows: 3 });
   });
 

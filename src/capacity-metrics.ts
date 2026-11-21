@@ -28,10 +28,10 @@ type CapacitySample = CapacitySchedulerTrace["results"][number];
 type CapacityOutcomes = CapacitySchedulerTrace["outcomes"];
 
 interface CapacityLatencyDistribution {
-  /** Attempts ranked: completed responses plus the bounded ones below. */
+  /** Attempts ranked: every attempt of the row, the bounded ones below among them. */
   readonly samples: number;
   /**
-   * Of `samples`, the attempts that timed out or were aborted. Each waited at least its recorded
+   * Of `samples`, the attempts that timed out, were aborted or failed in transport. Each waited at least its recorded
    * time, so it is ranked at that time as a LOWER BOUND. While this is above zero every figure here
    * is a lower bound on the true one, and no verdict may call it within budget.
    */
@@ -49,7 +49,7 @@ export interface CapacityRouteMetrics {
   readonly phase: CapacityPhase;
   readonly attempts: number;
   readonly outcomes: CapacityOutcomes;
-  /** Over completed responses and, as lower bounds, timed-out and aborted attempts. An attempt that failed in transport has no response time and is only in `outcomes`. `null` when nothing can be ranked. */
+  /** Over every attempt: completed responses and, as lower bounds, the timed-out, aborted and transport-failed ones. `null` without attempts. */
   readonly latency: CapacityLatencyDistribution | null;
   /** First dispatch to last settle among this row's attempts. `null` without attempts. */
   readonly windowMs: number | null;
@@ -90,18 +90,31 @@ function nearestRank(ascending: readonly number[], percent: number): number {
 }
 
 /**
- * Leaving timed-out and aborted attempts out would rank only the requests that came back, which are
- * the fast ones: 90 answers in 10 ms beside 10 timeouts would read as a 10 ms p99 (288-R1-1). Ranked
- * at the time each waited, every percentile is at most its true value, since replacing a value by a
- * smaller one never raises an order statistic.
+ * How each outcome the runner records enters the latency ranking. Every attempt is ranked: an
+ * answered one at its response time, an unanswered one at the time it waited, a lower bound. A new
+ * outcome kind does not compile until it is placed here, so none is left out by default.
+ */
+const LATENCY_RANK: Readonly<Record<CapacitySample["outcome"], "exact" | "lower-bound">> = {
+  success: "exact",
+  "http-error": "exact",
+  timeout: "lower-bound",
+  aborted: "lower-bound",
+  "transport-error": "lower-bound",
+};
+
+/**
+ * Leaving unanswered attempts out would rank only the requests that came back, which are the fast
+ * ones: 90 answers in 10 ms beside 10 timeouts would read as a 10 ms p99 (288-R1-1), and so would 5
+ * connections reset after 900 ms (288-R2-1). Ranked at the time each waited, every percentile is at
+ * most its true value, since replacing a value by a smaller one never raises an order statistic. A
+ * connection refused at once ranks near zero, which lowers a percentile and never raises one.
  */
 function latencyOf(samples: readonly CapacitySample[]): CapacityLatencyDistribution | null {
-  const ranked = samples.filter((sample) => sample.outcome !== "transport-error");
-  if (ranked.length === 0) return null;
-  const ascending = ranked.map((sample) => sample.durationMs).sort((left, right) => left - right);
+  if (samples.length === 0) return null;
+  const ascending = samples.map((sample) => sample.durationMs).sort((left, right) => left - right);
   return Object.freeze({
     samples: ascending.length,
-    boundedSamples: ranked.filter((sample) => sample.outcome === "timeout" || sample.outcome === "aborted").length,
+    boundedSamples: samples.filter((sample) => LATENCY_RANK[sample.outcome] === "lower-bound").length,
     minMs: ascending[0]!,
     p50Ms: nearestRank(ascending, 50),
     p95Ms: nearestRank(ascending, 95),

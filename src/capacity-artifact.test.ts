@@ -206,18 +206,18 @@ describe("capacity verdicts come from the contract's stated budgets", () => {
   });
 });
 
-// 288-R1-1: a route whose slowest requests never came back must not read as fast.
+// 288-R1-1, 288-R2-1: a route whose slowest requests never came back must not read as fast.
 describe("capacity latency verdicts when requests timed out or were aborted", () => {
-  const attempts = (answered: number, unanswered: number, outcome: "timeout" | "aborted"): Sample[] =>
-    Array.from({ length: answered + unanswered }, (_, index): Sample => ({
+  const attempts = (answered: number, others: number, outcome: Sample["outcome"], otherMs = 1_000): Sample[] =>
+    Array.from({ length: answered + others }, (_, index): Sample => ({
       attempt: index + 1,
       phase: "measure",
       method: "GET",
       url: `${ORIGIN}/orders`,
       startedOffsetMs: index * 10,
-      durationMs: index < answered ? 10 : 1_000,
+      durationMs: index < answered ? 10 : otherMs,
       outcome: index < answered ? "success" : outcome,
-      status: index < answered ? 200 : undefined,
+      status: index < answered || outcome === "success" ? 200 : outcome === "http-error" ? 502 : undefined,
     }));
   const p = (budget: Partial<Record<"p50" | "p95" | "p99", number>>): Terms => ({ budget: { latencyMs: { p50: null, p95: null, p99: null, ...budget } } });
 
@@ -226,14 +226,50 @@ describe("capacity latency verdicts when requests timed out or were aborted", ()
       verdict: "over-budget",
       observed: 1_000,
       budget: 50,
-      reason: "Over budget on what was observed. 10 of 100 ranked attempt(s) timed out or were aborted and are counted at the time they waited, so this figure is a lower bound.",
+      reason: "Over budget on what was observed. 10 of 100 ranked attempt(s) got no answer (timed out, aborted or failed in transport) and are counted at the time they waited, so this figure is a lower bound.",
     });
+  });
+
+  // 288-R2-1: a connection reset after a wait is a slow request with no answer, as a timeout is.
+  it("is over budget when 95 answer in 10 ms and 5 connections fail after 900 ms, against a 50 ms p99", () => {
+    expect(verdicts(p({ p99: 50 }), { samples: attempts(95, 5, "transport-error", 900) }).row(ROUTE, "latency.p99Ms")).toMatchObject({
+      verdict: "over-budget",
+      observed: 900,
+      budget: 50,
+      reason: "Over budget on what was observed. 5 of 100 ranked attempt(s) got no answer (timed out, aborted or failed in transport) and are counted at the time they waited, so this figure is a lower bound.",
+    });
+  });
+
+  it.each([0, 1])("is not assessed, not within budget, when one connection is refused at once (%i ms)", (refusedMs) => {
+    const refused = verdicts(p({ p50: 50, p95: 50, p99: 50 }), { samples: attempts(99, 1, "transport-error", refusedMs) });
+    expect(["latency.p50Ms", "latency.p95Ms", "latency.p99Ms"].map((metric) => refused.row(ROUTE, metric).verdict)).toEqual(["not-assessed", "not-assessed", "not-assessed"]);
+    expect(refused.row(ROUTE, "latency.p99Ms")).toMatchObject({ observed: 10, reason: expect.stringContaining("1 of 100 ranked attempt(s) got no answer") });
+    expect(refused.counts.withinBudget).toBe(0);
+  });
+
+  it("says so when every attempt failed in transport, and judges the time they waited as a lower bound", () => {
+    const reason = "Every attempt to this route failed in transport in this phase, so no response time was measured; this figure is the time the attempts waited, a lower bound.";
+    expect(verdicts(p({ p99: 50 }), { samples: attempts(0, 3, "transport-error", 1) }).row(ROUTE, "latency.p99Ms")).toMatchObject({ verdict: "not-assessed", observed: 1, reason });
+    expect(verdicts(p({ p99: 50 }), { samples: attempts(0, 3, "transport-error", 900) }).row(ROUTE, "latency.p99Ms")).toMatchObject({ verdict: "over-budget", observed: 900, reason: `Over budget on what was observed. ${reason}` });
+  });
+
+  // The class rule: every attempt that was sent is ranked, at its response time when it was answered
+  // and as a lower bound when it was not. An outcome kind the runner gains does not compile here
+  // until it is given a row, and the two cases below then hold it to that row.
+  const RANKED: Record<Sample["outcome"], "exact" | "lower-bound"> = { success: "exact", "http-error": "exact", timeout: "lower-bound", aborted: "lower-bound", "transport-error": "lower-bound" };
+  it.each(Object.entries(RANKED) as [Sample["outcome"], "exact" | "lower-bound"][])("ranks a %s attempt (%s): slow ones breach the budget, and a fast one passes only when it was answered", (outcome, rank) => {
+    // Five slow attempts of this kind are the top five of 100, so they are the p99 whatever the kind.
+    expect(verdicts(p({ p99: 50 }), { samples: attempts(95, 5, outcome, 900) }).row(ROUTE, "latency.p99Ms")).toMatchObject({ verdict: "over-budget", observed: 900 });
+    // One fast attempt of this kind beside 99 answers: only an answered one leaves the figure exact.
+    const fast = verdicts(p({ p50: 50, p95: 50, p99: 50 }), { samples: attempts(99, 1, outcome, 1) });
+    const expected = rank === "exact" ? "within-budget" : "not-assessed";
+    expect(["latency.p50Ms", "latency.p95Ms", "latency.p99Ms"].map((metric) => fast.row(ROUTE, metric).verdict)).toEqual([expected, expected, expected]);
   });
 
   it("is not assessed, never within budget, when the lower bound does not breach", () => {
     // The same run against a p50 budget: the 50th ranked attempt answered in 10 ms, and the true median is no lower than that.
     const bounded = verdicts(p({ p50: 50, p95: 2_000 }), { samples: attempts(90, 10, "timeout") });
-    expect(bounded.row(ROUTE, "latency.p50Ms")).toMatchObject({ verdict: "not-assessed", observed: 10, budget: 50, reason: expect.stringContaining("10 of 100 ranked attempt(s) timed out or were aborted") });
+    expect(bounded.row(ROUTE, "latency.p50Ms")).toMatchObject({ verdict: "not-assessed", observed: 10, budget: 50, reason: expect.stringContaining("10 of 100 ranked attempt(s) got no answer") });
     expect(bounded.row(ROUTE, "latency.p95Ms")).toMatchObject({ verdict: "not-assessed", observed: 1_000, budget: 2_000 });
     expect(bounded.counts.withinBudget).toBe(0);
 
