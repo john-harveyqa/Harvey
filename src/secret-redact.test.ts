@@ -343,6 +343,31 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(redactSecrets('renovate --token="$RENOVATE_TOKEN" --require-config=required')).toBe('renovate --token="[REDACTED]" --require-config=required');
   });
 
+  // 283-R2-2: the usual shell errors that name passwd or pwd stay byte for byte as main leaves them, and a
+  // credential-shaped passwd/pwd value is still hidden.
+  it.each([
+    "cat: /etc/passwd: Permission denied",
+    "grep: /etc/passwd: Permission denied",
+    "open /etc/passwd: permission denied",
+    "bash: pwd: unrecognized option",
+    "sed: /etc/passwd: Operation not permitted",
+    "zsh: pwd: permission denied",
+    "chmod: /etc/passwd: Read-only file system",
+    // A line of the file itself, as grep prints it: only the path rule keeps it, its value holds digits and symbols.
+    "grep -H root /etc/passwd: /etc/passwd: root:x:0:0:root:/root:/bin/bash",
+  ])("keeps a shell error naming passwd or pwd readable: %s (283-R2-2)", (text) => {
+    expect(redactSecrets(text)).toBe(text);
+  });
+
+  it.each([
+    ["passwd=Hunter2hunter", "Hunter2hunter"],
+    ["MYSQL_PWD=Zq9wX7vB3n", "Zq9wX7vB3n"],
+    ['"pwd":"Zq9wX7vB3n"', "Zq9wX7vB3n"],
+    ["DB_PWD: 's3cr3t-Value9'", "s3cr3t-Value9"],
+  ])("still hides a credential-shaped passwd or pwd value: %s (283-R2-2)", (text, secret) => {
+    expect(redactSecrets(text)).not.toContain(secret);
+  });
+
   it.each([
     ["a word that ends in sk_test_", "ran task_test_runnerabcdefghij twice"],
     ["AIza inside a word", "xAIzaSyQwErTyUiOp1234567890AsDfGhJkL"],

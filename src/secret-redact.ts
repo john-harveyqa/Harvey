@@ -357,8 +357,12 @@ function credentialValueHidden(key: string, sep: string, before: string, first: 
   const assignment = /[=:]/.test(sep);
   // GitLab #1848: `passwd` and `pwd` redact only as a word of their own (`MYSQL_PWD=` is one, `OLDPWD=` is not)
   // and only an assignment: `cat /etc/passwd /etc/shadow` and `pwd && ls` are commands, not credentials. An
-  // environment dump's `PWD=/home/app` is the working directory, so `pwd` keeps an absolute path.
-  if (/^(?:passwd|pwd)$/i.test(key)) return assignment && !/[A-Za-z0-9]/.test(before) && !(/^pwd$/i.test(key) && /^[/~]/.test(first));
+  // environment dump's `PWD=/home/app` is the working directory, so `pwd` keeps an absolute path. 283-R2-2: a path
+  // (`/etc/passwd`, `./pwd`) is not the word, and the value must look like a credential (quoted, or holding a digit or a
+  // symbol), so a shell error (`cat: /etc/passwd: Permission denied`, `bash: pwd: unrecognized option`) stays readable.
+  if (/^(?:passwd|pwd)$/i.test(key)) {
+    return assignment && !/[A-Za-z0-9/.]/.test(before) && !(/^pwd$/i.test(key) && /^[/~]/.test(first)) && (/["']/.test(sep) || /[^A-Za-z-]/.test(value()));
+  }
   // The bare words redact as they always did, whatever the value's shape (`password=letterswork`, the bounded
   // line redactor's contract); only a word with a suffix (`secret-scanning`, `secrets`) is held to the credential shape.
   if (/^(?:token|api[_-]?key|password|secret)$/i.test(key)) return true;
