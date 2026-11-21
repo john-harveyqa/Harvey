@@ -1042,7 +1042,7 @@ rules:
   # allowedOrigins ['*'], as it did before #1900, and leaves out only a CORS options object, which is scoped
   # to its own middleware: one holding a CORS-only key, one bound to a name ending in cors, one under a cors
   # key, or one passed straight to a call whose name contains cors. Next.js accepts only allowedOrigins and
-  # bodySizeLimit in serverActions, so a CORS-only key cannot belong to a Server Actions object, and an
+  # bodySizeLimit in serverActions, so a CORS-only key never belongs to a Server Actions object, and an
   # object written inside serverActions is always read. The first cut allow-listed the shapes that reach
   # serverActions and lost a spread, a member assignment and a `satisfies` binding.
   - id: harvey-serveractions-origin-wild
@@ -1059,7 +1059,7 @@ rules:
       origin allowlist and lets any site invoke your Server Actions cross-origin (CSRF). List the
       exact allowed origins instead.
       SCOPE OF THIS CHECK: every object holding allowedOrigins ['*'] is read, wherever it is built
-      (inline, spread, assigned later, held in a typed or `satisfies` constant, or exported from another
+      (inline, spread, assigned later, held in a typed or satisfies constant, or exported from another
       module), except a CORS options object: one holding a CORS-only key (credentials, methods,
       allowedHeaders, exposedHeaders, origin and the like, which a Server Actions setting cannot carry), one bound
       to a name ending in cors (cors, corsOptions, apiCorsConfig), one under a cors or corsOptions key, or

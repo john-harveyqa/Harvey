@@ -455,7 +455,7 @@ class PathBuilderResolver {
     const key = `${exporter}\0${name}`;
     const known = this.mutationMemo.get(key);
     if (known !== undefined) return known;
-    // MR !287 fix round 2 (287-S1-1(c)): a file that never spells the name cannot write through it (a namespace
+    // MR !287 fix round 2 (287-S1-1(c)): a file that never spells the name has no write through it (a namespace
     // write `ns.name.a = v` spells it too). The round-1 regex `\bimport\b[^;]*?` was quadratic on a file of
     // `import` words with no `;`; a substring test is linear, and the parsed imports below decide.
     let verdict = false;

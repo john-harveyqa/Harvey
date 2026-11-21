@@ -781,7 +781,7 @@ describe("parseSemgrepFindings", () => {
     } finally {
       rmSync(scope, { recursive: true, force: true });
     }
-  }, 120_000);
+  });
 
   // GitLab #1844: the import-graph arm, through parseSemgrepFindings as the mechanical registry calls it. Every
   // file is written to disk (an unreadable one would read as a server), and the graph is the scan-relative map

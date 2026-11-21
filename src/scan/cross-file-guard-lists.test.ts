@@ -298,7 +298,7 @@ describe("crossFilePathBuilders (GitLab #1746)", () => {
       expect(runs.map((run) => run.verdict)).toEqual([true, false, false]);
       expect(runs.map((run) => run.exhausted)).toEqual([[], ["call:path.to.a"], ["call:path.to.a"]]);
       expect(linearEnough(runs[0]!.ms, runs[2]!.ms), runs.map((run) => `${run.ms.toFixed(0)} ms`).join(", ")).toBe(true);
-    }, 60_000);
+    });
 
     // (c) A file of `import` words with no `;` and no mention of the imported name. The round-1 prefilter regex
     // `\bimport\b[^;]*?` was quadratic on it; the substring test skips it.
@@ -313,7 +313,7 @@ describe("crossFilePathBuilders (GitLab #1746)", () => {
       });
       expect(runs.map((run) => run.value)).toEqual([true, true, true]);
       expect(linearEnough(runs[0]!.ms, runs[2]!.ms), runs.map((run) => `${run.ms.toFixed(0)} ms`).join(", ")).toBe(true);
-    }, 60_000);
+    });
   });
 
   it("records every chain, so a caller pooling files can see one that is not a builder", () => {
