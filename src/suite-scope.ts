@@ -71,6 +71,7 @@ interface OtherVenue {
  * the heavy path. They are in scope here and run in both halves of the split.
  */
 export const OTHER_VENUES: OtherVenue[] = [
+  { prefix: "src/capacity-postgres.pg.test.ts", venue: "tools/pg-controls.vitest.config.ts — the capacity plan collector on an in-process PostgreSQL (PGlite), run by test:pg-controls in light:delivery; its last block runs the shipping postgres.js session and only when HARVEY_CAPACITY_PG_URL names a throwaway server (GitLab #1150)" },
   { prefix: "targets/", venue: "calibration fixture projects — their own toolchains, run by the scanners under test, never as this repo's suite" },
   { prefix: "epic-builder-web/", venue: "epic-builder-web/vitest.config.ts — a separate app with its own suite" },
   { prefix: "ci/gitlab/", venue: "`node --test` in the ci:migration-contract job — written for node:test, so collecting them here fails with 'No test suite found'" },
