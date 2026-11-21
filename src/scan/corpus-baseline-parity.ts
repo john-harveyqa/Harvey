@@ -98,9 +98,11 @@ function measuredNumbers(row: object): string {
 }
 
 /**
- * `target`'s baseline file as the constants now state it. A row whose numbers did not move keeps the
- * measurement date already on file; a row that moved, or is new, takes `measuredOnFor`'s answer and
- * throws without one. A changed number with an unchanged date would claim an old run measured it.
+ * `target`'s baseline file as the constants now state it. A row keeps the measurement date already on
+ * file only when nothing it was measured against or says has changed: the same pin (a bumped pin is
+ * a different tree), the same numbers, and the same note (the note is what states the date). Any
+ * other row takes `measuredOnFor`'s answer; when it has none this throws, naming every such row. An
+ * old date on a re-pinned, re-measured or rewritten row would claim an old run measured it.
  */
 export function baselineFileFromConstants(
   target: ExternalTarget,
@@ -109,6 +111,8 @@ export function baselineFileFromConstants(
   constants: Constants = CONSTANTS,
 ): CorpusBaselineFile {
   const modules: CorpusBaselineFile["modules"] = {};
+  const undated: string[] = [];
+  const samePin = previous !== undefined && previous.pin.repo === target.repo && previous.pin.commit === target.commit;
   for (const module of CORPUS_MODULE_KEYS) {
     const constant = target.modules[module];
     if (!constant) continue;
@@ -120,8 +124,12 @@ export function baselineFileFromConstants(
       ? { kind: "mutation-score" as const, mutationScore: constant.mutationScore, killed: constant.killed, valid: constant.valid, ...(constant.tolerance === undefined ? {} : { tolerance: constant.tolerance }), coveredScope: constant.coveredScope }
       : { kind: "finding-count" as const, counted: constant.counted, total: constant.total, ...(constant.fpFloor ? { fpFloor: true as const } : {}) };
     const before = previous?.modules[module];
-    const measuredOn = before !== undefined && before.kind !== "not-assessed" && measuredNumbers(before) === measuredNumbers(constant) ? before.measuredOn : measuredOnFor(module);
-    if (measuredOn === undefined) throw new Error(`${target.slug}:${module} moved or is new, and no measurement date was given for it. Pass --measured-on <YYYY-MM-DD>, the date of the run that produced the new value; the row's note must state that date.`);
+    const unchanged = samePin && before !== undefined && before.kind !== "not-assessed" && measuredNumbers(before) === measuredNumbers(constant) && before.note === constant.note;
+    const measuredOn = unchanged ? before.measuredOn : measuredOnFor(module);
+    if (measuredOn === undefined) {
+      undated.push(`${target.slug}:${module} (${before === undefined || before.kind === "not-assessed" ? "new" : !samePin ? "the target's pin changed" : measuredNumbers(before) !== measuredNumbers(constant) ? "its numbers moved" : "its note changed"})`);
+      continue;
+    }
     const disposition = constants.floorTriage.find((triage) => triage.key === `${target.slug}:${module}`)?.disposition;
     modules[module] = {
       ...numbers,
@@ -131,6 +139,7 @@ export function baselineFileFromConstants(
       note: constant.note,
     } as Entry;
   }
+  if (undated.length > 0) throw new Error(`${undated.join(", ")}: no measurement date was given. A row moved, is new, was re-pinned or has a new note, so the old date no longer describes it. Pass --measured-on <YYYY-MM-DD>, the date of the run that produced the value; each such row's note must state that date.`);
   const freeTier = freeTierOf(constants, target.slug) as CorpusBaselineFile["freeTier"];
   return {
     schemaVersion: 1,

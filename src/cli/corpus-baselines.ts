@@ -8,7 +8,8 @@
 //        compares each value with the constants the scorer still reads. Exit 1 on any problem.
 // table  prints the baselines as Markdown tables. Generated, so no hand-kept copy has to exist.
 // sync   rewrites the files from the constants after a baseline was edited in
-//        src/scan/external-corpus.ts. A row whose numbers moved needs --measured-on.
+//        src/scan/external-corpus.ts. A row keeps its date only while its pin, numbers and note are
+//        all unchanged; any other row needs --measured-on, and its note must state that date.
 //
 // check and sync exist only while the constants do; see src/scan/corpus-baseline-parity.ts.
 

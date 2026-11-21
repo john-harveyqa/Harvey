@@ -29,7 +29,7 @@ import {
   type ExternalTarget,
 } from "./external-corpus.js";
 import { baselineFileFromConstants, corpusBaselineParity, serializeCorpusBaselineFile } from "./corpus-baseline-parity.js";
-import { CORPUS_BASELINE_DIR, CORPUS_MODULE_KEYS, loadCorpusBaselines, renderCorpusBaselineTable, scorerModules, type CorpusBaselineFile } from "./corpus-baseline-schema.js";
+import { CORPUS_BASELINE_DIR, CORPUS_MODULE_KEYS, loadCorpusBaselines, parseCorpusBaselineFile, renderCorpusBaselineTable, scorerModules, type CorpusBaselineFile } from "./corpus-baseline-schema.js";
 
 // The real files are loaded with the future-date check on, as `corpus-baselines.ts check` loads
 // them: the latest date that has begun anywhere, so a row measured today in any timezone passes.
@@ -215,7 +215,7 @@ describe("the files are exactly what the constants generate", () => {
     const moved = firstRow(previous, "finding-count");
     moved.entry.total += 1;
     const target = EXTERNAL_CORPUS.find((candidate) => candidate.slug === moved.slug)!;
-    expect(() => baselineFileFromConstants(target, previous.get(moved.slug), () => undefined)).toThrow(`${moved.slug}:${moved.module} moved or is new`);
+    expect(() => baselineFileFromConstants(target, previous.get(moved.slug), () => undefined)).toThrow(`${moved.slug}:${moved.module} (its numbers moved)`);
     const dated = baselineFileFromConstants(target, previous.get(moved.slug), () => "2026-11-21").modules;
     expect(dated[moved.module]).toMatchObject({ measuredOn: "2026-11-21" });
     // Every row that did not move keeps the date it already had.
@@ -227,6 +227,76 @@ describe("the files are exactly what the constants generate", () => {
       kept++;
     }
     expect(kept).toBeGreaterThan(0);
+  });
+});
+
+// GitLab #1119, MR 284 finding 284-R1-1: `sync` carried a row's old date whenever its numbers were
+// unchanged, whatever else about the row had changed. A date is the claim "the run on this day, against
+// this tree, produced this note": the pin and the note are part of that claim as much as the numbers are.
+describe("sync keeps a row's measurement date only while nothing the date vouches for has changed", () => {
+  const today = "2026-11-21";
+  const measuredOnDay = "2026-11-20";
+  const assessed = (file: CorpusBaselineFile): Module[] => CORPUS_MODULE_KEYS.filter((module) => file.modules[module] !== undefined && file.modules[module]!.kind !== "not-assessed");
+  // A row with a stated date other than the one these tests give, so a kept date and a given one differ.
+  const subject = firstRow(files, "finding-count", (entry) => typeof entry.measuredOn === "string" && entry.measuredOn !== measuredOnDay);
+  const target = EXTERNAL_CORPUS.find((candidate) => candidate.slug === subject.slug)!;
+  const previous = fileOf(subject.slug);
+  const withNote = (note: string): ExternalTarget => ({ ...target, modules: { ...target.modules, [subject.module]: { ...target.modules[subject.module], note } } }) as ExternalTarget;
+  const parsed = (file: CorpusBaselineFile): CorpusBaselineFile => parseCorpusBaselineFile(serializeCorpusBaselineFile(file), `${subject.slug}.json`, today);
+
+  it("refuses a pin bump with unchanged numbers when no date is given, and names every row", () => {
+    const bumped: ExternalTarget = { ...target, commit: "e".repeat(40) };
+    const rows = assessed(previous);
+    expect(rows.length).toBeGreaterThan(1);
+    let thrown = "";
+    try {
+      baselineFileFromConstants(bumped, previous, () => undefined);
+    } catch (error) {
+      thrown = (error as Error).message;
+    }
+    for (const module of rows) expect(thrown, module).toContain(`${subject.slug}:${module} (the target's pin changed)`);
+  });
+
+  it("stamps the given date on every row of a pin bump whose notes state it", () => {
+    const bumped = {
+      ...target,
+      commit: "e".repeat(40),
+      modules: Object.fromEntries(Object.entries(target.modules).map(([module, row]) => [module, "note" in row ? { ...row, note: `${row.note} Re-measured ${measuredOnDay} at the new pin.` } : row])),
+    } as ExternalTarget;
+    const dated = parsed(baselineFileFromConstants(bumped, previous, () => measuredOnDay));
+    for (const module of assessed(previous)) expect(dated.modules[module], module).toMatchObject({ measuredOn: measuredOnDay });
+    expect(dated.pin.commit).toBe("e".repeat(40));
+  });
+
+  it("takes the given date for a re-confirmed row whose note gains a new date, and asks for one", () => {
+    const reconfirmed = withNote(`${(target.modules[subject.module] as { note: string }).note} RE-MEASURED ${measuredOnDay}, unchanged.`);
+    expect(() => baselineFileFromConstants(reconfirmed, previous, () => undefined)).toThrow(`${subject.slug}:${subject.module} (its note changed)`);
+    expect(parsed(baselineFileFromConstants(reconfirmed, previous, () => measuredOnDay)).modules[subject.module]).toMatchObject({ measuredOn: measuredOnDay });
+  });
+
+  it("lets a given date replace an old one that a rewritten note no longer states", () => {
+    const rewritten = withNote(`RE-MEASURED ${measuredOnDay}, same value.`);
+    const out = baselineFileFromConstants(rewritten, previous, () => measuredOnDay);
+    expect(out.modules[subject.module]).toMatchObject({ measuredOn: measuredOnDay });
+    expect(parsed(out).modules[subject.module]).toMatchObject({ measuredOn: measuredOnDay });
+  });
+
+  it("keeps the date of every row whose pin, numbers and note are unchanged, and asks only about the one that changed", () => {
+    const asked: string[] = [];
+    const out = baselineFileFromConstants(withNote(`RE-MEASURED ${measuredOnDay}, same value.`), previous, (module) => {
+      asked.push(module);
+      return measuredOnDay;
+    });
+    expect(asked).toEqual([subject.module]);
+    let kept = 0;
+    for (const module of assessed(previous)) {
+      if (module === subject.module) continue;
+      expect(out.modules[module], module).toMatchObject({ measuredOn: (previous.modules[module] as { measuredOn: unknown }).measuredOn });
+      kept++;
+    }
+    expect(kept).toBeGreaterThan(0);
+    // Nothing touched: the whole file comes back with no date asked for at all.
+    expect(serializeCorpusBaselineFile(baselineFileFromConstants(target, previous, () => { throw new Error("no date should be asked for"); }))).toBe(readFileSync(join(CORPUS_BASELINE_DIR, `${subject.slug}.json`), "utf8"));
   });
 });
 
