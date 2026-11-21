@@ -32,6 +32,31 @@ export function isZombie(pid: number): boolean {
   return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1]!.startsWith("Z");
 }
 
+export interface AliveProbe {
+  kill?: (pid: number, signal: 0) => void;
+  readStat?: (path: string) => string;
+  platform?: NodeJS.Platform;
+}
+
+/**
+ * True while `pid` is a live process; a killed orphan no init has reaped yet is a zombie and counts as gone.
+ * The reaper can remove the process between the kill probe and the open (ENOENT) or between the open and
+ * the read (ESRCH, proc_single_show's answer for a task that is gone): both mean gone (GitLab #2106).
+ */
+export function isAlive(pid: number, probe: AliveProbe = {}): boolean {
+  const { kill = process.kill.bind(process), readStat = (path: string) => readFileSync(path, "utf8"), platform = process.platform } = probe;
+  try { kill(pid, 0); } catch { return false; }
+  if (platform !== "linux") return true;
+  let stat: string;
+  try { stat = readStat(`/proc/${pid}/stat`); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ESRCH") return false;
+    throw error;
+  }
+  return !/^\d+ \(.*\) Z /.test(stat);
+}
+
 export function rawProbe(pid: number): string {
   try { process.kill(-pid, 0); return "OK"; } catch (error) { return (error as NodeJS.ErrnoException).code ?? "unknown"; }
 }
