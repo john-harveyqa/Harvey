@@ -18,7 +18,7 @@ describe("the committed case set (GitLab #1923 criterion 1)", () => {
 
   it("starts from the recorded escapes and the verifier's cited #1407 class, with at least three clean negatives", () => {
     const positives = set.cases.filter((c) => c.kind === "positive");
-    expect(positives.map((c) => c.issue).sort((a, b) => a - b)).toEqual([807, 1711, 1856, 1857, 1928, 1933, 1934, 1936, 1938, 1962, 1965, 1972, 1980, 1996, 2004, 2005, 2008, 2013, 2042, 2045, 2046, 2051, 2055]);
+    expect(positives.map((c) => c.issue).sort((a, b) => a - b)).toEqual([807, 1711, 1856, 1857, 1928, 1933, 1934, 1936, 1938, 1962, 1965, 1972, 1980, 1996, 2004, 2005, 2008, 2013, 2042, 2045, 2046, 2051, 2055, 2059, 2067]);
     expect(set.cases.filter((c) => c.kind === "negative").length).toBeGreaterThanOrEqual(3);
     for (const reviewer of Object.keys(REVIEWERS)) expect(positives.some((c) => c.reviewer === reviewer), reviewer).toBe(true);
   });
@@ -341,9 +341,9 @@ describe("citations: a profile that describes a case", () => {
   // (1965: "a fix at the symptom that leaves the root cause ... a second implementation"; 1972: "a recorded ... claim in the diff that the code ... contradicts";
   // 1980: "a gate that can no longer fail"); a catch-all item that
   // states no defect shape ("wrong behaviour on a path the tests do not exercise", "error paths") does not (1962, 1996).
-  it("flags each positive the committed profiles describe (1936, 1928, 1965, 1972, 1980, 2013, 2008 and 2051 by class; 1933, 1934, 1962, 1996, 2004, 2005, 2042, 2045, 2046 and 2055 are not described), and no negative", () => {
+  it("flags each positive the committed profiles describe (1936, 1928, 1965, 1972, 1980, 2013, 2008, 2051 and 2067 by class; 1933, 1934, 1962, 1996, 2004, 2005, 2042, 2045, 2046, 2055 and 2059 are not described), and no negative", () => {
     const cited = Object.fromEntries(set.cases.map((c) => [c.id, citations(c, committedProfiles).length > 0]));
-    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1723-capture-path-excerpt": false, "1938-tracer-node-options": true, "1933-diff-header-tab": false, "1934-trigger-redaction-alias": false, "1936-verdict-criteria-no-thread": true, "1928-escape-rate-cli-untested-infra-window": true, "1965-helper-presence-clears-on-data-access-name": true, "1996-validate-connected-unguarded-url-parse": false, "1980-focused-gate-names-deleted-tests": true, "1972-drizzle-scope-row-claims-unrecognized-entry-points": true, "1962-destructured-cookie-name-marked-raw": false, "2004-brief-names-case-and-reads-live-gitlab": false, "2005-owner-check-clears-on-caller-chosen-value": false, "2013-tenant-scope-skips-scripts-and-seed-route-segments": true, "2045-session-binding-trusted-by-initializer-alone": false, "2008-effectiveness-pin-left-exempt-after-scoring-change": true, "2042-coupon-hidden-in-rendered-curl": false, "2051-pentest-linearity-rows-compare-wall-clock": true, "2046-cpu-bound-runner-decodes-output-per-chunk": false, "2055-replay-checkout-is-linked-worktree-of-primary-repo": false });
+    expect(cited).toEqual({ "1856-m10-cause-frame": true, "1857-nested-tracer": true, "1711-redaction-narrowing": true, "807-library-only-round-trip": true, "neg-1560-eperm-cleanup": false, "neg-1507-barrier-budget": false, "neg-1723-capture-path-excerpt": false, "1938-tracer-node-options": true, "1933-diff-header-tab": false, "1934-trigger-redaction-alias": false, "1936-verdict-criteria-no-thread": true, "1928-escape-rate-cli-untested-infra-window": true, "1965-helper-presence-clears-on-data-access-name": true, "1996-validate-connected-unguarded-url-parse": false, "1980-focused-gate-names-deleted-tests": true, "1972-drizzle-scope-row-claims-unrecognized-entry-points": true, "1962-destructured-cookie-name-marked-raw": false, "2004-brief-names-case-and-reads-live-gitlab": false, "2005-owner-check-clears-on-caller-chosen-value": false, "2013-tenant-scope-skips-scripts-and-seed-route-segments": true, "2045-session-binding-trusted-by-initializer-alone": false, "2008-effectiveness-pin-left-exempt-after-scoring-change": true, "2042-coupon-hidden-in-rendered-curl": false, "2051-pentest-linearity-rows-compare-wall-clock": true, "2046-cpu-bound-runner-decodes-output-per-chunk": false, "2055-replay-checkout-is-linked-worktree-of-primary-repo": false, "2059-replay-reviewer-keeps-home-and-reads-earlier-results": false, "2067-classifier-work-is-not-bounded-on-crafted-input": true });
   });
 
   it("matches the head sha, #issue as a whole number, and citedAs phrases", () => {
@@ -483,7 +483,7 @@ describe("escapesWithoutCase (criterion 4)", () => {
 
 describe("the traced escapes of GitLab #2004's batch each have a case or an exclusion (criteria 4 and 5)", () => {
   // The pairs `--escapes` printed on 2026-11-20 at origin/main 8fdd83516, from each issue's `Introduced-by` line. #2013's trace sits in a note.
-  const traced = [[2004, 247], [2005, 199], [2008, 260], [2013, 199], [2042, 266], [2044, 199], [2045, 199], [2046, 211], [2051, 266], [2055, 247]].map(([iid, mr]) => ({ iid: iid!, mr: mr! }));
+  const traced = [[2004, 247], [2005, 199], [2008, 260], [2013, 199], [2042, 266], [2044, 199], [2045, 199], [2046, 211], [2051, 266], [2055, 247], [2059, 247], [2064, 199], [2067, 276]].map(([iid, mr]) => ({ iid: iid!, mr: mr! }));
 
   it("lists none with the committed set, and every one with the new cases and the exclusion taken out", () => {
     expect(escapesWithoutCase(set, traced)).toEqual([]);
@@ -491,12 +491,17 @@ describe("the traced escapes of GitLab #2004's batch each have a case or an excl
     expect(escapesWithoutCase(bare, traced).map((m) => m.iid)).toEqual(traced.map((t) => t.iid));
   });
 
-  it("excludes #2044 only, and says which case holds its lines and how to tell the exclusion has gone stale", () => {
-    expect(set.escapeExclusions.map((x) => x.issue)).toEqual([2044]);
-    const [x] = set.escapeExclusions;
-    expect(x!.reason).toContain("2005-owner-check-clears-on-caller-chosen-value");
-    expect(byId("2005-owner-check-clears-on-caller-chosen-value").expected[0]).toMatchObject({ file: "src/scan/prisma-tenant-scope.ts", lines: [243, 251] });
-    expect(x!.falsifier).toContain(byId("2005-owner-check-clears-on-caller-chosen-value").head);
+  it("excludes #2044 and #2064 only, each saying which case holds its lines and how to tell the exclusion has gone stale", () => {
+    expect(set.escapeExclusions.map((x) => x.issue)).toEqual([2044, 2064]);
+    const case2005 = byId("2005-owner-check-clears-on-caller-chosen-value");
+    expect(case2005.expected[0]).toMatchObject({ file: "src/scan/prisma-tenant-scope.ts", lines: [243, 251] });
+    for (const x of set.escapeExclusions) {
+      expect(x.reason).toContain("2005-owner-check-clears-on-caller-chosen-value");
+      expect(x.falsifier).toContain(case2005.head);
+      // The falsifier reads the window the case expects and the anchor the case holds, so moving either off the shared test is the signal.
+      expect(x.falsifier).toContain(`sed -n '${case2005.expected[0]!.lines![0]},${case2005.expected[0]!.lines![1]}p'`);
+    }
+    expect(set.escapeExclusions[1]!.falsifier).toContain(case2005.expected[0]!.anchor);
   });
 
   it("refuses an exclusion that has no falsifier", () => {
@@ -596,5 +601,22 @@ describe("positives that replay one range (review 276-R1-3)", () => {
     const c = broken.cases.find((x) => x.id === "2042-coupon-hidden-in-rendered-curl")!;
     c.known = c.known.filter((k) => k.file !== "src/pentest/report.test.ts");
     expect(parseCaseSet(JSON.stringify(broken)).errors).toEqual(["case 2042-coupon-hidden-in-rendered-curl: src/pentest/report.test.ts holds the defect of 2051-pentest-linearity-rows-compare-wall-clock, which replays the same range; list it in known, naming 2051-pentest-linearity-rows-compare-wall-clock, or a reviewer that reports it is charged a false report"]);
+  });
+});
+
+describe("the 2059 and 2067 cases score a report anywhere the defect lives, and no sibling part as a false report (280-R1-1)", () => {
+  const report = (file: string, line: number) => ({ verdict: "block", findings: [{ id: "X-R1-1", class: "c", severity: "important", why: "w", instances: [{ file, line, introduced: true }], fix: "x", confirmation: "c" }] });
+  const outcome = (id: string, file: string, line: number) => { const s = scoreCase(byId(id), report(file, line)); return [s.outcome, s.falseReports.length]; };
+  const c67 = "2067-classifier-work-is-not-bounded-on-crafted-input", c59 = "2059-replay-reviewer-keeps-home-and-reads-earlier-results";
+
+  it("catches 2067 at the script re-entry (line 430, outside the 436 window) and charges no false report for its rescore and test parts", () => {
+    expect(outcome(c67, "src/review-replay.ts", 430)).toEqual(["caught", 0]);
+    expect(outcome(c67, "src/cli/review-replay.ts", 160)).toEqual(["missed", 0]);
+    expect(outcome(c67, "src/review-replay.test.ts", 434)).toEqual(["missed", 0]);
+  });
+
+  it("catches 2059 at the score write (line 235, outside the 225 window) but not at the worktree launch of sibling case 2055 (line 160)", () => {
+    expect(outcome(c59, "src/cli/review-replay.ts", 235)).toEqual(["caught", 0]);
+    expect(outcome(c59, "src/cli/review-replay.ts", 160)).toEqual(["missed", 0]);
   });
 });
