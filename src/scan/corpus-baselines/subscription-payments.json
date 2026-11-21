@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-external-corpus-baselines",
+  "slug": "subscription-payments",
+  "pin": {
+    "repo": "vercel/nextjs-subscription-payments",
+    "commit": "bdd0813206e47e6b218d42f15a7976c8a0d3c3eb"
+  },
+  "target": {
+    "license": "MIT",
+    "provenance": "professional",
+    "provenanceNote": "#413: Vercel official template, 7722★, 31 contributors (Lee Robinson, Stripe/Supabase engineers), 2020→2025, no AI files. One human 2024 refactor carries AI-style comments but the repo is human/professional.",
+    "securityVerdict": "1 Medium (client-controlled trial length -> arbitrarily long free subscription); otherwise sound — webhook sig verified, RLS scoped, service-role server-only",
+    "disclosureIssue": 215
+  },
+  "modules": {
+    "M1-boundary": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1459: MEASURED ZERO 2026-07-28 via `pnpm exec tsx src/cli/static-detect.ts <clone>` over the pinned tree — the M9 boundary pass runs and produces no missing-auth / client-owner-id row here. It is a Next App Router target with Server Actions, so the pass is live, not skipped. An FP FLOOR, and the point of scoring it: this class is High/Likely, so a widening that lights it up on a clean target fails here instead of shipping."
+    },
+    "M4": {
+      "kind": "finding-count",
+      "counted": 9,
+      "total": 12,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "5.2% (309/5947 lines), 13 raw clusters -> 8 cross-file findings, 8 counted, plus the #365 M4-00 disclosure (4 small clones, Info) for 9 total. Re-measured 2026-07-16: counted 6->8, two sub-15-line clones in components/ui/AuthForms/* moved Info->Low under #361's security-path elevation. Down from the sweep's 6.13%/22 clones now #232 excludes `types_db.ts` (Supabase codegen was ~50% of this repo's clones). #1128: RE-MEASURED 2026-07-26 at 9/12 (was 8/9) — a precision fix from #1095 (PR #1129, merged 2026-07-26): M4 now scores self-file clones and the diverged-clone pass compares same-file pairs too. `pnpm corpus-drift --target subscription-payments --install` reproduced 9 counted. (Discovered outside the issue's original 12-row table — see proposit's note for why.)"
+    },
+    "M4-diverged": {
+      "kind": "finding-count",
+      "counted": 3,
+      "total": 3,
+      "measuredOn": "2026-11-08",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1443: RE-MEASURED 2026-11-08 at 3/3 (unchanged). Controlled before/after: quality-scan's securityPathFiles admission over the 15 locally mirrored pins (~/.cache/harvey-corpus-mirror, every checkout at its pin), only src/diverged-clones.ts changed, every moved row READ AGAINST SOURCE on the pinned checkout. #1443 made the diverged tokenizer re-scan a template's `}` instead of reading everything after the first `${…}`, up to the next backtick, as ONE literal token, so functions that held a template are compared on their real tokens (some were collapsed below MIN_FN_TOKENS, 40, before). One row's EVIDENCE changed and its membership did not: app/auth/callback/route.ts ↔ app/auth/reset_password/route.ts GET now reports the aligned branch with its real template-tail diffs (`}/signin` ↔ `}/signin/forgot_password`, `}/account` ↔ `}/signin/update_password`, …) instead of a 98% structural edit computed over swallowed code. #1444 moved nothing here. PRIOR: #1773: RE-MEASURED 2026-10-16 at 3/3 (was 4/4) — a PRECISION FIX measured as a side effect of the mvp-boilerplate floor triage, not a rebaseline: the removed row is utils/supabase/middleware.ts::set ↔ ::remove, the @supabase/ssr `cookies: { get, set, remove }` adapter whose two methods differ only in `value` vs `value: ''` (the interface, not drift); functionsOf now skips methods of an object literal assigned to a `cookies` property (M4-N-DIV-COOKIE-ADAPTER). The three that remain were NOT adjudicated in #1773 (this target is not one of its four floors): the AuthForms component family, app/auth/callback ↔ reset_password GET, and requestPasswordUpdate ↔ updatePassword are retained as the drift baseline. PRIOR: #360: measured 2026-07-16 — 14 security-path files, 2 diverged families (High, review tier) in the AuthForms components. #1128: RE-MEASURED 2026-07-26 at 4/4 (was 2/2) — #1095/PR#1129 (2026-07-26): the diverged pass now also compares same-file pairs, and 2 more such pairs now qualify. `pnpm corpus-drift --target subscription-payments --install` reproduced 4 counted."
+    },
+    "M5-knip": {
+      "kind": "finding-count",
+      "counted": 10,
+      "total": 10,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "Originally ran WITHOUT the target's `npm install` — knip resolved its config anyway (fixed #263: recorded as not-run on the assumption it couldn't, measured as 8). Re-measured 2026-07-15 WITH deps installed (#251): still 8 — the install step adds coverage elsewhere without disturbing this. 3 unused files + 5 unused-export files; the Medium is utils/supabase/middleware. If a future knip/config change makes this fail, it degrades to the M5-00 'did not run' finding (#223) and this baseline fails loudly rather than silently reading 0. #1128: RE-MEASURED 2026-07-26 at 10/10 (was 8/8) — a precision fix from #1094/#1080 (commit 4469338, merged 2026-07-25): knip's six previously-dropped IssueRecords categories now surface. `pnpm corpus-drift --target subscription-payments --install` reproduced 10 counted."
+    },
+    "M5-slop": {
+      "kind": "finding-count",
+      "counted": 17,
+      "total": 19,
+      "measuredOn": "2026-08-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1948 HOSTED REPLAY run 32345629796: RE-MEASURED 2026-08-20 at 17/19 (was 14/16), +3 graded rows from newly registered exception-flow/type-escape detectors: 2 empty catch + 1 unexplained `@ts-ignore`. Existing M5 categories were unchanged. Prior note: #278 started this split at a measured 10; re-measured 2026-07-17 after #391's new classes: 9 'Else after return' + 4 'Single-use helper' + 1 'Single-call wrapper' counted; 2 'Decorative emoji' Info."
+    },
+    "M6-indicator": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-17",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#483: MEASURED zero 2026-07-17 — a well-maintained Vercel example with no hand-rolled shapes to flag, consistent with this target's near-floor M7/M9 readings. All Info/non-grading (#267); counted === total by construction (see the manifest's M6-indicator note)."
+    },
+    "M7": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1475-#1480: RE-MEASURED 2026-07-28 at 0/1 (was 2/3) — a PRECISION FIX from the six false-positive families #1261's FIELD triage measured on this corpus. Command, reproducible: `pnpm exec tsx src/cli/static-detect.ts <clone-of-bdd08132> --out f.json`; a pristine-main control worktree at c882eee reprints EXACTLY 2/3 on the identical clone. Both graded rows were `<img src=\"/vercel.svg\">` / `/nextjs.svg` in a footer and a logo cloud. An SVG is passed through unoptimized by every pipeline this class recommends, so its stated bytes/format cost cannot arise (#1477). THIS TARGET IS THE CORPUS'S FALSE-POSITIVE FLOOR and it was measured at 0% M7 precision — the floor role rested on a guard that did not exist. It is now genuinely silent, which is what the role always claimed. Prior note: #1261: TRIAGED 2026-07-28 — 2/3 reproduces, and BOTH graded rows are FALSE (0/2). Footer.tsx:102 and LogoCloud/LogoCloud.tsx:10 are `<img src=\"/vercel.svg\">` / `/nextjs.svg` / `/stripe.svg` — static SVGs, on which no image pipeline saves a byte, so the finding's stated impact ('unoptimized bytes', 'no srcset') cannot obtain. The sub-claim about a missing layout box is fair; the class as emitted is not. This is the target the note below pins AS the corpus's false-positive floor, and it is currently sitting at 0% precision: the floor role now depends on a guard that does not exist (see the SVG-source family in proposit's #1261 record). Prior note: One of the smallest surfaces in the corpus: 2 raw <img> + 1 Info exhaustive-deps (re-measured 2026-07-17, unchanged — this target never carried a micro-render tail, so #248's gate moved nothing here). A good FALSE-POSITIVE regression guard — a well-maintained Vercel example should stay near-silent; a jump here means a new over-match."
+    },
+    "M8": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "measuredOn": {
+        "notRecorded": "undated-note"
+      },
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "No test script and zero *.test.*/*.spec.* files at this commit, so mutation-scan needs no Stryker: it emits exactly #224's M8-00 zero-coverage finding (High), which IS the measurement. Recorded as 1 counted finding — the 0 previously here was a test-FILE count and would have read as 'no M8 problems' on a repo with no tests at all, inverting the finding's meaning (fixed #263)."
+    },
+    "M8-intent": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-17",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#372 test-intent pass, measured 2026-07-17 at the M8/M8-intent split: zero test files to inspect, so a measured zero — the M8-00 zero-coverage finding above is this target's whole M8 story."
+    },
+    "M9": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "fpFloor": true,
+      "measuredOn": "2026-10-16",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1773: TRIAGED AND RE-MEASURED 2026-10-16 at 0/1 (was 2/3) — a PRECISION FIX, both graded rows READ AGAINST SOURCE on the pinned clone and both FALSE with one cause. app/signin/page.tsx:7 reads the `preferredSignInView` cookie and immediately `redirect()`s on it; app/signin/[id]/page.tsx:39 does the same in its fallback branch and is dynamic anyway through `supabase.auth.getUser()`. The class's impact ('otherwise-cacheable pages become per-request SSR') cannot obtain on a request-routing page and its fix ('push the read into a leaf') is inapplicable, so detectAccidentalDynamicRendering now skips a route whose default export issues `redirect()`/`permanentRedirect()` (routeRedirectsOnRequest), with a positive/negative fixture pair under src/detectors/__fixtures__/dynamic-redirect. Blast radius MEASURED on the six pinned clones reachable today (subscription-payments, mvp-boilerplate, launch-mvp, supabase-security-labs, ghostfolio, carbon): only these two rows moved; the remaining 1/1 is the M9-RETRY scope row. flori-web and effective could not be re-measured (their jharvieux/harvey-corpus-* mirrors answer 403, account suspended) — the next corpus-drift run on main is the measurement for them. The FP-FLOOR role this note has carried since #380 is now REAL and flagged: the baseline is silent again, so a widening lights it up here. PRIOR: #1460/#1461/#1462: RE-MEASURED 2026-07-28 at 2/3 (was 4/5) — DRIFT -2, same single cause as proposit's -1, both rows READ: utils/stripe/config.ts:4 and utils/supabase/admin.ts:17, each reachable only as CustomerPortalForm.tsx ('use client') -> utils/stripe/server.ts ('use server') -> the module. Traversing a `\"use server\"` boundary is not a client bundle path. MEASURED via `pnpm exec tsx src/cli/static-detect.ts <clone>` on the identical pinned clone, pre- and post-change arms. Prior note retained below. PRIOR: #1262/#1292: RE-MEASURED 2026-07-28 at 4/5 (was 4/4) — the disclosure row only, no detection change. MEASURED by a controlled before/after `detect-static` on the identical pinned clone, one variable (this PR's M9 diff): the before arm at 564bded reprints 4/4. The +1 total is #1262's `M9-RETRY` scope row — a counted not-assessed row disclosing the three uncapped retry/fan-out sub-shapes the new AST detector does not reach, emitted on any target that has route/edge handlers at all. Info, so `counted` is unchanged. Prior note: Re-measured 2026-07-17: 2->4 — the 2 'Accidental dynamic rendering' plus 2 'Missing server-only guard' from #380/#381's new M9 classes. Still a small stable surface and an FP guard alongside M7. #1485/#1773 (2026-07-31): this note's FP-FLOOR claim was SATURATED and recorded in FLOOR_CLAIM_TRIAGE with the rows unread — resolved by the triage above."
+    },
+    "M10": {
+      "kind": "finding-count",
+      "counted": 5,
+      "total": 5,
+      "measuredOn": "2026-07-17",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#279: 36 columns parsed from the cloned supabase/migrations. Re-measured 2026-07-17: 3->5 tables after #461 widened the PCI/payment dictionary — users: High (NAME/ADDRESS/PAYMENT_REF), customers: Medium (PAYMENT_REF), products/prices/subscriptions: Low."
+    }
+  }
+}

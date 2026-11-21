@@ -1,0 +1,128 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-external-corpus-baselines",
+  "slug": "documenso",
+  "pin": {
+    "repo": "documenso/documenso",
+    "commit": "c02dfaba1a89f346db785879d39d35a04ec3450b"
+  },
+  "target": {
+    "license": "AGPL-3.0",
+    "provenance": "professional",
+    "provenanceNote": "#894: org product, large contributor history, commitlint/husky/biome governance, versioned releases. Ships AGENTS.md and gitignores CLAUDE.md — agent tooling used, no AI authorship fingerprints in the pinned source.",
+    "securityVerdict": "NOT ASSESSED — source-tier quality baselines only (#894). No M1 semantic pass, no dynamic tier, no disclosure filed."
+  },
+  "modules": {
+    "M1-boundary": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1459: MEASURED ZERO 2026-07-28 via `pnpm exec tsx src/cli/static-detect.ts <clone>` over the pinned tree — the M9 boundary pass runs and produces no missing-auth / client-owner-id row here.  An FP FLOOR, and the point of scoring it: this class is High/Likely, so a widening that lights it up on a clean target fails here instead of shipping."
+    },
+    "M4": {
+      "kind": "finding-count",
+      "counted": 1136,
+      "total": 1779,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#948: MEASURED 2026-07-24 (re-clone of the pinned commit, deliberately under a tmp-collision scratch path) after fixing quality-scan's jscpd invocation (cwd: dir + scan \".\" instead of an absolute path, src/cli/quality-scan.ts) — 835 counted / 1,256 total, reproducing #931's one working macOS measurement exactly. No longer environment-dependent. #1128: RE-MEASURED 2026-07-26 at 1136/1779 (was 835/1256) — a precision fix from #1095 (PR #1129, merged 2026-07-26): M4 now scores self-file clones and the diverged-clone pass compares same-file pairs too. `pnpm corpus-drift --target documenso --install` reproduced 1136 counted."
+    },
+    "M4-diverged": {
+      "kind": "finding-count",
+      "counted": 4,
+      "total": 4,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 — 2 High review-tier diverged security-path clone findings, reproduced in all three runs including both in which jscpd's exact-clone pass returned nothing. That invariance is what showed the M4 zero to be an invocation failure rather than a property of the repo (#931). #1128: RE-MEASURED 2026-07-26 at 4/4 (was 2/2) — #1095/PR#1129 (2026-07-26): the diverged pass now also compares same-file pairs, and 2 more such pairs now qualify. `pnpm corpus-drift --target documenso --install` reproduced 4 counted."
+    },
+    "M5-knip": {
+      "kind": "finding-count",
+      "counted": 1801,
+      "total": 1803,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 after `npm install` (2127 packages). 1,311 unused files + unused-export files, with 1/16 scopes in #810 reduced mode (M5-98 Info) and 8/16 flagged uncertain (#580 M5-99 Info) — both disclosure rows are part of the baseline. ±1 ACROSS ENVIRONMENTS, recorded rather than absorbed into a tolerance nobody would see: 1360 on ubuntu-latest under `corpus-drift --install` AND on macOS under a scratch path, 1359 on macOS in corpus-drift's mkdtemp. This was recorded alongside the M4 environment split observed the same day, but #948 root-caused THAT split to a jscpd-specific cwd/path-relativity bug (fixed) — knip is a separate tool with its own config resolution, so this ±1 is not shown to share that cause; re-measure it independently before assuming #948 also explains it. 1360 is recorded because it is what the scheduled scorer's own environment produces. CAVEAT recorded with the number: 1,311 unused FILES on a turbo monorepo whose entry surface knip cannot fully resolve (8 uncertain scopes says so in the output) is a DRIFT baseline, not a claim that documenso has 1,311 dead files. #1128: RE-MEASURED 2026-07-26 — a precision fix from #1094/#1080 (commit 4469338, merged 2026-07-25): knip's six previously-dropped IssueRecords categories now surface — this target's largest single M5-knip swing in the corpus (#1128's issue named it explicitly, CI's ubuntu-latest run measured 1360->1801). Recorded at 1801/1803, matching the CI/scheduled-scorer environment per this baseline's own ±1-across-environments precedent above; `pnpm corpus-drift --target documenso --install` on macOS (this PR) independently reproduced the same order of magnitude at 1800, one under, consistent with that pre-existing ±1 split rather than a new source of drift."
+    },
+    "M5-slop": {
+      "kind": "finding-count",
+      "counted": 315,
+      "total": 320,
+      "measuredOn": "2026-08-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1948 HOSTED REPLAY run 32345629796: RE-MEASURED 2026-08-20 at 315/320 (was 233/238), +82 graded rows from newly registered exception-flow/type-escape detectors: 26 ambiguous exception success + 7 empty catch + 14 log-only catch + 10 `as any` + 25 double assertions. Existing M5 categories were unchanged. Prior note: #1533: RE-MEASURED 2026-07-31 at 233/238 (was 231/236) — DRIFT +2, two RECOVERED FALSE NEGATIVES, both on the `async`-caller-with-no-await boundary the prior note enumerated: `hashData` and `placeholderSize` (packages/ee/server-only/signing/csc/signers/capture-signer.ts:79,97). Read at source: their sole caller is `CscCaptureSigner.sign()`, which carries a `biome-ignore lint/suspicious/useAwait: intentional` of its own and returns `new Uint8Array(...)` — the target itself documents that this method does nothing asynchronous. The other 2 rows on that boundary (server/context.ts:35,39) stay spared: their caller returns `next()`, a parameter, which no source-level pass can read. Command: `pnpm exec tsx src/cli/static-detect.ts <clone-of-c02dfaba> --out f.json`. Prior note: #1532: RE-MEASURED 2026-07-30 at 231/236 (was 262/267) — DRIFT -31, a PRECISION FIX taken against a NARROWED scanner. Same cause and method as proposit's M5-slop note (#370/#1447's `isTestabilitySeam`; #1532's `doesOwnIo` narrows it and RECOVERS 2 findings here, so the pre-fix reading was 229). 33 spared, 4 of them on the disclosed `async`-caller-with-no-await boundary (server/context.ts:35 and :39, csc/signers/capture-signer.ts:79 and :97 — #1533). The seeded 50-row corpus sample drew 7 rows from this target (`mapLocalRecipientsToRecipients`, `serializeOperators`, `parseDomainsInput`, `parseBody`, `generateNonce`, `createImageContentParts`, `createCronRunId`): all 7 read at source, all 7 graded genuine seams — pure mappers, parsers and hashes whose callers await network, PDF or prisma work. Command: `pnpm exec tsx src/cli/static-detect.ts <clone-of-c02dfaba> --out f.json`. Prior note: #894: MEASURED 2026-07-24."
+    },
+    "M6-indicator": {
+      "kind": "finding-count",
+      "counted": 21,
+      "total": 21,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 — 21 hand-rolled-shape indicators. All Info/non-grading (#267); counted === total by construction."
+    },
+    "M7": {
+      "kind": "finding-count",
+      "counted": 112,
+      "total": 249,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1353: RE-MEASURED 2026-07-28 at 112/249 (was 111/248) — +1, purely additive, against a pristine-main control worktree at 11ef7e2. The single restored row is packages/signing/transports/google-cloud.ts:62 (`fs.writeFileSync`), reachable again once a `@documenso/*` workspace specifier resolves to its member. Read the shrinkage honestly: #1353's measured table listed THREE silenced rows for this target and rallly, and by the time this landed #1461's per-config tsconfig scoping had already restored packages/lib/server-only/cert/cert-status.ts:21 on its own — it is in the control arm, so this row does not claim it. Prior note: #1461 + #1475-#1480, MERGED: RE-MEASURED 2026-07-28 at 111/248 on the tree with BOTH PRs applied. Neither PR's number is the answer alone: #1490 measured 114 and this PR measured 128 against the older 127, and the merged result is 111. Verified against a PRISTINE-MAIN CONTROL WORKTREE at c597012 rather than computed — same clone, same command, 114 there and 111 here — and the 5 moved rows were diffed by location: -4 `Heavy import in client bundle` (packages/lib/server-only/pdf/render-audit-logs.ts:4,5 and render-certificate.ts:5,6, the `konva` / `konva/skia-backend` imports) and +1 `Blocking sync I/O in request handler` (packages/lib/server-only/cert/cert-status.ts:21). THE -4 ARE FALSE POSITIVES REMOVED, and the mechanism is #1479's own rule rather than a new one: `serverOnlyModules` drops a module only on THREE conditions — a request entry reaches it, no client entry does, and it names a server runtime itself. These files import `node:fs` and `konva/skia-backend`, so condition 3 always held, and MEASURED on both arms the client closure does NOT contain them, so condition 2 always held. What this PR's alias fix supplies is condition 1: with carbon-style per-workspace aliases resolving, a request entry now transitively reaches them through generate-certificate-pdf.ts. Flagging a `node:fs`+skia module as a heavy CLIENT-bundle import was wrong; it never ships to a browser. The +1 is a RECALL RESTORATION and is the row #1353 predicted by name — one of the three true positives it recorded as silenced by the import graph's blind spots, now reachable, with the finding's own evidence naming apps/remix/app/routes/api+/certificate-status.ts as the entry point. This satisfies #1353's second acceptance criterion for one of its three rows; the workspace-package half stays open. PRIOR: #1475-#1480: RE-MEASURED 2026-07-28 at 114/251 (was 127/258) — a PRECISION FIX from the six false-positive families #1261's FIELD triage measured on this corpus. Command, reproducible: `pnpm exec tsx src/cli/static-detect.ts <clone-of-c02dfaba> --out f.json`; a pristine-main control worktree at c882eee reprints EXACTLY 127/258 on the identical clone. -13. 5 await rows are packages/prisma/seed/* and packages/app-tests/e2e/fixtures (#1476); 6 State sprawl rows move to Info (#1475); 1 heavy-import row is packages/lib/server-only/konva/skia-backend.ts, which imports node: builtins, is reached by a request entry and by no client entry, and therefore ships to no visitor (#1479); the oversized-image row re-words to Unreferenced (#1480). ALL 20 raw <img> rows change TAXONOMY to `M7 — Raw <img> without dimensions or lazy-loading` (#1480's label fix) — 18 remain, 2 had SVG-only sources. WORTH RECORDING because it is the shape that nearly cost recall: an earlier build of #1479 required POSITIVE client-reachability and silently dropped 9 further field-renderer modules that `apps/remix/app/components/**` imports across a `@documenso/lib/...` workspace specifier the import graph cannot follow (#1353). Requiring the module to name a server runtime ITSELF is what restored them. Prior note: #894: MEASURED 2026-07-24 — 127 counted with the corpus's largest Info tail (131 hook-dependency style notes), plus a 16-image/19.1 MB oversized-asset roll-up. The Info tail is itself worth pinning: #230 demoted that class rather than dropping it, and this is the target where the demotion carries the most weight."
+    },
+    "M8": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#932: RE-MEASURED 2026-07-24 after the fix — mutation-scan now emits the M8-04 measurement-gap finding ('Test suites live in workspaces — root-level mutation scan could not reach them', Medium), naming packages/app-tests, packages/lib, packages/signing. Previously this was #224's M8-00 zero-coverage finding (High) — a FALSE 'no automated test suite' claim on a repo that ships 128 tracked *.spec.ts/*.test.ts files, because detectNoTestSuite only read the ROOT package.json (no test script/runner dep there) and never checked the workspaces that actually carry the suites. detectWorkspaceTestSuites (src/mutation-scan.ts) now checks them before falling through to M8-00. Still 1 counted / 1 total — same shape, correct content: a disclosed measurement gap, not a false clean-vs-zero claim either way."
+    },
+    "M8-intent": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 — 1 'Call-count-only test' (Low). Note the tension this key exists to keep visible (the saas-lite lesson): a test-intent finding fires here while the mutation tier claims there is no suite at all — the split means neither reading can shadow the other."
+    },
+    "M9": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 — a single Info row, #903's 'M9 N/A — non-SSR SPA'. documenso moved to React Router/Remix, so the App Router boundary module is correctly not-applicable and says so in the output rather than reporting a silent zero. Any counted M9 finding appearing here is a framework-detection regression."
+    },
+    "M10": {
+      "kind": "finding-count",
+      "counted": 30,
+      "total": 30,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#968/#936: RE-MEASURED 2026-07-24 (this PR) at 30 PII-bearing models — was 21 (#894). The #936 camelCase-tokenization fix classifies 9 previously-invisible camelCase PII tables (ipAddress, emailReplyTo/emailId, signatureImageAsBase64, clientSecret, publicDescription …) that the snake_case-anchored matcher had classified NONE; diffed against the pre-#936 classifier over the same cloned schema — 9 added, 0 removed, so precision does not regress. Measured via m10FindingsFromPrismaSchema over packages/prisma/schema.prisma (38,062 bytes): 30 counted === 30 total, 1 Critical / 4 High / 1 Medium / 24 Low. Headline Account Critical (AUTH_TOKEN+STORED_PASSWORD); User/Session/EmailDomain/OrganisationAuthenticationPortal High."
+    }
+  }
+}

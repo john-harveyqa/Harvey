@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-external-corpus-baselines",
+  "slug": "supabase-security-labs",
+  "pin": {
+    "repo": "elamilutinovic-vibePep/supabase-security-labs",
+    "commit": "c8ac29b9c19c1064212bd296c3712909924f9b22"
+  },
+  "target": {
+    "license": "none (no LICENSE file — all rights reserved)",
+    "provenance": "ai-generated",
+    "provenanceNote": "#895: an unstarred single-author teaching-lab repo that is mostly prose docs plus small SQL/Deno artefacts, with the uniform structure and narration of generated material. Recorded ai-generated on that evidence; the important point is that its LABELLING was verified independently rather than trusted (see the paired-validation doc), which is what #895 asked for.",
+    "securityVerdict": "N/A by construction — this target's vulnerabilities are DELIBERATE and documented by its own author. Nothing here is a disclosure candidate. What is recorded instead is the PAIRED result: Harvey's M2 tier proves the planted cross-tenant `families` leak live and clears it on the fixed variant, while the M1 static mechanical tier produces byte-identical output on both. Detail: docs/design/supabase-security-labs-paired-validation.md."
+  },
+  "modules": {
+    "M1-boundary": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1459: MEASURED ZERO 2026-07-28 via `pnpm exec tsx src/cli/static-detect.ts <clone>` over the pinned tree — the M9 boundary pass runs and produces no missing-auth / client-owner-id row here. Prose docs plus SQL and two Deno functions — there is no Next/Remix/TanStack boundary here at all. An FP FLOOR, and the point of scoring it: this class is High/Likely, so a widening that lights it up on a clean target fails here instead of shipping."
+    },
+    "M4": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 5,
+      "floorClaimDisposition": "NOT a zero floor — the note hedges it explicitly as 'A near-floor reading' and 'at or near zero BY CONSTRUCTION', with 1 counted Low.",
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#895: MEASURED 2026-07-24 — 1 counted (Low) + 3 Info + the #365 M4-00 disclosure. A near-floor reading: this repo is prose docs plus a handful of small SQL and Deno files, so the source-tier quality modules are all at or near zero here BY CONSTRUCTION. Their value in the corpus is as an FP floor, not as a duplication signal; the target earns its place on the M1/M2 paired result, not on these numbers."
+    },
+    "M4-diverged": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#895: MEASURED zero 2026-07-24 — FP floor."
+    },
+    "M5-knip": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#895: MEASURED 2026-07-24 — zero counted, with the #505 M5-00 'did not complete for every workspace' Info disclosure present. That disclosure IS the baseline's honesty: there is no package.json here for knip to resolve entries from, and the run says so instead of reporting a clean zero."
+    },
+    "M5-slop": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 4,
+      "fpFloor": true,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#895: MEASURED 2026-07-24 — zero counted, 4 'Decorative emoji in a comment' Info. FP floor."
+    },
+    "M6-indicator": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#895: MEASURED zero 2026-07-24. All Info/non-grading (#267); counted === total by construction."
+    },
+    "M7": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#895: MEASURED zero 2026-07-24 — FP floor. Any M7 finding appearing on a repo of SQL and two 40-line Deno functions is almost certainly a new over-match."
+    },
+    "M8": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#895: MEASURED 2026-07-24 — #224's M8-00 zero-coverage finding (High), which IS the measurement: zero test files, no test script. Correct here, unlike the same finding on documenso."
+    },
+    "M8-intent": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#895: MEASURED zero 2026-07-24 — no test files to inspect, so the M8-00 above is this target's whole M8 story."
+    },
+    "M9": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#895: MEASURED zero 2026-07-24 — no Next.js app here at all."
+    },
+    "M10": {
+      "kind": "finding-count",
+      "counted": 2,
+      "total": 2,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#895: MEASURED 2026-07-24 over rls-broken-lab/supabase/migrations — profiles and posts, both Low. Chosen as the schemaPath over the other two labs' migration dirs because it is the one whose broken/fixed pair is the point of the target."
+    }
+  }
+}

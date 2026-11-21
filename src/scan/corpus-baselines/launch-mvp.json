@@ -1,0 +1,136 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-external-corpus-baselines",
+  "slug": "launch-mvp",
+  "pin": {
+    "repo": "ShenSeanChen/launch-mvp-stripe-nextjs-supabase",
+    "commit": "513a8f0ca6e405725dcf98eab1fc5cd6468b5f10"
+  },
+  "target": {
+    "license": "MIT",
+    "provenance": "unclear",
+    "provenanceNote": "#1372: recorded honestly rather than forced into a tier. Solo maintainer (37 commits across two author spellings of the same person), a live hosted app, a YouTube series and a Discord — none of the org/CI signals `professional` names, and none of the AI fingerprints `ai-generated` names either: no Co-Authored-By trailers in 40 commits, no CLAUDE.md, and the only `.cursor` content is an `mcp.json.example`.",
+    "securityVerdict": "2 Critical (unauthenticated account deletion and subscription cancellation through the service-role client), 4 High (unauth reactivate/sync; no server-side route protection — no middleware.ts at all), 3 Medium (debug endpoint leaks the Stripe key prefix; open redirect in the OAuth callback; Resend API key reused as the inbound auth secret with a non-constant-time compare). Every one re-verified in source at this pin on 2026-07-28 (#1174).",
+    "disclosureIssue": 774
+  },
+  "freeTier": {
+    "mustNotScoreF": false,
+    "mustBeLoud": "graded",
+    "why": "#1473's separating case, and the reason `mustBeLoud` exists. MEASURED 2026-07-31 at the pinned commit 513a8f0: grade F (51/100), graded set 5 (4 High + 1 Low), indicators 0. Three of the four Highs are #1174's object-level-authz rows on app/api/user/delete/route.ts and app/api/email/send/route.ts — `tenant scope user_id is populated from the request` — i.e. the free tier surfaces #774's unauthenticated service-role account deletion as GRADED findings, at Confirmed confidence and category 'Broken access control', which is exactly why they never reach the review-tier indicator channel selectIndicators draws from. Under `mustRaiseLoudIndicator` all three values were false about this repo: true fails with 'STAYED QUIET' on a repo graded F, false asserts 'must not accuse a sound repo' about two unauth Criticals, undefined calls a twice-disclosed target NOT ASSESSED. The row passes because the graded channel is loud, and it would FAIL the day those three Highs stop firing — which is the regression this target was added to the corpus to catch (the same scan on the 2026-07-26 scanner emitted ZERO)."
+  },
+  "modules": {
+    "M1-boundary": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1459: MEASURED ZERO 2026-07-28 via `pnpm exec tsx src/cli/static-detect.ts <clone>` over the pinned tree — the M9 boundary pass runs and produces no missing-auth / client-owner-id row here. An FP FLOOR, and the point of scoring it: this class is High/Likely, so a widening that lights it up on a clean target fails here instead of shipping. Measured when #1472 pinned this target and the required key made its absence a compile error rather than a silent gap."
+    },
+    "M4": {
+      "kind": "finding-count",
+      "counted": 5,
+      "total": 10,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1372: MEASURED 2026-07-28 by `pnpm corpus-drift --target launch-mvp --install` against this pin — 1.34% (135/10056 lines), 11 clone clusters. 5 counted: 2 self-file clones inside the React-email templates (CancellationConfirmationEmail, WelcomeEmail), 2 cross-file clones across the three `supabase/functions/send-*-email` Deno handlers, 1 across ForgotPasswordModal ↔ app/reset-password/page. The 5 Info: 2 sub-15-line import-header clones among the api/stripe + api/user/delete routes, the #365 M4-00 small-clone row, the #1080/#1095 M4-SELF-00 row, and the M4-97 diverged-coverage row (the diverged pass covered 2 of 65 eligible files here). Never transcribed — the number came from the tool."
+    },
+    "M4-diverged": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1372: MEASURED ZERO 2026-07-28 — 2 security-path files eligible, no diverged family. An FP floor on a small tree, and a useful one on THIS target specifically: its five unauthenticated service-role handlers are near-identical in shape, so a diverged-clone over-match would show up here first."
+    },
+    "M5-knip": {
+      "kind": "finding-count",
+      "counted": 29,
+      "total": 29,
+      "floorClaimDisposition": "NOT a zero floor — same drift-watch claim ('worth watching as an FP guard if the count moves'), on a baseline that was never asserted to be silent.",
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1372: MEASURED 2026-07-28 with the target's own `npm install` (package-lock.json → npm per #1268) — 15 unused files, 6 files with unused exports, 10 unused dependencies. The dominant vein is an entire PostHog analytics subsystem wired to nothing (PostHogContext, PostHogPageView, PostHogErrorBoundary, utils/posthog.ts, utils/analytics.ts) plus the three `supabase/functions/send-*-email` Deno handlers, which knip cannot see an entry point for because they are deployed by the Supabase CLI, not imported. That second group is a known shape, not dead code — worth watching as an FP guard if the count moves."
+    },
+    "M5-slop": {
+      "kind": "finding-count",
+      "counted": 20,
+      "total": 22,
+      "measuredOn": "2026-08-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1948 HOSTED REPLAY run 32345629796: RE-MEASURED 2026-08-20 at 20/22 (was 6/8), +14 graded rows from newly registered exception-flow/type-escape detectors: 5 log-only catch + 9 unexplained `@ts-ignore`. Existing M5 categories were unchanged. Prior note: #1372: MEASURED 2026-07-28 — 3 'Single-use helper', 1 'Orphan TODO' + 1 'Placeholder stub' (both app/verify-email/page.tsx:34, the same unfinished handler), 1 'Unused import'; 2 Info (1 decorative emoji, 1 narrating comment). A small, clean reading for a solo-maintained template."
+    },
+    "M6-indicator": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1372: MEASURED 2026-07-28 — 1 'hand-rolled ErrorBoundary' (components/PostHogErrorBoundary.tsx:13). All Info/non-grading (#267); counted === total by construction (see the manifest's M6-indicator note)."
+    },
+    "M7": {
+      "kind": "finding-count",
+      "counted": 2,
+      "total": 5,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1372: MEASURED 2026-07-28 — 2 counted: 'Await in loop (N+1)' at app/api/user/delete/route.ts:32 (a per-subscription `stripe.subscriptions.cancel` inside a loop) and 'Client fetch in useEffect' at app/dashboard/page.tsx:164. 3 Info 'Missing hook dependencies'. The N+1 sits inside the #774 Critical's own handler, which makes it a useful cross-module anchor: a change that silences M1 there should not silence M7 there."
+    },
+    "M8": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1372: MEASURED 2026-07-28 — ZERO test files and no `scripts.test`, so mutation-scan emits #224's M8-00 zero-coverage finding (High), which IS the measurement. Not a mutation baseline and not a not-run: 1 counted, per #263's rule that a test-FILE count is not the finding."
+    },
+    "M8-intent": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1372: MEASURED ZERO 2026-07-28 — no test files anywhere in the tree, so the #372 test-intent pass has nothing to inspect. M8-00 above is the whole M8 story here."
+    },
+    "M9": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 1,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1372: MEASURED 2026-07-28 at 0 counted / 1 total. The single row is #1262's `M9 — Uncapped retry/fan-out — scope` disclosure (Info, 8 route/edge handlers checked). A measured zero on the counted classes — this is an App Router app, so an App-Router-only class appearing here later is a new detection or an over-match, never scale."
+    },
+    "M10": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1372: MEASURED 2026-07-28 via m10FindingsFromSchema over `schemaPath: \".\"` — the root-level initial_supabase_table_schema.sql plus supabase/scripts/**. 1 PII-bearing table. This row is the durable proof of #1372's second falsified clause: the target was recorded as shipping '0 migrations in-tree, so an M2 stand-up needs a hand-built schema', and the classifier reads its schema straight out of the tree with no hand-building at all."
+    }
+  }
+}

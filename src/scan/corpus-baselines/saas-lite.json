@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-external-corpus-baselines",
+  "slug": "saas-lite",
+  "pin": {
+    "repo": "makerkit/nextjs-saas-starter-kit-lite",
+    "commit": "63892cee72ffc9885bd5bf366ed6f4be78aab1ea"
+  },
+  "target": {
+    "license": "MIT",
+    "provenance": "professional",
+    "provenanceNote": "#413: free tier of the commercial Makerkit product — Turborepo, versioned CHANGELOG, renovate/syncpack, no AI files.",
+    "securityVerdict": "1 Low (unauthenticated open redirect via the auth-callback `next` param); otherwise sound — RLS scoped on read AND write, service-role server-only",
+    "disclosureIssue": 219
+  },
+  "freeTier": {
+    "mustNotScoreF": true,
+    "mustRaiseLoudIndicator": false,
+    "why": "The other don't-cry-wolf case: RLS scoped on read AND write, service-role server-only. Its one real issue (open redirect) is not a tenancy hole and must not surface as one. Measured: A (97), 0 indicators."
+  },
+  "modules": {
+    "M1-boundary": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-08-04",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1818: RE-MEASURED ZERO 2026-08-04 against refreshed Saas-Lite pin 63892cee via corpus-drift. The high-impact missing-auth/client-owner-id floor remains silent; any graded row is still a hard FP-floor failure."
+    },
+    "M4": {
+      "kind": "finding-count",
+      "counted": 50,
+      "total": 57,
+      "measuredOn": "2026-09-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#2132: RE-MEASURED 2026-09-20 at 50 counted / 57 total on unchanged Saas-Lite pin 63892cee. Hosted run 35487479299 at Harvey 18226595 adds exactly one Medium same-file clone: apps/web/app/home/_components/dashboard-demo-charts.tsx:705-797 versus 505-597 (93 lines, 2097 tokens; 91 identical date/value objects). The active /home page renders both charts; removing filename-only demo exclusions recovers authored source, not an inactive/generated fixture. Controlled immutable-main/current/restored-demo-glob/repeated-current Jscpd runs reproduce 49/50/49/50 counted with unchanged remaining identities. Prior main run 35467879886 already emitted 49/56, so the old total 55 was stale by one; current adds one counted row and preserves all seven Info rows, with scope disclosures updated. Prior note: #1818: RE-MEASURED 2026-08-04 at 49/55 against refreshed Saas-Lite pin 63892cee via pnpm corpus-drift --target saas-lite --install. This is upstream corpus evolution from the former 17/22 pin, not scanner drift on identical source."
+    },
+    "M4-diverged": {
+      "kind": "finding-count",
+      "counted": 4,
+      "total": 4,
+      "measuredOn": "2026-08-04",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1818: RE-MEASURED 2026-08-04 at 4/4 against refreshed Saas-Lite pin 63892cee. Security-path near-duplicate families remain fully reported; the former pin measured 5/5."
+    },
+    "M5-knip": {
+      "kind": "finding-count",
+      "counted": 38,
+      "total": 38,
+      "measuredOn": "2026-08-04",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1818: RE-MEASURED 2026-08-04 at 38/38 against refreshed Saas-Lite pin 63892cee with the pnpm-aware install path. All workspace scopes were accounted for by corpus-drift."
+    },
+    "M5-slop": {
+      "kind": "finding-count",
+      "counted": 70,
+      "total": 73,
+      "measuredOn": "2026-08-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1948 HOSTED REPLAY run 32345629796: RE-MEASURED 2026-08-20 at 70/73 (was 68/71), +2 graded rows from newly registered exception-flow detectors: 1 ambiguous exception success + 1 empty catch. Existing M5 categories were unchanged. Prior note: #1818: RE-MEASURED 2026-08-04 at 68/71 against refreshed Saas-Lite pin 63892cee. The change from 73/76 is upstream corpus evolution; this remains the corpus drift watch for helper/JSDoc granularity."
+    },
+    "M6-indicator": {
+      "kind": "finding-count",
+      "counted": 4,
+      "total": 4,
+      "measuredOn": "2026-08-04",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1818: RE-MEASURED 2026-08-04 at 4/4 against refreshed Saas-Lite pin 63892cee. M6 indicator rows are Info/non-grading and counted equals total by construction."
+    },
+    "M7": {
+      "kind": "finding-count",
+      "counted": 5,
+      "total": 6,
+      "measuredOn": "2026-08-04",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1818: RE-MEASURED 2026-08-04 at 5/6 against refreshed Saas-Lite pin 63892cee. This records the full performance probe output, including its Info disclosure row."
+    },
+    "M8": {
+      "kind": "mutation-score",
+      "mutationScore": 78.77,
+      "killed": 115,
+      "valid": 146,
+      "coveredScope": [
+        "src/hooks/use-async-dialog-state.ts",
+        "src/lib/utils/is-route-active.ts"
+      ],
+      "measuredOn": "2026-08-04",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1818: MEASURED 2026-08-04 with Stryker 9.6.1 over the two new packages/ui unit-tested files: 115 killed, 25 survived, 6 NoCoverage, 146 valid; 78.77% overall and 82.14% over covered code. Scoped subset, not a whole-repo coverage claim. Harvey bypassed the TypeScript-7-incompatible tsconfig preprocessor resolved by Stryker core while leaving the target TypeScript 7/Vitest toolchain intact. Line-coverage auto-pull remained partial because @vitest/coverage-v8 is not installed; that limitation was disclosed separately in the M8 artifact."
+    },
+    "M8-intent": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "measuredOn": "2026-08-04",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1818: RE-MEASURED 2026-08-04 at 1/1 against refreshed Saas-Lite pin 63892cee. This static test-intent result is separate from the now-measured Stryker mutation score."
+    },
+    "M9": {
+      "kind": "finding-count",
+      "counted": 4,
+      "total": 5,
+      "measuredOn": "2026-08-04",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1818: RE-MEASURED 2026-08-04 at 4/5 against refreshed Saas-Lite pin 63892cee. The former pin measured 6/7; this is upstream corpus evolution, not a same-source scanner rebaseline."
+    },
+    "M10": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "measuredOn": "2026-08-04",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1818: RE-MEASURED 2026-08-04 at 1/1 against refreshed Saas-Lite pin 63892cee using apps/web/supabase/migrations."
+    }
+  }
+}

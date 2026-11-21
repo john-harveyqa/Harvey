@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-external-corpus-baselines",
+  "slug": "ghostfolio",
+  "pin": {
+    "repo": "ghostfolio/ghostfolio",
+    "commit": "7bd6ca6d48a2b88d454218dc1497536708e38c57"
+  },
+  "target": {
+    "license": "AGPL-3.0",
+    "provenance": "professional",
+    "provenanceNote": "#894: org product with a CHANGELOG, versioned releases, an Nx monorepo and a large human contributor history; ships a skills-lock.json (agent tooling) but no AI commit trailers in the pinned tree. Recorded professional on that evidence.",
+    "securityVerdict": "NOT ASSESSED — #894 baselines the source-tier QUALITY modules only. No M1 semantic pass, no dynamic tier, and no disclosure has been filed. This field is deliberately not a clean bill of health."
+  },
+  "modules": {
+    "M1-boundary": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1459: MEASURED ZERO 2026-07-28 via `pnpm exec tsx src/cli/static-detect.ts <clone>` over the pinned tree — the M9 boundary pass runs and produces no missing-auth / client-owner-id row here.  An FP FLOOR, and the point of scoring it: this class is High/Likely, so a widening that lights it up on a clean target fails here instead of shipping."
+    },
+    "M4": {
+      "kind": "finding-count",
+      "counted": 435,
+      "total": 657,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 — 356 counted (151 Medium + 193 Low + 12 Medium security-path), 151 Info plus the #365 M4-00 small-clone disclosure for 508 total. The corpus's second-largest duplication surface; an Nx monorepo (apps/api NestJS + apps/client Angular + libs/*) whose per-entity service/DTO scaffolding is the vein. #1128: RE-MEASURED 2026-07-26 at 435/657 (was 356/508) — a precision fix from #1095 (PR #1129, merged 2026-07-26): M4 now scores self-file clones and the diverged-clone pass compares same-file pairs too. `pnpm corpus-drift --target ghostfolio --install` reproduced 435 counted."
+    },
+    "M4-diverged": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "floorClaimDisposition": "RETIRED floor (#1773, 2026-10-16; re-confirmed by #1400, 2026-10-20). Of its 2 rows, the decorator-only callback pair was FALSE and is fixed (2 -> 1). The remaining accessTokenLogin/verifyAuthentication row is FALSE as a defect but STAYS by decision: #1400's call-target narrowing never spares a swapped guard, and `verifyAuthentication` is a guard name in src/scan/guard-vocabulary.ts (see the note on this baseline). Not silent, so not a floor. M4-diverged's zero-counted floors are launch-mvp and supabase-security-labs (both MEASURED 0 on 2026-10-16) and mvp-boilerplate (restored to 0 by #1773).",
+      "measuredOn": "2026-10-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1400: RE-MEASURED 2026-10-20 at 1/1 (unchanged). The accessTokenLogin ↔ verifyAuthentication row described in (2) below STAYS, by decision, and this is why. #1400 added a call-target rule to src/diverged-clones.ts (explainedVariation): a flagged pair whose only runtime differences are a different called method and that call's plain arguments, plus type annotations, is treated as two callers of different things. Its first version removed this row (1 -> 0). The MR !44 verifier then showed the same rule spared a body-level guard downgrade (`requireOrgMember(user, org)` -> `requireUser(user)`) and a Supabase chain whose `.eq('org_id', orgId)` became `.limit(1)`, both of which fire on the base. So a swap where EITHER method is a query filter or a guard name (src/scan/guard-vocabulary.ts, the vocabulary harvey-route-noauth already uses) is never spared. `verifyAuthentication` is a guard name in that vocabulary (verify + auth), so this pair fires again. Recall on swapped guards was preferred over this one false row. MEASURED alternative, recorded for the operator: dropping only the vocabulary's check|verify|with + auth-noun alternative re-spares this row (corpus 85 -> 83), but also spares swaps such as verifySession -> verifyApiKey. Controlled before/after over the 15 locally mirrored pins with the shipped rule: 85 -> 84, and only carbon's provider row moved. Not a floor while the row stands. PRIOR: #1773: TRIAGED AND RE-MEASURED 2026-10-16 at 1/1 (was 2/2), both rows READ AGAINST SOURCE on the pinned clone and both FALSE as defects. (1) auth.controller.ts googleLoginCallback ↔ oidcLoginCallback (:62-84 ↔ :98-117): byte-identical BODIES; the only difference was `@Get('google/callback')`/`@UseGuards(AuthGuard('google'))` vs the oidc pair — mount metadata, not the check. FIXED: functionsOf now tokenizes from after the last decorator (M4-N-DIV-DECORATOR-ONLY), so the pair is an exact clone and leaves this pass. (2) accessTokenLogin ↔ verifyAuthentication (:38-54 ↔ :141-158, 92%): two endpoints for DIFFERENT auth mechanisms (anonymous access token vs WebAuthn) that share only a try/catch-to-FORBIDDEN shell; the shared boilerplate dominates two small functions, so similarity clears 0.9 while the 'check' — the awaited service call — differs entirely. NOT fixed this round: the candidate narrowings (a higher MIN_FN_TOKENS, or treating a differing member-call target as 'not a copy') each need recall measured over the planted positives and the retained subscription-payments families before they can land; that is time, not impossibility, and is filed as the FP family. So this row STAYS at 1 and the FP-FLOOR role this note claimed since #894 is RETIRED, not re-declared: the M4-diverged floors are now launch-mvp (0/0, MEASURED 2026-10-16), supabase-security-labs (0/0, MEASURED 2026-10-16) and mvp-boilerplate (0/0, restored above). M9 on this target re-measured 6/6 alongside — no collateral from either detector change. PRIOR: #894: MEASURED zero 2026-07-24 — the near-miss pass admits no diverged family here. A useful FP floor on a large repo: this target's 356 exact clones did NOT drag the diverged pass up with them, so a non-zero appearing later is a new detection or an over-match, not scale. #1128: RE-MEASURED 2026-07-26 at 2/2 (was 0/0) — #1095/PR#1129 (2026-07-26): the diverged pass now also compares same-file pairs, and 2 such pairs now qualify. `pnpm corpus-drift --target ghostfolio --install` reproduced 2 counted. #1485/#1773 (2026-07-31): recorded SATURATED in FLOOR_CLAIM_TRIAGE with the rows unread — resolved above."
+    },
+    "M5-knip": {
+      "kind": "finding-count",
+      "counted": 456,
+      "total": 457,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 after `npm install` in the clone (2196 packages) — 413 'Unused file' (Low) + 21 'Unused security-relevant file' (Medium) + 11 unused-export files + 1 Info (#580 M5-99 'result may be unreliable for one or more scopes'). CAVEAT recorded with the number, not instead of it: 413 unused FILES on an Nx workspace is the shape knip produces when it cannot see Nx's project graph as the entry surface, so treat this as a DRIFT baseline (it must reproduce), not as a claim that ghostfolio has 413 dead files. The M5-99 uncertainty row is part of the baseline and is what says so in the output. #1128: RE-MEASURED 2026-07-26 at 456/457 (was 446/447) — a precision fix from #1094/#1080 (commit 4469338, merged 2026-07-25): knip's six previously-dropped IssueRecords categories now surface. `pnpm corpus-drift --target ghostfolio --install` reproduced 456 counted."
+    },
+    "M5-slop": {
+      "kind": "finding-count",
+      "counted": 104,
+      "total": 105,
+      "measuredOn": "2026-08-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1948 HOSTED REPLAY run 32345629796: RE-MEASURED 2026-08-20 at 104/105 (was 51/52), +53 graded rows from newly registered exception-flow/type-escape detectors: 5 ambiguous exception success + 11 empty catch + 7 log-only catch + 6 `as any` + 23 double assertions + 1 unexplained `@ts-ignore`. Existing M5 categories were unchanged. Prior note: #894: MEASURED 2026-07-24 — 28 'Else after return' + 6 'Orphan TODO' + 6 'Placeholder stub' + 4 'Redundant boolean ternary' + 5 single-use helpers; 1 narrating-comment Info. #1128: RE-MEASURED 2026-07-26 at 51/52 (was 49/50) — a precision fix from #1088/#1065 (commit c75186a, merged 2026-07-25): the detector's SOURCE_FILE filter widened from ts/tsx/jsx/mjs to also include plain js/cjs/mts/cts, so 2 more genuinely-scanned files surface. `pnpm corpus-drift --target ghostfolio --install` reproduced 51 counted."
+    },
+    "M6-indicator": {
+      "kind": "finding-count",
+      "counted": 5,
+      "total": 5,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 — 5 hand-rolled-shape indicators. All Info/non-grading (#267); counted === total by construction (see the manifest's M6-indicator note)."
+    },
+    "M7": {
+      "kind": "finding-count",
+      "counted": 78,
+      "total": 78,
+      "measuredOn": "2026-08-21",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1795: RE-MEASURED 2026-08-21 on ghostfolio/ghostfolio@7bd6ca6d48a2b88d454218dc1497536708e38c57 (tree f394e3b267718197d83a85c351534bc436c9bfa5), by controlled production `static-detect` before/after at Harvey heads 5d7b69a84d3e039e86c060575c923e3518dba0d3 and aeb38ad1a548eeb610df327cf5896bfc9d1fa462. M7 is conserved at 78/78 and all 59 whole-library location+taxonomy keys are conserved. The semantic split moves from 23 server-side-supported / 36 reachability-unsupported to 24/35. The complete imports-chain-only provider delta population at this pin is exactly one row: `apps/api/src/services/twitter-bot/twitter-bot.service.ts:13`; it now carries the server-only claim because a controller reaches TwitterBotService through the transitive, cyclic Nest `imports` graph. All other 58 whole-library rows and all 19 other M7 rows are unchanged. Removing the transitive module-import edge walk restores 23/36 while counts stay 78/78; the semantic corpus scorer below fails that count-neutral direction. Reproduce with `pnpm exec tsx src/cli/static-detect.ts <clone-of-7bd6ca6d> --out findings.json`. PRIOR NOTE (the #1666 twitter-bot residual below is historical and superseded by #1795): #1666: RE-MEASURED 2026-07-31 at 78/78 — UNCHANGED (a reword, not a new finding), by a CONTROLLED before/after `static-detect` run over all seventeen pinned M5-slop targets (this target plus the other sixteen, every one byte-identical before/after — see this file's other M7 notes, none of which moved). Command, reproducible: `pnpm exec tsx src/cli/static-detect.ts <clone-of-7bd6ca6d> --out f.json`, diffed by finding key against the same run with `nestModuleProviderEdges`'s merge step removed. THE SPLIT, replacing the '20 re-worded / 39 not' this note previously carried: of the 59 whole-library rows, 23 now carry the server-side claim (up from 20) and 36 keep the original visitor-bundle claim (down from 39). The three newly-reworded rows are exactly three of the four this note previously named as missed by cause: `services/data-provider/{eod-historical-data,financial-modeling-prep,yahoo-finance}/*.service.ts` — each is registered in its OWN `@Module({ controllers: [...], providers: [...] })` alongside a controller, so #1666's synthetic controller->provider edge reaches it. RESIDUAL, not closed by this fix: `services/twitter-bot/twitter-bot.service.ts` stays unqualified — its owning `TwitterBotModule` registers NO `controllers` at all (`providers: [TwitterBotService]`, `imports: [...]`, `exports: [TwitterBotService]` only); it is wired into the app by being `imports`-ed into ANOTHER module that itself has controllers, a nested-module-import shape #1666's same-@Module edge does not reach. Filed as #1795 rather than silently left in this fix's stated scope. The other three misses this note has always carried (object.helper.ts:3, models/rule.ts:11, portfolio-calculator.ts:23 — no server runtime of their own, fail `importsServerRuntime`) are unaffected by #1666, unchanged. Zero effect measured elsewhere in the corpus: the sync-I/O tier and the dev-tooling subtraction, which both share `requestReachableModules` with this class, produced byte-identical output before/after on all seventeen targets — the widening's blast radius on this corpus is exactly the three rows named above. Prior note: #1479: RE-MEASURED 2026-07-31 at 78/78 — UNCHANGED, and that is the expected result: #1479 RE-WORDS the whole-library class for a server-only module rather than suppressing it, and a re-worded row is still counted. THE SPLIT, replacing the by-location ESTIMATE the prior note left standing: of the 59 whole-library rows, 20 now carry the server-side claim ('A request entry point in this tree imports this module and no client entry point does … the visitor-bundle cost stated by this class does NOT apply', severity Low) and 39 keep the original visitor-bundle claim with the evidence disclosing that client-reachability 'was not established'. By location the 59 are apps/api 27 (20 re-worded, 7 not), libs 20 (0 re-worded) and apps/client 12 (0 re-worded) — so #1261's 27-under-apps/api figure reproduces exactly, and 20 of those 27 are the population the fix reached. RESIDUAL, measured not assumed: NO file under apps/client or libs imports `@ghostfolio/api/*` (the tsconfig.base.json alias for apps/api/src/*) — 0 hits over 511 .ts files, `grep -ra`, and no TS/JS file under those trees is binary-classified — so all 27 apps/api rows are server-only IN FACT and the guard reaches 20 of them. Prior note: #1261: 78/78 reproduces 2026-07-28; 2 rows drawn into the 40-row seeded sample (seed 1261) and read against source — 1 holds, 1 does not. SAMPLED, NOT CENSUSED: 76 rows untriaged, and this target is the corpus's worst place to generalise from because 59 of its 78 rows are ONE class (whole-library lodash import). The sampled false row is from that class: `import { isEmpty } from 'lodash'` in apps/api/src/services/queues/data-gathering/data-gathering.service.ts:34, a NestJS SERVER module, where the finding's stated impact ('dead code in the bundle … parse/execute cost on every visitor') cannot obtain — server code ships no bundle. By location, 27 of the 59 sit under apps/api and 20 under libs, so the population that may share this defect is large; it is UNMEASURED beyond the one row read, and is filed rather than asserted. Prior note: #894: MEASURED 2026-07-24 and the reason this target is pinned — 5 of the 78 are #761's Prisma `schema.prisma` UNINDEXED-FOREIGN-KEY findings (Account.platformId, AccountBalance.userId, Order.accountUserId, Order.symbolProfileId, SymbolProfile.userId), the first real-code regression baseline the Prisma M7 tier has ever had. The rest: 59 whole-library lodash imports, 8 nested-loop joins, 6 await-in-loop N+1."
+    },
+    "M8": {
+      "kind": "not-assessed",
+      "reason": "#894: MEASURED 2026-07-24 (re-checked 2026-07-28) — mutation-scan --detect-only DETECTS a real suite here (jest via apps/api/jest.config.ts; it even replicates the target-declared TZ=UTC env, #503), so #224's zero-coverage finding correctly does NOT apply and a finding count is the wrong unit. Scoring it needs a provisioned Stryker + runner plugin, which is corpus-m8.yml's job and needs a measured per-target M8_CORPUS_CONFIGS entry (a `mutate` scope narrowed to the files this Nx suite actually covers). Not attempted in #894: choosing that scope means running the target's jest suite to see what it covers, which is beyond a manifest change. This blocker is OURS, not the target's — the falsifier above exits 0 the moment an M8_CORPUS_CONFIGS entry lands. Recorded not-run rather than 0 — a 0 would read as 'no surviving mutants' on a suite nobody has mutated.",
+      "falsifier": "sh -c 'test -f src/scan/m8-corpus.ts || exit 127; grep -q \"^  \\\"\\{0,1\\}ghostfolio\\\"\\{0,1\\}:\" src/scan/m8-corpus.ts && exit 0 || exit 1'"
+    },
+    "M8-intent": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED zero 2026-07-24 across this target's 31 spec files — no assertion-free/tautological/happy-path-only/mock-the-subject shape fired. A real FP floor for the test-intent pass on a professionally-maintained suite, and the direct contrast with inbox-zero's 305."
+    },
+    "M9": {
+      "kind": "finding-count",
+      "counted": 6,
+      "total": 10,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1262/#1292: RE-MEASURED 2026-07-28 at 6/10 (was 6/9) — the disclosure row only, no detection change. MEASURED by a controlled before/after `detect-static` on the identical pinned clone, one variable (this PR's M9 diff): the before arm at 564bded reprints 6/9. The +1 total is #1262's `M9-RETRY` scope row — a counted not-assessed row disclosing the three uncapped retry/fan-out sub-shapes the new AST detector does not reach, emitted on any target that has route/edge handlers at all. Info, so `counted` is unchanged. Prior note: #964: RE-MEASURED 2026-07-24 (this PR) at 6 counted / 9 total (3 Info not-assessed rows) — the #964 M9 SSR precision fix dropped 7 'SSR-only API misuse' FPs, all browser-global reads inside functions in non-component `.ts` files (apps/client/src/main.ts + 6 in libs/common/src/lib/helper.ts — matchMedia/documentElement/navigator.language in plain helpers, not component render bodies). This is an Angular client, not an App Router app: the App-Router-only classes measuring zero here is the correct answer and any non-zero in THOSE is a straight regression. Prior note: #894: MEASURED 2026-07-24 — 13 'SSR-only API misuse' (8 document, 4 window, 1 navigator) plus 3 Info #903 not-assessed rows."
+    },
+    "M10": {
+      "kind": "finding-count",
+      "counted": 9,
+      "total": 9,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 via m10FindingsFromPrismaSchema over the cloned prisma/schema.prisma (10,200 bytes) — the FIRST corpus target scored through #758's Prisma classifier rather than a CREATE TABLE parser. 9 PII-bearing models. Headline is a wealth-management schema (Access/Account/SymbolProfileOverrides et al) rather than a synthetic users table, which is why #894 called this the M10 pick."
+    }
+  }
+}

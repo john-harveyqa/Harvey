@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-external-corpus-baselines",
+  "slug": "mvp-boilerplate",
+  "pin": {
+    "repo": "devtodollars/mvp-boilerplate",
+    "commit": "2aac5c2fcb45c35aa4a5f5eb9eb66645f0f84e70"
+  },
+  "target": {
+    "license": "MIT",
+    "provenance": "ai-generated",
+    "provenanceNote": "#413: Co-Authored-By: Claude Opus 4.6 on recent commits, ships CLAUDE.md + agent-skills docs, AI over-commenting in original source. The corpus's clearest AI-generated data point among the six.",
+    "securityVerdict": "1 Low / latent (over-broad anon+authenticated grants on xmr_invoices, not exploitable today — RLS default-deny blocks it); base boilerplate otherwise sound, and the mechanical demo-key Criticals were the #210 FP",
+    "disclosureIssue": 218
+  },
+  "freeTier": {
+    "mustNotScoreF": true,
+    "mustRaiseLoudIndicator": false,
+    "why": "#227's don't-cry-wolf case: a sound boilerplate whose only mechanical hits were the #210 demo-key FP. An F here, or a tenant-isolation accusation, is the free tier lying about a decent repo. Measured: A (92), 1 Info-only indicator (the tenancy-model disclosure)."
+  },
+  "modules": {
+    "M1-boundary": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1459: MEASURED ZERO 2026-07-28 via `pnpm exec tsx src/cli/static-detect.ts <clone>` over the pinned tree — the M9 boundary pass runs and produces no missing-auth / client-owner-id row here.  An FP FLOOR, and the point of scoring it: this class is High/Likely, so a widening that lights it up on a clean target fails here instead of shipping."
+    },
+    "M4": {
+      "kind": "finding-count",
+      "counted": 6,
+      "total": 13,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "1.35% (211/15684 lines), 11 raw clusters -> 7 cross-file findings, 5 counted, plus the #365 M4-00 disclosure (1 small clone, Info) for 8 total. Re-measured 2026-07-16: counted 4->5 — one sub-15-line clone (nextjs/app/api/auth_callback/route.ts) moved Info->Low under #361's security-path elevation. The sweep's headline '13.3%, highest in the corpus' was almost entirely `monero/patches/**` whole-file fork-mirrors. #232's vendored-path exclusion is what closed that ~12-point gap; this target is the regression guard for it. #1128: RE-MEASURED 2026-07-26 at 6/13 (was 5/8) — a precision fix from #1095 (PR #1129, merged 2026-07-26): M4 now scores self-file clones and the diverged-clone pass compares same-file pairs too, both previously excluded entirely. `pnpm corpus-drift --target mvp-boilerplate --install` reproduced 6 counted."
+    },
+    "M4-diverged": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-10-16",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1773: TRIAGED AND RE-MEASURED 2026-10-16 at 0/0 (was 1/1) — the single graded row READ AGAINST SOURCE on the pinned clone and FALSE: nextjs/utils/supabase/middleware.ts:20-37 ↔ :38-55 is the @supabase/ssr `cookies: { get, set, remove }` adapter, verbatim from Supabase's docs; `set` and `remove` are the same request+response write differing only in `value` vs `value: ''`, which is the adapter contract, not a security check that drifted. functionsOf now skips methods of an object literal assigned to a `cookies` property, guarded by dup/auth/supabase-cookie-adapter.ts (M4-N-DIV-COOKIE-ADAPTER). The same pair was the fourth row on subscription-payments (4 -> 3). FP-floor role RESTORED and flagged. PRIOR: #360: measured 2026-07-16 — 4 security-path files, ZERO diverged families. Same FP-floor role as this target's M7/M5-slop zeros. #1128: RE-MEASURED 2026-07-26 at 1/1 (was 0/0) — #1095/PR#1129 (2026-07-26): the diverged pass now also compares same-file pairs, and one such pair now qualifies. `pnpm corpus-drift --target mvp-boilerplate --install` reproduced 1 counted. #1485/#1773 (2026-07-31): recorded SATURATED in FLOOR_CLAIM_TRIAGE with the row unread — resolved above."
+    },
+    "M5-knip": {
+      "kind": "finding-count",
+      "counted": 23,
+      "total": 23,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#940: RE-MEASURED 2026-07-24 at 20 (was 22) over the nextjs/ scan root — same knip-runner PRECISION FIX as proposit/boxyhq (#694/#695's in-file-used type-export suppression + type-export review split), PROVEN by controlled before/after on this identical clone's nextjs/ subtree: pre-#694 knip code reprints exactly 22, current code 20. Original: #322: MEASURED 2026-07-17 over the nextjs/ per-module scan root (npm install in nextjs/, knip run there) — previously not-run because this polyglot monorepo has no root package.json. 8 unused files + 14 files with unused exports; 15 of the 22 are shadcn/ui component-kit sub-exports (components/ui/*), the same recurring mechanical shape #320's proposit triage documented. The one security-adjacent row is utils/supabase/middleware.ts (Medium) — same standard-SSR-helper shape as subscription-payments' Medium. SCOPE CAVEAT: this number describes nextjs/ ONLY, while every other module here measures the whole repo — the scored rows carry the scope, and cross-module comparisons on this target are scope-invalid. #1128: RE-MEASURED 2026-07-26 at 23/23 (was 20/20) — a precision fix from #1094/#1080 (commit 4469338, merged 2026-07-25): knip's six previously-dropped IssueRecords categories (unlisted/unresolved/duplicates/enumMembers/optionalPeerDependencies/catalog/binaries) now surface as findings instead of being silently absorbed at the type boundary. `pnpm corpus-drift --target mvp-boilerplate --install` reproduced 23 counted over the nextjs/ scope."
+    },
+    "M5-slop": {
+      "kind": "finding-count",
+      "counted": 22,
+      "total": 29,
+      "measuredOn": "2026-09-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#2132 SHARED PRODUCT INVENTORY: measured 2026-09-20 at scanner f08a5041dca73d35e1ac863be7abe442e0daf497 on target pin 2aac5c2fcb45c35aa4a5f5eb9eb66645f0f84e70 via `node --import tsx src/cli/static-detect.ts <pin> --out findings.json --scope-out scope.json`: 22 counted / 29 total (previous committed 31/36). PRECISION CHANGE: nine graded rows came only from the evidenced inactive monero/patches install overlay: six single-use helpers (AccountPage statusVariant plus five shared Supabase helpers), two else-after-return rows, and one Pricing double assertion. monero/install.sh backs up the existing product files then copies the staged replacements; docs/monero/setup.md requires this explicit installation, and the pinned base has no installed marker. Seven shared-Supabase rows and the Pricing assertion remain reported in their live destination files; statusVariant belongs only to the optional variant. An in-memory control using unchanged loader/detector code and removing only that overlay boundary restores exactly those nine M5 rows, with no lost retained rows. It reads 31/38, matching prior successful hosted main run 35467879886, whose two source-coverage not-assessed Info disclosures for c and cpp were already absent from the stale committed 31/36 total. These are not new emissions in this change; they remain in the complete measured 22/29 total. This is a scope correction, not a claim that optional Monero source is defect-free. Historical measurement: #1948 HOSTED REPLAY run 32345629796: RE-MEASURED 2026-08-20 at 31/36 (was 24/29), +7 graded rows from newly registered exception-flow/type-escape detectors: 4 empty catch + 1 log-only catch + 2 double assertions. Existing M5 categories were unchanged. Prior note: #1533: RE-MEASURED 2026-07-31 at 24/29 (was 23/28) — DRIFT +1, a RECOVERED FALSE NEGATIVE, not a new over-match. The row is the one the previous note enumerated as the disclosed `async`-caller-with-no-await boundary: `generateGameOfLifePattern` (nextjs/app/api/og/route.tsx:15), a pure grid computation whose caller `GET` is declared `async`, contains ZERO awaits and returns `new ImageResponse(...)` — constructed synchronously, so the exemption's premise (\"the caller does the I/O\") is false. #1533 reads the caller's RETURNS through the cross-file resolver `buildImportGraph` is built on and fires only when every one of them is provably synchronous, so the sibling shape that stopped this being narrowed before — inbox-zero utils/outlook/mail.ts:408, whose await-free caller returns a local `async` function's promise — is still correctly spared. This target's baseline is now the SAME number it read before #1532/#1447 (24/29), reached by a different and narrower route. Command: `pnpm exec tsx src/cli/static-detect.ts <clone-of-2aac5c2f> --out f.json`. Prior note: #1532: RE-MEASURED 2026-07-30 at 23/28 (was 24/29) — DRIFT -1, a PRECISION FIX taken against a NARROWED scanner. Same cause and method as proposit's M5-slop note (#370/#1447's `isTestabilitySeam`; #1532's `doesOwnIo` narrows it). Prior note: Re-measured 2026-07-17: 6->24 counted after #391's new classes — 17 'Single-use helper' + 5 'Else after return' + 1 'Orphan TODO' + 1 'Unused import'; 5 'Decorative emoji' Info."
+    },
+    "M6-indicator": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-17",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#483: MEASURED zero 2026-07-17 over the whole repo (this target's M5-knip alone scans nextjs/ per its scanRoots — M6-indicator, like M7/M9/M5-slop, measures the whole tree, so this zero is scope-consistent with those). All Info/non-grading (#267); counted === total by construction (see the manifest's M6-indicator note)."
+    },
+    "M7": {
+      "kind": "finding-count",
+      "counted": 2,
+      "total": 4,
+      "measuredOn": "2026-09-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#2132 SHARED PRODUCT INVENTORY: measured 2026-09-20 at scanner f08a5041dca73d35e1ac863be7abe442e0daf497 on target pin 2aac5c2fcb45c35aa4a5f5eb9eb66645f0f84e70 via `node --import tsx src/cli/static-detect.ts <pin> --out findings.json --scope-out scope.json`: 2 counted / 4 total (previous 4/6). PRECISION CHANGE: the two removed rows are monero/patches/nextjs/utils/supabase/queries.ts:36 (getXmrInvoices unbounded select, called only by the staged account page) and monero/patches/nextjs/components/landing/Pricing.tsx:129 (client fetch in useEffect, still reported in live nextjs/components/landing/Pricing.tsx:118). The backed-up-copy installer and explicit Monero setup docs prove these are inactive staged replacements at this pin; compiler inputs and current routes select the separate live files. An unchanged-code control admitting only the overlay restores exactly both removed rows, yielding 4/6 with no retained-row loss. The older note below already identifies both as patch-overlay source and Pricing as a duplicate of its live counterpart. Historical measurement: #1488 CORRECTION 2026-07-30: the prior note below (from #1261) grades the Stripe products x prices O(n·m) join (supabase/functions/_shared/stripe.ts:151) as Real. A third independent read of the class's 7 field rows disagrees: `initPricesAndProducts()` joins `stripe.products.list()`/`stripe.prices.list()` — the same small fixed Stripe pricing catalog as boxyhq's products.ts, not tenant/user data. See #1488's adjudication and the class's own #1488 comment in perf-code.ts's detectNestedLoopJoin. Does not change `counted` (raw scanner output) or this target's own 80% headline (still 4 of 5 REPORTED rows hold under the ORIGINAL #1261 rubric) — it corrects the class-level nested-loop-join tally the render.mjs M7 hedge draws on. #1475-#1480: RE-MEASURED 2026-07-28 at 4/6 (was 5/6) — a PRECISION FIX from the six false-positive families #1261's FIELD triage measured on this corpus. Command, reproducible: `pnpm exec tsx src/cli/static-detect.ts <clone-of-2aac5c2f> --out f.json`; a pristine-main control worktree at c882eee reprints EXACTLY 5/6 on the identical clone. -1 counted, total unchanged: the single State sprawl row (nextjs/components/misc/AuthForm.tsx:23) moves to Info under #1475. It still ships. Prior note: #1261: TRIAGED 2026-07-28 — 5/6 reproduces, 4 of the 5 hold (80%). Real: both 'Client fetch in useEffect' rows (the landing-page Pricing section fetches products client-side on mount instead of server-rendering them — a genuine HTML->JS->data waterfall), the unbounded `xmr_invoices` select, and the Stripe products x prices O(n·m) join in the edge function. False: 1 state sprawl (AuthForm.tsx, 8 useState, React 19.2.3 — automatic batching falsifies the evidence sentence). SCOPE NOTE worth reading before comparing this target to any other: 2 of the 5 rows sit under `monero/patches/`, a patch overlay rather than shipped code, and one of them (Pricing.tsx:129) is the same defect as the live nextjs/ copy reported twice. Prior note: Re-measured 2026-07-17: 3->5 — #248's gate removed the 1 index-key, while 2 'Client fetch in useEffect' + 1 'Nested-loop join' (classes added since the 2026-07-15 baseline) now count alongside the 1 unbounded select + 1 state-sprawl; 1 exhaustive-deps Info."
+    },
+    "M8": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "measuredOn": {
+        "notRecorded": "undated-note"
+      },
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "No package.json at the repo root (it's a monorepo whose apps carry their own) and zero test files — mutation-scan emits #224's M8-00 zero-coverage finding (High), which IS the measurement. 1 counted, not the 0 test-FILE count previously recorded (fixed #263)."
+    },
+    "M8-intent": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-17",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#372 test-intent pass, measured 2026-07-17 at the M8/M8-intent split: zero test files anywhere in the tree, so a measured zero — M8-00 above is the whole M8 story here."
+    },
+    "M9": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 2,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1438/#1441: RE-MEASURED 2026-07-28 at 1/2 (was 0/1) — the target's single waterfall is BACK, and it is a true positive. MEASURED by a controlled before/after `static-detect` on the identical pinned clone, one variable (this PR's M9 diff): the before arm at e7e3d1e reprints 0/1. #1441 splits #1292's guard rule by what the guard DOES: monero/supabase/functions/xmr_webhook/index.ts:114 is `if (!price) throw` between an independent prices READ and a subscriptions READ — the throw ends the request, so nothing downstream observes the second result and `Promise.all` is safe. Triaged against source, not property-checked. The +1 total is that finding; this target has 1 adjacent pair, 0 now excluded, so it emits NO waterfall scope row (the row discloses a limitation, not a status). Prior note: #1262/#1292: RE-MEASURED 2026-07-28 at 0/1 (was 1/1) — the target's only counted M9 finding was a waterfall FALSE POSITIVE. MEASURED by a controlled before/after `detect-static` on the identical pinned clone, one variable (this PR's M9 diff): the before arm at 564bded reprints 1/1. The -1 is #1292: monero/supabase/functions/xmr_webhook/index.ts:114, a guarded pair. This target now reads 0 counted with the disclosure row as its only M9 output — a legitimate zero, stated rather than silent. The +1 total is #1262's `M9-RETRY` scope row — a counted not-assessed row disclosing the three uncapped retry/fan-out sub-shapes the new AST detector does not reach, emitted on any target that has route/edge handlers at all. Info, so `counted` is unchanged. Prior note: 1 'Data-fetching waterfall' (re-confirmed 2026-07-17)."
+    },
+    "M10": {
+      "kind": "finding-count",
+      "counted": 6,
+      "total": 6,
+      "measuredOn": "2026-07-17",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#279: 42 columns parsed from the cloned supabase/migrations. Re-measured 2026-07-17: 3->6 tables after #461 widened the PCI/payment dictionary — users High, customers Medium, products/prices/subscriptions/checkout_sessions Low. Same Stripe-billing template shape as subscription-payments, which moved 3->5 under the same widening."
+    }
+  }
+}
