@@ -31,9 +31,17 @@ auth users, boots this app with `next build && next start`, and runs the seam su
 NO-RATE-LIMIT loop. Expected: the four vulnerable routes reach **proven**, the four controls stay
 **not-vulnerable**. Requires Docker + the Supabase CLI; it never touches a shared/remote database.
 
+The schema plants no RLS bug, so the data-layer doors have a known-correct answer (GitLab #1580):
+`M2-EXPLORE-SCOPE` assesses 2/2 tables with 0 leaks, `M2-GUEST-SCOPE` reads a non-zero own-tenant
+count with 0 tenant-B rows, and with `HARVEY_PROBE_REALTIME=1` `M2-REALTIME-SCOPE-documents` reads
+VERIFIED not-vulnerable. The full table, including the deliberate `profiles` Realtime refusal, is
+section 7 of [`ANSWER-KEY.md`](./ANSWER-KEY.md).
+
 ## Layout
 
 - `app/api/**/route.js` — the eight seam routes (four vulnerable, four controls).
 - `supabase/migrations/0001_schema.sql` — a minimal two-tenant, RLS-scoped schema for the stand-up's
-  two-tenant seed and the Tier-1 PostgREST matrix (no planted RLS bug — the bugs are the seam routes).
+  two-tenant seed, the Tier-1 PostgREST matrix, the guest probe and Realtime (no planted RLS bug — the
+  bugs are the seam routes). The tenant lookup is a SECURITY DEFINER `private.current_tenant_id()`, and
+  `documents` is in the `supabase_realtime` publication.
 - `.env.example` — placeholder cred names the stand-up overwrites with the local stack's real creds.

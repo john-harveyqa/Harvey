@@ -34,8 +34,9 @@ vulnerable labs is fragile (they get patched/deleted and none ship these particu
   control** route so both recall and zero-FP are scorable.
 - **Tenancy:** a minimal org-tenant schema (`tenants` / `profiles` FK `auth.users` / tenant-scoped
   `documents` with RLS) in `supabase/migrations/0001_schema.sql`. **No RLS bug is planted** — the
-  schema exists only so the M2 stand-up's two-tenant seed binds and the Tier-1 PostgREST matrix has a
-  surface. The planted vulnerabilities are the seam **routes**, below.
+  schema exists so the M2 stand-up's two-tenant seed binds and the data-layer doors (the Tier-1
+  PostgREST matrix, the guest probe, Realtime) have a real surface with a known-correct answer; their
+  expected verdicts are in section 7. The planted vulnerabilities are the seam **routes**, below.
 
 ## The answer key — four planted seam vulnerabilities + four negative controls
 
@@ -125,6 +126,45 @@ scores race/TOCTOU, business-logic and file-upload — not just the four seams.
 Live-validated 2026-08-01 (`dynamic-validate targets/vuln-seam-app --execute`): all three suites
 render `[probed]` in the M2 scope ledger, the four proven findings above appear, and the two controls
 (`/api/checkout`, `/api/upload/safe`) stayed clean.
+
+**Re-measured 2026-11-21 (GitLab #1580 run): the race/TOCTOU and business-logic halves no longer reach
+those verdicts.** Both upload findings (`M2-UPLOAD-DISGUISED-TYPE-route-api-upload`,
+`M2-UPLOAD-PATH-TRAVERSAL-route-api-upload`) are still proven. `M2-RACE-TOCTOU-COVERAGE` and
+`M2-BIZLOGIC-COVERAGE` now read NOT ASSESSED for `/api/coupon/redeem` and `/api/checkout`: a
+route-only candidate is held at NotAssessed ("a route name does not establish a valid body,
+once-only/bounded semantics, disposable seed, or observable durable effect") until a reviewed
+applicability v1 seed is supplied, and this fixture ships none, so 0 mutation requests are sent.
+Restoring the two proven verdicts is tracked in GitLab #2110.
+
+### 7. Data-layer doors — expected verdicts on a correctly scoped schema (GitLab #1580)
+
+The schema plants no RLS bug, so each data-layer door has a known-correct answer: assessed, with no
+leak. These rows are the regression signal. Before GitLab #1580 the policies read `public.profiles`
+from inside the policy on `public.profiles` (Postgres refuses that with 42P17, infinite recursion), so
+every authenticated read failed and these doors compared nothing; and no table was in the
+`supabase_realtime` publication, so Realtime was refused on every run. The tenant lookup now goes
+through `private.current_tenant_id()`, a SECURITY DEFINER function in a schema PostgREST does not
+expose, and `documents` is in the publication. `src/pentest/vuln-seam-app-schema.pg.test.ts` holds the
+schema half on a real PostgreSQL engine (PGlite) in the pg-controls lane.
+
+| Door | Row | Expected verdict |
+|------|-----|------------------|
+| Tier-1 PostgREST cross-tenant matrix | `M2-EXPLORE-SCOPE` | `Assessed 2/2 table(s)` (`documents`, `profiles`), `0 cross-tenant/unauthenticated read or write leak(s) proven` |
+| Guest / cross-org collaborator | `M2-GUEST-SCOPE` | `PROBED` and `VERIFIED not-vulnerable at the tenant boundary`; the guest reads 1 own-tenant `documents` row (the full member's 1) and 2 own-tenant `profiles` rows (the full member's 2), and 0 tenant-B rows |
+| Realtime postgres_changes, `documents` (needs `HARVEY_PROBE_REALTIME=1`) | `M2-REALTIME-SCOPE-documents` | `VERIFIED not-vulnerable` (the own-changes control fired; tenant B's change did not reach tenant A) |
+| Realtime postgres_changes, `profiles` (needs `HARVEY_PROBE_REALTIME=1`) | `M2-REALTIME-SCOPE-profiles` | NOT ASSESSED, quoting the service's refusal ("Unable to subscribe to changes …"): `profiles` is deliberately left out of the publication, so the probe's refusal branch is exercised on every run |
+| Realtime Broadcast / Presence, public namespace (needs `HARVEY_PROBE_REALTIME=1`) | `M2-REALTIME-BROADCAST-OPEN`, `M2-REALTIME-PRESENCE-OPEN` | Low findings: the fixture defines no `realtime.messages` policy, so the public channel namespace is open to any holder of the anon key |
+| Data residue | `M2-DATA-RESIDUE-SCOPE` | Soft delete and restore NOT ASSESSED (this schema has no soft-delete column); tenant teardown `not-vulnerable` across 2 scoped tables |
+
+Without `HARVEY_PROBE_REALTIME` the stand-up excludes the realtime service, and the Realtime rows are
+the standing NOT ASSESSED disclosure instead. A regression reads as `NOT ASSESSED on N table(s)` in
+`M2-EXPLORE-SCOPE`, a guest own-tenant read of 0, or `M2-REALTIME-SCOPE-documents` NOT ASSESSED.
+
+Live-validated 2026-11-21 (`HARVEY_PROBE_REALTIME=1 dynamic-validate targets/vuln-seam-app
+--execute`, Supabase CLI 2.102.0): every row above read as stated. Reaching the `documents` Realtime
+verdict also needed a probe fix in the same change: the WebSocket transport now waits for the
+service's "Subscribed to PostgreSQL" frame before the own-changes control writes (MEASURED 1,418 ms
+after the join reply on a fresh stack; a write before it is never delivered).
 
 ## Scoring
 

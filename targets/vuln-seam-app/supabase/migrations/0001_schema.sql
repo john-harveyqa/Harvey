@@ -36,13 +36,36 @@ alter table public.tenants enable row level security;
 alter table public.profiles enable row level security;
 alter table public.documents enable row level security;
 
+-- GitLab #1580: the caller's tenant, read through a SECURITY DEFINER function. A policy on
+-- public.profiles that selects from public.profiles re-enters its own policy, and Postgres refuses
+-- the read with 42P17 "infinite recursion detected in policy for relation profiles": every
+-- authenticated read of profiles and documents failed, so the live Tier-1 matrix and guest probe had
+-- nothing to compare. The function runs as its owner, which bypasses RLS on profiles, so the lookup
+-- does not recurse. It lives in a schema PostgREST does not expose, so it is no RPC, and only
+-- `authenticated` may run it; the policies are scoped `to authenticated` to match, so an anon read
+-- still finds no applicable policy and returns no rows rather than a permission error.
+create schema private;
+grant usage on schema private to authenticated;
+
+create function private.current_tenant_id() returns uuid
+  language sql stable security definer set search_path = ''
+  as $$ select tenant_id from public.profiles where id = auth.uid() $$;
+
+revoke execute on function private.current_tenant_id() from public;
+grant execute on function private.current_tenant_id() to authenticated;
+
 -- Tenant-scoped policies keyed on the caller's profile row (the standard multi-tenant shape).
-create policy tenants_self on public.tenants for select
-  using (id in (select tenant_id from public.profiles where id = auth.uid()));
+create policy tenants_self on public.tenants for select to authenticated
+  using (id = private.current_tenant_id());
 
-create policy profiles_same_tenant on public.profiles for select
-  using (tenant_id in (select tenant_id from public.profiles where id = auth.uid()));
+create policy profiles_same_tenant on public.profiles for select to authenticated
+  using (tenant_id = private.current_tenant_id());
 
-create policy documents_same_tenant on public.documents for all
-  using (tenant_id in (select tenant_id from public.profiles where id = auth.uid()))
-  with check (tenant_id in (select tenant_id from public.profiles where id = auth.uid()));
+create policy documents_same_tenant on public.documents for all to authenticated
+  using (tenant_id = private.current_tenant_id())
+  with check (tenant_id = private.current_tenant_id());
+
+-- GitLab #1580: Realtime streams postgres_changes only for a table in the supabase_realtime
+-- publication. Without this the service refused every subscription, so the Realtime probe could only
+-- ever read NOT ASSESSED on this fixture.
+alter publication supabase_realtime add table public.documents;
