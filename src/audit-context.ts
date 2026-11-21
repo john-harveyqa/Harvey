@@ -7,7 +7,7 @@ import type { ProbeReport } from "./audit-runner.js";
 import type { AuditContext } from "./findings.js";
 import { readEntriesLstatSafe } from "./fs-walk.js";
 import type { CommandExecutionReceipt, ProducerExecutionReceipt } from "./producer-execution-receipt.js";
-import { redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
 import { productSourceInventoryForTarget } from "./source-inventory.js";
 
 const sha = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
@@ -96,7 +96,11 @@ export function beginFreshAuditContext(options: {
   const receipts: string[] = [];
   const tools = new Map<string, Set<string>>();
   const commandGaps = new Set<string>();
-  const secretValues = Object.entries(process.env).filter(([key, value]) => /secret|token|password|(?:^|_)api_?key|(?:^|_)db_url(?:_|$)/i.test(key) && value).map(([, value]) => value!);
+  // GitLab #1848: and every value the CLI boundary and child excerpts redact (engagement sessions, DATABASE_URL, AUTH).
+  const secretValues = [
+    ...Object.entries(process.env).filter(([key, value]) => /secret|token|password|(?:^|_)api_?key|(?:^|_)db_url(?:_|$)/i.test(key) && value).map(([, value]) => value!),
+    ...environmentCredentialValues(process.env),
+  ];
   const safe = (value: string): string => redactSecrets(value, secretValues);
   const retainedBindingSha256 = options.retainedBinding ? auditContextDigest(options.retainedBinding) : undefined;
   return {

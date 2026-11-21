@@ -1,8 +1,23 @@
-const CREDENTIAL_PREFIX = String.raw`(bearer|token|api[_-]?key|password|secret[_-]?[A-Za-z_-]*)(["'\s:=]+)`;
+const CREDENTIAL_PREFIX = String.raw`(bearer|token|api[_-]?key|password|passwd|pwd|secret[_-]?[A-Za-z_-]*)(["'\s:=]+)`;
 // Runs to the next whitespace or quote, so a password holding punctuation is covered whole.
 const CREDENTIAL_VALUE = String.raw`([^\s"']{8,})`;
 
+// GitLab #1848: vendor key formats, the alternatives the pentest writer's VENDOR_KEY reads (src/pentest/report.ts,
+// GitLab #2011), plus SendGrid. Each needs its full minimum length after the prefix (a bounded lookahead), then
+// takes the rest of the token run. The key starts where no letter or digit precedes it, or right after an escape
+// that ends in one (`%3D`, `\n`, `\x3d`, `&#61`): `task_test_...` and `xAIza...` are not keys. Every lookbehind
+// reads a fixed few characters, so the rule stays linear.
+const KEY_START = String.raw`(?:(?<![A-Za-z0-9])|(?<=%[0-9A-Fa-f]{2})|(?<=%u[0-9A-Fa-f]{4})|(?<=&#x[0-9A-Fa-f]{2})|(?<=&#[0-9]{2})|(?<=\\(?:[nrtbf/"\\]|u[0-9A-Fa-f]{4}|x[0-9A-Fa-f]{2}|[0-7]{3})))`;
+const VENDOR_KEY = new RegExp(
+  KEY_START + String.raw`(?:(?:sk|rk)_(?:live|test)_(?=[A-Za-z0-9]{10})|whsec_(?=[A-Za-z0-9]{16})|gl(?:pat|dt|rt|ptt|cbt|imt|ft|oas|soat|agent)-(?=[A-Za-z0-9_-]{16})|AIza(?=[A-Za-z0-9_-]{20}))[A-Za-z0-9_-]+`,
+  "g",
+);
+// SendGrid: `SG.` then 22 and 43 characters, the two parts dot-separated.
+const SENDGRID_KEY = new RegExp(KEY_START + String.raw`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}[A-Za-z0-9_-]*`, "g");
+
 const SECRET_PATTERNS: readonly RegExp[] = [
+  VENDOR_KEY,
+  SENDGRID_KEY,
   /gh[pousr]_[A-Za-z0-9]{16,}/g,
   /github_pat_[A-Za-z0-9_]{20,}/g,
   /sk-[A-Za-z0-9]{16,}/g,
@@ -14,6 +29,20 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   // GitLab #1711: a PEM private-key block, through its END line or, for a truncated one, the text's end.
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
 ];
+
+// Names whose VALUE in the environment is a credential. GitLab #1848: also the pentest's engagement sessions
+// (`HARVEY_APP_COOKIE_A`, `HARVEY_APP_JWT_B`, `HARVEY_JWT_ADMIN`), which none of the general words names.
+const SECRET_ENV_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|API_?KEY|SERVICE_ROLE|DB_URL|DATABASE_URL|CREDENTIAL|ACCESS_KEY|AUTH|^HARVEY_\w*(?:COOKIE|JWT))/i;
+
+/**
+ * The credential values an environment holds, for redaction by value: each secret-named variable's value of 8 or
+ * more characters, and for a URL-valued one its password alone too, which a message may quote without the URL.
+ */
+export function environmentCredentialValues(environment: Readonly<Record<string, string | undefined>>): string[] {
+  return Object.entries(environment).flatMap(([name, value]) => SECRET_ENV_NAME.test(name) && typeof value === "string" && value.length >= MIN_BARE_SECRET
+    ? [value, ...(value.includes("://") ? credentialSecretsFromUrl(value) : [])]
+    : []);
+}
 
 function addSecretVariant(values: Set<string>, value: string): void {
   if (!value) return;
@@ -291,12 +320,23 @@ export function redactSecrets(text: string, configuredSecrets: readonly string[]
     // An Authorization header's Basic or Bearer credential.
     .replace(/(authorization["'\s:=]+(?:basic|bearer)\s+)[^\s"',;]+/gi, "$1[REDACTED]"));
   for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "[REDACTED]");
-  return out.replace(new RegExp(CREDENTIAL_PREFIX + CREDENTIAL_VALUE, "gi"), (match, key: string, sep: string, value: string) => {
+  return out.replace(new RegExp(CREDENTIAL_PREFIX + CREDENTIAL_VALUE, "gi"), (match, key: string, sep: string, value: string, offset: number, whole: string) => {
     if (/^bearer$/i.test(key)) return `${key}${sep}[REDACTED]`;
     // A child's excerpt lands in client-rendered coverage rows, where `[REDACTED]` reads as "a secret was
     // here". So a suffixed key redacts only an assignment-shaped value (`=` or `:` after the key) that looks like a
     // credential: quoted, or holding a digit or a symbol. `secret-scanning: gitleaks` is prose and stays.
     const assignment = /[=:]/.test(sep);
+    // GitLab #1848: `passwd` and `pwd` redact only as a word of their own (`MYSQL_PWD=` is one, `OLDPWD=` is not)
+    // and only an assignment: `cat /etc/passwd /etc/shadow` and `pwd && ls` are commands, not credentials. An
+    // environment dump's `PWD=/home/app` is the working directory, so `pwd` keeps an absolute path.
+    if (/^(?:passwd|pwd)$/i.test(key)) {
+      const word = !/[A-Za-z0-9]/.test(whole[offset - 1] ?? "");
+      const workingDirectory = /^pwd$/i.test(key) && /^[/~]/.test(value);
+      return assignment && word && !workingDirectory ? `${key}${sep}[REDACTED]` : match;
+    }
+    // The addendum to GitLab #1848: a suffixed key that names a key, token or password (`secret_key`,
+    // `aws_secret_access_key`) redacts any assigned value, a letters-only one included; `secretary` stays a word.
+    if (assignment && /^secret[_-][A-Za-z_-]*(?:key|token|password)$/i.test(key)) return `${key}${sep}[REDACTED]`;
     const looksLikeCredential = /["']/.test(sep) || /[^A-Za-z-]/.test(value);
     // The bare words redact as they always did, whatever the value's shape (`password=letterswork`, the bounded
     // line redactor's contract); only a word with a suffix (`secret-scanning`, `secrets`) is held to the credential shape.

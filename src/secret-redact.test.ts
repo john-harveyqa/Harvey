@@ -285,6 +285,73 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(redactAdjacentHexTokens(text)).not.toContain(secret);
   });
 
+  // GitLab #1848: vendor formats and the passwd/pwd words. Every value is made up; each row fails when its
+  // alternative is removed from VENDOR_KEY, SENDGRID_KEY or the credential words.
+  it.each([
+    ["Stripe secret key", "charge failed for sk_live_51HzQwErTy0123456789abcdef", "51HzQwErTy0123456789abcdef"],
+    ["Stripe test key", 'stripe = Stripe("sk_test_4eC39HqLyjWDarjtT1zdp7dc")', "4eC39HqLyjWDarjtT1zdp7dc"],
+    ["Stripe restricted key", "using rk_live_51HzQwErTy0123456789abcdef", "51HzQwErTy0123456789abcdef"],
+    ["Stripe webhook secret", 'sign(payload, "whsec_QwErTy0123456789abcdefGh")', "QwErTy0123456789abcdefGh"],
+    ["SendGrid key", "SENDGRID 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 rejected", "Mn12Op34Qr56St78Uv90Wx12Yz34Ab56Cd78Ef90Gh1"],
+    ["Google API key", "GET https://maps.example/v1/AIzaSyQwErTyUiOp1234567890AsDfGhJkL/geo", "SyQwErTyUiOp1234567890AsDfGhJkL"],
+    ["GitLab personal access token", "remote: glpat-Ab12Cd34Ef56Gh78Ij90 is expired", "Ab12Cd34Ef56Gh78Ij90"],
+    ["GitLab deploy token", "deploy gldt-Ab12Cd34Ef56Gh78Ij90", "Ab12Cd34Ef56Gh78Ij90"],
+    ["a vendor key after a percent-escape", "next=%2Fcb%3Fkey%3Dsk_live_51HzQwErTy0123456789abcdef", "51HzQwErTy0123456789abcdef"],
+    ["passwd: value", "login: passwd: Hunt3rZq9x for root", "Hunt3rZq9x"],
+    ["pwd=value", "mysql -u root pwd=Hunt3rZq9x", "Hunt3rZq9x"],
+    ["MYSQL_PWD=value", "env MYSQL_PWD=Hunt3rZq9x", "Hunt3rZq9x"],
+    ["a letters-only secret_key", "config secret_key=lettersonlyvalue", "lettersonlyvalue"],
+    ["a letters-only aws_secret_access_key", "aws_secret_access_key = lettersonlyvalue", "lettersonlyvalue"],
+  ])("redacts %s (GitLab #1848)", (_label, text, secret) => {
+    const out = redactSecrets(text);
+    expect(out).not.toContain(secret);
+    expect(out).toContain("[REDACTED]");
+  });
+
+  it.each([
+    ["a word that ends in sk_test_", "ran task_test_runnerabcdefghij twice"],
+    ["AIza inside a word", "xAIzaSyQwErTyUiOp1234567890AsDfGhJkL"],
+    ["a short Stripe-looking name", "sk_live_short"],
+    ["the passwd file in a command", "cat /etc/passwd /etc/shadowfile"],
+    ["pwd as a command", "pwd ; ls -la /var/www/application"],
+    ["OLDPWD in an environment dump", "OLDPWD=Hunt3rZq9xpath"],
+    ["PWD holding the working directory", "PWD=/home/app/workspace"],
+    ["a secret word without key, token or password", "the secretary: Johnathan"],
+  ])("keeps %s readable (GitLab #1848)", (_label, text) => {
+    expect(redactSecrets(text)).toBe(text);
+  });
+
+  // Every rule GitLab #1848 adds runs on target-controlled text: across 2,000 to 80,000 characters the time may grow
+  // at most as the 1.5th power of the input (a linear rule grows as the first, a quadratic one as the second).
+  const fill = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+  const steadiest = (text: string): number => {
+    let fastest = Infinity;
+    for (let passes = 0, spent = 0; passes < 3 || (passes < 10 && spent < 100); passes++) {
+      const started = performance.now();
+      redactSecrets(text);
+      const took = performance.now() - started;
+      fastest = Math.min(fastest, took);
+      spent += took;
+    }
+    return fastest;
+  };
+  it.each([
+    ["Stripe prefix at every start", (n: number) => fill("sk_live_", n)],
+    ["vendor prefixes, each one short", (n: number) => fill("sk_test_a whsec_a glpat-a AIzaa ", n)],
+    ["one long vendor key run", (n: number) => `glpat-${fill("a", n)}`],
+    ["percent-escapes before every prefix", (n: number) => fill("%3Dsk_live_", n)],
+    ["SendGrid prefix at every start", (n: number) => fill("SG.", n)],
+    ["SendGrid first part, no second", (n: number) => fill("SG.aaaaaaaaaaaaaaaaaaaaaa.", n)],
+    ["pwd= at every start", (n: number) => fill("pwd=", n)],
+    ["passwd and separators with no value", (n: number) => `passwd${fill(": ", n)}`],
+    ["a suffixed key at every start", (n: number) => fill("secret_key=", n)],
+  ])("grows linearly on a hostile %s input (GitLab #1848)", (_label, make) => {
+    const sizes = [2_000, 20_000, 80_000];
+    const times = sizes.map((n) => Math.max(steadiest(make(n)), 0.05));
+    const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
+    expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 2,000, 20,000 and 80,000 characters`).toBeLessThan(1.5);
+  });
+
   it("leaves what is not a credential: a git sha in a sentence, scp and file and jdbc and s3 and mailto forms, public keys and certificates", () => {
     const keep = [
       "reverted commit da39a3ee5e6b4b0d3255bfef95601890afd80709 on main",

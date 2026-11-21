@@ -35,7 +35,7 @@ import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";
-import { redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
 
 const impl = (
   file: string,
@@ -349,8 +349,18 @@ const M9_STATIC_PRODUCERS = Object.freeze(STATIC_DETECT_PRODUCERS.filter((produc
 const withRejectedPass = (base: string, reason: string | undefined): string =>
   reason ? `${base} A pass artifact was found but rejected: ${reason}` : base;
 
-// A child's output is quoted into a client-rendered row, so the excerpt is also pattern-redacted (GitLab #1699).
-const trimOut = (output: string, limit?: number): string => childOutputExcerpt(redactSecrets(stripTerminalControls(output)), limit);
+// GitLab #1848: credentials the operator declared for this run that no variable name marks
+// (run-audit's --readiness-authorizations values). Held to 8 or more characters, as a secret-named variable's
+// value is: an approved variable can hold `true` or `test`, and blanking those would garble client rows.
+let declaredCredentials: readonly string[] = [];
+export function setDeclaredCredentials(values: readonly string[]): void {
+  declaredCredentials = values.filter((value) => value.length >= 8);
+}
+
+// A child's output is quoted into a client-rendered row, so the excerpt is also pattern-redacted (GitLab #1699),
+// and redacted by value for every credential the process holds: a child inherits the environment, so it can echo
+// an engagement cookie that matches no pattern (GitLab #1848).
+const trimOut = (output: string, limit?: number): string => childOutputExcerpt(redactSecrets(stripTerminalControls(output), [...declaredCredentials, ...environmentCredentialValues(process.env)]), limit);
 
 // GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read
 // "exited non-zero", so a child the probe itself stopped — at the output cap, or a deadline — was

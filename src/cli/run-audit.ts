@@ -134,7 +134,7 @@ import { EXECUTION_LOG_PATH, readExecutionLog, recordExecutions } from "../audit
 import { formatFailures, formatIdCollisions, runAudit, type RunContext } from "../audit-runner.js";
 import { createAuditReplayBinding, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
 import { deliverAuditReplay } from "../audit-replay-delivery.js";
-import { AUDIT_RUNNERS } from "../audit-runners.js";
+import { AUDIT_RUNNERS, setDeclaredCredentials } from "../audit-runners.js";
 import { discoverSchemaFiles } from "../dynamic-validate.js";
 import { probeExec } from "../probe-exec.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
@@ -207,6 +207,7 @@ const requestedArtifactDestinations: RequestedArtifactDestination[] = [
 // execution authority or public approved/present observations.
 const capturedReadinessAuthorization = captureReadinessAuthorization(readinessAuthorizations, process.env);
 installCliConsoleRedaction(capturedReadinessAuthorization.redactionValues);
+setDeclaredCredentials(capturedReadinessAuthorization.redactionValues);
 // #1711: the phase the boundary reports; set at each stage below, read only when something throws.
 let boundaryPhase = "startup";
 process.once("uncaughtException", (error) => {

@@ -134,6 +134,24 @@ describe("run-audit exception boundary diagnosis (GitLab #1711)", () => {
     expect(line).not.toContain("EnvOnlyPw123");
   });
 
+  // GitLab #1848: the pentest's engagement sessions match none of the general secret words, and a cookie or a
+  // minted session matches no pattern. Made-up values.
+  it.each([
+    ["HARVEY_APP_COOKIE_A", "base64-Zq9plainCookieBodyTenantA"],
+    ["HARVEY_APP_COOKIE_ADMIN", "sb-session=Zq9plainCookieBodyAdmin"],
+    ["HARVEY_APP_JWT_B", "opaqueSessionZq9TenantB"],
+    ["HARVEY_JWT_A", "opaqueSessionZq9SupabaseA"],
+  ])("redacts the value of %s when an exception message quotes it", (name, value) => {
+    const line = describeBoundaryFailure(new Error(`probe failed with cookie ${value} on /api/x`), "modules", [], { [name]: value, HOME: "/Users/someone" });
+    expect(line).not.toContain(value);
+    expect(line).toContain("probe failed with cookie [REDACTED] on /api/x");
+  });
+
+  it("keeps the value of a HARVEY_ variable that names no credential", () => {
+    const line = describeBoundaryFailure(new Error("tables tenants,projects missing"), "modules", [], { HARVEY_TABLES: "tenants,projects" });
+    expect(line).toContain("tables tenants,projects missing");
+  });
+
   it("never prints a cause or a stack", () => {
     const line = describeBoundaryFailure(new Error("outer", { cause: new Error("inner-cause-text") }), "modules", [], {});
     expect(line).not.toContain("inner-cause-text");

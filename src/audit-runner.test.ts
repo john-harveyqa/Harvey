@@ -13,7 +13,7 @@ import { conservationLedger } from "./conservation-ledger.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import { runAudit } from "./audit-runner.js";
 import { probeExec } from "./probe-exec.js";
-import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { AUDIT_RUNNERS, setDeclaredCredentials } from "./audit-runners.js";
 import { checkConservation, STOPPED_CHILD_REASON } from "./audit-conservation.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
@@ -2772,5 +2772,35 @@ describe("every probe child failure is described by childFailure, not by quoting
     expect(reason).not.toContain(token);
     expect(reason).not.toContain("conn-pw-77");
     expect(reason).toContain("[REDACTED]");
+  });
+
+  // GitLab #1848: an engagement cookie matches no pattern, and HARVEY_APP_COOKIE_* matches none of the general secret
+  // words, so only redaction by value keeps a child that echoes it out of the client row. Made-up values.
+  it("an engagement cookie and a declared credential a failing child prints reach report.html as [REDACTED]", async () => {
+    const cookie = "base64-Zq9plainCookieBodyTenantA";
+    const declared = "Zq9declaredApprovedValue";
+    const previous = process.env.HARVEY_APP_COOKIE_A;
+    process.env.HARVEY_APP_COOKIE_A = cookie;
+    setDeclaredCredentials([declared, "true"]);
+    const dir = mkdtempSync(join(tmpdir(), "engagement-cookie-"));
+    try {
+      const script = `process.stderr.write("session ${cookie} rejected; login ${declared} refused; flag true\\n"); process.exit(1);`;
+      const context = ctx({ env: { connected: true, dynamic: false, llm: false }, supabaseRefs: ["proj-main"], ...failing(script, "perf-scan") });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const reason = result.recorded.find((r) => r.module === "M7" && /advisors failed/.test(r.reason ?? ""))?.reason ?? "";
+      expect(reason).toContain("session [REDACTED] rejected; login [REDACTED] refused; flag true");
+      const htmlPath = join(dir, "report.html");
+      await renderReport(assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta), { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain("advisors failed for proj-main");
+      expect(html).toContain("session [REDACTED] rejected");
+      expect(html).not.toContain(cookie);
+      expect(html).not.toContain(declared);
+    } finally {
+      setDeclaredCredentials([]);
+      if (previous === undefined) delete process.env.HARVEY_APP_COOKIE_A;
+      else process.env.HARVEY_APP_COOKIE_A = previous;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
