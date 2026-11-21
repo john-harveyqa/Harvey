@@ -44,7 +44,7 @@ export interface AliveProbe {
  * the read (ESRCH, proc_single_show's answer for a task that is gone): both mean gone (GitLab #2106).
  */
 export function isAlive(pid: number, probe: AliveProbe = {}): boolean {
-  const { kill = process.kill.bind(process), readStat = (path: string) => readFileSync(path, "utf8"), platform = process.platform } = probe;
+  const { kill = (target: number, signal: 0) => { process.kill(target, signal); }, readStat = (path: string) => readFileSync(path, "utf8"), platform = process.platform } = probe;
   try { kill(pid, 0); } catch { return false; }
   if (platform !== "linux") return true;
   let stat: string;
