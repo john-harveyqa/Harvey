@@ -336,6 +336,18 @@ describe("capacity engagement contract version 2: evidence terms (GitLab #1150)"
     expect(parseCapacityContract(input).evidence?.plans?.analyzeAuthorization).toBeNull();
   });
 
+  // 288-S1-2: the driver reads the text after a colon as a port, so it would dial `fd00` for `fd00::5`.
+  it.each(["fd00::5", "::1", "::ffff:10.0.0.5", "[::1]"])("refuses the IPv6 database host %s when the contract is parsed, before anything could be dialed", (host) => {
+    const input = evidenceContract();
+    setPath(input, "evidence.plans.database.host", host);
+    // Even with the opt-in and authorization a remote database needs: the refusal is the parser's, not admission's.
+    setPath(input, "authorization.connectedOptIn", true);
+    setPath(input, "authorization.writtenAuthorization", "made-up-engagement-approval-9");
+    expect(() => parseCapacityContract(input)).toThrow(CapacityContractError);
+    expect(() => parseCapacityContract(input)).toThrow(/^contract\.evidence\.plans\.database\.host: /);
+    if (!host.startsWith("[")) expect(() => parseCapacityContract(input)).toThrow(/is an IPv6 literal, which the database driver in use does not dial as written/);
+  });
+
   it("treats a database off this machine as a connected target: no admission without the opt-in and the written authorization", () => {
     const remote = evidenceContract();
     setPath(remote, "evidence.plans.database.host", "db.capacity.invalid");

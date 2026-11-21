@@ -310,4 +310,25 @@ describe("capacity database identity", () => {
     expect(refusal).toBe(message);
     for (let start = 0; start + 4 <= password.length; start += 1) expect(refusal).not.toContain(password.slice(start, start + 4));
   });
+
+  // 288-S1-2: the contract check and the dial must be about the same host. Read back from the driver, not assumed.
+  it("hands the driver a host it dials as written, and refuses one it would read differently", async () => {
+    const { default: postgres } = await import("postgres");
+    for (const host of ["127.0.0.1", "localhost", "db.capacity.invalid"]) {
+      const sql = postgres({ ...capacityDatabaseOptions(`postgresql://made_up_role@${host}:54322/postgres`, { ...DATABASE, host }), max: 1 });
+      expect({ host: sql.options.host, port: sql.options.port }).toEqual({ host: [host], port: [54322] });
+      await sql.end({ timeout: 0 });
+    }
+
+    // What the driver does with a colon, which is why such a host never gets this far: it dials `fd00`.
+    const misread = postgres({ host: "fd00::5", port: 54322, max: 1 });
+    expect(misread.options.host).toEqual(["fd00"]);
+    await misread.end({ timeout: 0 });
+
+    for (const host of ["fd00::5", "::1", "db.capacity.invalid,other.capacity.invalid", "/var/run/postgresql"]) {
+      const identity = { ...DATABASE, host };
+      expect(() => capacityDatabaseOptions("postgresql://made_up_role@[fd00::5]:54322/postgres", identity)).toThrow(CapacityDatabaseRefusal);
+      expect(() => capacityDatabaseOptions("postgresql://made_up_role@[fd00::5]:54322/postgres", identity)).toThrow(/^the contract's database host holds a colon, comma or slash/);
+    }
+  });
 });

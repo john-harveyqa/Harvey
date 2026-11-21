@@ -175,7 +175,7 @@ type JsonRecord = Record<string, unknown>;
 const ENVIRONMENTS = new Set<CapacityEnvironment>(["local", "development", "test", "staging", "production"]);
 const METHODS = new Set<CapacityMethod>(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 const PHASES = new Set<CapacityPhase>(["warmup", "measure"]);
-const LOOPBACK_DATABASE_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+const LOOPBACK_DATABASE_HOSTS = new Set(["localhost", "127.0.0.1"]);
 const ROUTE_BASE = "http://capacity.invalid";
 
 function contractError(path: string, detail: string): never {
@@ -456,7 +456,11 @@ function parseDatabase(value: unknown): CapacityDatabaseIdentity {
   const path = "contract.evidence.plans.database";
   const database = strictObject(value, path, ["host", "port", "name"]);
   const host = strictString(database.host, `${path}.host`);
-  if (!/^[A-Za-z0-9._:-]+$/.test(host)) contractError(`${path}.host`, "must be a bare host name or IP address");
+  // postgres.js reads the text after a colon in a host as a port, so it would dial `fd00` for
+  // `fd00::5`: a host the contract never named, sent the role and password (288-S1-2). An IPv6
+  // literal is refused here, where nothing has been dialed, until the driver takes one as written.
+  if (host.includes(":")) contractError(`${path}.host`, "is an IPv6 literal, which the database driver in use does not dial as written; name the database by host name or IPv4 address");
+  if (!/^[A-Za-z0-9._-]+$/.test(host)) contractError(`${path}.host`, "must be a bare host name or IPv4 address");
   return Object.freeze({
     host,
     port: strictInteger(database.port, `${path}.port`, 1, 65_535),

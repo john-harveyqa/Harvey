@@ -432,6 +432,7 @@ const DATABASE_REFUSALS = {
   noRole: "the connection string names no role, and the collector does not fall back to an ambient one",
   otherDatabase: "the connection string does not name the host, port and database the contract authorizes",
   serverDisagrees: "the server reports another database than the one the contract authorizes",
+  hostNotDialedAsWritten: "the contract's database host holds a colon, comma or slash, which the database driver reads as something other than part of a host",
 } as const;
 
 function databaseRefusal(kind: keyof typeof DATABASE_REFUSALS, database: CapacityDatabaseIdentity): CapacityDatabaseRefusal {
@@ -445,6 +446,11 @@ function databaseRefusal(kind: keyof typeof DATABASE_REFUSALS, database: Capacit
  * `?default_transaction_read_only=off` undo the read-only default set below.
  */
 export function capacityDatabaseOptions(connectionString: string, database: CapacityDatabaseIdentity): CapacityDatabaseOptions {
+  // postgres.js reads a `:` in a host as the start of a port, a `,` as a list and a `/` as a socket
+  // path, so for such a host the check below would pass on one name and the driver dial another
+  // (288-S1-2). The contract parser admits none of them; this holds for an identity built elsewhere.
+  if (/[:,/]/.test(database.host)) throw databaseRefusal("hostNotDialedAsWritten", database);
+
   let url: URL;
   try {
     url = new URL(connectionString);
@@ -481,6 +487,8 @@ export function capacityDatabaseOptions(connectionString: string, database: Capa
 /**
  * Opens the one connection the plan collector uses. Refuses (CapacityDatabaseRefusal) before dialing
  * when the URI is not the contract's database, and after connecting when the server reports another.
+ * "Before dialing" holds because the host handed to the driver is the contract's own and is one the
+ * driver dials as written: capacity-postgres.test.ts reads the driver's parsed host back for that.
  */
 export async function openCapacitySqlSession(connectionString: string, database: CapacityDatabaseIdentity): Promise<CapacitySqlSession> {
   const options = capacityDatabaseOptions(connectionString, database);
