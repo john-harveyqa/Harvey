@@ -1,0 +1,139 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-external-corpus-baselines",
+  "slug": "multi-tenant-starter",
+  "pin": {
+    "repo": "Wallens11/supabase-multi-tenant-starter",
+    "commit": "dcc147c0f945737f69df79e8aa544dc09e84ccbb"
+  },
+  "target": {
+    "license": "none (no LICENSE file — all rights reserved)",
+    "provenance": "unclear",
+    "provenanceNote": "#413: leans professional — single-dump initial commit (a mild AI tell) but the cleanest code of the set, deliberate WHY-comments, no AI fingerprints/trailers. Genuinely ambiguous; recorded as unclear rather than forced into a tier.",
+    "securityVerdict": "1 Critical (any authed user self-joins any tenant as owner), 1 High (cross-tenant invitation tampering) — both confirmed dynamically against a local self-hosted clone",
+    "disclosureIssue": 217
+  },
+  "freeTier": {
+    "mustNotScoreF": false,
+    "mustRaiseLoudIndicator": true,
+    "why": "The don't-stay-quiet case: any authed user self-joins any tenant as owner (#217 Critical, confirmed dynamically). If the free tier is silent here it has failed the promise. Measured 2026-07-15: 4 High RLS indicators. RE-MEASURED 2026-07-28 (#1473): grade B (89/100), 2 graded (0 Critical/High), 3 indicators of which 2 are loud — both public.tenants RLS semantic-review rows, i.e. the row still passes on the surface the #217 Critical is about, not on an unrelated signal. Its grade is deliberately unconstrained — the Critical is an indicator, never a graded hygiene verdict (#213/#220). RE-VERIFIED 2026-07-31 (#1473's 'was any existing row passing for the wrong reason?' check, run rather than inherited): identical — B (89/100), 3 indicators, the same 2 public.tenants rows loud."
+  },
+  "modules": {
+    "M1-boundary": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1459: MEASURED ZERO 2026-07-28 via `pnpm exec tsx src/cli/static-detect.ts <clone>` over the pinned tree — the M9 boundary pass runs and produces no missing-auth / client-owner-id row here.  An FP FLOOR, and the point of scoring it: this class is High/Likely, so a widening that lights it up on a clean target fails here instead of shipping."
+    },
+    "M4": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 2,
+      "measuredOn": "2026-07-16",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "0.35% (11/3167 lines), 6 raw clusters -> 1 cross-file finding, 1 counted, plus the #365 M4-00 disclosure (2 small clones, Info) for 2 total. Re-measured 2026-07-16: counted 0->1 — the single sub-15-line clone (app/dashboard/CreateTenantForm.tsx, paired against an auth-path file) moved Info->Low under #361's elevation. Still a MEASURED near-floor on the smallest target; the sweep's 2.95% was the pre-#232 denominator."
+    },
+    "M4-diverged": {
+      "kind": "finding-count",
+      "counted": 2,
+      "total": 2,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#360: measured 2026-07-16 — 8 security-path files, ZERO diverged families. A measured zero on the repo whose dead requireTenantAccess guard (#217/#226) is the M5 headline: its guards were never wired, so they never got copy-pasted and drifted. Any non-zero here is a new detection or an over-match — look before rebaselining. #1128: RE-MEASURED 2026-07-26 at 2/2 (was 0/0) — LOOKED BEFORE REBASELINING per the note above: #1095/PR#1129 (2026-07-26) added a same-file-pair comparison to the diverged pass (previously it only compared across DIFFERENT files) — this is a new comparison axis firing for the first time, not the cross-file near-miss pass this baseline's own caveat warns about. `pnpm corpus-drift --target multi-tenant-starter --install` reproduced 2 counted. (Discovered outside the issue's original 12-row table — see proposit's note for why.)"
+    },
+    "M5-knip": {
+      "kind": "finding-count",
+      "counted": 2,
+      "total": 2,
+      "measuredOn": "2026-07-15",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "Originally ran WITHOUT the target's node_modules — knip resolves this 13-dep repo's config either way (fixed #263: recorded as 1 finding, measured as 2 — knip reports the two files separately, it does not roll them into one). Re-measured 2026-07-15 WITH deps installed (#251): still 2, so the new install step did not move this baseline. Both REAL, and the first is security-weighted: `lib/security/guards.ts` exports requireTenantAccess/requireTenantAdmin and NOTHING calls them, on the same repo whose self-join Critical (#217) is a missing-authz bug. #226's security cross-link firing on real code: the dead guard IS the vulnerability's fingerprint. The second is unused exports in lib/supabase/server.ts."
+    },
+    "M5-slop": {
+      "kind": "finding-count",
+      "counted": 6,
+      "total": 6,
+      "measuredOn": "2026-08-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1948 HOSTED REPLAY run 32345629796: RE-MEASURED 2026-08-20 at 6/6 (was 1/1), +5 graded rows from newly registered type-escape detectors: 3 `as any` + 2 double assertions. Existing M5 categories were unchanged. Prior note: #1532: RE-MEASURED 2026-07-30 at 1/1 (was 2/2) — DRIFT -1, a PRECISION FIX taken against a NARROWED scanner. Same cause and method as proposit's M5-slop note (#370/#1447's `isTestabilitySeam`; #1532's `doesOwnIo` narrows it). The one spared row was read at source: `isPublicPath` (middleware.ts:12) is a pure `PUBLIC_PATHS.some(startsWith)` matcher whose sole caller awaits `supabase.auth.getUser()` — the textbook seam. This target's floor is now 1, and the old note's warning still stands: a jump beyond it is a new over-match. Command: `pnpm exec tsx src/cli/static-detect.ts <clone-of-dcc147c0> --out f.json`. Prior note: Re-measured 2026-07-17: 0->2 from #391's new classes — 1 'Unused import' (app/dashboard/page.tsx) + 1 'Single-use helper' (middleware.ts). Still near the floor this 3.1k-line repo reads everywhere else; a jump beyond this is a new over-match."
+    },
+    "M6-indicator": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-17",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#483: MEASURED zero 2026-07-17 — same FP-floor role as this target's M4-diverged/M7 zeros, a 3.1k-line repo too small to carry any of the 13 hand-rolled shapes. All Info/non-grading (#267); counted === total by construction (see the manifest's M6-indicator note)."
+    },
+    "M7": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1261: re-confirmed zero 2026-07-28 — the only corpus target with no M7 row to triage, so it contributes to neither numerator nor denominator of the field precision number. Prior note: MEASURED zero (re-confirmed 2026-07-17) — a 3.1k-line repo with no perf surface. A useful floor: any M7 finding appearing here is almost certainly a new over-match."
+    },
+    "M8": {
+      "kind": "mutation-score",
+      "mutationScore": 95.7,
+      "killed": 22,
+      "valid": 23,
+      "coveredScope": [
+        "lib/security/guards.ts"
+      ],
+      "measuredOn": "2026-07-31",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1496: MEASURED 2026-07-31, reproduced identically across three consecutive runs — 95.7% (22/23 valid mutants). This target's ORIGINAL suite (test/rls.test.mjs) is still not what this score measures: it starts a Docker Postgres container per invocation, which Stryker's per-mutant re-invocation would pay for every mutant (#1436's M8_DOCKER_PER_MUTANT, still recorded above as the reason THIS suite isn't scored directly). The 2026-07-31 operator ruling on #1496 chose to REWORK rather than pay that cost or leave the target unscored: src/scan/m8-corpus.ts vendors a NEW, DB-free vitest suite (test/security-guards.vitest.test.ts, written into the disposable clone via the new `extraFiles` field, never committed upstream) covering lib/security/guards.ts's role-hierarchy authorization logic (requireAuth/requireTenantAccess/requireTenantAdmin) — the same file #226's M5-knip note already flags as the self-join Critical's fingerprint (exported, security-relevant, and until this suite, untested by ANYTHING). The DB layer is stubbed at exactly two call sites (createServerSupabaseClient's .auth.getUser(), tenants.ts's getUserTenantRole), never a real Postgres connection. COST, RE-MEASURED 2026-07-31 (#1693) because the `~3-6s` recorded here first named neither a phase nor a machine: three consecutive runs of the full production path (`pnpm corpus-drift --target multi-tenant-starter --install --m8`, i.e. network clone + install + Stryker) on one developer laptop took 17.5s / 10.5s / 9.8s end to end, the first paying a cold npm cache; Stryker's own mutation phase reported `Done in 1 second.` over 23 mutants on all three. The figure that actually sizes the monthly job is the RUNNER's, and it is ~3x the laptop's: MEASURED on a GitHub runner the same day (PR #1693, job 91187639590, the corpus-m8 step this target was wired into by #1692), the same command reported `multi-tenant-starter: 30s` and reproduced 95.7% (22/23). Quote the phase and the machine or re-run the command, do not quote a bare second-count from here. Either way it is nowhere near one Docker container start per mutant for the original suite. THE ACCEPTED TRADE (stated because a stubbed suite may score differently from the real one it stands in for, per the ruling): this measures how well 11 new hand-written tests exercise guards.ts's OWN logic, not how well the target's own test authors covered it — unlike every other M8 corpus entry, whose suite is the target's own. The 1 surviving mutant (StringLiteral, guards.ts:36 — requireTenantAccess's `minimumRole: TenantRole = 'guest'` default replaced with `''`) is LIKELY EQUIVALENT rather than a real test gap: `ROLE_RANK['']` is `undefined`, and `rank < undefined` is always `false` for every real TenantRole value, so a '' default and a 'guest' default (rank 1, the lowest real rank) are behaviorally identical for every value the type system allows through — not verified by exhausting every possible runtime value, just by this rank-table reasoning."
+    },
+    "M8-intent": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-17",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#372 test-intent pass, measured 2026-07-17 at the M8/M8-intent split: a measured zero — the one hand-rolled RLS spec drew no test-intent findings."
+    },
+    "M9": {
+      "kind": "finding-count",
+      "counted": 2,
+      "total": 4,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1438/#1441: RE-MEASURED 2026-07-28 at 2/4 (was 2/3) — the #1441 waterfall scope row only, no detection change. MEASURED by a controlled before/after `static-detect` on the identical pinned clone, one variable (this PR's M9 diff): the before arm at e7e3d1e reprints 2/3. The +1 total is `M9 — Data-fetching waterfall — scope`, reading '1 of 1 adjacent query pair excluded by policy' — that pair is lib/supabase/tenants.ts:151, the duplicate-invitation FP #1292 correctly removed. The suppression is right; its SILENCE was not, and the row is what a client now reads instead of a bare zero. Info, so `counted` is unchanged. Prior note: #1262/#1292: RE-MEASURED 2026-07-28 at 2/3 (was 3/3) — one waterfall FALSE POSITIVE removed, plus the disclosure row. MEASURED by a controlled before/after `detect-static` on the identical pinned clone, one variable (this PR's M9 diff): the before arm at 564bded reprints 3/3. The -1 counted is #1292: lib/supabase/tenants.ts:151, where `if (existing) return existing` sits between the invitation lookup and the INSERT. No value flows, so the old single-hop test called the pair independent and told the client to run them in `Promise.all` — which would insert a duplicate invitation on every re-invite. A hard FP whose recommended fix was a bug. The +1 total is #1262's `M9-RETRY` scope row — a counted not-assessed row disclosing the three uncapped retry/fan-out sub-shapes the new AST detector does not reach, emitted on any target that has route/edge handlers at all. Info, so `counted` is unchanged. Prior note: 2 'Accidental dynamic rendering' + 1 'Data-fetching waterfall' (re-confirmed 2026-07-17 — no #381 SSR-only hits here)."
+    },
+    "M10": {
+      "kind": "finding-count",
+      "counted": 1,
+      "total": 1,
+      "measuredOn": "2026-07-15",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#279: measured 2026-07-15 via m10FindingsFromSchema over the cloned supabase/migrations (21 columns parsed, 1 PII-bearing table). tenant_invitations: Low (EMAIL) — the corpus's near-floor M10 reading, matching this target's otherwise-minimal M4/M7 surface."
+    }
+  }
+}

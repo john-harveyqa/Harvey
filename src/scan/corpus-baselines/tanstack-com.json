@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-external-corpus-baselines",
+  "slug": "tanstack-com",
+  "pin": {
+    "repo": "TanStack/tanstack.com",
+    "commit": "6b61f4dcc19a950fe15f8b610925a4b74091313e"
+  },
+  "target": {
+    "license": "none in-tree at this pin (GitHub reports no license — all rights reserved by default). Nothing is vendored: this corpus clones on demand, the same posture as carbon and multi-tenant-starter.",
+    "provenance": "ai-assisted",
+    "provenanceNote": "#1276: the TanStack org's own marketing/docs/application site — 1,059 stars, a large human contributor history, versioned deps, and a real Drizzle/Postgres data layer. Also ships CLAUDE.md + AGENTS.md. Capable-dev-with-AI, the same tier as carbon.",
+    "securityVerdict": "NOT ASSESSED — #1276 is an ADAPTER-COVERAGE measurement, not an audit. Only the source/mechanical tier ran (detect-static); no M1 semantic pass, no dynamic tier, no free-tier grade, and no disclosure filed or warranted from this pass. The 12 `M1 — server function missing authorization check` rows this target produces were triaged and are false positives (see #1462 above) — recorded here so that triage is not mistaken for a security verdict in either direction."
+  },
+  "modules": {
+    "M1-boundary": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-31",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1500: RE-MEASURED 2026-07-31 at 0/0 (was 6/6) — DRIFT -6, the whole family cleared, and every one of the 6 was a recorded FALSE POSITIVE (see #1459's prior note, preserved below), so the drop is the whole point rather than a loss. Command: `pnpm exec tsx src/cli/static-detect.ts <clone-of-6b61f4dc>`, controlled before/after with one variable (the #1500 diff): before 687 findings incl. the 6 `M1 — server function missing authorization check` rows, after 681, 0 rows only-after — nothing moved anywhere else in the corpus. Two independent fixes were both necessary (each proven load-bearing by reverting it alone and watching the corpus gate `M9C-GATEDEPTH-NEG` go red): GATE_DEPTH raised 2 -> 4 (the real check sits 4 resolvable hops from the action, not 2), and `GateResolver` now follows a binding introduced by a helper that WRAPS a dynamic import (`const { x } = await loadY()` where `loadY` is `() => import('literal')`, suppression-only) plus one hop of `export { x } from './barrel'` re-export resolution — `~/auth/index.server` re-exports `getAuthGuards` rather than declaring it. A THIRD, unnamed-by-the-issue fix was needed for the first two to reach the target at all: `requireCapability`'s body calls `getAuthGuards().requireCapability(...)`, a same-named self-call that — unguarded — resolved back to its own enclosing declaration, burning a depth level and pre-seeding `seen` before the real hop to `getAuthGuards` was reached; `firstCallee` now skips a resolution that returns the frame already open one level up. Adversarial positive `M9C-GATEDEPTH-POS` (four resolvable hops, none of which checks or denies anything) still fires, proving the widening only suppresses a REAL gate. PRIOR (#1459, 2026-07-28): 6 High rows, down from 12 before #1462's direct dynamic-import resolution. TRIAGE STATE at the time, stated per row: all 12 pre-#1462-fix rows were read against source and all 12 were FALSE POSITIVES. The 6 #1462 cleared were behind `requireAdmin()`, gated by a DIRECT `await import('./auth.server-helpers')`. The 6 that remained (showcase.functions.ts ×4, docFeedback.functions.ts ×2, now cleared by #1500) sat behind `requireModerateShowcases`/`requireModerateFeedback`, whose chain is action → require*() → requireCapability → (wrapper) getAuthGuards → (barrel) → createGuards, where the real check lives."
+    },
+    "M4": {
+      "kind": "finding-count",
+      "counted": 278,
+      "total": 436,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1276: MEASURED 2026-07-28 — 5.03% duplication (9,861 of 196,018 lines), 498 clone clusters over 782 eligible files. Reproduced byte-identically across two quality-scan runs, and identical in the no-deps and `pnpm install` arms — the install is inert for M4 here, same as carbon. Total-vs-counted gap is the Info tail (M4-00 sub-threshold, M4-SELF-00, M4-SCOPE-00, M4-97 coverage rows)."
+    },
+    "M4-diverged": {
+      "kind": "finding-count",
+      "counted": 8,
+      "total": 8,
+      "measuredOn": "2026-11-08",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1443: RE-MEASURED 2026-11-08 at 8/8 (count unchanged, one row swapped). Controlled before/after: quality-scan's securityPathFiles admission over the 15 locally mirrored pins (~/.cache/harvey-corpus-mirror, every checkout at its pin), only src/diverged-clones.ts changed, every moved row READ AGAINST SOURCE on the pinned checkout. #1443 made the diverged tokenizer re-scan a template's `}` instead of reading everything after the first `${…}`, up to the next backtick, as ONE literal token, so functions that held a template are compared on their real tokens (some were collapsed below MIN_FN_TOKENS, 40, before). REMOVED, PRECISION FIX: src/auth/session.server.ts:181-188 ↔ :220-225, createOAuthStateCookie/createOAuthReturnToCookie. These are two cookie-string builders that differ by cookie name, FALSE; each cleared MIN_FN_TOKENS only because its template text was tokenized as code. ADDED, TRUE (recall gain): src/mcp/auth.server.ts:163-204 ↔ :217-256, checkRateLimit/checkWriteRateLimit. This is a copied rate limiter whose window (minute vs hour) and identifier scoping (`${identifierType}:${identifier}` vs an inline `user_write:${userId}`) drifted, 93%; the swallow after its key template mis-structured it before. #1444 moved nothing here. PRIOR: #1276: MEASURED 2026-07-28 — 8 diverged security-path clone pairs (review tier) from a same-file-pair-aware pass over 34 of 782 eligible files, the bound M4-97 discloses. Not triaged: this is a drift baseline, and #1276 is an M9-adapter measurement."
+    },
+    "M5-knip": {
+      "kind": "finding-count",
+      "counted": 726,
+      "total": 727,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1276: MEASURED 2026-07-28 WITH the target's own deps installed (`pnpm install` — this pin tracks a pnpm-lock.yaml, so #1268 routes it to pnpm and the tree resolves in full; knip does NOT fall back to #810's reduced no-deps mode, and no M5-98 row is emitted). Reproduced identically across two consecutive quality-scan runs. A NO-DEPS arm on the same clone reads 732/733, so the install moves it by 6. STILL A DRIFT BASELINE, NOT A DEAD-CODE CLAIM, and it says so in its own output: 679 of the 726 are 'unused file' rows and the target is a TanStack Start app with FILE-BASED ROUTING, whose route modules knip cannot infer as entry points — the #580 M5-99 uncertainty row is part of this baseline and flags the single scope as uncertain. Do not read 726 as 726 pieces of dead code."
+    },
+    "M5-slop": {
+      "kind": "finding-count",
+      "counted": 706,
+      "total": 766,
+      "measuredOn": "2026-08-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1948 HOSTED REPLAY run 32345629796: RE-MEASURED 2026-08-20 at 706/766 (was 454/514), +252 graded rows from newly registered exception-flow/type-escape detectors: 42 ambiguous exception success + 19 empty catch + 17 log-only catch + 167 `as any` + 7 double assertions. Existing M5 categories were unchanged. Prior note: #1532 RESIDUAL: RE-CONFIRMED 2026-07-31 at 454/514 — unchanged by the two residual fixes, and the confirmation is worth recording because one of them nearly moved it: the one-hop `doesOwnIo` briefly disqualified `getLinkTarget` (scripts/check-docs-menu-links.ts:554), and reading it at source showed the trigger was `/^framework…/.exec(docsPath)` inside `getExampleTarget` — a regex match the over-wide spawner vocabulary read as spawning a process. `isExternalUrl`, `removeSearchAndHash`, `replaceRouteParams`, `isSpecialDocsPath` and `getDocsPath` were read too; none touches a process or the filesystem. The vocabulary was narrowed to a bare identifier and this target settled back to #1533's number. #1533: RE-MEASURED 2026-07-31 at 454/514 (was 446/506) — DRIFT +8, the corpus's largest #1533 movement and eight RECOVERED FALSE NEGATIVES, every one on the `async`-caller-with-no-await boundary the prior note enumerated as 11 rows. All eight read at source: five in src/utils/application-starter.ts (`normalizeText`:580, `detectIntent`:584, `buildRecipe`:612, `getResultType`:1121, `buildRationale`:1160), whose shared caller `resolveApplicationStarterDeterministically` returns `composeStarterResult({...})` — an object literal, established only by following the call into another module, which is the cross-file hop #1533 exists for; plus `getManifestCatalog` (src/builder/api/create-worker.ts:386, caller `async () => getManifestCatalog()`), `generateRSSFeed` (src/routes/rss[.]xml.ts:15, caller returns `new Response(content)`) and `handleRedirects` (src/utils/blog.functions.ts:42, caller returns an object literal). This target is the corpus's declared M5-slop FP-drift watch, so the recovered rows are enumerated rather than summarised. Command: `pnpm exec tsx src/cli/static-detect.ts <clone-of-6b61f4dc> --out f.json`. Prior note: #1532: RE-MEASURED 2026-07-30 at 446/506 (was 550/610) — DRIFT -104, a PRECISION FIX taken against a NARROWED scanner, and the corpus's second-largest M5-slop movement. Same cause and method as proposit's M5-slop note (#370/#1447's `isTestabilitySeam`; #1532's `doesOwnIo` narrows it and RECOVERS 4 findings here, so the pre-fix reading was 442). 108 spared — 20% of this target's entire M5-slop reading, which is what made a rebaseline-without-reading indefensible. 11 sit on the disclosed `async`-caller-with-no-await boundary (#1533). The seeded 50-row corpus sample drew 6 rows here (`isSafeGitRef`, `isAllowedRemoteJsonType`, `extractFrontMatterKeywords`, `dedupe`, `decodeBase64File`, `openBrowser`): 5 graded genuine seams, and `openBrowser` (scripts/auth-login.ts:37) was one of the 5 corpus-wide defects — it `spawn`s a subprocess, so it was never the pure half — and now fires. Command: `pnpm exec tsx src/cli/static-detect.ts <clone-of-6b61f4dc> --out f.json`. Prior note: #1276: MEASURED 2026-07-28 via detect-static (no install prereq) — 540 single-use helper, 32 narrating comment, 28 decorative emoji, 5 single-call wrapper, 4 else-after-return, 1 unused import. The single-use-helper density (540) is the shape the 2026-07-28 breadth sweep flagged as a rollup candidate across 15/15 repos, not a property of this target."
+    },
+    "M6-indicator": {
+      "kind": "finding-count",
+      "counted": 30,
+      "total": 30,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1276: MEASURED 2026-07-28 — 30 hand-rolled-shape indicators (cookie serialization 8, base64url 6, composite timestamp-random id 5, cookie parsing 4, random-string id 2, hand-rolled ErrorBoundary 2, class-string merge, clipboard via execCommand, non-crypto string hash). All Info/non-grading (#267), so counted === total by construction."
+    },
+    "M7": {
+      "kind": "finding-count",
+      "counted": 119,
+      "total": 121,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1475-#1480: RE-MEASURED 2026-07-28 at 119/121 (was 124/124) — a PRECISION FIX from the six false-positive families #1261's FIELD triage measured on this corpus. Command, reproducible: `pnpm exec tsx src/cli/static-detect.ts <clone-of-6b61f4dc> --out f.json`; a pristine-main control worktree at c882eee reprints EXACTLY 124/124 on the identical clone. -5 counted. 4 await rows are scripts/ (#1476); 2 State sprawl -> Info and 1 oversized-image row re-words to Unreferenced (#1475/#1480). All 46 raw <img> rows change taxonomy to `M7 — Raw <img> without dimensions or lazy-loading` (#1480) — this target declares no `next` dependency, so the old string told a Vite client to use next/image. Prior note: #1276: MEASURED 2026-07-28 — 46 raw `<img>`, 33 heavy import in client bundle, 21 nested-loop join, 14 await-in-loop (N+1), 4 unbounded select, 2 sort-in-render, 2 state sprawl, 1 client fetch in useEffect, 1 oversized committed image. Source tier only: no build artifact, so the [B] bundle tier did not run."
+    },
+    "M8": {
+      "kind": "not-assessed",
+      "reason": "#1276: MEASURED 2026-07-28 — `mutation-scan --detect-only` DETECTS a real suite (25 test files), so #224's zero-coverage finding correctly does NOT apply and a finding count is the wrong unit. Scoring it needs a provisioned Stryker + runner plugin (corpus-m8.yml's job) and a measured M8_CORPUS_CONFIGS `mutate` scope, which means running the target's own suite to see what it covers — not attempted in this PR, which is an M9-adapter measurement. This blocker is OURS, not the target's — the falsifier above exits 0 the moment an M8_CORPUS_CONFIGS entry lands. Recorded not-run rather than 0: a 0 would read as 'no surviving mutants' on a suite nobody has mutated.",
+      "falsifier": "sh -c 'test -f src/scan/m8-corpus.ts || exit 127; grep -q \"^  \\\"\\{0,1\\}tanstack-com\\\"\\{0,1\\}:\" src/scan/m8-corpus.ts && exit 0 || exit 1'"
+    },
+    "M8-intent": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1276: MEASURED ZERO 2026-07-28 across this target's 25 test files — no assertion-free / tautological / happy-path-only / mock-the-subject shape fired. An FP floor for the test-intent pass on a professionally-maintained suite, the same reading as ghostfolio's zero."
+    },
+    "M9": {
+      "kind": "finding-count",
+      "counted": 4,
+      "total": 16,
+      "measuredOn": "2026-07-31",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1502: RE-MEASURED 2026-07-31 at 4/16 (unchanged) — the cross-file SSR helper resolution landed in this PR (see carbon's M9 note) does not move this target: its 4 residual SSR rows are the untriaged component-render-body scope-control family the #1460 note below already names, not an unreached-caller helper, so there was never a row here for this mechanism to clear. Command: `pnpm exec tsx src/cli/static-detect.ts <clone-of-6b61f4dc>`, before/after, 4/16 both arms, identical locations. PRIOR: #1460/#1462: RE-MEASURED 2026-07-28 at 4/16 (was 12/24) — DRIFT -8, a PRECISION FIX, and every one of the 12 counted rows this baseline used to stand behind was a recorded FALSE POSITIVE, so the drop is the whole point rather than a loss. Command: `pnpm exec tsx src/cli/static-detect.ts <clone-of-6b61f4dc>`; the pre-change arm on the identical clone reprints EXACTLY 12/24. Framework still detected `tanstack-start`, ORM `drizzle`; the adapter is selected and its five supported checks run. SSR-only 12 -> 4, all 8 removals READ against source: LibraryLayout.tsx ×4 (`getPageScrollProgress` and neighbours, whose single in-file call site sits inside a `React.useEffect` callback), useApplicationBuilder.tsx ×2, AvatarCropModal.tsx, MermaidBlock.tsx. The 4 that REMAIN are NOT the #1460 family and this note corrects #1460's description of them as 'four DOM helpers in DocFeedbackProvider.tsx': all four sit in CAPITALISED component render bodies (BlockButton, NotePortal, CreatingFeedbackPortal), reached by `document.createElement`/`window.getComputedStyle` during render. They are the scope control for #1460's rule, not its residual, and they are untriaged. The 12 Info rows are unchanged disclosure rows (3 drizzle data-layer not-assessed + 9 `not assessed (TanStack Start)`). SEPARATELY, and no longer invisible: this target's 6 `M1 — server function missing authorization check` rows (12 before #1462) are now scored by the M1-boundary key (#1459) rather than by nothing — see that baseline's note for their triage state. PRIOR: #1276: MEASURED 2026-07-28 (this PR) by `pnpm exec tsx src/cli/static-detect.ts <clone>` over the pinned tree. Framework detected `tanstack-start`, ORM `drizzle`; the adapter is selected and its five supported checks run. 12 counted are ALL `M9 — SSR-only API misuse` (Low); the 12 Info rows are disclosure rows — 3 data-layer not-assessed (drizzle routes the Supabase-shaped leak/cache/waterfall checks to explicit N/A rows, #844) and 9 `not assessed (TanStack Start)` rows for the checks this adapter does not implement. THE 12 COUNTED ROWS WERE READ AGAINST THE SOURCE, NOT COUNTED: all 12 are the SAME open FP family — a browser global inside a module-level plain helper function that happens to live in a `.tsx` file (`openPendingDeployWindow`, `navigatePendingDeployWindow`, `getPageScrollProgress`, `getIsDarkMode`, and DocFeedbackProvider's four DOM helpers). #964 already suppresses this shape in `.ts` modules on the reasoning that a component needs JSX; the same helper in a `.tsx` file is still flagged, which is incoherent. Tracked as #1460 with its measured population (12 here, 23 of carbon's 26 residual) — deliberately NOT fixed in this PR because the recall-safe form needs the helper's CALL SITES checked (a helper called from a render body really is on the SSR path), and that is call-graph work with its own fixtures, not a one-line widening. So this baseline is a DRIFT baseline, and 12 of its 12 counted rows are recorded FALSE POSITIVES rather than defects in the target. Before this PR's M9 diff the same clone reprinted 30 counted / 42 total — the -18 is #1293's four SSR fixes plus #1276's TanStack client-only wrapper fix, each proven by its own negative control in `src/scan/calibration.test.ts`."
+    }
+  }
+}

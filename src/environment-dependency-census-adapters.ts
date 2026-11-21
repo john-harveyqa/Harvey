@@ -442,7 +442,15 @@ function corpusRows(ctx: AdapterContext): void {
       }
     }
     authoritative(ctx, external, "#1853 external-corpus baselines");
-    ctx.reconciliations.push({ registry: "#1853 external-corpus schema", owner: "#1853", state: "not-present-at-base", members, reason: "At this immutable source the authoritative registry is EXTERNAL_CORPUS and its typed ModuleBaseline/MutationBaseline/ModuleNotRun shapes in src/scan/external-corpus.ts. A schema-versioned per-target loader is not present here; these rows reconcile the real target/module population without fabricating the future schema. #1853 owns migration and #1909 owns shared stability records." });
+    // GitLab #1119: the per-target files exist from the revision that added them. The same adapter
+    // also generates the census of an older base revision, where the first sentence is still the true one.
+    const baselineFiles = [...ctx.files.keys()].some((path) => /^src\/scan\/corpus-baselines\/[^/]+\.json$/.test(path));
+    ctx.reconciliations.push({
+      registry: "#1853 external-corpus schema", owner: "#1853", state: baselineFiles ? "present" : "not-present-at-base", members,
+      reason: baselineFiles
+        ? "The schema-versioned per-target files are present under src/scan/corpus-baselines/ and are loaded by src/scan/corpus-baseline-schema.ts. The scorers still read EXTERNAL_CORPUS, so these rows stay anchored on src/scan/external-corpus.ts; src/scan/corpus-baseline-parity.ts holds the two equal value for value until the constants are removed (GitLab #2078). #1909 owns shared stability records."
+        : "At this immutable source the authoritative registry is EXTERNAL_CORPUS and its typed ModuleBaseline/MutationBaseline/ModuleNotRun shapes in src/scan/external-corpus.ts. A schema-versioned per-target loader is not present here; these rows reconcile the real target/module population without fabricating the future schema. #1853 owns migration and #1909 owns shared stability records.",
+    });
     for (const { node, value } of sourceObjects(external)) if (value.targetCommit && value.beforeHarveyHead && value.afterHarveyHead) {
       const evidence = censusLocation(external, "count-neutral-semantic-baseline", node.getText(external.source));
       row(ctx, external, evidence.anchor, "source-revision", "before-after-scanner-heads", { evidence, consumer: consumer(reference(ctx, external.path, "scoreGhostfolioM7NestImportChain"), "This scorer checks the count-neutral semantic baseline, independently of aggregate finding counts."), observedIdentity: `${value.beforeHarveyHead} -> ${value.afterHarveyHead}`, identitySource: evidence, state: "recorded", resolution: "identified", owner: "#1853 external-corpus baselines", links: ["#1795", "#1853", "#1909"], reason: "Recorded controlled source revisions and target identity; environment toolchain provenance is not inferred from the before/after heads." });

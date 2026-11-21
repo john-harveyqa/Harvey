@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-external-corpus-baselines",
+  "slug": "boxyhq",
+  "pin": {
+    "repo": "boxyhq/saas-starter-kit",
+    "commit": "abc9b686823cbfb4973c79bc36fea37a3244be6c"
+  },
+  "target": {
+    "license": "Apache-2.0",
+    "provenance": "professional",
+    "provenanceNote": "#413: org product, 4868★, 39 contributors, 2022→2026, versioned releases, dependabot, no AI files.",
+    "securityVerdict": "1 Medium (team billing authz enforced only in UI), 1 Low (invite path bypasses the admins-cant-create-owners guard)",
+    "disclosureIssue": 216
+  },
+  "modules": {
+    "M1-boundary": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1459: MEASURED ZERO 2026-07-28 via `pnpm exec tsx src/cli/static-detect.ts <clone>` over the pinned tree — the M9 boundary pass runs and produces no missing-auth / client-owner-id row here. Prisma/next-auth; the boundary pass runs and the mutation collector finds no unguarded action. An FP FLOOR, and the point of scoring it: this class is High/Likely, so a widening that lights it up on a clean target fails here instead of shipping."
+    },
+    "M4": {
+      "kind": "finding-count",
+      "counted": 50,
+      "total": 89,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "4.93% (1148/23283 lines), 90 raw clusters -> 66 cross-file findings, 47 counted, plus the #365 M4-00 disclosure (3 small clones, Info) for 67 total. Re-measured 2026-07-16: counted 39->48, nine sub-15-line clones under pages/api/auth/*, pages/auth/*, components/auth/* (and one tests/e2e/auth spec) moved Info->Low under #361's security-path elevation. Re-measured again 2026-07-17 (#400): 48->47 — the tests/e2e/auth/idp-initiated.spec.ts clone no longer elevates, since a test/spec/e2e path merely naming 'auth' isn't a per-handler authorization drift risk (same exclusion the #360 diverged-clone pass's file selection already applied). Per #232 the real signal is the API-handler envelope (a `createHandler` extraction candidate), lower severity than proposit's. #251 measured the install step inert for M4. #1128: RE-MEASURED 2026-07-26 at 50/89 (was 47/67) — a precision fix from #1095 (PR #1129, merged 2026-07-26): M4 now scores self-file clones and the diverged-clone pass compares same-file pairs too. `pnpm corpus-drift --target boxyhq --install` reproduced 50 counted. (Discovered outside the issue's original 12-row table — see proposit's note for why.)"
+    },
+    "M4-diverged": {
+      "kind": "finding-count",
+      "counted": 3,
+      "total": 3,
+      "measuredOn": "2026-11-08",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1443: RE-MEASURED 2026-11-08 at 3/3 (was 2/2). Controlled before/after: quality-scan's securityPathFiles admission over the 15 locally mirrored pins (~/.cache/harvey-corpus-mirror, every checkout at its pin), only src/diverged-clones.ts changed, every moved row READ AGAINST SOURCE on the pinned checkout. #1443 made the diverged tokenizer re-scan a template's `}` instead of reading everything after the first `${…}`, up to the next backtick, as ONE literal token, so functions that held a template are compared on their real tokens (some were collapsed below MIN_FN_TOKENS, 40, before). (a) PRECISION FIX, family kept: the pages/api/auth/* handler family lost sso/verify.ts:11-33 (6 -> 5 members). Its old pairing rested on one swallowed 'literal' spanning the whole catch block. Its real catch (`res.status(400)` with `err.message`) no longer clears 0.9 against the others. The family's evidence is now real (95%, join.ts's `const { method } = req` destructure), and it stays FALSE as a defect (method-dispatch boilerplate), the verdict it already carried. (b) NEW, FALSE: components/auth/GithubButton.tsx:7-43 ↔ GoogleButton.tsx:7-43, next-auth provider parameterisation (`signIn('github'|'google')` plus the provider icon). The tokenizer fix exposed this row and did not cause it: the old swallow after `/invitations/${invitation.token}` collapsed each component below MIN_FN_TOKENS. It is counted because this is a drift baseline; the narrowing is GitLab #1803. #1444 moved nothing here. PRIOR: #360: measured 2026-07-16 — 38 security-path files, 2 diverged families (High, review tier). The larger family is the per-page getServerSideProps auth boilerplate (8 pages, one adjudication row thanks to family grouping — per-pair emission would have been 21 findings, the measured basis for grouping). #1128: RE-VERIFIED 2026-07-26 byte-identical at 2/2 despite #1095/PR#1129's same-file-pair widening (that widening rolls into the general M4 module here, not this security-path-only baseline — `pnpm corpus-drift --target boxyhq --install` reproduced 2 counted, no drift)."
+    },
+    "M5-knip": {
+      "kind": "finding-count",
+      "counted": 14,
+      "total": 14,
+      "floorClaimDisposition": "NOT a zero floor — the note's claim is 'worth watching as an FP guard: a jump here is more likely a knip/config change than new dead code', i.e. a DRIFT watch on a nonzero baseline, which the drift check already enforces.",
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#940: RE-MEASURED 2026-07-24 at 9 (was 12) — same knip-runner PRECISION FIX as proposit's M5-knip (#694/#695/#697's in-file-used type-export suppression + type-export review split), PROVEN by controlled before/after on this identical clone: pre-#694 knip code reprints exactly 12 (5 unused files + 7 unused-export files), current code 9 (4 unused files + 5 unused-export files). The drop is type exports used in-file, not value dead code. Original: #251: measured 2026-07-15 after `npm install --legacy-peer-deps` in the clone — 5 unused files + 7 files with unused exports. Modest for a 23k-line repo. #323: this used to add 'matching this target's reputation as the corpus's best-maintained one (it is also the M8 upper reference point)' — drop that framing, see the M8 note below: most test FILES in the corpus, LOWEST measured mutation score. Worth watching as an FP guard: a jump here on a well-kept repo is more likely a knip/config change than new dead code. #1128: RE-MEASURED 2026-07-26 at 14/14 (was 9/9) — a precision fix from #1094/#1080 (commit 4469338, merged 2026-07-25): knip's six previously-dropped IssueRecords categories now surface. `pnpm corpus-drift --target boxyhq --install` reproduced 14 counted."
+    },
+    "M5-slop": {
+      "kind": "finding-count",
+      "counted": 110,
+      "total": 111,
+      "measuredOn": "2026-08-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1948 HOSTED REPLAY run 32345629796: RE-MEASURED 2026-08-20 at 110/111 (was 97/98), +13 graded rows from newly registered exception-flow/type-escape detectors: 1 empty catch + 7 log-only catch + 3 `as any` + 2 double assertions. Existing M5 categories were unchanged. Prior note: #1532: RE-MEASURED 2026-07-30 at 97/98 (was 104/105) — DRIFT -7, a PRECISION FIX taken against a NARROWED scanner. Same cause and method as proposit's M5-slop note (#370/#1447's `isTestabilitySeam`, shipped with its corpus gate never having run; 653 spared corpus-wide, 50-row seeded sample read at source, 5 wrongly spared, #1532's `doesOwnIo` recovers 42). All 7 spared here were read at source and all 7 hold: `generateCSP` (pure CSP string builder, caller awaits getToken/fetch), `generateUniqueApiKey` (pure crypto, caller awaits prisma.apiKey.create), `verifyWebhookSignature` (pure HMAC compare, caller awaits handleEvents) and 4 await-free builders in sync-stripe.js whose caller awaits `Promise.all`/`$transaction`. Note the shape of the three named: the pure security half of an I/O function is EXACTLY what the brief's MISSING SEAMS section asks a team to extract, so flagging them was the false positive. Command: `pnpm exec tsx src/cli/static-detect.ts <clone-of-abc9b686> --out f.json`. Prior note: Re-measured 2026-07-17: 12->76 counted, almost entirely #391's new 'Single-use helper' class (64) on top of the prior 9 'Else after return' + 2 'Orphan TODO' + 1 'Single-call wrapper'; 1 'Narrating comment' Info. The corpus's highest single-use-helper reading — worth watching for precision drift on that class, but every prior class reproduced exactly. #1128: RE-MEASURED 2026-07-26 at 104/105 (was 76/77) — a precision fix from #1088/#1065 (commit c75186a, merged 2026-07-25): SOURCE_FILE widened to include plain js/cjs/mts/cts, and this target's repo-root tooling scripts (delete-team.js, sync-stripe.js, check-locale.js, find-dupe-locale.js, jest.config.js, next.config.js, tailwind.config.js, postcss.config.js, eslint.config.cjs, .prettierrc.js et al. — 12 files total, VERIFIED by direct file-scope diff on this pinned clone) are now genuinely scanned for the first time. `pnpm corpus-drift --target boxyhq --install` reproduced 104 counted."
+    },
+    "M6-indicator": {
+      "kind": "finding-count",
+      "counted": 2,
+      "total": 2,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#483: MEASURED 2026-07-17 — 1 'email-shape regex' + 1 'cookie serialization' (both dep-gated classes: zod and no class-merge dep respectively confirm the gate reads this target's package.json correctly). All Info/non-grading (#267); counted === total by construction (see the manifest's M6-indicator note). #1128: RE-VERIFIED 2026-07-26 byte-identical at 2/2 despite the same-day SOURCE_FILE widening — `pnpm corpus-drift --target boxyhq --install` reproduced 2 counted, no drift."
+    },
+    "M7": {
+      "kind": "finding-count",
+      "counted": 6,
+      "total": 6,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1488 CORRECTION 2026-07-30: the prior note below (from #1261) grades the products/prices O(n·m) join (products.ts:49) as Real. A third independent read of the class's 7 field rows disagrees: products/prices here are getAllServices()/getAllPrices() — this SaaS's own Stripe pricing catalog, a small fixed list, not tenant/user data that scales with account count. See #1488's adjudication and the class's own #1488 comment in perf-code.ts's detectNestedLoopJoin. This does not change `counted` (raw scanner output is unaffected) or this target's 60% headline (still 6 of 10 REPORTED rows hold under the ORIGINAL #1261 rubric applied consistently) — it corrects the class-level nested-loop-join tally the render.mjs M7 hedge draws on. #1475-#1480: RE-MEASURED 2026-07-28 at 6/6 (was 10/10) — a PRECISION FIX from the six false-positive families #1261's FIELD triage measured on this corpus. Command, reproducible: `pnpm exec tsx src/cli/static-detect.ts <clone-of-abc9b686> --out f.json`; a pristine-main control worktree at c882eee reprints EXACTLY 10/10 on the identical clone. -4, and 3 of them are the same file counted twice. delete-team.js is an interactive `readline` admin CLI wired to `npm run delete-team`; it was reported BOTH by the generic await-in-loop class and by #793's Prisma N+1 detector, and the #1128 note below recording that second detector's arrival as \"a precision fix\" was in fact measuring a duplicate false positive. prisma/seed.ts:129 is the `prisma.seed` faker seeder. Neither is a request path, and no path pattern can say so — the package.json script entry is what does (#1476). pages/teams/switch.tsx:65 is `JSON.parse(JSON.stringify(teams))` inside getServerSideProps' returned props, the documented Next idiom for serializing Prisma Dates; `structuredClone`, this class's own recommendation, would break it (#1480). The 2 surviving await rows are real: pages/api/auth/sso/verify.ts:148 and pages/api/teams/[slug]/webhooks/index.ts:81. Prior note: #1261: TRIAGED 2026-07-28 — 10/10 reproduces, 6 of the 10 hold (60%). Real: the SSO-verify N+1 (pages/api/auth/sso/verify.ts:148, `teamSSOExists` per team on a login path), the webhook event-type loop, the middleware `fetch('/api/auth/session')` on every request, the products/prices O(n·m) join, and BOTH Prisma unindexed-FK rows (verified in schema.prisma: Invitation carries only @@unique([teamId,email]) + @@index([email]), Price carries no @@index at all — Postgres does not auto-index a foreign key). False: 3 of the 4 remaining are dev scripts, not request paths — delete-team.js is an interactive `readline` admin CLI wired to `npm run delete-team` and carries BOTH the M7C-01 await-in-loop AND the PRISMA-M7-N1 row (the same script counted twice by two detectors), and prisma/seed.ts:129 is a faker seeder; the fourth is pages/teams/switch.tsx:65, where `JSON.parse(JSON.stringify(teams))` is the documented getServerSideProps serialization idiom, not a deep copy. CORRECTION TO THE #1128 NOTE BELOW: the SOURCE_FILE widening it records as 'a precision fix' added a SECOND detector's view of delete-team.js — measured here, that +1 is a duplicate FALSE positive, not a precision gain. Prior note: #940: RE-MEASURED 2026-07-24 at 9 (was 6) — a NEW-DETECTOR PRECISION FIX. The +3 are the Prisma perf detectors that first apply to this target (boxyhq carries a schema.prisma and routes Prisma): 2 unindexed-foreign-key findings from schema.prisma (Invitation.invitedBy, Price.serviceId — #761, 2026-07-23) + 1 Prisma N+1 pattern in delete-team.js (prisma.teamMember.findMany once per iteration — #793, 2026-07-23). All 6 prior findings reproduced unchanged. Re-measured 2026-07-17: 17->6 under #248's React Compiler gate — the 9 inline-literal + 3 index-key micro-render tail no longer emits with the compiler off. What remains is the real request-path vein: 3 'Await in loop (N+1)', the corpus's one genuine middleware stall ('Fetch in middleware hot path', kept by #230), 1 JSON deep-clone, 1 nested-loop join. #1128: RE-MEASURED 2026-07-26 at 10/10 (was 9/9) — a precision fix from #1088/#1065 (commit c75186a, merged 2026-07-25): the SAME SOURCE_FILE widening as M5-slop above newly scans delete-team.js's own N+1 pattern under the code-tier M7 detector too (previously found only via the Prisma-schema-specific #793 detector on the same file — this is a second, independent detector now also seeing the file). `pnpm corpus-drift --target boxyhq --install` reproduced 10 counted."
+    },
+    "M8": {
+      "kind": "mutation-score",
+      "mutationScore": 20,
+      "killed": 7,
+      "valid": 35,
+      "tolerance": 1,
+      "coveredScope": [
+        "lib/server-common.ts"
+      ],
+      "measuredOn": "2026-07-17",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#300/#319: MEASURED 2026-07-15 — 20% (7/35 valid mutants) on lib/server-common.ts (its coveredScope), the file boxyhq's one jest unit spec (__tests__/lib/server-common.spec.ts) covers. 2 survived, 26 NoCoverage: the spec exercises generateToken but leaves most of the file's exports untouched. #277 predicted the Playwright specs would block this and they do NOT — the target's jest.config.js already sets testPathIgnorePatterns: ['<rootDir>/tests/e2e'], so jest never loads them; the prediction was never tested against the config. Note this reverses the manifest's 'best-tested target' framing: most test files, LOWEST measured mutation score in the corpus (proposit's thin suite scores 100 on what it covers) — which is exactly why #319 requires coveredScope: one covered file out of a 23k-line tree is not a repo-level 20%. Test-file count was never test quality — which is #263's lesson restated. #432: CI measured 8/35 (22.9%) on PR #431 — re-run 4x on 2026-07-17 (cloning + installing fresh each time, not just re-scoring one report) and got 7/35 three times, 8/35 once. Diffing the two runs' surviving-mutant lists pins it to ONE mutant flip-flopping: lib/server-common.ts:18's MethodExpression on `tokenBytes.toString('hex').slice(0, length)`. generateToken's own spec has a 'random length' test (`Math.round(Math.random() * 10) + 1`, unseeded) — when that length lands EVEN, the mutant's un-sliced hex output happens to already be that length (Math.ceil(length/2) bytes -> length hex chars when length is even), so the assertion can't tell the mutant from the original and it survives; an ODD length always kills it. This is the target's OWN test being flaky by construction, not our wrapper or Stryker — tolerance: 1 absorbs the ±1 wobble instead of picking a point value that fails exactly as often as it passes."
+    },
+    "M8-intent": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "measuredOn": "2026-07-17",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#372 test-intent pass, measured 2026-07-17 at the M8/M8-intent split: a measured zero across this target's jest unit spec and Playwright E2E specs — no assertion-free/tautological/happy-path-only shapes fired."
+    },
+    "M9": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 4,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1262/#1292: RE-MEASURED 2026-07-28 at 0/4 (was 0/3) — the disclosure row only, no detection change. MEASURED by a controlled before/after `detect-static` on the identical pinned clone, one variable (this PR's M9 diff): the before arm at 564bded reprints 0/3. The +1 total is #1262's `M9-RETRY` scope row — a counted not-assessed row disclosing the three uncapped retry/fan-out sub-shapes the new AST detector does not reach, emitted on any target that has route/edge handlers at all. Info, so `counted` is unchanged. Prior note: #964: RE-MEASURED 2026-07-24 (this PR) at 0 counted / 3 total (3 Info not-assessed rows) — the #964 M9 SSR precision fix dropped all 14 prior 'SSR-only API misuse' findings as FALSE POSITIVES. Every one was a browser-global read inside a plain client-only util function in a `.ts` file (lib/common.ts's `copyToClipboard` → navigator.clipboard, lib/theme.ts's `applyTheme` → document/localStorage/window.matchMedia): utilities invoked from event handlers/theme toggles, never a component render body and never on the SSR render path (a component needs JSX, i.e. a `.tsx` module). The App-Router-only classes (accidental dynamic rendering, server-only guard, waterfall) remain ZERO, so the #231 guard this baseline exists for still holds — any non-zero in THOSE is a straight regression. Prior note: Re-measured 2026-07-17: 0->14, ALL of them #381's new 'SSR-only API misuse' class."
+    },
+    "M10": {
+      "kind": "finding-count",
+      "counted": 9,
+      "total": 9,
+      "measuredOn": "2026-07-17",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#299: 95 columns parsed from the cloned prisma/migrations. Re-measured 2026-07-17: 8->9 tables after #461's dictionary widening added Price (Low). Headline is jackson_store: Medium (OPAQUE_ENCRYPTED_STORE, the must-not-miss SAML/SSO secret store also pinned directly in external-corpus.test.ts's classifyColumn assertion), plus Account/Session: High (AUTH_TOKEN) and User: High (NAME?/EMAIL/STORED_PASSWORD). Previously not-run — parseColumns matched unquoted \\w+ identifiers only and this target's Prisma-generated migration.sql double-quotes every one (\"Account\", \"userId\"); #299 extended the parser to read quoted identifiers too."
+    }
+  }
+}

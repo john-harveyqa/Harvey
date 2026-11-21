@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-external-corpus-baselines",
+  "slug": "rallly",
+  "pin": {
+    "repo": "lukevella/rallly",
+    "commit": "a680798c542ec9613f68b7a05a639db8419500d9"
+  },
+  "target": {
+    "license": "AGPL-3.0",
+    "provenance": "ai-assisted",
+    "provenanceNote": "#894: a real maintained product (versioned releases, i18n via Crowdin, CI) that ALSO ships a CLAUDE.md and a .claude/skills tree of tracked symlinks — the capable-dev-with-AI population, same tier as proposit.",
+    "securityVerdict": "NOT ASSESSED — source-tier quality baselines only (#894). No M1 semantic pass, no dynamic tier, no disclosure filed."
+  },
+  "modules": {
+    "M1-boundary": {
+      "kind": "finding-count",
+      "counted": 0,
+      "total": 0,
+      "fpFloor": true,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1459: MEASURED ZERO 2026-07-28 via `pnpm exec tsx src/cli/static-detect.ts <clone>` over the pinned tree — the M9 boundary pass runs and produces no missing-auth / client-owner-id row here. A large real Next App Router monorepo, so the zero is a meaningful floor rather than an artefact of a thin tree. An FP FLOOR, and the point of scoring it: this class is High/Likely, so a widening that lights it up on a clean target fails here instead of shipping."
+    },
+    "M4": {
+      "kind": "finding-count",
+      "counted": 196,
+      "total": 280,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 — 160 counted (83 Medium + 65 Low + 6 Medium/6 Low security-path), 25 Info plus the #365 M4-00 disclosure (11 small clones) for 186. Measured identically before and after `npm install`, so the install step is inert for M4 here as it is for the rest of the corpus. #1404 (2026-07-28) re-confirmed that inertness against the install path itself, not just its presence: 196/280 reproduces byte-identically under BOTH the npm arm and a full `pnpm install`, so the -6 M5-knip move below did not touch M4. #1128: RE-MEASURED 2026-07-26 at 196/280 (was 160/186) — a precision fix from #1095 (PR #1129, merged 2026-07-26): M4 now scores self-file clones and the diverged-clone pass compares same-file pairs too. `pnpm corpus-drift --target rallly --install` reproduced 196 counted."
+    },
+    "M4-diverged": {
+      "kind": "finding-count",
+      "counted": 2,
+      "total": 2,
+      "measuredOn": "2026-07-26",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 — 2 High review-tier families, one of them a 5-function family. Small relative to the 160 exact clones, the same ratio the older targets show. #1128: RE-VERIFIED 2026-07-26 byte-identical at 2/2 despite #1095/PR#1129's same-file-pair widening (that widening rolls into the general M4 module here, not this security-path-only baseline — `pnpm corpus-drift --target rallly --install` reproduced 2 counted, no drift)."
+    },
+    "M5-knip": {
+      "kind": "finding-count",
+      "counted": 147,
+      "total": 148,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1404: RE-MEASURED 2026-07-28 at 147/148 (was 153/154) — DRIFT -6, a PRECISION FIX. PROVEN by controlled before/after on the identical pinned clone with the install path as the only variable: an `npm install --no-audit --no-fund` arm reprints EXACTLY 153/154, the pnpm arm reads 147/148. Mechanism is #1268's pnpm-aware installTargetDeps — reduced scopes fall from 4 of 16 (apps/landing, apps/web, packages/database, packages/ui) to 3 of 16. 8 rows dropped, 2 appeared. Dropped, all of them entry-resolution artifacts of a workspace with no node_modules: a Medium 'Unused security-relevant file: apps/landing/src/i18n/middleware.ts', apps/landing/instrumentation-client.ts, apps/landing/src/proxy.ts, packages/database/prisma/seed.ts, packages/database/prisma/seed/data.ts, packages/ui/vitest.config.mts, and 2 'Unused binary/binaries' rows (apps/docs, packages/screenshots). Appeared: a Medium 'Unlisted import(s) in apps/landing/postcss.config.mjs' and 'Unused dependencies declared in packages/screenshots/package.json'. Command: `pnpm corpus-drift --target rallly --install` (2026-07-28). STILL A PARTIAL and the baseline still says so, but for a DIFFERENT, newly-measured reason: the 3 remaining reduced scopes (apps/web, packages/database, packages/screenshots) now fail knip's config load because the target's own dotenv prints a `[dotenv@17.x]` banner onto stdout that knip then tries to parse as JSON — a stdout-pollution failure, not a missing dependency tree. That is disclosed as the M5-98 Info row and is part of this baseline. Prior notes: #894 MEASURED 2026-07-24 at 67/68 (the same run without deps read 69, recorded so the delta is on the record); #1128 RE-MEASURED 2026-07-26 at 153/154 — a precision fix from #1094/#1080 (commit 4469338, merged 2026-07-25) surfacing knip's six previously-dropped IssueRecords categories, most visibly `unlisted`/`unresolved` given the partial-install shape it then had."
+    },
+    "M5-slop": {
+      "kind": "finding-count",
+      "counted": 137,
+      "total": 191,
+      "measuredOn": "2026-08-20",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1948 HOSTED REPLAY run 32345629796: RE-MEASURED 2026-08-20 at 137/191 (was 113/167), +24 graded rows from newly registered exception-flow/type-escape detectors: 10 ambiguous exception success + 4 empty catch + 6 log-only catch + 2 `as any` + 2 double assertions. Existing M5 categories were unchanged. Prior note: #1532: RE-MEASURED 2026-07-30 at 113/167 (was 123/177) — DRIFT -10, a PRECISION FIX taken against a NARROWED scanner. Same cause and method as proposit's M5-slop note (#370/#1447's `isTestabilitySeam`; #1532's `doesOwnIo` narrows it and RECOVERS 1 finding here, so the pre-fix reading was 112). 11 spared, 1 of them the disclosed `async`-caller-with-no-await boundary (`verifySha256`, apps/web/src/features/api-keys/utils.ts:113 — #1533). The seeded 50-row corpus sample drew 1 row from this target (`isOutdated`, trpc/routers/system.ts:25, a pure version comparison whose caller awaits prisma + a release fetch): graded a genuine seam. Command: `pnpm exec tsx src/cli/static-detect.ts <clone-of-a680798c> --out f.json`. Prior note: #894: MEASURED 2026-07-24 — 20 single-use helpers + 9 else-after-return + 1 single-call wrapper counted alongside the rest; 49 'Decorative emoji in a log call' + 4 narrating comments are the Info tail. The decorative-emoji vein is this target's signature and the thing to watch for precision drift."
+    },
+    "M6-indicator": {
+      "kind": "finding-count",
+      "counted": 24,
+      "total": 24,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 — 24 hand-rolled-shape indicators, the corpus's highest reading after inbox-zero's 51. All Info/non-grading (#267); counted === total by construction."
+    },
+    "M7": {
+      "kind": "finding-count",
+      "counted": 14,
+      "total": 17,
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1353: RE-MEASURED 2026-07-28 at 14/17 (was 12/15) — +2, PURELY ADDITIVE, re-run against a pristine-main control worktree at 11ef7e2 (i.e. AFTER #1461 and #1490, so neither of those is credited here). Command, reproducible: `pnpm exec tsx src/cli/static-detect.ts <clone-of-a680798c> --out f.json`; a pristine-main control worktree at c597012 reprints EXACTLY 12/15 on the identical clone. The two restored rows are packages/utils/src/encryption.ts:23 and :86 (`crypto.pbkdf2Sync`), which #1353 recorded as SILENCED by #1344's reachability gate: resolveImport could not follow the `@rallly/utils` workspace specifier through that package's `exports` wildcard (./* -> ./src/*.ts), so a shared package was unreachable from the app's routes and the generic sync-I/O tier stayed quiet. NOTE for a reader reconciling this against #1306: that issue's four seed/build-script N+1 removals are ALREADY in the 12/15 control — #1490's #1476 dev-tooling gate is a superset of the path exclusion #1306 asked for, so this row shows no subtraction. Prior note: #1475-#1480: RE-MEASURED 2026-07-28 at 12/15 (was 17/20) — a PRECISION FIX from the six false-positive families #1261's FIELD triage measured on this corpus. Command, reproducible: `pnpm exec tsx src/cli/static-detect.ts <clone-of-a680798c> --out f.json`; a pristine-main control worktree at c882eee reprints EXACTLY 17/20 on the identical clone. -5. 4 await-in-loop rows are packages/billing/src/scripts/* and packages/database/prisma/seed.ts (#1476). 1 raw <img> is apps/landing/src/app/api/og-image/route.tsx:35 — an SVG logo inside a Satori OG-image route, carrying the repo's own `biome-ignore ... it's ok to use img here` (#1477). The oversized-image row is re-worded to Unreferenced (#1480), so total falls by 3 and not 5. Prior note: #1261: 17/20 reproduces 2026-07-28. This target was IN the sample frame for the 40-row seeded draw (seed 1261) over the four large targets and drew ZERO rows — 17 of 858 is ~2% of the frame, so an empty draw is expected, not a skip. Its M7 precision is therefore UNMEASURED, not clean. Prior note: #894: MEASURED 2026-07-24 — 9 await-in-loop N+1, 4 raw <img>, 1 nested-loop join, 1 whole-library lodash import, 1 sort-in-JSX, 1 oversized-committed-images roll-up (7 images, 9.3 MB); 3 hook-dep Info. NOTE for the Prisma tier: #761's unindexed-FK check contributes ZERO here — this target's schema.prisma carries no models (see schemaPath above), so the FK check has nothing to read. ghostfolio/documenso/inbox-zero are where that detector is baselined."
+    },
+    "M8": {
+      "kind": "mutation-score",
+      "mutationScore": 53.33,
+      "killed": 16,
+      "valid": 30,
+      "coveredScope": [
+        "src/lib/datetime/utils.ts"
+      ],
+      "measuredOn": "2026-07-28",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1268: MEASURED 2026-07-28 — the pnpm-aware install closes this target's #894 not-run reason directly: `pnpm install` (not npm) at the clone root resolves apps/web/node_modules in full (verified: the app's own 7-case vitest spec for src/lib/datetime/utils.ts runs clean). Unlike inbox-zero, no enableGlobalVirtualStore complication here — the pnpm-aware install alone was sufficient. A real Stryker run against src/lib/datetime/utils.ts (normalizeTimeZone/getCalendarDate/etc — pure timezone logic, no network/DB) scored 53.33% (16 killed + 0 timeout = 16 detected / 30 valid mutants; 4 Survived, 10 NoCoverage, 0 CompileError/RuntimeError/Ignored) — reproduced byte-identically across 2 consecutive runs, so no tolerance earned or applied (#432's precedent). NOT a whole-repo or whole-app claim (coveredScope is ONE file); `pnpm corpus-drift --target rallly --install --m8` reproduces it."
+    },
+    "M8-intent": {
+      "kind": "finding-count",
+      "counted": 8,
+      "total": 8,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 — 4 'Call-count-only test' (Low), 2 'Asserts response shape, not business values' (Medium), 2 '`vi.hoisted` factory references non-hoisted binding' (Medium)."
+    },
+    "M9": {
+      "kind": "finding-count",
+      "counted": 2,
+      "total": 7,
+      "measuredOn": "2026-07-31",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#1502: RE-MEASURED 2026-07-31 at 2/7 (was 5/10) — DRIFT -3, a PRECISION FIX, and the CORPUS-WIDE re-measurement #1502's own criterion 4 (which names only carbon and tanstack-com) did not reach. The three cleared rows are apps/web/src/features/calendars/client.tsx:19, :23 and :28, all `M9 — SSR-only API misuse`, all three `window.location.*` reads inside the single exported arrow `connectToCalendar`. READ AGAINST SOURCE, not inferred from the count: that helper's ONLY caller anywhere in the tree is app/[locale]/(space)/settings/calendars/components/connect-calendar-dropdown.tsx (imported at :13, called at :27 and :40), and BOTH call sites sit inside `onClick={() => …}` handlers on `DropdownMenuItem` — browser-only event callbacks, never invoked during a render pass. `\"use client\"` on the defining module is NOT what clears them (a client component is still server-rendered on first request); what clears them is that #1502's cross-file call-site resolution can now see that no call site is on a render path. All three are genuine false positives. NOT a regression: the fail-safe half is intact — a helper whose callers cannot be resolved stays flagged, which is what `M9C-SSRXFILE-POS` scores. CONTROLLED before/after on the identical pinned clone (a680798c), one variable (this PR's diff): `pnpm exec tsx src/cli/static-detect.ts <clone> --out f.json` reads 226 findings / 10 M9 rows / 5 counted on a pristine-main arm at 1cb4a32 and 223 / 7 / 2 here, with an exact location-level diff of 3 only-before and ZERO only-after — nothing moved anywhere else, in any module. BLAST RADIUS re-measured across ALL 17 pinned targets rather than assumed from the two named in the issue: the sharded corpus-drift run on this PR head scored 1 + 8 + 8 = 17 targets and every other baseline on every other target matched (carbon M9 104 and M1-boundary 6; tanstack-com M9 4 and M1-boundary 0; proposit 10, subscription-payments 2, boxyhq 0, launch-mvp 0, saas-lite 6, cravab 9, flori-web 19, multi-tenant-starter 2, mvp-boilerplate 1). rallly is the only baseline the mechanism moves corpus-wide. Prior note retained below. PRIOR: #1460/#1461/#1462: RE-MEASURED 2026-07-28 at 5/10 (was 12/17) — DRIFT -7, every one in the #1460 SSR helper family, all 7 in packages/ui/src/event-calendar/event-calendar-dnd.tsx (module-level pointer-gesture helpers reached only from listener callbacks). event-calendar-dnd.tsx:86 REMAINS, which is the scope control on the same file. This target also exercised two defects #1461's alias fix EXPOSED rather than caused, both fixed in this PR and neither visible in the final number: a type-only `import type { AppRouter }` in the 'use client' tRPC provider made the whole server router tree read as client-reachable (3 spurious `Missing server-only guard` Highs), and the reachability walk crossed `\"use server\"` boundaries (the remaining 2). Net M9 `Missing server-only guard` here is 0 before and after. MEASURED via `pnpm exec tsx src/cli/static-detect.ts <clone>` on the identical pinned clone, pre- and post-change arms. Prior note retained below. PRIOR: #1262/#1292: RE-MEASURED 2026-07-28 at 12/17 (was 12/15) — +2 total, NEITHER of them a detection change. MEASURED by a controlled before/after `detect-static` on the identical pinned clone, one variable (this PR's M9 diff): the before arm at 564bded reprints 12/16. Read the arithmetic carefully: the before arm on this PR's base commit already reads 12/16, not the 12/15 recorded here — a PRE-EXISTING undisclosed drift of +1 Info that this PR did not cause and is correcting in passing. Its cause is #1051's `M9 — Cross-user cache bleed — not assessed` row, which joined the three #903 not-assessed rows on this non-Supabase target and was never folded into this baseline. The +1 total is #1262's `M9-RETRY` scope row — a counted not-assessed row disclosing the three uncapped retry/fan-out sub-shapes the new AST detector does not reach, emitted on any target that has route/edge handlers at all. Info, so `counted` is unchanged. Prior note: #964: RE-MEASURED 2026-07-24 (this PR) at 12 counted / 15 total (3 Info not-assessed rows) — the #964 M9 SSR precision fix dropped 2 'SSR-only API misuse' FPs: a `document.createElement` read in the non-component `.ts` util apps/web/src/lib/image-processing.ts and a `navigator.userAgent` read in the non-component `.ts` hook packages/ui/src/hooks/use-platform.ts. Residual 12: 11 SSR-only + 1 accidental dynamic rendering (cookies() read). Prior note: #894: MEASURED 2026-07-24 — 13 SSR-only API misuse (11 window, 1 document, 1 navigator) + 1 'cookies() read in a page'."
+    },
+    "M10": {
+      "kind": "finding-count",
+      "counted": 22,
+      "total": 22,
+      "measuredOn": "2026-07-24",
+      "toolchain": {
+        "notRecorded": "no-stability-record"
+      },
+      "note": "#894: MEASURED 2026-07-24 via m10FindingsFromSchema over the cloned packages/database/prisma/migrations (137 SQL migrations). 22 PII-bearing tables, headline `accounts` Critical and `Account`/`license_validations` High. Deliberately NOT scored off schema.prisma: this target uses Prisma's prismaSchemaFolder split, so its schema.prisma declares no models and classifies zero columns — measured, not assumed."
+    }
+  }
+}
