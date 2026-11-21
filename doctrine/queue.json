@@ -2169,5 +2169,21 @@
     "approvedAt": "2026-11-19",
     "appliedAt": "2026-11-19",
     "appliedHash": "fc7d0a1c50bc56f333b3430b074a9d2425fc8c208e1ec2eea10b4979f7c93e32"
+  },
+  {
+    "id": "DD-0139",
+    "file": "CLAUDE.md",
+    "anchor": "`tools/harvey-tsx src/cli/heavy-shard.ts --shard N --of 3`",
+    "recommended": "`tools/harvey-tsx src/cli/heavy-shard.ts --shard N --of 4`",
+    "claim": "W7 (CLAUDE.md line 134): the sentence tells the reader to run the heavy tests as shard N of 3, but they run as four shards since merge request !271 (GitLab #2014).",
+    "provenance": "MEASURED 2026-11-20 — git grep -n SHARD -- .gitlab-ci.yml at 5bc20e71e: line 317 lists shards 1 to 4 and line 322 runs ci/gitlab/run-heavy-shard.sh \"$SHARD\" 4. Operator approved the exact replacement on 2026-11-20 (\"1-5 yes and start 2070\", item 4); record at ~/.cache/claude-raw-logs/Harvey/2026-11-20-2061-wording-approved.md.",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-20",
+    "status": "applied",
+    "approvedWording": "`tools/harvey-tsx src/cli/heavy-shard.ts --shard N --of 4`",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-20",
+    "appliedAt": "2026-11-20",
+    "appliedHash": "214884d6bcedb6cbc78ff79e38c04e6cc109e60858e48ec9f1f1d7bb73c42f0c"
   }
 ]
