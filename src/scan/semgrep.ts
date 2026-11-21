@@ -637,11 +637,13 @@ const NON_SHIPPING_PATH_TRAVERSAL_SUFFIX =
   "If this code is imported by a shipping module or exposed by a route, treat it at the rule's own severity.";
 const NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX =
   " Reported at Low (GitLab #1715, GitLab #1844): this file is test, seed or dev-tooling code that does not ship in the " +
-  "deployed application. It starts no server, mounts no route, exports no serverless handler, and no shipping module " +
-  "of the scan imports it, so the path reaches the sink from whoever runs the tool, not from a request. The import graph " +
-  "follows `import` statements only: a `require` call, a dynamic `import()`, a re-export (`export ... from`) or a loader " +
-  "alias the scan could not resolve is not seen, so if a shipping module loads this code that way, treat it at the rule's " +
-  "own severity.";
+  "deployed application. The scan found no server start, no route registration and no serverless handler export that it " +
+  "recognises in this file, and no shipping module of the scan imports it, so it reads the path as reaching the sink from " +
+  "whoever runs the tool, not from a request. The recognisers are narrow: a route registered with a named-function handler " +
+  "or a route-options object, or a wrapped or destructured serverless handler, is not recognised. The import graph follows " +
+  "`import` statements only: a `require` call, a dynamic `import()`, a re-export (`export ... from`) or a loader alias the " +
+  "scan could not resolve is not seen. If this file takes requests in a shape the scan does not recognise, or a shipping " +
+  "module loads it in a way the graph does not follow, treat it at the rule's own severity.";
 
 /** A file that takes requests by code: under a code-mounted handler tree, registering a route, or exporting a serverless handler. */
 function isCodeMountedEntry(path: string, text: string | undefined): boolean {

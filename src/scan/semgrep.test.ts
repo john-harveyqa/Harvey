@@ -820,6 +820,10 @@ describe("parseSemgrepFindings", () => {
     expect(tool?.severity).toBe("Low");
     expect(tool?.impact).toContain("Reported at Low (GitLab #1715, GitLab #1844)");
     expect(tool?.impact).toContain("no shipping module of the scan imports it");
+    // MR !287 round 3 (287-R2-2): the text says what the scan looked for, never that the file mounts no route.
+    expect(tool?.impact).toContain("no route registration and no serverless handler export that it recognises in this file");
+    expect(tool?.impact).toContain("treat it at the rule's own severity");
+    expect(tool?.impact).not.toMatch(/mounts no route|exports no serverless handler/);
     // Without the graph the old wording stays, which does not claim the imports were read.
     expect(withoutGraph.map((f) => f.severity)).toEqual(["Low", "Low"]);
     expect(withoutGraph[1]?.impact).not.toContain("no shipping module of the scan imports it");
