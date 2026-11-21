@@ -228,7 +228,7 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     kind: "negative",
     cls: "Content-Security-Policy that adds 'unsafe-eval' only when NODE_ENV is development",
     location: "src/owasp-nextjs/config/csp-unsafe-eval-dev-only.config.js",
-    note: "Sheet, 'Choose a CSP compatible with the rendering model': the development gate the sheet asks for. The directive is pushed onto a `scriptSrc` array only under NODE_ENV === 'development' and joined into the policy, so the production value has none. MEASURED 2026-11-10: silent. The ternary-inside-a-template-literal spelling of the same gate (the Next.js CSP guide's own) is reported by harvey-csp-unsafe-inline, a false positive tracked in GitLab #1890 and deliberately not scored as a row here, because a negative that expects a finding hides the defect.",
+    note: "Sheet, 'Choose a CSP compatible with the rendering model': the development gate the sheet asks for. The directive is pushed onto a `scriptSrc` array only under NODE_ENV === 'development' and joined into the policy, so the production value has none. MEASURED 2026-11-10: silent. The ternary-inside-a-template-literal spelling of the same gate (the Next.js CSP guide's own) was reported by harvey-csp-unsafe-inline, a false positive fixed in GitLab #1890 and pinned by the b5 row N-CSP-UNSAFE-EVAL-DEV-TERNARY.",
   },
 
   // ---------------------------------------------------------------------------------------------

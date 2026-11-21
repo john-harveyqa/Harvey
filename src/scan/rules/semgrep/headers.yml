@@ -609,6 +609,10 @@ rules:
   # CSP present but weakened with 'unsafe-inline'/'unsafe-eval' in script-src — defeats the
   # policy's main XSS mitigation (inline/eval'd script runs regardless of the policy). Review —
   # some apps genuinely need unsafe-inline for a third-party widget and accept the trade-off.
+  # GitLab #1890: the directive must be reachable in production. Text inside the development branch of a
+  # NODE_ENV ternary (`${isDev ? " 'unsafe-eval'" : ""}`, the Next.js CSP guide's spelling) is not read:
+  # symbolic propagation lets the condition be a single-assignment binding of the comparison. Text anywhere
+  # else, in either branch of any other ternary, or in the production branch of a NODE_ENV ternary still fires.
   - id: harvey-csp-unsafe-inline
     languages: [javascript, typescript]
     severity: WARNING
@@ -622,11 +626,40 @@ rules:
       Content-Security-Policy's script-src allows 'unsafe-inline' or 'unsafe-eval', which
       defeats CSP's main XSS mitigation (inline/eval'd script executes regardless of the
       policy). Use nonces/hashes for inline scripts instead.
+      SCOPE OF THIS CHECK: a directive that appears only in the development branch of a
+      process.env.NODE_ENV comparison (written inline or held in a constant) is not reported,
+      because a production build never emits it.
+    options:
+      symbolic_propagation: true
     patterns:
       - pattern: '{ key: "Content-Security-Policy", value: $V }'
       - metavariable-regex:
           metavariable: $V
           regex: (?is).*script-src.*unsafe-(inline|eval).*
+      - metavariable-pattern:
+          metavariable: $V
+          pattern-either:
+            - patterns:
+                - pattern-regex: unsafe-(inline|eval)
+                - pattern-not-inside: "$C ? $A : $B"
+            - patterns:
+                - pattern: "$C ? $A : $B"
+                - metavariable-regex:
+                    metavariable: $A
+                    regex: (?is).*unsafe-(inline|eval).*
+                - pattern-not: 'process.env.NODE_ENV === "development" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV == "development" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV !== "production" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV != "production" ? $A : $B'
+            - patterns:
+                - pattern: "$C ? $A : $B"
+                - metavariable-regex:
+                    metavariable: $B
+                    regex: (?is).*unsafe-(inline|eval).*
+                - pattern-not: 'process.env.NODE_ENV === "production" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV == "production" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV !== "development" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV != "development" ? $A : $B'
 
   # Missing Strict-Transport-Security on a next.config.js headers() route. Review — HSTS can
   # legitimately be set at the CDN/hosting layer this repo scan can't see (same caveat as CSP).

@@ -712,6 +712,7 @@ three files `checkMissingCsp` scans.
 | P-COOKIE-INSECURE | `pages/api/session.js:6` | Semgrep `harvey-cookie-insecure` (`Set-Cookie` value with zero semicolons — no attributes) | high |
 | P-COOKIE-EXPRESS-INSECURE | `pages/api/cookie-express.js:7` | Semgrep `harvey-cookie-insecure-express` (`res.cookie(name, val, { maxAge })` — options omit HttpOnly/Secure/SameSite) (#988) | high |
 | P-CSP-UNSAFE-INLINE | `lib/security-headers.js:9` | Semgrep `harvey-csp-unsafe-inline` (CSP header object; `metavariable-regex` requires `script-src`+`unsafe-inline`/`unsafe-eval`) | review |
+| P-CSP-UNSAFE-INLINE-PROD-BRANCH | `lib/csp-prod-branch-gated.js:9` | Semgrep `harvey-csp-unsafe-inline` (`unsafe-inline` in the production branch of a `NODE_ENV === "production"` ternary; mustCatch soundness row for the GitLab #1890 development-branch exclusion) | review |
 | P-NO-HSTS | `next.config.js:13` | Semgrep `harvey-missing-hsts` (`{source, headers}` route object missing a `Strict-Transport-Security` element) | review |
 | P-NO-FRAME-OPTIONS | `next.config.js:13` | Semgrep `harvey-missing-frame-options` (same route object, missing `X-Frame-Options`) | review |
 | P-NO-NOSNIFF | `next.config.js:13` | Semgrep `harvey-missing-nosniff` (same route object, missing `X-Content-Type-Options`) | review |
@@ -728,6 +729,7 @@ three files `checkMissingCsp` scans.
 | N-COOKIE-SECURE | `pages/api/session-secure.js` | `Set-Cookie` value carries `HttpOnly; Secure; SameSite=Strict` (three semicolons) — `harvey-cookie-insecure` requires zero. |
 | N-COOKIE-EXPRESS-SECURE | `pages/api/cookie-express-safe.js` | `res.cookie(name, val, { httpOnly: true, secure: true, sameSite: 'strict', … })` — `harvey-cookie-insecure-express`'s `pattern-not` excludes the fully-hardened form — cleared (#988). |
 | N-CSP-PRESENT | `lib/security-headers.js` | `script-src 'self'` only, no `unsafe-inline`/`unsafe-eval` — `harvey-csp-unsafe-inline`'s `metavariable-regex` doesn't match. |
+| N-CSP-UNSAFE-EVAL-DEV-TERNARY | `lib/csp-dev-gated.js` | `${isDev ? " 'unsafe-eval'" : ""}` with `const isDev = process.env.NODE_ENV === "development"`: the directive is only in the development branch, which `harvey-csp-unsafe-inline` does not read (GitLab #1890). |
 | N-HEADERS-VERCEL | `next.config.js` | a second `headers()` route sets HSTS + X-Frame-Options + nosniff together (modeled here rather than `vercel.json` so it's in the same Semgrep-scanned surface as the positives, avoiding a JSON-vs-JS language gap) — none of the three missing-header rules match it. |
 | N-CSRF-ORIGIN-CHECKED | `app/actions.ts` | `updateAccountName()` checks `headers().get("origin")` against an allowlisted `APP_ORIGIN` before mutating — `harvey-csrf-missing`'s `pattern-not-inside` excludes it. |
 | N-ERROR-GENERIC | `pages/api/orders-safe.js` | `res.status(500).json({ error: "Server error" })` — a literal string, not `.stack`/`.message` access or the raw `error` identifier; clears both `harvey-verbose-error` and `harvey-db-error-disclosure`. |
