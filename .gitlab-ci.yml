@@ -107,8 +107,9 @@ default:
 
 # GitLab #1809: the jobs that source ci/gitlab/install-mechanical-binaries.sh keep the three release
 # assets it downloads (trufflehog, osv-scanner, gitleaks) in .harvey-tools/downloads/, so a healthy run
-# does not depend on github.com. The key is the hash of the two files that hold every pinned version,
-# URL and SHA-256, so a version bump starts a new cache and the old one is never read. A job-level cache
+# does not depend on github.com. GitLab computes the key from the commits that last changed the two files
+# that hold every pinned version, URL and SHA-256 (not from their contents), so a commit that changes either
+# starts a new cache and the old one is never read. A job-level cache
 # replaces the default one, so the pnpm store is listed again here exactly as the default has it. The
 # script trusts a cached file only when its SHA-256 matches its pin, and downloads it again (retried)
 # when it does not, so a missing, truncated or tampered cache costs one download and never a failure.
