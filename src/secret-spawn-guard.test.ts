@@ -168,8 +168,8 @@ function containingSymbol(node: ts.Node, source: ts.SourceFile, includeSelf = fa
   return names.join(".") || "<module>";
 }
 
-function scanSource(path: string, text: string): { calls: SpawnCall[]; errors: string[] } {
-  const { source, checker, syntaxErrors } = parsedSource(path, text);
+function scanSource(path: string, text: string, parsed = parsedSource(path, text)): { calls: SpawnCall[]; errors: string[] } {
+  const { source, checker, syntaxErrors } = parsed;
   const memo = new Map<ts.Symbol, BoundValue | undefined>();
   const active = new Set<ts.Symbol>();
   const calls: SpawnCall[] = [];
@@ -392,20 +392,71 @@ function scanSource(path: string, text: string): { calls: SpawnCall[]; errors: s
 // named const, its text is scanned as its own source, and its calls stay out of the host count.
 const CHILD_LOADER = /\b(?:require|import|getBuiltinModule)\s*\(\s*(['"`])(?:node:)?child_process\1\s*\)/;
 
-function embeddedTemplates(path: string, text: string): { templates: EmbeddedTemplate[]; errors: string[] } {
-  // The loader pattern is tested on a literal's verbatim text, which is a substring of the file, so a
-  // file whose whole text lacks the pattern has no template. This skips a second full parse and
-  // type-checker build for nearly every production file (GitLab #1672).
-  if (!CHILD_LOADER.test(text)) return { templates: [], errors: [] };
-  const { source } = parsedSource(path, text);
+// GitLab #1783: the text a JavaScript string or program reads once its escapes are cooked: \xHH, \uHHHH, \u{H...}, a
+// backslash before a line break (removed), and any other backslash pair (its second character). A program shipped as
+// a string can spell child_process, or require, with escapes inside its own string literals and identifiers.
+function cookedEscapes(text: string): string {
+  return text.replace(/\\(?:x([0-9A-Fa-f]{2})|u([0-9A-Fa-f]{4})|u\{([0-9A-Fa-f]{1,6})\}|(\r\n|[\n\r\u2028\u2029])|([\s\S]))/g, (whole, hex?: string, unit?: string, point?: string, lineBreak?: string, other?: string) => {
+    if (lineBreak !== undefined) return "";
+    if (other !== undefined) return other;
+    const code = parseInt(hex ?? unit ?? point!, 16);
+    return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+const loadsChildProcess = (text: string): boolean => CHILD_LOADER.test(text) || CHILD_LOADER.test(cookedEscapes(text));
+
+// A string-like construction whose value is not fully static (a substitution, a name, a call in a `+` chain) is
+// disclosed when its static parts, cooked, could form part of a loader: a loader call whose argument starts with a
+// quote or a part that is not static (NUL), or a piece of the module name. Prose such as `import(...)` or
+// `import(s)` is neither.
+const LOADER_PART = /\b(?:require|import|getBuiltinModule)\s*\(\s*(?:['"`]|\0)|child_|_process\b|['"`](?:node:)?child\b/;
+
+function embeddedTemplates(path: string, text: string, source = parsedSource(path, text).source): { templates: EmbeddedTemplate[]; errors: string[] } {
+  // Every file is walked: the source text is not a sound filter once a loader string can be escaped or built up
+  // (GitLab #1783), and the walk reuses the parse the call census already made (GitLab #1672).
   const templates: EmbeddedTemplate[] = [];
   const errors: string[] = [];
   const at = (node: ts.Node): string => `${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`;
+  const stringRaw = (node: ts.Node): node is ts.TaggedTemplateExpression => ts.isTaggedTemplateExpression(node) && printed(source, node.tag) === "String.raw";
+  const plus = (node: ts.Node): node is ts.BinaryExpression => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
+  // The value a construction holds: a literal's cooked text, a String.raw template's raw text, and a `+` chain of those.
+  function staticValue(node: ts.Expression): string | undefined {
+    if (ts.isParenthesizedExpression(node)) return staticValue(node.expression);
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+    if (stringRaw(node) && ts.isNoSubstitutionTemplateLiteral(node.template)) return node.template.rawText ?? node.template.text;
+    if (!plus(node)) return undefined;
+    const left = staticValue(node.left);
+    const right = left === undefined ? undefined : staticValue(node.right);
+    return right === undefined ? undefined : left! + right;
+  }
+  // Its static text with each part that is not static as a NUL, so the parts on either side stay apart.
+  function staticParts(node: ts.Expression): string {
+    if (ts.isParenthesizedExpression(node)) return staticParts(node.expression);
+    const value = staticValue(node);
+    if (value !== undefined) return value;
+    if (plus(node)) return staticParts(node.left) + staticParts(node.right);
+    const template = ts.isTemplateExpression(node) ? node : stringRaw(node) && ts.isTemplateExpression(node.template) ? node.template : undefined;
+    if (!template) return "\0";
+    const raw = template !== node;
+    const piece = (literal: ts.TemplateLiteralLikeNode): string => (raw ? literal.rawText ?? literal.text : literal.text);
+    return piece(template.head) + template.templateSpans.map((span) => `\0${piece(span.literal)}`).join("");
+  }
   function visit(node: ts.Node): void {
     let program: string | undefined;
     let unsupported: string | undefined;
     let literal: ts.Node | undefined;
-    if (ts.isTaggedTemplateExpression(node)) {
+    if (plus(node) && !plus(node.parent) && !(ts.isParenthesizedExpression(node.parent) && plus(node.parent.parent))) {
+      program = staticValue(node);
+      if (program === undefined) {
+        if (LOADER_PART.test(cookedEscapes(staticParts(node)))) {
+          errors.push(`${at(node)}: Unresolvable embedded launcher construction (a + chain with a part that is not a fixed string); make it one fixed String.raw or string literal so its digest can be bound`);
+          return;
+        }
+        ts.forEachChild(node, visit);
+        return;
+      }
+      literal = node;
+    } else if (ts.isTaggedTemplateExpression(node)) {
       literal = node;
       if (!ts.isNoSubstitutionTemplateLiteral(node.template)) unsupported = "tagged template with substitutions";
       else if (printed(source, node.tag) !== "String.raw") unsupported = `template tagged ${printed(source, node.tag)}`;
@@ -413,7 +464,15 @@ function embeddedTemplates(path: string, text: string): { templates: EmbeddedTem
     } else if (ts.isTemplateExpression(node)) { literal = node; unsupported = "template with substitutions"; }
     else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) { literal = node; program = node.text; }
     if (!literal) { ts.forEachChild(node, visit); return; }
-    if (!CHILD_LOADER.test(literal.getText(source))) return;
+    // The source text as before, and the value the construction holds; a construction with substitutions is read by
+    // its static parts.
+    const loader = loadsChildProcess(literal.getText(source)) || (program !== undefined && loadsChildProcess(program));
+    const partial = program === undefined && unsupported !== undefined && LOADER_PART.test(cookedEscapes(staticParts(literal as ts.Expression)));
+    if (!loader && !partial) {
+      if (program === undefined) ts.forEachChild(node, visit);
+      return;
+    }
+    if (!loader) { errors.push(`${at(literal)}: Unresolvable embedded launcher construction (${unsupported}); make it one fixed String.raw or string literal so its digest can be bound`); return; }
     const declaration = literal.parent;
     const named = ts.isVariableDeclaration(declaration) && declaration.initializer === literal && ts.isIdentifier(declaration.name) && (declaration.parent.flags & ts.NodeFlags.Const) !== 0 && containingSymbol(declaration, source) === "<module>";
     if (unsupported || program === undefined) { errors.push(`${at(literal)}: Unsupported embedded launcher template form (${unsupported}); make it one fixed String.raw or string literal so its digest can be bound`); return; }
@@ -433,10 +492,11 @@ function discoverSources(sources: Record<string, string>): SpawnCensus {
   const census: SpawnCensus = { files: [], calls: [], templates: [], errors: [] };
   for (const [path, text] of Object.entries(sources).sort(([a], [b]) => a.localeCompare(b))) {
     census.files.push({ path, sourceSha256: sha256(text) });
-    const result = scanSource(path, text);
+    const parsed = parsedSource(path, text);
+    const result = scanSource(path, text, parsed);
     census.calls.push(...result.calls);
     census.errors.push(...result.errors);
-    const embedded = embeddedTemplates(path, text);
+    const embedded = embeddedTemplates(path, text, parsed.source);
     census.templates.push(...embedded.templates);
     census.errors.push(...embedded.errors);
   }
@@ -1119,6 +1179,52 @@ describe("embedded launcher templates (GitLab #1360)", () => {
     ["a template whose launcher discovery cannot resolve", 'const OWNED = "const c=require(\'child_process\');";', "loads child_process but discovery resolved no launcher call"],
   ])("gives actionable unresolved disclosure for %s", (_label, text, message) => {
     expect(discoverSources({ "src/owned.ts": text }).errors.join("\n")).toContain(message);
+  });
+
+  const BS = String.fromCharCode(92);
+  const U = `${BS}u`;
+  // GitLab #1783: the census read a literal's source text, so a launcher whose loader string is escaped or built up
+  // was missed. Each shape is the acceptance verifier's probe of MR !177, or its kin; every one is either found as a
+  // template (its calls discovered) or disclosed by name, never silently passed.
+  it.each([
+    ["a \\x escape in a string literal", String.raw`export const T = "require('child\x5fprocess').execSync('id')";`],
+    // `U` keeps the backslash-u escapes below out of this file's own text, where an editor or tool could cook them.
+    ["a \\u escape in a template literal", "export const T = `require(\"child" + U + "005fprocess\").execSync(\"id\")`;"],
+    ["a \\u{} escape in a string literal", String.raw`export const T = "require('child\u{5f}process').execSync('id')";`],
+    ["an identity escape in a string literal", String.raw`export const T = "require('child\_process').execSync('id')";`],
+    ["a line continuation in a string literal", "export const T = \"require('child_\\\nprocess').execSync('id')\";"],
+    ["String.raw holding a \\u escape the program reads", "export const T = String.raw`require(\"child" + U + "005fprocess\").execSync(\"id\")`;"],
+    ["String.raw holding an escaped require", "export const T = String.raw`requ" + U + "0069re(\"child_process\").execSync(\"id\")`;"],
+    ["String.raw holding an identity escape the program reads", "export const T = String.raw`require(\"child" + BS + "_process\").execSync(\"id\")`;"],
+    ["String.raw holding a line continuation the program reads", "export const T = String.raw`require(\"child_" + BS + "\nprocess\").execSync(\"id\")`;"],
+    ["a concatenation of string literals", `export const T = "require('child_" + "process').execSync('id')";`],
+    ["a concatenation across a template and String.raw", "export const T = `require('child_` + String.raw`process').execSync('id')`;"],
+    ["a parenthesized concatenation", `export const T = ("require('chi" + ("ld_pro" + "cess')")) + ".execSync('id')";`],
+  ])("finds a launcher hidden by %s (GitLab #1783)", (_label, text) => {
+    const found = discoverSources({ "src/x.ts": text });
+    expect(found.errors).toEqual([]);
+    expect(found.templates.map((template) => template.templateKey)).toEqual(["src/x.ts#template:T"]);
+    expect(found.templates[0]!.calls.map((call) => call.primitive)).toEqual(["execSync"]);
+  });
+
+  it.each([
+    ["a concatenation with a name in it", "const mod = 'process'; export const T = \"require('child_\" + mod + \"').execSync('id')\";"],
+    ["a template whose substitution completes the module name", "const mod = 'process'; export const T = `require('child_${mod}').execSync('id')`;"],
+    ["a template whose substitution is the whole module name", "export const T = (mod) => `require(\"${mod}\").execSync('id')`;"],
+    ["String.raw with a substitution", "const mod = 'child_process'; export const T = String.raw`require(\"${mod}\")`;"],
+  ])("discloses %s by name instead of passing it (GitLab #1783)", (_label, text) => {
+    const found = discoverSources({ "src/x.ts": text });
+    expect(found.errors.join("\n")).toMatch(/^src\/x\.ts:1: (?:Unresolvable embedded launcher construction|Unsupported embedded launcher template form)/m);
+  });
+
+  it.each([
+    ["a concatenation that loads nothing", `export const T = "chi" + "ld";`],
+    ["prose naming a child process", "export const T = `the ${tool} child process exited`;"],
+    ["prose naming a dynamic import", "export const T = `load ${lib} with \\`React.lazy(() => import(...))\\``;"],
+    ["prose naming unlisted imports", "export const T = `Unlisted import(s) in ${file}`;"],
+    ["arithmetic", "export const T = 1 + 2 + n;"],
+  ])("passes %s (GitLab #1783)", (_label, text) => {
+    expect(discoverSources({ "src/x.ts": text })).toMatchObject({ templates: [], errors: [] });
   });
 
   it("binds the real OBSERVER: the issue's exact in-memory mutation fails the production gate", () => {
