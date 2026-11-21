@@ -172,6 +172,63 @@ describe("credentialSecretsFromUrl", () => {
   });
 });
 
+// GitLab #1853: the userinfo rule read too much as userinfo. Each row fails with its guard removed.
+describe("redactSecrets: URL userinfo (GitLab #1853)", () => {
+  it.each([
+    ["an @ in the query is not userinfo: the host stays", "see https://example.com?ref=user@example.com now", "see https://example.com?[REDACTED] now"],
+    ["an @ in the fragment of a non-http URL", "redis://cache.internal#owner@team", "redis://cache.internal#[REDACTED]@team"],
+    ["a port before the query", "amqp://mq.internal:5672?k=a@b", "amqp://mq.internal:5672?[REDACTED]@b"],
+    ["a git user with no password", "clone git+ssh://git@github.com/org/repo.git failed", "clone git+ssh://git@github.com/org/repo.git failed"],
+    ["a registry user with no password", "resolve npm://registry@latest", "resolve npm://registry@latest"],
+    ["a user with no password before a query @", "ssh://deploy@host.example?via=a@b", "ssh://deploy@host.example?[REDACTED]@b"],
+    ["a password: the whole userinfo, as before", "postgres://app:Pw9xq7zz@db.local:5432/app", "postgres://[REDACTED]@db.local:5432/app"],
+    ["a password holding ? and @", "redis://default:pw?9@x7@cache:6379", "redis://[REDACTED]@cache:6379"],
+    ["a password, then an @ in the query: the host stays", "fetch https://u:Pw9xq7zz@host.example?ref=a@b.com", "fetch https://[REDACTED]@host.example?[REDACTED]"],
+    ["a password, then an @ in a non-http query", "postgres://app:Pw9xq7zz@db?opt=a@b/app", "postgres://[REDACTED]@db?[REDACTED]@b/app"],
+    // WHATWG reads `ss` as the host here; a password holding an unencoded @ and a later ? shows that much.
+    ["a password holding an unencoded @ and a later ?", "redis://default:p@ss?w0rd@cache:6379", "redis://[REDACTED]@ss?[REDACTED]@cache:6379"],
+    ["a digit-only password is not a port", "mysql://root:8080@db/app", "mysql://[REDACTED]@db/app"],
+    ["a token used as the user", "https://Zq9wX7vB3nM5kL2p@github.com/o/r.git", "https://[REDACTED]@github.com/o/r.git"],
+    ["a user that is not one word", "npm://user_1@latest", "npm://[REDACTED]@latest"],
+    ["two @ in the userinfo", "ssh://git@x@host/r", "ssh://[REDACTED]@host/r"],
+    ["a scheme inside another URL's userinfo: the word may be its password", "http://u://Secretword@h/x", "http://u://[REDACTED]@h/x"],
+    ["a scheme after a colon", "jdbc:postgresql://app@db/x", "jdbc:postgresql://[REDACTED]@db/x"],
+  ])("%s", (_label, text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  // Main read a long run of scheme characters again from every later letter: 3.5 s for 80,000 letters on main
+  // f89ca6ef1. Across 2,000 to 80,000 characters the time may grow at most as the 1.5th power of the input.
+  const fill = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+  const steadiest = (text: string): number => {
+    let fastest = Infinity;
+    for (let passes = 0, spent = 0; passes < 3 || (passes < 10 && spent < 100); passes++) {
+      const started = performance.now();
+      redactSecrets(text);
+      const took = performance.now() - started;
+      fastest = Math.min(fastest, took);
+      spent += took;
+    }
+    return fastest;
+  };
+  it.each([
+    ["one long run of letters", (n: number) => fill("a", n)],
+    ["letters and digits", (n: number) => fill("a1", n)],
+    ["a scheme then a run with no @", (n: number) => `x://${fill("b", n)}`],
+    ["a scheme at every start", (n: number) => fill(":a://", n)],
+    ["digits before every scheme", (n: number) => fill("1a://b@", n)],
+    ["a query @ at every start", (n: number) => fill("x://h?a@", n)],
+    ["http:// repeated with no query", (n: number) => fill("http://", n)],
+    ["http:// repeated, one ? at the end", (n: number) => `${fill("http://", n)}?`],
+    ["http://? repeated", (n: number) => fill("http://?", n)],
+  ])("grows linearly on a hostile %s input (GitLab #1853)", (_label, make) => {
+    const sizes = [2_000, 20_000, 80_000];
+    const times = sizes.map((n) => Math.max(steadiest(make(n)), 0.05));
+    const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
+    expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 2,000, 20,000 and 80,000 characters`).toBeLessThan(1.5);
+  });
+});
+
 // GitLab #1711: the CLI boundary prints exception text, so redactSecrets must hold every common credential
 // shape with no configured value to help. Each planted secret fails when its pattern is removed.
 describe("redactSecrets: credential shapes with no configured value (GitLab #1711)", () => {
