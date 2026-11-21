@@ -236,7 +236,6 @@ const HAND_PARSED_BASELINE: readonly string[] = [
   "audit-coverage.ts",
   "breadth-sweep.ts",
   "brief-freshness.ts",
-  "capacity-scan.ts",
   "corpus-advisory-freshness.ts",
   "corpus-advisory-observation.ts",
   "corpus-advisory-snapshot.ts",

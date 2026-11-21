@@ -116,15 +116,21 @@ function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-const fetchCapacityTransport: CapacityTransport = async (request) => {
-  const response = await fetch(request.url, {
-    method: request.method,
-    signal: request.signal,
-    redirect: "manual",
-  });
-  await response.body?.cancel();
-  return { status: response.status };
-};
+/** The shipping transport. `headersFor` lets the evidence collectors tag each request with the token a query trace is attributed by (GitLab #1150). */
+export function createFetchCapacityTransport(headersFor: (request: CapacityTransportRequest) => Readonly<Record<string, string>> = () => ({})): CapacityTransport {
+  return async (request) => {
+    const response = await fetch(request.url, {
+      method: request.method,
+      signal: request.signal,
+      redirect: "manual",
+      headers: headersFor(request),
+    });
+    await response.body?.cancel();
+    return { status: response.status };
+  };
+}
+
+const fetchCapacityTransport = createFetchCapacityTransport();
 
 function validateTransportResponse(response: CapacityTransportResponse): number {
   if (!Number.isInteger(response.status) || response.status < 100 || response.status > 599) {
