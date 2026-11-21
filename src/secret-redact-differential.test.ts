@@ -32,13 +32,38 @@ afterAll(() => {
   rmSync(mainDir, { recursive: true, force: true });
 });
 
-type Release = "host before a query @" | "word user with no password";
-// `canary` is the planted value. A release row names the part GitLab #1853 shows (`shown`) and the parts main hid
-// that must stay hidden (`kept`, each at least four characters).
-type Input = { text: string; canary: string; release?: { kind: Release; shown: string; kept: string[] } };
+type Input = { text: string; canary: string };
 
-// Made-up credential values: digits in each, so none is a word, and the @ ? # / : forms a password can hold.
-const SECRETS = ["Zq9wX7vB3nM5kL2p", "Hunt3r-2024_xyz", "Kq7p9ss@w0rdQ7", "Qx7pw9?x9#z7qK", "Wv5Ab1:cd2:ef3", "9f86d081884c7d65"];
+// The only two things this tree may show that main hid, each a predicate over what main read as one URL userinfo
+// (`scheme://<region>@`, main's own pattern, so main's reading decides where a region is). 283-S1-1: a list of shown
+// strings let a password written into the port position (`alerts@corp.com:pw#@smtp`) pass as a "host".
+// - a one-word user with no password: the region, when it holds no ? # : or @ and is one word;
+// - a host WHATWG accepts in front of the region's first ? or #, with any user part in front of it one word: that
+//   host and that user. WHATWG's own parser decides what a host is.
+const ONE_WORD_USER = /^[A-Za-z][A-Za-z._-]{0,31}$/;
+const whatwgHost = (host: string): boolean => host !== "" && !/[@\s/?#\\]/.test(host) && URL.canParse(`http://${host}/`);
+function releasable(text: string): string[] {
+  const released: string[] = [];
+  for (const match of text.matchAll(/([a-z][a-z0-9+.-]*:\/\/)([^\s/]+)@/gi)) {
+    const region = match[2]!;
+    const query = region.search(/[?#]/);
+    if (query < 0) {
+      if (!/[:@]/.test(region) && ONE_WORD_USER.test(region)) released.push(region);
+      continue;
+    }
+    const authority = region.slice(0, query);
+    const at = authority.lastIndexOf("@");
+    const host = authority.slice(at + 1);
+    const user = at < 0 ? undefined : authority.slice(0, at);
+    // The ? or # that ends the authority is shown with it.
+    if (whatwgHost(host) && (user === undefined || ONE_WORD_USER.test(user))) released.push(region.slice(0, query + 1));
+  }
+  return released;
+}
+
+// Made-up credential values: digits in each, so none is a word, and the @ ? # / : forms a password can hold, ending in
+// ? or # too (283-S1-1).
+const SECRETS = ["Zq9wX7vB3nM5kL2p", "Hunt3r-2024_xyz", "Kq7p9ss@w0rdQ7", "Qx7pw9?x9#z7qK", "Wv5Ab1:cd2:ef3", "9f86d081884c7d65", "Hunter2024#", "Zq9!secret?", "Zq9pa#ss7", "Wx7?Yz3mN"];
 const SCHEMES = ["postgres", "redis", "https", "http", "amqp", "git+ssh", "npm", "mongodb+srv", "x1", "1x-y"];
 const HOSTS = ["db.local:5432", "example.com", "h"];
 const TAILS = ["", "/app", "?sslmode=require", "#frag", "/x?y=1", ":8080/x"];
@@ -50,33 +75,26 @@ const WRAPS: [string, string][] = [["", ""], [" ", " "], ['"', '"'], ["(", ")."]
 
 function corpus(): Input[] {
   const rows: Input[] = [];
-  const add = (text: string, canary: string, release?: Input["release"]): void => {
-    for (const [before, after] of WRAPS) rows.push({ text: `${before}${text}${after}`, canary, ...(release ? { release } : {}) });
+  const add = (text: string, canary: string): void => {
+    for (const [before, after] of WRAPS) rows.push({ text: `${before}${text}${after}`, canary });
   };
   for (const secret of SECRETS) {
     for (const scheme of SCHEMES) for (const host of HOSTS) for (const tail of TAILS) {
       for (const user of ["app", "", "git", "Zq9user"]) add(`${scheme}://${user}:${secret}@${host}${tail}`, secret);
-      // A value used as the user: hidden, unless a ? or # in it ends the authority (WHATWG reads what precedes it as
-      // the host); then that host is the release and the rest stays hidden.
-      const query = secret.search(/[?#]/);
-      const asHost = query < 0 ? undefined : { kind: "host before a query @" as const, shown: secret.slice(0, query), kept: [secret.slice(query + 1)] };
-      add(`${scheme}://${secret}@${host}${tail}`, secret, asHost);
-      add(`${scheme}://git@${secret}@${host}${tail}`, secret, asHost && { ...asHost, shown: `git@${asHost.shown}` });
+      add(`${scheme}://${secret}@${host}${tail}`, secret);
+      add(`${scheme}://git@${secret}@${host}${tail}`, secret);
       // A query's or fragment's @: the planted value is in the query, which stays hidden.
       for (const mark of ["?", "#", "?k=", "#k=", ":8080?k=", ":8080#"]) add(`${scheme}://${host}${mark}${secret}@${host}${tail}`, secret);
       add(`${scheme}://user@${host}?k=${secret}@x${tail}`, secret);
       add(`${scheme}://${host}?a=1&t=${secret}`, secret);
-      // The two releases, planted where GitLab #1853 shows them (a value holding @ ? # or : is not a host there).
-      if (!/[@?#:]/.test(secret)) {
-        add(`${scheme}://${secret}?ref=Qz8user@${host}${tail}`, secret, { kind: "host before a query @", shown: secret, kept: ["ref=Qz8user"] });
-        add(`${scheme}://user@${secret}#Qz8a@${host}`, secret, { kind: "host before a query @", shown: `user@${secret}`, kept: ["Qz8a"] });
-      }
-      // A password, then a query's @: the host after the password stays; the password and the query stay hidden.
-      if (!secret.includes("@")) {
-        for (const user of ["app", "", "Zq9user"]) {
-          add(`${scheme}://${user}:${secret}@${host}?k=Qz8v@x${tail}`, secret, { kind: "host before a query @", shown: `@${host}?`, kept: ["k=Qz8v", secret] });
-        }
-      }
+      // Where the releases apply: a value in the host position, the query after it, a password then a query's @.
+      add(`${scheme}://${secret}?ref=Qz8user@${host}${tail}`, secret);
+      add(`${scheme}://user@${secret}#Qz8a@${host}`, secret);
+      for (const user of ["app", "", "Zq9user"]) add(`${scheme}://${user}:${secret}@${host}?k=Qz8v@x${tail}`, secret);
+      // 283-S1-1: an @ in the user part, then `:secret` (an email user, Azure's user@server): the secret sits where a
+      // port would; and a password holding an @ and a later ? or # (the Q4 shape).
+      for (const user of ["alerts@corp.com", "pgadmin@mydemoserver", "me@prod", "u@[::1]"]) add(`${scheme}://${user}:${secret}@${host}${tail}`, secret);
+      add(`${scheme}://default:Zq9@${secret}?x@${host}`, secret);
     }
     for (const word of CREDENTIAL_WORDS) for (const sep of SEPARATORS) add(`${word}${sep}${secret}`, secret);
     add(`Authorization: Bearer ${secret}`, secret);
@@ -87,11 +105,15 @@ function corpus(): Input[] {
   }
   for (const word of ["deploykey", "registry", "lettersonlytokenvalue"]) {
     for (const scheme of SCHEMES) {
-      add(`${scheme}://${word}@example.com/x`, word, { kind: "word user with no password", shown: word, kept: [] });
-      // Not a release: a scheme inside another URL's userinfo or path, where the word may be a password (`//S`).
+      add(`${scheme}://${word}@example.com/x`, word);
+      // A scheme inside another URL's userinfo or path, where the word may be a password (`//S`).
       for (const lead of ["http://u:/", "http://u://", "https://proxy.example/", "jdbc:", "a@", "\\"]) add(`${lead}${scheme}://${word}@example.com/x`, word);
       add(`http://u://${word}?q@example.com`, word);
     }
+  }
+  // 283-S1-1: hosts that are not hosts, in front of a query's @.
+  for (const host of ["Zq9!sec$ret", "a b", "[::1]:Zq9pw", "corp.com:Hunter2024", "x%40y", "h:123456"]) {
+    for (const scheme of ["https", "postgres", "smtp"]) add(`${scheme}://${host}?q=Qz8w@example.com`, host);
   }
   // 283-R1-1: every leading word and separator in front of every credential assignment; a match the redactor declines
   // must not take the assignment after it with it.
@@ -109,32 +131,35 @@ function corpus(): Input[] {
 
 describe("redactSecrets hides everything main hid (GitLab #1848, #1853)", () => {
   const rows = corpus();
+  // A part of a planted value counts: four characters of it that this tree shows and main did not (`app:Qx7pw` shown
+  // before a `?` is a leak even though the whole value is not). A part is released only when it lies inside text a
+  // release predicate allows for that input.
+  const windows = (value: string): string[] => Array.from({ length: value.length - 3 }, (_, i) => value.slice(i, i + 4));
+  const shownParts = (row: Input): { piece: string; released: boolean }[] => {
+    const main = mainRedact(row.text), head = redactSecrets(row.text);
+    const allowed = releasable(row.text);
+    return windows(row.canary).filter((piece) => head.includes(piece) && !main.includes(piece)).map((piece) => ({ piece, released: allowed.some((text) => text.includes(piece)) }));
+  };
 
   it("generates a corpus that main hides and that exercises both releases", () => {
     expect(rows.length).toBeGreaterThan(20_000);
     const hidden = rows.filter((row) => !mainRedact(row.text).includes(row.canary));
     expect(hidden.length / rows.length).toBeGreaterThan(0.85);
-    expect(new Set(rows.flatMap((row) => (row.release ? [row.release.kind] : []))).size).toBe(2);
+    const released = rows.filter((row) => shownParts(row).some((part) => part.released));
+    expect(released.some((row) => /:\/\/[A-Za-z]+@/.test(row.text) && !/[?#]/.test(row.text.split("@")[0]!))).toBe(true);
+    expect(released.some((row) => /[?#]/.test(row.text))).toBe(true);
+    expect(released.length).toBeGreaterThan(500);
   });
 
-  // A part of a planted value counts: four characters of it that this tree shows and main did not (`app:Qx7pw` shown
-  // before a `?` is a leak even though the whole value is not).
-  const windows = (value: string): string[] => Array.from({ length: value.length - 3 }, (_, i) => value.slice(i, i + 4));
-  it("shows no part of a planted value main hid, except in the two releases", () => {
-    const leaked = rows.filter((row) => {
-      const main = mainRedact(row.text), head = redactSecrets(row.text);
-      const guarded = row.release ? row.release.kept : [row.canary];
-      return guarded.some((value) => windows(value).some((piece) => head.includes(piece) && !main.includes(piece)));
-    });
+  it("shows no part of a planted value main hid, except where a release predicate allows it", () => {
+    const leaked = rows.filter((row) => shownParts(row).some((part) => !part.released));
     expect(leaked.length, leaked.slice(0, 10).map((row) => `${JSON.stringify(row.text)} -> ${JSON.stringify(redactSecrets(row.text))}`).join("\n")).toBe(0);
   });
 
-  it("shows the released part of each release row, and main hid it", () => {
-    const releases = rows.filter((candidate) => candidate.release);
-    expect(releases.length).toBeGreaterThan(1_000);
-    for (const row of releases) {
-      expect(mainRedact(row.text), row.text).not.toContain(row.release!.shown);
-      expect(redactSecrets(row.text), row.text).toContain(row.release!.shown);
+  it("keeps hidden what main hid beside a release: the query up to its @, and any password", () => {
+    for (const text of ["https://Zq9wX7vB3nM5kL2p?ref=Qz8user@example.com", "redis://user@Zq9pa#Qz8a@h", "smtp://alerts@corp.com:Hunter2024#@smtp.corp.com:587", "redis://default:Zq9@Spring2024Secret?x@cache"]) {
+      const head = redactSecrets(text);
+      for (const hiddenPart of ["Qz8user", "Qz8a", "Hunter2024", "Spring2024Secret"]) if (text.includes(hiddenPart)) expect(head, text).not.toContain(hiddenPart);
     }
   });
 

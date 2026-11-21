@@ -267,27 +267,28 @@ const URL_USERINFO = /((?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*:\/\/)([^\s/]+)
 // A user part worth keeping readable: a word (`git`, `registry`, `deploy`), not a token used as the user.
 const WORD_USER = /^[A-Za-z][A-Za-z._-]{0,31}$/;
 
-// GitLab #1853: what of `scheme://<region>@` is hidden. A query's or fragment's @ is not userinfo, so the userinfo
-// ends at the last @ before the authority's first ? or #, the host after it stays, and the rest up to the region's
-// last @ is hidden as the query it is. With a password (`user:pw@`, the colon not starting a port before a ? or #) a
-// ? # or @ before its first @ is password, and the first ? or # after that @ ends the authority (the pentest
-// writer's reading, GitLab #2011); the userinfo is hidden whole, user included. A userinfo with no password stays
-// when it is a word, and is hidden otherwise. A scheme right after / : @ or \ may sit inside another URL's userinfo
-// (`http://u://S@h` is user `u` with the password `//S`), so there the whole region is hidden, as on main.
+// A host WHATWG accepts in an authority: a name of letters, digits, dots and dashes, or a bracketed IPv6 literal, with
+// an optional port of up to five digits.
+const WHATWG_HOST = /^(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::\d{0,5})?$/;
+
+// GitLab #1853, 283-S1-1: what of `scheme://<region>@` stays readable. Two things only, each decided by a predicate: a
+// userinfo with no password that is one word (`git@`, `registry@`); and, when the region's first ? or # comes before
+// its last @, the host in front of that ? or # (a query's `?ref=user@example.com` is not userinfo), provided WHATWG
+// accepts it as a host and any user part in front of it is one word, with the query up to the @ still hidden.
+// Everything else is hidden whole, as on main: any userinfo with a password (one holding an @ and a later ? or #
+// included, so no fragment of it prints), an @ in the user part followed by `:secret` (`alerts@corp.com:pw#@smtp`), a
+// "host" that is not a host, and a scheme right after / : @ or \, which may sit inside another URL's userinfo
+// (`http://u://S@h` is user `u` with the password `//S`).
 function redactUserinfo(scheme: string, region: string, before: string): string {
-  if (/[/:@\\]/.test(before)) return `${scheme}[REDACTED]@`;
+  const hidden = `${scheme}[REDACTED]@`;
+  if (/[/:@\\]/.test(before)) return hidden;
   const special = region.search(/[?#@:]/);
-  const password = special >= 0 && region[special] === ":" && !/^\d{1,5}[?#]/.test(region.slice(special + 1));
-  const first = password ? region.indexOf("@", special) : 0;
-  const after = password && first < 0 ? -1 : region.slice(first).search(/[?#]/);
-  const query = after < 0 ? -1 : first + after;
-  // A password userinfo holds its colon, which no word does, so it is always replaced.
-  const user = (part: string): string => (WORD_USER.test(part) ? part : "[REDACTED]");
-  if (query < 0) return `${scheme}${user(region)}@`;
-  const hidden = region.slice(query + 1) ? "[REDACTED]" : "";
+  if (special >= 0 && region[special] === ":" && !/^\d{1,5}[?#]/.test(region.slice(special + 1))) return hidden;
+  const query = region.search(/[?#]/);
+  if (query < 0) return WORD_USER.test(region) ? `${scheme}${region}@` : hidden;
   const at = query === 0 ? -1 : region.lastIndexOf("@", query - 1);
-  const authority = at < 0 ? region.slice(0, query) : `${user(region.slice(0, at))}@${region.slice(at + 1, query)}`;
-  return `${scheme}${authority}${region[query]}${hidden}@`;
+  if (!WHATWG_HOST.test(region.slice(at + 1, query)) || (at >= 0 && !WORD_USER.test(region.slice(0, at)))) return hidden;
+  return `${scheme}${region.slice(0, query)}${region[query]}${region.slice(query + 1) ? "[REDACTED]" : ""}@`;
 }
 
 // The query and fragment of an http(s) URL: within one run of non-space text, from the first http(s):// that is
