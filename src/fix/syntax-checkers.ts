@@ -175,6 +175,13 @@ function runChecker(checker: Checker, file: string, absFile: string, input: Buff
     if (failure.code === "ENOENT") {
       return { status: "unavailable", detail: `${checker.language} checker (${checker.tool}) not installed on the audit host; a file that compiles cannot be confirmed` };
     }
+    // The checker exited 0 before Node finished writing the source to its stdin (EPIPE, status 0): it
+    // did not reject the file, but it did not read all of it either, so nothing was verified. That is
+    // unconfirmed, not "invalid" (which the edition loop would retry and detector-rerun would report as
+    // an unparseable file) and not "ok" (which would call an unread file clean). GitLab #1863.
+    if (failure.code === "EPIPE" && failure.status === 0) {
+      return { status: "unavailable", detail: `${checker.language} checker (${checker.tool}) exited before reading the whole source; a file that compiles cannot be confirmed` };
+    }
     if (typeof failure.status !== "number") {
       return { status: "unavailable", detail: `${checker.language} checker (${checker.tool}) did not complete (${failure.code ?? "killed by a signal or timeout"}); a file that compiles cannot be confirmed` };
     }
