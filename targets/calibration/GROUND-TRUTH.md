@@ -712,6 +712,7 @@ three files `checkMissingCsp` scans.
 | P-COOKIE-INSECURE | `pages/api/session.js:6` | Semgrep `harvey-cookie-insecure` (`Set-Cookie` value with zero semicolons — no attributes) | high |
 | P-COOKIE-EXPRESS-INSECURE | `pages/api/cookie-express.js:7` | Semgrep `harvey-cookie-insecure-express` (`res.cookie(name, val, { maxAge })` — options omit HttpOnly/Secure/SameSite) (#988) | high |
 | P-CSP-UNSAFE-INLINE | `lib/security-headers.js:9` | Semgrep `harvey-csp-unsafe-inline` (CSP header object; `metavariable-regex` requires `script-src`+`unsafe-inline`/`unsafe-eval`) | review |
+| P-CSP-UNSAFE-INLINE-PROD-BRANCH | `lib/csp-prod-branch-gated.js:9` | Semgrep `harvey-csp-unsafe-inline` (`unsafe-inline` in the production branch of a `NODE_ENV === "production"` ternary; mustCatch soundness row for the GitLab #1890 development-branch exclusion) | review |
 | P-NO-HSTS | `next.config.js:13` | Semgrep `harvey-missing-hsts` (`{source, headers}` route object missing a `Strict-Transport-Security` element) | review |
 | P-NO-FRAME-OPTIONS | `next.config.js:13` | Semgrep `harvey-missing-frame-options` (same route object, missing `X-Frame-Options`) | review |
 | P-NO-NOSNIFF | `next.config.js:13` | Semgrep `harvey-missing-nosniff` (same route object, missing `X-Content-Type-Options`) | review |
@@ -728,6 +729,7 @@ three files `checkMissingCsp` scans.
 | N-COOKIE-SECURE | `pages/api/session-secure.js` | `Set-Cookie` value carries `HttpOnly; Secure; SameSite=Strict` (three semicolons) — `harvey-cookie-insecure` requires zero. |
 | N-COOKIE-EXPRESS-SECURE | `pages/api/cookie-express-safe.js` | `res.cookie(name, val, { httpOnly: true, secure: true, sameSite: 'strict', … })` — `harvey-cookie-insecure-express`'s `pattern-not` excludes the fully-hardened form — cleared (#988). |
 | N-CSP-PRESENT | `lib/security-headers.js` | `script-src 'self'` only, no `unsafe-inline`/`unsafe-eval` — `harvey-csp-unsafe-inline`'s `metavariable-regex` doesn't match. |
+| N-CSP-UNSAFE-EVAL-DEV-TERNARY | `lib/csp-dev-gated.js` | `${isDev ? " 'unsafe-eval'" : ""}` with `const isDev = process.env.NODE_ENV === "development"`: the directive is only in the development branch, which `harvey-csp-unsafe-inline` does not read (GitLab #1890). |
 | N-HEADERS-VERCEL | `next.config.js` | a second `headers()` route sets HSTS + X-Frame-Options + nosniff together (modeled here rather than `vercel.json` so it's in the same Semgrep-scanned surface as the positives, avoiding a JSON-vs-JS language gap) — none of the three missing-header rules match it. |
 | N-CSRF-ORIGIN-CHECKED | `app/actions.ts` | `updateAccountName()` checks `headers().get("origin")` against an allowlisted `APP_ORIGIN` before mutating — `harvey-csrf-missing`'s `pattern-not-inside` excludes it. |
 | N-ERROR-GENERIC | `pages/api/orders-safe.js` | `res.status(500).json({ error: "Server error" })` — a literal string, not `.stack`/`.message` access or the raw `error` identifier; clears both `harvey-verbose-error` and `harvey-db-error-disclosure`. |
@@ -1088,6 +1090,11 @@ B9's `P-SIGNED-URL-TOKEN-SRC` (a committed signed-URL token) — different file,
 | P-IMG-REMOTEPATTERNS-WILD | `config-variants/insecure.config.js:16` | Semgrep `harvey-img-remotepatterns-wild` (all-asterisks `hostname` inside a `remotePatterns` element) | high |
 | P-PROD-SOURCEMAPS | `config-variants/insecure.config.js:13` | Semgrep `harvey-prod-sourcemaps` (literal `productionBrowserSourceMaps: true`) | high |
 | P-SERVERACTIONS-ORIGIN-WILD | `config-variants/insecure.config.js:19` | Semgrep `harvey-serveractions-origin-wild` (bare `"*"` in `allowedOrigins`) | high |
+| P-SERVERACTIONS-ORIGIN-WILD-ASSIGNED | `config-variants/server-actions-assigned.config.js:7` | Semgrep `harvey-serveractions-origin-wild` (module object with a bare `"*"` assigned to `serverActions` later in the file; mustCatch soundness row for the GitLab #1900 CORS exclusion) | high |
+| P-SERVERACTIONS-ORIGIN-WILD-SPREAD | `config-variants/server-actions-shapes/spread.config.js:4` | Semgrep `harvey-serveractions-origin-wild` (object spread into `serverActions`; mustCatch, MR !287 287-R1-1) | high |
+| P-SERVERACTIONS-ORIGIN-WILD-MEMBER-ASSIGN | `config-variants/server-actions-shapes/member-assign.config.js:6` | Semgrep `harvey-serveractions-origin-wild` (`nextConfig.experimental.serverActions = {...}`; mustCatch, 287-R1-1) | high |
+| P-SERVERACTIONS-ORIGIN-WILD-SATISFIES | `config-variants/server-actions-shapes/satisfies.config.ts:6` | Semgrep `harvey-serveractions-origin-wild` (`satisfies` constant in next.config.ts; mustCatch, 287-R1-1) | high |
+| P-SERVERACTIONS-ORIGIN-WILD-NAMED-THEN-USED | `config-variants/server-actions-shapes/named-cors-used.config.js:4` | Semgrep `harvey-serveractions-origin-wild` (a cors-named binding used as `serverActions`; mustCatch, 287-R2-1) | high |
 | P-PUBLIC-DIR-SENSITIVE | `public/backup.sql`, `public/.env.production` | `checkPublicDirSensitive` (filesystem walk of `public/`) | high |
 | P-SIGNED-URL-TTL | `lib/signed-url-ttl.js:11` | Semgrep `harvey-signed-url-ttl` (`createSignedUrl($P, $N)`, `$N > 604800`) | high |
 | P-POSTMESSAGE-WILDCARD | `components/PostMessageWild.jsx:6` | Semgrep `harvey-postmessage-wildcard` (literal `"*"` targetOrigin; #996: still high tier / detected, but routed non-grading/informational — the data's sensitivity is a paid-LLM-tier judgment) | high |
@@ -1105,6 +1112,9 @@ B9's `P-SIGNED-URL-TOKEN-SRC` (a committed signed-URL token) — different file,
 | N-IMG-REMOTEPATTERNS-OK | `config-variants/hardened.config.js` | `hostname: 'images.example.com'` — an explicit host; the hostname regex (`^['"]?\*+['"]?$`) matches only all-asterisks. |
 | N-PROD-SOURCEMAPS-OFF | `config-variants/hardened.config.js` | `productionBrowserSourceMaps: false` (also the absent-key default); the rule matches only the literal `true`. |
 | N-SERVERACTIONS-ORIGIN-OK | `config-variants/hardened.config.js` | `allowedOrigins: ['app.example.com','admin.example.com']` — no bare `"*"` element to match. |
+| N-SERVERACTIONS-ORIGIN-WILD-CORS-OBJECT | `config-variants/cors-allowed-origins.config.js` | a CORS options object with `allowedOrigins: ["*"]` and the CORS-only key `allowCredentials`; the rule leaves out a CORS options object (GitLab #1900). |
+| N-SERVERACTIONS-ORIGIN-WILD-CORS-NAMED | `config-variants/server-actions-shapes/cors-named.js` | `const cors = { allowedOrigins: ["*"] }`, the issue's example; left out by its cors binding name. |
+| N-SERVERACTIONS-ORIGIN-WILD-CORS-CALL | `config-variants/server-actions-shapes/cors-call.js` | options passed straight to `createCorsHandler(...)`; left out as an argument of a cors-named call. |
 | N-PUBLIC-DIR-BENIGN | `public/favicon.ico` | `favicon.ico`, `fonts/inter.woff2`, `robots.txt` are benign assets; none match `checkPublicDirSensitive`'s sensitive-name patterns. |
 | N-SIGNED-URL-TTL-OK | `lib/signed-url-ttl-ok.js` | `createSignedUrl(path, 300)` — a 5-min TTL; the `metavariable-comparison` fires only above 7 days. |
 | N-POSTMESSAGE-ORIGIN-OK | `components/PostMessageOrigin.jsx` | `postMessage(session, 'https://app.example.com')` — an explicit origin; `harvey-postmessage-wildcard` matches only `"*"`. |

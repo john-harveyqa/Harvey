@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readNamesSafe } from "../fs-walk.js";
 import { conservationLedger } from "../conservation-ledger.js";
+import type { Finding } from "../findings.js";
 import {
   checkMissingCsp,
   checkPublicDirSensitive,
@@ -696,6 +697,191 @@ describe("parseSemgrepFindings", () => {
     } finally {
       rmSync(scope, { recursive: true, force: true });
     }
+  });
+
+  // GitLab #1844: the folder name alone does not decide it. Each kept row is a request entry mounted by code;
+  // each twin differs by the one fact the routing keys on and stays Low.
+  it("#1844: keeps a path-traversal row in a code-mounted handler at the rule's severity, with the reason", () => {
+    const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    try {
+      const write = (rel: string, text: string): string => {
+        mkdirSync(join(scope, rel, ".."), { recursive: true });
+        writeFileSync(join(scope, rel), text);
+        return join(scope, rel);
+      };
+      const fn = "export function load(p) { return fs.readFileSync(p); }\n";
+      const mount = 'import express from "express";\nexport const docsRouter = express.Router();\ndocsRouter.get("/docs/:slug", (req, res) => res.send(fs.readFileSync(req.params.slug)));\n';
+      const lambda = "export const handler = async (event) => fs.readFileSync(event.pathParameters.slug);\n";
+      const hit = (path: string): SemgrepResult => ({
+        check_id: "src.scan.rules.semgrep.harvey-lib-path-traversal", path, start: { line: 1, col: 1 }, end: { line: 1, col: 9 },
+        extra: { message: "A library entry-point parameter reaches a filesystem read", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
+      });
+      const kept = parseSemgrepFindings({ results: [
+        hit(write("src/server/docs/handler.ts", fn)),
+        hit(write("lambda/docs/handler.ts", fn)),
+        hit(write("src/handlers/examples/download.ts", fn)),
+        hit(write("scripts/docs-preview.mjs", mount)),
+        hit(write("examples/lambda-docs/index.mjs", lambda)),
+        // A receiver with any name, when the first argument is a route path and a handler follows.
+        hit(write("scripts/preview-any-receiver.mjs", 'export const p = express.Router();\np.get("/docs/:slug", (req, res) => res.json(fs.readFileSync(req.params.slug)));\n')),
+      ] });
+      for (const f of kept) {
+        expect(f.severity, f.location).toBe("High");
+        expect(f.impact, f.location).toContain("Kept at the rule's severity (GitLab #1844)");
+        expect(f.impact, f.location).not.toContain("Reported at Low");
+      }
+      expect(kept[0]?.impact).toContain("handler tree that is mounted by code");
+      expect(kept[3]?.impact).toContain("registers a route on an app or router, or exports a serverless handler");
+      const lowered = parseSemgrepFindings({ results: [
+        hit(write("src/server/test/fixtures/handler.ts", fn)),
+        hit(write("lambda/docs/handler.test.ts", fn)),
+        hit(write("scripts/docs-build.mjs", fn)),
+        hit(write("scripts/__tests__/preview.mjs", mount)),
+        hit(write("examples/lambda-docs/notes.mjs", "export const handlerName = 'x';\n" + fn)),
+        // A lookup keyed by a path, with no handler argument, is not a route registration.
+        hit(write("scripts/cache-read.mjs", 'const index = cache.get("/docs/index");\n' + fn)),
+        // MR !287 round 2, 287-R1-2: outbound HTTP client calls pass an object or a value after the path, not a
+        // handler; a yargs command module exports `handler` taking argv; neither takes requests.
+        hit(write("scripts/fetch-docs.mjs", 'const api = axios.create({ baseURL: "https://cms" });\nexport const pull = (file) => api.get("/v1/docs", { params: { file } });\n' + fn)),
+        hit(write("scripts/post.mjs", 'export const push = (body) => client.post("/v1/export", body);\n' + fn)),
+        hit(write("scripts/commands/sync.js", 'exports.command = "sync <file>";\nexports.handler = (argv) => fs.readFileSync(argv.file);\n')),
+        hit(write("scripts/commands/plain-handler.js", "exports.handler = (argv) => fs.readFileSync(argv.file);\n")),
+        // The `exports.command` export decides, whatever the handler's parameter is called.
+        hit(write("scripts/commands/request-named.js", 'exports.command = "fetch <file>";\nexports.handler = (request) => fs.readFileSync(request.file);\n')),
+      ] });
+      for (const f of lowered) {
+        expect(f.severity, f.location).toBe("Low");
+        expect(f.impact, f.location).toContain("Reported at Low (GitLab #1715)");
+      }
+    } finally {
+      rmSync(scope, { recursive: true, force: true });
+    }
+  });
+
+  // MR !287 fix round 2 (287-S1-1(b)): the route-registration pattern runs over client source. A long `a$a$...` run
+  // made the round-1 pattern's leading `\b[\w$]*` backtrack quadratically. Three sizes; the largest may take at most
+  // 8x the smallest plus a 250 ms floor (the unfixed pattern grows 16x), so host load scales every size alike.
+  it("#1844: reads a path-traversal row's file in linear time however long its identifier runs are (287-S1-1(b))", () => {
+    const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    try {
+      const runs = [20_000, 40_000, 80_000].map((pairs) => {
+        const rel = `scripts/hostile-${pairs}.mjs`;
+        mkdirSync(join(scope, "scripts"), { recursive: true });
+        writeFileSync(join(scope, rel), `export function load(p) { return fs.readFileSync(p); }\nconst x = ${"a$".repeat(pairs)};\n`);
+        const result = {
+          check_id: "src.scan.rules.semgrep.harvey-lib-path-traversal", path: join(scope, rel), start: { line: 1, col: 1 }, end: { line: 1, col: 9 },
+          extra: { message: "A library entry-point parameter reaches a filesystem read", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
+        } satisfies SemgrepResult;
+        const started = performance.now();
+        const [finding] = parseSemgrepFindings({ results: [result] });
+        return { severity: finding?.severity, ms: performance.now() - started };
+      });
+      expect(runs.map((run) => run.severity)).toEqual(["Low", "Low", "Low"]);
+      expect(runs[2]!.ms <= 8 * runs[0]!.ms + 250, runs.map((run) => `${run.ms.toFixed(0)} ms`).join(", ")).toBe(true);
+    } finally {
+      rmSync(scope, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #1844: the import-graph arm, through parseSemgrepFindings as the mechanical registry calls it. Every
+  // file is written to disk (an unreadable one would read as a server), and the graph is the scan-relative map
+  // the mechanical context builds.
+  function graphScan(files: Record<string, string>, edges: Record<string, string[]>, hits: string[]): { findings: Finding[]; withoutGraph: Finding[]; walks: number } {
+    const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    try {
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(scope, rel, ".."), { recursive: true });
+        writeFileSync(join(scope, rel), text);
+      }
+      const results = hits.map((rel) => ({
+        check_id: "src.scan.rules.semgrep.harvey-lib-path-traversal", path: join(scope, rel), start: { line: 1, col: 1 }, end: { line: 1, col: 9 },
+        extra: { message: "A library entry-point parameter reaches a filesystem read", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
+      }) satisfies SemgrepResult);
+      const sources = Object.entries(files).map(([path, text]) => ({ path, text }));
+      let walks = 0;
+      const graph = { scanDir: scope, sources, importGraph: () => { walks += 1; return new Map(Object.entries(edges)); } };
+      const findings = parseSemgrepFindings({ results }, graph);
+      return { findings, withoutGraph: parseSemgrepFindings({ results }), walks };
+    } finally {
+      rmSync(scope, { recursive: true, force: true });
+    }
+  }
+  const readsItsArgument = "export function readDoc(p) { return fs.readFileSync(p); }\n";
+
+  it("#1844: keeps a tooling-named file a shipping module imports, and says the graph was read when it lowers one", () => {
+    const { findings: [imported, tool], withoutGraph, walks } = graphScan(
+      { "app/api/docs/route.ts": 'import { readDoc } from "../../../src/lib/scripts/read-doc";\n', "src/lib/scripts/read-doc.ts": readsItsArgument, "scripts/render-docs.mjs": readsItsArgument },
+      { "app/api/docs/route.ts": ["src/lib/scripts/read-doc.ts"] },
+      ["src/lib/scripts/read-doc.ts", "scripts/render-docs.mjs"],
+    );
+    expect(walks, "the graph is built once for every row that asks").toBe(1);
+    expect(imported?.severity).toBe("High");
+    expect(imported?.impact).toContain("is imported by the shipping module app/api/docs/route.ts");
+    expect(tool?.severity).toBe("Low");
+    expect(tool?.impact).toContain("Reported at Low (GitLab #1715, GitLab #1844)");
+    expect(tool?.impact).toContain("no shipping module of the scan imports it");
+    // MR !287 round 3 (287-R2-2): the text says what the scan looked for, never that the file mounts no route.
+    expect(tool?.impact).toContain("no route registration and no serverless handler export that it recognises in this file");
+    expect(tool?.impact).toContain("treat it at the rule's own severity");
+    expect(tool?.impact).not.toMatch(/mounts no route|exports no serverless handler/);
+    // Without the graph the old wording stays, which does not claim the imports were read.
+    expect(withoutGraph.map((f) => f.severity)).toEqual(["Low", "Low"]);
+    expect(withoutGraph[1]?.impact).not.toContain("no shipping module of the scan imports it");
+  });
+
+  it("#1844: walks the import graph from shipping modules and request entries only, transitively", () => {
+    const files = {
+      "app/api/docs/route.ts": "", "src/lib/scripts/read-doc.ts": "", "scripts/util.mjs": readsItsArgument,
+      "scripts/build.mjs": readsItsArgument, "src/lib/x.ts": "",
+      "test/docs.test.ts": "", "scripts/helper.mjs": readsItsArgument,
+      "next.config.js": "", "scripts/cfg.mjs": readsItsArgument,
+      "docs/preview-server.ts": "server.listen(3000);\n", "docs/preview-helper.ts": readsItsArgument,
+      "scripts/mount.mjs": 'router.get("/x", h);\n', "scripts/mount-impl.mjs": readsItsArgument,
+      // MR !287 round 2, 287-R1-2: test-runner setup and support files are test code, never shipping roots.
+      "vitest.setup.ts": "", "jest.setup.js": "", "src/setupTests.ts": "", "cypress/support/e2e.ts": "",
+      // MR !287 round 3, 287-R1-2: a test word with setup or teardown in the name, or a test-framework import.
+      "src/test-setup.ts": "", "playwright/global-setup.ts": "", "jest-setup.ts": "", "vitest.global-setup.ts": "",
+      "src/test.ts": 'import { beforeAll } from "vitest";\n', "src/setup-tests.ts": "",
+      "scripts/nx-helper.mjs": readsItsArgument, "scripts/pw-helper.mjs": readsItsArgument, "scripts/js-helper.mjs": readsItsArgument,
+      "scripts/vg-helper.mjs": readsItsArgument, "scripts/ng-helper.mjs": readsItsArgument, "scripts/st-helper.mjs": readsItsArgument,
+      "scripts/vitest-helper.mjs": readsItsArgument, "scripts/jest-helper.mjs": readsItsArgument,
+      "scripts/cra-helper.mjs": readsItsArgument, "scripts/cypress-helper.mjs": readsItsArgument,
+    };
+    const edges = {
+      "app/api/docs/route.ts": ["src/lib/scripts/read-doc.ts"], "src/lib/scripts/read-doc.ts": ["scripts/util.mjs"],
+      "scripts/build.mjs": ["src/lib/x.ts"], "test/docs.test.ts": ["scripts/helper.mjs"], "next.config.js": ["scripts/cfg.mjs"],
+      "docs/preview-server.ts": ["docs/preview-helper.ts"], "scripts/mount.mjs": ["scripts/mount-impl.mjs"],
+      "vitest.setup.ts": ["scripts/vitest-helper.mjs"], "jest.setup.js": ["scripts/jest-helper.mjs"],
+      "src/setupTests.ts": ["scripts/cra-helper.mjs"], "cypress/support/e2e.ts": ["scripts/cypress-helper.mjs"],
+      "src/test-setup.ts": ["scripts/nx-helper.mjs"], "playwright/global-setup.ts": ["scripts/pw-helper.mjs"], "jest-setup.ts": ["scripts/js-helper.mjs"],
+      "vitest.global-setup.ts": ["scripts/vg-helper.mjs"], "src/test.ts": ["scripts/ng-helper.mjs"], "src/setup-tests.ts": ["scripts/st-helper.mjs"],
+    };
+    const setupHelpers = ["scripts/vitest-helper.mjs", "scripts/jest-helper.mjs", "scripts/cra-helper.mjs", "scripts/cypress-helper.mjs", "scripts/nx-helper.mjs", "scripts/pw-helper.mjs", "scripts/js-helper.mjs", "scripts/vg-helper.mjs", "scripts/ng-helper.mjs", "scripts/st-helper.mjs"];
+    const hits = ["scripts/util.mjs", "docs/preview-helper.ts", "scripts/mount-impl.mjs", "scripts/build.mjs", "scripts/helper.mjs", "scripts/cfg.mjs", ...setupHelpers];
+    const { findings } = graphScan(files, edges, hits);
+    const at = (rel: string): Finding | undefined => findings[hits.indexOf(rel)];
+    expect(at("scripts/util.mjs")?.impact).toContain("is imported by the shipping module app/api/docs/route.ts");
+    expect(at("docs/preview-helper.ts")?.impact).toContain("is imported by the shipping module docs/preview-server.ts");
+    expect(at("scripts/mount-impl.mjs")?.impact).toContain("is imported by the shipping module scripts/mount.mjs");
+    for (const rel of ["scripts/util.mjs", "docs/preview-helper.ts", "scripts/mount-impl.mjs"]) expect(at(rel)?.severity, rel).toBe("High");
+    // A dev tool that imports shipping code does not ship; neither does what a test or a build config imports.
+    for (const rel of ["scripts/build.mjs", "scripts/helper.mjs", "scripts/cfg.mjs", ...setupHelpers]) expect(at(rel)?.severity, rel).toBe("Low");
+  });
+
+  // MR !287 round 3 (287-R1-2), hostile-input row for the test-root patterns: every shipping-path source is read
+  // by them, so a long run of near-matches (`from "vites`, a long setup-ish name) must cost linear time.
+  it("#1844: reads test-framework imports and setup names in linear time (287-R1-2 hostile input)", () => {
+    const runs = [20_000, 40_000, 80_000].map((pairs) => {
+      const started = performance.now();
+      const { findings } = graphScan(
+        { [`app/${"globalsetupteardown".repeat(10)}.ts`]: 'from "vites import "jes require("cypres '.repeat(pairs), "scripts/h.mjs": readsItsArgument },
+        {},
+        ["scripts/h.mjs"],
+      );
+      return { severity: findings[0]?.severity, ms: performance.now() - started };
+    });
+    expect(runs.map((run) => run.severity)).toEqual(["Low", "Low", "Low"]);
+    expect(runs[2]!.ms <= 8 * runs[0]!.ms + 250, runs.map((run) => `${run.ms.toFixed(0)} ms`).join(", ")).toBe(true);
   });
 
   // MR !260 round 2 (260-S2-1, 260-R2-3): the path-traversal rules keep main's rule, so no path reads
@@ -2866,6 +3052,61 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
     };
     runCrossFilePathBuilderPass(dir, { results: [row(dir, "erp/routes/a.ts", 2), row(dir, "erp/routes/b.ts", 2), row(dir, "mes/routes/c.ts", 2)] });
     expect(runs).toEqual([["erp/routes/a.ts", "erp/routes/b.ts"], ["mes/routes/c.ts"]]);
+  }));
+
+  // GitLab #1891: a file whose chains are all unread has nothing to gain from the re-run, and a re-run that
+  // differs from the directory scan would clear its rows. Its chain agrees with use.ts's verdicts, so only the
+  // early skip keeps it out of use.ts's pool.
+  it("never re-runs a file none of whose chains is a same-origin builder, even one that would pool cleanly", () => tree({
+    "paths.ts": BUILDERS,
+    "use.ts": USE,
+    "other.ts": 'import { path } from "./paths";\nexport const go = (v: string) => path.to.b(v);\n',
+  }, (dir) => {
+    const runs: string[][] = [];
+    semgrepMock.handler = (args) => {
+      runs.push(args.filter((arg) => arg.endsWith(".ts")).map((file) => relative(dir, file)));
+      return JSON.stringify({ results: [] });
+    };
+    const pass = runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2), row(dir, "other.ts", 2)] });
+    expect(runs).toEqual([["use.ts"]]);
+    expect(pass.cleared?.map((r) => relative(dir, r.path))).toEqual(["use.ts"]);
+  }));
+
+  // GitLab #1891: the builder module is over the 1 MB read cap, so the import that names it is unresolved even
+  // though another file of the scan, in the same project, ends the same way and holds a same-origin builder.
+  // MR !287 round 3 (287-S1-1(c)), hostile input: many imported builder names against a large filler file. The
+  // write-through check once tested every name against every file's text (names x bytes); the identifier index
+  // makes the cost grow with the bytes once and with the names by lookup. Ten times the names may cost at most 4x
+  // plus a 250 ms floor, and twice the filler likewise, so host load scales every run alike.
+  it("checks writes through many imported builders in time that does not grow as names x bytes (287-S1-1(c))", () => {
+    const run = (names: number, megabytes: number): number => {
+      let ms = 0;
+      const ids = Array.from({ length: names }, (_, i) => `b${i}`);
+      tree({
+        "paths.ts": ids.map((id) => `export const ${id} = (t: string) => t;\n`).join(""),
+        "use.ts": `import { ${ids.join(", ")} } from "./paths";\nexport const go = (v: string) => [${ids.map((id) => `${id}(v)`).join(", ")}];\n`,
+        "filler.ts": `// ${"b".repeat(megabytes * 900_000)}\n`,
+      }, (dir) => {
+        semgrepMock.handler = () => { throw new Error("semgrep must not run: every builder returns its argument"); };
+        const started = performance.now();
+        expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] })).toEqual({ results: [], scanned: [] });
+        ms = performance.now() - started;
+      });
+      return ms;
+    };
+    const [few, many, manyLarge] = [run(50, 1), run(500, 1), run(500, 2)];
+    const shown = `${few.toFixed(0)} ms (50 names, 1 MB), ${many.toFixed(0)} ms (500, 1 MB), ${manyLarge.toFixed(0)} ms (500, 2 MB)`;
+    expect(many <= 4 * few + 250, shown).toBe(true);
+    expect(manyLarge <= 4 * many + 250, shown).toBe(true);
+  });
+
+  it("leaves an import unresolved when a file it could name was skipped for its size", () => tree({
+    "apps/erp/app/utils/path.ts": `${BUILDERS}// ${"x".repeat(1_000_001)}\n`,
+    "apps/erp/app/lib/utils/path.ts": BUILDERS,
+    "apps/erp/app/routes/use.ts": 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.a(v);\n',
+  }, (dir) => {
+    semgrepMock.handler = () => { throw new Error("semgrep must not run"); };
+    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "apps/erp/app/routes/use.ts", 2)] })).toEqual({ results: [], scanned: [] });
   }));
 });
 

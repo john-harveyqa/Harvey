@@ -47,6 +47,12 @@ export function isNonShippingPath(path: string): boolean {
 // than it did before GitLab #1871.
 export const FRAMEWORK_ROUTE_PATH = /(^|\/)(app|pages|routes|api|functions)\//;
 
+// GitLab #1844: a tree whose handlers are mounted by code rather than by their path: an Express or Koa
+// `server/` tree, a `handlers/` tree, a serverless `lambda/` tree. `src/server/docs/handler.ts` takes
+// requests although `docs/` reads as documentation. Below such a tree a test-named file or folder is still
+// test code (isTestPath).
+export const CODE_HANDLER_TREE = /(^|\/)(lambdas?|server|handlers?)\//;
+
 // A test, fixture or tooling folder: the directory segments of NON_SHIPPING_PATH.
 const TOOLING_FOLDER = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?utils|specs?|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?|seeds?|seeders?|scripts?)\//i;
 
@@ -90,6 +96,11 @@ function isCiOrDeployConfigPath(path: string): boolean {
 // is a separate change. No route tree serves a `.patch`/`.diff` file: such a file ships only when a
 // manifest applies it on install, which the caller resolves.
 const TEST_SEGMENT = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?utils|specs?|e2e|fixtures?)\//i;
+
+/** A test-named file, or any file under a test or fixture folder: test code wherever it sits. */
+export function isTestPath(path: string): boolean {
+  return NON_SHIPPING_FILE.test(path) || TEST_SEGMENT.test(path);
+}
 const PATCH_FILE = /\.(?:patch|diff)$/i;
 const PROJECT_ROOT_PREFIX = /^(?:[^/]+\/){0,2}(?:src\/)?$/;
 const APP_ROUTER_FILE = /^(?:page|route|layout|template|default|loading|error|global-error|not-found|forbidden|unauthorized|opengraph-image|twitter-image|icon|apple-icon|sitemap|robots|manifest)\.(?:[cm]?[jt]sx?|mdx?)$/;

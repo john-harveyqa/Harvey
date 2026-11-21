@@ -192,6 +192,9 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
         if (!pathBuilderPasses.has(key)) pathBuilderPasses.set(key, runCrossFilePathBuilderPass(scanDir, output));
         return pathBuilderPasses.get(key)!;
       };
+      // GitLab #1844: a path-traversal row in a test- or tooling-named file keeps its severity when a shipping
+      // module imports the file; the shared import graph decides, built only when such a row asks.
+      const shippingGraph = { scanDir, sources: context.envSourceFiles, importGraph: () => context.importGraph };
       const findingsFor = (rawDirectoryScan: typeof semgrep.result): Finding[] => {
         const merged = withExplicitPassResults(withExplicitPassResults(rawDirectoryScan, viteExplicit), crossFileGuardLists);
         const raw = withExplicitPassResults(merged, pathBuilderPass(merged));
@@ -206,7 +209,7 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
         const { reported: guardCleared } = partitionGuardTokenSuppressed(output, projectGuards);
         const { reported, suppressed } = partitionMarkerSuppressed({ results: guardCleared });
         return [
-          ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: annotate(reported) }), semgrepSuppressionFinding(suppressed, scanDir)),
+          ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: annotate(reported) }, shippingGraph), semgrepSuppressionFinding(suppressed, scanDir)),
           ...semgrepScopeFinding(scanDir, output, viteExplicit.scanned),
           ...crossFileGuardListUnreadFinding(crossFileGuardLists.unread ?? []),
           ...semgrepErrorFinding(scanDir, output),

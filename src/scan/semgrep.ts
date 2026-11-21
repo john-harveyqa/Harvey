@@ -29,7 +29,7 @@ import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, Tai
 import { mechanicalFinding } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
-import { FRAMEWORK_ROUTE_PATH, isNonShippingPath } from "./shipping-path.js";
+import { CODE_HANDLER_TREE, FRAMEWORK_ROUTE_PATH, isNonShippingPath, isTestPath } from "./shipping-path.js";
 import {
   assertSemgrepFamilyPlan,
   assertSemgrepFamilyVerification,
@@ -593,12 +593,87 @@ const CI_WORKFLOW_PATH = /(^|\/)\.github\/workflows\//;
 // HTTP file-server controls: folder names confer no trust), so it keeps the rule's severity, as does
 // a file this pass could not read and a file under a framework route tree (FRAMEWORK_ROUTE_PATH), which
 // is served by its path without ever calling createServer.
+//
+// GitLab #1844: the folder name alone does not decide it. A file keeps the rule's severity when a shipping
+// module imports it, directly or through other modules (the shared import graph of `import` statements,
+// tsconfig paths and workspace packages included; `require`, `import()` and re-exports are not edges in
+// it), and when it is a request entry mounted by code: it sits under a
+// CODE_HANDLER_TREE, registers a route on an app or router (`app.get("/docs/:slug", ...)`,
+// `router.use(...)`), or exports a serverless `handler`. A shipping module is a file whose path does not
+// read as non-shipping, a framework route file, or such a request entry; test code and `*.config.*` files
+// are never one, so a test or a build config that imports a helper does not make the helper ship.
 const PATH_TRAVERSAL_RULES = ["harvey-path-traversal", "harvey-lib-path-traversal"];
 const STARTS_A_SERVER = /\bcreateServer\s*\(|\.listen\s*\(/;
+// A route registration (MR !287 fix round 2, 287-R1-2 and 287-S1-1(b)): a method call on a receiver whose name
+// ends in app, router or server, or, on any receiver, a path literal followed (after up to four middleware
+// names) by a function literal handler: `docsPreview.get("/docs/:slug", (req, res) => ...)`. An HTTP client
+// call such as `api.get("/v1/docs", { params })` or `client.post("/v1/export", body)` passes an object or a
+// value, not a function, and is not a route. No unbounded run precedes a literal, so the match is linear in the
+// text: the round-1 `\b[\w$]*` prefix backtracked quadratically on a long `a$a$...` run.
+const MOUNTS_A_ROUTE = /(?:app|router|server)\s*\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(|\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(\s*["'`]\/[^"'`\s]*["'`](?:\s*,\s*[\w$.]+){0,4}\s*,\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*(?::[^=()]*)?=>|[\w$]+\s*=>)/i;
+// A serverless handler (287-R1-2): an exported `handler` whose first parameter is the platform's event or
+// request (`export const handler = async (event) => ...`, `exports.handler = function (event, context)`).
+// A yargs command module also exports `handler`, taking `argv`; it is a CLI command, not a request entry,
+// and a file that exports `command` is never read as serverless.
+const SERVERLESS_HANDLER = /(?:\bexport\s+(?:async\s+)?function\s+handler\s*\(|\bexport\s+(?:const|let|var)\s+handler\b[^=\n]{0,200}=\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?\(|\b(?:module\s*\.\s*)?exports\s*\.\s*handler\s*=\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?\()\s*(?:event|evt|req|request)\b/;
+const YARGS_COMMAND_MODULE = /\b(?:(?:module\s*\.\s*)?exports\s*\.\s*command\s*=|export\s+(?:const|let|var)\s+command\b)/;
+const BUILD_CONFIG_FILE = /(^|\/)[^/]+\.config\.[cm]?[jt]s$/;
+// Test-runner setup and support files (287-R1-2): test code that the runner loads, never a shipping root.
+const TEST_RUNNER_SETUP = /(^|\/)(?:(?:vitest|jest)\.setup(?:\.[\w-]+)?\.[cm]?[jt]sx?|setupTests\.[cm]?[jt]sx?)$|(^|\/)cypress\/support\//;
+// MR !287 fix round 3 (287-R1-2): a root is test code when it imports a test framework, or when its file name
+// pairs a test word with setup or teardown, in either order with any separator (src/test-setup.ts,
+// playwright/global-setup.ts, jest-setup.ts, vitest.global-setup.ts, src/setup-tests.ts). This only removes a
+// file from the shipping roots, so its worst case is main's Low. Flat alternations, no nested quantifiers.
+const TEST_FRAMEWORK_IMPORT = /(?:\bfrom|\brequire\s*\(|\bimport)\s*["'](?:vitest|jest|@jest\/globals|@playwright\/test|cypress|mocha|@testing-library\/[\w.-]+|@angular\/core\/testing)["']/;
+const TEST_WORD = /test|jest|vitest|playwright|cypress|global/i;
+const SETUP_WORD = /setup|teardown/i;
+function isTestRunnerRoot(path: string, text: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return (TEST_WORD.test(name) && SETUP_WORD.test(name)) || TEST_FRAMEWORK_IMPORT.test(text);
+}
 const NON_SHIPPING_PATH_TRAVERSAL_SUFFIX =
   " Reported at Low (GitLab #1715): this file is test, seed or dev-tooling code that does not ship in the " +
   "deployed application and starts no server, so the path reaches the sink from whoever runs the tool, not from a request. " +
   "If this code is imported by a shipping module or exposed by a route, treat it at the rule's own severity.";
+const NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX =
+  " Reported at Low (GitLab #1715, GitLab #1844): this file is test, seed or dev-tooling code that does not ship in the " +
+  "deployed application. The scan found no server start, no route registration and no serverless handler export that it " +
+  "recognises in this file, and no shipping module of the scan imports it, so it reads the path as reaching the sink from " +
+  "whoever runs the tool, not from a request. The recognisers are narrow: a route registered with a named-function handler " +
+  "or a route-options object, or a wrapped or destructured serverless handler, is not recognised. The import graph follows " +
+  "`import` statements only: a `require` call, a dynamic `import()`, a re-export (`export ... from`) or a loader alias the " +
+  "scan could not resolve is not seen. If this file takes requests in a shape the scan does not recognise, or a shipping " +
+  "module loads it in a way the graph does not follow, treat it at the rule's own severity.";
+
+/** A file that takes requests by code: under a code-mounted handler tree, registering a route, or exporting a serverless handler. */
+function isCodeMountedEntry(path: string, text: string | undefined): boolean {
+  if (isTestPath(path)) return false;
+  return CODE_HANDLER_TREE.test(path) || (text !== undefined && (MOUNTS_A_ROUTE.test(text) || (SERVERLESS_HANDLER.test(text) && !YARGS_COMMAND_MODULE.test(text))));
+}
+
+/**
+ * GitLab #1844: every file a shipping module reaches through the import graph, mapped to the shipping module
+ * it was first reached from (itself for a shipping module). Paths are scan-relative, as the graph's.
+ */
+function shippingImporters(sources: readonly { path: string; text: string }[], importGraph: ReadonlyMap<string, readonly string[]>): Map<string, string> {
+  const reached = new Map<string, string>();
+  const queue: string[] = [];
+  for (const { path, text } of sources) {
+    if (BUILD_CONFIG_FILE.test(path) || TEST_RUNNER_SETUP.test(path) || isTestPath(path) || isTestRunnerRoot(path, text)) continue;
+    if (!isNonShippingPath(path) || FRAMEWORK_ROUTE_PATH.test(path) || STARTS_A_SERVER.test(text) || isCodeMountedEntry(path, text)) {
+      reached.set(path, path);
+      queue.push(path);
+    }
+  }
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (const imported of importGraph.get(next) ?? []) {
+      if (reached.has(imported)) continue;
+      reached.set(imported, reached.get(next)!);
+      queue.push(imported);
+    }
+  }
+  return reached;
+}
 
 const CI_PIPELINE_IMPACT_SUFFIX =
   " Reported in full as CI/CD pipeline hygiene, outside the app-hygiene grade: exploitability " +
@@ -722,23 +797,49 @@ function foldSubsumedResults(results: SemgrepResult[]): { kept: SemgrepResult[];
   return { kept: results.filter((r) => !folded.has(r)), notes, absorbed };
 }
 
-export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
+/** The scan's import graph, as the mechanical context holds it, for the GitLab #1844 decision. */
+interface ShippingGraph {
+  scanDir: string;
+  sources: readonly { path: string; text: string }[];
+  importGraph(): ReadonlyMap<string, readonly string[]>;
+}
+
+/**
+ * `graph`, when given, lets a path-traversal row in a test- or tooling-named file keep the rule's severity
+ * because a shipping module imports it (GitLab #1844); the graph is walked only when such a row asks.
+ */
+export function parseSemgrepFindings(output: SemgrepOutput, graph?: ShippingGraph): Finding[] {
   const { kept: results, notes, absorbed } = foldSubsumedResults(output.results ?? []);
   // #1295: #984's unbuilt half — a free-count tier that rests entirely on trusting a platform-set
   // header lands at review tier instead, with the routing reason stated on the finding.
   const headerRouted = platformHeaderTrusted(results);
-  const serves = new Map<string, boolean>();
-  const startsAServer = (path: string): boolean => {
-    if (!serves.has(path)) {
-      let text: string | undefined;
+  const texts = new Map<string, string | undefined>();
+  const textOf = (path: string): string | undefined => {
+    if (!texts.has(path)) {
       try {
-        text = readFileSync(path, "utf8");
+        texts.set(path, readFileSync(path, "utf8"));
       } catch {
-        text = undefined;
+        texts.set(path, undefined);
       }
-      serves.set(path, text === undefined || STARTS_A_SERVER.test(text));
     }
-    return serves.get(path)!;
+    return texts.get(path);
+  };
+  const startsAServer = (path: string): boolean => {
+    const text = textOf(path);
+    return text === undefined || STARTS_A_SERVER.test(text);
+  };
+  // GitLab #1844: why a path-traversal row in a test- or tooling-named file keeps the rule's severity anyway.
+  let importers: Map<string, string> | undefined;
+  const shipsAnyway = (path: string, relPath: string): string | undefined => {
+    if (isCodeMountedEntry(relPath, textOf(path))) {
+      return CODE_HANDLER_TREE.test(relPath)
+        ? "sits under a handler tree that is mounted by code (server/, lambda/ or handlers/)"
+        : "registers a route on an app or router, or exports a serverless handler, so it takes requests";
+    }
+    if (graph === undefined) return undefined;
+    importers ??= shippingImporters(graph.sources, graph.importGraph());
+    const importer = importers.get(relativizeScanScope(relative(graph.scanDir, resolve(graph.scanDir, path))).split(sep).join("/"));
+    return importer === undefined ? undefined : `is imported by the shipping module ${importer}, directly or through other modules`;
   };
   return results.map((r, i) => {
     const meta = r.extra?.metadata;
@@ -751,9 +852,13 @@ export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
     // fully-reported non-grading category, with the routing reason stated on the finding.
     const ciWorkflow = CI_WORKFLOW_PATH.test(r.path);
     const relPath = relativizeScanScope(r.path);
-    const devTooling = PATH_TRAVERSAL_RULES.some((id) => ruleIdMatches(r.check_id, id)) && isNonShippingPath(relPath) && !FRAMEWORK_ROUTE_PATH.test(relPath) && !startsAServer(r.path);
+    const toolingNamed = PATH_TRAVERSAL_RULES.some((id) => ruleIdMatches(r.check_id, id)) && isNonShippingPath(relPath) && !FRAMEWORK_ROUTE_PATH.test(relPath) && !startsAServer(r.path);
+    const shipping = toolingNamed ? shipsAnyway(r.path, relPath) : undefined;
+    const devTooling = toolingNamed && shipping === undefined;
     const base = r.extra?.message ?? "See the rule's message for the specific risk.";
-    const impact = (trustedHeader ? base + PLATFORM_HEADER_IMPACT_SUFFIX : base) + (devTooling ? NON_SHIPPING_PATH_TRAVERSAL_SUFFIX : "");
+    const downgrade = devTooling ? (graph ? NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX : NON_SHIPPING_PATH_TRAVERSAL_SUFFIX) : "";
+    const kept = shipping ? ` Kept at the rule's severity (GitLab #1844): although its folder reads as test or tooling code, this file ${shipping}.` : "";
+    const impact = (trustedHeader ? base + PLATFORM_HEADER_IMPACT_SUFFIX : base) + downgrade + kept;
     const references = strList(meta?.references);
     const folded = notes.get(r);
     const absorbedHere = absorbed.get(r);
@@ -2291,15 +2396,21 @@ const GUARD_LIST_RULE = "harvey-jsx-prop-allowlist-admits-type";
 const CROSS_FILE_MUTATION_MARKER = "__harvey_cross_file_mutation__";
 const CROSS_FILE_SOURCE_BYTES = 1_000_000;
 
-function crossFileSources(dir: string): GuardListSource[] {
+/** The scan's source files; a file over the size cap or unreadable is named in `skipped` when one is passed. */
+function crossFileSources(dir: string, skipped?: string[]): GuardListSource[] {
   const sources: GuardListSource[] = [];
   for (const file of analysableFiles(dir)) {
+    const path = relative(dir, file).split(sep).join("/");
     const stats = statSafe(file);
-    if (!stats?.isFile() || stats.size > CROSS_FILE_SOURCE_BYTES) continue;
-    try {
-      sources.push({ path: relative(dir, file).split(sep).join("/"), text: readFileSync(file, "utf8") });
-    } catch {
+    if (!stats?.isFile()) continue;
+    if (stats.size > CROSS_FILE_SOURCE_BYTES) {
+      skipped?.push(path);
       continue;
+    }
+    try {
+      sources.push({ path, text: readFileSync(file, "utf8") });
+    } catch {
+      skipped?.push(path);
     }
   }
   return sources;
@@ -2395,7 +2506,9 @@ export function runCrossFilePathBuilderPass(dir: string, output: SemgrepOutput):
   const reported = (output.results ?? []).filter((result) => result.check_id.endsWith(OPEN_REDIRECT_RULE));
   if (reported.length === 0) return { results: [], scanned: [] };
   const importers = [...new Set(reported.map((result) => relativePath(result.path)))];
-  const pools = poolBuilderFiles(crossFilePathBuilders(crossFileSources(dir), importers));
+  const skipped: string[] = [];
+  const sources = crossFileSources(dir, skipped);
+  const pools = poolBuilderFiles(crossFilePathBuilders(sources, importers, skipped));
   if (pools.length === 0) return { results: [], scanned: [] };
   const document = parseYaml(readFileSync(join(CUSTOM_RULES, "base.yml"), "utf8"), { maxAliasCount: -1 }) as { rules: Record<string, unknown>[] };
   const rule = document.rules.find((candidate) => candidate.id === OPEN_REDIRECT_RULE)!;

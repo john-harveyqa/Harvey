@@ -609,6 +609,10 @@ rules:
   # CSP present but weakened with 'unsafe-inline'/'unsafe-eval' in script-src — defeats the
   # policy's main XSS mitigation (inline/eval'd script runs regardless of the policy). Review —
   # some apps genuinely need unsafe-inline for a third-party widget and accept the trade-off.
+  # GitLab #1890: the directive must be reachable in production. Text inside the development branch of a
+  # NODE_ENV ternary (`${isDev ? " 'unsafe-eval'" : ""}`, the Next.js CSP guide's spelling) is not read:
+  # symbolic propagation lets the condition be a single-assignment binding of the comparison. Text anywhere
+  # else, in either branch of any other ternary, or in the production branch of a NODE_ENV ternary still fires.
   - id: harvey-csp-unsafe-inline
     languages: [javascript, typescript]
     severity: WARNING
@@ -622,11 +626,40 @@ rules:
       Content-Security-Policy's script-src allows 'unsafe-inline' or 'unsafe-eval', which
       defeats CSP's main XSS mitigation (inline/eval'd script executes regardless of the
       policy). Use nonces/hashes for inline scripts instead.
+      SCOPE OF THIS CHECK: a directive that appears only in the development branch of a
+      process.env.NODE_ENV comparison (written inline or held in a constant) is not reported,
+      because a production build never emits it.
+    options:
+      symbolic_propagation: true
     patterns:
       - pattern: '{ key: "Content-Security-Policy", value: $V }'
       - metavariable-regex:
           metavariable: $V
           regex: (?is).*script-src.*unsafe-(inline|eval).*
+      - metavariable-pattern:
+          metavariable: $V
+          pattern-either:
+            - patterns:
+                - pattern-regex: unsafe-(inline|eval)
+                - pattern-not-inside: "$C ? $A : $B"
+            - patterns:
+                - pattern: "$C ? $A : $B"
+                - metavariable-regex:
+                    metavariable: $A
+                    regex: (?is).*unsafe-(inline|eval).*
+                - pattern-not: 'process.env.NODE_ENV === "development" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV == "development" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV !== "production" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV != "production" ? $A : $B'
+            - patterns:
+                - pattern: "$C ? $A : $B"
+                - metavariable-regex:
+                    metavariable: $B
+                    regex: (?is).*unsafe-(inline|eval).*
+                - pattern-not: 'process.env.NODE_ENV === "production" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV == "production" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV !== "development" ? $A : $B'
+                - pattern-not: 'process.env.NODE_ENV != "development" ? $A : $B'
 
   # Missing Strict-Transport-Security on a next.config.js headers() route. Review — HSTS can
   # legitimately be set at the CDN/hosting layer this repo scan can't see (same caveat as CSP).
@@ -1005,6 +1038,13 @@ rules:
   # Server Actions allowedOrigins: ['*'] disables the origin allowlist that protects Server Action
   # POSTs from cross-site invocation (CSRF). A bare '*' element is the unambiguous signal; an
   # explicit host list does not match. HIGH → free count.
+  # GitLab #1900 (fix round 2 of MR !287, finding 287-R1-1): the rule reads every object with
+  # allowedOrigins ['*'], as it did before #1900, and leaves out only a CORS options object, which is scoped
+  # to its own middleware: one holding a CORS-only key, one bound to a name ending in cors, one under a cors
+  # key, or one passed straight to a call whose name contains cors. Next.js accepts only allowedOrigins and
+  # bodySizeLimit in serverActions, so a CORS-only key never belongs to a Server Actions object, and an
+  # object written inside serverActions is always read. The first cut allow-listed the shapes that reach
+  # serverActions and lost a spread, a member assignment and a `satisfies` binding.
   - id: harvey-serveractions-origin-wild
     languages: [javascript, typescript]
     severity: ERROR
@@ -1018,8 +1058,64 @@ rules:
       experimental.serverActions.allowedOrigins includes '*' — this disables the Server Actions
       origin allowlist and lets any site invoke your Server Actions cross-origin (CSRF). List the
       exact allowed origins instead.
+      SCOPE OF THIS CHECK: every object holding allowedOrigins ['*'] is read, wherever it is built
+      (inline, spread, assigned later, held in a typed or satisfies constant, or exported from another
+      module), except a CORS options object: one holding a CORS-only key (credentials, methods,
+      allowedHeaders, exposedHeaders, origin and the like, which a Server Actions setting cannot carry), one bound
+      to a name ending in cors (cors, corsOptions, apiCorsConfig), one under a cors or corsOptions key, or
+      one passed straight to a call whose name contains cors. An object written inside serverActions, bound
+      to a name later used as serverActions, or held under a key later used as serverActions (obj.key) is
+      always read, whatever it is called. A CORS options object that matches none of these is reported here; dismiss it if it
+      never reaches serverActions.
     patterns:
       - pattern: "{ ..., allowedOrigins: [..., \"*\", ...], ... }"
+      - pattern-either:
+          - pattern-inside: "{ ..., serverActions: { ... }, ... }"
+          # 287-R2-1: an object bound to a name and later used as serverActions, whatever the name.
+          - pattern-inside: |
+              $SA = { ... };
+              ...
+              { ..., serverActions: $SA, ... }
+          # 287-R2-1: an object held under a key of a bound object and used as serverActions: $O.$K.
+          - pattern-inside: |
+              $O = { ..., $K: { ... }, ... };
+              ...
+              { ..., serverActions: $O.$K, ... }
+          - patterns:
+              - pattern: "{ ... }"
+              - pattern-not: "{ ..., credentials: $X, ... }"
+              - pattern-not: "{ ..., allowCredentials: $X, ... }"
+              - pattern-not: "{ ..., allowedMethods: $X, ... }"
+              - pattern-not: "{ ..., allowMethods: $X, ... }"
+              - pattern-not: "{ ..., methods: $X, ... }"
+              - pattern-not: "{ ..., allowedHeaders: $X, ... }"
+              - pattern-not: "{ ..., allowHeaders: $X, ... }"
+              - pattern-not: "{ ..., exposedHeaders: $X, ... }"
+              - pattern-not: "{ ..., exposeHeaders: $X, ... }"
+              - pattern-not: "{ ..., origin: $X, ... }"
+              - pattern-not: "{ ..., optionsSuccessStatus: $X, ... }"
+              - pattern-not: "{ ..., preflightContinue: $X, ... }"
+              - pattern-not-inside: "{ ..., cors: $C, ... }"
+              - pattern-not-inside: "{ ..., corsOptions: $C, ... }"
+              - pattern-either:
+                  # Bound to a name that does not end in cors (cors, corsOptions, apiCorsConfig, ...).
+                  - patterns:
+                      - pattern-inside: "$V = $E"
+                      - metavariable-regex:
+                          metavariable: $V
+                          regex: (?i)^(?!.*cors(?:opts|options|config|configuration|settings|policy)?$).*$
+                  # Not bound, and not passed straight to a call.
+                  - patterns:
+                      - pattern: "{ ... }"
+                      - pattern-not-inside: "$V = $E"
+                      - pattern-not-inside: "$F(..., { ..., allowedOrigins: [..., \"*\", ...], ... }, ...)"
+                  # Passed straight to a call whose name does not contain cors.
+                  - patterns:
+                      - pattern-not-inside: "$V = $E"
+                      - pattern-inside: "$F(..., { ..., allowedOrigins: [..., \"*\", ...], ... }, ...)"
+                      - metavariable-regex:
+                          metavariable: $F
+                          regex: (?i)^(?!.*cors).*$
 
   # GitLab #1893 (operator ruling 2026-11-10): a Server Actions origin allow-list whose members come
   # straight from the environment is REPORTED at review tier. Scoped to the value of `serverActions: {...}`
