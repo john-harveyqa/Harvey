@@ -615,8 +615,8 @@ describe("the 2059 and 2067 cases score a report anywhere the defect lives, and 
     expect(outcome(c67, "src/review-replay.test.ts", 434)).toEqual(["missed", 0]);
   });
 
-  it("catches 2059 at the stream capture and the score write (lines 162 and 235, outside the 225 window)", () => {
-    expect(outcome(c59, "src/cli/review-replay.ts", 162)).toEqual(["caught", 0]);
+  it("catches 2059 at the score write (line 235, outside the 225 window) but not at the worktree launch of sibling case 2055 (line 160)", () => {
     expect(outcome(c59, "src/cli/review-replay.ts", 235)).toEqual(["caught", 0]);
+    expect(outcome(c59, "src/cli/review-replay.ts", 160)).toEqual(["missed", 0]);
   });
 });
