@@ -109,6 +109,46 @@ describe("crossFilePathBuilders (GitLab #1746)", () => {
     expect(callA(builders)).toBe(false);
   });
 
+  // GitLab #1875: carbon's apps/erp/app/utils/path.ts `operationLabelsPdf`, the shape of the six rows the issue names.
+  const CARBON_LABELS = [
+    'const file = "/file";',
+    "export const path = { to: { a: (id: string, { labelSize }: { labelSize?: string } = {}) => {",
+    "  let url = `${file}/operation/${id}/labels.pdf`;",
+    "  const params = new URLSearchParams();",
+    '  if (labelSize) params.append("labelSize", labelSize);',
+    "  const queryString = params.toString();",
+    "  return queryString ? `${url}?${queryString}` : url;",
+    "} } };",
+  ].join("\n");
+
+  it.each([
+    ["a local `let` headed by a module const, returned through a conditional (carbon's label builders)", CARBON_LABELS],
+    ["a local `const` with a literal head", "export const path = { to: { a: (id: string) => { const base = `/x/${id}`; return `${base}?v=1`; } } };"],
+    ["a local `let` every assignment of which is same-origin", 'export const path = { to: { a(id: string) { let u = "/x"; if (id) u = `/y/${id}`; return u; } } };'],
+    ["a local `let` extended with `+=`", 'export const path = { to: { a: (id: string) => { let u = "/x/"; u += id; return u; } } };'],
+    ["a conditional whose two branches are same-origin", "export const path = { to: { a: (id: string) => (id ? `/x/${id}` : \"#\") } };"],
+  ])("reads %s as same-origin (GitLab #1875)", (_label, builders) => {
+    expect(callA(builders)).toBe(true);
+  });
+
+  it.each([
+    ["a local assigned a parameter", 'export const path = { to: { a: (t: string) => { let url = "/x"; if (t) url = t; return url; } } };'],
+    ["a local reassigned in a nested function", 'export const path = { to: { a: (t: string) => { let url = "/x"; const set = () => { url = t; }; set(); return url; } } };'],
+    // The issue's boundary: a closure write is not followed, whatever it assigns.
+    ["a local a nested function reassigns, even to a fixed path", 'export const path = { to: { a: (t: string) => { let url = `/x/${t}`; const reset = () => { url = "/x"; }; reset(); return url; } } };'],
+    // `+=` leaves the text open: `"/" + t + "x"` is `//evil.examplex` for t = "/evil.example".
+    ["a one-character head extended with `+=` and then a literal", 'export const path = { to: { a: (t: string) => { let u = "/"; u += t; return `${u}x`; } } };'],
+    ["a local written by destructuring", 'export const path = { to: { a: (t: string) => { let url = "/x"; [url] = [t]; return url; } } };'],
+    ["a local declared again in an inner block", 'export const path = { to: { a: (t: string) => { let url = "/x"; { let url = t; console.log(url); } return url; } } };'],
+    ["a local in a body that calls eval", 'export const path = { to: { a: (t: string) => { let url = "/x"; eval(t); return url; } } };'],
+    ["a local with no initializer", 'export const path = { to: { a: (t: string) => { let url: string; url = "/x"; return url; } } };'],
+    ["a one-character head extended with `+=` (`//evil`)", 'export const path = { to: { a: (t: string) => { let u = "/"; u += t; return u; } } };'],
+    ["a local written with another compound operator", 'export const path = { to: { a: (t: string) => { let u: any = "/x"; u -= 1; return u; } } };'],
+    ["a conditional with one branch that is the argument", "export const path = { to: { a: (t: string) => (t.length > 1 ? `/x/${t}` : t) } };"],
+  ])("leaves %s unresolved (GitLab #1875)", (_label, builders) => {
+    expect(callA(builders)).toBe(false);
+  });
+
   it("reads a builder value for a concatenation head, and never an absolute constant", () => {
     const builders = 'const x = "/x";\nexport const path = { to: { list: `${x}/list`, partner: "https://partner.example" } };';
     const use = 'import { path } from "../utils/path";\nexport const a = (q: string) => path.to.list + q;\nexport const b = (q: string) => path.to.partner + q;\n';

@@ -772,8 +772,11 @@ rules:
       as a fixed leading path segment (`/orders/${id}`) is cleared. A path builder defined in another
       file of the scan is read by a separate pre-scan (GitLab #1746) and cleared when every value it
       returns begins with a literal `/` plus a path character, or with `?` or `#`, written in that
-      file directly, through a module-level const, through React Router's generatePath, or through
-      another builder read the same way; the redirected value must come from that builder's call, or
+      file directly, through a module-level const, through a function-local `const` or `let`
+      declared at the top of the builder whose every write is visible there and has such a head
+      (`+=` keeps the head; GitLab #1875), through a conditional both of whose branches have one,
+      through React Router's generatePath, or through another builder read the same way; the
+      redirected value must come from that builder's call, or
       from a template or a `+` concatenation of at most four operands that begins with the builder's
       call or value. The builder is read only when this file
       imports it as `import { name }`, `import { name as alias }` or `import * as ns`, through a
@@ -783,7 +786,9 @@ rules:
       redirect stays reported even when the builder adds such a prefix: a builder picked by a
       computed key (`path.to[key]`), one reached through a barrel re-export, `export { name }`, a
       default export or require, an object that holds a spread, a builder whose head is not literal
-      (`/${id}`, `${base}/x` with a base that is not a module const), a builder in a file outside
+      (`/${id}`, `${base}/x` with a base that is not a module const), a function-local binding
+      written inside a nested function, by destructuring, by a loop head or by `++`, or in a builder
+      that calls eval (GitLab #1875), a builder in a file outside
       the scan or over 1 MB (GitLab #1891: an import that could name a file of the scan over 1 MB is
       not read, nor is a relative path that climbs above the scanned directory, nor a bare module
       name such as `utils/path` or `@scope/links`, which may be a package outside the scan or a

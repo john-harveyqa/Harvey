@@ -128,8 +128,10 @@ export function crossFileMutatedGuardLists(files: readonly GuardListSource[]): M
 // { ... }` object literal (nested, arrow function, function expression, method or string value), an
 // `export function NAME` or an `export const NAME = (...) => ...`; a returned template, string literal or
 // `+` concatenation whose leading characters are literal, written directly, through a module-level
-// `const`, through `generatePath(...)` imported from React Router or Remix (path heads only), or through
-// another builder this reader resolves. A function is a builder only when EVERY return has such a head.
+// `const`, through a function-local binding every write to which is visible (GitLab #1875), through a
+// conditional both of whose branches have a head, through `generatePath(...)` imported from React Router
+// or Remix (path heads only), or through another builder this reader resolves. A function is a builder
+// only when EVERY return has such a head.
 // Not read, so the redirect stays reported: a computed key (`path.to[k]`), an object holding a spread, a
 // getter, a re-export through a barrel file or `export { NAME }`, a default export, `require`, a builder
 // module outside the scan or over the size cap (GitLab #1891: a bare module name, a relative path above
@@ -318,12 +320,78 @@ function aliasReaches(importer: string, specifier: string, exporter: string): bo
   return project === "" || importer.startsWith(`${project}/`);
 }
 
+/** A function-local binding a builder's returns may read: every value written to it, and whether `+=` appends. */
+interface LocalBinding { values: ts.Expression[]; appended: boolean }
+const NO_LOCALS: ReadonlyMap<string, LocalBinding> = new Map();
+
+/**
+ * GitLab #1875: the function-local bindings of a builder body whose every write is visible. A name qualifies
+ * when it is declared once, at the top level of the body, with an initializer, and nothing else in the
+ * function binds it (a parameter, a nested declaration, a catch variable, a function or class name). Its
+ * writes may be `name = v` and the logical assignments (each `v` becomes a value) or `name += v`. Any other
+ * write disqualifies it: another compound operator, `++`/`--`, a destructuring or loop-head write, or any
+ * write inside a nested function. A body that calls `eval` has none.
+ */
+function functionLocals(fn: ts.FunctionLikeDeclaration, body: ts.Block): Map<string, LocalBinding> {
+  const topLevel = new Map<string, ts.Expression>();
+  const declared = new Map<string, number>();
+  const other = new Set<string>();
+  const values = new Map<string, ts.Expression[]>();
+  const appended = new Set<string>();
+  const unreadable = new Set<string>();
+  let evaluates = false;
+  const names = (node: ts.Node, into: Set<string>): void => {
+    if (ts.isIdentifier(node)) into.add(node.text);
+    ts.forEachChild(node, (child) => names(child, into));
+  };
+  for (const parameter of fn.parameters) names(parameter.name, other);
+  for (const statement of body.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) if (ts.isIdentifier(declaration.name) && declaration.initializer) topLevel.set(declaration.name.text, declaration.initializer);
+  }
+  const visit = (node: ts.Node, nested: boolean): void => {
+    if (ts.isFunctionLike(node)) {
+      if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) other.add(node.name.text);
+      ts.forEachChild(node, (child) => visit(child, true));
+      return;
+    }
+    if (ts.isVariableDeclaration(node)) {
+      if (ts.isIdentifier(node.name)) declared.set(node.name.text, (declared.get(node.name.text) ?? 0) + (nested ? 2 : 1));
+      else names(node.name, other);
+    } else if (ts.isCatchClause(node) && node.variableDeclaration) names(node.variableDeclaration.name, other);
+    else if ((ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.name) other.add(node.name.text);
+    else if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+      const left = unwrap(node.left);
+      const operator = node.operatorToken.kind;
+      // A property write (`url.x = v`) changes no string binding; a destructuring write is not followed.
+      if (ts.isIdentifier(left)) {
+        if (nested) unreadable.add(left.text);
+        else if (operator === ts.SyntaxKind.PlusEqualsToken) appended.add(left.text);
+        else if (operator === ts.SyntaxKind.EqualsToken || operator === ts.SyntaxKind.QuestionQuestionEqualsToken || operator === ts.SyntaxKind.BarBarEqualsToken || operator === ts.SyntaxKind.AmpersandAmpersandEqualsToken) values.set(left.text, [...(values.get(left.text) ?? []), node.right]);
+        else unreadable.add(left.text);
+      } else if (!ts.isPropertyAccessExpression(left) && !ts.isElementAccessExpression(left)) names(left, unreadable);
+    } else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) names(node.operand, unreadable);
+    else if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) names(node.initializer, unreadable);
+    else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "eval") evaluates = true;
+    ts.forEachChild(node, (child) => visit(child, nested));
+  };
+  ts.forEachChild(body, (child) => visit(child, false));
+  const out = new Map<string, LocalBinding>();
+  if (evaluates) return out;
+  for (const [name, initializer] of topLevel) {
+    if (declared.get(name) !== 1 || other.has(name) || unreadable.has(name)) continue;
+    out.set(name, { values: [initializer, ...(values.get(name) ?? [])], appended: appended.has(name) });
+  }
+  return out;
+}
+
 class PathBuilderResolver {
   private readonly modules = new Map<string, ModuleIndex | undefined>();
   private readonly memo = new Map<string, Resolution>();
   private readonly active = new Set<string>();
   private readonly exporterMemo = new Map<string, ModuleIndex[]>();
   private readonly mutationMemo = new Map<string, boolean>();
+  private readonly activeLocals = new Set<LocalBinding>();
 
   constructor(private readonly files: ReadonlyMap<string, string>, private readonly skipped: readonly string[] = []) {}
 
@@ -473,6 +541,7 @@ class PathBuilderResolver {
     if (!fn.body) return undefined;
     const shadow = boundNames(fn);
     if (!ts.isBlock(fn.body)) return this.valueHead(mod, fn.body, shadow, depth);
+    const locals = functionLocals(fn, fn.body);
     const returns: ts.ReturnStatement[] = [];
     const visit = (node: ts.Node): void => {
       if (ts.isFunctionLike(node)) return;
@@ -481,24 +550,29 @@ class PathBuilderResolver {
     };
     ts.forEachChild(fn.body, visit);
     if (returns.length === 0) return undefined;
-    return this.agree(returns.map((statement) => statement.expression ? this.valueHead(mod, statement.expression, shadow, depth) : undefined));
+    return this.agree(returns.map((statement) => statement.expression ? this.valueHead(mod, statement.expression, shadow, depth, locals) : undefined));
   }
 
-  private valueHead(mod: ModuleIndex, node: ts.Expression, shadow: ReadonlySet<string>, depth: number): HeadClass | undefined {
-    return classOf(this.prefix(mod, node, shadow, depth));
+  private valueHead(mod: ModuleIndex, node: ts.Expression, shadow: ReadonlySet<string>, depth: number, locals: ReadonlyMap<string, LocalBinding> = NO_LOCALS): HeadClass | undefined {
+    return classOf(this.prefix(mod, node, shadow, depth, locals));
   }
 
   /** The literal characters `node` is known to begin with, or the head class of a resolved builder it begins with. */
-  private prefix(mod: ModuleIndex, node: ts.Expression, shadow: ReadonlySet<string>, depth: number): Prefix {
+  private prefix(mod: ModuleIndex, node: ts.Expression, shadow: ReadonlySet<string>, depth: number, locals: ReadonlyMap<string, LocalBinding> = NO_LOCALS): Prefix {
     const unknown: Prefix = { text: "", complete: false };
     if (depth > MAX_RESOLUTION_DEPTH) return unknown;
     const target = unwrap(node);
     if (ts.isStringLiteral(target) || ts.isNoSubstitutionTemplateLiteral(target)) return { text: target.text, complete: true };
     if (ts.isTemplateExpression(target)) {
       const parts = [target.head.text, ...target.templateSpans.flatMap((span) => [span.expression, span.literal.text])];
-      return this.sequence(mod, parts, shadow, depth);
+      return this.sequence(mod, parts, shadow, depth, locals);
     }
-    if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.PlusToken) return this.sequence(mod, [target.left, target.right], shadow, depth);
+    if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.PlusToken) return this.sequence(mod, [target.left, target.right], shadow, depth, locals);
+    // GitLab #1875: `q ? `${url}?${q}` : url` has a head when both branches have one; the weaker class wins.
+    if (ts.isConditionalExpression(target)) {
+      const head = this.agree([target.whenTrue, target.whenFalse].map((branch) => classOf(this.prefix(mod, branch, shadow, depth + 1, locals))));
+      return head ? { head } : unknown;
+    }
     if (ts.isCallExpression(target)) {
       const callee = chainOf(target.expression);
       if (!callee || shadow.has(callee[0]!)) return unknown;
@@ -507,12 +581,14 @@ class PathBuilderResolver {
         // React Router's generatePath keeps a leading `/` and the first segment's leading characters (it
         // splits on runs of `/` and drops empty segments), so only a path head survives it.
         const [first] = target.arguments;
-        return first && classOf(this.prefix(mod, first, shadow, depth + 1)) === "path" ? { head: "path" } : unknown;
+        return first && classOf(this.prefix(mod, first, shadow, depth + 1, locals)) === "path" ? { head: "path" } : unknown;
       }
       const head = this.chain(mod, callee[0]!, callee.slice(1), true, depth + 1);
       return isHead(head) ? { head } : unknown;
     }
     const chain = chainOf(target);
+    const binding = chain?.length === 1 ? locals.get(chain[0]!) : undefined;
+    if (binding) return this.localPrefix(mod, binding, shadow, depth, locals);
     if (!chain || shadow.has(chain[0]!)) return unknown;
     // A module-level string const is read for its characters, not only its class (`${x}/y` with `const x = "/"`).
     const local = chain.length === 1 && !mod.imports.has(chain[0]!) ? mod.consts.get(chain[0]!) : undefined;
@@ -521,11 +597,30 @@ class PathBuilderResolver {
     return isHead(head) ? { head } : unknown;
   }
 
+  /**
+   * GitLab #1875: a function-local binding. One value and no `+=` reads as that value's characters; otherwise
+   * every value must have a head and `+=` keeps it (`"/f" + x` still begins `/f`), so the binding reads as the
+   * agreed class. A binding met again while it is being read (`url = `${url}/x``) is unknown.
+   */
+  private localPrefix(mod: ModuleIndex, binding: LocalBinding, shadow: ReadonlySet<string>, depth: number, locals: ReadonlyMap<string, LocalBinding>): Prefix {
+    const unknown: Prefix = { text: "", complete: false };
+    if (this.activeLocals.has(binding)) return unknown;
+    this.activeLocals.add(binding);
+    try {
+      const pieces = binding.values.map((value) => this.prefix(mod, value, shadow, depth + 1, locals));
+      if (pieces.length === 1 && !binding.appended) return pieces[0]!;
+      const head = this.agree(pieces.map(classOf));
+      return head ? { head } : unknown;
+    } finally {
+      this.activeLocals.delete(binding);
+    }
+  }
+
   /** The prefix of a concatenation: literal characters accumulate until a piece is unknown or a builder. */
-  private sequence(mod: ModuleIndex, parts: readonly (ts.Expression | string)[], shadow: ReadonlySet<string>, depth: number): Prefix {
+  private sequence(mod: ModuleIndex, parts: readonly (ts.Expression | string)[], shadow: ReadonlySet<string>, depth: number, locals: ReadonlyMap<string, LocalBinding> = NO_LOCALS): Prefix {
     let text = "";
     for (const part of parts) {
-      const piece: Prefix = typeof part === "string" ? { text: part, complete: true } : this.prefix(mod, part, shadow, depth + 1);
+      const piece: Prefix = typeof part === "string" ? { text: part, complete: true } : this.prefix(mod, part, shadow, depth + 1, locals);
       // A builder's head decides the class only when nothing precedes it: "/" + "/x" is "//x", another host.
       if ("head" in piece) return text === "" ? piece : { text, complete: false };
       text += piece.text;
