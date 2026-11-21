@@ -29,7 +29,7 @@ import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, Tai
 import { mechanicalFinding } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
-import { FRAMEWORK_ROUTE_PATH, isNonShippingPath } from "./shipping-path.js";
+import { CODE_HANDLER_TREE, FRAMEWORK_ROUTE_PATH, isNonShippingPath, isTestPath } from "./shipping-path.js";
 import {
   assertSemgrepFamilyPlan,
   assertSemgrepFamilyVerification,
@@ -593,12 +593,59 @@ const CI_WORKFLOW_PATH = /(^|\/)\.github\/workflows\//;
 // HTTP file-server controls: folder names confer no trust), so it keeps the rule's severity, as does
 // a file this pass could not read and a file under a framework route tree (FRAMEWORK_ROUTE_PATH), which
 // is served by its path without ever calling createServer.
+//
+// GitLab #1844: the folder name alone does not decide it. A file keeps the rule's severity when a shipping
+// module imports it, directly or through other modules (the shared import graph, tsconfig paths and
+// workspace packages included), and when it is a request entry mounted by code: it sits under a
+// CODE_HANDLER_TREE, registers a route on an app or router (`app.get("/docs/:slug", ...)`,
+// `router.use(...)`), or exports a serverless `handler`. A shipping module is a file whose path does not
+// read as non-shipping, a framework route file, or such a request entry; test code and `*.config.*` files
+// are never one, so a test or a build config that imports a helper does not make the helper ship.
 const PATH_TRAVERSAL_RULES = ["harvey-path-traversal", "harvey-lib-path-traversal"];
 const STARTS_A_SERVER = /\bcreateServer\s*\(|\.listen\s*\(/;
+const MOUNTS_A_ROUTE = /\b[\w$]*(?:app|router|server)\s*\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(/i;
+const SERVERLESS_HANDLER = /\bexport\s+(?:const|let|var|async\s+function|function)\s+handler\b|\b(?:module\s*\.\s*)?exports\s*\.\s*handler\s*=/;
+const BUILD_CONFIG_FILE = /(^|\/)[^/]+\.config\.[cm]?[jt]s$/;
 const NON_SHIPPING_PATH_TRAVERSAL_SUFFIX =
   " Reported at Low (GitLab #1715): this file is test, seed or dev-tooling code that does not ship in the " +
   "deployed application and starts no server, so the path reaches the sink from whoever runs the tool, not from a request. " +
   "If this code is imported by a shipping module or exposed by a route, treat it at the rule's own severity.";
+const NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX =
+  " Reported at Low (GitLab #1715, #1844): this file is test, seed or dev-tooling code that does not ship in the " +
+  "deployed application. It starts no server, mounts no route, exports no serverless handler, and no shipping module " +
+  "of the scan imports it, so the path reaches the sink from whoever runs the tool, not from a request. An import this " +
+  "scan could not resolve (a loader alias, a dynamic import) is not seen: if a shipping module loads this code that way, " +
+  "treat it at the rule's own severity.";
+
+/** A file that takes requests by code: under a code-mounted handler tree, registering a route, or exporting a serverless handler. */
+function isCodeMountedEntry(path: string, text: string | undefined): boolean {
+  if (isTestPath(path)) return false;
+  return CODE_HANDLER_TREE.test(path) || (text !== undefined && (MOUNTS_A_ROUTE.test(text) || SERVERLESS_HANDLER.test(text)));
+}
+
+/**
+ * GitLab #1844: every file a shipping module reaches through the import graph, mapped to the shipping module
+ * it was first reached from (itself for a shipping module). Paths are scan-relative, as the graph's.
+ */
+export function shippingImporters(sources: readonly { path: string; text: string }[], importGraph: ReadonlyMap<string, readonly string[]>): Map<string, string> {
+  const reached = new Map<string, string>();
+  const queue: string[] = [];
+  for (const { path, text } of sources) {
+    if (BUILD_CONFIG_FILE.test(path) || isTestPath(path)) continue;
+    if (!isNonShippingPath(path) || FRAMEWORK_ROUTE_PATH.test(path) || STARTS_A_SERVER.test(text) || isCodeMountedEntry(path, text)) {
+      reached.set(path, path);
+      queue.push(path);
+    }
+  }
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (const imported of importGraph.get(next) ?? []) {
+      if (reached.has(imported)) continue;
+      reached.set(imported, reached.get(next)!);
+      queue.push(imported);
+    }
+  }
+  return reached;
+}
 
 const CI_PIPELINE_IMPACT_SUFFIX =
   " Reported in full as CI/CD pipeline hygiene, outside the app-hygiene grade: exploitability " +
@@ -722,23 +769,36 @@ function foldSubsumedResults(results: SemgrepResult[]): { kept: SemgrepResult[];
   return { kept: results.filter((r) => !folded.has(r)), notes, absorbed };
 }
 
-export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
+/** `reach.importedBy(path)` names the shipping module whose imports reach a result's file (GitLab #1844). */
+export function parseSemgrepFindings(output: SemgrepOutput, reach?: { importedBy(path: string): string | undefined }): Finding[] {
   const { kept: results, notes, absorbed } = foldSubsumedResults(output.results ?? []);
   // #1295: #984's unbuilt half — a free-count tier that rests entirely on trusting a platform-set
   // header lands at review tier instead, with the routing reason stated on the finding.
   const headerRouted = platformHeaderTrusted(results);
-  const serves = new Map<string, boolean>();
-  const startsAServer = (path: string): boolean => {
-    if (!serves.has(path)) {
-      let text: string | undefined;
+  const texts = new Map<string, string | undefined>();
+  const textOf = (path: string): string | undefined => {
+    if (!texts.has(path)) {
       try {
-        text = readFileSync(path, "utf8");
+        texts.set(path, readFileSync(path, "utf8"));
       } catch {
-        text = undefined;
+        texts.set(path, undefined);
       }
-      serves.set(path, text === undefined || STARTS_A_SERVER.test(text));
     }
-    return serves.get(path)!;
+    return texts.get(path);
+  };
+  const startsAServer = (path: string): boolean => {
+    const text = textOf(path);
+    return text === undefined || STARTS_A_SERVER.test(text);
+  };
+  // GitLab #1844: why a path-traversal row in a test- or tooling-named file keeps the rule's severity anyway.
+  const shipsAnyway = (path: string, relPath: string): string | undefined => {
+    if (isCodeMountedEntry(relPath, textOf(path))) {
+      return CODE_HANDLER_TREE.test(relPath)
+        ? "sits under a handler tree that is mounted by code (server/, lambda/ or handlers/)"
+        : "registers a route on an app or router, or exports a serverless handler, so it takes requests";
+    }
+    const importer = reach?.importedBy(path);
+    return importer === undefined ? undefined : `is imported by the shipping module ${importer}, directly or through other modules`;
   };
   return results.map((r, i) => {
     const meta = r.extra?.metadata;
@@ -751,9 +811,13 @@ export function parseSemgrepFindings(output: SemgrepOutput): Finding[] {
     // fully-reported non-grading category, with the routing reason stated on the finding.
     const ciWorkflow = CI_WORKFLOW_PATH.test(r.path);
     const relPath = relativizeScanScope(r.path);
-    const devTooling = PATH_TRAVERSAL_RULES.some((id) => ruleIdMatches(r.check_id, id)) && isNonShippingPath(relPath) && !FRAMEWORK_ROUTE_PATH.test(relPath) && !startsAServer(r.path);
+    const toolingNamed = PATH_TRAVERSAL_RULES.some((id) => ruleIdMatches(r.check_id, id)) && isNonShippingPath(relPath) && !FRAMEWORK_ROUTE_PATH.test(relPath) && !startsAServer(r.path);
+    const shipping = toolingNamed ? shipsAnyway(r.path, relPath) : undefined;
+    const devTooling = toolingNamed && shipping === undefined;
     const base = r.extra?.message ?? "See the rule's message for the specific risk.";
-    const impact = (trustedHeader ? base + PLATFORM_HEADER_IMPACT_SUFFIX : base) + (devTooling ? NON_SHIPPING_PATH_TRAVERSAL_SUFFIX : "");
+    const downgrade = devTooling ? (reach ? NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX : NON_SHIPPING_PATH_TRAVERSAL_SUFFIX) : "";
+    const kept = shipping ? ` Kept at the rule's severity (GitLab #1844): although its folder reads as test or tooling code, this file ${shipping}.` : "";
+    const impact = (trustedHeader ? base + PLATFORM_HEADER_IMPACT_SUFFIX : base) + downgrade + kept;
     const references = strList(meta?.references);
     const folded = notes.get(r);
     const absorbedHere = absorbed.get(r);
