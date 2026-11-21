@@ -419,6 +419,25 @@ interface CapacityDatabaseOptions {
   readonly ssl: CapacitySslMode | false;
 }
 
+// Every refusal is one of these fixed sentences followed by the CONTRACT's database. Nothing read from
+// the connection string is ever put into a message (288-S1-1): the URL parser ends the authority at
+// the first `/` or `?`, so a password holding an unencoded `@` followed by either one lands in what
+// the parser calls the host, the path or a query parameter's name. A refusal that quoted those to be
+// helpful printed most of such a password to stdout, plans.json and evidence.json.
+const DATABASE_REFUSALS = {
+  notUri: "the connection string is not a URI",
+  notPostgres: "the connection string is not a postgres:// or postgresql:// URI",
+  parameter: `the connection string carries a query parameter other than sslmode, or an sslmode outside disable, ${SSL_MODES.join(", ")}`,
+  encoding: "the connection string is not validly percent-encoded",
+  noRole: "the connection string names no role, and the collector does not fall back to an ambient one",
+  otherDatabase: "the connection string does not name the host, port and database the contract authorizes",
+  serverDisagrees: "the server reports another database than the one the contract authorizes",
+} as const;
+
+function databaseRefusal(kind: keyof typeof DATABASE_REFUSALS, database: CapacityDatabaseIdentity): CapacityDatabaseRefusal {
+  return new CapacityDatabaseRefusal(`${DATABASE_REFUSALS[kind]}; the contract authorizes ${database.host}:${database.port}/${database.name}`);
+}
+
 /**
  * Reads a connection URI into explicit driver options, and refuses it unless it names the database
  * the contract authorizes. The URI is never handed to the driver: postgres.js lets a URI's query
@@ -430,16 +449,14 @@ export function capacityDatabaseOptions(connectionString: string, database: Capa
   try {
     url = new URL(connectionString);
   } catch {
-    throw new CapacityDatabaseRefusal("the connection string is not a URI");
+    throw databaseRefusal("notUri", database);
   }
-  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") throw new CapacityDatabaseRefusal("the connection string is not a postgres:// or postgresql:// URI");
+  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") throw databaseRefusal("notPostgres", database);
 
   let ssl: CapacitySslMode | false = false;
   for (const [name, value] of url.searchParams) {
     const mode = SSL_MODES.find((known) => known === value);
-    if (name !== "sslmode" || (mode === undefined && value !== "disable")) {
-      throw new CapacityDatabaseRefusal(`the connection string carries the parameter ${JSON.stringify(name)}, and only sslmode (disable, ${SSL_MODES.join(", ")}) is accepted`);
-    }
+    if (name !== "sslmode" || (mode === undefined && value !== "disable")) throw databaseRefusal("parameter", database);
     ssl = mode ?? false;
   }
 
@@ -451,18 +468,14 @@ export function capacityDatabaseOptions(connectionString: string, database: Capa
     username = decodeURIComponent(url.username);
     password = decodeURIComponent(url.password);
   } catch {
-    throw new CapacityDatabaseRefusal("the connection string is not validly percent-encoded");
+    throw databaseRefusal("encoding", database);
   }
-  if (username === "") throw new CapacityDatabaseRefusal("the connection string names no role; the collector does not fall back to an ambient one");
+  if (username === "") throw databaseRefusal("noRole", database);
 
-  const host = url.hostname.replace(/^\[|\]$/g, "");
   const port = url.port === "" ? 5432 : Number(url.port);
-  if (host.toLowerCase() !== database.host.toLowerCase() || port !== database.port || name !== database.name) {
-    throw new CapacityDatabaseRefusal(
-      `the connection string names ${host}:${port}/${name}, and the contract authorizes ${database.host}:${database.port}/${database.name}`,
-    );
-  }
-  return Object.freeze({ host, port, database: name, username, password, ssl });
+  if (url.hostname.toLowerCase() !== database.host.toLowerCase() || port !== database.port || name !== database.name) throw databaseRefusal("otherDatabase", database);
+  // The driver is given the contract's own host, not the text the connection string spelled it with.
+  return Object.freeze({ host: database.host, port, database: name, username, password, ssl });
 }
 
 /**
@@ -504,7 +517,7 @@ export async function openCapacitySqlSession(connectionString: string, database:
     const reported = (await query("select current_database() as name"))[0]?.name;
     if (reported !== database.name) {
       reserved.release();
-      throw new CapacityDatabaseRefusal(`the server reports database ${JSON.stringify(reported)}, and the contract authorizes ${database.name}`);
+      throw databaseRefusal("serverDisagrees", database);
     }
     return {
       query,

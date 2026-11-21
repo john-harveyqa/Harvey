@@ -264,28 +264,50 @@ describe("capacity database identity", () => {
       password: SECRET,
       ssl: "require",
     });
-    expect(capacityDatabaseOptions("postgres://made_up_role@localhost/made%20up", { host: "LOCALHOST", port: 5432, name: "made up" })).toMatchObject({ host: "localhost", port: 5432, database: "made up", password: "", ssl: false });
+    // The driver gets the host as the contract spells it, whatever case the connection string used.
+    expect(capacityDatabaseOptions("postgres://made_up_role@localhost/made%20up", { host: "LOCALHOST", port: 5432, name: "made up" })).toMatchObject({ host: "LOCALHOST", port: 5432, database: "made up", password: "", ssl: false });
   });
 
-  it.each([
-    ["another host", `postgresql://made_up_role:${SECRET}@db.capacity.invalid:54322/postgres`, /names db\.capacity\.invalid:54322\/postgres, and the contract authorizes 127\.0\.0\.1:54322\/postgres/],
-    ["another port", `postgresql://made_up_role:${SECRET}@127.0.0.1:5432/postgres`, /names 127\.0\.0\.1:5432\/postgres/],
-    ["another database", `postgresql://made_up_role:${SECRET}@127.0.0.1:54322/production`, /names 127\.0\.0\.1:54322\/production/],
-    ["a session option that would lift the read-only default", `postgresql://made_up_role:${SECRET}@127.0.0.1:54322/postgres?options=-c%20default_transaction_read_only%3Doff`, /parameter "options"/],
-    ["a host override in the query string", `postgresql://made_up_role:${SECRET}@127.0.0.1:54322/postgres?host=db.capacity.invalid`, /parameter "host"/],
-    ["an sslmode it does not know", `postgresql://made_up_role:${SECRET}@127.0.0.1:54322/postgres?sslmode=made-up`, /only sslmode/],
-    ["no role", "postgresql://127.0.0.1:54322/postgres", /names no role/],
-    ["another scheme", `https://made_up_role:${SECRET}@127.0.0.1:54322/postgres`, /not a postgres:\/\/ or postgresql:\/\/ URI/],
-    ["text that is not a URI", `made_up_role ${SECRET}`, /not a URI/],
-  ])("refuses a connection string naming %s, without repeating its password", (_label, connection, message) => {
-    let refusal: unknown;
+  // 288-S1-1. Each refusal is a fixed sentence and then the CONTRACT's database, compared here in full:
+  // a message that equals one of these has no room for anything read from the connection string.
+  const AUTHORIZED = "; the contract authorizes 127.0.0.1:54322/postgres";
+  const OTHER_DATABASE = `the connection string does not name the host, port and database the contract authorizes${AUTHORIZED}`;
+  const PARAMETER = `the connection string carries a query parameter other than sslmode, or an sslmode outside disable, allow, prefer, require, verify-full${AUTHORIZED}`;
+  const refusalOf = (connection: string): string => {
     try {
       capacityDatabaseOptions(connection, DATABASE);
     } catch (error) {
-      refusal = error;
+      expect(error).toBeInstanceOf(CapacityDatabaseRefusal);
+      return (error as Error).message;
     }
-    expect(refusal).toBeInstanceOf(CapacityDatabaseRefusal);
-    expect((refusal as Error).message).toMatch(message);
-    expect((refusal as Error).message).not.toContain(SECRET);
+    throw new Error("the connection string was accepted");
+  };
+
+  it.each([
+    ["another host", `postgresql://made_up_role:${SECRET}@db.capacity.invalid:54322/postgres`, OTHER_DATABASE],
+    ["another port", `postgresql://made_up_role:${SECRET}@127.0.0.1:5432/postgres`, OTHER_DATABASE],
+    ["another database", `postgresql://made_up_role:${SECRET}@127.0.0.1:54322/production`, OTHER_DATABASE],
+    ["a session option that would lift the read-only default", `postgresql://made_up_role:${SECRET}@127.0.0.1:54322/postgres?options=-c%20default_transaction_read_only%3Doff`, PARAMETER],
+    ["a host override in the query string", `postgresql://made_up_role:${SECRET}@127.0.0.1:54322/postgres?host=db.capacity.invalid`, PARAMETER],
+    ["an sslmode it does not know", `postgresql://made_up_role:${SECRET}@127.0.0.1:54322/postgres?sslmode=made-up`, PARAMETER],
+    ["no role", "postgresql://127.0.0.1:54322/postgres", `the connection string names no role, and the collector does not fall back to an ambient one${AUTHORIZED}`],
+    ["a percent sign that encodes nothing", "postgresql://made_up_role:made%zzup@127.0.0.1:54322/postgres", `the connection string is not validly percent-encoded${AUTHORIZED}`],
+    ["another scheme", `https://made_up_role:${SECRET}@127.0.0.1:54322/postgres`, `the connection string is not a postgres:// or postgresql:// URI${AUTHORIZED}`],
+    ["text that is not a URI", `made_up_role ${SECRET}`, `the connection string is not a URI${AUTHORIZED}`],
+  ])("refuses a connection string naming %s, in words that hold nothing from it", (_label, connection, message) => {
+    expect(refusalOf(connection)).toBe(message);
+  });
+
+  // The reviewers' reproductions: an unencoded `@` in the password moves the rest of it into what the
+  // URL parser calls the host, the path or a query parameter's name.
+  it.each([
+    ["an @ and then a slash", "Xq7@kLm9/Zt3wPa", OTHER_DATABASE],
+    ["an @ and then a question mark", "Xq7@kLm9?Zt3wPa", PARAMETER],
+    ["an @ and then a hash", "Xq7@kLm9#Zt3wPa", OTHER_DATABASE],
+    ["digits and then a question mark", "12?s3cr3t=x", PARAMETER],
+  ])("quotes no fragment of a password holding %s", (_label, password, message) => {
+    const refusal = refusalOf(`postgres://made_up_role:${password}@127.0.0.1:54322/postgres`);
+    expect(refusal).toBe(message);
+    for (let start = 0; start + 4 <= password.length; start += 1) expect(refusal).not.toContain(password.slice(start, start + 4));
   });
 });

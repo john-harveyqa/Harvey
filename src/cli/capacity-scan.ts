@@ -19,7 +19,7 @@ import { arg, assertKnownFlags } from "./args.js";
 import { requireEmptyCapacityArtifactDirectory, writeCapacityArtifacts } from "../capacity-artifact.js";
 import { admitCapacityContract, parseCapacityContract, type CapacityDatabaseIdentity } from "../capacity-contract.js";
 import { collectCapacityEvidence } from "../capacity-evidence.js";
-import { capacityNotAssessed, type CapacityNotAssessed } from "../capacity-metrics.js";
+import { CapacityEvidenceError, capacityNotAssessed, type CapacityNotAssessed } from "../capacity-metrics.js";
 import { CapacityDatabaseRefusal, openCapacitySqlSession, type CapacitySqlSession } from "../capacity-postgres.js";
 import { executeCapacityScan } from "../capacity-runner.js";
 
@@ -28,7 +28,21 @@ assertKnownFlags(["--contract", "--out"]);
 
 const describe = (error: unknown): string => (error instanceof Error ? `${error.name}: ${error.message}` : String(error));
 
-/** Unset or unusable is an explicit not-assessed record; neither stops the load evidence from being written. */
+/**
+ * An error's code when it is a plain identifier (ECONNREFUSED, 28P01, CONNECT_TIMEOUT). Once the
+ * connection string is in scope this is all that is kept of an error Harvey did not write: a driver's
+ * message can quote the host, the role or the string itself (288-S1-1).
+ */
+function errorCode(error: unknown): string | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? code : null;
+}
+
+/**
+ * Unset or unusable is an explicit not-assessed record; neither stops the load evidence from being
+ * written. Nothing returned from here holds any part of the connection string: a refusal is one of
+ * capacity-postgres.ts's fixed sentences about the contract's database, and anything else is a code.
+ */
 async function openSqlSession(database: CapacityDatabaseIdentity): Promise<CapacitySqlSession | CapacityNotAssessed> {
   const connection = process.env.HARVEY_CAPACITY_DB_URL;
   const rerun = `Set HARVEY_CAPACITY_DB_URL to a connection URI for ${database.host}:${database.port}/${database.name}, the database the contract names, and rerun.`;
@@ -41,9 +55,7 @@ async function openSqlSession(database: CapacityDatabaseIdentity): Promise<Capac
     if (error instanceof CapacityDatabaseRefusal) {
       return capacityNotAssessed(`The plan collector refused the database connection: ${error.message}.`, "MEASURED: HARVEY_CAPACITY_DB_URL was compared with contract.evidence.plans.database.", rerun);
     }
-    // The driver's message is not kept: only its code, which names the failure without quoting the connection string.
-    const code = (error as { code?: unknown } | null)?.code;
-    return capacityNotAssessed("The database could not be reached, so no query plan was collected.", `TRIED: connecting with HARVEY_CAPACITY_DB_URL failed (${typeof code === "string" ? code : "no error code"}).`, rerun);
+    return capacityNotAssessed("The database could not be reached, so no query plan was collected.", `TRIED: connecting with HARVEY_CAPACITY_DB_URL failed (${errorCode(error) ?? "no error code"}).`, rerun);
   }
 }
 
@@ -80,7 +92,9 @@ if (contractPath === undefined) {
       const { counts, verdicts, notAssessed } = evidence.normalized;
       console.log(JSON.stringify({ out: outDir, files, counts, verdicts, notAssessed }, null, 2));
     } catch (error) {
-      console.error(`capacity scan failed after it started: ${describe(error)}`);
+      // The connection string was in scope during this block, so only Harvey's own evidence errors print their text.
+      const detail = error instanceof CapacityEvidenceError ? describe(error) : `${error instanceof Error ? error.name : "unknown error"} (${errorCode(error) ?? "no error code"})`;
+      console.error(`capacity scan failed after it started: ${detail}`);
       process.exitCode = 1;
     }
   }

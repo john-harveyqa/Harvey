@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -127,16 +128,55 @@ describe("capacity-scan CLI", () => {
     expect(fixture.oracle().load).toMatchObject({ total: 16, byPath: { [CAPACITY_FIXTURE_PATHS.fast]: 8, [CAPACITY_FIXTURE_PATHS.orders]: 8 } });
   });
 
-  it("refuses a database other than the one the contract names, without dialing it and without repeating its password", async () => {
+  it("refuses a database other than the one the contract names, without dialing it, in words that name only the contract's database", async () => {
     const { code, stdout, stderr, outDir } = await scan(withPlans, (out) => ["--out", out], `postgresql://made_up_role:${MADE_UP_PASSWORD}@db.capacity.invalid:5432/production`);
 
     expect(code).toBe(0);
     const summary = JSON.parse(stdout) as Summary;
     expect(summary.notAssessed).toMatchObject([{
       subject: "query plans",
-      reason: "The plan collector refused the database connection: the connection string names db.capacity.invalid:5432/production, and the contract authorizes 127.0.0.1:54322/postgres.",
+      reason: "The plan collector refused the database connection: the connection string does not name the host, port and database the contract authorizes; the contract authorizes 127.0.0.1:54322/postgres.",
     }]);
-    for (const text of [stdout, stderr, ...readNamesSafe(outDir).map((name) => readFileSync(join(outDir, name), "utf8"))]) expect(text).not.toContain(MADE_UP_PASSWORD);
+    // Neither the password nor the host and database the string named reach any output.
+    for (const text of [stdout, stderr, ...readNamesSafe(outDir).map((name) => readFileSync(join(outDir, name), "utf8"))]) {
+      for (const piece of [MADE_UP_PASSWORD, "db.capacity.invalid", "production"]) expect(text).not.toContain(piece);
+    }
+  });
+
+  // 288-S1-1. An unencoded `@` in a password ends the userinfo early, so the rest of the password is
+  // what the URL parser calls the host, the path or a query parameter. The third password parses as
+  // meant and is dialed, at a loopback port that was closed a moment before, so the driver's own
+  // error (whose text names the address) is on the path too.
+  it.each([
+    ["an unencoded @ and slash", "Xq7@kLm9/Zt3wPa", ["Xq7@kLm9/Zt3wPa"], "The plan collector refused the database connection: the connection string does not name the host, port and database the contract authorizes; the contract authorizes 127.0.0.1:PORT/app."],
+    ["an unencoded @ and question mark", "Xq7@kLm9?Zt3wPa", ["Xq7@kLm9?Zt3wPa"], "The plan collector refused the database connection: the connection string carries a query parameter other than sslmode, or an sslmode outside disable, allow, prefer, require, verify-full; the contract authorizes 127.0.0.1:PORT/app."],
+    ["percent-encoded reserved characters", "Vb8%40nQe2%2FLs6yTd", ["Vb8%40nQe2%2FLs6yTd", "Vb8@nQe2/Ls6yTd"], "The database could not be reached, so no query plan was collected."],
+  ])("prints and writes no run of four characters of a password holding %s", async (_label, password, forms, reason) => {
+    const listener = createServer();
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const { port } = listener.address() as AddressInfo;
+    await new Promise<void>((resolve) => listener.close(() => resolve()));
+
+    const { code, stdout, stderr, outDir } = await scan(
+      (contract) => {
+        withPlans(contract);
+        Object.assign(contract.evidence.plans as object, { database: { host: "127.0.0.1", port, name: "app" } });
+      },
+      (out) => ["--out", out],
+      `postgresql://made_up_role:${password}@127.0.0.1:${port}/app`,
+    );
+
+    expect(code).toBe(0);
+    expect((JSON.parse(stdout) as Summary).notAssessed).toMatchObject([{ subject: "query plans", reason: reason.replace("PORT", String(port)) }]);
+    const outputs = [stdout, stderr, ...readNamesSafe(outDir).map((name) => readFileSync(join(outDir, name), "utf8"))];
+    // stdout, stderr and the six artifacts.
+    expect(outputs).toHaveLength(8);
+    for (const form of forms) {
+      for (let start = 0; start + 4 <= form.length; start += 1) {
+        const piece = form.slice(start, start + 4);
+        expect(outputs.filter((text) => text.includes(piece)), `"${piece}" of the password`).toEqual([]);
+      }
+    }
   });
 
   it("refuses an output directory that already holds something, before any request", async () => {
