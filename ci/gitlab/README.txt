@@ -189,10 +189,12 @@ end of that part's run, in tsc's K of 1000 bytes) is above ceilingKilobytes in
 typecheck-memory.baseline.json, when any part has no figure, or when the ceiling leaves less than 25%
 of the heap limit free, and prints every part's figure and the largest on one line. light:verify runs
 one job at a time with 3g, so the budget is the largest part's peak, not the sum of the parts:
-MEASURED 2026-11-20 locally, the largest part (`source`) reported up to 919,252K and peaked at about
-1.17 GB resident, against 1.72-1.79 million K for the single program it replaced. Raising the
-ceiling or the heap limit is the operator's decision; a part that approaches the ceiling is split
-further.
+MEASURED 2026-11-20 locally at merge request !278's head, the largest part (`source`) reported up to
+919,252K and peaked at about 1.17 GB resident, against 1.72-1.79 million K for the single program it
+replaced. The figure grows with src/: one merge later (!279, hosted job 18238294793) it read
+933,157K, and 936,855K locally. The current figure is on the `typecheck-memory:` line of the latest
+light:verify job. Raising the ceiling or the heap limit is the operator's decision; a part that
+approaches the ceiling is split further.
 
 Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debian jq
 and python3-venv packages and proves JSON parsing plus actual Python environment/pip creation. It
