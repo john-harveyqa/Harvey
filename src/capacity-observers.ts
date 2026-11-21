@@ -305,17 +305,52 @@ export function attributeGoldenPathQueries(
   }
   const incompleteTrace = issued.some((request) => request.completed && !spansByToken.has(request.token));
 
+  // The trace is sorted once, so a request costs a lookup and not a pass over every span and query:
+  // a contract may admit a million requests, and this runs after the load, with its evidence unwritten.
+  //
+  // Overlap, in start order: a span overlaps an earlier one when the latest end seen so far is past its
+  // start, and then it overlaps the span holding that end. Marking those two is enough: any other
+  // earlier span still open at that instant overlaps the holder too, and was marked with it. (A
+  // zero-length span that starts exactly where another starts is counted as overlapping it.)
+  const overlapping = new Set<TraceSpan>();
+  let latest: TraceSpan | null = null;
+  for (const span of [...trace.requests].sort((left, right) => left.startedAtMs - right.startedAtMs)) {
+    if (latest !== null && latest.endedAtMs > span.startedAtMs) overlapping.add(span).add(latest);
+    if (latest === null || span.endedAtMs > latest.endedAtMs) latest = span;
+  }
+
+  const queries = [...trace.queries].sort((left, right) => left.atMs - right.atMs);
+  const firstQueryAtOrAfter = (atMs: number): number => {
+    let low = 0;
+    let high = queries.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (queries[middle]!.atMs < atMs) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  const queryTimesByToken = new Map<string, number[]>();
+  for (const query of queries) {
+    if (query.token === null) continue;
+    const times = queryTimesByToken.get(query.token);
+    if (times === undefined) queryTimesByToken.set(query.token, [query.atMs]);
+    else times.push(query.atMs);
+  }
+
   const attribute = (request: CapacityIssuedRequest): { reason: CapacityUnattributedReason } | { queries: number } => {
     if (incompleteTrace) return { reason: "incomplete-trace" };
     const spans = spansByToken.get(request.token) ?? [];
     const span = spans[0];
     if (span === undefined) return { reason: "no-request-span" };
     if (spans.length > 1) return { reason: "duplicate-request-span" };
-    if (trace.requests.some((other) => other !== span && other.startedAtMs < span.endedAtMs && span.startedAtMs < other.endedAtMs)) return { reason: "overlapping-request" };
+    if (overlapping.has(span)) return { reason: "overlapping-request" };
 
-    const own = trace.queries.filter((query) => query.token === request.token);
-    if (own.some((query) => query.atMs < span.startedAtMs || query.atMs > span.endedAtMs)) return { reason: "query-outside-request" };
-    if (trace.queries.some((query) => query.token !== request.token && query.atMs >= span.startedAtMs && query.atMs <= span.endedAtMs)) return { reason: "foreign-query-in-request" };
+    const own = queryTimesByToken.get(request.token) ?? [];
+    if (own.some((atMs) => atMs < span.startedAtMs || atMs > span.endedAtMs)) return { reason: "query-outside-request" };
+    for (let index = firstQueryAtOrAfter(span.startedAtMs); index < queries.length && queries[index]!.atMs <= span.endedAtMs; index += 1) {
+      if (queries[index]!.token !== request.token) return { reason: "foreign-query-in-request" };
+    }
     return { queries: own.length };
   };
 

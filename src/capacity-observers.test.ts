@@ -192,6 +192,16 @@ describe("request-to-query attribution", () => {
     expect(result.unattributed).toEqual([{ attempt: 1, reason: "overlapping-request" }, { attempt: 2, reason: "overlapping-request" }]);
   });
 
+  it("finds every overlap in a trace that is nested and out of order, and still attributes the request that ran alone", () => {
+    // 1 spans 0-10 and contains 2 (2-3) and 3 (5-6), which do not touch each other; 4 runs alone afterwards.
+    const result = attribute(
+      { requests: [span(4, 20, 30), span(3, 5, 6), span(1, 0, 10), span(2, 2, 3)], queries: [query(4, 25), query(1, 1), query(4, 21)] },
+      [issued(1), issued(2), issued(3), issued(4)],
+    );
+    expect(result.unattributed).toEqual([1, 2, 3].map((attempt) => ({ attempt, reason: "overlapping-request" })));
+    expect(result.attributed).toEqual([{ attempt: 4, queries: 2 }]);
+  });
+
   it("rejects a request that overlapped traffic the runner did not send", () => {
     const result = attribute({ requests: [span(1, 0, 10), { token: null, startedAtMs: 5, endedAtMs: 6 }], queries: [query(1, 2)] }, [issued(1)]);
     expect(result.unattributed).toEqual([{ attempt: 1, reason: "overlapping-request" }]);
