@@ -1063,13 +1063,24 @@ rules:
       module), except a CORS options object: one holding a CORS-only key (credentials, methods,
       allowedHeaders, exposedHeaders, origin and the like, which a Server Actions setting cannot carry), one bound
       to a name ending in cors (cors, corsOptions, apiCorsConfig), one under a cors or corsOptions key, or
-      one passed straight to a call whose name contains cors. An object written inside serverActions is
-      always read. A CORS options object that matches none of these is reported here; dismiss it if it
+      one passed straight to a call whose name contains cors. An object written inside serverActions, bound
+      to a name later used as serverActions, or held under a key later used as serverActions (obj.key) is
+      always read, whatever it is called. A CORS options object that matches none of these is reported here; dismiss it if it
       never reaches serverActions.
     patterns:
       - pattern: "{ ..., allowedOrigins: [..., \"*\", ...], ... }"
       - pattern-either:
           - pattern-inside: "{ ..., serverActions: { ... }, ... }"
+          # 287-R2-1: an object bound to a name and later used as serverActions, whatever the name.
+          - pattern-inside: |
+              $SA = { ... };
+              ...
+              { ..., serverActions: $SA, ... }
+          # 287-R2-1: an object held under a key of a bound object and used as serverActions: $O.$K.
+          - pattern-inside: |
+              $O = { ..., $K: { ... }, ... };
+              ...
+              { ..., serverActions: $O.$K, ... }
           - patterns:
               - pattern: "{ ... }"
               - pattern-not: "{ ..., credentials: $X, ... }"

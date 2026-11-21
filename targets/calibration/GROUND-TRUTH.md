@@ -1094,6 +1094,7 @@ B9's `P-SIGNED-URL-TOKEN-SRC` (a committed signed-URL token) — different file,
 | P-SERVERACTIONS-ORIGIN-WILD-SPREAD | `config-variants/server-actions-shapes/spread.config.js:4` | Semgrep `harvey-serveractions-origin-wild` (object spread into `serverActions`; mustCatch, MR !287 287-R1-1) | high |
 | P-SERVERACTIONS-ORIGIN-WILD-MEMBER-ASSIGN | `config-variants/server-actions-shapes/member-assign.config.js:6` | Semgrep `harvey-serveractions-origin-wild` (`nextConfig.experimental.serverActions = {...}`; mustCatch, 287-R1-1) | high |
 | P-SERVERACTIONS-ORIGIN-WILD-SATISFIES | `config-variants/server-actions-shapes/satisfies.config.ts:6` | Semgrep `harvey-serveractions-origin-wild` (`satisfies` constant in next.config.ts; mustCatch, 287-R1-1) | high |
+| P-SERVERACTIONS-ORIGIN-WILD-NAMED-THEN-USED | `config-variants/server-actions-shapes/named-cors-used.config.js:4` | Semgrep `harvey-serveractions-origin-wild` (a cors-named binding used as `serverActions`; mustCatch, 287-R2-1) | high |
 | P-PUBLIC-DIR-SENSITIVE | `public/backup.sql`, `public/.env.production` | `checkPublicDirSensitive` (filesystem walk of `public/`) | high |
 | P-SIGNED-URL-TTL | `lib/signed-url-ttl.js:11` | Semgrep `harvey-signed-url-ttl` (`createSignedUrl($P, $N)`, `$N > 604800`) | high |
 | P-POSTMESSAGE-WILDCARD | `components/PostMessageWild.jsx:6` | Semgrep `harvey-postmessage-wildcard` (literal `"*"` targetOrigin; #996: still high tier / detected, but routed non-grading/informational — the data's sensitivity is a paid-LLM-tier judgment) | high |
