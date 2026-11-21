@@ -390,7 +390,8 @@ function scanSource(path: string, text: string, parsed = parsedSource(path, text
 // is invisible to the host AST walk above — its spawn is a string. Any string-like literal that
 // loads child_process is an owned executable template: it must be one fixed literal initializing a
 // named const, its text is scanned as its own source, and its calls stay out of the host count.
-const CHILD_LOADER = /\b(?:require|import|getBuiltinModule)\s*\(\s*(['"`])(?:node:)?child_process\1\s*\)/;
+// 283-S1-4: and a static import of it (`import { execSync } from "node:child_process"`, `import "child_process"`).
+const CHILD_LOADER = /\b(?:require|import|getBuiltinModule)\s*\(\s*(['"`])(?:node:)?child_process\1\s*\)|\b(?:from|import)\s*(['"`])(?:node:)?child_process\2/;
 
 // GitLab #1783: the text a JavaScript string or program reads once its escapes are cooked: \xHH, \uHHHH, \u{H...}, a
 // backslash before a line break (removed), and any other backslash pair (its second character). A program shipped as
@@ -405,11 +406,41 @@ function cookedEscapes(text: string): string {
 }
 const loadsChildProcess = (text: string): boolean => CHILD_LOADER.test(text) || CHILD_LOADER.test(cookedEscapes(text));
 
-// A string-like construction whose value is not fully static (a substitution, a name, a call in a `+` chain) is
-// disclosed when its static parts, cooked, could form part of a loader: a loader call whose argument starts with a
-// quote or a part that is not static (NUL), or a piece of the module name. Prose such as `import(...)` or
-// `import(s)` is neither.
+// A piece of a loader: a loader call whose argument starts with a quote or a part that is not static (NUL), or a piece
+// of the module name. Prose such as `import(...)` or `import(s)` is neither. A construction whose static parts hold one
+// is disclosed, and so is a fixed string that holds one without being a whole loader (283-R1-2): it can be joined into
+// a launcher by any expression (a const name, `+=`, `.concat`, `.join`), and a fully static program can load
+// child_process through an aliased require or createRequire (283-S1-4).
 const LOADER_PART = /\b(?:require|import|getBuiltinModule)\s*\(\s*(?:['"`]|\0)|child_|_process\b|['"`](?:node:)?child\b/;
+// The fragment test for a fixed string, which has no part that is not static: a piece that joining it to another string
+// can turn into a loader. A loader call left open at the string's end (`"require('"`); the module name quoted inside
+// it (`r("child_process")`, `createRequire(f)("node:child_process")`); or a piece of the name at a quoted edge, a quote
+// and the name's start at the end (`"require('child_"`) or the name's end and a quote at the start (`"process')..."`).
+// A require or import that already names another module (`require('next-auth/jwt')`), or `child_process` named in
+// prose with no quote around it, is a whole string that joining does not turn into this loader.
+const MODULE_NAMES = ["child_process", "node:child_process"];
+const QUOTE = "['\"`]";
+const escapeForPattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const NAME_STARTS = [...new Set(MODULE_NAMES.flatMap((name) => Array.from({ length: name.length }, (_, i) => name.slice(0, i + 1))))].map(escapeForPattern);
+const NAME_ENDS = [...new Set(MODULE_NAMES.flatMap((name) => Array.from({ length: name.length }, (_, i) => name.slice(i))))].map(escapeForPattern);
+const FIXED_FRAGMENT = new RegExp([
+  String.raw`\b(?:require|import|getBuiltinModule)\s*\(\s*` + `${QUOTE}?$`,
+  `${QUOTE}(?:node:)?child_process${QUOTE}`,
+  `${QUOTE}(?:${NAME_STARTS.join("|")})$`,
+  `^(?:${NAME_ENDS.join("|")})${QUOTE}`,
+].join("|"));
+
+// A production construction disclosed above is reviewed by name: its key is the file and the first 16 hex digits of the
+// SHA-256 of the text it holds, so a line move keeps it and any edit to the text asks again. The production tests
+// accept exactly these; a new disclosure fails until reviewed here, and an entry whose construction is gone fails too.
+const REVIEWED_PRODUCTION_DISCLOSURES: Record<string, string> = {
+  // Reviewed 2026-11-21 (MR !283 round 2): the calibration entry P-LIB-CMD-NAMESPACE-INJECTION's `note`, prose that
+  // quotes `import * as cp from 'node:child_process'` to describe the planted fixture. It is calibration metadata read
+  // by the registry, never run as a program.
+  "src/scan/calibration/b3-injection.entries.ts#49e598bed967e666": "calibration note quoting a static import; documentation, never executed",
+};
+const disclosureKey = (path: string, text: string): string => `${path}#${sha256(text).slice(0, 16)}`;
+const reviewedDisclosure = (error: string): string | undefined => Object.keys(REVIEWED_PRODUCTION_DISCLOSURES).find((key) => error.endsWith(`[disclosure ${key}]`));
 
 function embeddedTemplates(path: string, text: string, source = parsedSource(path, text).source): { templates: EmbeddedTemplate[]; errors: string[] } {
   // Every file is walked: the source text is not a sound filter once a loader string can be escaped or built up
@@ -468,6 +499,10 @@ function embeddedTemplates(path: string, text: string, source = parsedSource(pat
     // its static parts.
     const loader = loadsChildProcess(literal.getText(source)) || (program !== undefined && loadsChildProcess(program));
     const partial = program === undefined && unsupported !== undefined && LOADER_PART.test(cookedEscapes(staticParts(literal as ts.Expression)));
+    if (!loader && program !== undefined && FIXED_FRAGMENT.test(cookedEscapes(program))) {
+      errors.push(`${at(literal)}: Unresolved embedded launcher fragment (a fixed string holding part of a child_process loader, not a whole one); make the launcher one fixed String.raw or string literal so its digest can be bound [disclosure ${disclosureKey(path, program)}]`);
+      return;
+    }
     if (!loader && !partial) {
       if (program === undefined) ts.forEachChild(node, visit);
       return;
@@ -476,7 +511,7 @@ function embeddedTemplates(path: string, text: string, source = parsedSource(pat
     const declaration = literal.parent;
     const named = ts.isVariableDeclaration(declaration) && declaration.initializer === literal && ts.isIdentifier(declaration.name) && (declaration.parent.flags & ts.NodeFlags.Const) !== 0 && containingSymbol(declaration, source) === "<module>";
     if (unsupported || program === undefined) { errors.push(`${at(literal)}: Unsupported embedded launcher template form (${unsupported}); make it one fixed String.raw or string literal so its digest can be bound`); return; }
-    if (!named) { errors.push(`${at(literal)}: Embedded launcher template must initialize a module-level named const so its consumer can be bound`); return; }
+    if (!named) { errors.push(`${at(literal)}: Embedded launcher template must initialize a module-level named const so its consumer can be bound [disclosure ${disclosureKey(path, program)}]`); return; }
     const symbol = (declaration.name as ts.Identifier).text;
     const templateKey = `${path}#template:${symbol}`;
     const scanned = scanSource(templateKey, program);
@@ -1212,9 +1247,32 @@ describe("embedded launcher templates (GitLab #1360)", () => {
     ["a template whose substitution completes the module name", "const mod = 'process'; export const T = `require('child_${mod}').execSync('id')`;"],
     ["a template whose substitution is the whole module name", "export const T = (mod) => `require(\"${mod}\").execSync('id')`;"],
     ["String.raw with a substitution", "const mod = 'child_process'; export const T = String.raw`require(\"${mod}\")`;"],
+    // 283-R1-2: the fixed parts joined by an expression other than + (each a probe of the round-1 review or confirm pass).
+    ["a const name holding the loader's start", "const A = \"require('child_\"; export const T = A + \"process').execSync('id')\";"],
+    ["+= onto the program string", "let s = \"require('child_\"; s += \"process').execSync('id')\"; export const T = s;"],
+    ["let T then += onto it", "let T = \"require('child_\"; T += \"process').execSync('id')\";"],
+    [".concat of fixed strings", "export const T = \"require('child_\".concat(\"process').execSync('id')\");"],
+    ["[...].join of fixed strings", "export const T = [\"require('child_\", \"process').execSync('id')\"].join(\"\");"],
+    ["[...].join with the module name whole", "export const T = [\"require('\", \"child_process\", \"').execSync('id')\"].join(\"\");"],
+    ["a name split mid-word inside quotes", "export const T = [\"x = r('chi\", \"ld_process')\"].join(\"\");"],
+    ["a name's end joined to a computed start", "export const T = [start(), \"ld_process').execSync('id')\"].join(\"\");"],
+    ["a name's start joined to a computed end", "export const T = [\"x = r('child_\", end()].join(\"\");"],
+    // 283-S1-4: a fully static program that loads child_process another way than a require call.
+    ["an aliased require in a static program", "export const T = 'const r = require; r(\"child_process\").execSync(\"id\")';"],
+    ["createRequire in a static program", "export const T = 'require(\"node:module\").createRequire(__filename)(\"child_process\").execSync(\"id\")';"],
   ])("discloses %s by name instead of passing it (GitLab #1783)", (_label, text) => {
     const found = discoverSources({ "src/x.ts": text });
-    expect(found.errors.join("\n")).toMatch(/^src\/x\.ts:1: (?:Unresolvable embedded launcher construction|Unsupported embedded launcher template form)/m);
+    expect(found.errors.join("\n")).toMatch(/^src\/x\.ts:1: (?:Unresolvable embedded launcher construction|Unsupported embedded launcher template form|Unresolved embedded launcher fragment)/m);
+  });
+
+  // 283-S1-4: a static import of child_process in a string program is a loader, so its program is scanned as a template.
+  it.each([
+    ["a named static import", "export const T = 'import { execSync } from \"node:child_process\"; execSync(\"id\");';"],
+    ["a namespace static import", "export const T = 'import * as cp from \"child_process\"; cp.execSync(\"id\");';"],
+  ])("finds a launcher loaded by %s (283-S1-4)", (_label, text) => {
+    const found = discoverSources({ "src/x.ts": text });
+    expect(found.templates.map((template) => template.templateKey)).toEqual(["src/x.ts#template:T"]);
+    expect(found.templates[0]!.calls.map((call) => call.primitive)).toEqual(["execSync"]);
   });
 
   it.each([
@@ -1222,6 +1280,10 @@ describe("embedded launcher templates (GitLab #1360)", () => {
     ["prose naming a child process", "export const T = `the ${tool} child process exited`;"],
     ["prose naming a dynamic import", "export const T = `load ${lib} with \\`React.lazy(() => import(...))\\``;"],
     ["prose naming unlisted imports", "export const T = `Unlisted import(s) in ${file}`;"],
+    // 283-R1-2: whole strings that joining does not turn into this loader (production texts of this shape exist).
+    ["a require that names another module", "export const T = \"const { encode } = require('next-auth/jwt');\";"],
+    ["child_process named in prose", "export const T = \"Restart Harvey with Node child_process and stream debug logging disabled\";"],
+    ["the module name alone", "export const T = \"node:child_process\";"],
     ["arithmetic", "export const T = 1 + 2 + n;"],
   ])("passes %s (GitLab #1783)", (_label, text) => {
     expect(discoverSources({ "src/x.ts": text })).toMatchObject({ templates: [], errors: [] });
@@ -1265,8 +1327,8 @@ describe("production spawn policy (#1778)", () => {
   };
 
   it.each(Array.from({ length: SLICES }, (_, index) => index))(`scans production slice %i of ${SLICES} for child_process calls without discovery errors`, (index) => {
-    const slice = censusSlice(index);
-    expect(slice.errors, slice.errors.join("\n")).toEqual([]);
+    const unreviewed = censusSlice(index).errors.filter((error) => !reviewedDisclosure(error));
+    expect(unreviewed, unreviewed.join("\n")).toEqual([]);
   });
 
   it("conserves every discovered production call into an audited, source-bound policy row", () => {
@@ -1274,9 +1336,13 @@ describe("production spawn policy (#1778)", () => {
     const census: SpawnCensus = { files: parts.flatMap((part) => part.files), calls: parts.flatMap((part) => part.calls), templates: parts.flatMap((part) => part.templates), errors: parts.flatMap((part) => part.errors) };
     const readSource = repositoryReader(PROJECT_ROOT);
     expect(census.files.map((file) => file.path).sort(), "the slices must cover every production file exactly once").toEqual(productionPaths(PROJECT_ROOT));
-    expect(census.errors, census.errors.join("\n")).toEqual([]);
+    const unreviewed = census.errors.filter((error) => !reviewedDisclosure(error));
+    expect(unreviewed, unreviewed.join("\n")).toEqual([]);
+    // 283-R1-2: every reviewed disclosure is still made, so a gone construction does not leave its review behind.
+    const stale = Object.keys(REVIEWED_PRODUCTION_DISCLOSURES).filter((key) => !census.errors.some((error) => error.endsWith(`[disclosure ${key}]`)));
+    expect(stale, "reviewed disclosures no production construction makes any more").toEqual([]);
     const policy: unknown = JSON.parse(readSource(POLICY_PATH));
-    const errors = validatePolicy(census, policy, readSource);
+    const errors = validatePolicy({ ...census, errors: unreviewed }, policy, readSource);
     expect(errors, errors.join("\n")).toEqual([]);
   });
 });
