@@ -182,12 +182,17 @@ function routeVerdicts(contract: CapacityEngagementContract, raw: CapacityRawEvi
     const stated = budgets[index];
     const source = `contract.evidence.budgets[${index}]`;
     const none = row.attempts === 0 ? "No request was sent to this route in this phase." : null;
+    // A timed-out or aborted attempt is ranked at the time it waited, so the figure is a lower bound:
+    // it can show a breach, and it is never enough to call the route within budget (288-R1-1).
+    const bounded = row.latency !== null && row.latency.boundedSamples > 0
+      ? `${row.latency.boundedSamples} of ${row.latency.samples} ranked attempt(s) timed out or were aborted and are counted at the time they waited, so this figure is a lower bound.`
+      : null;
     const latency = (percentile: "p50" | "p95" | "p99"): CapacityVerdictRow =>
       verdictRow(
         subject,
         `latency.${percentile}Ms`,
         "at-most",
-        { value: row.latency?.[`${percentile}Ms`] ?? null, limit: none ?? (row.latency === null ? "No request to this route completed in this phase, so there is no response time." : null) },
+        { value: row.latency?.[`${percentile}Ms`] ?? null, limit: none ?? (row.latency === null ? "Every attempt to this route failed in transport in this phase, so there is no response time." : bounded) },
         { value: stated?.latencyMs[percentile] ?? null, source: `${source}.latencyMs.${percentile}` },
       );
 

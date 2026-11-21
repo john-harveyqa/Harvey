@@ -122,7 +122,13 @@ function verdicts(terms: Terms, observed: Observed = {}, version: 1 | 2 = 2): { 
     elapsedMs: 340,
     stopReason: "request-cap",
     threshold: null,
-    outcomes: { success: results.length, httpError: 0, transportError: 0, timeout: 0, aborted: 0 },
+    outcomes: {
+      success: results.filter((sample) => sample.outcome === "success").length,
+      httpError: results.filter((sample) => sample.outcome === "http-error").length,
+      transportError: results.filter((sample) => sample.outcome === "transport-error").length,
+      timeout: results.filter((sample) => sample.outcome === "timeout").length,
+      aborted: results.filter((sample) => sample.outcome === "aborted").length,
+    },
     results,
   };
   const raw: CapacityRawEvidence = {
@@ -197,6 +203,47 @@ describe("capacity verdicts come from the contract's stated budgets", () => {
     // No stated budget anywhere means no verdict anywhere: nothing is compared with a built-in number.
     expect(unstated.counts).toMatchObject({ withinBudget: 0, overBudget: 0 });
     expect(verdicts({}, {}, 1).counts).toMatchObject({ withinBudget: 0, overBudget: 0 });
+  });
+});
+
+// 288-R1-1: a route whose slowest requests never came back must not read as fast.
+describe("capacity latency verdicts when requests timed out or were aborted", () => {
+  const attempts = (answered: number, unanswered: number, outcome: "timeout" | "aborted"): Sample[] =>
+    Array.from({ length: answered + unanswered }, (_, index): Sample => ({
+      attempt: index + 1,
+      phase: "measure",
+      method: "GET",
+      url: `${ORIGIN}/orders`,
+      startedOffsetMs: index * 10,
+      durationMs: index < answered ? 10 : 1_000,
+      outcome: index < answered ? "success" : outcome,
+      status: index < answered ? 200 : undefined,
+    }));
+  const p = (budget: Partial<Record<"p50" | "p95" | "p99", number>>): Terms => ({ budget: { latencyMs: { p50: null, p95: null, p99: null, ...budget } } });
+
+  it.each(["timeout", "aborted"] as const)("is over budget when the lower bound already breaches: 90 answers at 10 ms and 10 %s attempts at 1,000 ms against a 50 ms p99", (outcome) => {
+    expect(verdicts(p({ p99: 50 }), { samples: attempts(90, 10, outcome) }).row(ROUTE, "latency.p99Ms")).toMatchObject({
+      verdict: "over-budget",
+      observed: 1_000,
+      budget: 50,
+      reason: "Over budget on what was observed. 10 of 100 ranked attempt(s) timed out or were aborted and are counted at the time they waited, so this figure is a lower bound.",
+    });
+  });
+
+  it("is not assessed, never within budget, when the lower bound does not breach", () => {
+    // The same run against a p50 budget: the 50th ranked attempt answered in 10 ms, and the true median is no lower than that.
+    const bounded = verdicts(p({ p50: 50, p95: 2_000 }), { samples: attempts(90, 10, "timeout") });
+    expect(bounded.row(ROUTE, "latency.p50Ms")).toMatchObject({ verdict: "not-assessed", observed: 10, budget: 50, reason: expect.stringContaining("10 of 100 ranked attempt(s) timed out or were aborted") });
+    expect(bounded.row(ROUTE, "latency.p95Ms")).toMatchObject({ verdict: "not-assessed", observed: 1_000, budget: 2_000 });
+    expect(bounded.counts.withinBudget).toBe(0);
+
+    // 60 of 100 timing out used to read as three passes at 10 ms.
+    const mostlyTimedOut = verdicts(p({ p50: 50, p95: 50, p99: 50 }), { samples: attempts(40, 60, "timeout") });
+    expect(["latency.p50Ms", "latency.p95Ms", "latency.p99Ms"].map((metric) => mostlyTimedOut.row(ROUTE, metric).verdict)).toEqual(["over-budget", "over-budget", "over-budget"]);
+  });
+
+  it("still judges a route normally when every attempt answered", () => {
+    expect(verdicts(p({ p99: 50 }), { samples: attempts(100, 0, "timeout") }).row(ROUTE, "latency.p99Ms")).toMatchObject({ verdict: "within-budget", observed: 10, reason: null });
   });
 });
 
