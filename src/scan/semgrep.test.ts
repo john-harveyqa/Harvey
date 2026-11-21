@@ -835,6 +835,11 @@ describe("parseSemgrepFindings", () => {
       "scripts/mount.mjs": 'router.get("/x", h);\n', "scripts/mount-impl.mjs": readsItsArgument,
       // MR !287 round 2, 287-R1-2: test-runner setup and support files are test code, never shipping roots.
       "vitest.setup.ts": "", "jest.setup.js": "", "src/setupTests.ts": "", "cypress/support/e2e.ts": "",
+      // MR !287 round 3, 287-R1-2: a test word with setup or teardown in the name, or a test-framework import.
+      "src/test-setup.ts": "", "playwright/global-setup.ts": "", "jest-setup.ts": "", "vitest.global-setup.ts": "",
+      "src/test.ts": 'import { beforeAll } from "vitest";\n', "src/setup-tests.ts": "",
+      "scripts/nx-helper.mjs": readsItsArgument, "scripts/pw-helper.mjs": readsItsArgument, "scripts/js-helper.mjs": readsItsArgument,
+      "scripts/vg-helper.mjs": readsItsArgument, "scripts/ng-helper.mjs": readsItsArgument, "scripts/st-helper.mjs": readsItsArgument,
       "scripts/vitest-helper.mjs": readsItsArgument, "scripts/jest-helper.mjs": readsItsArgument,
       "scripts/cra-helper.mjs": readsItsArgument, "scripts/cypress-helper.mjs": readsItsArgument,
     };
@@ -844,8 +849,10 @@ describe("parseSemgrepFindings", () => {
       "docs/preview-server.ts": ["docs/preview-helper.ts"], "scripts/mount.mjs": ["scripts/mount-impl.mjs"],
       "vitest.setup.ts": ["scripts/vitest-helper.mjs"], "jest.setup.js": ["scripts/jest-helper.mjs"],
       "src/setupTests.ts": ["scripts/cra-helper.mjs"], "cypress/support/e2e.ts": ["scripts/cypress-helper.mjs"],
+      "src/test-setup.ts": ["scripts/nx-helper.mjs"], "playwright/global-setup.ts": ["scripts/pw-helper.mjs"], "jest-setup.ts": ["scripts/js-helper.mjs"],
+      "vitest.global-setup.ts": ["scripts/vg-helper.mjs"], "src/test.ts": ["scripts/ng-helper.mjs"], "src/setup-tests.ts": ["scripts/st-helper.mjs"],
     };
-    const setupHelpers = ["scripts/vitest-helper.mjs", "scripts/jest-helper.mjs", "scripts/cra-helper.mjs", "scripts/cypress-helper.mjs"];
+    const setupHelpers = ["scripts/vitest-helper.mjs", "scripts/jest-helper.mjs", "scripts/cra-helper.mjs", "scripts/cypress-helper.mjs", "scripts/nx-helper.mjs", "scripts/pw-helper.mjs", "scripts/js-helper.mjs", "scripts/vg-helper.mjs", "scripts/ng-helper.mjs", "scripts/st-helper.mjs"];
     const hits = ["scripts/util.mjs", "docs/preview-helper.ts", "scripts/mount-impl.mjs", "scripts/build.mjs", "scripts/helper.mjs", "scripts/cfg.mjs", ...setupHelpers];
     const { findings } = graphScan(files, edges, hits);
     const at = (rel: string): Finding | undefined => findings[hits.indexOf(rel)];
@@ -855,6 +862,22 @@ describe("parseSemgrepFindings", () => {
     for (const rel of ["scripts/util.mjs", "docs/preview-helper.ts", "scripts/mount-impl.mjs"]) expect(at(rel)?.severity, rel).toBe("High");
     // A dev tool that imports shipping code does not ship; neither does what a test or a build config imports.
     for (const rel of ["scripts/build.mjs", "scripts/helper.mjs", "scripts/cfg.mjs", ...setupHelpers]) expect(at(rel)?.severity, rel).toBe("Low");
+  });
+
+  // MR !287 round 3 (287-R1-2), hostile-input row for the test-root patterns: every shipping-path source is read
+  // by them, so a long run of near-matches (`from "vites`, a long setup-ish name) must cost linear time.
+  it("#1844: reads test-framework imports and setup names in linear time (287-R1-2 hostile input)", () => {
+    const runs = [20_000, 40_000, 80_000].map((pairs) => {
+      const started = performance.now();
+      const { findings } = graphScan(
+        { [`app/${"globalsetupteardown".repeat(10)}.ts`]: 'from "vites import "jes require("cypres '.repeat(pairs), "scripts/h.mjs": readsItsArgument },
+        {},
+        ["scripts/h.mjs"],
+      );
+      return { severity: findings[0]?.severity, ms: performance.now() - started };
+    });
+    expect(runs.map((run) => run.severity)).toEqual(["Low", "Low", "Low"]);
+    expect(runs[2]!.ms <= 8 * runs[0]!.ms + 250, runs.map((run) => `${run.ms.toFixed(0)} ms`).join(", ")).toBe(true);
   });
 
   // MR !260 round 2 (260-S2-1, 260-R2-3): the path-traversal rules keep main's rule, so no path reads

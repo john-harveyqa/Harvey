@@ -620,6 +620,17 @@ const YARGS_COMMAND_MODULE = /\b(?:(?:module\s*\.\s*)?exports\s*\.\s*command\s*=
 const BUILD_CONFIG_FILE = /(^|\/)[^/]+\.config\.[cm]?[jt]s$/;
 // Test-runner setup and support files (287-R1-2): test code that the runner loads, never a shipping root.
 const TEST_RUNNER_SETUP = /(^|\/)(?:(?:vitest|jest)\.setup(?:\.[\w-]+)?\.[cm]?[jt]sx?|setupTests\.[cm]?[jt]sx?)$|(^|\/)cypress\/support\//;
+// MR !287 fix round 3 (287-R1-2): a root is test code when it imports a test framework, or when its file name
+// pairs a test word with setup or teardown, in either order with any separator (src/test-setup.ts,
+// playwright/global-setup.ts, jest-setup.ts, vitest.global-setup.ts, src/setup-tests.ts). This only removes a
+// file from the shipping roots, so its worst case is main's Low. Flat alternations, no nested quantifiers.
+const TEST_FRAMEWORK_IMPORT = /(?:\bfrom|\brequire\s*\(|\bimport)\s*["'](?:vitest|jest|@jest\/globals|@playwright\/test|cypress|mocha|@testing-library\/[\w.-]+|@angular\/core\/testing)["']/;
+const TEST_WORD = /test|jest|vitest|playwright|cypress|global/i;
+const SETUP_WORD = /setup|teardown/i;
+function isTestRunnerRoot(path: string, text: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return (TEST_WORD.test(name) && SETUP_WORD.test(name)) || TEST_FRAMEWORK_IMPORT.test(text);
+}
 const NON_SHIPPING_PATH_TRAVERSAL_SUFFIX =
   " Reported at Low (GitLab #1715): this file is test, seed or dev-tooling code that does not ship in the " +
   "deployed application and starts no server, so the path reaches the sink from whoever runs the tool, not from a request. " +
@@ -646,7 +657,7 @@ function shippingImporters(sources: readonly { path: string; text: string }[], i
   const reached = new Map<string, string>();
   const queue: string[] = [];
   for (const { path, text } of sources) {
-    if (BUILD_CONFIG_FILE.test(path) || TEST_RUNNER_SETUP.test(path) || isTestPath(path)) continue;
+    if (BUILD_CONFIG_FILE.test(path) || TEST_RUNNER_SETUP.test(path) || isTestPath(path) || isTestRunnerRoot(path, text)) continue;
     if (!isNonShippingPath(path) || FRAMEWORK_ROUTE_PATH.test(path) || STARTS_A_SERVER.test(text) || isCodeMountedEntry(path, text)) {
       reached.set(path, path);
       queue.push(path);
