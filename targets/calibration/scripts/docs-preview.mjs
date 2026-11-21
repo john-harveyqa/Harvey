@@ -8,5 +8,5 @@ import express from "express";
 export const docsPreview = express.Router();
 
 docsPreview.get("/docs/:slug", (req, res) => {
-  res.send(fs.readFileSync(path.join("docs-src", req.params.slug), "utf8"));
+  res.json({ doc: fs.readFileSync(path.join("docs-src", req.params.slug), "utf8") });
 });

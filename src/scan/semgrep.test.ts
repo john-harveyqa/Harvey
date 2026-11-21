@@ -722,6 +722,8 @@ describe("parseSemgrepFindings", () => {
         hit(write("src/handlers/examples/download.ts", fn)),
         hit(write("scripts/docs-preview.mjs", mount)),
         hit(write("examples/lambda-docs/index.mjs", lambda)),
+        // A receiver with any name, when the first argument is a route path and a handler follows.
+        hit(write("scripts/preview-any-receiver.mjs", 'export const p = express.Router();\np.get("/docs/:slug", (req, res) => res.json(fs.readFileSync(req.params.slug)));\n')),
       ] });
       for (const f of kept) {
         expect(f.severity, f.location).toBe("High");
@@ -736,6 +738,8 @@ describe("parseSemgrepFindings", () => {
         hit(write("scripts/docs-build.mjs", fn)),
         hit(write("scripts/__tests__/preview.mjs", mount)),
         hit(write("examples/lambda-docs/notes.mjs", "export const handlerName = 'x';\n" + fn)),
+        // A lookup keyed by a path, with no handler argument, is not a route registration.
+        hit(write("scripts/cache-read.mjs", 'const index = cache.get("/docs/index");\n' + fn)),
       ] });
       for (const f of lowered) {
         expect(f.severity, f.location).toBe("Low");

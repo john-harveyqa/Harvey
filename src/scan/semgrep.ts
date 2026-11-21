@@ -604,7 +604,9 @@ const CI_WORKFLOW_PATH = /(^|\/)\.github\/workflows\//;
 // are never one, so a test or a build config that imports a helper does not make the helper ship.
 const PATH_TRAVERSAL_RULES = ["harvey-path-traversal", "harvey-lib-path-traversal"];
 const STARTS_A_SERVER = /\bcreateServer\s*\(|\.listen\s*\(/;
-const MOUNTS_A_ROUTE = /\b[\w$]*(?:app|router|server)\s*\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(/i;
+// A route registration: a method call on a receiver named like an app, router or server, or on any receiver
+// when the first argument is a path literal followed by a handler (`docsPreview.get("/docs/:slug", h)`).
+const MOUNTS_A_ROUTE = /\b[\w$]*(?:app|router|server)\s*\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(|\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(\s*["'`]\/[^"'`\s]*["'`]\s*,/i;
 const SERVERLESS_HANDLER = /\bexport\s+(?:const|let|var|async\s+function|function)\s+handler\b|\b(?:module\s*\.\s*)?exports\s*\.\s*handler\s*=/;
 const BUILD_CONFIG_FILE = /(^|\/)[^/]+\.config\.[cm]?[jt]s$/;
 const NON_SHIPPING_PATH_TRAVERSAL_SUFFIX =
