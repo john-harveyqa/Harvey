@@ -308,6 +308,24 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(out).toContain("[REDACTED]");
   });
 
+  // 283-R1-1: a declined or hidden match takes no text it does not hide, so the assignment after it is read. Main hid
+  // every one of the first eight; the last three printed on main too.
+  it.each([
+    ["the passwd file, then a secret key", "cat /etc/passwd secret_key=Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+    ["$PWD, then a password", "echo $PWD password=Hunter2hunter", "Hunter2hunter"],
+    ["$OLDPWD, then an api key", "echo $OLDPWD api_key=Zz1Yy2Xx3Ww4Vv5U", "Zz1Yy2Xx3Ww4Vv5U"],
+    ["OLDPWD= holding a password assignment", "OLDPWD=password=Hunter2hunter", "Hunter2hunter"],
+    ["PWD= holding a path that ends in a token", "PWD=/home/app/token=abc123xyz99", "abc123xyz99"],
+    ["pwd before a quoted api key", "pwd 'api_key=Zq9wX7vB3nM5kL2p'", "Zq9wX7vB3nM5kL2p"],
+    ["a longer name ending in pwd", "xpwd=api_key=Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+    ["user.pwd, then a password", "git config user.pwd password=Gh7Jk9Lz2Xc4Vb6N", "Gh7Jk9Lz2Xc4Vb6N"],
+    ["a suffixed secret word, then a password", "secrets password=Hunter2hunter", "Hunter2hunter"],
+    ["secret-scanning, then a token", "secret-scanning token=Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+    ["a hidden passwd value that is itself a credential label", "passwd=password: Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+  ])("redacts the assignment after %s (283-R1-1)", (_label, text, secret) => {
+    expect(redactSecrets(text)).not.toContain(secret);
+  });
+
   it.each([
     ["a word that ends in sk_test_", "ran task_test_runnerabcdefghij twice"],
     ["AIza inside a word", "xAIzaSyQwErTyUiOp1234567890AsDfGhJkL"],
@@ -345,6 +363,11 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     ["pwd= at every start", (n: number) => fill("pwd=", n)],
     ["passwd and separators with no value", (n: number) => `passwd${fill(": ", n)}`],
     ["a suffixed key at every start", (n: number) => fill("secret_key=", n)],
+    // 283-R1-1: declined matches resume after the word, hidden ones at their value's start.
+    ["OLDPWD= at every start", (n: number) => fill("OLDPWD=", n)],
+    ["a hidden passwd value holding a credential label at every start", (n: number) => fill("passwd=password: ", n)],
+    ["password= at every start in one run", (n: number) => fill("password=", n)],
+    ["a declined suffixed word before an assignment at every start", (n: number) => fill("secrets token=Ab12Cd34Ef ", n)],
   ])("grows linearly on a hostile %s input (GitLab #1848)", (_label, make) => {
     const sizes = [2_000, 20_000, 80_000];
     const times = sizes.map((n) => Math.max(steadiest(make(n)), 0.05));

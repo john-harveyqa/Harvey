@@ -1,6 +1,4 @@
 const CREDENTIAL_PREFIX = String.raw`(bearer|token|api[_-]?key|password|passwd|pwd|secret[_-]?[A-Za-z_-]*)(["'\s:=]+)`;
-// Runs to the next whitespace or quote, so a password holding punctuation is covered whole.
-const CREDENTIAL_VALUE = String.raw`([^\s"']{8,})`;
 
 // GitLab #1848: vendor key formats, the alternatives the pentest writer's VENDOR_KEY reads (src/pentest/report.ts,
 // GitLab #2011), plus SendGrid. Each needs its full minimum length after the prefix (a bounded lookahead), then
@@ -320,29 +318,66 @@ export function redactSecrets(text: string, configuredSecrets: readonly string[]
     // An Authorization header's Basic or Bearer credential.
     .replace(/(authorization["'\s:=]+(?:basic|bearer)\s+)[^\s"',;]+/gi, "$1[REDACTED]"));
   for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "[REDACTED]");
-  return out.replace(new RegExp(CREDENTIAL_PREFIX + CREDENTIAL_VALUE, "gi"), (match, key: string, sep: string, value: string, offset: number, whole: string) => {
-    if (/^bearer$/i.test(key)) return `${key}${sep}[REDACTED]`;
-    // A child's excerpt lands in client-rendered coverage rows, where `[REDACTED]` reads as "a secret was
-    // here". So a suffixed key redacts only an assignment-shaped value (`=` or `:` after the key) that looks like a
-    // credential: quoted, or holding a digit or a symbol. `secret-scanning: gitleaks` is prose and stays.
-    const assignment = /[=:]/.test(sep);
-    // GitLab #1848: `passwd` and `pwd` redact only as a word of their own (`MYSQL_PWD=` is one, `OLDPWD=` is not)
-    // and only an assignment: `cat /etc/passwd /etc/shadow` and `pwd && ls` are commands, not credentials. An
-    // environment dump's `PWD=/home/app` is the working directory, so `pwd` keeps an absolute path.
-    if (/^(?:passwd|pwd)$/i.test(key)) {
-      const word = !/[A-Za-z0-9]/.test(whole[offset - 1] ?? "");
-      const workingDirectory = /^pwd$/i.test(key) && /^[/~]/.test(value);
-      return assignment && word && !workingDirectory ? `${key}${sep}[REDACTED]` : match;
+  return redactCredentialWords(out);
+}
+
+// Whether a credential word's value is hidden. `before` is the character in front of the word, `first` the value's
+// first character, and `value()` reads the whole value, only when the decision needs it.
+function credentialValueHidden(key: string, sep: string, before: string, first: string, value: () => string): boolean {
+  if (/^bearer$/i.test(key)) return true;
+  // A child's excerpt lands in client-rendered coverage rows, where `[REDACTED]` reads as "a secret was
+  // here". So a suffixed key redacts only an assignment-shaped value (`=` or `:` after the key) that looks like a
+  // credential: quoted, or holding a digit or a symbol. `secret-scanning: gitleaks` is prose and stays.
+  const assignment = /[=:]/.test(sep);
+  // GitLab #1848: `passwd` and `pwd` redact only as a word of their own (`MYSQL_PWD=` is one, `OLDPWD=` is not)
+  // and only an assignment: `cat /etc/passwd /etc/shadow` and `pwd && ls` are commands, not credentials. An
+  // environment dump's `PWD=/home/app` is the working directory, so `pwd` keeps an absolute path.
+  if (/^(?:passwd|pwd)$/i.test(key)) return assignment && !/[A-Za-z0-9]/.test(before) && !(/^pwd$/i.test(key) && /^[/~]/.test(first));
+  // The bare words redact as they always did, whatever the value's shape (`password=letterswork`, the bounded
+  // line redactor's contract); only a word with a suffix (`secret-scanning`, `secrets`) is held to the credential shape.
+  if (/^(?:token|api[_-]?key|password|secret)$/i.test(key)) return true;
+  if (!assignment) return false;
+  // The addendum to GitLab #1848: a suffixed key that names a key, token or password (`secret_key`,
+  // `aws_secret_access_key`) redacts any assigned value, a letters-only one included; `secretary` stays a word.
+  if (/^secret[_-][A-Za-z_-]*(?:key|token|password)$/i.test(key) || /["']/.test(sep)) return true;
+  return /[^A-Za-z-]/.test(value());
+}
+
+// GitLab #1848, 283-R1-1: no match takes text it does not hide. A declined credential word gives back everything after
+// the word, and after a hidden value the scan resumes at the value's start, so a credential word inside it whose
+// separator reaches past it (`passwd=password: <secret>`) hides the next value too. A replace callback that returned its
+// match unchanged had already taken the value, so a credential assignment after it (`cat /etc/passwd secret_key=...`,
+// `echo $PWD password=...`, `secrets password=...`) printed. The pattern only looks ahead for eight value characters; a
+// value is read to its end only when it is hidden or its shape decides, and every value starting inside one run of
+// non-space text shares that run's end, which is read once, so the scan stays linear.
+function redactCredentialWords(text: string): string {
+  const pattern = new RegExp(CREDENTIAL_PREFIX + String.raw`(?=[^\s"']{8})`, "gi");
+  // A value runs to the next whitespace or quote, so a password holding punctuation is covered whole.
+  const valueRun = /[^\s"']*/y;
+  let run = { start: -1, end: -1 };
+  const valueEnd = (start: number): number => {
+    if (start < run.start || start >= run.end) {
+      valueRun.lastIndex = start;
+      valueRun.exec(text);
+      run = { start, end: valueRun.lastIndex };
     }
-    // The addendum to GitLab #1848: a suffixed key that names a key, token or password (`secret_key`,
-    // `aws_secret_access_key`) redacts any assigned value, a letters-only one included; `secretary` stays a word.
-    if (assignment && /^secret[_-][A-Za-z_-]*(?:key|token|password)$/i.test(key)) return `${key}${sep}[REDACTED]`;
-    const looksLikeCredential = /["']/.test(sep) || /[^A-Za-z-]/.test(value);
-    // The bare words redact as they always did, whatever the value's shape (`password=letterswork`, the bounded
-    // line redactor's contract); only a word with a suffix (`secret-scanning`, `secrets`) is held to the credential shape.
-    const bareWord = /^(?:token|api[_-]?key|password|secret)$/i.test(key);
-    return bareWord || (looksLikeCredential && assignment) ? `${key}${sep}[REDACTED]` : match;
-  });
+    return run.end;
+  };
+  let out = "";
+  let last = 0;
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    const key = match[1]!;
+    const start = match.index + match[0].length;
+    if (credentialValueHidden(key, match[2]!, text[match.index - 1] ?? "", text[start]!, () => text.slice(start, valueEnd(start)))) {
+      const end = valueEnd(start);
+      if (start >= last) out += `${text.slice(last, start)}[REDACTED]`;
+      last = Math.max(last, end);
+      pattern.lastIndex = start;
+    } else {
+      pattern.lastIndex = match.index + key.length;
+    }
+  }
+  return out + text.slice(last);
 }
 
 // A target child's native diagnostic (test-runner stderr, failure messages) is written into
