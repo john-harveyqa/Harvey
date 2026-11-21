@@ -148,6 +148,13 @@ function corpus(): Input[] {
     }
   }
   for (const word of CREDENTIAL_WORDS) for (const sep of [" ", ": ", "=", "'"]) rows.push({ text: `sk_live_Mn4Bv8Cx2Zq7Lk9a${word}${sep}Kx7RealSecret1"`, canary: "Kx7RealSecret1" });
+  // 283-S4-1, 283-R4-1: 64 glued decoys, then a symbol-dense value (a bound on carried pieces must fail closed); and glued
+  // values that start with a vendor key this change rewrites, for every credential word.
+  const decoys = Array.from({ length: 64 }, (_, i) => `sk_live_ABCDEFGHIJ1234password=Zq9decoy${i}x! `).join("");
+  for (const value of ["Ab3!Cd4$Ef5%", "Kx7.Real/Secret1", "a1/b2/c3/Kd4"]) rows.push({ text: `${decoys}sk_live_ABCDEFGHIJ1234password=${value}`, canary: value });
+  for (const word of CREDENTIAL_WORDS) for (const key of ["AIzaSyQwErTyUiOp1234567890AsDf", "glpat-ABCDEFGHIJKLMNOPQRST"]) {
+    rows.push({ text: `GET https://api.example.com?invite=bob@corp.com,${word} ${key}.Kx7Real.2024!`, canary: "Kx7Real.2024!" });
+  }
   const tokens = ["ghp_Ab12Cd34Ef56Gh78Ij90", "github_pat_Ab12Cd34Ef56Gh78Ij90Kl", "sk-Ab12Cd34Ef56Gh78Ij90", "AKIAQWERTYUIOP123456", "xoxb-123456789012-abcdef", "xapp-1-A0123456789-abc",
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fw"];
   for (const token of tokens) for (const lead of ["", "key ", "%3D", "x_", "/"]) add(`${lead}${token}`, token);

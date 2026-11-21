@@ -393,6 +393,26 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(redactSecrets(shape.replaceAll("KEY", KEY).replaceAll("SECRET", SECRET))).not.toContain(SECRET);
   });
 
+  // 283-R4-1, 283-S4-1: past 64 carried pieces, or when this change rewrote part of a piece, the input fails closed to
+  // main's own hiding. Made-up values; each row printed part of a value main hid at round 4.
+  it.each([
+    ["a vendor key that starts a glued value", `GET https://api.example.com?invite=bob@corp.com,token AIzaSyQwErTyUiOp1234567890AsDf.Hunter.2024!`, ".Hunter.2024!"],
+    ["a vendor key that starts a glued password", `GET https://api.example.com?invite=bob@corp.com,password AIzaSyQwErTyUiOp1234567890AsDf.Zx9!qLmNop`, ".Zx9!qLmNop"],
+    ["a GitLab token that starts a glued value", "https://h?x=a@b,password glpat-ABCDEFGHIJKLMNOPQRST:Zq9.pw!", ":Zq9.pw!"],
+    ["a GitLab token after a key glued to a password", "sk_live_Zq9wX7vB3nM5kL2ppassword=glpat-ABCDEFGHIJKLMNOPQRST/Pw.24!", "/Pw.24!"],
+    ["the 65th of many glued values", Array.from({ length: 65 }, (_, i) => `https://h?x=a@b,token Zq.${i}x.Kp!.m${i}`).join("\n"), "Zq.64x.Kp!.m64"],
+    ["the 65th symbol-dense value behind 64 decoys", `${Array.from({ length: 64 }, (_, i) => `sk_live_ABCDEFGHIJ1234password=Zq9decoy${i}x! `).join("")}sk_live_ABCDEFGHIJ1234password=Ab3!Cd4$Ef5%`, "Ab3!Cd4$Ef5%"],
+  ])("fails closed on %s (283-R4-1, 283-S4-1)", (_label, text, secret) => {
+    expect(redactSecrets(text)).not.toContain(secret);
+  });
+
+  it("hides every one of 200 glued short values, as main does (283-R4-1)", () => {
+    // Main hides a value of 8 or more characters; the first ten here are shorter, and main prints them too.
+    const values = Array.from({ length: 200 }, (_, i) => `q!${i}x#z${i}`).filter((value) => value.length >= 8);
+    const out = redactSecrets(values.map((value) => `https://h?x=a@b,token ${value}`).join("\n"));
+    expect(values.filter((value) => out.includes(value))).toEqual([]);
+  });
+
   // Their non-leaking neighbours come out exactly as before this change.
   it.each([
     ["https://h?x=a@b token Zq9wX7vB3nM5kL2p", "https://h?[REDACTED] token [REDACTED]"],

@@ -452,39 +452,59 @@ const credentialRanges = (text: string): [number, number][] =>
 // `sk_live_<key>password=<secret>`: the key's tail takes `password`), so its value printed where main hid it. Main's
 // credential pass also reads `asMain`, the text as main's own rules rewrote it, and a value it hides that the passes over
 // `text` did not find is hidden wherever it is still in the output. A range of `asMain` does not index `text`, so the
-// value is carried by its text, piece by piece around any `[REDACTED]` main's rules left inside it, and word by word.
+// value is carried by its text, piece by piece around any `[REDACTED]` main's rules left inside it, or the input fails
+// closed (below).
 function redactCredentialWords(text: string, asMain: string): string {
-  const ranges = credentialRanges(text).sort((a, b) => a[0] - b[0]);
-  let out = "";
-  let last = 0;
-  for (const [start, end] of ranges) {
-    if (end <= last) continue;
-    out += start > last ? `${text.slice(last, start)}[REDACTED]` : "";
-    last = end;
-  }
-  out += text.slice(last);
+  const ranges = credentialRanges(text);
+  const out = hideRanges(text, ranges);
   // A value main hid more times than these passes did, counting each place once (the passes overlap).
   const found = new Map<string, number>();
   for (const key of new Set(ranges.map(([start, end]) => `${start}:${end}`))) {
     const [start, end] = key.split(":").map(Number) as [number, number];
     found.set(text.slice(start, end), (found.get(text.slice(start, end)) ?? 0) + 1);
   }
-  const lost = mainCredentialRanges(asMain).map(([start, end]) => asMain.slice(start, end)).filter((value) => {
+  const mainRanges = mainCredentialRanges(asMain);
+  const lost = mainRanges.map(([start, end]) => asMain.slice(start, end)).filter((value) => {
     const left = found.get(value) ?? 0;
     found.set(value, left - 1);
     return left <= 0;
   })
     .flatMap((value) => value.split("[REDACTED]")).filter((piece) => piece.length >= 4);
   if (lost.length === 0) return out;
-  // This change's rules can rewrite the text around a value differently from main's, so a piece may not be in the output
-  // whole; each run of 8 or more word characters in it is carried as well. Searching the output once per piece grows
-  // with the number of pieces (an input can plant thousands), so only the first CARRIED_BY_TEXT are searched as text and
-  // every word is matched in one pass.
+  // 283-R4-1, 283-S4-1: a piece still in the output whole is carried by its text, at most CARRIED_BY_TEXT of them
+  // (searching once per piece grows with their number). A piece not in the output whole is hidden already, unless part of
+  // it still shows: a run of 4 or more letters and digits of it is a run of the output, or what this change's token
+  // patterns leave of it is in the output (`token AIza<key>.Hunter.2024!`, `glpat-<token>:Zq9.pw!`). Then, or past the
+  // bound, the input fails closed: main's own hiding, by position, with this change's vendor and credential-word rules
+  // over it.
   const pieces = [...new Set(lost)];
-  const words = new Set(pieces.flatMap((piece) => piece.match(/[A-Za-z0-9_-]{8,}/g) ?? []));
-  return redactConfiguredSecrets(out, pieces.slice(0, CARRIED_BY_TEXT)).replace(/[A-Za-z0-9_-]{8,}/g, (word) => (words.has(word) ? "[REDACTED]" : word));
+  if (pieces.length > CARRIED_BY_TEXT) return failClosed(asMain, mainRanges);
+  const visibleRuns = new Set(out.match(/[A-Za-z0-9]{4,}/g) ?? []);
+  const carried = pieces.filter((piece) => out.includes(piece));
+  const remainders = (piece: string): string[] => SECRET_PATTERNS.reduce((rest, pattern) => rest.replace(pattern, "[REDACTED]"), piece).split("[REDACTED]").filter((part) => part.length >= 4);
+  const partlyShown = pieces.some((piece) => !out.includes(piece)
+    && ((piece.match(/[A-Za-z0-9]{4,}/g) ?? []).some((run) => visibleRuns.has(run)) || remainders(piece).some((part) => part !== piece && out.includes(part))));
+  if (partlyShown) return failClosed(asMain, mainRanges);
+  return carried.length > 0 ? redactConfiguredSecrets(out, carried) : out;
 }
 const CARRIED_BY_TEXT = 64;
+
+function hideRanges(text: string, ranges: readonly [number, number][]): string {
+  let out = "";
+  let last = 0;
+  for (const [start, end] of [...ranges].sort((a, b) => a[0] - b[0])) {
+    if (end <= last) continue;
+    out += start > last ? `${text.slice(last, start)}[REDACTED]` : "";
+    last = end;
+  }
+  return out + text.slice(last);
+}
+
+function failClosed(asMain: string, mainRanges: readonly [number, number][]): string {
+  let out = hideRanges(asMain, mainRanges);
+  for (const pattern of [VENDOR_KEY, SENDGRID_KEY]) out = out.replace(pattern, "[REDACTED]");
+  return hideRanges(out, credentialRanges(out));
+}
 
 // A target child's native diagnostic (test-runner stderr, failure messages) is written into
 // persisted artifacts and the client-rendered report; client test output can carry credentials.
