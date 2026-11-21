@@ -172,7 +172,9 @@ describe("capacity query trace", () => {
 
 describe("request-to-query attribution", () => {
   const GOLDEN = [{ method: "GET" as const, path: "/orders" }];
-  const issued = (attempt: number, overrides: Partial<CapacityIssuedRequest> = {}): CapacityIssuedRequest => ({ attempt, token: `run.${attempt}`, method: "GET", path: "/orders", phase: "measure", completed: true, ...overrides });
+  // The runner's own times: attempt n is sent at n x 100 ms and settles 50 ms later, so requests are serial.
+  const issued = (attempt: number, overrides: Partial<CapacityIssuedRequest> = {}): CapacityIssuedRequest =>
+    ({ attempt, token: `run.${attempt}`, method: "GET", path: "/orders", phase: "measure", completed: true, dispatchedAtMs: attempt * 100, settledAtMs: attempt * 100 + 50, ...overrides });
   const span = (attempt: number, startedAtMs: number, endedAtMs: number) => ({ token: `run.${attempt}`, startedAtMs, endedAtMs });
   const query = (attempt: number | null, atMs: number) => ({ token: attempt === null ? null : `run.${attempt}`, atMs });
   const attribute = (trace: CapacityQueryTrace, requests: readonly CapacityIssuedRequest[]) => attributeGoldenPathQueries(trace, requests, GOLDEN, ["measure"])[0]!;
@@ -222,7 +224,41 @@ describe("request-to-query attribution", () => {
     expect(result.attributed).toEqual([]);
   });
 
+  // 288-R1-2. Attempt 1 timed out at the client and is still running in the target when the trace is
+  // read, so it has no span and nothing overlaps. Shared-slot instrumentation credits its late queries
+  // to attempt 2, inside attempt 2's span: without this rule that reads as four proven queries.
+  it("leaves a request unattributed while an earlier request that was not answered has no span", () => {
+    const result = attribute(
+      { requests: [span(2, 1_000, 1_100)], queries: [query(2, 1_010), query(2, 1_030), query(2, 1_050), query(2, 1_070)] },
+      [issued(1, { completed: false }), issued(2)],
+    );
+    expect(result.attributed).toEqual([]);
+    expect(result.unattributed).toEqual([{ attempt: 2, reason: "unresolved-request" }]);
+  });
+
+  it("leaves a request unattributed when it was still in flight as the unanswered one was sent", () => {
+    // Attempt 1 settles at 150 ms; the unanswered attempt 2 was sent at 149 ms, while it was running.
+    const result = attribute({ requests: [span(1, 0, 10)], queries: [query(1, 2)] }, [issued(1), issued(2, { completed: false, dispatchedAtMs: 149 })]);
+    expect(result.unattributed).toEqual([{ attempt: 1, reason: "unresolved-request" }]);
+  });
+
+  it("still attributes a request that settled before the unanswered one was sent, and any request once the unanswered one has a span", () => {
+    // Attempt 1 settled at 150 ms and the unanswered attempt 2 went out at 200 ms: attempt 1 ran alone. Attempt 3 did not.
+    const before = attribute({ requests: [span(1, 0, 10), span(3, 40, 50)], queries: [query(1, 2), query(3, 45)] }, [issued(1), issued(2, { completed: false }), issued(3)]);
+    expect(before).toMatchObject({ attributed: [{ attempt: 1, queries: 1 }], unattributed: [{ attempt: 3, reason: "unresolved-request" }] });
+
+    // The same run once attempt 2 has finished in the target: it has a span, and the ordinary overlap rule decides.
+    const finished = attribute({ requests: [span(1, 0, 10), span(2, 20, 30), span(3, 40, 50)], queries: [query(1, 2), query(3, 45)] }, [issued(1), issued(2, { completed: false }), issued(3)]);
+    expect(finished).toMatchObject({ attributed: [{ attempt: 1, queries: 1 }, { attempt: 3, queries: 1 }], unattributed: [] });
+  });
+
+  it("treats a request whose settle time is not a number as unresolved, when an unanswered request has no span", () => {
+    const result = attribute({ requests: [span(1, 0, 10)], queries: [query(1, 2)] }, [issued(1, { settledAtMs: Number.NaN }), issued(2, { completed: false })]);
+    expect(result.unattributed).toEqual([{ attempt: 1, reason: "unresolved-request" }]);
+  });
+
   it("counts only requests the target answered, per golden path and phase", () => {
+    // Attempt 3 was not answered and has no span, and it was sent after attempts 1 and 2 had settled.
     const requests = [issued(1, { phase: "warmup" }), issued(2), issued(3, { completed: false }), issued(4, { path: "/fast" })];
     const trace = { requests: [span(1, 0, 10), span(2, 10, 20), span(4, 30, 40)], queries: [query(1, 1), query(2, 11)] };
     const [warmup, measure] = attributeGoldenPathQueries(trace, requests, GOLDEN, ["warmup", "measure"]);

@@ -96,6 +96,8 @@ export async function collectCapacityEvidence(input: unknown, options: CapacityE
       path: result.url.slice(origin.length),
       phase: result.phase,
       completed: result.outcome === "success" || result.outcome === "http-error",
+      dispatchedAtMs: result.startedOffsetMs,
+      settledAtMs: result.startedOffsetMs + result.durationMs,
     }));
     const phases: readonly CapacityPhase[] = contract.warmup.requests > 0 ? ["warmup", "measure"] : ["measure"];
     try {

@@ -180,6 +180,26 @@ describe("request-to-query attribution on the fixture", () => {
     expect(tokenCounts(evidence)).toEqual(fixture.oracle().queriesByToken);
     expect(row("GET /orders (measure)", "queries.maxPerRequest")).toMatchObject({ verdict: "within-budget", observed: 2 });
   });
+
+  // 288-R1-2, serial requests as the module recommends. The first request outlives the client's timeout
+  // and keeps issuing queries in the target; it has no span when the trace is read, so nothing overlaps.
+  it("rejects the budget verdict while a request that timed out may still be issuing queries in the target", async () => {
+    const { fixture, evidence, row } = await run({ attribution: "shared-slot", stallFirstOrdersMs: 1_500 }, (contract) => {
+      ordersOnly(contract);
+      contract.budget.maxRequests = 4;
+      contract.budget.requestTimeoutMs = 300;
+    });
+
+    expect(evidence.raw.receipt.scheduler.results.map((result) => result.outcome)).toEqual(["timeout", "success", "success", "success"]);
+    // The stalled request's queries went to the requests that followed it: the trace credits them with more than they issued.
+    const oracle = fixture.oracle().queriesByToken;
+    const credited = tokenCounts(evidence);
+    expect(Object.keys(oracle).slice(1).some((token) => (credited[token] ?? 0) > oracle[token]!)).toBe(true);
+
+    if (!(evidence.normalized.queries instanceof Array)) throw new Error("the query trace was not read");
+    expect(evidence.normalized.queries[0]).toMatchObject({ completedRequests: 3, attributed: [], unattributed: [2, 3, 4].map((attempt) => ({ attempt, reason: "unresolved-request" })) });
+    expect(row("GET /orders (measure)", "queries.maxPerRequest")).toMatchObject({ verdict: "not-assessed", observed: null, budget: 3, reason: expect.stringContaining("3 unresolved-request") });
+  });
 });
 
 describe("capacity evidence with observability unavailable", () => {

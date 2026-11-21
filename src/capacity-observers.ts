@@ -251,16 +251,26 @@ export async function readQueryTrace(origin: string, path: string, timeoutMs: nu
   }
 }
 
-/** One load request as the runner sent it. `completed`: the target answered, so the request ran to its end there. */
+/**
+ * One load request as the runner sent it. `completed`: the target answered, so the request ran to its
+ * end there. The two times are the scheduler's, in whole milliseconds from the start of the run.
+ */
 export interface CapacityIssuedRequest extends CapacityRoute {
   readonly attempt: number;
   readonly token: string;
   readonly phase: CapacityPhase;
   readonly completed: boolean;
+  readonly dispatchedAtMs: number;
+  readonly settledAtMs: number;
 }
+
+// The scheduler rounds a dispatch time and a duration to whole milliseconds, so two instants it
+// reports can be out of order by up to this much.
+const SCHEDULER_CLOCK_SLACK_MS = 2;
 
 export type CapacityUnattributedReason =
   | "incomplete-trace"
+  | "unresolved-request"
   | "no-request-span"
   | "duplicate-request-span"
   | "overlapping-request"
@@ -286,6 +296,10 @@ type TraceSpan = CapacityQueryTrace["requests"][number];
  * in one shared slot hands a query to whichever request started last, and its trace still carries a
  * valid token on every query. So a token alone is not accepted. A request is attributed only when:
  *   - the trace holds a span for every request the target answered (else no overlap can be ruled out);
+ *   - no request the target did not answer is left without a span from before this one settled. Such
+ *     a request (timed out, aborted) may still be running in the target when the trace is read, with
+ *     no span to overlap anything, and under shared-slot instrumentation its queries carry the token
+ *     of whichever request started after it (288-R1-2);
  *   - exactly one span carries its token;
  *   - no other request's span overlaps it, so no other request could have issued a query meanwhile;
  *   - every query carrying its token falls inside that span, and every query inside it carries its token.
@@ -306,6 +320,10 @@ export function attributeGoldenPathQueries(
     else spans.push(span);
   }
   const incompleteTrace = issued.some((request) => request.completed && !spansByToken.has(request.token));
+  // The earliest dispatch among requests that were not answered and have no span: from then on, an
+  // unseen request may be issuing queries.
+  const unresolved = issued.filter((request) => !request.completed && !spansByToken.has(request.token));
+  const earliestUnresolvedDispatchMs = unresolved.reduce((earliest, request) => Math.min(earliest, request.dispatchedAtMs), Infinity);
 
   // The trace is sorted once, so a request costs a lookup and not a pass over every span and query:
   // a contract may admit a million requests, and this runs after the load, with its evidence unwritten.
@@ -342,6 +360,9 @@ export function attributeGoldenPathQueries(
 
   const attribute = (request: CapacityIssuedRequest): { reason: CapacityUnattributedReason } | { queries: number } => {
     if (incompleteTrace) return { reason: "incomplete-trace" };
+    // Attributed only if it is shown to have settled before the first unresolved request was sent. A
+    // time that is missing or not a number compares false here, which leaves the request unresolved.
+    if (unresolved.length > 0 && !(request.settledAtMs + SCHEDULER_CLOCK_SLACK_MS < earliestUnresolvedDispatchMs)) return { reason: "unresolved-request" };
     const spans = spansByToken.get(request.token) ?? [];
     const span = spans[0];
     if (span === undefined) return { reason: "no-request-span" };

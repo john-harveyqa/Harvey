@@ -25,6 +25,12 @@ export interface CapacityFixtureOptions {
   readonly queryDelayMs?: number;
   /** Queries GET /orders issues per request. Default 2; an N+1 handler issues 1 + N. */
   readonly ordersQueries?: number;
+  /**
+   * The first GET /orders stalls for this long, issuing a query every `queryDelayMs`, and has no span
+   * in the trace until it ends: a request that outlives the client's timeout and is still running in
+   * the target when the trace is read.
+   */
+  readonly stallFirstOrdersMs?: number;
   readonly pool?: FixtureObservability;
   readonly process?: FixtureObservability;
   readonly trace?: FixtureObservability;
@@ -139,7 +145,12 @@ export async function startCapacityFixture(options: CapacityFixtureOptions = {})
 
     let status = 404;
     if (path === CAPACITY_FIXTURE_PATHS.orders) {
-      for (let query = 0; query < (options.ordersQueries ?? 2); query += 1) await runQuery(token);
+      if (options.stallFirstOrdersMs !== undefined && byPath.get(path) === 1) {
+        const until = performance.now() + options.stallFirstOrdersMs;
+        while (performance.now() < until) await runQuery(token);
+      } else {
+        for (let query = 0; query < (options.ordersQueries ?? 2); query += 1) await runQuery(token);
+      }
       status = 200;
     } else if (path === CAPACITY_FIXTURE_PATHS.fast || path === CAPACITY_FIXTURE_PATHS.error) {
       await sleep(options.fastDelayMs ?? 2);
