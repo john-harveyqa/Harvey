@@ -406,12 +406,33 @@ function credentialValueRanges(text: string, words: string): [number, number][] 
   return ranges;
 }
 
-// Two passes, and the union of what they hide. The words main read find every value main hid; the words this change
-// adds (`passwd`, `pwd`) find theirs. One pass with both let a new word's hidden value swallow a word main read in it
-// (`passwd=password: <secret>`, `passwd=client_secret <secret>`), and reading a hidden value again blanked ordinary text
-// after one (`--token="$RENOVATE_TOKEN" --require-config=required`).
+// 283-R2-1: main's credential-word pass, parsed as main parsed it, so every value main hid is hidden here by
+// construction. Main's replace was `/(bearer|token|api[_-]?key|password|secret[_-]?[A-Za-z_-]*)(["'\s:=]+)([^\s"']{8,})/gi`
+// with the decision below, and every match, hidden or declined, consumed its value. Two changes keep that match set and
+// make it linear (283-S1-2): the `secret` suffix is taken whole (no shorter suffix can be followed by a separator, which
+// is never a suffix character), and the separator and value are optional, so a word with neither is consumed, where no
+// match of main's could start (any word inside it ends at the same place, before the same character).
+function mainCredentialRanges(text: string): [number, number][] {
+  const pattern = new RegExp(CREDENTIAL_WORD_MAIN + String.raw`(?:(["'\s:=]+)([^\s"']{8,}))?`, "gi");
+  const ranges: [number, number][] = [];
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    const [whole, key, , sep, value] = match as unknown as [string, string, string, string | undefined, string | undefined];
+    if (sep === undefined || value === undefined) continue;
+    const assignment = /[=:]/.test(sep);
+    const looksLikeCredential = /["']/.test(sep) || /[^A-Za-z-]/.test(value);
+    const bareWord = /^(?:token|api[_-]?key|password|secret)$/i.test(key);
+    if (/^bearer$/i.test(key) || bareWord || (looksLikeCredential && assignment)) ranges.push([match.index + whole.length - value.length, match.index + whole.length]);
+  }
+  return ranges;
+}
+
+// Three passes, and the union of what they hide: main's own pass, so nothing main hid prints; the words main read giving
+// back what they decline, which hides an assignment after a declined word (`secrets password=...`); and every word, for
+// the words this change adds (`passwd`, `pwd`). One pass with every word let a new word's hidden value swallow a word main
+// read in it (`passwd=password: <secret>`), and reading a hidden value again blanked ordinary text after one
+// (`--token="$RENOVATE_TOKEN" --require-config=required`).
 function redactCredentialWords(text: string): string {
-  const ranges = [...credentialValueRanges(text, CREDENTIAL_WORD_MAIN), ...credentialValueRanges(text, CREDENTIAL_WORD)].sort((a, b) => a[0] - b[0]);
+  const ranges = [...mainCredentialRanges(text), ...credentialValueRanges(text, CREDENTIAL_WORD_MAIN), ...credentialValueRanges(text, CREDENTIAL_WORD)].sort((a, b) => a[0] - b[0]);
   let out = "";
   let last = 0;
   for (const [start, end] of ranges) {

@@ -125,6 +125,20 @@ function corpus(): Input[] {
       rows.push({ text: `${lead}${gap}${word}${sep}${secret}`, canary: secret });
     }
   }
+  // 283-R2-1 / 283-S2-1: a declined secret* word, then credential words glued by commas, quotes and newlines (a
+  // JSON-ish or shell-quoted dump). Main's declined match took its value and read on after it; the planted value must
+  // stay hidden whatever the head's own passes do. Every word pair and separator, and the confirm pass's inputs.
+  for (const lead of ["secrets", "secret_key", "secretary", "secret-scanning"]) {
+    for (const gap of [" ", "\n", '"', "'"]) for (const filler of ["x,", ""]) for (const first of CREDENTIAL_WORDS) {
+      for (const sep of ["='", '="', ": ", "="]) for (const between of ["abc,", "Zq9tokenvalue/"]) for (const second of CREDENTIAL_WORDS) for (const last of ["='", ": "]) {
+        rows.push({ text: `${lead}${gap}${filler}${first}${sep}${between}${second}${last}Kx7RealSecret1'`, canary: "Kx7RealSecret1" });
+      }
+    }
+  }
+  for (const text of ["secrets a,token='xyz,password='Kp4Wm8Rt2Vb'", "secrets_dir note,api_key='1,client_secret='Tg5Hy7Ju9Ki2'", "secret_key\naws_secret_access_key: Zq9tokenvalue/secret: Kx7RealSecret1",
+    "secrets x,token='abc,client_secret='Hunter2hunter'", "secret_ref \"api_key: Zq9abcdefghsecret= Kx7RealSecret1\"", "secretary Zq9wX7vB3nM5kL2p&apikey\n~/proj,token\nHunter2hunter"]) {
+    for (const canary of ["Kp4Wm8Rt2Vb", "Tg5Hy7Ju9Ki2", "Kx7RealSecret1", "Hunter2hunter"]) if (text.includes(canary)) rows.push({ text, canary });
+  }
   const tokens = ["ghp_Ab12Cd34Ef56Gh78Ij90", "github_pat_Ab12Cd34Ef56Gh78Ij90Kl", "sk-Ab12Cd34Ef56Gh78Ij90", "AKIAQWERTYUIOP123456", "xoxb-123456789012-abcdef", "xapp-1-A0123456789-abc",
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fw"];
   for (const token of tokens) for (const lead of ["", "key ", "%3D", "x_", "/"]) add(`${lead}${token}`, token);
