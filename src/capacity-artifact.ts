@@ -217,7 +217,7 @@ function observerVerdicts<P extends { readonly phase: CapacityPhase; readonly ga
   contract: CapacityEngagementContract,
   subject: string,
   phases: readonly P[] | CapacityNotAssessed,
-  metrics: readonly { readonly metric: string; readonly value: (phase: P) => number | null; readonly budget: number | null; readonly source: string; readonly unreadable: string }[],
+  metrics: readonly { readonly metric: string; readonly value: (phase: P) => number | null; readonly budget: number | null; readonly source: string; readonly unreadable: (phase: P) => string }[],
 ): CapacityVerdictRow[] {
   return contractPhases(contract).flatMap((phase) => metrics.map(({ metric, value, budget, source, unreadable }) => {
     const label = `${subject} (${phase})`;
@@ -228,7 +228,7 @@ function observerVerdicts<P extends { readonly phase: CapacityPhase; readonly ga
       return verdictRow(label, metric, "at-most", { value: null, limit: observed.gap ?? "No sample fell inside this phase: it was shorter than the contract's sampleIntervalMs." }, { value: budget, source });
     }
     const measured = value(observed);
-    return verdictRow(label, metric, "at-most", { value: measured, limit: measured === null ? unreadable : observed.gap }, { value: budget, source });
+    return verdictRow(label, metric, "at-most", { value: measured, limit: measured === null ? unreadable(observed) : observed.gap }, { value: budget, source });
   }));
 }
 
@@ -358,12 +358,13 @@ export function normalizeCapacityEvidence(contract: CapacityEngagementContract, 
   const verdicts = Object.freeze([
     ...routeVerdicts(contract, raw),
     ...observerVerdicts(contract, "target resources", targetResources, [
-      { metric: "targetResources.maxRssBytes", value: (phase) => phase.maxRssBytes, budget: resourceBudget?.maxRssBytes ?? null, source: "contract.evidence.targetResources.budget.maxRssBytes", unreadable: "No memory reading fell inside this phase." },
-      { metric: "targetResources.cpuUtilization", value: (phase) => phase.cpuUtilization, budget: resourceBudget?.maxCpuUtilization ?? null, source: "contract.evidence.targetResources.budget.maxCpuUtilization", unreadable: "CPU use needs two readings inside the phase with counters that do not go backwards." },
+      { metric: "targetResources.maxRssBytes", value: (phase) => phase.maxRssBytes, budget: resourceBudget?.maxRssBytes ?? null, source: "contract.evidence.targetResources.budget.maxRssBytes", unreadable: () => "No memory reading fell inside this phase." },
+      // The peak between consecutive readings, like every other maximum in this table; the phase mean stays in `targetResources` as a description (288-R1-4).
+      { metric: "targetResources.cpuUtilization", value: (phase) => phase.peakCpuUtilization, budget: resourceBudget?.maxCpuUtilization ?? null, source: "contract.evidence.targetResources.budget.maxCpuUtilization", unreadable: (phase) => phase.cpuUnreadable ?? "CPU use needs two readings inside the phase." },
     ]),
     ...observerVerdicts(contract, "connection pool", pool, [
-      { metric: "pool.saturation", value: (phase) => phase.maxSaturation, budget: poolBudget?.maxSaturation ?? null, source: "contract.evidence.pool.budget.maxSaturation", unreadable: "No pool reading fell inside this phase." },
-      { metric: "pool.waiting", value: (phase) => phase.maxWaiting, budget: poolBudget?.maxWaiting ?? null, source: "contract.evidence.pool.budget.maxWaiting", unreadable: "No pool reading fell inside this phase." },
+      { metric: "pool.saturation", value: (phase) => phase.maxSaturation, budget: poolBudget?.maxSaturation ?? null, source: "contract.evidence.pool.budget.maxSaturation", unreadable: () => "No pool reading fell inside this phase." },
+      { metric: "pool.waiting", value: (phase) => phase.maxWaiting, budget: poolBudget?.maxWaiting ?? null, source: "contract.evidence.pool.budget.maxWaiting", unreadable: () => "No pool reading fell inside this phase." },
     ]),
     ...queryVerdicts(contract, raw),
     ...planVerdicts(contract, raw),

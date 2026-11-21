@@ -223,21 +223,40 @@ export interface CapacityRunnerSample extends CapacityProcessSample {
 export interface CapacityProcessSummary {
   readonly samples: number;
   readonly maxRssBytes: number | null;
-  /** CPU seconds used per second of wall time between the first and last sample: above 1 means more than one core. `null` with fewer than two samples, or when the counters went backwards (a restarted process). */
+  /** Mean CPU rate from the first reading to the last: CPU seconds per second of wall time, above 1 meaning more than one core. Descriptive only; no budget is compared with it. */
   readonly cpuUtilization: number | null;
+  /**
+   * Highest CPU rate between two consecutive readings: what a `maxCpuUtilization` budget is compared
+   * with. A mean would let half a phase at four cores pass a budget of three (288-R1-4). It is a peak
+   * at the sampling interval: a spike shorter than the interval is averaged within it.
+   */
+  readonly peakCpuUtilization: number | null;
+  /** Why there is no CPU figure although readings exist. `null` when there is a figure, or no reading at all. */
+  readonly cpuUnreadable: string | null;
 }
 
 export function summarizeProcessSamples(samples: readonly CapacityProcessSample[]): CapacityProcessSummary {
   const first = samples[0];
   const last = samples[samples.length - 1];
-  if (first === undefined || last === undefined) return Object.freeze({ samples: 0, maxRssBytes: null, cpuUtilization: null });
+  if (first === undefined || last === undefined) return Object.freeze({ samples: 0, maxRssBytes: null, cpuUtilization: null, peakCpuUtilization: null, cpuUnreadable: null });
 
-  const wallMs = last.atOffsetMs - first.atOffsetMs;
-  const cpuMicros = last.cpuUserMicros + last.cpuSystemMicros - first.cpuUserMicros - first.cpuSystemMicros;
+  const cpuMicros = (sample: CapacityProcessSample): number => sample.cpuUserMicros + sample.cpuSystemMicros;
+  let cpuUnreadable: string | null = samples.length < 2 ? "CPU use needs two readings inside the phase, and only one fell inside it." : null;
+  let peakCpuUtilization = 0;
+  for (let index = 1; index < samples.length && cpuUnreadable === null; index += 1) {
+    const wallMs = samples[index]!.atOffsetMs - samples[index - 1]!.atOffsetMs;
+    const usedMicros = cpuMicros(samples[index]!) - cpuMicros(samples[index - 1]!);
+    // One bad pair voids the phase: skipping it would report a peak that leaves out the interval nobody could read.
+    if (wallMs <= 0) cpuUnreadable = "Two consecutive readings are not in increasing time order, so no CPU rate is claimed for the phase.";
+    else if (usedMicros < 0) cpuUnreadable = "The CPU counters went backwards between two readings (a restarted process), so no CPU rate is claimed for the phase.";
+    else peakCpuUtilization = Math.max(peakCpuUtilization, usedMicros / (wallMs * 1_000));
+  }
   return Object.freeze({
     samples: samples.length,
     maxRssBytes: samples.reduce((peak, sample) => Math.max(peak, sample.rssBytes), 0),
-    cpuUtilization: wallMs > 0 && cpuMicros >= 0 ? cpuMicros / (wallMs * 1_000) : null,
+    cpuUtilization: cpuUnreadable === null ? (cpuMicros(last) - cpuMicros(first)) / ((last.atOffsetMs - first.atOffsetMs) * 1_000) : null,
+    peakCpuUtilization: cpuUnreadable === null ? peakCpuUtilization : null,
+    cpuUnreadable,
   });
 }
 

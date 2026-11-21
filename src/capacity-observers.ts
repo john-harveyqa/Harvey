@@ -7,6 +7,8 @@
 //
 //   pool        { "size": 10, "inUse": 3, "waiting": 0 }
 //   process     { "cpuUserMicros": 1200, "cpuSystemMicros": 300, "rssBytes": 73400320 }
+//               (CPU is cumulative. A CPU budget is compared with the highest rate between two
+//               consecutive readings, so the contract's sampling interval is that budget's resolution.)
 //   query trace { "requests": [{ "token": "<run>.<attempt>" | null, "startedAtMs": 1.5, "endedAtMs": 9.25 }],
 //                 "queries":  [{ "token": "<run>.<attempt>" | null, "atMs": 4.0 }] }
 //

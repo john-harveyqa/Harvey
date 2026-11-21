@@ -159,14 +159,28 @@ describe("capacity phase windows and process indicators", () => {
     expect(() => capacityPhaseWindows(new Map([[1, 0]]), trace([sample(1), sample(2)]))).toThrow(/attempt 2 has a sample and no dispatch record/);
   });
 
-  it("computes CPU use from the counters and reports null where two readings do not exist", () => {
+  it("computes the mean and the peak CPU rate from the counters, and says why where there is none", () => {
     const reading = (atOffsetMs: number, cpuUserMicros: number, rssBytes: number) => ({ atOffsetMs, cpuUserMicros, cpuSystemMicros: 0, rssBytes });
-    // 150,000 CPU microseconds over 100 ms of wall time is 1.5 cores.
-    expect(summarizeProcessSamples([reading(0, 1_000, 50), reading(50, 80_000, 90), reading(100, 151_000, 70)])).toEqual({ samples: 3, maxRssBytes: 90, cpuUtilization: 1.5 });
-    expect(summarizeProcessSamples([reading(0, 1_000, 50)])).toEqual({ samples: 1, maxRssBytes: 50, cpuUtilization: null });
-    expect(summarizeProcessSamples([])).toEqual({ samples: 0, maxRssBytes: null, cpuUtilization: null });
-    // Counters that go backwards mean the process restarted: no utilization is claimed across the restart.
-    expect(summarizeProcessSamples([reading(0, 900_000, 50), reading(100, 1_000, 60)]).cpuUtilization).toBeNull();
+    // 150,000 CPU microseconds over 100 ms is a mean of 1.5 cores; the busier half used 79,000 in 50 ms, a peak of 1.58.
+    expect(summarizeProcessSamples([reading(0, 1_000, 50), reading(50, 80_000, 90), reading(100, 151_000, 70)])).toEqual({ samples: 3, maxRssBytes: 90, cpuUtilization: 1.5, peakCpuUtilization: 1.58, cpuUnreadable: null });
+    expect(summarizeProcessSamples([reading(0, 1_000, 50)])).toEqual({ samples: 1, maxRssBytes: 50, cpuUtilization: null, peakCpuUtilization: null, cpuUnreadable: "CPU use needs two readings inside the phase, and only one fell inside it." });
+    expect(summarizeProcessSamples([])).toEqual({ samples: 0, maxRssBytes: null, cpuUtilization: null, peakCpuUtilization: null, cpuUnreadable: null });
+  });
+
+  // 288-R1-4: four cores for half the phase, then idle. The mean is 2 and the readings show an interval at 4.
+  it("reports the peak between consecutive readings, which a mean over the phase hides", () => {
+    const series = [0, 1_000_000, 2_000_000, 2_000_000, 2_000_000].map((cpuUserMicros, index) => ({ atOffsetMs: index * 250, cpuUserMicros, cpuSystemMicros: 0, rssBytes: 10 }));
+    expect(summarizeProcessSamples(series)).toMatchObject({ cpuUtilization: 2, peakCpuUtilization: 4, cpuUnreadable: null });
+  });
+
+  it.each([
+    ["a counter that goes backwards, even between two readings in the middle", [[0, 0], [250, 1_000_000], [500, 500_000], [750, 3_000_000]], /went backwards/],
+    ["two readings at the same instant", [[0, 0], [250, 1_000_000], [250, 2_000_000]], /not in increasing time order/],
+    ["a reading earlier than the one before it", [[0, 0], [250, 1_000_000], [100, 2_000_000]], /not in increasing time order/],
+  ])("claims no CPU rate for a phase holding %s", (_label, pairs, reason) => {
+    const summary = summarizeProcessSamples(pairs.map(([atOffsetMs, cpuUserMicros]) => ({ atOffsetMs: atOffsetMs!, cpuUserMicros: cpuUserMicros!, cpuSystemMicros: 0, rssBytes: 10 })));
+    expect(summary).toMatchObject({ cpuUtilization: null, peakCpuUtilization: null, maxRssBytes: 10 });
+    expect(summary.cpuUnreadable).toMatch(reason);
   });
 
   it("samples the runner at the start and at stop, on the clock it is given", () => {

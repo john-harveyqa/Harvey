@@ -288,6 +288,24 @@ describe("capacity verdicts on partial evidence", () => {
   });
 });
 
+// 288-R1-4: a CPU ceiling is a maximum, so it is held against the busiest interval and not the phase average.
+describe("capacity CPU verdict", () => {
+  // One second of measured phase, so that readings every 250 ms fall inside it.
+  const second: Sample[] = [0, 300, 600, 900].map((startedOffsetMs, index) => ({ attempt: index + 1, phase: "measure", method: "GET", url: `${ORIGIN}/orders`, startedOffsetMs, durationMs: 100, outcome: "success", status: 200 }));
+  const cpu = (cumulativeMicros: readonly number[]) => series<CapacityProcessReading>(cumulativeMicros.map((cpuUserMicros, index) => ({ atOffsetMs: index * 250, value: { cpuUserMicros, cpuSystemMicros: 0, rssBytes: 10 } })));
+  const row = (budget: number, cumulativeMicros: readonly number[]) => verdicts({ resources: { maxCpuUtilization: budget } }, { samples: second, targetResources: cpu(cumulativeMicros) }).row(RESOURCES, "targetResources.cpuUtilization");
+
+  it("is over a budget of 3 when the target ran at 4 cores for half the phase, though the phase averages 2", () => {
+    expect(row(3, [0, 1_000_000, 2_000_000, 2_000_000, 2_000_000])).toMatchObject({ verdict: "over-budget", observed: 4, budget: 3, reason: null });
+    // The same load spread evenly is 2 cores in every interval, and within the same budget.
+    expect(row(3, [0, 500_000, 1_000_000, 1_500_000, 2_000_000])).toMatchObject({ verdict: "within-budget", observed: 2 });
+  });
+
+  it("is not assessed when a counter goes backwards between two readings, with the reason", () => {
+    expect(row(3, [0, 1_000_000, 500_000, 600_000, 700_000])).toMatchObject({ verdict: "not-assessed", observed: null, budget: 3, reason: expect.stringContaining("went backwards between two readings") });
+  });
+});
+
 describe("capacity plan verdicts", () => {
   const budgets: Terms = { hotQuery: { maxTotalCost: 150, analyze: { maxExecutionMs: 1 } } };
 

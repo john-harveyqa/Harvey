@@ -63,6 +63,12 @@ export interface CapacityDatabaseIdentity {
 
 export interface CapacityEvidenceTerms {
   readonly budgets: readonly CapacityRouteBudget[];
+  /**
+   * `maxCpuUtilization` is in cores (CPU seconds per second of wall time) and is compared with the
+   * PEAK rate between two consecutive readings, like `maxRssBytes` and the pool's maxima. The peak is
+   * measured at `sampleIntervalMs`: a spike shorter than the interval is averaged within it, so the
+   * interval the contract states is the resolution of this budget.
+   */
   readonly targetResources: (CapacityObserverTerms & { readonly budget: { readonly maxRssBytes: number | null; readonly maxCpuUtilization: number | null } }) | null;
   readonly pool: (CapacityObserverTerms & { readonly budget: { readonly maxSaturation: number | null; readonly maxWaiting: number | null } }) | null;
   readonly queryCounts: {
