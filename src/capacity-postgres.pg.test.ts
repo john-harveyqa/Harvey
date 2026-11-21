@@ -89,6 +89,7 @@ describe("capacity plan collector on a real PostgreSQL engine (PGlite)", () => {
     expect(result!.statements).toEqual([
       "BEGIN TRANSACTION READ ONLY",
       "SET LOCAL statement_timeout = 5000",
+      "SET LOCAL lock_timeout = 1000",
       "SHOW transaction_read_only",
       expect.stringMatching(/^EXPLAIN \(FORMAT JSON\) <statement sha256:[0-9a-f]{16}>$/),
       expect.stringMatching(/^EXPLAIN \(ANALYZE, FORMAT JSON\) <statement sha256:[0-9a-f]{16}>$/),
@@ -215,8 +216,32 @@ describe.runIf(serverUrl !== undefined && serverUrl !== "")("the shipping postgr
     expect(await rows()).toBe(5_000);
   });
 
+  it("gives up on a lock it would have to wait for after about a second, not after the 30 s statement timeout", async () => {
+    // Another session holds the lock a schema change takes, as an ALTER TABLE in progress would.
+    const { default: postgres } = await import("postgres");
+    const schemaChange = postgres(serverUrl!, { max: 1, onnotice: () => {} });
+    await schemaChange.unsafe(`begin; lock table ${TABLE} in access exclusive mode`).simple();
+    try {
+      const started = Date.now();
+      const [result] = await collectCapacityPlans(session, terms([{ id: "healthy", sql: HEALTHY, maxTotalCost: null, analyze: null }], 30_000));
+      const waitedMs = Date.now() - started;
+
+      expect(result).toMatchObject({
+        status: "not-assessed",
+        reason: "The server did not return a plan (SQLSTATE 55P03: it would have had to wait for a lock, held by a schema change or another session, longer than the collector waits).",
+      });
+      expect(waitedMs).toBeGreaterThanOrEqual(900);
+      expect(waitedMs).toBeLessThan(15_000);
+    } finally {
+      await schemaChange.unsafe("rollback");
+      await schemaChange.end();
+    }
+    // The session is usable again: the same query is planned once the lock is gone.
+    expect((await collectCapacityPlans(session, terms([{ id: "healthy", sql: HEALTHY, maxTotalCost: null, analyze: null }])))[0]?.status).toBe("collected");
+  });
+
   it("refuses a connection string that names another database than the contract, before dialing", async () => {
-    await expect(openCapacitySqlSession(serverUrl!, { ...database, name: `${database.name}_other` })).rejects.toThrow(/and the contract authorizes/);
+    await expect(openCapacitySqlSession(serverUrl!, { ...database, name: `${database.name}_other` })).rejects.toThrow(/^the connection string does not name the host, port and database the contract authorizes; /);
   });
 
   it("fails closed when the server ends the session mid-transaction: the next statement is refused, not sent on a new connection", async () => {

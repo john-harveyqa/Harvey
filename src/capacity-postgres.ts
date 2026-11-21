@@ -10,7 +10,9 @@
 //   2. Every statement goes over the extended query protocol, where the server itself refuses two
 //      commands in one message (SQLSTATE 42601).
 //   3. Each hot query runs in its own BEGIN TRANSACTION READ ONLY, and the collector reads
-//      `transaction_read_only` back from the server. Any answer but `on` stops before EXPLAIN.
+//      `transaction_read_only` back from the server. Any answer but `on` stops before EXPLAIN. The
+//      transaction carries the contract's statement timeout and a one-second limit on waiting for a
+//      lock, so a plan request does not sit in a table's lock queue behind a schema change.
 //   4. The collector writes EXPLAIN itself, so the statement's rows are never returned.
 //   5. EXPLAIN ANALYZE executes the statement, so it also needs the per-query opt-in, the contract's
 //      separate written approval, and a statement that calls nothing outside a short list of built-in
@@ -301,8 +303,15 @@ export type CapacityPlanResult =
 
 const SQLSTATE_MEANING: Readonly<Record<string, string>> = {
   "25006": "the statement tried to write, and the read-only transaction refused it",
+  "55P03": "it would have had to wait for a lock, held by a schema change or another session, longer than the collector waits",
   "57014": "the statement timeout the contract sets elapsed",
 };
+// How long a plan statement waits for a lock before giving up. EXPLAIN locks each table it plans over;
+// behind a client's schema change it would otherwise sit in that table's lock queue for the whole
+// statement timeout, up to a minute. A bound on Harvey's own conduct in a client's database, not a
+// budget, so it is not a contract term. It bounds waiting FOR a lock only: once EXPLAIN ANALYZE is
+// running, what queues behind it waits out the contract's statement timeout.
+const PLAN_LOCK_WAIT_MS = 1_000;
 const RERUN = "Run the allowlisted statement under EXPLAIN, in a read-only transaction on the same database; it must return one plan.";
 
 function statementFailure(error: unknown): CapacityNotAssessed {
@@ -360,6 +369,7 @@ async function collectPlan(session: CapacitySqlSession, terms: CapacityPlanTerms
     await send("BEGIN TRANSACTION READ ONLY");
     try {
       await send(`SET LOCAL statement_timeout = ${terms.statementTimeoutMs}`);
+      await send(`SET LOCAL lock_timeout = ${Math.min(terms.statementTimeoutMs, PLAN_LOCK_WAIT_MS)}`);
       const confirmed = await send("SHOW transaction_read_only");
       if (confirmed.length !== 1 || confirmed[0]?.transaction_read_only !== "on") {
         failure = capacityNotAssessed(

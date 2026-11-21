@@ -132,7 +132,7 @@ describe("capacity plan collector", () => {
   it("sends EXPLAIN inside a read-only transaction it has read back from the server, and always rolls back", async () => {
     const { result, sent } = await collectOne({});
 
-    expect(sent).toEqual(["BEGIN TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 1500", "SHOW transaction_read_only", `EXPLAIN (FORMAT JSON) ${HOT_QUERY}`, "ROLLBACK"]);
+    expect(sent).toEqual(["BEGIN TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 1500", "SET LOCAL lock_timeout = 1000", "SHOW transaction_read_only", `EXPLAIN (FORMAT JSON) ${HOT_QUERY}`, "ROLLBACK"]);
     expect(result).toMatchObject({
       id: "orders-by-note",
       status: "collected",
@@ -154,10 +154,27 @@ describe("capacity plan collector", () => {
     expect(result).toMatchObject({ id: "orders-by-note", status: "refused", refusal, statementsSent: 0 });
   });
 
+  it("sets a lock wait of one second before any plan statement, or the contract's statement timeout when that is shorter", async () => {
+    const lockWaitFor = async (statementTimeoutMs: number): Promise<string | undefined> => {
+      const { session, sent } = scriptedSession();
+      await collectCapacityPlans(session, { ...terms(), statementTimeoutMs });
+      // Set inside the transaction and before the first EXPLAIN.
+      expect(sent.findIndex((statement) => statement.startsWith("SET LOCAL lock_timeout"))).toBe(2);
+      return sent[2];
+    };
+    expect(await lockWaitFor(60_000)).toBe("SET LOCAL lock_timeout = 1000");
+    expect(await lockWaitFor(400)).toBe("SET LOCAL lock_timeout = 400");
+
+    // A statement that gave up on a lock is a not-assessed plan that says so.
+    const gaveUp = await collectOne({ explain: () => { throw Object.assign(new Error("canceling statement due to lock timeout"), { code: "55P03" }); } });
+    expect(gaveUp.result).toMatchObject({ status: "not-assessed", reason: expect.stringContaining("SQLSTATE 55P03: it would have had to wait for a lock") });
+    expect(gaveUp.sent.at(-1)).toBe("ROLLBACK");
+  });
+
   it("stops before EXPLAIN when the server does not confirm the transaction is read-only", async () => {
     const { result, sent } = await collectOne({ readOnly: "off" }, { analyze: { maxExecutionMs: 10 } });
 
-    expect(sent).toEqual(["BEGIN TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 1500", "SHOW transaction_read_only", "ROLLBACK"]);
+    expect(sent).toEqual(["BEGIN TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 1500", "SET LOCAL lock_timeout = 1000", "SHOW transaction_read_only", "ROLLBACK"]);
     expect(result).toMatchObject({ status: "not-assessed", reason: expect.stringContaining("did not confirm a read-only transaction") });
   });
 
@@ -165,7 +182,7 @@ describe("capacity plan collector", () => {
     const analyzeStatement = `EXPLAIN (ANALYZE, FORMAT JSON) ${HOT_QUERY}`;
 
     const authorized = await collectOne({}, { analyze: { maxExecutionMs: 10 } });
-    expect(authorized.sent).toEqual(["BEGIN TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 1500", "SHOW transaction_read_only", `EXPLAIN (FORMAT JSON) ${HOT_QUERY}`, analyzeStatement, "ROLLBACK"]);
+    expect(authorized.sent).toEqual(["BEGIN TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 1500", "SET LOCAL lock_timeout = 1000", "SHOW transaction_read_only", `EXPLAIN (FORMAT JSON) ${HOT_QUERY}`, analyzeStatement, "ROLLBACK"]);
     expect(authorized.result).toMatchObject({ analyze: { status: "collected", authorization: "recorded", capture: { executionMs: 1.5 } } });
 
     const notRequested = await collectOne({}, { analyze: null });
@@ -178,7 +195,7 @@ describe("capacity plan collector", () => {
 
     const sideEffect = "select made_up_side_effect(id) from made_up_orders";
     const unproven = await collectOne({}, { sql: sideEffect, analyze: { maxExecutionMs: 10 } });
-    expect(unproven.sent).toEqual(["BEGIN TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 1500", "SHOW transaction_read_only", `EXPLAIN (FORMAT JSON) ${sideEffect}`, "ROLLBACK"]);
+    expect(unproven.sent).toEqual(["BEGIN TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 1500", "SET LOCAL lock_timeout = 1000", "SHOW transaction_read_only", `EXPLAIN (FORMAT JSON) ${sideEffect}`, "ROLLBACK"]);
     expect(unproven.result).toMatchObject({ status: "collected", analyze: { status: "refused", reason: expect.stringContaining("made_up_side_effect") } });
   });
 
