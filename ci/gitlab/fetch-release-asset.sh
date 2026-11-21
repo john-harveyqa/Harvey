@@ -33,7 +33,7 @@ fetch_sha256_matches() { local actual; actual=$(sha256sum -- "$1") || return 1; 
 # fetch_asset <url> <file> <sha256> leaves a copy of the asset at <file> whose SHA-256 is <sha256>:
 # the cached copy when it still matches, otherwise a fresh download that does.
 fetch_asset() {
-  local url=$1 file=$2 sha256=$3 attempt=1 pause
+  local url=$1 file=$2 sha256=$3 attempt=1 factor=1 pause
   if [[ -f $file ]]; then
     if fetch_sha256_matches "$file" "$sha256"; then
       printf 'Using the cached %s (checksum matches)\n' "${file##*/}"
@@ -61,7 +61,8 @@ fetch_asset() {
       rm -f -- "$file.partial"
       return 1
     fi
-    pause=$((fetch_retry_delay * (1 << (attempt - 1))))
+    pause=$((fetch_retry_delay * factor))
+    factor=$((factor * 2))
     printf 'Download of %s failed (attempt %s of %s); retrying in %s s\n' "${file##*/}" "$attempt" "$fetch_attempts" "$pause" >&2
     sleep "$pause"
     attempt=$((attempt + 1))
