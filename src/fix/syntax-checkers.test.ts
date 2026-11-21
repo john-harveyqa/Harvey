@@ -70,8 +70,11 @@ it("passes each checker only its fixed flags and the file path, never file conte
   const log = join(root, "argv.log");
   const bin = join(root, "argv-bin");
   mkdirSync(bin, { recursive: true });
+  // Drain stdin first: rustfmt is fed its source on a pipe, and a stub that exits before Node has written
+  // it makes execFileSync fail with EPIPE, which used to read as a rejection and trigger an edition retry
+  // (extra ENV lines, GitLab #1863). A shell builtin loop, because PATH holds only this directory.
   for (const tool of ["gofmt", "rustfmt", "python3"]) {
-    writeFileSync(join(bin, tool), `#!/bin/sh\nprintf '%s\\n' "$0" "$@" >> "${log}"\nprintf 'ENV:%s\\n' "$HARVEY_SECRET_PROBE" >> "${log}"\nexit 0\n`);
+    writeFileSync(join(bin, tool), `#!/bin/sh\nwhile IFS= read -r _l || [ -n "$_l" ]; do :; done\nprintf '%s\\n' "$0" "$@" >> "${log}"\nprintf 'ENV:%s\\n' "$HARVEY_SECRET_PROBE" >> "${log}"\nexit 0\n`);
     chmodSync(join(bin, tool), 0o755);
   }
   process.env.PATH = bin;
@@ -88,6 +91,20 @@ it("passes each checker only its fixed flags and the file path, never file conte
   expect(lines).toMatch(/gofmt\n-e\n-l\n--\n/);
   expect(lines).toMatch(/rustfmt\n--edition\n2024\n--emit\nstdout\n--config\ndisable_all_formatting=false\nENV:/);
   expect(lines).toMatch(/python3\n-I\n-B\n-c\n[^]*\n--\n/);
+});
+
+// GitLab #1863: a checker that exits 0 without reading its stdin, given more source than a pipe holds,
+// makes execFileSync throw EPIPE with status 0. That is neither a rejection nor a verification.
+it("reports a checker that exits 0 without reading its source as unconfirmed, after one invocation, not as an invalid file", () => {
+  const log = join(root, "epipe.log");
+  const bin = join(root, "epipe-bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "rustfmt"), `#!/bin/sh\nprintf 'RUN\\n' >> "${log}"\nexit 0\n`);
+  chmodSync(join(bin, "rustfmt"), 0o755);
+  process.env.PATH = bin;
+  const result = compilerCheck("big.rs", file("big.rs", "x".repeat(4_000_000)));
+  expect(readFileSync(log, "utf8").match(/^RUN$/gm)).toHaveLength(1);
+  expect(result).toEqual({ status: "unavailable", detail: "Rust checker (rustfmt) exited before reading the whole source; a file that compiles cannot be confirmed" });
 });
 
 it.each([["gofmt", "a.go"], ["python3", "a.py"]])("puts -- before a file path that starts with a dash for %s", (tool, name) => {
