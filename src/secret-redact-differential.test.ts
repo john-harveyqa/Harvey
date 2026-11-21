@@ -139,6 +139,15 @@ function corpus(): Input[] {
     "secrets x,token='abc,client_secret='Hunter2hunter'", "secret_ref \"api_key: Zq9abcdefghsecret= Kx7RealSecret1\"", "secretary Zq9wX7vB3nM5kL2p&apikey\n~/proj,token\nHunter2hunter"]) {
     for (const canary of ["Kp4Wm8Rt2Vb", "Tg5Hy7Ju9Ki2", "Kx7RealSecret1", "Hunter2hunter"]) if (text.includes(canary)) rows.push({ text, canary });
   }
+  // 283-R3-1: a credential word glued by `,` `;` `",` or a newline to a URL whose query holds an @ (the released host
+  // keeps the `?`, and the query rule takes the word), and glued to a vendor key's tail, in the `word <S>` and
+  // `word: <S>` forms, over every credential word.
+  for (const url of ["https://h?x=a@b", "GET https://app.example.com?invite=bob@corp.com", "https://token:1?x@h", "log url=\"https://h?x=a@b"]) {
+    for (const glue of [",", ";", '",', "\n"]) for (const word of CREDENTIAL_WORDS) for (const sep of [" ", ": "]) {
+      rows.push({ text: `${url}${glue}${word}${sep}Kx7RealSecret1`, canary: "Kx7RealSecret1" });
+    }
+  }
+  for (const word of CREDENTIAL_WORDS) for (const sep of [" ", ": ", "=", "'"]) rows.push({ text: `sk_live_Mn4Bv8Cx2Zq7Lk9a${word}${sep}Kx7RealSecret1"`, canary: "Kx7RealSecret1" });
   const tokens = ["ghp_Ab12Cd34Ef56Gh78Ij90", "github_pat_Ab12Cd34Ef56Gh78Ij90Kl", "sk-Ab12Cd34Ef56Gh78Ij90", "AKIAQWERTYUIOP123456", "xoxb-123456789012-abcdef", "xapp-1-A0123456789-abc",
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fw"];
   for (const token of tokens) for (const lead of ["", "key ", "%3D", "x_", "/"]) add(`${lead}${token}`, token);

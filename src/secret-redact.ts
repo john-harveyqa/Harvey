@@ -18,9 +18,8 @@ const VENDOR_KEY = new RegExp(
 // SendGrid: `SG.` then 22 and 43 characters, the two parts dot-separated.
 const SENDGRID_KEY = new RegExp(KEY_START + String.raw`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}[A-Za-z0-9_-]*`, "g");
 
-const SECRET_PATTERNS: readonly RegExp[] = [
-  VENDOR_KEY,
-  SENDGRID_KEY,
+// Main's token patterns, in main's order; the vendor rules this change adds run before them.
+const MAIN_SECRET_PATTERNS: readonly RegExp[] = [
   /gh[pousr]_[A-Za-z0-9]{16,}/g,
   /github_pat_[A-Za-z0-9_]{20,}/g,
   /sk-[A-Za-z0-9]{16,}/g,
@@ -32,6 +31,7 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   // GitLab #1711: a PEM private-key block, through its END line or, for a truncated one, the text's end.
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
 ];
+const SECRET_PATTERNS: readonly RegExp[] = [VENDOR_KEY, SENDGRID_KEY, ...MAIN_SECRET_PATTERNS];
 
 // Names whose VALUE in the environment is a credential. GitLab #1848: also the pentest's engagement sessions
 // (`HARVEY_APP_COOKIE_A`, `HARVEY_APP_JWT_B`, `HARVEY_JWT_ADMIN`), which none of the general words names.
@@ -338,13 +338,22 @@ function redactHttpQueries(text: string): string {
   });
 }
 
-export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
-  let out = redactHttpQueries(redactConfiguredSecrets(text, configuredSecrets)
-    .replace(URL_USERINFO, (_match, scheme: string, region: string, offset: number, whole: string) => redactUserinfo(scheme, region, whole[offset - 1] ?? ""))
-    // An Authorization header's Basic or Bearer credential.
+// The rules before the credential words: URL userinfo (`userinfo` decides what of it stays), an Authorization header's
+// Basic or Bearer credential, the http query, then the token patterns.
+function rewriteBeforeCredentialWords(text: string, userinfo: (scheme: string, region: string, before: string) => string, patterns: readonly RegExp[]): string {
+  let out = redactHttpQueries(text
+    .replace(URL_USERINFO, (_match, scheme: string, region: string, offset: number, whole: string) => userinfo(scheme, region, whole[offset - 1] ?? ""))
     .replace(/(authorization["'\s:=]+(?:basic|bearer)\s+)[^\s"',;]+/gi, "$1[REDACTED]"));
-  for (const pattern of SECRET_PATTERNS) out = out.replace(pattern, "[REDACTED]");
-  return redactCredentialWords(out);
+  for (const pattern of patterns) out = out.replace(pattern, "[REDACTED]");
+  return out;
+}
+
+export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
+  const configured = redactConfiguredSecrets(text, configuredSecrets);
+  // 283-R3-1: main's rules, as main applied them: every userinfo region hidden whole (URL_USERINFO reads main's regions)
+  // and main's token patterns only. Main's credential pass reads this text too, for the values main hid.
+  const asMain = rewriteBeforeCredentialWords(configured, (scheme) => `${scheme}[REDACTED]@`, MAIN_SECRET_PATTERNS);
+  return redactCredentialWords(rewriteBeforeCredentialWords(configured, redactUserinfo, SECRET_PATTERNS), asMain);
 }
 
 // Whether a credential word's value is hidden. `before` is the character in front of the word, `first` the value's
@@ -435,8 +444,17 @@ function mainCredentialRanges(text: string): [number, number][] {
 // the words this change adds (`passwd`, `pwd`). One pass with every word let a new word's hidden value swallow a word main
 // read in it (`passwd=password: <secret>`), and reading a hidden value again blanked ordinary text after one
 // (`--token="$RENOVATE_TOKEN" --require-config=required`).
-function redactCredentialWords(text: string): string {
-  const ranges = [...mainCredentialRanges(text), ...credentialValueRanges(text, CREDENTIAL_WORD_MAIN), ...credentialValueRanges(text, CREDENTIAL_WORD)].sort((a, b) => a[0] - b[0]);
+const credentialRanges = (text: string): [number, number][] =>
+  [...mainCredentialRanges(text), ...credentialValueRanges(text, CREDENTIAL_WORD_MAIN), ...credentialValueRanges(text, CREDENTIAL_WORD)];
+
+// 283-R3-1: this change's URL, query and vendor-key rules run first and can remove a credential word glued to what they
+// rewrite (`https://h?x=a@b,token <secret>`: the released host keeps the `?` and the query rule takes `,token`;
+// `sk_live_<key>password=<secret>`: the key's tail takes `password`), so its value printed where main hid it. Main's
+// credential pass also reads `asMain`, the text as main's own rules rewrote it, and a value it hides that the passes over
+// `text` did not find is hidden wherever it is still in the output. A range of `asMain` does not index `text`, so the
+// value is carried by its text, piece by piece around any `[REDACTED]` main's rules left inside it, and word by word.
+function redactCredentialWords(text: string, asMain: string): string {
+  const ranges = credentialRanges(text).sort((a, b) => a[0] - b[0]);
   let out = "";
   let last = 0;
   for (const [start, end] of ranges) {
@@ -444,8 +462,29 @@ function redactCredentialWords(text: string): string {
     out += start > last ? `${text.slice(last, start)}[REDACTED]` : "";
     last = end;
   }
-  return out + text.slice(last);
+  out += text.slice(last);
+  // A value main hid more times than these passes did, counting each place once (the passes overlap).
+  const found = new Map<string, number>();
+  for (const key of new Set(ranges.map(([start, end]) => `${start}:${end}`))) {
+    const [start, end] = key.split(":").map(Number) as [number, number];
+    found.set(text.slice(start, end), (found.get(text.slice(start, end)) ?? 0) + 1);
+  }
+  const lost = mainCredentialRanges(asMain).map(([start, end]) => asMain.slice(start, end)).filter((value) => {
+    const left = found.get(value) ?? 0;
+    found.set(value, left - 1);
+    return left <= 0;
+  })
+    .flatMap((value) => value.split("[REDACTED]")).filter((piece) => piece.length >= 4);
+  if (lost.length === 0) return out;
+  // This change's rules can rewrite the text around a value differently from main's, so a piece may not be in the output
+  // whole; each run of 8 or more word characters in it is carried as well. Searching the output once per piece grows
+  // with the number of pieces (an input can plant thousands), so only the first CARRIED_BY_TEXT are searched as text and
+  // every word is matched in one pass.
+  const pieces = [...new Set(lost)];
+  const words = new Set(pieces.flatMap((piece) => piece.match(/[A-Za-z0-9_-]{8,}/g) ?? []));
+  return redactConfiguredSecrets(out, pieces.slice(0, CARRIED_BY_TEXT)).replace(/[A-Za-z0-9_-]{8,}/g, (word) => (words.has(word) ? "[REDACTED]" : word));
 }
+const CARRIED_BY_TEXT = 64;
 
 // A target child's native diagnostic (test-runner stderr, failure messages) is written into
 // persisted artifacts and the client-rendered report; client test output can carry credentials.

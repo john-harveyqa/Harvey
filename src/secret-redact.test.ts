@@ -243,6 +243,8 @@ describe("redactSecrets: URL userinfo (GitLab #1853)", () => {
 // GitLab #1711: the CLI boundary prints exception text, so redactSecrets must hold every common credential
 // shape with no configured value to help. Each planted secret fails when its pattern is removed.
 describe("redactSecrets: credential shapes with no configured value (GitLab #1711)", () => {
+  const SECRET = "Zq9wX7vB3nM5kL2p";
+  const KEY = "sk_live_Mn4Bv8Cx2Zq7Lk9a";
   it.each([
     ["Authorization Basic header", "request failed: Authorization: Basic dXNlcjpodW50ZXIycHc=", "dXNlcjpodW50ZXIycHc="],
     ["Authorization Bearer header", 'headers {"Authorization": "Bearer abcDEF123456789xyz"}', "abcDEF123456789xyz"],
@@ -368,6 +370,47 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(redactSecrets(text)).not.toContain(secret);
   });
 
+  // 283-R3-1: a credential word glued to a URL whose query holds an @, or to a vendor key, was removed by the URL, query
+  // or key rule before its value was found; main hid the value. The round-3 confirm pass's leaking inputs (made up).
+  it.each([
+    "GET https://app.example.com?invite=bob@corp.com,token SECRET",
+    "https://h.example?ref=a@b.example;password SECRET",
+    "https://h?x=a@b,token: SECRET",
+    "https://h?x=a@b;token SECRET",
+    "https://h?x=a@b,password: SECRET",
+    'log url="https://h?x=a@b",token SECRET',
+    'mypasswd"KEYpassword\'SECRET"',
+    "PWD'KEYapi_key=SECRET\"",
+    "KEYtoken SECRET",
+    "KEY_password=SECRET",
+    "KEYpassword SECRET",
+    "KEYsecret=SECRET",
+    // From the round-3 defect fuzz: main's value holds text this change rewrites differently (`pwd:git+ssh://...`), so
+    // only its words reach the output whole; and the same value hidden twice by main, once by these passes.
+    'user.pwdhttps://token:1?x@h"secret_key: SECRET&pwd:git+ssh://git@h/,$PWD: KEY"',
+    'passwd: abc,OLDPWD="x\nsecret\nSECRET"$PWD https://token:1?x@h&password\nSECRET ',
+  ])("redacts the value of a credential word glued to a URL or key: %s (283-R3-1)", (shape) => {
+    expect(redactSecrets(shape.replaceAll("KEY", KEY).replaceAll("SECRET", SECRET))).not.toContain(SECRET);
+  });
+
+  // Their non-leaking neighbours come out exactly as before this change.
+  it.each([
+    ["https://h?x=a@b token Zq9wX7vB3nM5kL2p", "https://h?[REDACTED] token [REDACTED]"],
+    ["https://h?x=a@b token=Zq9wX7vB3nM5kL2p", "https://h?[REDACTED] token=[REDACTED]"],
+    ["https://h?x=a@b,token=Zq9wX7vB3nM5kL2p", "https://h?[REDACTED]"],
+    ["{\"url\":\"https://h?x=a@b\",\"token\":\"Zq9wX7vB3nM5kL2p\"}", "{\"url\":\"https://h?[REDACTED]"],
+    ["log url=\"https://h?x=a@b\" token Zq9wX7vB3nM5kL2p", "log url=\"https://h?[REDACTED] token [REDACTED]"],
+    ["url=https://h?x=a@b&token=Zq9wX7vB3nM5kL2p", "url=https://h?[REDACTED]"],
+    ["sk_live_Mn4Bv8Cx2Zq7Lk9a password=Zq9wX7vB3nM5kL2p", "[REDACTED] password=[REDACTED]"],
+    ["sk_live_Mn4Bv8Cx2Zq7Lk9a, password: Zq9wX7vB3nM5kL2p", "[REDACTED], password: [REDACTED]"],
+    ["sk_live_Mn4Bv8Cx2Zq7Lk9a\" password Zq9wX7vB3nM5kL2p", "[REDACTED]\" password [REDACTED]"],
+    ["sk_live_Mn4Bv8Cx2Zq7Lk9a&password=Zq9wX7vB3nM5kL2p", "[REDACTED]&password=[REDACTED]"],
+    ["{\"key\":\"sk_live_Mn4Bv8Cx2Zq7Lk9a\",\"password\":\"Zq9wX7vB3nM5kL2p\"}", "{\"key\":\"[REDACTED]\",\"password\":\"[REDACTED]\"}"],
+    ["key=sk_live_Mn4Bv8Cx2Zq7Lk9a\npassword=Zq9wX7vB3nM5kL2p", "key=[REDACTED]\npassword=[REDACTED]"],
+  ])("leaves a non-glued neighbour as it was: %s (283-R3-1)", (text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
   it.each([
     ["a word that ends in sk_test_", "ran task_test_runnerabcdefghij twice"],
     ["AIza inside a word", "xAIzaSyQwErTyUiOp1234567890AsDfGhJkL"],
@@ -413,6 +456,10 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     // 283-S1-2 (older than this branch): one run of secret_ or secreta was read again from every `secret` in it.
     ["secret_ repeated in one run", (n: number) => fill("secret_", n)],
     ["secreta repeated in one run", (n: number) => fill("secreta", n)],
+    // 283-R3-1: every glued value distinct, so the values carried from main's reading are many.
+    ["distinct values glued to a URL", (n: number) => Array.from({ length: Math.ceil(n / 30) }, (_, k) => `https://h?x=a@b,token Zq9v${k.toString(36)}x `).join("").slice(0, n)],
+    ["distinct values glued to a vendor key", (n: number) => Array.from({ length: Math.ceil(n / 40) }, (_, k) => `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9v${k.toString(36)}x" `).join("").slice(0, n)],
+    ["distinct values behind a token:port URL", (n: number) => Array.from({ length: Math.ceil(n / 40) }, (_, k) => `https://token:1?x@h,client_secret Zq9v${k.toString(36)}x `).join("").slice(0, n)],
   ])("grows linearly on a hostile %s input (GitLab #1848)", (_label, make) => {
     const sizes = [2_000, 20_000, 80_000];
     const times = sizes.map((n) => Math.max(steadiest(make(n)), 0.05));
