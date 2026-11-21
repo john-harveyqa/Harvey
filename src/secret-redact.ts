@@ -262,8 +262,7 @@ export function spilledBaseSecrets(base: string): string[] {
 export function redactConfiguredSecrets(text: string, configuredSecrets: readonly string[]): string {
   let covered: Uint8Array | undefined;
   for (const secret of new Set(configuredSecrets)) {
-    if (!secret) continue;
-    for (let i = text.indexOf(secret); i >= 0; i = text.indexOf(secret, i + 1)) (covered ??= new Uint8Array(text.length)).fill(1, i, i + secret.length);
+    if (secret && text.includes(secret)) coverOccurrences(text, secret, (covered ??= new Uint8Array(text.length)));
   }
   if (!covered) return text;
   let out = "";
@@ -272,6 +271,28 @@ export function redactConfiguredSecrets(text: string, configuredSecrets: readonl
     out += covered[i] ? "[REDACTED]" : text.slice(i, j);
   }
   return out;
+}
+
+// Marks every occurrence of `secret` in `text`, in time linear in both (Knuth-Morris-Pratt). Restarting indexOf one
+// past each match re-compared the whole secret at every start of an overlapping run, and filling each occurrence whole
+// re-filled the run: `a` x 1M against `a` x 250k took minutes (283-S4-2). Each occurrence fills only past the end the
+// previous one covered.
+function coverOccurrences(text: string, secret: string, covered: Uint8Array): void {
+  const border = new Int32Array(secret.length);
+  for (let i = 1, k = 0; i < secret.length; i++) {
+    while (k > 0 && secret.charCodeAt(i) !== secret.charCodeAt(k)) k = border[k - 1]!;
+    if (secret.charCodeAt(i) === secret.charCodeAt(k)) k++;
+    border[i] = k;
+  }
+  let end = 0;
+  for (let i = 0, k = 0; i < text.length; i++) {
+    while (k > 0 && text.charCodeAt(i) !== secret.charCodeAt(k)) k = border[k - 1]!;
+    if (text.charCodeAt(i) === secret.charCodeAt(k)) k++;
+    if (k < secret.length) continue;
+    covered.fill(1, Math.max(i + 1 - k, end), i + 1);
+    end = i + 1;
+    k = border[k - 1]!;
+  }
 }
 
 /**

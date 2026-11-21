@@ -500,6 +500,33 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 2,000, 20,000 and 80,000 characters`).toBeLessThan(1.5);
   });
 
+  // 283-S4-2: every occurrence of a value that overlaps the one before it (a run of one character against a long piece
+  // of it) was searched for and filled again from its own start: about 300 s at 1 MB, where a linear scan takes
+  // milliseconds. A configured value meets target-controlled text through redactSecrets. A size that already takes a
+  // second ends the row, so a quadratic scan fails here in seconds instead of holding the worker for minutes.
+  it.each([
+    ["a run against a quarter of itself", (n: number) => () => redactConfiguredSecrets(fill("a", n), [fill("a", n / 4)])],
+    ["a two-character period against an eighth of itself", (n: number) => () => redactConfiguredSecrets(fill("ab", n), [fill("ab", n / 8)])],
+    ["a configured value over a run of it", (n: number) => () => redactSecrets(fill("a", n), [fill("a", n / 4)])],
+  ])("grows linearly on an overlapping run: %s (283-S4-2)", (_label, make) => {
+    const sizes = [80_000, 320_000, 1_000_000];
+    const times: number[] = [];
+    for (const n of sizes) {
+      const run = make(n);
+      let fastest = Infinity;
+      for (let passes = 0, took = 0; passes < 3 && took < 1_000; passes++) {
+        const started = performance.now();
+        run();
+        took = performance.now() - started;
+        fastest = Math.min(fastest, took);
+      }
+      expect(fastest, `${n} characters took ${fastest.toFixed(0)} ms`).toBeLessThan(1_000);
+      times.push(Math.max(fastest, 0.05));
+    }
+    const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
+    expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 80,000, 320,000 and 1,000,000 characters`).toBeLessThan(1.5);
+  });
+
   // 283-S1-2: the bounded line redactor's held-label check read a `secret_secret_...` line again from every `secret`.
   it.each([
     ["secret_ repeated, then a label separator", (n: number) => `${fill("secret_", n)}:\n`],
