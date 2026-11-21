@@ -1,6 +1,19 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-11-20 23:15 CST (05:15Z on 2026-11-21): the issue sweep is RESUMED; this block supersedes the "WRAPPED UP" block below where they differ
+
+The operator said "resume sweep" at about 04:57Z and, asked what that covers, chose "Lift the hold, all" at 05:02Z.
+
+- **Read the ledger first** (`issue-sweep-ledger.json` in the primary checkout, phase `executing`, round 3; rulings 21 and 22 are the two below). Edit it only through `ledger-apply.sh` in the session scratchpad. The round-3 digest (`sweeps/2026-11-21-round-3.json`) stays as the record of the work up to 04:55Z; the working ledger is kept because the sweep is live.
+- **What the answer lifts:** the 2026-11-20 hold on new batches and the 2026-11-18 hold on fable batches (one fable batch executing at a time). **Each of these still needs its own yes:** the paid review-replay run (GitLab #1951), merging any `.gitlab-ci.yml` change, GitLab #2072's QB rule, every doctrine-gated or Sensitive-path wording, and the instruction-file table on GitLab #2077.
+- **Standing rule from the operator, 05:05Z:** wrap-up and supervisor chores are dispatched in parallel to executors with an explicit, fitting model; the supervisor keeps merges, closes, the ledger and operator questions.
+- **Ledger counts at 05:12Z:** 23 merged, 2 executing, 50 queued, 1 parked (`m1-1845`, re-filed as GitLab #2002).
+- **Executing since 05:12Z:** `spawn-1848` (GitLab #1848, #1853, #1783; opus; branch `feature/sweep-1848-redaction-formats`; expect the High review tier and the operator's sign-off for `src/secret-redact.ts`) and `corpus-fable-1119` (GitLab #1119; fable; branch `feature/sweep-1119-corpus-baseline-data`). Briefs share `briefs/common-rules.md` in the session scratchpad.
+- **Next dispatches when a test slot frees** (two test-running agents at most, memory free at 35% or more, five-hour usage under 70%): ledger order from `semgrep-1891`; `m7-1642` waits for `spawn-1848` (shared file); after `corpus-fable-1119` the next fable batch is `m7-fable-1150`. Also owed: the four near-done issues (GitLab #2002, #1854, #1468, #1448; `supervisor_owned` row `near-done-four`).
+- **Main:** `origin/main` = f89ca6ef1, push pipeline 3096599065 green (all five jobs, read 04:58Z). Schedules read 04:58Z: freshness, nightly heavy and live-tier green; weekly light 3082680337 and Renovate 3073255521 are the failures already routed.
+- **Session limit:** five-hour window 46% at 04:58Z, resets 06:20Z; one-shot restart `05852838` fires 06:22Z (in the ledger's `recheck_timer`). Seven-day usage 8%.
+
 ## 2026-11-20 22:55 CST (04:55Z on 2026-11-21): the issue sweep is WRAPPED UP; this block supersedes every sweep status line below
 
 The operator said "Wrap up" at about 04:19Z. No agent is running and no sweep merge request is open except the one carrying this file and the digest.
