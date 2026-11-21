@@ -593,6 +593,12 @@ const UNDISCRIMINATED: string[] = [
   // from OWASP's tables. A swap to the sibling named at runtime would stay green. Disclosed rather
   // than smoothed over: the CWE is now right and the intra-bucket discrimination is now weaker.
   "harvey-fail-open",
+  // GitLab #1890 JOINED this list. The rule now ignores the development branch of a NODE_ENV ternary, so its
+  // patterns and message name `process.env.NODE_ENV`, which is CWE-489's (Active Debug Code) vocabulary.
+  // Both CWEs sit in the NO_CATEGORY bucket, so a relabel to CWE-489 would stay green. The label stays
+  // CWE-693: the defect is a weakened protection mechanism in production; the NODE_ENV text marks the
+  // development-only case the rule declines to report.
+  "harvey-csp-unsafe-inline",
 ];
 
 /**

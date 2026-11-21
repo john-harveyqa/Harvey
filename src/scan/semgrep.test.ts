@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readNamesSafe } from "../fs-walk.js";
 import { conservationLedger } from "../conservation-ledger.js";
+import type { Finding } from "../findings.js";
 import {
   checkMissingCsp,
   checkPublicDirSensitive,
@@ -36,7 +37,6 @@ import {
   semgrepSuppressionFinding,
   semgrepTaintNotAssessedFindings,
   semgrepUnavailableFinding,
-  shippingImporters,
   stripCommentsAndStrings,
   validateRegistryPackConfigs,
   validatorBudget,
@@ -750,64 +750,71 @@ describe("parseSemgrepFindings", () => {
     }
   });
 
-  it("#1844: keeps a tooling-named file a shipping module imports, and says the graph was read when it lowers one", () => {
+  // GitLab #1844: the import-graph arm, through parseSemgrepFindings as the mechanical registry calls it. Every
+  // file is written to disk (an unreadable one would read as a server), and the graph is the scan-relative map
+  // the mechanical context builds.
+  function graphScan(files: Record<string, string>, edges: Record<string, string[]>, hits: string[]): { findings: Finding[]; withoutGraph: Finding[]; walks: number } {
     const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
     try {
-      const fn = "export function readDoc(p) { return fs.readFileSync(p); }\n";
-      const rows = ["src/lib/scripts/read-doc.ts", "scripts/render-docs.mjs"].map((rel) => {
+      for (const [rel, text] of Object.entries(files)) {
         mkdirSync(join(scope, rel, ".."), { recursive: true });
-        writeFileSync(join(scope, rel), fn);
-        return {
-          check_id: "src.scan.rules.semgrep.harvey-lib-path-traversal", path: join(scope, rel), start: { line: 1, col: 1 }, end: { line: 1, col: 9 },
-          extra: { message: "A library entry-point parameter reaches a filesystem read", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
-        } satisfies SemgrepResult;
-      });
-      const reach = { importedBy: (path: string) => path.endsWith("src/lib/scripts/read-doc.ts") ? "app/api/docs/route.ts" : undefined };
-      const [imported, tool] = parseSemgrepFindings({ results: rows }, reach);
-      expect(imported?.severity).toBe("High");
-      expect(imported?.impact).toContain("is imported by the shipping module app/api/docs/route.ts");
-      expect(tool?.severity).toBe("Low");
-      expect(tool?.impact).toContain("Reported at Low (GitLab #1715, #1844)");
-      expect(tool?.impact).toContain("no shipping module of the scan imports it");
-      // Without the graph the old wording stays, which does not claim the imports were read.
-      expect(parseSemgrepFindings({ results: rows }).map((f) => f.severity)).toEqual(["Low", "Low"]);
+        writeFileSync(join(scope, rel), text);
+      }
+      const results = hits.map((rel) => ({
+        check_id: "src.scan.rules.semgrep.harvey-lib-path-traversal", path: join(scope, rel), start: { line: 1, col: 1 }, end: { line: 1, col: 9 },
+        extra: { message: "A library entry-point parameter reaches a filesystem read", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
+      }) satisfies SemgrepResult);
+      const sources = Object.entries(files).map(([path, text]) => ({ path, text }));
+      let walks = 0;
+      const graph = { scanDir: scope, sources, importGraph: () => { walks += 1; return new Map(Object.entries(edges)); } };
+      const findings = parseSemgrepFindings({ results }, graph);
+      return { findings, withoutGraph: parseSemgrepFindings({ results }), walks };
     } finally {
       rmSync(scope, { recursive: true, force: true });
     }
+  }
+  const readsItsArgument = "export function readDoc(p) { return fs.readFileSync(p); }\n";
+
+  it("#1844: keeps a tooling-named file a shipping module imports, and says the graph was read when it lowers one", () => {
+    const { findings: [imported, tool], withoutGraph, walks } = graphScan(
+      { "app/api/docs/route.ts": 'import { readDoc } from "../../../src/lib/scripts/read-doc";\n', "src/lib/scripts/read-doc.ts": readsItsArgument, "scripts/render-docs.mjs": readsItsArgument },
+      { "app/api/docs/route.ts": ["src/lib/scripts/read-doc.ts"] },
+      ["src/lib/scripts/read-doc.ts", "scripts/render-docs.mjs"],
+    );
+    expect(walks, "the graph is built once for every row that asks").toBe(1);
+    expect(imported?.severity).toBe("High");
+    expect(imported?.impact).toContain("is imported by the shipping module app/api/docs/route.ts");
+    expect(tool?.severity).toBe("Low");
+    expect(tool?.impact).toContain("Reported at Low (GitLab #1715, GitLab #1844)");
+    expect(tool?.impact).toContain("no shipping module of the scan imports it");
+    // Without the graph the old wording stays, which does not claim the imports were read.
+    expect(withoutGraph.map((f) => f.severity)).toEqual(["Low", "Low"]);
+    expect(withoutGraph[1]?.impact).not.toContain("no shipping module of the scan imports it");
   });
 
-  it("#1844: shippingImporters walks the import graph from shipping modules and request entries only", () => {
-    const sources = [
-      { path: "app/api/docs/route.ts", text: 'import { readDoc } from "../../../src/lib/scripts/read-doc";\n' },
-      { path: "src/lib/scripts/read-doc.ts", text: 'import { util } from "../../../scripts/util";\n' },
-      { path: "scripts/util.mjs", text: "" },
-      { path: "scripts/build.mjs", text: 'import { x } from "../src/lib/x";\n' },
-      { path: "src/lib/x.ts", text: "" },
-      { path: "test/docs.test.ts", text: 'import { h } from "../scripts/helper";\n' },
-      { path: "scripts/helper.mjs", text: "" },
-      { path: "next.config.js", text: 'import { c } from "./scripts/cfg.mjs";\n' },
-      { path: "scripts/cfg.mjs", text: "" },
-      { path: "docs/preview-server.ts", text: "server.listen(3000);\n" },
-      { path: "docs/preview-helper.ts", text: "" },
-      { path: "scripts/mount.mjs", text: 'router.get("/x", h);\n' },
-      { path: "scripts/mount-impl.mjs", text: "" },
-    ];
-    const graph = new Map<string, string[]>([
-      ["app/api/docs/route.ts", ["src/lib/scripts/read-doc.ts"]],
-      ["src/lib/scripts/read-doc.ts", ["scripts/util.mjs"]],
-      ["scripts/build.mjs", ["src/lib/x.ts"]],
-      ["test/docs.test.ts", ["scripts/helper.mjs"]],
-      ["next.config.js", ["scripts/cfg.mjs"]],
-      ["docs/preview-server.ts", ["docs/preview-helper.ts"]],
-      ["scripts/mount.mjs", ["scripts/mount-impl.mjs"]],
-    ]);
-    const reach = shippingImporters(sources, graph);
-    expect(reach.get("scripts/util.mjs")).toBe("app/api/docs/route.ts");
-    expect(reach.get("src/lib/scripts/read-doc.ts")).toBe("app/api/docs/route.ts");
-    expect(reach.get("docs/preview-helper.ts")).toBe("docs/preview-server.ts");
-    expect(reach.get("scripts/mount-impl.mjs")).toBe("scripts/mount.mjs");
+  it("#1844: walks the import graph from shipping modules and request entries only, transitively", () => {
+    const files = {
+      "app/api/docs/route.ts": "", "src/lib/scripts/read-doc.ts": "", "scripts/util.mjs": readsItsArgument,
+      "scripts/build.mjs": readsItsArgument, "src/lib/x.ts": "",
+      "test/docs.test.ts": "", "scripts/helper.mjs": readsItsArgument,
+      "next.config.js": "", "scripts/cfg.mjs": readsItsArgument,
+      "docs/preview-server.ts": "server.listen(3000);\n", "docs/preview-helper.ts": readsItsArgument,
+      "scripts/mount.mjs": 'router.get("/x", h);\n', "scripts/mount-impl.mjs": readsItsArgument,
+    };
+    const edges = {
+      "app/api/docs/route.ts": ["src/lib/scripts/read-doc.ts"], "src/lib/scripts/read-doc.ts": ["scripts/util.mjs"],
+      "scripts/build.mjs": ["src/lib/x.ts"], "test/docs.test.ts": ["scripts/helper.mjs"], "next.config.js": ["scripts/cfg.mjs"],
+      "docs/preview-server.ts": ["docs/preview-helper.ts"], "scripts/mount.mjs": ["scripts/mount-impl.mjs"],
+    };
+    const hits = ["scripts/util.mjs", "docs/preview-helper.ts", "scripts/mount-impl.mjs", "scripts/build.mjs", "scripts/helper.mjs", "scripts/cfg.mjs"];
+    const { findings } = graphScan(files, edges, hits);
+    const at = (rel: string): Finding | undefined => findings[hits.indexOf(rel)];
+    expect(at("scripts/util.mjs")?.impact).toContain("is imported by the shipping module app/api/docs/route.ts");
+    expect(at("docs/preview-helper.ts")?.impact).toContain("is imported by the shipping module docs/preview-server.ts");
+    expect(at("scripts/mount-impl.mjs")?.impact).toContain("is imported by the shipping module scripts/mount.mjs");
+    for (const rel of ["scripts/util.mjs", "docs/preview-helper.ts", "scripts/mount-impl.mjs"]) expect(at(rel)?.severity, rel).toBe("High");
     // A dev tool that imports shipping code does not ship; neither does what a test or a build config imports.
-    for (const path of ["scripts/build.mjs", "scripts/helper.mjs", "scripts/cfg.mjs", "test/docs.test.ts"]) expect(reach.has(path), path).toBe(false);
+    for (const rel of ["scripts/build.mjs", "scripts/helper.mjs", "scripts/cfg.mjs"]) expect(at(rel)?.severity, rel).toBe("Low");
   });
 
   // MR !260 round 2 (260-S2-1, 260-R2-3): the path-traversal rules keep main's rule, so no path reads

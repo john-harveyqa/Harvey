@@ -614,7 +614,7 @@ const NON_SHIPPING_PATH_TRAVERSAL_SUFFIX =
   "deployed application and starts no server, so the path reaches the sink from whoever runs the tool, not from a request. " +
   "If this code is imported by a shipping module or exposed by a route, treat it at the rule's own severity.";
 const NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX =
-  " Reported at Low (GitLab #1715, #1844): this file is test, seed or dev-tooling code that does not ship in the " +
+  " Reported at Low (GitLab #1715, GitLab #1844): this file is test, seed or dev-tooling code that does not ship in the " +
   "deployed application. It starts no server, mounts no route, exports no serverless handler, and no shipping module " +
   "of the scan imports it, so the path reaches the sink from whoever runs the tool, not from a request. The import graph " +
   "follows `import` statements only: a `require` call, a dynamic `import()`, a re-export (`export ... from`) or a loader " +
@@ -631,7 +631,7 @@ function isCodeMountedEntry(path: string, text: string | undefined): boolean {
  * GitLab #1844: every file a shipping module reaches through the import graph, mapped to the shipping module
  * it was first reached from (itself for a shipping module). Paths are scan-relative, as the graph's.
  */
-export function shippingImporters(sources: readonly { path: string; text: string }[], importGraph: ReadonlyMap<string, readonly string[]>): Map<string, string> {
+function shippingImporters(sources: readonly { path: string; text: string }[], importGraph: ReadonlyMap<string, readonly string[]>): Map<string, string> {
   const reached = new Map<string, string>();
   const queue: string[] = [];
   for (const { path, text } of sources) {
@@ -773,8 +773,18 @@ function foldSubsumedResults(results: SemgrepResult[]): { kept: SemgrepResult[];
   return { kept: results.filter((r) => !folded.has(r)), notes, absorbed };
 }
 
-/** `reach.importedBy(path)` names the shipping module whose imports reach a result's file (GitLab #1844). */
-export function parseSemgrepFindings(output: SemgrepOutput, reach?: { importedBy(path: string): string | undefined }): Finding[] {
+/** The scan's import graph, as the mechanical context holds it, for the GitLab #1844 decision. */
+interface ShippingGraph {
+  scanDir: string;
+  sources: readonly { path: string; text: string }[];
+  importGraph(): ReadonlyMap<string, readonly string[]>;
+}
+
+/**
+ * `graph`, when given, lets a path-traversal row in a test- or tooling-named file keep the rule's severity
+ * because a shipping module imports it (GitLab #1844); the graph is walked only when such a row asks.
+ */
+export function parseSemgrepFindings(output: SemgrepOutput, graph?: ShippingGraph): Finding[] {
   const { kept: results, notes, absorbed } = foldSubsumedResults(output.results ?? []);
   // #1295: #984's unbuilt half — a free-count tier that rests entirely on trusting a platform-set
   // header lands at review tier instead, with the routing reason stated on the finding.
@@ -795,13 +805,16 @@ export function parseSemgrepFindings(output: SemgrepOutput, reach?: { importedBy
     return text === undefined || STARTS_A_SERVER.test(text);
   };
   // GitLab #1844: why a path-traversal row in a test- or tooling-named file keeps the rule's severity anyway.
+  let importers: Map<string, string> | undefined;
   const shipsAnyway = (path: string, relPath: string): string | undefined => {
     if (isCodeMountedEntry(relPath, textOf(path))) {
       return CODE_HANDLER_TREE.test(relPath)
         ? "sits under a handler tree that is mounted by code (server/, lambda/ or handlers/)"
         : "registers a route on an app or router, or exports a serverless handler, so it takes requests";
     }
-    const importer = reach?.importedBy(path);
+    if (graph === undefined) return undefined;
+    importers ??= shippingImporters(graph.sources, graph.importGraph());
+    const importer = importers.get(relativizeScanScope(relative(graph.scanDir, resolve(graph.scanDir, path))).split(sep).join("/"));
     return importer === undefined ? undefined : `is imported by the shipping module ${importer}, directly or through other modules`;
   };
   return results.map((r, i) => {
@@ -819,7 +832,7 @@ export function parseSemgrepFindings(output: SemgrepOutput, reach?: { importedBy
     const shipping = toolingNamed ? shipsAnyway(r.path, relPath) : undefined;
     const devTooling = toolingNamed && shipping === undefined;
     const base = r.extra?.message ?? "See the rule's message for the specific risk.";
-    const downgrade = devTooling ? (reach ? NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX : NON_SHIPPING_PATH_TRAVERSAL_SUFFIX) : "";
+    const downgrade = devTooling ? (graph ? NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX : NON_SHIPPING_PATH_TRAVERSAL_SUFFIX) : "";
     const kept = shipping ? ` Kept at the rule's severity (GitLab #1844): although its folder reads as test or tooling code, this file ${shipping}.` : "";
     const impact = (trustedHeader ? base + PLATFORM_HEADER_IMPACT_SUFFIX : base) + downgrade + kept;
     const references = strList(meta?.references);

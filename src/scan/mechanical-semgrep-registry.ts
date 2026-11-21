@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { relative, resolve, sep } from "node:path";
+import { relative } from "node:path";
 import type { Finding } from "../findings.js";
 import { NON_PRODUCT } from "../detectors/load-sources.js";
 import { discoverAuthGuards } from "./auth-guard-discovery.js";
@@ -36,9 +36,7 @@ import {
   semgrepSuppressionFinding,
   semgrepTaintNotAssessedFindings,
   semgrepUnavailableFinding,
-  shippingImporters,
 } from "./semgrep.js";
-import { relativizeScanScope } from "./scan-scope.js";
 import { producerAssurance, type MechanicalEngineEvidence } from "./mechanical-registry-assurance.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
 import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-identity.js";
@@ -196,13 +194,7 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
       };
       // GitLab #1844: a path-traversal row in a test- or tooling-named file keeps its severity when a shipping
       // module imports the file; the shared import graph decides, built only when such a row asks.
-      let importers: Map<string, string> | undefined;
-      const shippingReach = {
-        importedBy(path: string): string | undefined {
-          importers ??= shippingImporters(context.envSourceFiles, context.importGraph);
-          return importers.get(relativizeScanScope(relative(scanDir, resolve(scanDir, path))).split(sep).join("/"));
-        },
-      };
+      const shippingGraph = { scanDir, sources: context.envSourceFiles, importGraph: () => context.importGraph };
       const findingsFor = (rawDirectoryScan: typeof semgrep.result): Finding[] => {
         const merged = withExplicitPassResults(withExplicitPassResults(rawDirectoryScan, viteExplicit), crossFileGuardLists);
         const raw = withExplicitPassResults(merged, pathBuilderPass(merged));
@@ -217,7 +209,7 @@ async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semg
         const { reported: guardCleared } = partitionGuardTokenSuppressed(output, projectGuards);
         const { reported, suppressed } = partitionMarkerSuppressed({ results: guardCleared });
         return [
-          ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: annotate(reported) }, shippingReach), semgrepSuppressionFinding(suppressed, scanDir)),
+          ...declareSemgrepIntake(guardCleared, scanDir, parseSemgrepFindings({ results: annotate(reported) }, shippingGraph), semgrepSuppressionFinding(suppressed, scanDir)),
           ...semgrepScopeFinding(scanDir, output, viteExplicit.scanned),
           ...crossFileGuardListUnreadFinding(crossFileGuardLists.unread ?? []),
           ...semgrepErrorFinding(scanDir, output),

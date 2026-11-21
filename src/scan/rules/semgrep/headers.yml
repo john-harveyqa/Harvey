@@ -1037,9 +1037,10 @@ rules:
 
   # Server Actions allowedOrigins: ['*'] disables the origin allowlist that protects Server Action
   # POSTs from cross-site invocation (CSRF). A bare '*' element is the unambiguous signal; an
-  # explicit host list does not match. HIGH → free count. GitLab #1900: scoped to the value of
-  # `serverActions` (written inline, or a module object assigned to it later in the same file), the scope the
-  # sibling origin-env rule carries, so a CORS options object with allowedOrigins ['*'] is not read as one.
+  # explicit host list does not match. HIGH → free count.
+  # GitLab #1900: scoped to the serverActions setting (written inline, or a module object assigned to
+  # serverActions later in the same file), the scope the sibling origin-env rule carries, so a CORS
+  # options object with allowedOrigins ['*'] is not read as one.
   - id: harvey-serveractions-origin-wild
     languages: [javascript, typescript]
     severity: ERROR
@@ -1053,6 +1054,10 @@ rules:
       experimental.serverActions.allowedOrigins includes '*' — this disables the Server Actions
       origin allowlist and lets any site invoke your Server Actions cross-origin (CSRF). List the
       exact allowed origins instead.
+      SCOPE OF THIS CHECK: it reads an allowedOrigins list written inside the serverActions setting,
+      or in a module object assigned to serverActions later in the same file. An allowedOrigins list
+      on any other object (a CORS options object) is not a Server Actions setting and is not read, and
+      neither is a list that reaches serverActions through a function call or an import.
     patterns:
       - pattern-either:
           - pattern-inside: "{ ..., serverActions: { ... }, ... }"
