@@ -49,7 +49,8 @@ export interface CapacityRawEvidence {
   readonly queries:
     | { readonly requestHeader: string; readonly issued: readonly CapacityIssuedRequest[]; readonly trace: CapacityQueryTrace; readonly attribution: readonly CapacityGoldenPathAttribution[] }
     | CapacityNotAssessed;
-  readonly plans: { readonly results: readonly CapacityPlanResult[] } | CapacityNotAssessed;
+  /** `sessionClosed` false: the database session did not close cleanly after its plans were collected. */
+  readonly plans: { readonly results: readonly CapacityPlanResult[]; readonly sessionClosed: boolean } | CapacityNotAssessed;
 }
 
 export type CapacityVerdict = "within-budget" | "over-budget" | "not-assessed";

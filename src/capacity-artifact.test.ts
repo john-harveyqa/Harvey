@@ -133,7 +133,7 @@ function verdicts(terms: Terms, observed: Observed = {}, version: 1 | 2 = 2): { 
     targetResources: observed.targetResources ?? series<CapacityProcessReading>([{ atOffsetMs: 50, value: { cpuUserMicros: 1_000, cpuSystemMicros: 0, rssBytes: 500 } }, { atOffsetMs: 250, value: { cpuUserMicros: 101_000, cpuSystemMicros: 0, rssBytes: 700 } }]),
     pool: observed.pool ?? series([{ atOffsetMs: 50, value: pool(2) }, { atOffsetMs: 150, value: pool(4, 1) }]),
     queries: { requestHeader: "x-harvey-capacity-request", issued: [], trace: { requests: [], queries: [] }, attribution: observed.queries ?? [attribution([2, 2, 2, 2])] },
-    plans: observed.plans ?? { results: [collected({ status: "not-requested" })] },
+    plans: observed.plans ?? { sessionClosed: true, results: [collected({ status: "not-requested" })] },
   };
   const normalized = normalizeCapacityEvidence(contract, raw, new Date(0));
   return {
@@ -245,11 +245,11 @@ describe("capacity plan verdicts", () => {
   const budgets: Terms = { hotQuery: { maxTotalCost: 150, analyze: { maxExecutionMs: 1 } } };
 
   it("judges execution time only where the statement was executed", () => {
-    const executed = verdicts(budgets, { plans: { results: [collected({ status: "collected", authorization: "recorded", capture: plan(99.5, 1.5) })] } });
+    const executed = verdicts(budgets, { plans: { sessionClosed: true, results: [collected({ status: "collected", authorization: "recorded", capture: plan(99.5, 1.5) })] } });
     expect(executed.row(HOT, "plan.executionMs")).toMatchObject({ verdict: "over-budget", observed: 1.5, budget: 1, budgetSource: "contract.evidence.plans.hotQueries[0].analyze.maxExecutionMs" });
     expect(executed.row(HOT, "plan.totalCost")).toMatchObject({ verdict: "within-budget", observed: 99.5 });
 
-    const refused = verdicts(budgets, { plans: { results: [collected({ status: "refused", reason: "The statement was not executed, because it is not proven read-only: it calls made_up_side_effect." })] } });
+    const refused = verdicts(budgets, { plans: { sessionClosed: true, results: [collected({ status: "refused", reason: "The statement was not executed, because it is not proven read-only: it calls made_up_side_effect." })] } });
     expect(refused.row(HOT, "plan.executionMs")).toMatchObject({ verdict: "not-assessed", observed: null, reason: expect.stringContaining("made_up_side_effect") });
     expect(refused.row(HOT, "plan.totalCost").verdict).toBe("within-budget");
 
@@ -258,7 +258,7 @@ describe("capacity plan verdicts", () => {
 
   it("carries a refusal or an unavailable database into both plan rows", () => {
     const refusedStatement: CapacityPlanResult = { id: "orders-by-note", status: "refused", refusal: "mutation", reason: "The statement was not sent: it begins with DELETE.", statementsSent: 0 };
-    const refused = verdicts(budgets, { plans: { results: [refusedStatement] } });
+    const refused = verdicts(budgets, { plans: { sessionClosed: true, results: [refusedStatement] } });
     for (const metric of ["plan.totalCost", "plan.executionMs"]) expect(refused.row(HOT, metric)).toMatchObject({ verdict: "not-assessed", observed: null, reason: "The statement was not sent: it begins with DELETE." });
 
     const noDatabase = verdicts(budgets, { plans: capacityNotAssessed("No database connection was given, so no query plan was collected.", "MEASURED: the environment variable HARVEY_CAPACITY_DB_URL is unset.", "Set it and rerun.") });
@@ -303,7 +303,7 @@ describe("capacity not-assessed records", () => {
     const { records } = verdicts({}, {
       pool: undeclared,
       targetResources: series<CapacityProcessReading>([{ atOffsetMs: 50, value: { cpuUserMicros: 1, cpuSystemMicros: 1, rssBytes: 500 } }], [150, 250]),
-      plans: { results: [refusedStatement, { ...refusedExecution, id: "second" }] },
+      plans: { sessionClosed: true, results: [refusedStatement, { ...refusedExecution, id: "second" }] },
     });
 
     expect(records.map((record) => record.subject)).toEqual(["target resources", "connection pool", "hot query orders-by-note", "hot query second (EXPLAIN ANALYZE)"]);

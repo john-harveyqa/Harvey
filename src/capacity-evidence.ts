@@ -19,7 +19,7 @@ import {
   type CapacityIssuedRequest,
   type CapacityObserver,
 } from "./capacity-observers.js";
-import { collectCapacityPlans, type CapacitySqlSession } from "./capacity-postgres.js";
+import { collectCapacityPlans, type CapacityPlanResult, type CapacitySqlSession } from "./capacity-postgres.js";
 import { createFetchCapacityTransport, executeCapacityScan, type CapacityScanReceipt, type CapacityTransport } from "./capacity-runner.js";
 
 interface CapacityEvidenceOptions {
@@ -117,11 +117,15 @@ export async function collectCapacityEvidence(input: unknown, options: CapacityE
     const session = await options.openSqlSession(terms.plans.database);
     if ("status" in session) plans = session;
     else {
+      let results: readonly CapacityPlanResult[] = [];
+      let sessionClosed = false;
       try {
-        plans = { results: await collectCapacityPlans(session, terms.plans) };
+        results = await collectCapacityPlans(session, terms.plans);
       } finally {
-        await session.close();
+        // A session that will not close cleanly has already given its plans. That is recorded, and does not cost the run its evidence.
+        sessionClosed = await session.close().then(() => true, () => false);
       }
+      plans = { results, sessionClosed };
     }
   }
 

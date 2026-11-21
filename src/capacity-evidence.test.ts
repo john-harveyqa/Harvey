@@ -19,7 +19,8 @@ import { readNamesSafe } from "./fs-walk.js";
 // GitLab #1150, criterion 6: the healthy, vulnerable and unavailable-observability directions, run
 // through the shipping collectors against the local fixture. The fixture's oracle, not the runner's
 // own counters, is what each observation is checked against. Plans have their own engine-backed
-// controls in src/capacity-postgres.pg.test.ts; none of these contracts allowlists a hot query.
+// controls in src/capacity-postgres.pg.test.ts; here only the last case allowlists a hot query, and
+// it answers from a script.
 type FixtureContract = ReturnType<typeof capacityFixtureContract>;
 
 const fixtures: CapacityFixture[] = [];
@@ -250,6 +251,40 @@ describe("capacity evidence refusal", () => {
     await expect(collectCapacityEvidence(contract, { openSqlSession: async () => { throw new Error("unreachable"); } })).rejects.toBeInstanceOf(CapacityAdmissionError);
     // Exact, not a subset match: an observer request would show up as a key under observerRequests.
     expect(fixture.oracle()).toEqual({ load: { total: 0, maxActive: 0, byPath: {} }, observerRequests: {}, queriesByToken: {}, pool: { maxInUse: 0, maxWaiting: 0 } });
+  });
+});
+
+describe("capacity evidence when the database session misbehaves", () => {
+  it("keeps the run's evidence, plans included, when the session fails to close", async () => {
+    const fixture = await startCapacityFixture();
+    fixtures.push(fixture);
+    const contract = capacityFixtureContract(fixture.origin);
+    contract.evidence.plans = {
+      database: { host: "127.0.0.1", port: 54322, name: "postgres" },
+      statementTimeoutMs: 1_000,
+      analyzeAuthorization: null,
+      hotQueries: [{ id: "orders-by-id", sql: "select id from made_up_orders where id = 42", maxTotalCost: 20, analyze: null }],
+    };
+    let closes = 0;
+
+    const evidence = await collectCapacityEvidence(contract, {
+      openSqlSession: async () => ({
+        query: async (text) => {
+          if (text === "SHOW transaction_read_only") return [{ transaction_read_only: "on" }];
+          return text.startsWith("EXPLAIN") ? [{ "QUERY PLAN": [{ Plan: { "Node Type": "Index Scan", "Total Cost": 8.3 } }] }] : [];
+        },
+        close: async () => {
+          closes += 1;
+          throw new Error("made-up failure while closing the session");
+        },
+      }),
+    });
+
+    expect(closes).toBe(1);
+    // Recorded, not swallowed: plans.json says the session did not close.
+    expect(evidence.raw.plans).toMatchObject({ sessionClosed: false, results: [{ id: "orders-by-id", status: "collected" }] });
+    expect(evidence.normalized.verdicts.find((row) => row.metric === "plan.totalCost")).toMatchObject({ subject: "hot query orders-by-id", verdict: "within-budget", observed: 8.3, budget: 20 });
+    expect(evidence.normalized.conservation).toEqual({ attempted: 16, samples: 16, inRows: 16 });
   });
 });
 
