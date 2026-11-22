@@ -1,0 +1,8 @@
+{
+  "plans": {
+    "status": "not-assessed",
+    "reason": "The contract allowlists no hot query.",
+    "provenance": "MEASURED: contract.evidence.plans is null, or the contract is version 1 and states no evidence terms.",
+    "falsifier": "State contract.evidence.plans (the database, a statement timeout and the allowlisted statements) in a version 2 contract and rerun."
+  }
+}

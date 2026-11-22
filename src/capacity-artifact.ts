@@ -126,9 +126,12 @@ export interface CapacityNotAssessedRecord extends CapacityNotAssessed {
   readonly subject: string;
 }
 
+/** The one version this tree writes. The reader in capacity-findings.ts accepts exactly this and rejects every other value (GitLab #1151). */
+export const CAPACITY_EVIDENCE_SCHEMA = "harvey-capacity-evidence/1";
+
 /** The normalized artifact: `evidence.json`, less the digests of the raw files written beside it. */
 export interface CapacityNormalizedEvidence {
-  readonly schema: "harvey-capacity-evidence/1";
+  readonly schema: typeof CAPACITY_EVIDENCE_SCHEMA;
   readonly generatedAt: string;
   readonly contract: CapacityScanReceipt["parse"];
   readonly admission: CapacityScanReceipt["admission"];
@@ -374,7 +377,7 @@ export function normalizeCapacityEvidence(contract: CapacityEngagementContract, 
   ]);
 
   return Object.freeze({
-    schema: "harvey-capacity-evidence/1",
+    schema: CAPACITY_EVIDENCE_SCHEMA,
     generatedAt: generatedAt.toISOString(),
     contract: raw.receipt.parse,
     admission: raw.receipt.admission,

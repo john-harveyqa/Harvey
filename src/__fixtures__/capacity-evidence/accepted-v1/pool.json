@@ -1,0 +1,105 @@
+{
+  "pool": {
+    "adapter": "http-json",
+    "url": "http://127.0.0.1:63576/__harvey/pool",
+    "sampleIntervalMs": 10,
+    "maxSamples": 2000,
+    "requests": 23,
+    "stoppedBy": "run-end",
+    "readings": [],
+    "failures": [
+      {
+        "atOffsetMs": 3.6996659999999792,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 30.400541000000032,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 41.92099999999999,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 52.35816599999998,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 64.431625,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 76.365208,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 87.428583,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 98.60216600000001,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 110.78329100000002,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 121.36700000000002,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 132.39795800000002,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 143.727083,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 154.58304099999998,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 165.56704100000002,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 176.375208,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 187.378916,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 198.36325,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 209.36679100000003,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 220.688041,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 231.43766600000004,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 242.59395800000004,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 253.38850000000002,
+        "error": "HTTP 404"
+      },
+      {
+        "atOffsetMs": 255.07987500000002,
+        "error": "HTTP 404"
+      }
+    ]
+  }
+}

@@ -1,0 +1,250 @@
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { writeCapacityArtifacts } from "./capacity-artifact.js";
+import { collectCapacityEvidence } from "./capacity-evidence.js";
+import {
+  CAPACITY_UNAVAILABLE_ID,
+  CapacityEvidenceRejected,
+  capacityEvidenceFindings,
+  capacityPassFromEvidence,
+  capacityPassFromRefusedContract,
+  capacityTierNote,
+  capacityUnavailableFinding,
+  parseCapacityEvidence,
+  readCapacityEvidenceDirectory,
+} from "./capacity-findings.js";
+import { capacityFixtureContract, startCapacityFixture } from "./cli/capacity-fixture-test-support.js";
+import { conservationLedger } from "./conservation-ledger.js";
+import { validateFindings } from "./findings.js";
+
+// GitLab #1151. What these hold: a capacity verdict reaches the report as the producer wrote it or
+// not at all. A reader that took a document it only half understood, or a converter that let one row
+// fall out, would put a capacity section in front of a client that says less than the run measured
+// and looks complete.
+const FIXTURES = fileURLToPath(new URL("./__fixtures__/capacity-evidence/", import.meta.url));
+const ACCEPTED = join(FIXTURES, "accepted-v1");
+
+const scratch: string[] = [];
+afterEach(() => {
+  for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A private copy of the accepted fixture, with `evidence.json` rewritten by `change`. */
+function copyOfAccepted(change?: (document: Record<string, unknown>) => unknown): string {
+  const dir = mkdtempSync(join(tmpdir(), "harvey-capacity-findings-"));
+  scratch.push(dir);
+  cpSync(ACCEPTED, dir, { recursive: true });
+  if (change !== undefined) {
+    const document = JSON.parse(readFileSync(join(dir, "evidence.json"), "utf8")) as Record<string, unknown>;
+    writeFileSync(join(dir, "evidence.json"), JSON.stringify(change(document) ?? document));
+  }
+  return dir;
+}
+
+const rejection = (read: () => unknown): string => {
+  try {
+    read();
+  } catch (error) {
+    if (error instanceof CapacityEvidenceRejected) return error.message;
+    throw error;
+  }
+  return "(accepted)";
+};
+
+describe("the capacity evidence reader accepts one schema version and refuses the rest", () => {
+  it("accepts the committed version 1 family and binds it to its raw files", () => {
+    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    expect(document.counts).toEqual({ withinBudget: 11, overBudget: 1, notAssessed: 8 });
+    expect(document.verdicts).toHaveLength(20);
+    expect(document.notAssessed.map((record) => record.subject)).toEqual(["connection pool", "query plans"]);
+    expect(evidenceSha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it.each([
+    ["rejected-next-version", /schema version "harvey-capacity-evidence\/2"; this reader accepts harvey-capacity-evidence\/1 only/],
+    ["rejected-no-version", /states no schema version/],
+    ["rejected-unknown-field", /carries field\(s\) this reader does not know: dataSeed/],
+  ])("refuses the committed %s fixture, naming why", (name, why) => {
+    expect(rejection(() => readCapacityEvidenceDirectory(join(FIXTURES, name)))).toMatch(why);
+  });
+
+  // The drift control. The fixture is what a version 1 producer wrote on the day it was committed;
+  // the producer in this tree must still write that shape. A field added, removed or renamed without
+  // a new version makes the two disagree here, before a reader in the field meets it.
+  it("holds the producer in this tree to the committed version 1 shape", async () => {
+    const fixture = await startCapacityFixture({ ordersQueries: 5, pool: "absent" });
+    const out = mkdtempSync(join(tmpdir(), "harvey-capacity-findings-live-"));
+    scratch.push(out);
+    try {
+      const evidence = await collectCapacityEvidence(capacityFixtureContract(fixture.origin), { openSqlSession: async () => { throw new Error("this contract allowlists no hot query"); } });
+      writeCapacityArtifacts(out, evidence.raw, evidence.normalized);
+    } finally {
+      await fixture.close();
+    }
+    const shape = (dir: string): unknown => {
+      const document = JSON.parse(readFileSync(join(dir, "evidence.json"), "utf8")) as { verdicts: object[]; notAssessed: object[]; artifacts: { name: string }[]; counts: object };
+      return {
+        fields: Object.keys(document),
+        verdictFields: Object.keys(document.verdicts[0]!),
+        recordFields: Object.keys(document.notAssessed[0]!),
+        countFields: Object.keys(document.counts),
+        rawFiles: document.artifacts.map((artifact) => artifact.name),
+      };
+    };
+    expect(shape(out)).toEqual(shape(ACCEPTED));
+    // And the live family is accepted whole, with the same rows the committed one has.
+    const live = readCapacityEvidenceDirectory(out).document;
+    const committed = readCapacityEvidenceDirectory(ACCEPTED).document;
+    expect(live.verdicts.map((row) => `${row.subject}|${row.metric}|${row.verdict}`)).toEqual(committed.verdicts.map((row) => `${row.subject}|${row.metric}|${row.verdict}`));
+  });
+
+  it("refuses a raw file that is not the one evidence.json records", () => {
+    const dir = copyOfAccepted();
+    writeFileSync(join(dir, "samples.json"), `${readFileSync(join(dir, "samples.json"), "utf8")} `);
+    expect(rejection(() => readCapacityEvidenceDirectory(dir))).toMatch(/samples\.json is not the file evidence\.json records/);
+  });
+
+  it("refuses a family with a raw file missing, and an evidence.json cut short", () => {
+    const missing = copyOfAccepted();
+    rmSync(join(missing, "pool.json"));
+    expect(rejection(() => readCapacityEvidenceDirectory(missing))).toMatch(/pool\.json could not be read from the evidence directory \(ENOENT\)/);
+
+    const cut = copyOfAccepted();
+    writeFileSync(join(cut, "evidence.json"), readFileSync(join(cut, "evidence.json"), "utf8").slice(0, 400));
+    expect(rejection(() => readCapacityEvidenceDirectory(cut))).toMatch(/not valid JSON/);
+    expect(rejection(() => readCapacityEvidenceDirectory(join(cut, "no-such-directory")))).toMatch(/evidence\.json could not be read/);
+  });
+
+  it("refuses counts that disagree with the rows, an empty table, and a verdict without its numbers", () => {
+    const accepted = JSON.parse(readFileSync(join(ACCEPTED, "evidence.json"), "utf8")) as Record<string, unknown> & { verdicts: Record<string, unknown>[]; counts: Record<string, number> };
+    const withVerdicts = (verdicts: unknown[]): unknown => ({ ...accepted, verdicts });
+    expect(rejection(() => parseCapacityEvidence({ ...accepted, counts: { ...accepted.counts, withinBudget: 12 } }))).toMatch(/counts\.withinBudget is 12 and the verdict table holds 11 within-budget row/);
+    // One row removed and the counts left alone: the shape a document takes when something upstream drops a row.
+    expect(rejection(() => parseCapacityEvidence(withVerdicts(accepted.verdicts.slice(1))))).toMatch(/counts\.notAssessed is 8 and the verdict table holds 7/);
+    expect(rejection(() => parseCapacityEvidence({ ...accepted, verdicts: [], counts: { withinBudget: 0, overBudget: 0, notAssessed: 0 } }))).toMatch(/verdict table is empty, so nothing was examined/);
+    const within = accepted.verdicts.findIndex((row) => row.verdict === "within-budget");
+    expect(rejection(() => parseCapacityEvidence(withVerdicts(accepted.verdicts.map((row, index) => (index === within ? { ...row, budget: null } : row)))))).toMatch(/is within-budget without an observed value, a budget/);
+    const unassessed = accepted.verdicts.findIndex((row) => row.verdict === "not-assessed");
+    expect(rejection(() => parseCapacityEvidence(withVerdicts(accepted.verdicts.map((row, index) => (index === unassessed ? { ...row, reason: null } : row)))))).toMatch(/is not assessed and gives no reason/);
+    expect(rejection(() => parseCapacityEvidence(withVerdicts(accepted.verdicts.map((row, index) => (index === 0 ? { ...row, note: "x" } : row)))))).toMatch(/verdicts\[0\] carries field\(s\) this reader does not know: note/);
+  });
+});
+
+describe("every verdict row and not-assessed record has exactly one place in the report", () => {
+  const converted = () => {
+    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    return { document, evidenceSha256, ...capacityEvidenceFindings(document, evidenceSha256) };
+  };
+
+  it("raises the over-budget row with the contract's own number and where the contract states it", () => {
+    const { findings } = converted();
+    const over = findings.filter((finding) => finding.taxonomy === "M7 — Capacity budget exceeded");
+    expect(over).toHaveLength(1);
+    expect(over[0]).toMatchObject({ id: "M7CAP-01", severity: "Perf", confidence: "Confirmed", category: "Performance", title: "GET /orders (measure): database queries per request over the contract's budget" });
+    expect(over[0]!.evidence).toContain("observed 5 against the contract's 3 (contract.evidence.queryCounts.goldenPaths[0].maxQueriesPerRequest)");
+  });
+
+  it("gives each reason for a missing verdict one disclosure that lists every measurement it covers", () => {
+    const { findings } = converted();
+    const disclosures = findings.filter((finding) => finding.taxonomy === "M7 — Capacity not assessed");
+    expect(disclosures.map((finding) => finding.id)).toEqual(["M7CAP-NA-01", "M7CAP-NA-02", "M7CAP-NA-03", "M7CAP-NA-04"]);
+    expect(disclosures.every((finding) => finding.confidence === "N/A")).toBe(true);
+    const noBudget = disclosures.find((finding) => finding.evidence.includes("The contract states no budget for this metric."))!;
+    // The observed value survives: no budget means no verdict, it does not mean no measurement.
+    expect(noBudget.title).toBe("5 capacity measurement(s) carry no verdict");
+    expect(noBudget.evidence).toContain("GET /orders (measure): p50 response time (observed 26 ms; no budget stated)");
+    expect(noBudget.evidence).toContain("target resources (measure): peak CPU use (observed 1.99479 cores; no budget stated)");
+    // A collector's own record keeps what it tried and what would change the answer.
+    const pool = disclosures.find((finding) => finding.title === "Capacity collector observed nothing: connection pool")!;
+    expect(pool.evidence).toMatch(/23 of 23 sample\(s\) from the connection pool observer could not be read/);
+    expect(pool.evidence).toMatch(/MEASURED: GET http:\/\/127\.0\.0\.1:\d+\/__harvey\/pool at offset \d+ ms: HTTP 404\. What would change this: GET /);
+    const unread = disclosures.find((finding) => finding.evidence.includes("21 of 21 sample(s) in this phase could not be read"))!;
+    expect(unread.evidence).toContain("connection pool (measure): peak connection-pool saturation (nothing observed; budget 0.5)");
+  });
+
+  it("lists the within-budget rows on the scope row and declares each of them", () => {
+    const { findings } = converted();
+    const scope = findings.find((finding) => finding.id === "M7CAP-SCOPE-00")!;
+    expect(scope.evidence).toContain("Over budget: 1 (M7CAP-01). Within budget: 11 — GET /fast (measure): p95 response time, observed 19 ms against the contract's 2000 ms (contract.evidence.budgets[0].latencyMs.p95)");
+    expect(scope.evidence).toContain("Not assessed: 8 measurement(s) and 2 collector record(s) (M7CAP-NA-01, M7CAP-NA-02, M7CAP-NA-03, M7CAP-NA-04).");
+    expect(scope.absorbed).toHaveLength(11);
+    expect(scope.absorbed!.every((entry) => entry.disposition === "suppressed" && entry.reason.startsWith("Within the contract's budget: observed "))).toBe(true);
+  });
+
+  it("is a set of findings the report schema admits, and the conservation ledger balances on it", () => {
+    const { findings, counts, evidenceSha256 } = converted();
+    expect(counts).toEqual({ received: 22, verdictRows: 20, notAssessedRecords: 2, overBudget: 1, withinBudget: 11, notAssessedRows: 8, disclosures: 4 });
+    expect(validateFindings({ meta: {}, findings }).errors.filter((error) => !error.startsWith("meta"))).toEqual([]);
+    expect(findings.every((finding) => finding.intake?.batch === evidenceSha256 && finding.intake.received === 22)).toBe(true);
+    const ledger = conservationLedger(findings, findings);
+    // 22 rows and records, plus the scope row, which is the converter's own and carries none of them.
+    expect(ledger).toMatchObject({ ok: true, produced: 23, deliveredFromProduced: 6, deduped: 6, suppressed: 11, unaccounted: 0 });
+    expect(ledger.rows.find((row) => row.id === "latency.p95Ms@GET /fast (measure)")?.reason).toMatch(/^Within the contract's budget: observed 19 ms against the contract's 2000 ms/);
+  });
+
+  // The dropped-row controls. Each removes one thing after conversion, the way a faulty assembler
+  // would, and the ledger names the capacity batch as short.
+  it("fails the ledger when a declared row is lost, and when a whole finding is", () => {
+    const { findings } = converted();
+    const scope = findings.findIndex((finding) => finding.id === "M7CAP-SCOPE-00");
+    const lostDeclaration = findings.map((finding, index) => (index === scope ? { ...finding, absorbed: finding.absorbed!.slice(1) } : finding));
+    const declaration = conservationLedger(lostDeclaration, lostDeclaration);
+    expect(declaration).toMatchObject({ ok: false, unaccounted: 1 });
+    expect(declaration.rows.find((row) => row.disposition === "unaccounted")?.id).toMatch(/^capacity-evidence intake [0-9a-f]{64}: 1 of 22 result\(s\) neither emitted nor declared$/);
+
+    const withoutOver = findings.filter((finding) => finding.id !== "M7CAP-01");
+    expect(conservationLedger(findings, withoutOver)).toMatchObject({ ok: false, unaccounted: 1 });
+    expect(conservationLedger(withoutOver, withoutOver)).toMatchObject({ ok: false, unaccounted: 1 });
+  });
+});
+
+describe("a capacity tier that was asked for and measured nothing is recorded with its reason", () => {
+  const NOW = new Date("2026-11-21T12:00:00.000Z");
+
+  it("dates an accepted pass by the measurement, and summarizes it for the M7 row", () => {
+    const pass = capacityPassFromEvidence(ACCEPTED, "/audited", NOW);
+    const measuredAt = (JSON.parse(readFileSync(join(ACCEPTED, "evidence.json"), "utf8")) as { generatedAt: string }).generatedAt;
+    expect(pass.measured).toBe(true);
+    expect(pass.artifact).toMatchObject({ module: "M7", target: "/audited", pass: "capacity", generatedAt: measuredAt });
+    expect(pass.artifact.summary).toMatch(/^evidence [0-9a-f]{12}: 20 measurement\(s\), 1 over budget, 11 within budget, 8 not assessed$/);
+    expect(pass.artifact.findings).toHaveLength(6);
+  });
+
+  it("records refused evidence as the M7CAP-00 disclosure, never as a pass with no findings", () => {
+    const pass = capacityPassFromEvidence(join(FIXTURES, "rejected-next-version"), "/audited", NOW);
+    expect(pass.measured).toBe(false);
+    expect(pass.artifact.generatedAt).toBe(NOW.toISOString());
+    expect(pass.artifact.findings).toHaveLength(1);
+    expect(pass.artifact.findings![0]).toMatchObject({ id: CAPACITY_UNAVAILABLE_ID, confidence: "N/A", taxonomy: "M7 — Capacity not measured" });
+    expect(pass.artifact.findings![0]!.evidence).toContain('the capacity evidence was read and refused: evidence.json is schema version "harvey-capacity-evidence/2"');
+  });
+
+  it("records a contract capacity-scan refuses, and will not call an admitted contract refused", () => {
+    const contract = capacityFixtureContract("https://staging.example.test");
+    const pass = capacityPassFromRefusedContract(contract, "/audited", NOW);
+    expect(pass.measured).toBe(false);
+    expect(pass.artifact.findings![0]!.evidence).toMatch(/does not authorize capacity traffic, so no request was sent: capacity admission refused: production-classified or non-loopback targets require connectedOptIn=true/);
+    expect(() => capacityPassFromRefusedContract(capacityFixtureContract("http://127.0.0.1:9"), "/audited", NOW)).toThrow(/the contract is admitted/);
+  });
+
+  it("states the gap as a not-assessed row the report schema admits, with what would change it", () => {
+    const finding = capacityUnavailableFinding("the load generator stopped before it wrote a verdict table", "MEASURED: evidence.json is absent", "Run the capacity scan again");
+    expect(validateFindings({ meta: {}, findings: [finding] }).errors.filter((error) => !error.startsWith("meta"))).toEqual([]);
+    expect(finding).toMatchObject({ id: "M7CAP-00", severity: "Info", confidence: "N/A", category: "Performance" });
+    // The renderer prints a not-assessed row's `evidence`, so the reason, its provenance and the way out all sit there.
+    expect(finding.evidence).toBe("The capacity tier was requested and produced no accepted evidence: the load generator stopped before it wrote a verdict table. MEASURED: evidence.json is absent. What would change this: Run the capacity scan again.");
+    expect(finding.impact).toContain("not a result within budget");
+  });
+
+  it("says on the M7 row which of the three states the tier is in", () => {
+    const measured = capacityPassFromEvidence(ACCEPTED, "/audited", NOW).artifact;
+    const refused = capacityPassFromEvidence(join(FIXTURES, "rejected-no-version"), "/audited", NOW).artifact;
+    expect(capacityTierNote([])).toMatch(/^Capacity tier not run: it is opt-in/);
+    expect(capacityTierNote([{ module: "M7", target: "/audited", pass: "lighthouse", generatedAt: NOW.toISOString() }])).toMatch(/^Capacity tier not run/);
+    expect(capacityTierNote([measured])).toMatch(/^Capacity budgets WERE measured against the engagement contract — recorded capacity pass \(.*1 over budget.*\) supplied 6 finding\(s\) and disclosure\(s\)/);
+    expect(capacityTierNote([refused])).toMatch(/^The capacity tier was requested and NOT measured — recorded capacity pass \(.*no accepted evidence\) holds the M7CAP-00 disclosure/);
+  });
+});
