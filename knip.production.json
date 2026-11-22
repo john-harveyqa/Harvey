@@ -8,6 +8,7 @@
         "src/workflow-alert.ts",
         "src/cli/*.ts",
         "report-template/render.mjs",
+        ".pnpmfile.mjs",
         "tools/*.mjs",
         "epic-builder-web/app/**/*.{ts,tsx}",
         "epic-builder-web/lib/*.ts"
