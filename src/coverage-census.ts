@@ -123,7 +123,8 @@ const ROOT_RULES: readonly RootRule[] = [
   { path: "docs/", disposition: { kind: "excluded", category: "evidence", reason: "evidence reproduction scripts retained as provenance; nothing in the product or its suite executes them" } },
   { path: "site/", disposition: { kind: "not-assessed", reason: "separately deployed Next.js app; root Vitest reads its sources as text and its browser journeys run in test:site-forms, which is not instrumented", followUp: OTHER_CONSUMERS_FOLLOW_UP } },
   { path: "ci/", disposition: { kind: "not-assessed", reason: "CI contract scripts tested by `node --test` in ci:migration-contract, which is not instrumented", followUp: OTHER_CONSUMERS_FOLLOW_UP } },
-  { path: "intake-site/", disposition: { kind: "not-assessed", reason: "a separately deployed Vercel function with no suite of its own", followUp: OTHER_CONSUMERS_FOLLOW_UP } },
+  // GitLab #1736: the separately deployed Vercel function, driven in-process by src/intake-site.test.ts.
+  { path: "intake-site/", disposition: LIGHT_ONLY },
 ];
 
 const OTHER_LANGUAGE_DISPOSITION: Disposition = {
