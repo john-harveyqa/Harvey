@@ -304,7 +304,9 @@ describe("removing the .pnpmfile.mjs guard reproduces pnpm's disclosure (GitLab 
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: `p-${name}`, private: true, packageManager: manifest.packageManager, scripts: { entry: "node entry.mjs", postinstall: "node -e 0" } }));
     writeFileSync(join(dir, "entry.mjs"), `process.stdout.write(${JSON.stringify(ENTRY)} + "\\n"); process.exitCode = Number(process.argv[2] ?? 0);`);
     writeFileSync(join(dir, "throws.mjs"), `process.stdout.write(${JSON.stringify(ENTRY)} + "\\n"); throw new Error("fixture uncaught");`);
-    const pointed = pnpmfile.replace('"./src/launch-diagnostics.ts"', JSON.stringify(pathToFileURL(join(ROOT, "src/launch-diagnostics.ts")).href));
+    const pointed = pnpmfile
+      .replace('"./src/launch-diagnostics.ts"', JSON.stringify(pathToFileURL(join(ROOT, "src/launch-diagnostics.ts")).href))
+      .replace('"./src/symlinked-modules-guard.ts"', JSON.stringify(pathToFileURL(join(ROOT, "src/symlinked-modules-guard.ts")).href));
     if (pointed === pnpmfile) throw new Error(".pnpmfile.mjs no longer imports ./src/launch-diagnostics.ts; update this harness");
     writeFileSync(join(dir, ".pnpmfile.mjs"), pointed);
     return dir;
