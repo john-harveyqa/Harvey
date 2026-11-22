@@ -41,6 +41,7 @@
 // before any spawn, and refuses with the same rules as NODE_OPTIONS (measured for exec and run).
 // Unlike NODE_OPTIONS, pnpm's own process never runs under this setting, so nothing acts first.
 import { unsafeNodeDiagnostic, unsafeNodeOption } from "./src/launch-diagnostics.ts";
+import { symlinkedModulesRefusal } from "./src/symlinked-modules-guard.ts";
 
 function refuse(name) {
   process.stderr.write(`pnpm (.pnpmfile.mjs): refusing to start: ${name} can disclose inherited environment or child I/O before Harvey runs (GitLab #1359). Unset it and retry.\n`);
@@ -49,6 +50,15 @@ function refuse(name) {
 
 const unsafe = unsafeNodeDiagnostic(process.env);
 if (unsafe !== null) refuse(unsafe);
+
+// GitLab #1815: a worktree whose node_modules symlinks to another checkout must not reach pnpm's
+// deps-status check, which recreates the TARGET's node_modules. This runs before any pnpm work, so
+// `pnpm install` is refused too: remove the symlink first, as the message says.
+const symlinked = symlinkedModulesRefusal(import.meta.dirname);
+if (symlinked !== null) {
+  process.stderr.write(`pnpm (.pnpmfile.mjs): refusing to start: ${symlinked}\n`);
+  process.exit(78);
+}
 
 export const hooks = {
   updateConfig(config) {
