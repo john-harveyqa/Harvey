@@ -11,6 +11,7 @@ import { DEPENDENCY_DETECTORS } from "./mechanical-dependency-registry.js";
 import { NORMALIZATION_ENGINES } from "./mechanical-normalization-registry.js";
 import { SECRETS_ENGINES } from "./mechanical-secrets-registry.js";
 import { SEMGREP_ENGINES } from "./mechanical-semgrep-registry.js";
+import { PHASE_REGISTRY_FILES, validateContextMembrane } from "./mechanical-context-membrane.js";
 
 export interface MechanicalRegistryEntry {
   id: string;
@@ -690,6 +691,12 @@ export function validateMechanicalEngineRegistry(
     if (entries.some((entry, index) => index > 0 && entries[index - 1]!.order >= entry.order)) problems.push(`${phase}: registry order is not strictly increasing`);
   }
   problems.push(...orchestrationProblems(repoRoot, registry));
+  // GitLab #1143: every phase registry the engine registry assembles is one the context membrane reads.
+  const membraneFiles = new Set(PHASE_REGISTRY_FILES);
+  for (const registryFile of new Set(MECHANICAL_REGISTRY.map((entry) => entry.registryFile))) {
+    if (!membraneFiles.has(registryFile)) problems.push(`${registryFile}: phase registry is outside the scan-context membrane (PHASE_REGISTRY_FILES)`);
+  }
+  problems.push(...validateContextMembrane(repoRoot).map((problem) => `scan-context membrane: ${problem}`));
   return problems;
 }
 

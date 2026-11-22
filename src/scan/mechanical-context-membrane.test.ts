@@ -17,22 +17,16 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 import { MechanicalScanContext } from "./mechanical-context.js";
-import {
-  DECLARED_SECOND_ROOTS,
-  LEGACY_ROOT_GRANTS,
-  MECHANICAL_ORCHESTRATOR_FILE,
-  PHASE_REGISTRY_FILES,
-  STRUCTURAL_REGISTRY_FILE,
-  discoverLegacyRootGrants,
-  validateContextMembrane,
-} from "./mechanical-context-membrane.js";
+import { PHASE_REGISTRY_FILES, validateContextMembrane } from "./mechanical-context-membrane.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
-import { MECHANICAL_REGISTRY } from "./mechanical-engine-registry.js";
+import { MECHANICAL_REGISTRY, validateMechanicalEngineRegistry } from "./mechanical-engine-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+const MECHANICAL_ORCHESTRATOR_FILE = "src/scan/mechanical.ts";
+const STRUCTURAL_REGISTRY_FILE = "src/scan/mechanical-detector-registry.ts";
 const source = (file: string): string => readFileSync(join(repoRoot, file), "utf8");
 const withSource = (file: string, edit: (text: string) => string) => (candidate: string): string => {
   if (candidate !== file) return source(candidate);
@@ -54,46 +48,43 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
     expect([...PHASE_REGISTRY_FILES].sort()).toEqual([...new Set(MECHANICAL_REGISTRY.map((entry) => entry.registryFile))].sort());
   });
 
-  it("names a real producer, or a function of its registry, for every declared grant", () => {
-    const producers = new Set(MECHANICAL_REGISTRY.map((entry) => `${entry.registryFile}#${entry.id}`));
-    for (const grant of LEGACY_ROOT_GRANTS) {
-      if (grant.owner.startsWith("fn:")) expect(source(grant.registryFile), `${grant.registryFile}#${grant.owner}`).toMatch(new RegExp(`function ${grant.owner.slice(3)}\\b`));
-      else expect(producers.has(`${grant.registryFile}#${grant.owner}`), `${grant.registryFile}#${grant.owner}`).toBe(true);
-    }
+  it("is part of the registry validation the mechanical-scope CLI and the wiring tests run", () => {
+    expect(validateMechanicalEngineRegistry(repoRoot).filter((problem) => problem.includes("membrane"))).toEqual([]);
+    const engine = readFileSync(join(repoRoot, "src/scan/mechanical-engine-registry.ts"), "utf8");
+    expect(engine).toContain("problems.push(...validateContextMembrane(repoRoot)");
   });
 
   it("fails when a producer is handed the root without being declared", () => {
     const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("invoke: ({ orm }) => architectureFindings(orm)", "invoke: ({ orm, context }) => architectureFindings(detectOrm(context.legacyAdapterRoot()) ?? orm)"));
-    expect(validateContextMembrane(repoRoot, { read })).toEqual([
+    expect(validateContextMembrane(repoRoot, read)).toEqual([
       "src/scan/mechanical-configuration-registry.ts#architecture-router->detectOrm: producer is handed the target root but is not a declared legacy adapter; consume a context-owned selection, or declare the grant in LEGACY_ROOT_GRANTS",
     ]);
   });
 
   it("fails when a declared grant has gone, so the list only shrinks with the code", () => {
     const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("checkWorkflowPermissions(context.legacyAdapterRoot())", "checkWorkflowPermissions(String(context.paths.length))"));
-    expect(validateContextMembrane(repoRoot, { read })).toEqual([
+    expect(validateContextMembrane(repoRoot, read)).toEqual([
       "src/scan/mechanical-configuration-registry.ts#workflow-permissions->checkWorkflowPermissions: declared legacy root grant no longer exists; remove its row",
     ]);
   });
 
   it("fails when a phase input carries a root of its own again", () => {
     const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("interface ConfigurationInput {\n", "interface ConfigurationInput {\n  scanDir: string;\n"));
-    expect(validateContextMembrane(repoRoot, { read })).toEqual([
+    expect(validateContextMembrane(repoRoot, read)).toEqual([
       "src/scan/mechanical-configuration-registry.ts#ConfigurationInput.scanDir: a phase input carries a target root beside the shared context; hand the root out through context.legacyAdapterRoot()",
     ]);
   });
 
-  it("keeps the declared second roots to ones a live input still has", () => {
-    for (const key of Object.keys(DECLARED_SECOND_ROOTS)) {
-      const [file, member] = key.split("#") as [string, string];
-      const [type, property] = member.split(".") as [string, string];
-      expect(source(file), key).toMatch(new RegExp(`interface ${type} \\{[^}]*\\b${property}\\??: string`, "s"));
-    }
+  it("fails when a declared second root is no longer a field of its input", () => {
+    const read = withSource("src/scan/mechanical-secrets-registry.ts", (text) => text.replace("  bundleDir?: string;\n", ""));
+    expect(validateContextMembrane(repoRoot, read)).toEqual([
+      "src/scan/mechanical-secrets-registry.ts#SecretsInput.bundleDir: declared second root is no longer a field of that input; remove its row",
+    ]);
   });
 
   it("fails when a registry reads the root off the identity instead of asking for the grant", () => {
     const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("checkWorkflowPermissions(context.legacyAdapterRoot())", "checkWorkflowPermissions(context.identity.root)"));
-    const problems = validateContextMembrane(repoRoot, { read });
+    const problems = validateContextMembrane(repoRoot, read);
     expect(problems).toHaveLength(2);
     expect(problems[0]).toMatch(/^src\/scan\/mechanical-configuration-registry\.ts:\d+: reads identity\.root directly/);
     expect(problems[1]).toContain("workflow-permissions->checkWorkflowPermissions: declared legacy root grant no longer exists");
@@ -101,21 +92,19 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
 
   it("fails when the orchestrator passes a phase the scan directory beside the context", () => {
     const read = withSource(MECHANICAL_ORCHESTRATOR_FILE, (text) => text.replace("runRegisteredConfigurationDetectors({ context, tenancyOverride })", "runRegisteredConfigurationDetectors({ context, scanDir, tenancyOverride } as never)"));
-    const problems = validateContextMembrane(repoRoot, { read });
+    const problems = validateContextMembrane(repoRoot, read);
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatch(/^src\/scan\/mechanical\.ts:\d+: runRegisteredConfigurationDetectors is passed the target root `scanDir` beside the shared context$/);
   });
 
   it("fails when the orchestrator passes the audited directory anywhere but the declared history root", () => {
     const read = withSource(MECHANICAL_ORCHESTRATOR_FILE, (text) => text.replace("runRegisteredConfigurationDetectors({ context, tenancyOverride })", "runRegisteredConfigurationDetectors({ context, tenancyOverride, target: dir } as never)"));
-    expect(validateContextMembrane(repoRoot, { read }).join("\n")).toMatch(/runRegisteredConfigurationDetectors is passed the target root `dir` beside the shared context/);
+    expect(validateContextMembrane(repoRoot, read).join("\n")).toMatch(/runRegisteredConfigurationDetectors is passed the target root `dir` beside the shared context/);
   });
 
-  it("fails when a structural detector is handed the root, declared or not", () => {
+  it("fails when a structural detector is handed the root", () => {
     const read = withSource(STRUCTURAL_REGISTRY_FILE, (text) => text.replace("invoke: (_context, selected) => detectCounterRaceFindings([...selected])", "invoke: (context, selected) => detectCounterRaceFindings(selected.filter(() => context.legacyAdapterRoot().length > 0))"));
-    const grant = { registryFile: STRUCTURAL_REGISTRY_FILE, owner: "counter-race", consumer: "(expression)" };
-    expect(discoverLegacyRootGrants(read)).toContainEqual(grant);
-    expect(validateContextMembrane(repoRoot, { read, declared: [...LEGACY_ROOT_GRANTS, grant] })).toEqual([
+    expect(validateContextMembrane(repoRoot, read)).toEqual([
       `${STRUCTURAL_REGISTRY_FILE}#counter-race->(expression): a structural detector consumes the context's selections and is never handed the target root`,
     ]);
   });
@@ -124,10 +113,10 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
     const file = "src/scan/counter-race.ts";
     for (const module of ["node:fs", "fs", "node:child_process", "../fs-walk.js"]) {
       const read = withSource(file, (text) => `import { anything } from "${module}";\n${text}`);
-      expect(validateContextMembrane(repoRoot, { read })).toEqual([`${file}: structural detector implementation imports ${module}; it reads the target only through the context's selections`]);
+      expect(validateContextMembrane(repoRoot, read)).toEqual([`${file}: structural detector implementation imports ${module}; it reads the target only through the context's selections`]);
     }
     const typeOnly = withSource(file, (text) => `import type { Stats } from "node:fs";\n${text}`);
-    expect(validateContextMembrane(repoRoot, { read: typeOnly })).toEqual([]);
+    expect(validateContextMembrane(repoRoot, typeOnly)).toEqual([]);
   });
 
   it("refuses a root grant and an admitted-file read after the scan lifetime has ended", () => {

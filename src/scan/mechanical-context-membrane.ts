@@ -18,8 +18,8 @@ import { join } from "node:path";
 import ts from "typescript";
 import { MECHANICAL_DETECTORS } from "./mechanical-detector-registry.js";
 
-export const MECHANICAL_ORCHESTRATOR_FILE = "src/scan/mechanical.ts";
-export const STRUCTURAL_REGISTRY_FILE = "src/scan/mechanical-detector-registry.ts";
+const MECHANICAL_ORCHESTRATOR_FILE = "src/scan/mechanical.ts";
+const STRUCTURAL_REGISTRY_FILE = "src/scan/mechanical-detector-registry.ts";
 export const PHASE_REGISTRY_FILES: readonly string[] = Object.freeze([
   "src/scan/mechanical-secrets-registry.ts",
   "src/scan/mechanical-dependency-registry.ts",
@@ -44,7 +44,7 @@ const PHASE_ENTRY_POINTS = new Set([
  * registry definition, or `fn:<name>` for a phase-level function shared by several producers.
  * `consumer` is the function the root is passed to, or `binding:<name>` when it is kept in a local.
  */
-export interface LegacyRootGrant {
+interface LegacyRootGrant {
   registryFile: string;
   owner: string;
   consumer: string;
@@ -53,7 +53,7 @@ export interface LegacyRootGrant {
 const grantKey = (grant: LegacyRootGrant): string => `${grant.registryFile}#${grant.owner}->${grant.consumer}`;
 
 /** A second root a phase input may carry, with the reason the context's own root is not enough. */
-export const DECLARED_SECOND_ROOTS: Readonly<Record<string, string>> = Object.freeze({
+const DECLARED_SECOND_ROOTS: Readonly<Record<string, string>> = Object.freeze({
   "src/scan/mechanical-secrets-registry.ts#SecretsInput.originalDir": "Git history and a built bundle live in the directory the audit was pointed at; the context owns the tracked scan copy, which has neither.",
   "src/scan/mechanical-secrets-registry.ts#SecretsInput.bundleDir": "An operator-supplied build output directory, outside the tracked scan copy by definition.",
 });
@@ -62,7 +62,7 @@ const configuration = (owner: string, consumer: string): LegacyRootGrant => ({ r
 const dependency = (owner: string, consumer: string): LegacyRootGrant => ({ registryFile: "src/scan/mechanical-dependency-registry.ts", owner, consumer });
 
 /** Every producer still handed the root, MEASURED by discoverLegacyRootGrants on this tree. Shrink it as producers move to context-owned selections. */
-export const LEGACY_ROOT_GRANTS: readonly LegacyRootGrant[] = Object.freeze([
+const LEGACY_ROOT_GRANTS: readonly LegacyRootGrant[] = Object.freeze([
   { registryFile: "src/scan/mechanical-secrets-registry.ts", owner: "fn:runSecretsEngine", consumer: "scanSecrets" },
   dependency("fn:observeOsvInputs", "binding:scanDir"),
   dependency("fn:buildNestedSupply", "realpathSync"),
@@ -135,7 +135,7 @@ function consumerOf(grant: ts.CallExpression): string {
   return "(expression)";
 }
 
-export function discoverLegacyRootGrants(read: (file: string) => string): LegacyRootGrant[] {
+function discoverLegacyRootGrants(read: (file: string) => string): LegacyRootGrant[] {
   const grants = new Map<string, LegacyRootGrant>();
   for (const registryFile of [...PHASE_REGISTRY_FILES, MECHANICAL_ORCHESTRATOR_FILE]) {
     const visit = (node: ts.Node): void => {
@@ -150,7 +150,7 @@ export function discoverLegacyRootGrants(read: (file: string) => string): Legacy
   return [...grants.values()].sort((a, b) => grantKey(a).localeCompare(grantKey(b)));
 }
 
-function secondRootProblems(registryFile: string, source: ts.SourceFile): string[] {
+function secondRootProblems(registryFile: string, source: ts.SourceFile, seenSecondRoots: Set<string>): string[] {
   const problems: string[] = [];
   const visit = (node: ts.Node): void => {
     if (ts.isInterfaceDeclaration(node) && node.name.text.endsWith("Input")) {
@@ -158,6 +158,7 @@ function secondRootProblems(registryFile: string, source: ts.SourceFile): string
         if (!ts.isPropertySignature(member) || !ts.isIdentifier(member.name)) continue;
         if (!/^(?:dir|root)$|(?:Dir|Root)$/.test(member.name.text)) continue;
         const key = `${registryFile}#${node.name.text}.${member.name.text}`;
+        seenSecondRoots.add(key);
         if (!(key in DECLARED_SECOND_ROOTS)) problems.push(`${key}: a phase input carries a target root beside the shared context; hand the root out through context.legacyAdapterRoot()`);
       }
     }
@@ -204,18 +205,17 @@ function filesystemImports(file: string, text: string): string[] {
 
 /**
  * Problems with how the live registries hand the shared context to their producers. Empty means:
- * no phase input or orchestrator call carries a root of its own, every root grant is declared, no
- * declared grant is stale, and no structural detector is granted the root or imports a filesystem
- * or process module directly (a module it imports may still; that is not followed here).
+ * no phase input or orchestrator call carries a root of its own beyond the declared second roots,
+ * every root grant is declared, no declaration is stale, and no structural detector is granted the
+ * root or imports a filesystem or process module directly (a module it imports may still; that is
+ * not followed here). `read` replaces the source of a repository file, for controls.
  */
-export function validateContextMembrane(
-  repoRoot: string,
-  options: { read?: (file: string) => string; declared?: readonly LegacyRootGrant[]; structuralImplementationFiles?: readonly string[] } = {},
-): string[] {
-  const read = options.read ?? ((file: string) => readFileSync(join(repoRoot, file), "utf8"));
-  const declared = options.declared ?? LEGACY_ROOT_GRANTS;
+export function validateContextMembrane(repoRoot: string, read: (file: string) => string = (file) => readFileSync(join(repoRoot, file), "utf8")): string[] {
+  const declared = LEGACY_ROOT_GRANTS;
   const problems: string[] = [];
-  for (const registryFile of PHASE_REGISTRY_FILES) problems.push(...secondRootProblems(registryFile, parse(registryFile, read(registryFile))));
+  const seenSecondRoots = new Set<string>();
+  for (const registryFile of PHASE_REGISTRY_FILES) problems.push(...secondRootProblems(registryFile, parse(registryFile, read(registryFile)), seenSecondRoots));
+  for (const key of Object.keys(DECLARED_SECOND_ROOTS)) if (!seenSecondRoots.has(key)) problems.push(`${key}: declared second root is no longer a field of that input; remove its row`);
   problems.push(...orchestratorProblems(parse(MECHANICAL_ORCHESTRATOR_FILE, read(MECHANICAL_ORCHESTRATOR_FILE))));
   const discovered = discoverLegacyRootGrants(read);
   const discoveredKeys = new Set(discovered.map(grantKey));
@@ -228,7 +228,7 @@ export function validateContextMembrane(
     }
   }
   for (const key of declaredKeys) if (!discoveredKeys.has(key)) problems.push(`${key}: declared legacy root grant no longer exists; remove its row`);
-  for (const file of options.structuralImplementationFiles ?? [...new Set(MECHANICAL_DETECTORS.map((definition) => definition.implementation.file))].sort()) {
+  for (const file of [...new Set(MECHANICAL_DETECTORS.map((definition) => definition.implementation.file))].sort()) {
     for (const module of filesystemImports(file, read(file))) problems.push(`${file}: structural detector implementation imports ${module}; it reads the target only through the context's selections`);
   }
   return problems;
