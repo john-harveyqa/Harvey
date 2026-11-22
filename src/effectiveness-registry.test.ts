@@ -740,7 +740,8 @@ describe("effectiveness producer inventory (#1910)", () => {
     // 77: GitLab #1373 added configuration:path-identity-coverage (M1-PATH-00); #1498/#1499 added the runtime interpreter version producer; #1503 added dependency-advisory:manifest-osv-advisories.
     // 78: GitLab #1001 (6694dd318, 2026-11-04) added structural-ast:mw-sole-authz (M1 cross-file middleware-sole-authz).
     // 79: GitLab #1719 (2d82c8b0d, authored 2026-11-07, on main 2026-11-08) added dependency-advisory:lockfile-sync.
-    // 124 local Semgrep rules: GitLab !235 (cd3119cd3, 2026-11-10, #1893) added harvey-serveractions-origin-env (headers.yml) = 124,
+    // 126 local Semgrep rules: GitLab !295 (#1889) added harvey-next-dev-pm2-production and harvey-next-dev-production-command (headers.yml) = 126.
+    // 124 before them: GitLab !235 (cd3119cd3, 2026-11-10, #1893) added harvey-serveractions-origin-env (headers.yml) = 124,
     // confirmed from the inventory's own rule list (d8f829c4 123 ids vs be77cff92 124 ids; the one id in the difference).
     // 123 before it: GitLab #1517 added harvey-jsx-prop-allowlist-admits-type (xss.yml) = 119; 123d83fe3 (2026-10-30)
     // added harvey-secret-in-router-state, harvey-json-state-injection, harvey-unvalidated-resource-origin; 305c0b50a (2026-10-31)
@@ -748,7 +749,7 @@ describe("effectiveness producer inventory (#1910)", () => {
     expect(inventory.receipt).toMatchObject({
       mechanicalDefinitions: 79,
       localSemgrepFamilies: 10,
-      localSemgrepRuleIds: 124,
+      localSemgrepRuleIds: 126,
       registrySemgrepPacks: 6,
     });
     expect(inventory.receipt.mechanicalProducerIds).toHaveLength(79);
@@ -756,7 +757,7 @@ describe("effectiveness producer inventory (#1910)", () => {
     expect(inventory.receipt.mechanicalProducerIds).toContain("structural-ast:mw-sole-authz");
     expect(inventory.receipt.mechanicalProducerIds.some((id: string) => id.endsWith(":lockfile-sync"))).toBe(true);
     expect(inventory.receipt.localSemgrepFamilyIds).toHaveLength(10);
-    expect(inventory.receipt.localSemgrepRules).toHaveLength(124);
+    expect(inventory.receipt.localSemgrepRules).toHaveLength(126);
     expect(inventory.receipt.registrySemgrepPackIds).toEqual([
       "p/nextjs",
       "p/owasp-top-ten",
