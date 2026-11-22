@@ -2,7 +2,7 @@
 // rewrite the TARGET's install. These tests run real pnpm in throwaway dependency-free workspaces
 // (the bug needs a workspace; MEASURED 2026-11-22 that a single-package project does not trigger it).
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -57,24 +57,24 @@ describe("pnpm <script> in a worktree with a symlinked node_modules (#1815)", ()
     expect(run.stderr).toContain(`${join(linked, "node_modules")} is a symlink to ${join(target, "node_modules")}`);
     expect(run.stderr).toContain(`rm ${join(linked, "node_modules")} && cd ${linked} && CI=true pnpm install --offline`);
     expect(targetState()).toBe(before);
-  }, 120_000);
+  });
 
   it("with the refusal removed the same run rewrites the target's install (the defect this guards)", () => {
     const { linked, targetState } = pair("unguarded", unguarded);
     const before = targetState();
     expect(pnpm(linked, ["run", "entry"]).code).toBe(0);
     expect(targetState()).not.toBe(before);
-  }, 120_000);
+  });
 
   it("the printed remediation gives the worktree its own install, after which scripts run and the target stays untouched", () => {
     const { linked, targetState } = pair("remediated", guarded);
     const before = targetState();
     rmSync(join(linked, "node_modules")); // `rm <link>` removes the link only, never its target
     expect(pnpm(linked, ["install", "--offline"]).code).toBe(0);
-    expect(readdirSync(join(linked, "node_modules"), { withFileTypes: true }).every((entry) => !entry.isSymbolicLink())).toBe(true);
+    expect(lstatSync(join(linked, "node_modules")).isSymbolicLink()).toBe(false);
     expect(pnpm(linked, ["run", "entry"]).code).toBe(0);
     expect(targetState()).toBe(before);
-  }, 120_000);
+  });
 });
 
 describe("symlinkedModulesRefusal", () => {
