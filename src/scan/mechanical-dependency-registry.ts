@@ -29,6 +29,7 @@ import {
   type MechanicalProducerRecord,
 } from "./mechanical-phase-cache.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
+import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { checkManifestOsvAdvisories, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
 import type { RegistryIntegritySource } from "./registry-integrity.js";
 
@@ -429,17 +430,18 @@ export async function runRegisteredDependencyDetectors(input: DependencyInput, s
   const records: MechanicalProducerRecord[] = [];
   for (const detector of DEPENDENCY_DETECTORS) {
     if (detector.stage !== stage) continue;
-    if (!(detector.enabled?.(state) ?? true)) {
+    const scoped = <T>(run: () => T): T => state.context.asProducer(detector.id, LEGACY_ROOT_PRODUCERS.has(detector.id), run);
+    if (!scoped(() => detector.enabled?.(state) ?? true)) {
       findingsByDetector[detector.id] = [];
       records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 0, durationMs: 0, status: "not-applicable" }));
       continue;
     }
-    const selected = detector.applicableFiles.select(state);
-    const unitsExamined = detector.countExaminedUnits(state, selected);
-    const examinedUnitIdentities = detector.examinedUnitIdentities(state, selected);
+    const selected = scoped(() => detector.applicableFiles.select(state));
+    const unitsExamined = scoped(() => detector.countExaminedUnits(state, selected));
+    const examinedUnitIdentities = scoped(() => detector.examinedUnitIdentities(state, selected));
     if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${detector.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
     const started = performance.now();
-    const emitted = await detector.invoke(state);
+    const emitted = await scoped(() => detector.invoke(state));
     assertProducerTaxonomyOwnership(detector, emitted);
     findingsByDetector[detector.id] = emitted;
     findings.push(...emitted);

@@ -7,6 +7,7 @@ import {
 } from "./mechanical-phase-cache.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
+import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 
 interface SecretsInput {
   /** The directory the audit was pointed at: Git history and a built bundle live there, not in the tracked scan copy the context owns. */
@@ -68,7 +69,7 @@ export function runRegisteredSecretsEngines(input: SecretsInput): { findings: Fi
     const unitsExamined = engine.countExaminedUnits(input, selected);
     if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${engine.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
     const started = performance.now();
-    const emitted = engine.invoke(input);
+    const emitted = input.context.asProducer(engine.id, LEGACY_ROOT_PRODUCERS.has(engine.id), () => engine.invoke(input));
     assertProducerTaxonomyOwnership(engine, emitted);
     findings.push(...emitted);
     records.push(receiptRecord({ detector: engine.id, phase: engine.phase, order: engine.order, module: engine.module, examinedUnitIdentities, findings: emitted.length, durationMs: performance.now() - started, status: unitsExamined === 0 ? "not-applicable" : "ran" }));

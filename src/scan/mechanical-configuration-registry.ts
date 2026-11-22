@@ -31,6 +31,7 @@ import {
 } from "./supabase-static.js";
 import { checkWebExtensionManifest } from "./webext-manifest.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
+import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { producerAssurance, type MechanicalEngineEvidence } from "./mechanical-registry-assurance.js";
 
 interface MechanicalEngineDefinition<Input> {
@@ -142,16 +143,17 @@ export function runRegisteredConfigurationDetectors(input: Omit<ConfigurationInp
   const findings: Finding[] = [];
   const records: MechanicalProducerRecord[] = [];
   for (const detector of CONFIGURATION_DETECTORS) {
-    if (!(detector.enabled?.(full) ?? true)) {
+    const scoped = <T>(run: () => T): T => full.context.asProducer(detector.id, LEGACY_ROOT_PRODUCERS.has(detector.id), run);
+    if (!scoped(() => detector.enabled?.(full) ?? true)) {
       records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 0, durationMs: 0, status: "not-applicable" }));
       continue;
     }
-    const selected = detector.applicableFiles.select(full);
-    const unitsExamined = detector.countExaminedUnits(full, selected);
-    const examinedUnitIdentities = detector.examinedUnitIdentities(full, selected);
+    const selected = scoped(() => detector.applicableFiles.select(full));
+    const unitsExamined = scoped(() => detector.countExaminedUnits(full, selected));
+    const examinedUnitIdentities = scoped(() => detector.examinedUnitIdentities(full, selected));
     if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${detector.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
     const started = performance.now();
-    const emitted = detector.invoke(full);
+    const emitted = scoped(() => detector.invoke(full));
     assertProducerTaxonomyOwnership(detector, emitted);
     findings.push(...emitted);
     records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities, findings: emitted.length, durationMs: performance.now() - started, status: unitsExamined === 0 ? "not-applicable" : "ran" }));

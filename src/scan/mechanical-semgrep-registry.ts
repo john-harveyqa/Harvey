@@ -39,6 +39,7 @@ import {
 } from "./semgrep.js";
 import { producerAssurance, type MechanicalEngineEvidence } from "./mechanical-registry-assurance.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
+import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-identity.js";
 import { assertSemgrepRegistryExecution, bindSemgrepRegistryInput, materializeSemgrepRegistryExecution, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 
@@ -294,7 +295,7 @@ export async function runRegisteredSemgrepEngines(input: SemgrepInput): Promise<
   let executionPlan: SemgrepExecutionOutcomeReceipt | undefined;
   for (const engine of SEMGREP_ENGINES) {
     const started = performance.now();
-    const emitted = await engine.invoke(input);
+    const emitted = await input.context.asProducer(engine.id, LEGACY_ROOT_PRODUCERS.has(engine.id), () => engine.invoke(input));
     assertProducerTaxonomyOwnership(engine, emitted.findings);
     findings.push(...emitted.findings);
     diagnostics = emitted.diagnostics;

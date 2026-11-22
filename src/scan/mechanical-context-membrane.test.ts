@@ -23,6 +23,7 @@ import { runRegisteredDependencyDetectors } from "./mechanical-dependency-regist
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
 import { MECHANICAL_REGISTRY, validateMechanicalEngineRegistry } from "./mechanical-engine-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
+import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const MECHANICAL_ORCHESTRATOR_FILE = "src/scan/mechanical.ts";
@@ -71,23 +72,67 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
   it("fails when a phase input carries a root of its own again", () => {
     const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("interface ConfigurationInput {\n", "interface ConfigurationInput {\n  scanDir: string;\n"));
     expect(validateContextMembrane(repoRoot, read)).toEqual([
-      "src/scan/mechanical-configuration-registry.ts#ConfigurationInput.scanDir: a phase input carries a target root beside the shared context; hand the root out through context.legacyAdapterRoot()",
+      "src/scan/mechanical-configuration-registry.ts#ConfigurationInput.scanDir: a phase input carries text that is not declared; a directory travels as text, so list the field in DECLARED_INPUT_STRINGS as a second root or as what it is",
     ]);
   });
 
-  it("fails when a declared second root is no longer a field of its input", () => {
+  // Review finding 292-R1-1, variant (d): the field is found by its type, whatever it is called,
+  // alone, optional, in a union, in an array, or one level down in an inline object type.
+  it.each([
+    ["target: string;", "ConfigurationInput.target"],
+    ["where?: string | undefined;", "ConfigurationInput.where"],
+    ["places: readonly string[];", "ConfigurationInput.places"],
+    ["nested: { at?: string };", "ConfigurationInput.nested.at"],
+  ])("fails when a phase input gains an undeclared text field: %s", (field, key) => {
+    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("interface ConfigurationInput {\n", `interface ConfigurationInput {\n  ${field}\n`));
+    expect(validateContextMembrane(repoRoot, read)).toEqual([
+      `src/scan/mechanical-configuration-registry.ts#${key}: a phase input carries text that is not declared; a directory travels as text, so list the field in DECLARED_INPUT_STRINGS as a second root or as what it is`,
+    ]);
+  });
+
+  it("fails when a declared text field is no longer a field of its input", () => {
     const read = withSource("src/scan/mechanical-secrets-registry.ts", (text) => text.replace("  bundleDir?: string;\n", ""));
     expect(validateContextMembrane(repoRoot, read)).toEqual([
-      "src/scan/mechanical-secrets-registry.ts#SecretsInput.bundleDir: declared second root is no longer a field of that input; remove its row",
+      "src/scan/mechanical-secrets-registry.ts#SecretsInput.bundleDir: declared text field is no longer a field of that input; remove its row",
     ]);
   });
 
-  it("fails when a registry reads the root off the identity instead of asking for the grant", () => {
-    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("checkWorkflowPermissions(context.legacyAdapterRoot())", "checkWorkflowPermissions(context.identity.root)"));
+  // Review finding 292-R1-1, variants (b) and (c), and their neighbours: in a registry file the root
+  // is asked for as `<context>.legacyAdapterRoot()` and by no other spelling.
+  const ARCHITECTURE = "invoke: ({ orm }) => architectureFindings(orm)";
+  it.each([
+    ["the identity's root, destructured (variant b)", "invoke: ({ orm, context: { identity } }) => architectureFindings(detectOrm(identity.root) ?? orm)", /^src\/scan\/mechanical-configuration-registry\.ts:\d+: reads a `root` property/],
+    ["the identity's root, read directly", "invoke: ({ orm, context }) => architectureFindings(detectOrm(context.identity.root) ?? orm)", /^src\/scan\/mechanical-configuration-registry\.ts:\d+: reads a `root` property/],
+    ["the identity's root, destructured to a binding", "invoke: ({ orm, context: { identity: { root } } }) => architectureFindings(detectOrm(root) ?? orm)", /^src\/scan\/mechanical-configuration-registry\.ts:\d+: reads a `root` property/],
+    ["the grant by element access (variant c)", 'invoke: ({ orm, context }) => architectureFindings(detectOrm(context["legacyAdapterRoot"]()) ?? orm)', /^src\/scan\/mechanical-configuration-registry\.ts:\d+: reaches legacyAdapterRoot by element access/],
+    ["the identity by element access", 'invoke: ({ orm, context }) => architectureFindings(detectOrm(context["identity"].contentDigest) ?? orm)', /^src\/scan\/mechanical-configuration-registry\.ts:\d+: reaches identity by element access/],
+    ["the grant method aliased", "invoke: ({ orm, context }) => { const grant = context.legacyAdapterRoot; return architectureFindings(detectOrm(grant.call(context)) ?? orm); }", /^src\/scan\/mechanical-configuration-registry\.ts:\d+: takes legacyAdapterRoot without calling it on the context/],
+    ["the grant method destructured", "invoke: ({ orm, context: { legacyAdapterRoot } }) => architectureFindings(detectOrm(legacyAdapterRoot()) ?? orm)", /^src\/scan\/mechanical-configuration-registry\.ts:\d+: takes legacyAdapterRoot without calling it on the context/],
+  ])("fails when a registry reaches the root by another spelling: %s", (_name, replacement, problem) => {
+    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace(ARCHITECTURE, replacement));
     const problems = validateContextMembrane(repoRoot, read);
-    expect(problems).toHaveLength(2);
-    expect(problems[0]).toMatch(/^src\/scan\/mechanical-configuration-registry\.ts:\d+: reads identity\.root directly/);
-    expect(problems[1]).toContain("workflow-permissions->checkWorkflowPermissions: declared legacy root grant no longer exists");
+    expect(problems.length).toBeGreaterThan(0);
+    expect(problems[0]).toMatch(problem);
+  });
+
+  it.each([
+    ["src/scan/mechanical-detector-registry.ts", "context.asProducer(definition.id, false, run)", "context.asProducer(definition.id, true, run)", "a structural detector is always refused (`false`)"],
+    ["src/scan/mechanical-detector-registry.ts", "context.asProducer(definition.id, false, run)", "context.asProducer(definition.id, LEGACY_ROOT_PRODUCERS.has(definition.id), run)", "a structural detector is always refused (`false`)"],
+    ["src/scan/mechanical-configuration-registry.ts", "LEGACY_ROOT_PRODUCERS.has(detector.id), run)", "true, run)", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
+    ["src/scan/mechanical-dependency-registry.ts", "LEGACY_ROOT_PRODUCERS.has(detector.id), run)", "detector.id.length > 0, run)", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
+    ["src/scan/mechanical-semgrep-registry.ts", "LEGACY_ROOT_PRODUCERS.has(engine.id), () =>", "true, () =>", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
+    ["src/scan/mechanical-secrets-registry.ts", "LEGACY_ROOT_PRODUCERS.has(engine.id), () =>", "true, () =>", "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"],
+  ])("fails when %s decides the root grant by anything but the declared list", (file, from, to, rule) => {
+    const problems = validateContextMembrane(repoRoot, withSource(file, (text) => text.replace(from, to)));
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain(rule);
+  });
+
+  it("fails when a registry invokes a producer outside context.asProducer", () => {
+    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("const emitted = scoped(() => detector.invoke(full));", "const emitted = detector.invoke(full);"));
+    const problems = validateContextMembrane(repoRoot, read);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^src\/scan\/mechanical-configuration-registry\.ts:\d+: a producer is invoked outside context\.asProducer/);
   });
 
   it("fails when the orchestrator passes a phase the scan directory beside the context", () => {
@@ -139,6 +184,77 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
   });
 });
 
+// Review finding 292-R1-1, variant (a) and every spelling the static rules do not see: what a
+// producer does in its own implementation file is decided when it runs. The registries run each
+// producer inside context.asProducer, and the context refuses the root to one that is not declared.
+describe("GitLab #1143: the context refuses the target root to a producer that is not a declared adapter", () => {
+  const withContext = <T>(run: (context: MechanicalScanContext, root: string) => T): T => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-membrane-refusal-"));
+    const context = new MechanicalScanContext(root);
+    try {
+      return run(context, root);
+    } finally {
+      context.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  // Stands for an implementation file that is handed the whole context (variant a).
+  const implementationThatAsks = (context: MechanicalScanContext): string => context.legacyAdapterRoot();
+  const asks: [string, (context: MechanicalScanContext) => unknown, string][] = [
+    ["its implementation asks the context itself (variant a)", (context) => implementationThatAsks(context), "legacyAdapterRoot"],
+    ["the identity's root, destructured (variant b)", ({ identity }) => identity.root, "identity.root"],
+    ["the grant by element access (variant c)", (context) => context["legacyAdapterRoot"](), "legacyAdapterRoot"],
+    ["the grant method aliased", (context) => { const grant = context.legacyAdapterRoot; return grant.call(context); }, "legacyAdapterRoot"],
+    ["the grant through Reflect", (context) => (Reflect.get(context, "legacyAdapterRoot") as () => string).call(context), "legacyAdapterRoot"],
+    ["the identity spread into a copy", (context) => ({ ...context.identity }), "identity.root"],
+    ["the identity serialised", (context) => JSON.stringify(context.identity), "identity.root"],
+  ];
+
+  it.each(asks)("refuses an undeclared producer: %s", (_name, ask, access) => {
+    withContext((context) => {
+      expect(() => context.asProducer("architecture-router", false, () => ask(context)))
+        .toThrow(`architecture-router: producer asked for the target root (${access}) but is not a declared legacy root adapter`);
+      expect(context.rootAccesses()).toEqual([]);
+    });
+  });
+
+  it.each(asks)("hands a declared adapter the root and records who asked: %s", (_name, ask, access) => {
+    withContext((context, root) => {
+      expect(JSON.stringify(context.asProducer("workflow-permissions", true, () => ask(context)))).toContain(root);
+      expect(context.rootAccesses()).toEqual([`workflow-permissions|${access}`]);
+      expect(context.producerScopes()).toEqual(["workflow-permissions"]);
+    });
+  });
+
+  it("records an access made outside any producer as such, and ends the refusal with the producer", () => {
+    withContext((context, root) => {
+      expect(() => context.asProducer("counter-race", false, () => { throw new Error("detector failed"); })).toThrow("detector failed");
+      expect(context.legacyAdapterRoot()).toBe(root);
+      expect(context.identity.root).toBe(root);
+      expect(context.rootAccesses()).toEqual(["(outside a producer)|identity.root", "(outside a producer)|legacyAdapterRoot"]);
+    });
+  });
+
+  it("keeps an asynchronous producer's refusal until it settles, and refuses a second producer meanwhile", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-membrane-async-"));
+    const context = new MechanicalScanContext(root);
+    try {
+      let release = (): void => undefined;
+      const running = context.asProducer("dependency-typosquat", false, async () => {
+        await new Promise<void>((resolve) => { release = resolve; });
+        return context.legacyAdapterRoot();
+      });
+      expect(() => context.asProducer("lockfile-presence", true, () => context.legacyAdapterRoot())).toThrow("lockfile-presence: producer started while dependency-typosquat is still running");
+      release();
+      await expect(running).rejects.toThrow("dependency-typosquat: producer asked for the target root (legacyAdapterRoot)");
+      expect(context.asProducer("lockfile-presence", true, () => context.legacyAdapterRoot())).toBe(root);
+    } finally {
+      context.dispose();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 // A target with a surface for every in-process legacy adapter, plus files the context declines.
 function plantTarget(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-membrane-target-")));
@@ -179,6 +295,10 @@ interface MembraneRun {
   /** Paths each phase tried to open outside the target and outside this repository, present or not. */
   foreign: Record<string, string[]>;
   producers: Record<string, { status: string; findings: number }>;
+  /** context.rootAccesses() after the configuration, dependency and structural phases. */
+  rootAccesses: readonly string[];
+  /** The distinct producers those phases ran through context.asProducer. */
+  producerScopes: readonly string[];
 }
 
 async function runInProcessPhases(): Promise<MembraneRun> {
@@ -220,7 +340,7 @@ async function runInProcessPhases(): Promise<MembraneRun> {
   const cve = { ...configuration.findings[0]!, id: "DEP-MEMBRANE-1", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", location: "package-lock.json", evidence: "GHSA-aaaa-bbbb-cccc in lodash", precisionTier: "review" as const, dependency: "lodash" };
   const normalization = await phase("normalization", () => runRegisteredNormalizationEngines({ findings: [cve], readLockfile: (path) => context.readAdmittedText(path), sources: context.sourceFiles, directDeps: new Set(["lodash"]) }));
   record(normalization.records);
-  return { context, root, opened, foreign, producers };
+  return { context, root, opened, foreign, producers, rootAccesses: context.rootAccesses(), producerScopes: [...new Set(context.producerScopes())].sort() };
 }
 
 describe("GitLab #1143: what the in-process producers open, measured on a planted target", () => {
@@ -237,6 +357,30 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
     for (const id of ["migration-rls-static", "unread-sql-surfaces", "edge-function-jwt", "open-signup-config", "web-extension-manifest", "language-coverage", "sfc-coverage", "infrastructure-scope", "workflow-permissions", "runtime-interpreter-version", "lockfile-presence", "dependency-pinning", "dependency-reachability-and-cwe"]) {
       expect(producers[id], id).toMatchObject({ status: "ran" });
     }
+  });
+
+  // The declared list, held by what ran. Three declared producers are not exercised by this run, each
+  // for the reason given; if one of them is seen after all, the allowance is stale and this fails too.
+  const NOT_EXERCISED_HERE: Readonly<Record<string, string>> = {
+    "osv-advisories": "asks for the root only with a completed OSV assessment, which needs the osv-scanner binary",
+    "semgrep-and-companion-config": "the Semgrep phase spawns the semgrep binary and is not run in this file",
+    "secrets-history-bundle": "the secrets phase spawns gitleaks and TruffleHog and is not run in this file",
+  };
+
+  it("every producer that took the root at run time is a declared adapter, and every declared adapter this run exercises took it", async () => {
+    const { rootAccesses } = await measured();
+    for (const producer of Object.keys(NOT_EXERCISED_HERE)) expect(LEGACY_ROOT_PRODUCERS.has(producer), producer).toBe(true);
+    expect(rootAccesses).toEqual([
+      "(outside a producer)|legacyAdapterRoot",
+      ...[...LEGACY_ROOT_PRODUCERS].filter((producer) => !(producer in NOT_EXERCISED_HERE)).map((producer) => `${producer}|legacyAdapterRoot`),
+    ].sort());
+  });
+
+  it("every configuration, dependency and structural producer ran inside context.asProducer", async () => {
+    const { producerScopes } = await measured();
+    expect(producerScopes).toEqual(MECHANICAL_REGISTRY
+      .filter((entry) => ["configuration", "dependency-advisory", "structural-ast"].includes(entry.phase))
+      .map((entry) => entry.id).sort());
   });
 
   it("the structural detectors open no file: they are handed text the context already read", async () => {

@@ -1,22 +1,42 @@
 // GitLab #1143: every registered mechanical producer is invoked on the one shared scan context.
 //
 // A structural detector receives the context and the files its selector chose, and nothing else. A
-// producer in another phase that still reads the target tree itself (a "legacy adapter") can obtain
-// the root only through MechanicalScanContext.legacyAdapterRoot(), so it reads the tree the shared
-// inventory was built from and no other. This module discovers every such grant in the live phase
-// registries and holds it to the declared list below: a new producer that reads the tree by root
-// fails the light suite until it is declared here, and a migrated one fails until its row is removed.
+// producer in another phase that still reads the target tree itself (a "legacy adapter") obtains
+// the root from the context. Two things hold that, and they hold different parts.
 //
-// What this proves and what it does not: it proves which producers are handed the root and that no
-// registry input or orchestrator call carries a second one. It does not prove which files a legacy
-// adapter then opens; mechanical-context-membrane.test.ts measures that for the in-process adapters
-// on a planted target, and the spawned tools (Semgrep, gitleaks, TruffleHog, osv-scanner) read the
-// root on their own.
+// At run time (mechanical-context.ts): each registry runs every producer callback inside
+// context.asProducer, and the context refuses the root, by the grant method or by identity.root and
+// by any spelling, from the registry or from an implementation file, to a producer that is not in
+// LEGACY_ROOT_PRODUCERS (mechanical-root-grants.ts). A structural detector is always refused. The
+// refusal is an error at scan time. The light suite sees it for the producers its planted-target
+// run exercises: mechanical-context-membrane.test.ts requires the producers that took the root
+// there to equal the declared ones exactly, less three it names that the run does not exercise.
+//
+// Statically (this module, run by validateMechanicalEngineRegistry): in the six phase-registry
+// files the root is asked for only as `<context>.legacyAdapterRoot()`; each such call is discovered
+// and held to LEGACY_ROOT_GRANTS in both directions; no `root` property is read and the method is
+// not aliased, destructured or reached by element access; every `.invoke(` sits inside
+// asProducer, whose grant decision is the declared list's (`false` for a structural detector); every text field an `*Input` or `*Options` interface declares directly, or one inline
+// object level down, is listed in DECLARED_INPUT_STRINGS in both directions; the orchestrator
+// passes no `scanDir` or `dir` identifier to a phase; and no structural implementation file
+// imports a filesystem or process module.
+//
+// What neither part holds (carried on GitLab #2117):
+// - Code of a registry file that runs outside a producer callback (phase preparation such as
+//   dependencyState) is held by the static spelling rules only; at run time its access is recorded
+//   as "(outside a producer)" and allowed.
+// - A producer that is not run on the planted target and takes the root from its implementation
+//   file is refused when a scan runs it, not in the light suite.
+// - A directory carried inside a named type an input refers to (not an inline one), returned by a
+//   function-typed field, or passed by the orchestrator under another variable name is not seen.
+// - Which files a legacy adapter then opens is measured by the test for the in-process phases only;
+//   the spawned tools (Semgrep, gitleaks, TruffleHog, osv-scanner) read the root on their own.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import ts from "typescript";
 import { MECHANICAL_DETECTORS } from "./mechanical-detector-registry.js";
+import { DECLARED_INPUT_STRINGS, LEGACY_ROOT_GRANTS, type LegacyRootGrant } from "./mechanical-root-grants.js";
 
 const MECHANICAL_ORCHESTRATOR_FILE = "src/scan/mechanical.ts";
 const STRUCTURAL_REGISTRY_FILE = "src/scan/mechanical-detector-registry.ts";
@@ -39,65 +59,7 @@ const PHASE_ENTRY_POINTS = new Set([
   "observeOsvInputs",
 ]);
 
-/**
- * One place a registry hands the target root onward. `owner` is the producer id of the enclosing
- * registry definition, or `fn:<name>` for a phase-level function shared by several producers.
- * `consumer` is the function the root is passed to, or `binding:<name>` when it is kept in a local.
- */
-interface LegacyRootGrant {
-  registryFile: string;
-  owner: string;
-  consumer: string;
-}
-
 const grantKey = (grant: LegacyRootGrant): string => `${grant.registryFile}#${grant.owner}->${grant.consumer}`;
-
-/** A second root a phase input may carry, with the reason the context's own root is not enough. */
-const DECLARED_SECOND_ROOTS: Readonly<Record<string, string>> = Object.freeze({
-  "src/scan/mechanical-secrets-registry.ts#SecretsInput.originalDir": "Git history and a built bundle live in the directory the audit was pointed at; the context owns the tracked scan copy, which has neither.",
-  "src/scan/mechanical-secrets-registry.ts#SecretsInput.bundleDir": "An operator-supplied build output directory, outside the tracked scan copy by definition.",
-});
-
-const configuration = (owner: string, consumer: string): LegacyRootGrant => ({ registryFile: "src/scan/mechanical-configuration-registry.ts", owner, consumer });
-const dependency = (owner: string, consumer: string): LegacyRootGrant => ({ registryFile: "src/scan/mechanical-dependency-registry.ts", owner, consumer });
-
-/** Every producer still handed the root, MEASURED by discoverLegacyRootGrants on this tree. Shrink it as producers move to context-owned selections. */
-const LEGACY_ROOT_GRANTS: readonly LegacyRootGrant[] = Object.freeze([
-  { registryFile: "src/scan/mechanical-secrets-registry.ts", owner: "fn:runSecretsEngine", consumer: "scanSecrets" },
-  dependency("fn:observeOsvInputs", "binding:scanDir"),
-  dependency("fn:buildNestedSupply", "realpathSync"),
-  dependency("fn:buildNestedSupply", "join"),
-  dependency("fn:dependencyState", "licenseScope"),
-  dependency("fn:dependencyState", "inventoryOsvInputs"),
-  dependency("fn:dependencyState", "lockfileLessManifests"),
-  dependency("fn:dependencyState", "lockfileSyncUnits"),
-  dependency("osv-advisories", "osvLockfileReader"),
-  dependency("lockfile-presence", "checkLockfilePresence"),
-  dependency("lockfile-presence", "inventoryOsvInputs"),
-  dependency("fn:runRegisteredDependencyDetectors", "inventoryOsvInputs"),
-  { registryFile: "src/scan/mechanical-semgrep-registry.ts", owner: "fn:runSemgrepEngine", consumer: "binding:scanDir" },
-  { registryFile: "src/scan/mechanical-semgrep-registry.ts", owner: "fn:runRegisteredSemgrepEngines", consumer: "examinedSemgrepPaths" },
-  configuration("migration-rls-static", "checkMigrationRlsStatic"),
-  configuration("migration-rls-bypass", "checkMigrationRlsBypass"),
-  configuration("migration-rls-command", "checkMigrationRlsCommandCoverage"),
-  configuration("migration-policy-semantics", "checkMigrationPolicySemantics"),
-  configuration("migration-definer-authz", "checkMigrationDefinerAuthz"),
-  configuration("migration-definer-anon", "checkMigrationDefinerAnonGrant"),
-  configuration("migration-dynamic-sql", "checkMigrationDynamicSqlInjection"),
-  configuration("migration-rls-initplan", "checkMigrationRlsInitplanStatic"),
-  configuration("migration-storage-buckets", "checkMigrationStorageBuckets"),
-  configuration("unread-sql-surfaces", "checkUnreadSqlSurfaces"),
-  configuration("edge-function-jwt", "checkEdgeFunctionVerifyJwt"),
-  configuration("open-signup-config", "checkOpenSignupConfig"),
-  configuration("open-signup-config", "inferAuthMethodsFromSource"),
-  configuration("web-extension-manifest", "checkWebExtensionManifest"),
-  configuration("language-coverage", "checkUnanalysedLanguages"),
-  configuration("sfc-coverage", "checkUnassessedSfcFiles"),
-  configuration("infrastructure-scope", "checkInfrastructureScope"),
-  configuration("workflow-permissions", "checkWorkflowPermissions"),
-  configuration("runtime-interpreter-version", "checkRuntimeVersions"),
-  configuration("fn:runRegisteredConfigurationDetectors", "detectOrm"),
-]);
 
 function parse(file: string, text: string): ts.SourceFile {
   return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -150,21 +112,66 @@ function discoverLegacyRootGrants(read: (file: string) => string): LegacyRootGra
   return [...grants.values()].sort((a, b) => grantKey(a).localeCompare(grantKey(b)));
 }
 
-function secondRootProblems(registryFile: string, source: ts.SourceFile, seenSecondRoots: Set<string>): string[] {
+/** `string`, alone or in a union, array or optional; a function type or a named type is not followed. */
+function carriesText(type: ts.TypeNode | undefined): boolean {
+  if (!type) return false;
+  if (type.kind === ts.SyntaxKind.StringKeyword) return true;
+  if (ts.isUnionTypeNode(type)) return type.types.some(carriesText);
+  if (ts.isArrayTypeNode(type)) return carriesText(type.elementType);
+  if (ts.isParenthesizedTypeNode(type)) return carriesText(type.type);
+  if (ts.isTypeOperatorNode(type)) return carriesText(type.type);
+  if (ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && ["Array", "ReadonlyArray", "Set", "ReadonlySet"].includes(type.typeName.text)) return (type.typeArguments ?? []).some(carriesText);
+  return false;
+}
+
+function inputProblems(registryFile: string, source: ts.SourceFile, seenInputStrings: Set<string>): string[] {
   const problems: string[] = [];
+  const members = (owner: string, list: ts.NodeArray<ts.TypeElement>): void => {
+    for (const member of list) {
+      if (!ts.isPropertySignature(member) || !(ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))) continue;
+      const key = `${owner}.${member.name.text}`;
+      if (member.type && ts.isTypeLiteralNode(member.type)) members(key, member.type.members);
+      if (!carriesText(member.type)) continue;
+      seenInputStrings.add(key);
+      if (!(key in DECLARED_INPUT_STRINGS)) problems.push(`${key}: a phase input carries text that is not declared; a directory travels as text, so list the field in DECLARED_INPUT_STRINGS as a second root or as what it is`);
+    }
+  };
   const visit = (node: ts.Node): void => {
-    if (ts.isInterfaceDeclaration(node) && node.name.text.endsWith("Input")) {
-      for (const member of node.members) {
-        if (!ts.isPropertySignature(member) || !ts.isIdentifier(member.name)) continue;
-        if (!/^(?:dir|root)$|(?:Dir|Root)$/.test(member.name.text)) continue;
-        const key = `${registryFile}#${node.name.text}.${member.name.text}`;
-        seenSecondRoots.add(key);
-        if (!(key in DECLARED_SECOND_ROOTS)) problems.push(`${key}: a phase input carries a target root beside the shared context; hand the root out through context.legacyAdapterRoot()`);
+    if (ts.isInterfaceDeclaration(node) && /(?:Input|Options)$/.test(node.name.text)) members(`${registryFile}#${node.name.text}`, node.members);
+    // The root is asked for as `<context>.legacyAdapterRoot()` and by no other spelling, so discovery
+    // attributes every grant: no element access, no alias or destructuring of the method, and no
+    // read of a `root` property (the context identity's is the same directory) in a registry file.
+    const line = (): number => source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+    const readsRootProperty = (ts.isPropertyAccessExpression(node) && node.name.text === "root")
+      || (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && ((node.propertyName ?? node.name) as ts.Node).getText(source) === "root");
+    if (readsRootProperty) {
+      problems.push(`${registryFile}:${line()}: reads a \`root\` property, which on the context identity is the target directory; use context.legacyAdapterRoot() so the grant is discovered`);
+    }
+    if (ts.isIdentifier(node) && node.text === "legacyAdapterRoot"
+      && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node && ts.isCallExpression(node.parent.parent) && node.parent.parent.expression === node.parent)) {
+      problems.push(`${registryFile}:${line()}: takes legacyAdapterRoot without calling it on the context; discovery attributes only the direct call`);
+    }
+    if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && ["legacyAdapterRoot", "identity", "root"].includes(node.argumentExpression.text)) {
+      problems.push(`${registryFile}:${line()}: reaches ${node.argumentExpression.text} by element access; discovery attributes only the direct call context.legacyAdapterRoot()`);
+    }
+    // Every producer callback runs inside context.asProducer, where the context knows who is asking.
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "invoke") {
+      let scoped = false;
+      for (let current: ts.Node | undefined = node.parent; current && !scoped; current = current.parent) {
+        scoped = ts.isCallExpression(current) && ((ts.isIdentifier(current.expression) && current.expression.text === "scoped")
+          || (ts.isPropertyAccessExpression(current.expression) && current.expression.name.text === "asProducer"));
+      }
+      if (!scoped && source.text.includes("MechanicalScanContext")) {
+        problems.push(`${registryFile}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}: a producer is invoked outside context.asProducer, so the context has no say in whether it is handed the target root`);
       }
     }
-    // The root is spelled through the grant, never read off the identity, so discovery sees every use.
-    if (ts.isPropertyAccessExpression(node) && node.name.text === "root" && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "identity") {
-      problems.push(`${registryFile}:${source.getLineAndCharacterOfPosition(node.getStart()).line + 1}: reads identity.root directly; use context.legacyAdapterRoot() so the grant is discovered`);
+    // Who may be handed the root is the declared list's decision and nothing else's: never, for a structural detector.
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "asProducer") {
+      const decision = node.arguments[1]?.getText(source).replace(/\s+/g, "") ?? "(none)";
+      const expected = registryFile === STRUCTURAL_REGISTRY_FILE ? /^false$/ : /^LEGACY_ROOT_PRODUCERS\.has\(\w+\.id\)$/;
+      if (!expected.test(decision)) {
+        problems.push(`${registryFile}:${line()}: asProducer decides the root grant with \`${decision}\`; ${registryFile === STRUCTURAL_REGISTRY_FILE ? "a structural detector is always refused (`false`)" : "it is LEGACY_ROOT_PRODUCERS.has(<producer>.id)"}`);
+      }
     }
     ts.forEachChild(node, visit);
   };
@@ -213,9 +220,9 @@ function filesystemImports(file: string, text: string): string[] {
 export function validateContextMembrane(repoRoot: string, read: (file: string) => string = (file) => readFileSync(join(repoRoot, file), "utf8")): string[] {
   const declared = LEGACY_ROOT_GRANTS;
   const problems: string[] = [];
-  const seenSecondRoots = new Set<string>();
-  for (const registryFile of PHASE_REGISTRY_FILES) problems.push(...secondRootProblems(registryFile, parse(registryFile, read(registryFile)), seenSecondRoots));
-  for (const key of Object.keys(DECLARED_SECOND_ROOTS)) if (!seenSecondRoots.has(key)) problems.push(`${key}: declared second root is no longer a field of that input; remove its row`);
+  const seenInputStrings = new Set<string>();
+  for (const registryFile of PHASE_REGISTRY_FILES) problems.push(...inputProblems(registryFile, parse(registryFile, read(registryFile)), seenInputStrings));
+  for (const key of Object.keys(DECLARED_INPUT_STRINGS)) if (!seenInputStrings.has(key)) problems.push(`${key}: declared text field is no longer a field of that input; remove its row`);
   problems.push(...orchestratorProblems(parse(MECHANICAL_ORCHESTRATOR_FILE, read(MECHANICAL_ORCHESTRATOR_FILE))));
   const discovered = discoverLegacyRootGrants(read);
   const discoveredKeys = new Set(discovered.map(grantKey));
