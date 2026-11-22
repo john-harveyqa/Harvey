@@ -37,7 +37,7 @@ describe("supply-chain producers run on every nested dependency root (GitLab #16
     const observed = runOsvScanner(dir);
     const context = new MechanicalScanContext(dir);
     try {
-      return await runRegisteredDependencyDetectors({ scanDir: dir, context, pkg, osv: observed, skipNetworkChecks: true }, "supply");
+      return await runRegisteredDependencyDetectors({ context, pkg, osv: observed, skipNetworkChecks: true }, "supply");
     } finally { context.dispose(); }
   }
   const ids = (rows: Finding[]) => rows.map((finding) => finding.id).sort();

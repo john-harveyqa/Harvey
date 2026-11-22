@@ -89,7 +89,8 @@ const AST_CACHE_MAX_ENTRIES = 64;
 const AST_CACHE_MAX_SOURCE_BYTES = 8 * 1024 * 1024;
 
 interface MechanicalContextIdentity {
-  root: string;
+  /** Reading this inside a producer that is not a declared legacy root adapter throws (GitLab #1143). */
+  readonly root: string;
   contentDigest: string;
   lifetime: "one-mechanical-scan";
   invalidation: "dispose-after-scan-or-content-digest-change";
@@ -180,6 +181,11 @@ export class MechanicalScanContext {
   #importGraph?: ReadonlyMap<string, readonly string[]>;
   #astMembraneMetrics?: AstMembraneMetrics;
   readonly #parsedPaths = new Set<string>();
+  readonly #admittedPaths: ReadonlySet<string>;
+  readonly #root: string;
+  #producer?: { readonly owner: string; readonly rootAdapter: boolean };
+  readonly #rootAccesses = new Set<string>();
+  readonly #producerScopes: string[] = [];
   #disposed = false;
 
   constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[] } = {}) {
@@ -189,6 +195,7 @@ export class MechanicalScanContext {
     // refused path is declined here, never read by a detector, and disclosed by path-identity-coverage.
     const paths = present.filter((path) => !targetPathIdentityProblem(path));
     this.paths = Object.freeze([...paths]);
+    this.#admittedPaths = new Set(paths);
     this.unadmittedPaths = Object.freeze(present.filter((path) => targetPathIdentityProblem(path) && statSafe(join(root, path))?.isFile()));
     this.unassessedAliases = Object.freeze((options.unassessedAliases ?? []).map((alias) => Object.freeze({ ...alias })));
     const inventory: SourceInput[] = [];
@@ -239,8 +246,10 @@ export class MechanicalScanContext {
     const snapshots = inventory.filter((file) => SNAPSHOT_SCHEMA.test(file.path)).map((file) => Object.freeze({ file: file.path, sql: file.text }));
     const prisma = inventory.filter((file) => PRISMA_SCHEMA.test(file.path)).map((file) => Object.freeze({ file: file.path, schema: file.text }));
     this.schemas = Object.freeze({ orderedMigrations: Object.freeze(orderedMigrations), snapshots: Object.freeze(snapshots), prisma: Object.freeze(prisma) });
+    this.#root = root;
+    const rootOf = (): string => this.#grantRoot("identity.root");
     this.identity = Object.freeze({
-      root,
+      get root(): string { return rootOf(); },
       contentDigest: digest([...inventory, ...identityInputs.filter((candidate) => !inventory.some((file) => file.path === candidate.path))]),
       lifetime: "one-mechanical-scan",
       invalidation: "dispose-after-scan-or-content-digest-change",
@@ -366,6 +375,74 @@ export class MechanicalScanContext {
     this.#metrics.astWorkingSetReleased = true;
     this.#parseCache = undefined;
     this.#astMembraneMetrics = undefined;
+  }
+
+  /**
+   * The one way a registry hands the target root to a producer that still reads the tree itself
+   * (GitLab #1143). The root is this context's own, so such a producer reads the tree the shared
+   * inventory was built from and no other, and a grant after the scan lifetime is refused. Every
+   * grant site is discovered and held to the declared list in mechanical-context-membrane.ts.
+   */
+  legacyAdapterRoot(): string {
+    this.#assertLive();
+    return this.#grantRoot("legacyAdapterRoot");
+  }
+
+  /**
+   * Run one registered producer. While it runs, the context knows who is asking: a producer that is
+   * not a declared legacy root adapter is refused the target root however it asks (the grant method
+   * by any spelling, or `identity.root`, from the registry or from its implementation file), and
+   * every root access is recorded against the producer that made it.
+   */
+  asProducer<T>(owner: string, rootAdapter: boolean, run: () => T): T {
+    this.#assertLive();
+    if (this.#producer) throw new Error(`${owner}: producer started while ${this.#producer.owner} is still running on this scan context`);
+    this.#producer = { owner, rootAdapter };
+    this.#producerScopes.push(owner);
+    let settled = true;
+    try {
+      const result = run();
+      if (result instanceof Promise) {
+        settled = false;
+        return result.finally(() => { this.#producer = undefined; }) as T;
+      }
+      return result;
+    } finally {
+      if (settled) this.#producer = undefined;
+    }
+  }
+
+  /** Who was handed the target root on this context, and how: `<producer or (outside a producer)>|<access>`, sorted. */
+  rootAccesses(): readonly string[] {
+    return [...this.#rootAccesses].sort();
+  }
+
+  /** The producers run on this context through asProducer, in run order. */
+  producerScopes(): readonly string[] {
+    return [...this.#producerScopes];
+  }
+
+  #grantRoot(access: "legacyAdapterRoot" | "identity.root"): string {
+    const producer = this.#producer;
+    if (producer && !producer.rootAdapter) {
+      throw new Error(`${producer.owner}: producer asked for the target root (${access}) but is not a declared legacy root adapter; consume a context-owned selection, or declare it in src/scan/mechanical-root-grants.ts`);
+    }
+    this.#rootAccesses.add(`${producer?.owner ?? "(outside a producer)"}|${access}`);
+    return this.#root;
+  }
+
+  /**
+   * Text of one admitted target file the inventory does not hold (a lockfile, for one). A path the
+   * context did not admit, or a file that fails to read, yields nothing rather than an error.
+   */
+  readAdmittedText(path: string): string | undefined {
+    this.#assertLive();
+    if (!this.#admittedPaths.has(path)) return undefined;
+    try {
+      return readFileSync(join(this.#root, path), "utf8");
+    } catch {
+      return undefined;
+    }
   }
 
   recordToolResult(name: string, value: unknown): void {

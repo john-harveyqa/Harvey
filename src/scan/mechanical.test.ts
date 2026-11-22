@@ -440,7 +440,6 @@ describe("runMechanicalScan over a workspace monorepo (#1232)", () => {
       try {
         const result = await runRegisteredDependencyDetectors({
           context,
-          scanDir: root,
           pkg: { dependencies: { rootdep: "1.0.0" } },
           osv: { failure: "offline fixture" },
           skipNetworkChecks: true,
@@ -478,7 +477,7 @@ describe("runMechanicalScan over a workspace monorepo (#1232)", () => {
       writeFileSync(join(root, "packages/consumer/package.json"), JSON.stringify({ name: "consumer", dependencies: { "@local/shared": "file:../second" } }));
       const context = new MechanicalScanContext(root);
       try {
-        const input = { context, scanDir: root, pkg, osv: { failure: "offline fixture" }, skipNetworkChecks: true };
+        const input = { context, pkg, osv: { failure: "offline fixture" }, skipNetworkChecks: true };
         // GitLab #1509 moved curated-dependency-cves to the early stage, ahead of the OSV pass it
         // represents advisories for; its receipt is read from that stage.
         const early = await runRegisteredDependencyDetectors(input, "early");
@@ -509,7 +508,7 @@ describe("runMechanicalScan over a workspace monorepo (#1232)", () => {
       writeFileSync(join(root, "packages/consumer/package.json"), JSON.stringify({ name: "consumer", dependencies: memberDependencies }));
       const context = new MechanicalScanContext(root);
       try {
-        const input = { context, scanDir: root, pkg, osv: { failure: "offline fixture" }, skipNetworkChecks: true };
+        const input = { context, pkg, osv: { failure: "offline fixture" }, skipNetworkChecks: true };
         // GitLab #1509 moved curated-dependency-cves to the early stage, ahead of the OSV pass it
         // represents advisories for; its receipt is read from that stage.
         const early = await runRegisteredDependencyDetectors(input, "early");
@@ -535,7 +534,7 @@ describe("npm lockfile range edges (#1774)", () => {
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     const context = new MechanicalScanContext(root);
     try {
-      const { findings } = await runRegisteredDependencyDetectors({ context, scanDir: root, pkg, osv: { failure: "offline range calibration fixture" }, skipNetworkChecks: true }, "supply");
+      const { findings } = await runRegisteredDependencyDetectors({ context, pkg, osv: { failure: "offline range calibration fixture" }, skipNetworkChecks: true }, "supply");
       const entries = b2DepsEntries.filter((entry) => entry.location === "package-lock.json (third-party declaration ranges)");
       const matrix = buildCoverageMatrix(findings, entries);
       expect(matrix.rows.length).toBeGreaterThan(0);
@@ -564,7 +563,7 @@ describe("npm lockfile range edges (#1774)", () => {
       writeFileSync(join(root, "package.json"), JSON.stringify(pkg));
       writeFileSync(join(root, filename), text);
       context = new MechanicalScanContext(root);
-      const result = await runRegisteredDependencyDetectors({ context, scanDir: root, pkg, osv: { failure: "offline format fixture" }, skipNetworkChecks: true }, "supply");
+      const result = await runRegisteredDependencyDetectors({ context, pkg, osv: { failure: "offline format fixture" }, skipNetworkChecks: true }, "supply");
       const scope = result.findings.find((finding) => finding.id === "SUP-SCOPE-00")!;
       expect(scope.evidence).toContain(version);
       expect(scope.evidence).toContain(population);
@@ -586,7 +585,7 @@ describe("npm lockfile range edges (#1774)", () => {
     const scan = async () => {
       writeFileSync(join(root, "package-lock.json"), JSON.stringify(lock));
       const context = new MechanicalScanContext(root);
-      try { return await runRegisteredDependencyDetectors({ context, scanDir: root, pkg, osv: { failure: "offline range fixture" }, skipNetworkChecks: true }, "supply"); }
+      try { return await runRegisteredDependencyDetectors({ context, pkg, osv: { failure: "offline range fixture" }, skipNetworkChecks: true }, "supply"); }
       finally { context.dispose(); }
     };
     try {

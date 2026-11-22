@@ -24,7 +24,7 @@ export function observeRuntimeCorpusPairs(targetDir: string): ExecutedCorpusPair
     const scanDir = join(targetDir, fixture);
     const context = new MechanicalScanContext(scanDir);
     try {
-      const { findings, records } = runRegisteredConfigurationDetectors({ context, scanDir });
+      const { findings, records } = runRegisteredConfigurationDetectors({ context });
       const receipt = records.find((record) => record.detector === DETECTOR);
       if (!receipt) throw new Error(`Missing runtime pairing producer receipt for ${fixture}`);
       return { findings: findings.filter((finding) => TAXONOMIES.has(finding.taxonomy)), receipt };

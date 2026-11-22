@@ -340,7 +340,7 @@ describe("runtime-interpreter-version registry producer (#1498)", () => {
   const run = (dir: string) => {
     const context = new MechanicalScanContext(dir);
     try {
-      return runRegisteredConfigurationDetectors({ context, scanDir: dir });
+      return runRegisteredConfigurationDetectors({ context });
     } finally {
       context.dispose();
     }

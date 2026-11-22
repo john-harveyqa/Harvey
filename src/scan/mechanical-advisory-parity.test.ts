@@ -207,7 +207,7 @@ describe("mechanical live advisory parity (#1883)", () => {
     expect(actual.assessment.invocations[0]!.examinedPackages).toEqual(withWorkspaces.assessment.invocations[0]!.examinedPackages);
     const context = new MechanicalScanContext(dir);
     try {
-      const early = await runRegisteredDependencyDetectors({ scanDir: dir, context, pkg: null, osv: withWorkspaces, skipNetworkChecks: true }, "early");
+      const early = await runRegisteredDependencyDetectors({ context, pkg: null, osv: withWorkspaces, skipNetworkChecks: true }, "early");
       expect(early.findings.some((finding) => finding.id.includes("GHSA-first-party-only"))).toBe(false);
       const quick = buildQuickScanReport(early.findings);
       expect(quick.informational.find((finding) => finding.id === "DEP-OSV-00")?.title).toContain("2 workspace package/link records excluded");

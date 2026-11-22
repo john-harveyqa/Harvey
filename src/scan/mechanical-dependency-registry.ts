@@ -29,6 +29,7 @@ import {
   type MechanicalProducerRecord,
 } from "./mechanical-phase-cache.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
+import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { checkManifestOsvAdvisories, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
 import type { RegistryIntegritySource } from "./registry-integrity.js";
 
@@ -39,7 +40,6 @@ interface MechanicalPackageJson {
 
 interface DependencyInput {
   context: MechanicalScanContext;
-  scanDir: string;
   pkg: MechanicalPackageJson | null;
   osv: { result?: OsvScanResult; failure?: string; assessment?: OsvAssessment };
   skipNetworkChecks?: boolean;
@@ -55,7 +55,8 @@ interface DependencyInput {
 }
 
 /** Bind live and replayed observations to the same prepared dependency population. */
-export function observeOsvInputs(scanDir: string, context: MechanicalScanContext, snapshot?: { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt }, paritySnapshot?: { result: OsvScanResult; assessment: OsvAssessment }): { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt; failure?: string } {
+export function observeOsvInputs(context: MechanicalScanContext, snapshot?: { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt }, paritySnapshot?: { result: OsvScanResult; assessment: OsvAssessment }): { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt; failure?: string } {
+  const scanDir = context.legacyAdapterRoot();
   const inventory = inventoryOsvInputs(scanDir, context.paths);
   if (snapshot) validateOsvAssessment(snapshot.assessment, snapshot.result, inventory);
   if (paritySnapshot) validateOsvAssessment(paritySnapshot.assessment, paritySnapshot.result, inventory);
@@ -257,15 +258,15 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
   // scope's copy never holds such a link, so a scan does not reach this filter with one: M1-ALIAS-00
   // (path-identity-coverage) names it from the scope's own report (GitLab #1829). The filter keeps a context built
   // directly over an unscoped directory, as the snapshot CLIs and tests do, from reading outside its tree.
-  const scanReal = realpathSync(input.scanDir);
+  const scanReal = realpathSync(input.context.legacyAdapterRoot());
   const contained = (manifest: string): boolean => {
-    const real = realpathSync(join(input.scanDir, dirname(manifest)));
+    const real = realpathSync(join(input.context.legacyAdapterRoot(), dirname(manifest)));
     return real === scanReal || real.startsWith(`${scanReal}${sep}`);
   };
   return roots.filter((root) => contained(root.manifest)).map((root): NestedSupply => {
     const prefix = dirname(root.manifest);
     const at = (path: string): string => posix.join(prefix, path);
-    const dir = join(input.scanDir, prefix);
+    const dir = join(input.context.legacyAdapterRoot(), prefix);
     // A nested root that is itself a member of the scanned root's workspace was read with the root's.
     const manifests = collectWorkspaceManifests(dir).manifests.map((manifest) => ({ ...manifest, label: at(manifest.label) })).filter((manifest) => !rootLabels.has(manifest.label));
     const scope = licenseScope(dir);
@@ -281,11 +282,11 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
 
 function dependencyState(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): DependencyState {
   const workspace = input.context.workspace;
-  const license = licenseScope(input.scanDir);
+  const license = licenseScope(input.context.legacyAdapterRoot());
   const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));
-  const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.scanDir, input.context.paths);
-  const lockfileLess = lockfileLessManifests(input.scanDir, inventory);
-  const lockfileSync = lockfileSyncUnits(input.scanDir, inventory);
+  const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths);
+  const lockfileLess = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory);
+  const lockfileSync = lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory);
   const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
   const curatedRoots = nestedCuratedRoots(input, lockfileLess.manifests, rootLabels);
   const nested = stage === "supply" ? buildNestedSupply(input, curatedRoots, rootLabels) : [];
@@ -340,7 +341,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
   definition({ id: "osv-advisories", order: 10, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "parseOsvFindings" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "osvUnavailableFinding" }, { file: "src/scan/dependencies.ts", exportName: "inventoryOsvInputs" }, { file: "src/scan/dependencies.ts", exportName: "validateOsvAssessment" }, { file: "src/scan/dependencies.ts", exportName: "runOsvScanner" }, { file: "src/scan/dependencies.ts", exportName: "osvLockfileReader" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"],
     applicableFiles: population("OSV-selected source/package identities from validated --all-packages output", ({ osv }) => (osv.assessment?.invocations ?? []).flatMap((input) => input.examinedPackages.map((identity) => `${input.path}#${identity}`))),
     examinedUnitIdentities: (_state, selected) => semanticExaminedUnits("osv-advisories", "resolved-dependency", selected as string[]),
-    invoke: async ({ osv, context, emittedFindings, curatedTrees, scanDir, registryIntegrity, skipNetworkChecks }) => {
+    invoke: async ({ osv, context, emittedFindings, curatedTrees, registryIntegrity, skipNetworkChecks }) => {
       const examined = new Map(osv.assessment?.invocations.map((input) => [input.path, new Set(input.examinedPackages)]));
       const assessed = { results: osv.result?.results?.map((source) => ({ ...source, packages: source.packages?.filter((pkg) => examined.get(source.source?.path ?? "")?.has(`npm:${pkg.package?.name}@${pkg.package?.version}`)) })) };
       // GitLab #1509 criterion 5: a curated row for the same lockfile source, package, version and
@@ -358,7 +359,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
         return source && name && version ? [{ source: source.path, sourceSha256: source.sha256, name, version, finding }] : [];
       });
       return [
-        ...(osv.assessment ? await parseOsvFindings(assessed, osvLockfileReader(scanDir, osv.assessment), registryIntegrity ?? { unavailable: skipNetworkChecks
+        ...(osv.assessment ? await parseOsvFindings(assessed, osvLockfileReader(context.legacyAdapterRoot(), osv.assessment), registryIntegrity ?? { unavailable: skipNetworkChecks
           ? "this run makes no network requests (skipNetworkChecks) and no committed registry snapshot was supplied"
           : "no npm registry integrity source was supplied to the dependency registry" }, {
           entries: representatives,
@@ -414,7 +415,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     applicableFiles: population("direct dependencies of manifests a selected lockfile covers (peerDependencies only for npm lockfile v2+ without legacy-peer-deps; pnpm and Yarn peers are not checked)", ({ lockfileSync }) => [...new Map(lockfileSync.map((unit) => [`${unit.manifest}#${unit.name}`, { manifest: unit.manifest, name: unit.name }])).values()]),
     enabled: ({ lockfileSync }) => lockfileSync.length > 0,
     invoke: ({ lockfileSync }) => checkLockfileSync(lockfileSync) }),
-  definition({ id: "lockfile-presence", order: 130, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfilePresence" }, taxonomies: ["Missing lockfile"], applicableFiles: population("supported lockfile paths", ({ context }) => context.paths.filter((path) => /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|npm-shrinkwrap\.json)$/.test(path))), countExaminedUnits: () => 1, examinedUnitIdentities: () => semanticExaminedUnits("lockfile-presence", "semantic-check", ["supported-lockfile-presence"]), invoke: ({ scanDir, osv, context }) => checkLockfilePresence(scanDir, scanDir, osv.assessment?.inventory ?? inventoryOsvInputs(scanDir, context.paths)) }),
+  definition({ id: "lockfile-presence", order: 130, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfilePresence" }, taxonomies: ["Missing lockfile"], applicableFiles: population("supported lockfile paths", ({ context }) => context.paths.filter((path) => /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|npm-shrinkwrap\.json)$/.test(path))), countExaminedUnits: () => 1, examinedUnitIdentities: () => semanticExaminedUnits("lockfile-presence", "semantic-check", ["supported-lockfile-presence"]), invoke: ({ osv, context }) => checkLockfilePresence(context.legacyAdapterRoot(), context.legacyAdapterRoot(), osv.assessment?.inventory ?? inventoryOsvInputs(context.legacyAdapterRoot(), context.paths)) }),
 ]);
 
 export async function runRegisteredDependencyDetectors(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): Promise<{
@@ -422,24 +423,25 @@ export async function runRegisteredDependencyDetectors(input: DependencyInput, s
   findingsByDetector: Record<string, Finding[]>;
   records: MechanicalProducerRecord[];
 }> {
-  if (input.osv.assessment) validateOsvAssessment(input.osv.assessment, input.osv.result ?? {}, inventoryOsvInputs(input.scanDir, input.context.paths));
+  if (input.osv.assessment) validateOsvAssessment(input.osv.assessment, input.osv.result ?? {}, inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths));
   const state = dependencyState(input, stage);
   const findings: Finding[] = [];
   const findingsByDetector = state.emittedFindings;
   const records: MechanicalProducerRecord[] = [];
   for (const detector of DEPENDENCY_DETECTORS) {
     if (detector.stage !== stage) continue;
-    if (!(detector.enabled?.(state) ?? true)) {
+    const scoped = <T>(run: () => T): T => state.context.asProducer(detector.id, LEGACY_ROOT_PRODUCERS.has(detector.id), run);
+    if (!scoped(() => detector.enabled?.(state) ?? true)) {
       findingsByDetector[detector.id] = [];
       records.push(receiptRecord({ detector: detector.id, phase: detector.phase, order: detector.order, module: detector.module, examinedUnitIdentities: [], findings: 0, durationMs: 0, status: "not-applicable" }));
       continue;
     }
-    const selected = detector.applicableFiles.select(state);
-    const unitsExamined = detector.countExaminedUnits(state, selected);
-    const examinedUnitIdentities = detector.examinedUnitIdentities(state, selected);
+    const selected = scoped(() => detector.applicableFiles.select(state));
+    const unitsExamined = scoped(() => detector.countExaminedUnits(state, selected));
+    const examinedUnitIdentities = scoped(() => detector.examinedUnitIdentities(state, selected));
     if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${detector.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
     const started = performance.now();
-    const emitted = await detector.invoke(state);
+    const emitted = await scoped(() => detector.invoke(state));
     assertProducerTaxonomyOwnership(detector, emitted);
     findingsByDetector[detector.id] = emitted;
     findings.push(...emitted);

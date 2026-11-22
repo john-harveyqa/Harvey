@@ -8,8 +8,9 @@ import { NORMALIZATION_ENGINES } from "./mechanical-normalization-registry.js";
 // GitLab #1799 criterion 3: the normalization phase runs after every producer, over the composed finding set, and
 // it used to read the target a second time with an unguarded readFileSync, so one unreadable file lost reachability
 // and the review queue undisclosed. It now consumes the shared context's sources. This ratchet holds that: every
-// file the registry names as a normalization implementation, plus the registry itself (where the phase's one
-// remaining target read, the lockfile, lives), may call a filesystem read only inside a try that has a catch.
+// file the registry names as a normalization implementation, plus the registry itself, may call a filesystem read
+// only inside a try that has a catch. GitLab #1143: the phase's one remaining target read, the lockfile, moved out of
+// the registry into the shared context (readAdmittedText), so the registry reads nothing and the guard is held there.
 // The files come from NORMALIZATION_ENGINES, so a new implementation is covered the day it is registered.
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const FS_READS = new Set(["readFileSync", "readdirSync", "statSync", "lstatSync", "existsSync", "opendirSync", "readEntriesSafe", "readRecursiveSafe", "readNamesBounded"]);
@@ -50,8 +51,16 @@ describe("normalization-phase files read the target only inside a guard (#1799)"
     expect(breaches).toEqual([]);
   });
 
-  it("the registry's one guarded read is the lockfile", () => {
-    const text = readFileSync(join(REPO, "src/scan/mechanical-normalization-registry.ts"), "utf8");
-    expect([...text.matchAll(/\breadFileSync\(/g)]).toHaveLength(1);
+  it("the registry reads no file itself: its lockfile read is the context's guarded admitted-file read", () => {
+    const registry = readFileSync(join(REPO, "src/scan/mechanical-normalization-registry.ts"), "utf8");
+    expect([...registry.matchAll(/\b(?:readFileSync|openSync|createReadStream)\(/g)]).toHaveLength(0);
+    expect(registry).not.toMatch(/from "node:fs"/);
+    const orchestrator = readFileSync(join(REPO, "src/scan/mechanical.ts"), "utf8");
+    expect(orchestrator).toContain("readLockfile: (path) => context.readAdmittedText(path)");
+    const context = readFileSync(join(REPO, "src/scan/mechanical-context.ts"), "utf8");
+    const start = context.indexOf("  readAdmittedText(path: string)");
+    const method = context.slice(start, context.indexOf("\n  }\n", start));
+    expect(method).toContain("readFileSync(");
+    expect(unguardedReads("src/scan/mechanical-context.ts#readAdmittedText", method)).toEqual([]);
   });
 });

@@ -70,7 +70,7 @@ function cache(root: string, input: ValidatedSemgrepRegistryInput): MechanicalPh
 
 async function direct(target: string, input: ValidatedSemgrepRegistryInput, phaseCache?: MechanicalPhaseCacheOptions) {
   const context = new MechanicalScanContext(target);
-  try { return await runRegisteredSemgrepEngines({ scanDir: target, context, unitsExamined: context.paths.length, semgrepRegistry: input, phaseCache }); }
+  try { return await runRegisteredSemgrepEngines({ context, unitsExamined: context.paths.length, semgrepRegistry: input, phaseCache }); }
   finally { context.dispose(); }
 }
 

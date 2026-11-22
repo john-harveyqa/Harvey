@@ -381,19 +381,21 @@ export function runRegisteredMechanicalDetectors(context: MechanicalScanContext,
     const findings: Finding[] = [];
     const records: DetectorExecutionRecord[] = [];
     for (const definition of MECHANICAL_DETECTORS) {
-      const selected = definition.applicableFiles.select(context);
+      // A structural detector is never a root adapter: the context refuses it the target root.
+      const scoped = <T>(run: () => T): T => context.asProducer(definition.id, false, run);
+      const selected = scoped(() => definition.applicableFiles.select(context));
       if (!(definition.enabled?.(options) ?? true)) {
         records.push(createMechanicalProducerRecord({ detector: definition.id, phase: "structural-ast", order: definition.order, module: definition.module, examinedUnitIdentities: [], findings: 0, durationMs: 0, status: "not-applicable" }));
         continue;
       }
-      const unitsExamined = definition.examinedUnits(context, selected);
-      const examinedUnitIdentities = definition.examinedUnitIdentities(context, selected);
+      const unitsExamined = scoped(() => definition.examinedUnits(context, selected));
+      const examinedUnitIdentities = scoped(() => definition.examinedUnitIdentities(context, selected));
       if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${definition.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
       const started = performance.now();
-      const emitted = definition.invoke(context, selected);
+      const emitted = scoped(() => definition.invoke(context, selected));
       const durationMs = performance.now() - started;
       validateEmittedOwnership(definition, emitted);
-      const notAssessed = definition.notAssessed?.(context, selected, emitted);
+      const notAssessed = scoped(() => definition.notAssessed?.(context, selected, emitted));
       findings.push(...emitted);
       records.push(createMechanicalProducerRecord({
         detector: definition.id,

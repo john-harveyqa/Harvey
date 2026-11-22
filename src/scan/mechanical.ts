@@ -235,7 +235,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
 
     // Secrets — source, git history, and built bundle (auto-detected .next/static or dist/, #588).
     const secrets = await runPhase("secrets-history", allUnits, () => {
-      const result = runRegisteredSecretsEngines({ scanDir, originalDir: dir, scopeGitRefusal: gitRefusal, bundleDir, skipBundleScan, secretCandidateIdentity, unitsExamined: allUnits, context });
+      const result = runRegisteredSecretsEngines({ originalDir: dir, scopeGitRefusal: gitRefusal, bundleDir, skipBundleScan, secretCandidateIdentity, unitsExamined: allUnits, context });
       return { findings: result.findings, producers: result.records, scope: { unitsExamined: allUnits, description: secretCandidateIdentity
         ? `pinned working-tree secret candidates under identity ${secretCandidateIdentity}; provider verification belongs to the live lane`
         : "tracked source tree, pinned git history, and discovered built bundle" } };
@@ -251,7 +251,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // floor as if it were installed made "Installed next@14.2.5" a false claim on this repo's own
     // calibration target, whose lockfile resolves the patched 14.2.35.
     const dependencyStart = Date.now();
-    const observedOsv = observeOsvInputs(scanDir, context, advisorySnapshot, advisoryParitySnapshot);
+    const observedOsv = observeOsvInputs(context, advisorySnapshot, advisoryParitySnapshot);
     context.recordToolResult("osv", observedOsv);
     const osv = context.toolResult<typeof observedOsv>("osv")!;
     if (opts.requireOsvExecution) assertOsvExecution(osv.assessment, osv.execution);
@@ -275,7 +275,6 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     const parityLiveRaw = advisoryParitySnapshot ? canonicalizeCorpusOsvInput(osv.result) : undefined;
     const dependencyInput = {
       context,
-      scanDir,
       pkg,
       osv: parityLiveRaw ? { ...osv, result: parityLiveRaw } : osv,
       skipNetworkChecks,
@@ -316,7 +315,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // counted in SEM-SCOPE-00. A suppression the deliverable does not mention is one the audited
     // party made on the auditor's behalf.
     const semgrepPhase = await runPhase("semgrep", allUnits, async () => {
-      const result = await runRegisteredSemgrepEngines({ scanDir, context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, unitsExamined: allUnits });
+      const result = await runRegisteredSemgrepEngines({ context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, unitsExamined: allUnits });
       return {
         findings: result.findings,
         producers: result.records,
@@ -337,7 +336,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // supabase/ surface either, and Harvey has no detector for its query shapes, so it gets a
     // named not-assessed row rather than silence.
     const configuration = await runPhase("configuration", allUnits, () => {
-      const result = runRegisteredConfigurationDetectors({ context, scanDir, tenancyOverride });
+      const result = runRegisteredConfigurationDetectors({ context, tenancyOverride });
       return {
         findings: result.findings,
         producers: result.records,
@@ -376,7 +375,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     // exploitabilityVerified (#213/#227 stands).
     const directDeps = new Set(Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies }));
     const normalized = await runPhase("normalization", findings.length, () => {
-      const result = runRegisteredNormalizationEngines({ findings, scanDir, sources: context.sourceFiles, directDeps });
+      const result = runRegisteredNormalizationEngines({ findings, readLockfile: (path) => context.readAdmittedText(path), sources: context.sourceFiles, directDeps });
       return {
         findings: result.findings,
         producers: result.records,
