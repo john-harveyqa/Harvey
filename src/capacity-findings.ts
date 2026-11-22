@@ -515,12 +515,19 @@ const CAPACITY_TIER_NOT_RUN =
 /**
  * What the M7 row says about the capacity tier, from the fresh passes its slot holds. With none the
  * tier was not requested, and the row says that: an absent tier is stated, never left out.
+ *
+ * "Measured" is derived from the pass, not from its name (294-R1-2): only capacityEvidenceFindings
+ * writes the M7CAP-SCOPE-00 row, and only from evidence it accepted. A pass named `capacity` with
+ * neither that row nor the M7CAP-00 disclosure (record-pass takes any name) gets the neutral wording
+ * the row gives any other recorded pass.
  */
 export function capacityTierNote(passes: readonly RecordedPass[]): string {
   const capacity = passes.filter((pass) => pass.pass === CAPACITY_PASS);
   if (capacity.length === 0) return CAPACITY_TIER_NOT_RUN;
-  const unmeasured = (pass: RecordedPass): boolean => (pass.findings ?? []).some((finding) => finding.id === CAPACITY_UNAVAILABLE_ID);
-  return capacity.map((pass) => (unmeasured(pass)
-    ? `The capacity tier was requested and NOT measured — recorded ${passLabel(pass)} holds the ${CAPACITY_UNAVAILABLE_ID} disclosure with the reason, merged into this deliverable`
-    : `Capacity budgets WERE measured against the engagement contract — recorded ${passLabel(pass)} supplied ${(pass.findings ?? []).length} finding(s) and disclosure(s), merged into this deliverable`)).join(". ");
+  const holds = (pass: RecordedPass, id: string): boolean => (pass.findings ?? []).some((finding) => finding.id === id);
+  return capacity.map((pass) => {
+    if (holds(pass, CAPACITY_UNAVAILABLE_ID)) return `The capacity tier was requested and NOT measured — recorded ${passLabel(pass)} holds the ${CAPACITY_UNAVAILABLE_ID} disclosure with the reason, merged into this deliverable`;
+    if (holds(pass, CAPACITY_SCOPE_ID)) return `Capacity budgets WERE measured against the engagement contract — recorded ${passLabel(pass)} supplied ${(pass.findings ?? []).length} finding(s) and disclosure(s), merged into this deliverable`;
+    return `Recorded ${passLabel(pass)} contributed findings for its named scope; it holds no capacity evidence capacity-pass accepted (no ${CAPACITY_SCOPE_ID} scope row), so it does not establish that capacity budgets were measured`;
+  }).join(". ");
 }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderReport } from "../report-template/render.mjs";
 import { AUDIT_MODULES } from "./audit-coverage.js";
-import { writePassArtifact } from "./audit-pass-artifact.js";
+import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
@@ -155,6 +155,16 @@ describe("capacity budget verdicts reach the rendered report through the M7 row 
       expect(delivered.m7).toContain("Capacity tier not run: it is opt-in, sends load only under an engagement contract that authorizes it, and no capacity pass is recorded for this target");
       expect(delivered.m7).toContain("falsifier: run capacity-scan --out under the engagement contract");
     }
+  });
+
+  it("hand-recorded: an empty pass named capacity is not reported as a measurement (294-R1-2)", async () => {
+    // What `record-pass --module M7 --pass capacity` with no --findings writes: no capacity evidence was read.
+    const artifactsDir = scratchDir();
+    writePassArtifact(artifactsDir, buildPassArtifact({ module: "M7", target: "/audited", pass: "capacity", generatedAt: new Date().toISOString() }));
+    const delivered = await deliver(artifactsDir);
+    expect(ids(delivered)).toEqual([]);
+    expect(delivered.m7).toContain("contributed findings for its named scope; it holds no capacity evidence capacity-pass accepted (no M7CAP-SCOPE-00 scope row)");
+    expect(delivered.m7).not.toMatch(/Capacity budgets WERE measured|requested and NOT measured/);
   });
 
   it("not authorized: a contract capacity-scan refuses is on the report as the reason no load was sent", async () => {

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import type { RecordedPass } from "./audit-pass-artifact.js";
 import { writeCapacityArtifacts } from "./capacity-artifact.js";
 import { collectCapacityEvidence } from "./capacity-evidence.js";
 import {
@@ -311,5 +312,20 @@ describe("a capacity tier that was asked for and measured nothing is recorded wi
     expect(capacityTierNote([{ module: "M7", target: "/audited", pass: "lighthouse", generatedAt: NOW.toISOString() }])).toMatch(/^Capacity tier not run/);
     expect(capacityTierNote([measured])).toMatch(/^Capacity budgets WERE measured against the engagement contract — recorded capacity pass \(.*1 over budget.*\) supplied 6 finding\(s\) and disclosure\(s\)/);
     expect(capacityTierNote([refused])).toMatch(/^The capacity tier was requested and NOT measured — recorded capacity pass \(.*no accepted evidence\) holds the M7CAP-00 disclosure/);
+  });
+
+  // 294-R1-2: `record-pass --module M7 --pass capacity` takes any findings, or none, and no capacity
+  // evidence is read on that path. Only a pass carrying the scope row the reader writes from accepted
+  // evidence may say the budgets were measured.
+  it("says measured only for a pass that carries the scope row the evidence reader writes", () => {
+    const measured = capacityPassFromEvidence(ACCEPTED, "/audited", NOW).artifact;
+    const empty: RecordedPass = { module: "M7", target: "/audited", pass: "capacity", generatedAt: NOW.toISOString() };
+    const handFindings: RecordedPass = { ...empty, findings: measured.findings!.filter((finding) => finding.id !== "M7CAP-SCOPE-00") };
+    for (const pass of [empty, handFindings]) {
+      const note = capacityTierNote([pass]);
+      expect(note).not.toMatch(/WERE measured|NOT measured/);
+      expect(note).toMatch(/^Recorded capacity pass \(.*\) contributed findings for its named scope; it holds no capacity evidence capacity-pass accepted \(no M7CAP-SCOPE-00 scope row\), so it does not establish that capacity budgets were measured$/);
+    }
+    expect(capacityTierNote([measured])).toMatch(/^Capacity budgets WERE measured/);
   });
 });
