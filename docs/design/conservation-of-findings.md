@@ -170,7 +170,7 @@ The ledger is the arithmetic over the whole set, and it needs no fixture and no 
 At the produce→assemble seam (`src/conservation-ledger.ts`):
 
 ```
-produced  == delivered_from_produced + deduped + suppressed + capped + not-applicable + UNACCOUNTED
+produced  == delivered_from_produced + deduped + suppressed + capped + not-applicable + within-budget + UNACCOUNTED
 delivered == delivered_from_produced + synthesized
 ```
 
