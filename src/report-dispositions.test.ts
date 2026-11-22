@@ -98,6 +98,26 @@ describe("reviewed report populations #2127", () => {
     expect(validateFindings(invalid).ok).toBe(false);
     expect(() => buildHtml(invalid)).toThrow(/non-delivery reasons/);
   });
+  // GitLab #1151: the within-budget column. A ledger written before it existed holds no such row and
+  // reads as zero; a present count must match its rows and its share of `produced`.
+  it("holds the within-budget column to the same reconciliation as the other columns", () => {
+    const input = scenario("AoP");
+    const doc = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [...input.findings, input.findings[1]!], input.meta, [], {});
+    const { withinBudget: _omitted, ...older } = doc.conservation!;
+    expect(_omitted).toBe(0);
+    expect(validateFindings({ ...doc, conservation: older as typeof doc.conservation }).ok).toBe(true);
+    expect(buildHtml({ ...doc, conservation: older as typeof doc.conservation })).toContain("+ not applicable 0 + within budget 0.");
+    const row = { id: "latency.p95Ms@GET /fast", disposition: "within-budget" as const, reason: "Within the contract's budget.", modules: [] };
+    const counted = { ...doc.conservation!, produced: doc.conservation!.produced + 1, withinBudget: 1, rows: [...doc.conservation!.rows, row] };
+    expect(validateFindings({ ...doc, conservation: counted }).ok).toBe(true);
+    const html = buildHtml({ ...doc, conservation: counted });
+    expect(html).toContain("+ within budget 1.");
+    expect(renderFidelityBreaches({ ...doc, conservation: counted }, html).some((b) => b.id === "raw-occurrences")).toBe(false);
+    expect(renderFidelityBreaches({ ...doc, conservation: counted }, html.replace("+ within budget 1.", "+ within budget 0.")).some((b) => b.id === "raw-occurrences")).toBe(true);
+    expect(() => buildHtml({ ...doc, conservation: { ...counted, rows: doc.conservation!.rows } })).toThrow(/non-delivery reasons/);
+    expect(() => buildHtml({ ...doc, conservation: { ...counted, produced: doc.conservation!.produced } })).toThrow(/totals do not reconcile/);
+    expect(() => buildHtml({ ...doc, conservation: { ...counted, withinBudget: -1 } })).toThrow(/invalid raw occurrence ledger/);
+  });
   it("keeps distinct later withheld M4 and M8 reasons readable, escaped, and tied to their IDs", () => {
     const current = (module: "M4" | "M8", index: number, reason: string): Finding => ({
       ...fixture.templates.confirmed!,

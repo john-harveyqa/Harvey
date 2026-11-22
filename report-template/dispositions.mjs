@@ -125,17 +125,24 @@ export function baselineIntegrityErrors(baseline, findings) {
   return errors;
 }
 
+// `withinBudget` (GitLab #1151) is absent from a ledger written before that column existed; such a
+// ledger holds no within-budget row, so it reads as zero. Present, it is held to the same rules as
+// every other column.
+export const ledgerWithinBudget = (ledger) => ledger.withinBudget ?? 0;
+
 export function conservationIntegrityErrors(ledger, findings) {
   if (ledger === undefined) return [];
   const keys = ["produced", "delivered", "deliveredFromProduced", "deduped", "suppressed", "capped", "notApplicable", "unaccounted", "synthesized"];
   if (!ledger || keys.some((key) => !Number.isInteger(ledger[key]) || ledger[key] < 0) || !Array.isArray(ledger.rows)) return ["invalid raw occurrence ledger"];
+  const withinBudget = ledgerWithinBudget(ledger);
+  if (!Number.isInteger(withinBudget) || withinBudget < 0) return ["invalid raw occurrence ledger"];
   if (!ledger.ok || ledger.unaccounted || ledger.delivered !== findings.length
-    || ledger.produced !== ledger.deliveredFromProduced + ledger.deduped + ledger.suppressed + ledger.capped + ledger.notApplicable
+    || ledger.produced !== ledger.deliveredFromProduced + ledger.deduped + ledger.suppressed + ledger.capped + ledger.notApplicable + withinBudget
     || ledger.delivered !== ledger.deliveredFromProduced + ledger.synthesized) return ["raw occurrence totals do not reconcile"];
-  const totals = { deduped: 0, suppressed: 0, capped: 0, "not-applicable": 0 };
+  const totals = { deduped: 0, suppressed: 0, capped: 0, "not-applicable": 0, "within-budget": 0 };
   for (const row of ledger.rows) {
     if (!row || !Object.hasOwn(totals, row.disposition) || !text(row.id) || !text(row.reason) || !Number.isInteger(row.count ?? 1) || (row.count ?? 1) < 1) return ["every non-delivered occurrence requires an identity, disposition, count and reason"];
     totals[row.disposition] += row.count ?? 1;
   }
-  return totals.deduped !== ledger.deduped || totals.suppressed !== ledger.suppressed || totals.capped !== ledger.capped || totals["not-applicable"] !== ledger.notApplicable ? ["non-delivery reasons do not account for every raw occurrence"] : [];
+  return totals.deduped !== ledger.deduped || totals.suppressed !== ledger.suppressed || totals.capped !== ledger.capped || totals["not-applicable"] !== ledger.notApplicable || totals["within-budget"] !== withinBudget ? ["non-delivery reasons do not account for every raw occurrence"] : [];
 }

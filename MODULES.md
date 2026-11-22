@@ -202,13 +202,14 @@ pass is surfaced loudly as uncompared rather than defaulted to spare.
 re-evaluated per row (bare `auth.*` not wrapped in a subquery), over-fetching, missing pagination,
 missing caching, oversized client bundles, poor Core Web Vitals, inefficient hot-loop algorithms.
 
-**Three layers:**
+**Four layers:**
 
 | Layer | Command | Tier |
 |---|---|---|
 | Code | `pnpm detect-static <t>` + `pnpm quick-scan --dir <t>` | source |
 | Database advisors | `pnpm perf-scan` | connected |
 | Core Web Vitals | `pnpm lighthouse-scan` | local build + serve + browser |
+| Capacity budgets | capacity-scan --out, then capacity-pass | opt-in, under an engagement contract |
 
 **Prisma:** no Supabase performance advisor exists, so `src/scan/prisma-schema-perf.ts` statically
 reviews `schema.prisma` for scalar FK columns with no covering index. Postgres does **not**

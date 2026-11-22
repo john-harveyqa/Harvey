@@ -13,7 +13,8 @@
 // accepts now has a consumer; before it, six of the ten were written and silently discarded):
 //   M1/M2/M3/M6  the pass IS the module's missing tier, so the row derives `ran` from it.
 //   M7           the pass IS the named Lighthouse/CWV tier, so the row stops asserting it did not
-//                run and merges its findings.
+//                run and merges its findings. The capacity tier has its own writer,
+//                src/cli/capacity-pass.ts (GitLab #1151), which checks the evidence it records.
 //   M4/M5/M8/M9/M10  the findings are merged and the pass is named on the row, but the status is
 //                NOT upgraded to `ran`: the pass covers one tier and the orchestrator has no
 //                evidence about the rest (the #229 derive-don't-assert rule).

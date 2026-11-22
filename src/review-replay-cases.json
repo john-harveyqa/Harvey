@@ -17,6 +17,11 @@
       "issue": 2080,
       "reason": "MEASURED 2026-11-21: GitLab #2080 (Introduced-by: !208, a provider token split across an exception's code and message prints at the run-audit boundary) was found by the independent security verification of !208 itself and recorded there as non-blocking: GitLab #1848's description lists 'a ghp_ token split across the boundary's code and message fields (contrived)' among the gaps measured at the boundary for !208's heads 0ac587fb and feb18611. The review reported it, so there is no missed catch to replay; a positive case would score a finding the review already made. Filed as its own issue from MR !283 so it is not lost when #1848 closes.",
       "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 1848 2>/dev/null) || exit 127; ! printf %s \"$out\" | grep -qF \"split across the boundary\""
+    },
+    {
+      "issue": 2123,
+      "reason": "MEASURED 2026-11-21: GitLab #2123 (Introduced-by: !290) is an omitted regeneration, not a wrong line. !290's range 25523049d..ab7a7861c adds a correct call from src/pentest/data-residue.ts to src/pentest/report.ts#pentestFinding, which gives producer adapter:m2-finding-shape one new effectiveness route; the defect is that src/__fixtures__/effectiveness-delivery/inventory-digest.json was not re-pinned (`git diff --quiet 25523049d ab7a7861c -- src/__fixtures__/effectiveness-delivery/inventory-digest.json` exits 0, so the range never touches the file). A replay case scores a reviewer on lines the range shows; the stale digest is on a line the range does not show, and the only way to see it is to build the inventory (`detector-census.ts --effectiveness-json`, about 90 s), which the heavy effectiveness tests do and a merge-request pipeline does not. Should-have-caught on the issue is pipeline for that reason.",
+      "falsifier": "git cat-file -e ab7a7861ceeabd06ad440ed0b1f47c3fdd8de574 2>/dev/null || exit 127; ! git diff --quiet 25523049de2128221914a8d164e81fafb7c9cc8c ab7a7861ceeabd06ad440ed0b1f47c3fdd8de574 -- src/__fixtures__/effectiveness-delivery/inventory-digest.json"
     }
   ],
   "notReplayable": [

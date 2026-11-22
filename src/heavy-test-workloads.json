@@ -425,7 +425,14 @@
         "src/process-group-cpu.ts",
         "src/readiness-conservation.ts",
         "src/captured-output-paths.ts",
-        "src/findings-boundary.ts"
+        "src/findings-boundary.ts",
+        "src/capacity-findings.ts",
+        "src/capacity-artifact.ts",
+        "src/capacity-contract.ts",
+        "src/capacity-metrics.ts",
+        "src/capacity-observers.ts",
+        "src/capacity-postgres.ts",
+        "src/capacity-runner.ts"
       ]
     },
     {
@@ -525,7 +532,14 @@
         "src/process-group-cpu.ts",
         "src/readiness-conservation.ts",
         "src/captured-output-paths.ts",
-        "src/findings-boundary.ts"
+        "src/findings-boundary.ts",
+        "src/capacity-findings.ts",
+        "src/capacity-artifact.ts",
+        "src/capacity-contract.ts",
+        "src/capacity-metrics.ts",
+        "src/capacity-observers.ts",
+        "src/capacity-postgres.ts",
+        "src/capacity-runner.ts"
       ]
     },
     {

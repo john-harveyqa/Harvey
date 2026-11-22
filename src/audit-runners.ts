@@ -15,6 +15,7 @@ import type { AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
+import { CAPACITY_PASS, capacityTierNote } from "./capacity-findings.js";
 import { type DataClassMap, isDataClassMap } from "./data-class-escalation.js";
 import type {
   ProducerFindingFamily,
@@ -283,6 +284,9 @@ const M7_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   binding({ id: "detector:supabase-performance-advisors", modules: ["M7"], tiers: ["connected"], populationClass: "true-finding-producer", implementations: [impl("src/perf-scan.ts", "parseAdvisorFindings")], findingFamilies: [family("M7", "PERF-*", "@literal-taxonomies")] }),
   binding({ id: "detector:lighthouse", modules: ["M7"], tiers: ["connected"], populationClass: "true-finding-producer", implementations: [impl("src/lighthouse.ts", "parseLighthouseFindings")], findingFamilies: [family("M7", "M7L-*", "@literal-taxonomies")] }),
   binding({ id: "disclosure:lighthouse", modules: ["M7"], tiers: ["connected"], populationClass: "disclosure-only", implementations: [impl("src/lighthouse.ts", "lighthouseScopeDisclosureFinding"), impl("src/lighthouse.ts", "lighthouseUnavailableFinding")], findingFamilies: [family("M7", "M7L-SCOPE|M7L-00", "M7 — Lighthouse*", "not-assessed")] }),
+  // GitLab #1151: the capacity tier is opt-in and runs apart from the orchestrator, under an engagement contract; its evidence arrives as a recorded pass.
+  artifactBinding({ id: "m7:capacity-budget-verdicts", modules: ["M7"], tiers: ["connected", "dynamic"], populationClass: "true-finding-producer", implementations: [impl("src/capacity-findings.ts", "capacityEvidenceFindings")], findingFamilies: [family("M7", "M7CAP-<n>", "M7 — Capacity budget exceeded"), family("M7", "M7CAP-NA-<n>", "M7 — Capacity not assessed", "not-assessed"), family("M7", "M7CAP-SCOPE-00", "M7 — Capacity evidence scope", "coverage-disclosure")] }),
+  artifactBinding({ id: "disclosure:m7-capacity-unavailable", modules: ["M7"], tiers: ["connected", "dynamic"], populationClass: "disclosure-only", implementations: [impl("src/capacity-findings.ts", "capacityUnavailableFinding")], findingFamilies: [family("M7", "M7CAP-00", "M7 — Capacity not measured", "not-assessed")] }),
 ]);
 
 const M8_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
@@ -1414,7 +1418,10 @@ const m7: ModuleRunner = {
     const lhCensus = lh.fresh ? passSlotCensus(lh.artifact, ctx.now ?? Date.now()) : { fresh: [], stale: [] };
     const lhFresh = lhCensus.fresh;
     const lighthouse = lhFresh.filter((pass) => pass.pass === "lighthouse");
-    const otherPasses = lhFresh.filter((pass) => pass.pass !== "lighthouse");
+    const otherPasses = lhFresh.filter((pass) => pass.pass !== "lighthouse" && pass.pass !== CAPACITY_PASS);
+    // GitLab #1151: the capacity tier is named on the row whether or not it ran. With no recorded pass it
+    // was not requested, and saying so keeps a code-and-advisors row from reading as all of M7.
+    const capacityNote = capacityTierNote(lhFresh);
     // #274: lighthouse-scan records a pass even when it could not run, holding only the M7L-00
     // "not measured" disclosure (plus nothing else — M7-SCOPE-00 is appended only to a run that
     // measured). Narrating that pass as "WERE measured" put a false clean into the client report
@@ -1433,14 +1440,15 @@ const m7: ModuleRunner = {
     ]
       .filter(Boolean)
       .join(". ") || undefined;
-    const recordedNote = [cwv, ...(otherPasses.length ? [`Recorded ${otherPasses.map(passLabel).join(", ")} contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements`] : [])].filter(Boolean).join(". ");
+    const recordedNote = [cwv, ...(lhFresh.some((pass) => pass.pass === CAPACITY_PASS) ? [capacityNote] : []), ...(otherPasses.length ? [`Recorded ${otherPasses.map(passLabel).join(", ")} contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements`] : [])].filter(Boolean).join(". ");
     const rejectedCwv = lh.fresh ? lhCensus.stale.map((pass) => rejectedPassLabel(pass, ctx.now ?? Date.now())).join(", ") : lh.reason;
     // Only a fresh pass changes a row (merging its findings, upgrading a not-run to partial because
     // something demonstrably ran). Without one, behaviour is exactly as before — except that a
     // present-but-rejected artifact is now named on the row instead of ignored.
     const withCwv = (outcome: ProbeResult): ProbeResult => {
       const withPass = recordedNote ? foldPassInto(outcome, recordedNote, lhFresh.flatMap((pass) => pass.findings ?? [])) : outcome;
-      return rejectedCwv ? rejectedPassNote(withPass, rejectedCwv) : withPass;
+      const withCapacity = lhFresh.some((pass) => pass.pass === CAPACITY_PASS) ? withPass : { ...withPass, reason: [withPass.reason, capacityNote].filter(Boolean).join(" ") };
+      return rejectedCwv ? rejectedPassNote(withCapacity, rejectedCwv) : withCapacity;
     };
     // #1062: the code tier is captured like every other emitter. It ran with no --out since capture
     // was wired, so its findings were empty BY CONSTRUCTION and the M7 row asserted the tier ran

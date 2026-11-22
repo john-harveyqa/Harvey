@@ -7,8 +7,12 @@
 //
 // The equation, asserted at the produce→assemble seam:
 //
-//   produced == delivered_from_produced + deduped + suppressed + capped + notApplicable
+//   produced == delivered_from_produced + deduped + suppressed + capped + notApplicable + withinBudget
 //   delivered == delivered_from_produced + synthesized
+//
+// `withinBudget` (GitLab #1151) counts measurements a budget-measuring producer compared with a budget
+// the engagement states and found inside it: results listed on the row that carries them, not
+// findings, and not duplicates or suppressions either.
 //
 // Every produced finding must land in exactly one column. A finding in none of them is
 // `unaccounted` — it was produced, it is not in the deliverable, and nothing in the pipeline says
@@ -49,7 +53,7 @@
 
 import { contentIdentity } from "../report-template/dispositions.mjs";
 import type { AuditModule } from "./audit-coverage.js";
-import type { Finding } from "./findings.js";
+import { mayDeclareWithinBudget, type Finding } from "./findings.js";
 
 // A finding the ASSEMBLER adds that no probe produced. Declared, so a gain is a deliberate act by a
 // named piece of code rather than an unexplained row in the client's report. Anything delivered
@@ -61,7 +65,7 @@ import type { Finding } from "./findings.js";
 const SYNTHESIZERS: { id: string; by: string }[] = [{ id: "M10-ESCALATION-00", by: "dataClassJoinNotAssessed (src/data-class-escalation.ts)" }];
 
 /** Why a produced finding is not in the deliverable. `unaccounted` is the failure. */
-type Disposition = "delivered" | "deduped" | "suppressed" | "capped" | "not-applicable" | "unaccounted";
+type Disposition = "delivered" | "deduped" | "suppressed" | "capped" | "not-applicable" | "within-budget" | "unaccounted";
 
 // A finding a pipeline transform DELIBERATELY dropped between produce and assemble, naming the column
 // it belongs in and the code that dropped it. This is the producer for the suppressed/capped/
@@ -107,6 +111,8 @@ interface ConservationLedger {
   suppressed: number;
   capped: number;
   notApplicable: number;
+  /** Absorbed `within-budget` declarations (GitLab #1151), accepted only from a WITHIN_BUDGET_PRODUCERS intake. */
+  withinBudget: number;
   unaccounted: number;
   /** Delivered rows no probe produced: declared synthesizers, plus any undeclared gain (a failure). */
   synthesized: number;
@@ -197,6 +203,7 @@ export function conservationLedger(produced: Finding[], delivered: Finding[], by
   let suppressed = 0;
   let capped = 0;
   let notApplicable = 0;
+  let withinBudget = 0;
   let unaccounted = 0;
   for (const [n, { finding: f, copies }] of distinct.entries()) {
     const contentKey = contentIdentity(f);
@@ -222,8 +229,9 @@ export function conservationLedger(produced: Finding[], delivered: Finding[], by
   }
   // GitLab #1551: results a probe folded or withheld inside itself, declared on a finding it DID
   // emit. Each is a produced result the probe never emitted, so it enters `produced` here and lands
-  // in `deduped` or `suppressed` with the absorbing finding named. One whose declaration carries no reason or no
-  // owner is as silent as an undeclared drop, so it is `unaccounted`. Counted once per distinct
+  // in `deduped`, `suppressed` or `withinBudget` with the absorbing finding named. One whose declaration carries no reason or no
+  // owner is as silent as an undeclared drop, so it is `unaccounted`, and so is a `within-budget`
+  // declaration on a finding whose intake receipt names no budget-measuring producer. Counted once per distinct
   // finding, like everything above: byte-identical captures of the absorbing finding are one.
   let absorbedCount = 0;
   for (const { finding: f } of distinct) {
@@ -231,9 +239,11 @@ export function conservationLedger(produced: Finding[], delivered: Finding[], by
       absorbedCount++;
       const id = `${a.ruleId}@${a.location}`;
       const modules = owners.get(f.id) ?? [];
-      if ((a.disposition === "deduped" || a.disposition === "suppressed") && a.reason.trim() && a.by.trim()) {
+      const known = a.disposition === "deduped" || a.disposition === "suppressed" || (a.disposition === "within-budget" && mayDeclareWithinBudget(f));
+      if (known && a.reason.trim() && a.by.trim()) {
         if (a.disposition === "deduped") deduped++;
-        else suppressed++;
+        else if (a.disposition === "suppressed") suppressed++;
+        else withinBudget++;
         rows.push({ id, modules, disposition: a.disposition, reason: `${a.reason} Declared on ${f.id} at ${f.location} — by ${a.by}` });
       } else {
         unaccounted++;
@@ -273,7 +283,7 @@ export function conservationLedger(produced: Finding[], delivered: Finding[], by
   const gains = delivered.filter((_f, i) => !consumed.has(i));
   const synthesizerIds = new Set(SYNTHESIZERS.map((s) => s.id));
   const undeclaredGains = gains.filter((f) => !synthesizerIds.has(f.id) || produced.some((p) => p.id === f.id)).map((f) => f.id);
-  return { produced: produced.length + absorbedCount + lostInProbe, delivered: delivered.length, deliveredFromProduced, deduped, suppressed, capped, notApplicable, unaccounted,
+  return { produced: produced.length + absorbedCount + lostInProbe, delivered: delivered.length, deliveredFromProduced, deduped, suppressed, capped, notApplicable, withinBudget, unaccounted,
     synthesized: gains.length, undeclaredGains, misdeclaredDispositions, malformedIntakes, rows,
     ok: unaccounted === 0 && undeclaredGains.length === 0 && misdeclaredDispositions.length === 0 && malformedIntakes.length === 0 };
 }
@@ -283,7 +293,7 @@ export function formatLedger(ledger: ConservationLedger): string {
     "Conservation ledger — produced → delivered (#1096, invariant 1)",
     "",
     `  produced   ${ledger.produced}`,
-    `  = delivered_from_produced ${ledger.deliveredFromProduced} + deduped ${ledger.deduped} + suppressed ${ledger.suppressed} + capped ${ledger.capped} + not-applicable ${ledger.notApplicable} + UNACCOUNTED ${ledger.unaccounted}`,
+    `  = delivered_from_produced ${ledger.deliveredFromProduced} + deduped ${ledger.deduped} + suppressed ${ledger.suppressed} + capped ${ledger.capped} + not-applicable ${ledger.notApplicable} + within-budget ${ledger.withinBudget} + UNACCOUNTED ${ledger.unaccounted}`,
     `  delivered  ${ledger.delivered} = delivered_from_produced ${ledger.deliveredFromProduced} + synthesized ${ledger.synthesized}`,
   ];
   const lost = ledger.rows.filter((r) => r.disposition === "unaccounted");

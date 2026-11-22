@@ -49,7 +49,7 @@ import { esc, NOT_ASSESSED_CWE_LABEL } from "../report-template/sections.mjs";
 import { SARIF_NOT_ASSESSED_TAG } from "./sarif.js";
 import { findingIdAttribute } from "../report-template/navigation.mjs";
 import type { Finding, FindingsDocument } from "./findings.js";
-import { assessmentFor, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
+import { assessmentFor, ledgerWithinBudget, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 
 interface FidelityBreach {
   id: string;
@@ -133,7 +133,7 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
   if (doc.conservation) {
     const accounting = /<section class="conservation">[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
     const ledger = doc.conservation;
-    const summary = `Produced ${ledger.produced} = delivered ${ledger.deliveredFromProduced} + deduplicated ${ledger.deduped} + suppressed ${ledger.suppressed} + capped ${ledger.capped} + not applicable ${ledger.notApplicable}`;
+    const summary = `Produced ${ledger.produced} = delivered ${ledger.deliveredFromProduced} + deduplicated ${ledger.deduped} + suppressed ${ledger.suppressed} + capped ${ledger.capped} + not applicable ${ledger.notApplicable} + within budget ${ledgerWithinBudget(ledger)}`;
     if (!accounting.includes(summary) || ledger.rows.some((row) => !rendered(accounting, row.reason))) breaches.push({ id: "raw-occurrences", kind: "reason-dropped", detail: "Raw occurrence accounting or a non-delivery reason did not reach the report." });
   }
   /** The part of the report the report itself attributes to this finding. Empty ⇒ it rendered no row. */
