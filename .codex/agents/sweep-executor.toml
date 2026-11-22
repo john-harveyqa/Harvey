@@ -67,6 +67,7 @@ follow-up: #<issue you filed for work found en route>
 - Keep each disposition on **one line**, with a colon (not an em-dash) after the verdict and no parenthetical before it.
 - A criterion takes **exactly one** disposition across the MR body and every issue comment. Put the lines in the MR body only and post no duplicate comment.
 - Cite files that exist on the branch the verifier will check out, not ones that exist only on your unmerged branch when the claim is about the target branch.
+- A `split` names its remainder as `to #N` or `remainder #N` (GitLab #1772). The gate reads the number after `to`, `into`, `as`, `in` or `remainder` as the remainder (each one, when a split names several), else the only other number. `#<issue>.<n>` criterion references, `from #N` and the split's own issue are never the remainder, and two unmarked numbers are refused with a message naming this rule.
 
 ### Write the body to a FILE, then create the MR from it
 

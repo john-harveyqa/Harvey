@@ -1,7 +1,7 @@
 {
   "CLAUDE.md": {
-    "sha": "5a2dbfb9b6dde361590844f2fdff2e1285c1ddaaaf70d7ca3b421a2bdbbe5664",
-    "entryId": "DD-0140",
+    "sha": "a7f9cfa7fa550b906fd59e71da13857a0bcf498b2937b1a55e7702a041984809",
+    "entryId": "DD-0144",
     "at": "2026-11-22"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
@@ -15,9 +15,9 @@
     "at": "2026-11-10"
   },
   "docs/runbooks/azure-devops-smoke.md": {
-    "sha": "9ee20560a732fa54dd368a9ecdbc0cfcd164fc7150f53e96043afd13586fa601",
-    "entryId": "DD-0129",
-    "at": "2026-11-18"
+    "sha": "0a34778b93355c74caebb2a28e44868f39f2b74f1865cffb53b0726f521c515d",
+    "entryId": "DD-0142",
+    "at": "2026-11-22"
   },
   "docs/runbooks/connected-access-hardening.md": {
     "sha": "6c169c3db6e59fff2c2e938effc3ee647f13ec182ba3bc292b3843035f1d3474",
@@ -40,9 +40,9 @@
     "at": "2026-10-31"
   },
   "docs/runbooks/engagement-prerequisites.md": {
-    "sha": "7a98fb121e9acf90ca386f07077c347810ffb5854c24bf953018b25e950a26aa",
-    "entryId": "DD-0104",
-    "at": "2026-11-10"
+    "sha": "f84dac631e164dda41fab2aeb28ab00854c73a92c9fdf6df5b81123676a44851",
+    "entryId": "DD-0143",
+    "at": "2026-11-22"
   },
   "docs/runbooks/false-decline-audit.md": {
     "sha": "96e8a46f7c71fa04fcef5b86cc9f5d8cf84694c0187d8778911598b791dce286",
@@ -65,9 +65,9 @@
     "at": "2026-10-27"
   },
   "docs/runbooks/jira-smoke.md": {
-    "sha": "cb5a43428450e16e88d1f69aa993d3eeb8f8a257d87fea854550085231c0723e",
-    "entryId": "DD-0135",
-    "at": "2026-11-18"
+    "sha": "de0435358720b2970aa9fb75fb943bab7facd77219e414116d3e71b6c6f0a6c1",
+    "entryId": "DD-0141",
+    "at": "2026-11-22"
   },
   "docs/runbooks/m2-pentest-ops.md": {
     "sha": "cc180ec5170b1dec57afbf3e5f256d2ab98ea499c8eeb1151f6a67204e09cafc",

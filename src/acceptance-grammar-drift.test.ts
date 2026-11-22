@@ -58,6 +58,7 @@ const RULES: ReadonlyArray<{ rule: string; pattern: RegExp }> = [
   { rule: "refs #N, never a closing keyword", pattern: /refs #n/ },
   { rule: "follow-up lines are written as `follow-up: #N`", pattern: /follow-up: #<issue/ },
   { rule: "Gate 2 lives in src/acceptance-conservation.ts", pattern: /src\/acceptance-conservation\.ts/ },
+  { rule: "a split names its remainder as `to #N` or `remainder #N`", pattern: /to #n or remainder #n \(gitlab #1772\)/ },
   { rule: "pnpm validate-acceptance is not run", pattern: /do not run (?:it|pnpm validate-acceptance)/ },
 ];
 

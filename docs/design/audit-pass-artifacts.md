@@ -119,8 +119,8 @@ Every `dynamic-validate` outcome that writes no pass, on both the Supabase and t
 writes `<artifacts-dir>/M2.not-assessed.json` instead (`recordM2NotAssessed`,
 `src/dynamic-validate.ts`). It holds the target, a timestamp, the measured reason with the
 cross-tenant BOLA NOT ASSESSED statement, a provenance tag and a falsifier. run-audit's M2 probe
-reads it through `findFreshNotAssessed` only when no fresh pass exists, holds it to the same
-target and freshness rules as a pass, and returns its reason as M2's NotAssessed row. M2's `ran`
+reads it through `findFreshNotAssessed`, holds it to the same
+target and freshness rules as a pass, and returns its reason as M2's NotAssessed row unless a fresh pass at least as new exists. M2's `ran`
 derivation is unchanged: the record never makes M2 assessed, and a later fresh pass outranks it.
 
 When a fresh `M2.pass.json` and a fresh `M2.not-assessed.json` both exist in one artifacts directory, run-audit delivers the record with the strictly newer `generatedAt`. If the not-assessed record is newer, the M2 row is not-assessed and names both timestamps, so the earlier pass is disclosed as not used rather than dropped. On equal timestamps the pass wins.

@@ -63,6 +63,8 @@ artifact:
 ← {"ref":null,"event":"system","payload":{"message":"Unable to subscribe to changes with given parameters. …","status":"error","extension":"postgres_changes",…}}
 ```
 
+GitLab #1580 (MEASURED 2026-11-21, local stack, Supabase CLI 2.102.0): on a fresh stack the `system` "Subscribed to PostgreSQL" frame arrived 1,418 ms after the status-ok `phx_reply`, and a row change made in that window was never delivered. The transport therefore resolves `open()` on that system frame (or after `subscribeTimeoutMs`), not on the join reply.
+
 ## Both acceptance verdicts, live
 
 Same stack, same probe binary (`pentest.ts --mode=realtime --allow-destructive`), one table, two RLS

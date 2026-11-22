@@ -36,7 +36,7 @@ Modules: M1.
 
 Metadata: whether an executable `psql` is on the operator machine's PATH; the client version; never a connection string.
 
-Access: a PostgreSQL client installed on the operator machine that runs `scan --supabase local`; it connects only to the local stack.
+Access: a PostgreSQL client installed on the operator machine that runs `scan --supabase local`; it connects only to the local stack. It opens that connection read-only (as `supabase_read_only_user` by default, else `postgres`) and refuses to run when the database does not confirm `default_transaction_read_only=on`, for example through a pooler that drops startup parameters (GitLab #1798).
 
 Limit: Without an executable `psql` the Supabase Advisor (Splinter) pass does not run; the scan prints a PREFLIGHT warning on stderr before starting and the deliverable carries SB-SPLINTER-FAIL-00, which discloses that the pass did not run and is not evidence that it found nothing.
 
