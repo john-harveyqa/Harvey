@@ -19,7 +19,7 @@
 // with its rows, or a raw file that does not match its recorded digest each yield the M7CAP-00
 // disclosure with the reason, and no verdict.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { CAPACITY_EVIDENCE_SCHEMA, capacityBudgetDirection, type CapacityNotAssessedRecord, type CapacityVerdict, type CapacityVerdictRow } from "./capacity-artifact.js";
 import { CapacityAdmissionError, CapacityContractError, admitCapacityContract, parseCapacityContract } from "./capacity-contract.js";
@@ -183,16 +183,36 @@ export function parseCapacityEvidence(value: unknown): CapacityEvidenceDocument 
   };
 }
 
+// Bounded before it is read: a raw file linked to a device (/dev/zero) or a FIFO is refused rather
+// than read until memory runs out or a writer appears. O_NONBLOCK keeps the open of a FIFO from waiting.
 function readBounded(path: string, name: string): Buffer {
-  let bytes: Buffer;
+  let fd: number;
   try {
-    bytes = readFileSync(path);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch (error) {
     const code = (error as { code?: unknown } | null)?.code;
     return reject(`${name} could not be read from the evidence directory (${typeof code === "string" ? code : "read failed"})`);
   }
-  if (bytes.length > MAX_ARTIFACT_BYTES) return reject(`${name} is ${bytes.length} bytes, above the ${MAX_ARTIFACT_BYTES}-byte limit of this reader`);
-  return bytes;
+  try {
+    if (!fstatSync(fd).isFile()) return reject(`${name} is not a regular file`);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const chunk = Buffer.alloc(Math.min(1024 * 1024, MAX_ARTIFACT_BYTES + 1 - total));
+      const read = readSync(fd, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      chunks.push(chunk.subarray(0, read));
+      total += read;
+      if (total > MAX_ARTIFACT_BYTES) return reject(`${name} is more than ${MAX_ARTIFACT_BYTES} bytes, the limit of this reader`);
+    }
+    return Buffer.concat(chunks, total);
+  } catch (error) {
+    if (error instanceof CapacityEvidenceRejected) throw error;
+    const code = (error as { code?: unknown } | null)?.code;
+    return reject(`${name} could not be read from the evidence directory (${typeof code === "string" ? code : "read failed"})`);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**

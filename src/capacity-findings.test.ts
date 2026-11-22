@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -118,6 +118,19 @@ describe("the capacity evidence reader accepts one schema version and refuses th
     writeFileSync(join(cut, "evidence.json"), readFileSync(join(cut, "evidence.json"), "utf8").slice(0, 400));
     expect(rejection(() => readCapacityEvidenceDirectory(cut))).toMatch(/not valid JSON/);
     expect(rejection(() => readCapacityEvidenceDirectory(join(cut, "no-such-directory")))).toMatch(/evidence\.json could not be read/);
+  });
+
+  // A raw file linked to a device was read whole before its size was checked, until memory ran out.
+  it("refuses a raw file that is not a regular file before reading it", () => {
+    const device = copyOfAccepted();
+    rmSync(join(device, "samples.json"));
+    symlinkSync("/dev/zero", join(device, "samples.json"));
+    expect(rejection(() => readCapacityEvidenceDirectory(device))).toBe("samples.json is not a regular file");
+
+    const directory = copyOfAccepted();
+    rmSync(join(directory, "pool.json"));
+    mkdirSync(join(directory, "pool.json"));
+    expect(rejection(() => readCapacityEvidenceDirectory(directory))).toBe("pool.json is not a regular file");
   });
 
   it("refuses counts that disagree with the rows, an empty table, and a verdict without its numbers", () => {

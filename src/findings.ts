@@ -337,8 +337,10 @@ export const SNIPPET_LINE_LIMIT = 9;
 // `within-budget` (GitLab #1151, operator ruling 2026-11-21): a measurement compared with a budget
 // the engagement states and found inside it. It is a result, not a finding, so it is listed on the
 // row that carries it rather than raised; it is neither a duplicate nor a suppression, and the
-// client report says so by name. Only a producer in WITHIN_BUDGET_PRODUCERS may declare it, on a
-// finding that carries that producer's intake receipt, so no other probe can file a drop under it.
+// client report says so by name. Only a finding whose intake receipt names a producer in
+// WITHIN_BUDGET_PRODUCERS may declare it. The receipt is the finding's own string, so this stops a
+// probe that files a drop here by mistake, not one that names that producer on purpose; such a row
+// is still listed by name in the report's raw occurrence accounting, as a suppressed one is.
 export interface AbsorbedResult {
   ruleId: string;
   location: string;
