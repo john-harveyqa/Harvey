@@ -196,14 +196,14 @@ describe("lighthouse provenance (#274)", () => {
     expect(redactUrl(base, "")).not.toContain("SECRET");
   });
 
-  // GitLab #1652, operator ruling 2026-10-31 (option 1, keep it fail-safe): text alone cannot tell a password typed
-  // unencoded after a numeric port from a credential-free base whose path holds an @, so as a --url BASE both are read
+  // GitLab #1652, operator ruling 2026-10-31 (option 1, keep it fail-safe): the text alone does not tell a password
+  // typed unencoded after a numeric port apart from a credential-free base whose path holds an @, so as a --url BASE both are read
   // as a spilled password, and both reach every output redacted. Quoted in free text, and given as a route instead,
   // the credential-free one is kept whole.
   it.each([
     ["password after a numeric port", "http://u:12/SECRET@h.example", "http://u:12/[REDACTED]@h.example/slow"],
     ["credential-free base with an @ in its path", "http://localhost:3000/users/@alice", "http://localhost:3000/[REDACTED]@alice/slow"],
-  ])("a --url base the text cannot tell apart is redacted: %s", (_name, base, expected) => {
+  ])("a --url base whose text reads both ways is redacted: %s", (_name, base, expected) => {
     expect(redactUrl(base, "/slow")).toBe(expected);
     expect(spilledBaseSecrets(base).length).toBeGreaterThan(0);
   });
