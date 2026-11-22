@@ -47,6 +47,18 @@ const COMMAND_CASES: [string, string, boolean][] = [
   ["compose command list", 'services:\n  web:\n    command: ["next", "dev"]\n', true],
   ["compose next start twin", 'services:\n  web:\n    command: ["next", "start"]\n', false],
   ["next and dev on different lines", "FROM node:24.22.1-slim\nCMD npx next\ndev -p 3000\n", false],
+  [
+    "multi-stage Dockerfile: dev stage runs next dev, final stage runs next start (295-R1-1)",
+    'FROM node:24.22.1-slim AS deps\nRUN npm ci\nFROM deps AS dev\nCMD ["npx", "next", "dev"]\nFROM deps AS build\nRUN npx next build\nFROM node:24.22.1-slim AS prod\nCOPY --from=build /app /app\nCMD ["npx", "next", "start"]\n',
+    false,
+  ],
+  [
+    "multi-stage Dockerfile: final stage runs next dev",
+    'FROM node:24.22.1-slim AS build\nRUN npx next build\nFROM node:24.22.1-slim AS prod\nCOPY --from=build /app /app\nCMD ["npx", "next", "dev"]\n',
+    true,
+  ],
+  ["Dockerfile: a later CMD overrides an earlier next dev CMD", 'FROM node:24.22.1-slim\nCMD ["npx", "next", "dev"]\nCMD ["npx", "next", "start"]\n', false],
+  ["Dockerfile: next dev ENTRYPOINT in the final stage, a CMD in between does not hide it", 'FROM node:24.22.1-slim\nENTRYPOINT ["npx", "next", "dev"]\nCMD ["-p", "3000"]\n', true],
 ];
 
 describe("harvey-next-dev-production-command regex (GitLab #1889)", () => {
@@ -70,6 +82,8 @@ describe.runIf(LIVE)("the Next.js dev-server rules through the real Semgrep bina
     "dockerfile/Dockerfile": COMMAND_CASES[0]![1],
     "dockerfile-twin/Dockerfile": COMMAND_CASES[3]![1],
     "dockerfile-dev/Dockerfile.dev": COMMAND_CASES[0]![1],
+    "dockerfile-multistage-safe/Dockerfile": COMMAND_CASES.find(([n]) => n.startsWith("multi-stage Dockerfile: dev stage"))![1],
+    "dockerfile-multistage-final-dev/Dockerfile": COMMAND_CASES.find(([n]) => n === "multi-stage Dockerfile: final stage runs next dev")![1],
     "procfile/Procfile": COMMAND_CASES[5]![1],
     "package-json/package.json": COMMAND_CASES[7]![1],
     "package-json-dev-only/package.json": COMMAND_CASES[9]![1],
@@ -82,6 +96,7 @@ describe.runIf(LIVE)("the Next.js dev-server rules through the real Semgrep bina
     "pm2/npx",
     "pm2/script-string",
     "dockerfile/",
+    "dockerfile-multistage-final-dev/",
     "procfile/",
     "package-json/",
     "compose/",
