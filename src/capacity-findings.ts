@@ -296,7 +296,8 @@ export interface CapacityConversionCounts {
  *   an over-budget row is a finding of its own (M7CAP-nn);
  *   not-assessed rows and records that give the same reason share one disclosure (M7CAP-NA-nn),
  *     which lists each of them with what was observed, the provenance and what would change it;
- *   a within-budget row is listed on the scope row (M7CAP-SCOPE-00) and declared there.
+ *   a within-budget row is listed on the scope row (M7CAP-SCOPE-00) and declared there with the
+ *     `within-budget` disposition, which the report's raw occurrence accounting names as such.
  */
 export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evidenceSha256: string): { readonly findings: Finding[]; readonly counts: CapacityConversionCounts } {
   const received = document.verdicts.length + document.notAssessed.length;
@@ -392,7 +393,7 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
     safety: 5,
     intake: intake(false),
     ...(within.length > 0
-      ? { absorbed: within.map((row): AbsorbedResult => ({ ruleId: row.metric, location: clean(row.subject), disposition: "suppressed", reason: `Within the contract's budget: ${measured(row)}. Listed on ${CAPACITY_SCOPE_ID}, not raised as a finding.`, by: CONVERTER })) }
+      ? { absorbed: within.map((row): AbsorbedResult => ({ ruleId: row.metric, location: clean(row.subject), disposition: "within-budget", reason: `Within the contract's budget: ${measured(row)}. Listed on ${CAPACITY_SCOPE_ID}, not raised as a finding.`, by: CONVERTER })) }
       : {}),
   };
 

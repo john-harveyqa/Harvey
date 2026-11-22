@@ -214,6 +214,20 @@ describe("conservation ledger — probe-internal drops declared on an emitted fi
     expect([ledger.ok, ledger.suppressed, ledger.deduped]).toEqual([true, 1, 0]);
   });
 
+  // GitLab #1151: within-budget is its own column, and only a budget-measuring producer may fill it.
+  it("routes a within-budget measurement to its own column only under a budget-measuring intake", () => {
+    const receipt = (producer: string) => ({ producer, batch: "e1", received: 1, fromResult: false });
+    const measured = { ...absorbing({ disposition: "within-budget" }), intake: receipt("capacity-evidence") };
+    const ledger = conservationLedger([measured], [measured]);
+    expect([ledger.ok, ledger.withinBudget, ledger.suppressed, ledger.deduped]).toEqual([true, 1, 0, 0]);
+    expect(ledger.produced).toBe(ledger.deliveredFromProduced + ledger.withinBudget);
+    expect(formatLedger(ledger)).toContain("+ within-budget 1 +");
+    for (const borrowed of [absorbing({ disposition: "within-budget" }), { ...measured, intake: receipt("semgrep probe") }]) {
+      const refused = conservationLedger([borrowed], [borrowed]);
+      expect([refused.ok, refused.withinBudget, refused.unaccounted]).toEqual([false, 0, 1]);
+    }
+  });
+
   // SEED: a declaration with no reason (or no owner) is as silent as no declaration at all.
   it.each([["reason", { reason: " " }], ["owner", { by: "" }]] as const)("FAILS on a probe-internal drop declared with no %s", (_what, over) => {
     const kept = absorbing(over);

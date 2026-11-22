@@ -333,13 +333,26 @@ export const SNIPPET_LINE_LIMIT = 9;
 // that names it) so the conservation ledger (src/conservation-ledger.ts) counts it as produced and
 // deduped or suppressed rather than never seeing it. `reason` is client-legible and names what was
 // dropped and why; the ledger supplies the absorbing finding's id and location.
+//
+// `within-budget` (GitLab #1151, operator ruling 2026-11-21): a measurement compared with a budget
+// the engagement states and found inside it. It is a result, not a finding, so it is listed on the
+// row that carries it rather than raised; it is neither a duplicate nor a suppression, and the
+// client report says so by name. Only a producer in WITHIN_BUDGET_PRODUCERS may declare it, on a
+// finding that carries that producer's intake receipt, so no other probe can file a drop under it.
 export interface AbsorbedResult {
   ruleId: string;
   location: string;
-  disposition: "deduped" | "suppressed";
+  disposition: "deduped" | "suppressed" | "within-budget";
   reason: string;
   by: string;
 }
+
+/** The intake producers whose measurements are compared with an engagement-stated budget. */
+export const WITHIN_BUDGET_PRODUCERS: readonly string[] = ["capacity-evidence"];
+
+/** Whether `finding` may declare an absorbed result `within-budget`: its intake receipt names a budget-measuring producer. */
+export const mayDeclareWithinBudget = (finding: { intake?: { producer?: unknown } }): boolean =>
+  typeof finding.intake?.producer === "string" && WITHIN_BUDGET_PRODUCERS.includes(finding.intake.producer);
 
 // GitLab #1551: how many results a probe TOOK IN, stamped on every finding that is one of those
 // results (`fromResult`) and on every row that only absorbs them (SEM-SUPPRESS-00). The conservation
@@ -1185,9 +1198,11 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     }
     // GitLab #1551: a probe-internal drop is only accounted for if it says what was dropped and why.
     if (f.absorbed !== undefined && (!Array.isArray(f.absorbed) || f.absorbed.some((a: unknown) => !isRecord(a)
-      || typeof a.ruleId !== "string" || typeof a.location !== "string" || (a.disposition !== "deduped" && a.disposition !== "suppressed")
+      || typeof a.ruleId !== "string" || typeof a.location !== "string" || (a.disposition !== "deduped" && a.disposition !== "suppressed" && a.disposition !== "within-budget")
       || typeof a.reason !== "string" || !a.reason.trim() || typeof a.by !== "string" || !a.by.trim()))) {
-      errors.push(`${at}.absorbed: expected an array of { ruleId, location, disposition: deduped/suppressed, reason, by } with a non-empty reason and by`);
+      errors.push(`${at}.absorbed: expected an array of { ruleId, location, disposition: deduped/suppressed/within-budget, reason, by } with a non-empty reason and by`);
+    } else if (Array.isArray(f.absorbed) && (f.absorbed as AbsorbedResult[]).some((a) => a.disposition === "within-budget") && !mayDeclareWithinBudget({ intake: isRecord(f.intake) ? f.intake : undefined })) {
+      errors.push(`${at}.absorbed: a within-budget result may be declared only on a finding whose intake receipt names a budget-measuring producer (${WITHIN_BUDGET_PRODUCERS.join(", ")})`);
     }
     if (f.intake !== undefined && (!isRecord(f.intake) || typeof f.intake.producer !== "string" || !f.intake.producer.trim()
       || typeof f.intake.batch !== "string" || !f.intake.batch.trim() || !Number.isSafeInteger(f.intake.received) || (f.intake.received as number) < 1

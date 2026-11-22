@@ -116,8 +116,12 @@ describe("capacity budget verdicts reach the rendered report through the M7 row 
     expect(scope).toContain("GET /orders (measure): database queries per request, observed 2 against the contract's 3");
     // The metrics the contract gave no number for are not folded into the clean result.
     expect(delivered.html).toContain("Not assessed, which is not a result within budget: The contract states no budget for this metric.");
-    expect(delivered.document.conservation).toMatchObject({ ok: true, unaccounted: 0, suppressed: 14 });
-    expect(delivered.html).toContain("Within the contract's budget: observed 2 against the contract's 3");
+    expect(delivered.document.conservation).toMatchObject({ ok: true, unaccounted: 0, suppressed: 0, withinBudget: 14 });
+    // The report's accounting names the within-budget column and labels each such row with it.
+    const accounting = /<section class="conservation">[\s\S]*?<\/section>/.exec(delivered.html)?.[0] ?? "";
+    expect(accounting).toContain("+ suppressed 0 + capped 0 + not applicable 0 + within budget 14.");
+    expect(accounting).toMatch(/<b>queries\.maxPerRequest@GET \/orders \(measure\)<\/b> — within-budget \(1\): Within the contract's budget: observed 2 against the contract's 3/);
+    expect(accounting).not.toMatch(/— suppressed \(1\): Within the contract's budget/);
   });
 
   it("missing observability: an observer that answers 404 is a stated gap with its provenance, not a pass", async () => {

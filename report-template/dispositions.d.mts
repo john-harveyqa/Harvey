@@ -9,3 +9,4 @@ export declare function prepareFindings(findings: Finding[]): (Finding & { asses
 export declare function populationSummary(findings: Finding[]): { total: number; counts: Record<FindingDisposition, number> };
 export declare function baselineIntegrityErrors(baseline: unknown, findings: Finding[]): string[];
 export declare function conservationIntegrityErrors(ledger: unknown, findings: Finding[]): string[];
+export declare function ledgerWithinBudget(ledger: { withinBudget?: number }): number;

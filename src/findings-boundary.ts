@@ -46,7 +46,7 @@ const ALL = Object.keys(BOUNDARY_CONSUMERS) as BoundaryConsumer[];
 const row = (field: string, cls: BoundaryClass, admission: string, consumers: readonly BoundaryConsumer[] = ALL): BoundaryRow => ({ field, class: cls, admission, consumers });
 
 export const FINDING_BOUNDARY: readonly BoundaryRow[] = [
-  row("absorbed", "structured", "AbsorbedResult[] with a deduped/suppressed disposition and a non-empty reason and by (GitLab #1551)"),
+  row("absorbed", "structured", "AbsorbedResult[] with a deduped/suppressed/within-budget disposition and a non-empty reason and by (GitLab #1551); within-budget only on a finding whose intake producer is in WITHIN_BUDGET_PRODUCERS (GitLab #1151)"),
   row("intake", "structured", "ProbeIntake with a non-empty producer and batch, a positive received count and a boolean fromResult (GitLab #1551)"),
   row("assessment", "structured", "assessmentErrors"),
   row("baselineReason", "open", "string"),

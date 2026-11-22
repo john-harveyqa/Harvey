@@ -24,7 +24,7 @@ import { loadTs } from "./load-ts.mjs";
 import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
 import { builtBundleSection, draftTermsBadge, esc, footerLabel, journeyCoverageSection, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileJourneyCoverageHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationPill, testQualityBlock } from "./sections.mjs";
-import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, populationSummary, prepareFindings } from "./dispositions.mjs";
+import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, ledgerWithinBudget, populationSummary, prepareFindings } from "./dispositions.mjs";
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
 
@@ -362,7 +362,7 @@ function resolvedSection(resolved) {
 function conservationSection(ledger) {
   if (!ledger) return "<div>Raw producer capture counts were not supplied. The population above counts the observations supplied to this report.</div>";
   return `<section class="conservation"><h2>Raw occurrence accounting</h2>
-    <div>Produced ${ledger.produced} = delivered ${ledger.deliveredFromProduced} + deduplicated ${ledger.deduped} + suppressed ${ledger.suppressed} + capped ${ledger.capped} + not applicable ${ledger.notApplicable}. Synthesized disclosures: ${ledger.synthesized}.</div>
+    <div>Produced ${ledger.produced} = delivered ${ledger.deliveredFromProduced} + deduplicated ${ledger.deduped} + suppressed ${ledger.suppressed} + capped ${ledger.capped} + not applicable ${ledger.notApplicable} + within budget ${ledgerWithinBudget(ledger)}. Synthesized disclosures: ${ledger.synthesized}.</div>
     ${ledger.rows.map((row) => `<div class="accounted-occurrence"><b>${esc(row.id)}</b> — ${esc(row.disposition)} (${row.count ?? 1}): ${esc(row.reason || "Unaccounted occurrence — delivery is incomplete")}${row.contentKey ? ` <code>${esc(row.contentKey)}</code>` : ""}</div>`).join("")}
   </section>`;
 }

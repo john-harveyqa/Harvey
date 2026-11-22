@@ -171,7 +171,9 @@ describe("every verdict row and not-assessed record has exactly one place in the
     expect(scope.evidence).toContain("Over budget: 1 (M7CAP-01). Within budget: 11 — GET /fast (measure): p95 response time, observed 19 ms against the contract's 2000 ms (contract.evidence.budgets[0].latencyMs.p95)");
     expect(scope.evidence).toContain("Not assessed: 8 measurement(s) and 2 collector record(s) (M7CAP-NA-01, M7CAP-NA-02, M7CAP-NA-03, M7CAP-NA-04).");
     expect(scope.absorbed).toHaveLength(11);
-    expect(scope.absorbed!.every((entry) => entry.disposition === "suppressed" && entry.reason.startsWith("Within the contract's budget: observed "))).toBe(true);
+    // Operator ruling 2026-11-21: a within-budget measurement is named as such in the report's
+    // accounting, never borrowed into "suppressed", which reads to a client as something withheld.
+    expect(scope.absorbed!.every((entry) => entry.disposition === "within-budget" && entry.reason.startsWith("Within the contract's budget: observed "))).toBe(true);
   });
 
   it("is a set of findings the report schema admits, and the conservation ledger balances on it", () => {
@@ -181,8 +183,8 @@ describe("every verdict row and not-assessed record has exactly one place in the
     expect(findings.every((finding) => finding.intake?.batch === evidenceSha256 && finding.intake.received === 22)).toBe(true);
     const ledger = conservationLedger(findings, findings);
     // 22 rows and records, plus the scope row, which is the converter's own and carries none of them.
-    expect(ledger).toMatchObject({ ok: true, produced: 23, deliveredFromProduced: 6, deduped: 6, suppressed: 11, unaccounted: 0 });
-    expect(ledger.rows.find((row) => row.id === "latency.p95Ms@GET /fast (measure)")?.reason).toMatch(/^Within the contract's budget: observed 19 ms against the contract's 2000 ms/);
+    expect(ledger).toMatchObject({ ok: true, produced: 23, deliveredFromProduced: 6, deduped: 6, suppressed: 0, withinBudget: 11, unaccounted: 0 });
+    expect(ledger.rows.find((row) => row.id === "latency.p95Ms@GET /fast (measure)")).toMatchObject({ disposition: "within-budget", reason: expect.stringMatching(/^Within the contract's budget: observed 19 ms against the contract's 2000 ms/) });
   });
 
   // The dropped-row controls. Each removes one thing after conversion, the way a faulty assembler
@@ -194,6 +196,15 @@ describe("every verdict row and not-assessed record has exactly one place in the
     const declaration = conservationLedger(lostDeclaration, lostDeclaration);
     expect(declaration).toMatchObject({ ok: false, unaccounted: 1 });
     expect(declaration.rows.find((row) => row.disposition === "unaccounted")?.id).toMatch(/^capacity-evidence intake [0-9a-f]{64}: 1 of 22 result\(s\) neither emitted nor declared$/);
+
+    // A within-budget declaration moved to a row with no capacity intake receipt is not a
+    // measurement anyone recounts, so neither the schema nor the ledger takes it.
+    const moved = findings.map((finding, index) => (index === scope ? { ...finding, intake: { ...finding.intake!, producer: "semgrep" } } : finding));
+    expect(validateFindings({ meta: {}, findings: moved }).errors).toContainEqual(expect.stringMatching(/absorbed: a within-budget result may be declared only on a finding whose intake receipt names a budget-measuring producer \(capacity-evidence\)/));
+    const movedLedger = conservationLedger(moved, moved);
+    expect(movedLedger).toMatchObject({ ok: false, withinBudget: 0 });
+    // Each of the 11 declarations is LOST by name (the receipt split across two producers fails too).
+    expect(movedLedger.rows.filter((row) => row.disposition === "unaccounted" && row.id.includes("@"))).toHaveLength(11);
 
     const withoutOver = findings.filter((finding) => finding.id !== "M7CAP-01");
     expect(conservationLedger(findings, withoutOver)).toMatchObject({ ok: false, unaccounted: 1 });
