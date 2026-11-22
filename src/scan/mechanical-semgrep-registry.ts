@@ -21,6 +21,7 @@ import {
   crossFileGuardListUnreadFinding,
   runCrossFileGuardListPass,
   runCrossFilePathBuilderPass,
+  runNextDevDockerfilePass,
   runViteConfigExplicitPass,
   withExplicitPassResults,
   partitionGuardTokenSuppressed,
@@ -81,6 +82,7 @@ export const SEMGREP_ENGINES: readonly SemgrepEngineDefinition[] = Object.freeze
     { file: "src/scan/semgrep.ts", exportName: "runSemgrep" },
     { file: "src/scan/semgrep.ts", exportName: "runSemgrepPartitioned" },
     { file: "src/scan/semgrep.ts", exportName: "runViteConfigExplicitPass" },
+    { file: "src/scan/semgrep.ts", exportName: "runNextDevDockerfilePass" },
     { file: "src/scan/semgrep.ts", exportName: "runCrossFileGuardListPass" },
     { file: "src/scan/semgrep.ts", exportName: "runCrossFilePathBuilderPass" },
     { file: "src/scan/semgrep.ts", exportName: "crossFileGuardListUnreadFinding" },
@@ -176,6 +178,8 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       const viteExplicit = runViteConfigExplicitPass(scanDir);
       // GitLab #1678: a guard list one file exports and another widens is not fixed, which no one-file run can see.
       const crossFileGuardLists = runCrossFileGuardListPass(scanDir);
+      // GitLab #1889: the Dockerfile spelling of harvey-next-dev-production-command is decided by build stage, in code.
+      const nextDevDockerfiles = runNextDevDockerfilePass(scanDir, context.paths, (path) => context.readAdmittedText(path));
       // GitLab #1708: the snippet and taint trace are read from the target once per distinct result, so the
       // verify-mode second pass does not re-run Semgrep for the same matches.
       const annotated = new Map<string, ReturnType<typeof annotateSemgrepResults>[number]>();
@@ -197,7 +201,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       // module imports the file; the shared import graph decides, built only when such a row asks.
       const shippingGraph = { scanDir, sources: context.envSourceFiles, importGraph: () => context.importGraph };
       const findingsFor = (rawDirectoryScan: typeof semgrep.result): Finding[] => {
-        const merged = withExplicitPassResults(withExplicitPassResults(rawDirectoryScan, viteExplicit), crossFileGuardLists);
+        const merged = withExplicitPassResults(withExplicitPassResults(withExplicitPassResults(rawDirectoryScan, viteExplicit), crossFileGuardLists), nextDevDockerfiles);
         const raw = withExplicitPassResults(merged, pathBuilderPass(merged));
         // runSemgrep/runSemgrepPartitioned already crossed the strict raw binary boundary and
         // intentionally removed raw timeout telemetry. Treat their returned value as canonical;

@@ -3304,12 +3304,16 @@ describe("a changed pinned special-case registry rule is excluded and disclosed,
     return rules.find((rule) => rule.id === SPECIAL)!;
   };
 
-  async function scanWith(special: Record<string, unknown>) {
+  async function scanWith(special: Record<string, unknown>, files: Record<string, string> = {}) {
     const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-pinned-exclusion-"));
     const target = join(dir, "target");
     const cache = join(dir, "cache");
     mkdirSync(target);
     writeFileSync(join(target, "a.ts"), "export const client = createClient(url, process.env.SUPABASE_SERVICE_ROLE_KEY);\n");
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(target, path)), { recursive: true });
+      writeFileSync(join(target, path), text);
+    }
     // A valid six-pack snapshot: the special rule is duplicated in p/typescript and p/owasp-top-ten
     // exactly as upstream ships it, beside one ordinary rule per pack.
     const registry = CACHE_REGISTRY_PACKS.map((pack, index) => {
@@ -3433,5 +3437,17 @@ describe("a changed pinned special-case registry rule is excluded and disclosed,
     expect(run.findings.filter((finding) => finding.id === "SEM-00" || finding.id === "SEM-PIN-00")).toEqual([]);
     expect(ran).toContain(SPECIAL);
     expect(run.executionPlan?.families.find((family) => family.id === "registry-singleton-direct-response-write")).toMatchObject({ status: "succeeded", semanticObjectSha256: ADMITTED[0] });
+  });
+
+  // GitLab #1889 (MR !295, 295-R2-1, 295-R2-2): the Dockerfile half of harvey-next-dev-production-command is
+  // decided in code, not by Semgrep, so this full-engine scaffold (Semgrep faked to report nothing) is where its
+  // result is shown to reach the phase's findings, as the rule's own review-tier Medium row, final stage only.
+  it("reports a Dockerfile whose final stage runs next dev through the Semgrep engine, and not one whose dev stage does", async () => {
+    const { run } = await scanWith(pinnedObject(), {
+      "web/Dockerfile": 'FROM node:20\nCMD ["npx", "next", "dev"]\nHEALTHCHECK --interval=5s \\\n  CMD curl -f localhost\n',
+      "api/Dockerfile": 'FROM node:20 AS dev\nCMD ["npx", "next", "dev"]\nFROM node:20\nCMD ["npx", "next", "start"]\n',
+    });
+    const rows = run.findings.filter((finding) => finding.taxonomy === "src.scan.rules.semgrep.harvey-next-dev-production-command");
+    expect(rows.map((finding) => [finding.location.split("/").slice(-2).join("/"), finding.severity, finding.precisionTier])).toEqual([["web/Dockerfile:2", "Medium", "review"]]);
   });
 });
