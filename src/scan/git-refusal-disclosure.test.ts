@@ -41,7 +41,7 @@ async function scanAndRender(refuse: boolean): Promise<{ ids: string[]; reason: 
   let findings;
   try {
     findings = runRegisteredSecretsEngines({
-      scanDir: scope.scanDir, originalDir: dir, scopeGitRefusal: scope.gitRefusal, skipBundleScan: true,
+      originalDir: dir, scopeGitRefusal: scope.gitRefusal, skipBundleScan: true,
       secretCandidateIdentity: "git-refusal-test", unitsExamined: context.paths.length, context,
     }).findings;
   } finally { scope.cleanup(); }

@@ -43,7 +43,6 @@ import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-iden
 import { assertSemgrepRegistryExecution, bindSemgrepRegistryInput, materializeSemgrepRegistryExecution, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
 
 interface SemgrepInput {
-  scanDir: string;
   context: MechanicalScanContext;
   phaseCache?: MechanicalPhaseCacheOptions;
   semgrepRegistry?: ValidatedSemgrepRegistryInput;
@@ -154,7 +153,8 @@ export function assertSemgrepMonolithicParity(
   throw new Error(`partitioned Semgrep result differs from the monolithic cold control: partitioned=${partitionedFindings.length}, monolithic=${monolithicFindings.length}; partition-only [${added.join(", ")}]; monolithic-only [${missing.join(", ")}]${diagnosticMismatch}`);
 }
 
-async function runSemgrepEngine({ scanDir, context, phaseCache, authGuards, semgrepRegistry }: SemgrepInput): Promise<{ findings: Finding[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionOutcomeReceipt }> {
+async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegistry }: SemgrepInput): Promise<{ findings: Finding[]; diagnostics: SemgrepDiagnosticEvidence; executionPlan?: SemgrepExecutionOutcomeReceipt }> {
+  const scanDir = context.legacyAdapterRoot();
   const findings: Finding[] = [];
   if (semgrepRegistry) phaseCache = bindSemgrepRegistryInput(semgrepRegistry, phaseCache);
   const owned = semgrepRegistry ? materializeSemgrepRegistryExecution(semgrepRegistry) : undefined;
@@ -300,7 +300,7 @@ export async function runRegisteredSemgrepEngines(input: SemgrepInput): Promise<
     diagnostics = emitted.diagnostics;
     executionPlan = emitted.executionPlan;
     const companions = companionPaths(input.context.paths);
-    const examinedPaths = [...new Set([...examinedSemgrepPaths(input.scanDir, executionPlan), ...companions])].sort();
+    const examinedPaths = [...new Set([...examinedSemgrepPaths(input.context.legacyAdapterRoot(), executionPlan), ...companions])].sort();
     const examinedUnitIdentities = targetPathExaminedUnits(engine.id, examinedPaths);
     const unresolved = !executionPlan || executionPlan.families.some((family) => family.status === "not-assessed");
     const noApplicable = !!executionPlan && executionPlan.families.every((family) => family.status === "not-applicable");

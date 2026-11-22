@@ -183,7 +183,7 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
         kind: "pnpm-v6-scoped-peer-metadata", normalizedEntries: 18,
         normalizedSha256: "08a36ec11e55821c106b82cfe32f18b87c39b21fdb356b73a168efcad4da5285",
       });
-      const replay = observeOsvInputs(scoped.scanDir, context, snapshot, snapshot);
+      const replay = observeOsvInputs(context, snapshot, snapshot);
       expect(replay.assessment.inventory).toEqual(inventory);
       expect(replay.assessment.status).toBe("assessed");
       expect(replay.assessment.invocations[0]?.examinedPackages).toEqual(inventory.inputs.find(({ path }) => path === "pnpm-lock.yaml")?.resolvedPackages);
@@ -196,11 +196,11 @@ describe("immutable corpus advisory snapshots (#1876)", () => {
       stale.assessment.inventory.sha256 = createHash("sha256").update(JSON.stringify(stale.assessment.inventory.inputs)).digest("hex");
       stale.assessment.provenance = stale.assessment.provenance.replace(oldHash, stale.assessment.inventory.sha256).split(" Disposable pnpm v6 provider normalization")[0]!;
       expect(() => validateOsvAssessment(stale.assessment, stale.result)).not.toThrow();
-      expect(() => observeOsvInputs(scoped.scanDir, context, stale)).toThrow("complete prepared-target population");
-      expect(() => observeOsvInputs(scoped.scanDir, context, snapshot, stale)).toThrow("complete prepared-target population");
+      expect(() => observeOsvInputs(context, stale)).toThrow("complete prepared-target population");
+      expect(() => observeOsvInputs(context, snapshot, stale)).toThrow("complete prepared-target population");
 
       writeFileSync(join(scoped.scanDir, "package.json"), `${pinned.inputs.find(({ path }) => path === "package.json")!.content}\n`);
-      expect(() => observeOsvInputs(scoped.scanDir, context, snapshot)).toThrow("complete prepared-target population");
+      expect(() => observeOsvInputs(context, snapshot)).toThrow("complete prepared-target population");
     } finally {
       context.dispose();
       scoped.cleanup();

@@ -394,7 +394,7 @@ describe("runtime interpreter rows reach the rendered report (#1498)", () => {
     const dir = fileURLToPath(new URL(`../targets/calibration/fixtures/${fixture}`, import.meta.url));
     const context = new MechanicalScanContext(dir);
     try {
-      return runRegisteredConfigurationDetectors({ context, scanDir: dir }).findings.filter((finding) => finding.id.startsWith("RUNTIME-"));
+      return runRegisteredConfigurationDetectors({ context }).findings.filter((finding) => finding.id.startsWith("RUNTIME-"));
     } finally {
       context.dispose();
     }
@@ -481,7 +481,7 @@ describe("dependency URL delivery (#1774)", () => {
         },
       } }));
       context = new MechanicalScanContext(dir);
-      const result = await runRegisteredDependencyDetectors({ context, scanDir: dir, pkg, osv: { failure: "offline dependency URL fixture" }, skipNetworkChecks: true }, "supply");
+      const result = await runRegisteredDependencyDetectors({ context, pkg, osv: { failure: "offline dependency URL fixture" }, skipNetworkChecks: true }, "supply");
       const findings = result.findings.filter((finding) => /^SUP-(UNPINNED|NON-REGISTRY)(-TREE)?$/.test(finding.id));
       // Invalid range prefixes stay outside the detector; the same untrusted text in owner
       // metadata still reaches a selected, unrelated semver edge and must be protected there.
@@ -543,7 +543,7 @@ describe("pnpm range disclosure delivery (#1774)", () => {
       writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
       writeFileSync(join(dir, "pnpm-lock.yaml"), `lockfileVersion: '9.0'\n${fields}\npackages:\n  parent@1.0.0:\n    resolution: {integrity: dummy}\n`);
       context = new MechanicalScanContext(dir);
-      const result = await runRegisteredDependencyDetectors({ context, scanDir: dir, pkg, osv: { failure: "offline pnpm boundary fixture" }, skipNetworkChecks: true }, "supply");
+      const result = await runRegisteredDependencyDetectors({ context, pkg, osv: { failure: "offline pnpm boundary fixture" }, skipNetworkChecks: true }, "supply");
       const scope = result.findings.find((finding) => finding.id === "SUP-SCOPE-00")!;
       expect(scope.evidence).toContain(`${specifiers} admitted third-party range edges`);
       expect(scope.evidence).toContain(`${specifiers + boundaries} input unit(s) examined, ${boundaries} present/unread unit(s)`);
@@ -573,7 +573,7 @@ describe("dependency metadata delivery (#2141)", () => {
       writeFileSync(join(dir, "pnpm-lock.yaml"), `lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      ${child}: {specifier: 1.0.0, version: 1.0.0}\npackages:\n  ${child}@1.0.0: {}\n`);
       globalThis.fetch = (async (_input, init) => init?.method === "HEAD" ? new Response(null, { status: 200 }) : Response.json({ name: child, version: "1.0.0", license: "MIT", scripts: {} })) as typeof fetch;
       context = new MechanicalScanContext(dir);
-      const result = await runRegisteredDependencyDetectors({ context, scanDir: dir, pkg, osv: { failure: "bounded metadata fixture" }, skipNetworkChecks: false }, "supply");
+      const result = await runRegisteredDependencyDetectors({ context, pkg, osv: { failure: "bounded metadata fixture" }, skipNetworkChecks: false }, "supply");
       const receipt = result.findings.find((finding) => finding.id === "SUP-METADATA-00")!;
       const scopeFinding = result.findings.find((finding) => finding.id === "SUP-SCOPE-00")!;
       expect(receipt.dependencyMetadataEvidence).toMatchObject({ population: 1, processed: 1, complete: true, outcomes: [{ coordinate: `${child}@1.0.0`, status: "registry", provenance: `https://registry.npmjs.org/${child}/1.0.0`, license: "MIT", installScriptAssessment: "absent" }] });
@@ -612,7 +612,7 @@ describe("dependency metadata delivery (#2141)", () => {
       writeFileSync(join(dir, "packages/second/package.json"), JSON.stringify({ name: "@local/shared", private: true, license: "GPL-3.0", scripts: { install: "node install.js" } }));
       writeFileSync(join(dir, "packages/consumer/package.json"), JSON.stringify({ name: "consumer", dependencies: { "@local/shared": "file:../second" } }));
       context = new MechanicalScanContext(dir);
-      const result = await runRegisteredDependencyDetectors({ context, scanDir: dir, pkg, osv: { failure: "bounded local identity fixture" }, skipNetworkChecks: true }, "supply");
+      const result = await runRegisteredDependencyDetectors({ context, pkg, osv: { failure: "bounded local identity fixture" }, skipNetworkChecks: true }, "supply");
       const doc = assembleEngagementDocument(RECORDED, ENV, result.findings, META);
       expect(validateFindings(doc).errors).toEqual([]);
       const html = buildHtml(doc);
@@ -683,7 +683,7 @@ describe("#1435 a finding's own words survive the render seam", () => {
         }, peerDependencies: { compatible: "*" } },
       } }));
       context = new MechanicalScanContext(dir);
-      const { findings } = await runRegisteredDependencyDetectors({ context, scanDir: dir, pkg, osv: { failure: "offline report fixture" }, skipNetworkChecks: true }, "supply");
+      const { findings } = await runRegisteredDependencyDetectors({ context, pkg, osv: { failure: "offline report fixture" }, skipNetworkChecks: true }, "supply");
       const scope = findings.find((finding) => finding.id === "SUP-SCOPE-00")!;
       expect(scope.evidence).toContain("2 admitted third-party range edges");
       const doc = assembleEngagementDocument(RECORDED, ENV, findings, META);

@@ -1,10 +1,21 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
+
+/** The scan passes the shared context's admitted-file read here; a test reads the lockfile under its own fixture root. */
+function lockfileUnder(root: string): (path: string) => string | undefined {
+  return (path) => {
+    try {
+      return readFileSync(join(root, path), "utf8");
+    } catch {
+      return undefined;
+    }
+  };
+}
 
 // GitLab #1762: a CVE-free normalization pass walked and read every source file under scanDir, so a
 // tree holding a large ignored directory cost the whole of it (the cwe-map test pointed it at a
@@ -35,19 +46,19 @@ describe("normalization reads no source file of its own (#1762, #1799)", () => {
 
   it("a scan with no dependency rows never opens the tree", () => {
     const scanDir = treeWithUnreadableFile();
-    expect(() => runRegisteredNormalizationEngines({ findings: [], scanDir, sources: [], directDeps: new Set() })).not.toThrow();
+    expect(() => runRegisteredNormalizationEngines({ findings: [], readLockfile: lockfileUnder(scanDir), sources: [], directDeps: new Set() })).not.toThrow();
   });
 
   it("a dependency row over a tree with an unreadable file does not throw, and ranks from the sources it was handed", () => {
     const scanDir = treeWithUnreadableFile();
     const sources = [{ path: "src/app.ts", text: 'import _ from "lodash";\nexport const y = _.chunk([1], 1);\n' }];
-    const { findings } = runRegisteredNormalizationEngines({ findings: [cve()], scanDir, sources, directDeps: new Set(["lodash"]) });
+    const { findings } = runRegisteredNormalizationEngines({ findings: [cve()], readLockfile: lockfileUnder(scanDir), sources, directDeps: new Set(["lodash"]) });
     expect(findings.find((f) => f.id === "DEP-1")?.reachability).toMatchObject({ status: "imported", files: ["src/app.ts"] });
   });
 
   it("the sources it is handed, not the directory, decide reachability", () => {
     const scanDir = treeWithUnreadableFile();
-    const { findings } = runRegisteredNormalizationEngines({ findings: [cve()], scanDir, sources: [], directDeps: new Set(["lodash"]) });
+    const { findings } = runRegisteredNormalizationEngines({ findings: [cve()], readLockfile: lockfileUnder(scanDir), sources: [], directDeps: new Set(["lodash"]) });
     expect(findings.find((f) => f.id === "DEP-1")?.reachability?.status).toBe("not-assessed");
   });
 
@@ -57,7 +68,7 @@ describe("normalization reads no source file of its own (#1762, #1799)", () => {
     writeFileSync(lock, JSON.stringify({ lockfileVersion: 3, packages: { "": { dependencies: { lodash: "4.17.11" } }, "node_modules/lodash": { version: "4.17.11" } } }));
     chmodSync(lock, 0o000);
     try {
-      expect(() => runRegisteredNormalizationEngines({ findings: [cve()], scanDir, sources: [], directDeps: new Set(["lodash"]) })).not.toThrow();
+      expect(() => runRegisteredNormalizationEngines({ findings: [cve()], readLockfile: lockfileUnder(scanDir), sources: [], directDeps: new Set(["lodash"]) })).not.toThrow();
     } finally {
       chmodSync(lock, 0o644);
     }

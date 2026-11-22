@@ -235,8 +235,8 @@ void scan;
     const source = readFileSync(mechanical, "utf8")
       .replace('import type { Finding } from "../findings.js";', 'import type { Finding } from "../findings.js";\nimport { phaseCacheAddedHelper } from "./phase-cache-added-helper.js";')
       .replace(
-        'const result = await runRegisteredSemgrepEngines({ scanDir, context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, unitsExamined: allUnits });',
-        'const result = (phaseCacheAddedHelper(), await runRegisteredSemgrepEngines({ scanDir, context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, unitsExamined: allUnits }));',
+        'const result = await runRegisteredSemgrepEngines({ context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, unitsExamined: allUnits });',
+        'const result = (phaseCacheAddedHelper(), await runRegisteredSemgrepEngines({ context, phaseCache: opts.phaseCache, authGuards: opts.authGuards, semgrepRegistry, unitsExamined: allUnits }));',
       );
     expect(source).toContain('import { phaseCacheAddedHelper } from "./phase-cache-added-helper.js";');
     expect(source).toContain("phaseCacheAddedHelper(),");

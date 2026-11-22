@@ -1,0 +1,292 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, describe, expect, it, vi } from "vitest";
+
+// Every content read the scanner makes while `recording.on` is set, as the path it was asked for.
+const recording = vi.hoisted(() => ({ on: false, opened: [] as string[] }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const recorded = <Args extends unknown[], Result>(open: (...args: Args) => Result) => (...args: Args): Result => {
+    if (recording.on && typeof args[0] === "string") recording.opened.push(args[0]);
+    return open(...args);
+  };
+  const wrapped = { ...actual, readFileSync: recorded(actual.readFileSync), openSync: recorded(actual.openSync), createReadStream: recorded(actual.createReadStream) };
+  return { ...wrapped, default: wrapped };
+});
+
+import { MechanicalScanContext } from "./mechanical-context.js";
+import {
+  DECLARED_SECOND_ROOTS,
+  LEGACY_ROOT_GRANTS,
+  MECHANICAL_ORCHESTRATOR_FILE,
+  PHASE_REGISTRY_FILES,
+  STRUCTURAL_REGISTRY_FILE,
+  discoverLegacyRootGrants,
+  validateContextMembrane,
+} from "./mechanical-context-membrane.js";
+import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
+import { runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
+import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
+import { MECHANICAL_REGISTRY } from "./mechanical-engine-registry.js";
+import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
+
+const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+const source = (file: string): string => readFileSync(join(repoRoot, file), "utf8");
+const withSource = (file: string, edit: (text: string) => string) => (candidate: string): string => {
+  if (candidate !== file) return source(candidate);
+  const edited = edit(source(candidate));
+  if (edited === source(candidate)) throw new Error(`the control did not change ${file}`);
+  return edited;
+};
+
+// A name carrying a control character is one the target-path identity contract refuses (GitLab #1373),
+// so the context declines the file.
+const DECLINED = "\t";
+
+describe("GitLab #1143: every registered producer is invoked on the shared scan context", () => {
+  it("holds on the live registries: no second root, every root grant declared, none stale", () => {
+    expect(validateContextMembrane(repoRoot)).toEqual([]);
+  });
+
+  it("covers every phase registry the engine registry assembles", () => {
+    expect([...PHASE_REGISTRY_FILES].sort()).toEqual([...new Set(MECHANICAL_REGISTRY.map((entry) => entry.registryFile))].sort());
+  });
+
+  it("names a real producer, or a function of its registry, for every declared grant", () => {
+    const producers = new Set(MECHANICAL_REGISTRY.map((entry) => `${entry.registryFile}#${entry.id}`));
+    for (const grant of LEGACY_ROOT_GRANTS) {
+      if (grant.owner.startsWith("fn:")) expect(source(grant.registryFile), `${grant.registryFile}#${grant.owner}`).toMatch(new RegExp(`function ${grant.owner.slice(3)}\\b`));
+      else expect(producers.has(`${grant.registryFile}#${grant.owner}`), `${grant.registryFile}#${grant.owner}`).toBe(true);
+    }
+  });
+
+  it("fails when a producer is handed the root without being declared", () => {
+    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("invoke: ({ orm }) => architectureFindings(orm)", "invoke: ({ orm, context }) => architectureFindings(detectOrm(context.legacyAdapterRoot()) ?? orm)"));
+    expect(validateContextMembrane(repoRoot, { read })).toEqual([
+      "src/scan/mechanical-configuration-registry.ts#architecture-router->detectOrm: producer is handed the target root but is not a declared legacy adapter; consume a context-owned selection, or declare the grant in LEGACY_ROOT_GRANTS",
+    ]);
+  });
+
+  it("fails when a declared grant has gone, so the list only shrinks with the code", () => {
+    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("checkWorkflowPermissions(context.legacyAdapterRoot())", "checkWorkflowPermissions(String(context.paths.length))"));
+    expect(validateContextMembrane(repoRoot, { read })).toEqual([
+      "src/scan/mechanical-configuration-registry.ts#workflow-permissions->checkWorkflowPermissions: declared legacy root grant no longer exists; remove its row",
+    ]);
+  });
+
+  it("fails when a phase input carries a root of its own again", () => {
+    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("interface ConfigurationInput {\n", "interface ConfigurationInput {\n  scanDir: string;\n"));
+    expect(validateContextMembrane(repoRoot, { read })).toEqual([
+      "src/scan/mechanical-configuration-registry.ts#ConfigurationInput.scanDir: a phase input carries a target root beside the shared context; hand the root out through context.legacyAdapterRoot()",
+    ]);
+  });
+
+  it("keeps the declared second roots to ones a live input still has", () => {
+    for (const key of Object.keys(DECLARED_SECOND_ROOTS)) {
+      const [file, member] = key.split("#") as [string, string];
+      const [type, property] = member.split(".") as [string, string];
+      expect(source(file), key).toMatch(new RegExp(`interface ${type} \\{[^}]*\\b${property}\\??: string`, "s"));
+    }
+  });
+
+  it("fails when a registry reads the root off the identity instead of asking for the grant", () => {
+    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("checkWorkflowPermissions(context.legacyAdapterRoot())", "checkWorkflowPermissions(context.identity.root)"));
+    const problems = validateContextMembrane(repoRoot, { read });
+    expect(problems).toHaveLength(2);
+    expect(problems[0]).toMatch(/^src\/scan\/mechanical-configuration-registry\.ts:\d+: reads identity\.root directly/);
+    expect(problems[1]).toContain("workflow-permissions->checkWorkflowPermissions: declared legacy root grant no longer exists");
+  });
+
+  it("fails when the orchestrator passes a phase the scan directory beside the context", () => {
+    const read = withSource(MECHANICAL_ORCHESTRATOR_FILE, (text) => text.replace("runRegisteredConfigurationDetectors({ context, tenancyOverride })", "runRegisteredConfigurationDetectors({ context, scanDir, tenancyOverride } as never)"));
+    const problems = validateContextMembrane(repoRoot, { read });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^src\/scan\/mechanical\.ts:\d+: runRegisteredConfigurationDetectors is passed the target root `scanDir` beside the shared context$/);
+  });
+
+  it("fails when the orchestrator passes the audited directory anywhere but the declared history root", () => {
+    const read = withSource(MECHANICAL_ORCHESTRATOR_FILE, (text) => text.replace("runRegisteredConfigurationDetectors({ context, tenancyOverride })", "runRegisteredConfigurationDetectors({ context, tenancyOverride, target: dir } as never)"));
+    expect(validateContextMembrane(repoRoot, { read }).join("\n")).toMatch(/runRegisteredConfigurationDetectors is passed the target root `dir` beside the shared context/);
+  });
+
+  it("fails when a structural detector is handed the root, declared or not", () => {
+    const read = withSource(STRUCTURAL_REGISTRY_FILE, (text) => text.replace("invoke: (_context, selected) => detectCounterRaceFindings([...selected])", "invoke: (context, selected) => detectCounterRaceFindings(selected.filter(() => context.legacyAdapterRoot().length > 0))"));
+    const grant = { registryFile: STRUCTURAL_REGISTRY_FILE, owner: "counter-race", consumer: "(expression)" };
+    expect(discoverLegacyRootGrants(read)).toContainEqual(grant);
+    expect(validateContextMembrane(repoRoot, { read, declared: [...LEGACY_ROOT_GRANTS, grant] })).toEqual([
+      `${STRUCTURAL_REGISTRY_FILE}#counter-race->(expression): a structural detector consumes the context's selections and is never handed the target root`,
+    ]);
+  });
+
+  it("fails when a structural detector's implementation imports a filesystem or process module", () => {
+    const file = "src/scan/counter-race.ts";
+    for (const module of ["node:fs", "fs", "node:child_process", "../fs-walk.js"]) {
+      const read = withSource(file, (text) => `import { anything } from "${module}";\n${text}`);
+      expect(validateContextMembrane(repoRoot, { read })).toEqual([`${file}: structural detector implementation imports ${module}; it reads the target only through the context's selections`]);
+    }
+    const typeOnly = withSource(file, (text) => `import type { Stats } from "node:fs";\n${text}`);
+    expect(validateContextMembrane(repoRoot, { read: typeOnly })).toEqual([]);
+  });
+
+  it("refuses a root grant and an admitted-file read after the scan lifetime has ended", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-membrane-lifetime-"));
+    try {
+      writeFileSync(join(root, "package-lock.json"), "{}\n");
+      writeFileSync(join(root, `declined${DECLINED}.json`), "{}\n");
+      const context = new MechanicalScanContext(root);
+      expect(context.legacyAdapterRoot()).toBe(root);
+      expect(context.readAdmittedText("package-lock.json")).toBe("{}\n");
+      expect(context.readAdmittedText("absent.json")).toBeUndefined();
+      expect(context.unadmittedPaths).toEqual([`declined${DECLINED}.json`]);
+      expect(context.readAdmittedText(`declined${DECLINED}.json`)).toBeUndefined();
+      context.dispose();
+      expect(() => context.legacyAdapterRoot()).toThrow("used after its scan lifetime ended");
+      expect(() => context.readAdmittedText("package-lock.json")).toThrow("used after its scan lifetime ended");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+// A target with a surface for every in-process legacy adapter, plus files the context declines.
+function plantTarget(): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-membrane-target-")));
+  const write = (path: string, text: string): void => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  };
+  const migration = "create table public.notes (id uuid primary key, tenant_id uuid not null, body text);\n";
+  write("package.json", JSON.stringify({ name: "membrane-target", version: "1.0.0", dependencies: { lodash: "4.17.20" }, engines: { node: "18" } }));
+  write("package-lock.json", JSON.stringify({ name: "membrane-target", lockfileVersion: 3, packages: { "": { name: "membrane-target", dependencies: { lodash: "4.17.20" } }, "node_modules/lodash": { version: "4.17.20", resolved: "https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz", integrity: "sha512-PlhdFcillOINfeV7Ni6oF1TAEayyZBoZ8bcshTHqOYJYlrqzRK5hagpagky5o4HfCzzd1TRkXPMFq6cKk9rGmA==" } } }));
+  write(".nvmrc", "18\n");
+  write("src/app.ts", 'import _ from "lodash";\nexport const chunked = _.chunk([1, 2], 1);\nexport const signIn = (client: { auth: { signInWithPassword(input: unknown): unknown } }) => client.auth.signInWithPassword({});\n');
+  write("supabase/migrations/0001_notes.sql", migration);
+  write(`supabase/migrations/0002_declined${DECLINED}.sql`, migration.replace("notes", "declined_notes"));
+  write("supabase/config.toml", "[auth]\nenable_signup = true\n\n[functions.hook]\nverify_jwt = false\n");
+  write("supabase/functions/hook/index.ts", "export default () => new Response('ok');\n");
+  write("db/seed.sql", "insert into public.notes (id) values (gen_random_uuid());\n");
+  write(`db/declined${DECLINED}.sql`, "create table public.other (id uuid);\n");
+  write("extension/manifest.json", JSON.stringify({ manifest_version: 3, name: "x", version: "1", permissions: ["<all_urls>", "tabs"] }));
+  write("Dockerfile", "FROM node:18\n");
+  write(`infra/declined${DECLINED}.tf`, 'resource "x" "y" {}\n');
+  write("infra/main.tf", 'resource "x" "y" {}\n');
+  write(".github/workflows/ci.yml", "name: ci\non: push\npermissions: write-all\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n");
+  write(`.github/workflows/declined${DECLINED}.yml`, "name: declined\non: push\njobs: {}\n");
+  write("worker/app.py", "print('x')\n");
+  write(`worker/declined${DECLINED}.py`, "print('x')\n");
+  write("web/Card.vue", "<template><div class=\"card\"/></template>\n");
+  write(`web/declined${DECLINED}.vue`, "<template><div/></template>\n");
+  write("composer.json", JSON.stringify({ require: { php: "^7.4" } }));
+  return root;
+}
+
+interface MembraneRun {
+  context: MechanicalScanContext;
+  root: string;
+  /** Target-relative paths of the existing files whose content each phase opened, in first-open order. */
+  opened: Record<string, string[]>;
+  /** Paths each phase tried to open outside the target and outside this repository, present or not. */
+  foreign: Record<string, string[]>;
+  producers: Record<string, { status: string; findings: number }>;
+}
+
+async function runInProcessPhases(): Promise<MembraneRun> {
+  const root = plantTarget();
+  const context = new MechanicalScanContext(root);
+  const opened: Record<string, string[]> = {};
+  const foreign: Record<string, string[]> = {};
+  const producers: MembraneRun["producers"] = {};
+  const record = (records: readonly { detector: string; status: string; findings: number }[]): void => {
+    for (const entry of records) producers[entry.detector] = { status: entry.status, findings: entry.findings };
+  };
+  const phase = async <T>(name: string, run: () => T | Promise<T>): Promise<T> => {
+    recording.opened = [];
+    recording.on = true;
+    try {
+      return await run();
+    } finally {
+      recording.on = false;
+      const inside: string[] = [];
+      const outside: string[] = [];
+      for (const path of recording.opened) {
+        if (path.startsWith(root + sep)) {
+          if (existsSync(path)) inside.push(relative(root, path).split(sep).join("/"));
+        } else if (!path.startsWith(repoRoot)) outside.push(path);
+      }
+      opened[name] = [...new Set(inside)];
+      if (outside.length > 0) foreign[name] = [...new Set(outside)];
+    }
+  };
+  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
+  const configuration = await phase("configuration", () => runRegisteredConfigurationDetectors({ context }));
+  record(configuration.records);
+  const dependencyInput = { context, pkg, osv: { failure: "offline membrane fixture" }, skipNetworkChecks: true };
+  const early = await phase("dependency-advisory", () => runRegisteredDependencyDetectors(dependencyInput, "early"));
+  const supply = await phase("dependency-advisory:supply", () => runRegisteredDependencyDetectors({ ...dependencyInput, priorFindings: early.findingsByDetector }, "supply"));
+  record([...early.records, ...supply.records]);
+  const structural = await phase("structural-ast", () => runRegisteredMechanicalDetectors(context, { handrolledIndicators: true }));
+  record(structural.records);
+  const cve = { ...configuration.findings[0]!, id: "DEP-MEMBRANE-1", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", location: "package-lock.json", evidence: "GHSA-aaaa-bbbb-cccc in lodash", precisionTier: "review" as const, dependency: "lodash" };
+  const normalization = await phase("normalization", () => runRegisteredNormalizationEngines({ findings: [cve], readLockfile: (path) => context.readAdmittedText(path), sources: context.sourceFiles, directDeps: new Set(["lodash"]) }));
+  record(normalization.records);
+  return { context, root, opened, foreign, producers };
+}
+
+describe("GitLab #1143: what the in-process producers open, measured on a planted target", () => {
+  let run: MembraneRun | undefined;
+  const measured = async (): Promise<MembraneRun> => run ??= await runInProcessPhases();
+  afterAll(() => {
+    run?.context.dispose();
+    if (run) rmSync(run.root, { recursive: true, force: true });
+  });
+
+  it("plants files the context declines, and surfaces the producers do run on", async () => {
+    const { context, producers } = await measured();
+    expect(context.unadmittedPaths).toHaveLength(6);
+    for (const id of ["migration-rls-static", "unread-sql-surfaces", "edge-function-jwt", "open-signup-config", "web-extension-manifest", "language-coverage", "sfc-coverage", "infrastructure-scope", "workflow-permissions", "runtime-interpreter-version", "lockfile-presence", "dependency-pinning", "dependency-reachability-and-cwe"]) {
+      expect(producers[id], id).toMatchObject({ status: "ran" });
+    }
+  });
+
+  it("the structural detectors open no file: they are handed text the context already read", async () => {
+    const { opened, producers } = await measured();
+    expect(opened["structural-ast"]).toEqual([]);
+    expect(Object.keys(producers).filter((id) => MECHANICAL_DETECTORS.some((definition) => definition.id === id))).toHaveLength(MECHANICAL_DETECTORS.length);
+  });
+
+  it("normalization opens only the admitted lockfile, through the context", async () => {
+    expect((await measured()).opened.normalization).toEqual(["package-lock.json"]);
+  });
+
+  // MEASURED escape 1 (GitLab #2115): the scan copy has no .git, so productSourceInventoryForTarget
+  // (src/source-inventory.ts) climbs from it to the filesystem root looking for a workspace declaration
+  // and reads each ancestor's package.json. The assertion is exact in both directions: a second read
+  // outside the target fails it, and so does the fix, which then deletes this allowance.
+  it("the only reads outside the target are the ancestor package.json probes of one configuration producer", async () => {
+    const { foreign, root } = await measured();
+    expect(Object.keys(foreign)).toEqual(["configuration"]);
+    const ancestors: string[] = [];
+    for (let directory = dirname(root); ; directory = dirname(directory)) {
+      ancestors.push(join(directory, "package.json"));
+      if (dirname(directory) === directory) break;
+    }
+    expect(foreign.configuration).toEqual(ancestors);
+  });
+
+  // MEASURED escape 2 (GitLab #2116): an adapter that lists a directory itself opens files the
+  // context declined, while M1-PATH-00 tells the client those files were not assessed. Exact in both
+  // directions too: the declined SQL, Python, Vue and Terraform files beside them are not opened.
+  it("every file a producer opens inside the target is one the context admitted, except the measured escapes", async () => {
+    const { context, opened } = await measured();
+    const admitted = new Set(context.paths);
+    const escapes = Object.fromEntries(Object.entries(opened)
+      .map(([phase, paths]) => [phase, paths.filter((path) => !admitted.has(path)).sort()] as const)
+      .filter(([, paths]) => paths.length > 0));
+    expect(escapes).toEqual({
+      configuration: [`.github/workflows/declined${DECLINED}.yml`, `supabase/migrations/0002_declined${DECLINED}.sql`],
+    });
+    for (const paths of Object.values(escapes)) for (const path of paths) expect(context.unadmittedPaths).toContain(path);
+  });
+});

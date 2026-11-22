@@ -2271,10 +2271,10 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
     try {
       semgrepMock.outputs.push(...Array.from({ length: 64 }, () => emptyLoaded));
       const before = semgrepArgvs().length;
-      const cold = await runRegisteredSemgrepEngines({ scanDir: target, context, unitsExamined: context.paths.length, phaseCache });
+      const cold = await runRegisteredSemgrepEngines({ context, unitsExamined: context.paths.length, phaseCache });
       const afterCold = semgrepArgvs().length;
       semgrepMock.outputs.push(...Array.from({ length: 64 }, () => emptyLoaded));
-      const repeated = await runRegisteredSemgrepEngines({ scanDir: target, context: repeatedContext, unitsExamined: repeatedContext.paths.length, phaseCache });
+      const repeated = await runRegisteredSemgrepEngines({ context: repeatedContext, unitsExamined: repeatedContext.paths.length, phaseCache });
       expect(cold.executionPlan?.status).toBe("partial");
       expect(repeated.executionPlan?.status).toBe("partial");
       expect(cold.executionPlan?.families.every((family) => family.status === "not-assessed")).toBe(true);
@@ -2407,7 +2407,7 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
     const familyCache = { dir: cache, mode: "read-write" as const, targetRevision: "revision", targetTree: "tree", implementation: "implementation", externalInputs: { semgrep: "1.173.0" } };
     const phaseCache = { ...familyCache, implementation: { semgrep: familyCache.implementation }, externalInputs: { semgrep: familyCache.externalInputs }, materializedInputs: { semgrep: registry }, semgrepFamilies: familyCache };
     try {
-      const run = await runRegisteredSemgrepEngines({ scanDir: target, context, unitsExamined: context.paths.length, phaseCache });
+      const run = await runRegisteredSemgrepEngines({ context, unitsExamined: context.paths.length, phaseCache });
       const xml = run.executionPlan!.families.find((family) => family.sourceId === "p/react")!;
       expect(xml).toMatchObject({ status: "not-assessed", applicability: { status: "not-assessed", evidence: "selection-semantics-unresolved" } });
       expect(run.records).toMatchObject([{ status: "not-assessed", unitsExamined: 0, notAssessed: { inventory: { broadUnits: 1, selectedUnits: 0 } } }]);
@@ -3337,7 +3337,7 @@ describe("a changed pinned special-case registry rule is excluded and disclosed,
     const familyCache = { dir: cache, mode: "read-write" as const, targetRevision: "revision", targetTree: "tree", implementation: "implementation", externalInputs: { semgrep: "1.173.0" } };
     const phaseCache = { ...familyCache, implementation: { semgrep: familyCache.implementation }, externalInputs: { semgrep: familyCache.externalInputs }, materializedInputs: { semgrep: registry }, semgrepFamilies: familyCache };
     try {
-      const run = await runRegisteredSemgrepEngines({ scanDir: target, context, unitsExamined: context.paths.length, phaseCache });
+      const run = await runRegisteredSemgrepEngines({ context, unitsExamined: context.paths.length, phaseCache });
       return { run, ran: ran.flat() };
     } finally {
       semgrepMock.handler = undefined;

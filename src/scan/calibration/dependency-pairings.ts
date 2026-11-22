@@ -20,9 +20,9 @@ async function scanRoot(targetDir: string, fixture: string, manifestAdvisories?:
     const pkg = JSON.parse(readFileSync(join(scanDir, "package.json"), "utf8")) as {
       dependencies?: Record<string, string>; devDependencies?: Record<string, string>;
     };
-    const osv = observeOsvInputs(scanDir, context);
+    const osv = observeOsvInputs(context);
     assertOsvExecution(osv.assessment, osv.execution);
-    const input = { scanDir, context, pkg, osv, skipNetworkChecks: true, ...(manifestAdvisories ? { manifestAdvisories } : {}) };
+    const input = { context, pkg, osv, skipNetworkChecks: true, ...(manifestAdvisories ? { manifestAdvisories } : {}) };
     const early = await runRegisteredDependencyDetectors(input, "early");
     const supply = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
     // The calibration root has no fixture directory; its tracked manifest stands for it in the pairing receipt.

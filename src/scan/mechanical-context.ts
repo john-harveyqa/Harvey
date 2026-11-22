@@ -180,6 +180,7 @@ export class MechanicalScanContext {
   #importGraph?: ReadonlyMap<string, readonly string[]>;
   #astMembraneMetrics?: AstMembraneMetrics;
   readonly #parsedPaths = new Set<string>();
+  readonly #admittedPaths: ReadonlySet<string>;
   #disposed = false;
 
   constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[] } = {}) {
@@ -189,6 +190,7 @@ export class MechanicalScanContext {
     // refused path is declined here, never read by a detector, and disclosed by path-identity-coverage.
     const paths = present.filter((path) => !targetPathIdentityProblem(path));
     this.paths = Object.freeze([...paths]);
+    this.#admittedPaths = new Set(paths);
     this.unadmittedPaths = Object.freeze(present.filter((path) => targetPathIdentityProblem(path) && statSafe(join(root, path))?.isFile()));
     this.unassessedAliases = Object.freeze((options.unassessedAliases ?? []).map((alias) => Object.freeze({ ...alias })));
     const inventory: SourceInput[] = [];
@@ -366,6 +368,31 @@ export class MechanicalScanContext {
     this.#metrics.astWorkingSetReleased = true;
     this.#parseCache = undefined;
     this.#astMembraneMetrics = undefined;
+  }
+
+  /**
+   * The one way a registry hands the target root to a producer that still reads the tree itself
+   * (GitLab #1143). The root is this context's own, so such a producer reads the tree the shared
+   * inventory was built from and no other, and a grant after the scan lifetime is refused. Every
+   * grant site is discovered and held to the declared list in mechanical-context-membrane.ts.
+   */
+  legacyAdapterRoot(): string {
+    this.#assertLive();
+    return this.identity.root;
+  }
+
+  /**
+   * Text of one admitted target file the inventory does not hold (a lockfile, for one). A path the
+   * context did not admit, or a file that fails to read, yields nothing rather than an error.
+   */
+  readAdmittedText(path: string): string | undefined {
+    this.#assertLive();
+    if (!this.#admittedPaths.has(path)) return undefined;
+    try {
+      return readFileSync(join(this.identity.root, path), "utf8");
+    } catch {
+      return undefined;
+    }
   }
 
   recordToolResult(name: string, value: unknown): void {

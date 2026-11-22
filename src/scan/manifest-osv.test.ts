@@ -337,7 +337,7 @@ describe("manifest-osv-advisories through the production registry and renderer",
       const context = new MechanicalScanContext(dir);
       try {
         const osv = runOsvScanner(dir);
-        const input = { scanDir: dir, context, pkg: { dependencies: { jsonwebtoken: "^8.5.0", tagged: "latest" } }, osv, skipNetworkChecks: true, manifestAdvisories: source({ jsonwebtoken: [JWT] }) };
+        const input = { context, pkg: { dependencies: { jsonwebtoken: "^8.5.0", tagged: "latest" } }, osv, skipNetworkChecks: true, manifestAdvisories: source({ jsonwebtoken: [JWT] }) };
         const early = await runRegisteredDependencyDetectors(input, "early");
         const supply = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
         const record = supply.records.find((r) => r.detector === "manifest-osv-advisories");
@@ -347,7 +347,7 @@ describe("manifest-osv-advisories through the production registry and renderer",
         // The curated table already delivers CVE-2022-23540 for this manifest, so the OSV row folds into it.
         expect(produced.map((f) => f.id)).toContain("DEP-CVE-2022-23540");
         expect(produced.map((f) => f.id)).not.toContain("DEP-OSVQ-GHSA-qwph-4952-7xr6-jsonwebtoken#package.json");
-        const normalized = runRegisteredNormalizationEngines({ findings: produced, scanDir: dir, sources: context.sourceFiles, directDeps: new Set(["jsonwebtoken"]) });
+        const normalized = runRegisteredNormalizationEngines({ findings: produced, readLockfile: (path) => context.readAdmittedText(path), sources: context.sourceFiles, directDeps: new Set(["jsonwebtoken"]) });
         const doc = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, normalized.findings, { client: "Controlled lockfile-less manifest", subtitle: "Declared-range OSV", date: "2026-10-22", commit: "b".repeat(40), auditor: "Harvey", confidential: true, overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Declared-range dependency advisories", scope: "Controlled dependency inputs", methodology: "Production registry, normalization, assembly and renderer", outOfScope: "Live deployment behavior" });
         expect(conservationLedger(normalized.findings, doc.findings).ok).toBe(true);
         const html = buildHtml(doc);
@@ -367,10 +367,10 @@ describe("manifest-osv-advisories through the production registry and renderer",
       const lib = advisory("GHSA-lib0-0000-0000", "lib", [{ introduced: "2.0.0" }, { fixed: "2.0.5" }]);
       const second = new MechanicalScanContext(dir);
       try {
-        const input = { scanDir: dir, context: second, pkg: { dependencies: { lib: "^2.0.0" } }, osv: runOsvScanner(dir), skipNetworkChecks: true, manifestAdvisories: source({ lib: [lib] }) };
+        const input = { context: second, pkg: { dependencies: { lib: "^2.0.0" } }, osv: runOsvScanner(dir), skipNetworkChecks: true, manifestAdvisories: source({ lib: [lib] }) };
         const early = await runRegisteredDependencyDetectors(input, "early");
         const supply = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
-        const normalized = runRegisteredNormalizationEngines({ findings: [...early.findings, ...supply.findings], scanDir: dir, sources: second.sourceFiles, directDeps: new Set(["lib"]) });
+        const normalized = runRegisteredNormalizationEngines({ findings: [...early.findings, ...supply.findings], readLockfile: (path) => second.readAdmittedText(path), sources: second.sourceFiles, directDeps: new Set(["lib"]) });
         const doc = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, normalized.findings, { client: "Controlled lockfile-less manifest", subtitle: "Declared-range OSV", date: "2026-10-22", commit: "b".repeat(40), auditor: "Harvey", confidential: true, overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Declared-range dependency advisories", scope: "Controlled dependency inputs", methodology: "Production registry, normalization, assembly and renderer", outOfScope: "Live deployment behavior" });
         const row = doc.findings.find((f: Finding) => f.id === "DEP-OSVQ-GHSA-lib0-0000-0000-lib#package.json");
         expect(row).toBeDefined();
@@ -390,7 +390,7 @@ describe("manifest-osv-advisories through the production registry and renderer",
       writeFileSync(join(dir, "apps/legacy/package.json"), JSON.stringify({ name: "legacy", dependencies: { jsonwebtoken: "^8.5.0", next: "12.3.5" } }));
       const context = new MechanicalScanContext(dir);
       try {
-        const input = { scanDir: dir, context, pkg: { name: "root" } as never, osv: runOsvScanner(dir), skipNetworkChecks: true, manifestAdvisories: source({ jsonwebtoken: [JWT], next: [] }) };
+        const input = { context, pkg: { name: "root" } as never, osv: runOsvScanner(dir), skipNetworkChecks: true, manifestAdvisories: source({ jsonwebtoken: [JWT], next: [] }) };
         const early = await runRegisteredDependencyDetectors(input, "early");
         const supply = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
         const produced = [...early.findings, ...supply.findings];

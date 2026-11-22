@@ -106,7 +106,7 @@ describe("malformed target manifests (#1681)", () => {
     try {
       const context = new MechanicalScanContext(dir);
       try {
-        const { assessment } = observeOsvInputs(dir, context);
+        const { assessment } = observeOsvInputs(context);
         expect(assessment.status).toBe("not-assessed");
         const finding = osvUnavailableFinding(assessment);
         expect(finding.id).toBe("DEP-OSV-00");
