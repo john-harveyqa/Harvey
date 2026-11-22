@@ -92,7 +92,13 @@ const ROOT_RULES: readonly RootRule[] = [
   { path: "src/", disposition: ROOT_SUITE },
   { path: "src/__fixtures__/", disposition: { kind: "excluded", category: "fixture", reason: "fixture programs a test spawns or reads as data; their behaviour is the input, not the product" } },
   { path: "src/scan/__fixtures__/", disposition: { kind: "excluded", category: "fixture", reason: "scanner corpus builders that write fixture files; they are inputs to scanner tests" } },
+  // GitLab #1916. MEASURED 2026-11-11 (schedule:coverage-light job 17924569929): all three read 0 executed
+  // statements although src/journey-run-report-reporter.test.ts drives each one. That test loads them with
+  // Node's own require, as Cypress and WebdriverIO do, and require never passes through Vite's transform.
+  { path: "src/journey-reporters/", disposition: { kind: "not-assessed", reason: "CommonJS reporters that Cypress and WebdriverIO load with require inside their own runner process; the light tests load them the same way, and the istanbul provider instruments only modules Vite transforms", followUp: CHILD_CAPTURE_FOLLOW_UP } },
   { path: "tools/", disposition: LIGHT_ONLY },
+  { path: "tools/journey-browser.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
+  { path: "tools/journey-runners.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
   { path: "tools/pg-controls.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
   { path: "tools/site-forms.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
   { path: "tools/test-deps.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
