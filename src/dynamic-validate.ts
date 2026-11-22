@@ -27,6 +27,7 @@ import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, 
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { childOutputExcerpt } from "./terminal-text.js";
+import { reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { buildScopeLedger, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
 import { readDriftPassEvidence, type DriftPassEvidence } from "./scan/supabase-drift.js";
 import { buildTwoTenantSeed, type SeedSkip, type TwoTenantSeed } from "./pentest/two-tenant-seed.js";
@@ -549,7 +550,7 @@ function probeOneProject(opts: {
     sources: [...plan.migrationDirs, ...plan.schemaFiles],
     revision: db.revision ?? null,
     coverage,
-    rows: [...(db.scopeRows ?? []), ...(pt.scopeRows ?? [])],
+    rows: [...reconcileIdentityRowsWithDoors(db.scopeRows ?? [], pt.findings), ...(pt.scopeRows ?? [])], // #1833: a door's own outcome overrides the seed-time "probed"
     standUpNotes: db.reconstructionNotes,
     softDeleteProbed: db.softDeleteTables,
     driftPass,
