@@ -402,12 +402,13 @@ export function parseLighthouseFindings(pages: LighthousePageResult[]): Finding[
 // appends it whenever the Lighthouse tier actually ran (the unavailable-tier disclosure already
 // covers the case where it didn't run at all).
 // GitLab #1652 (operator ruling 2026-10-31: keep it fail-safe) and #1779: a --url base that reads as
-// carrying a password past its host has that text hidden from every output, and a URL on the audited
-// host that starts with the same characters loses that part too. lighthouse-scan appends this to the
-// run's disclosure row (M7-SCOPE-00 or M7L-00), so the trade-off reaches the M7 section of the report.
+// carrying a password past its host has that text hidden from every output; a short piece of it is
+// hidden everywhere except inside addresses on other hosts (review 297-S2-1), so other text holding
+// the same characters loses that part too. lighthouse-scan appends this to the run's disclosure row
+// (M7-SCOPE-00 or M7L-00), so the trade-off reaches the M7 section of the report.
 // It quotes no URL or path: the value scrub would rewrite one that matched the operator's base.
 export const SPILLED_BASE_DISCLOSURE =
-  "The base URL given for this Lighthouse pass reads as carrying a password after its host (text between the host and a later @). Harvey hid that text from every saved result and finding. Where a page or resource URL on the audited host starts with the same characters, or holds a short piece of that text after a ? or #, that part of it shows as [REDACTED] in the M7 Lighthouse findings and saved results. A base URL with no credential but an @ in its path is read the same way; giving that path as a route instead keeps it whole.";
+  "The base URL given for this Lighthouse pass reads as carrying a password after its host (text between the host and a later @). Harvey hid that text from every saved result and finding. Short pieces of it are hidden everywhere except inside addresses on other hosts, so where an address on the audited host, a link that names no host, or other text holds the same characters, that part shows as [REDACTED] in the M7 Lighthouse findings and saved results. A base URL with no credential but an @ in its path is read the same way; giving that path as a route instead keeps it whole.";
 
 const withNote = (text: string, note: string | undefined): string => (note ? `${text.replace(/\.?$/, ".")} ${note}` : text);
 

@@ -127,28 +127,37 @@ function addUrlComponent(values: Set<string>, value: string, anchored: string, h
   }
 }
 
-// GitLab #1779: a short piece of a spilled --url password (`?t` in `http://u:/a?t@app.example`)
-// is hidden in every URL on the audited host, whatever its path (a trailing-slash redirect's
-// `http://u/a/?t`, review 297-S1-1), and nowhere else: matched anywhere, `?t` rewrote every
-// `lib.js?t=123` in a raw Lighthouse result. It travels in the ordinary value list as one string,
-// so every caller of redactConfiguredSecrets applies it; NUL never occurs in an environment value
-// or a header, so no configured secret reads as one.
+// GitLab #1779: a short piece of a spilled --url password (`?t` in `http://u:/a?t@app.example`) is
+// hidden everywhere main hid it EXCEPT inside an absolute address whose host is provably another
+// host than the audited one: matched everywhere, `?t` rewrote every `https://cdn.example/lib.js?t=123`
+// in a raw Lighthouse result. Review 297-S2-1: enumerating the forms that name the audited host
+// (redirects, relative links, `//host` sources, JSON-escaped paths) missed some twice, so the rule
+// is inverted and anything not provably elsewhere fails closed. The piece travels in the ordinary
+// value list as one string, so every caller of redactConfiguredSecrets applies it; NUL never occurs
+// in an environment value or a header, so no configured secret reads as one.
 const HOST_SCOPED = "\u0000host-scoped\u0000";
 
 function hostScopedSecret(host: string, piece: string): string {
   return `${HOST_SCOPED}${host}\u0000${piece}`;
 }
 
-const DEFAULT_PORTS: Readonly<Record<string, string>> = { http: "80", ws: "80", https: "443", wss: "443", ftp: "21" };
-
-// A host as `<hostname>:<port>`, lowercase, with the scheme's default port written as empty, the
-// way WHATWG's `hostname` and `port` give it.
-function hostKey(scheme: string, hostname: string, port: string): string {
-  const s = scheme.toLowerCase();
-  return `${hostname.toLowerCase()}:${port === DEFAULT_PORTS[s] ? "" : port}`;
+// A host as compared: the WHATWG hostname (lowercase, punycode) without a trailing dot, every loopback
+// name as one (`localhost`, `127.0.0.1` and `[::1]` reach the same server), and no port: the same
+// hostname on another port is not provably another host.
+function hostKey(hostname: string): string {
+  const name = hostname.toLowerCase().replace(/\.$/, "");
+  return name === "localhost" || name.endsWith(".localhost") || /^127\.\d+\.\d+\.\d+$/.test(name) || name === "[::1]" ? "localhost" : name;
 }
 
-const urlHostKey = (parsed: URL): string => hostKey(parsed.protocol.slice(0, -1), parsed.hostname, parsed.port);
+// The hosts a short piece of a spilled password stays hidden on: the one WHATWG (and Chrome) reads
+// (`u` in `http://u:/a?t@app.example`) and the one the operator typed after the last @
+// (`app.example`), which a client of the same credential (a database driver's log) names instead.
+// `*` stands for a typed host that does not parse: then no address is provably elsewhere.
+function spillScope(parsed: URL, typed: string): string {
+  const at = typed.lastIndexOf("@");
+  const authority = at >= 0 ? /^[^/?#\\]*/.exec(typed.slice(at + 1))![0] : "";
+  return `${hostKey(parsed.hostname)} ${(authority ? provableHostKey(authority) : undefined) ?? "*"}`;
+}
 
 // GitLab #1643: the input as the WHATWG URL parser (Node's URL, and Chrome) reads it before any
 // state machine runs: leading and trailing C0 controls and spaces stripped, every tab, LF and CR
@@ -192,12 +201,12 @@ export function parseUrl(url: string): URL | undefined {
 // result. The origin is written with and without the href's own userinfo, which Chrome keeps in the
 // URLs it reports, and the text after it is read from the href too: an empty query (`/a?#9@h`) is
 // in the href but not in `search`.
-function addSpilledSecret(values: Set<string>, parsed: URL, typedAtsAfter: number): void {
+function addSpilledSecret(values: Set<string>, parsed: URL, typedAtsAfter: number, scope: string): void {
   const userinfo = parsed.username || parsed.password ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ""}@` : "";
   const authority = `${parsed.protocol}//${userinfo}${parsed.host}`;
   const tails = new Set([`${parsed.pathname}${parsed.search}${parsed.hash}`]);
   if (parsed.href.startsWith(authority)) tails.add(parsed.href.slice(authority.length));
-  for (const tail of tails) addSpilledRegion(values, tail, typedAtsAfter, new Set([`//${parsed.host}`, `//${userinfo}${parsed.host}`]), urlHostKey(parsed));
+  for (const tail of tails) addSpilledRegion(values, tail, typedAtsAfter, new Set([`//${parsed.host}`, `//${userinfo}${parsed.host}`]), scope);
 }
 
 function addSpilledRegion(values: Set<string>, tail: string, typedAtsAfter: number, authorities: ReadonlySet<string>, host: string): void {
@@ -257,7 +266,8 @@ function addUrlSecrets(values: Set<string>, v: string): void {
   // part of the password is in the href's path, query or fragment.
   const authorityEnd = rest.search(/^(?:https?|wss?|ftp|file)$/i.test(m[1]!) ? /[/?#\\]/ : /[/?#]/);
   const spilled = parsed !== undefined && authorityEnd >= 0 && typedAt > authorityEnd;
-  if (spilled) addSpilledSecret(values, parsed, rest.slice(typedAt + 1).split("@").length - 1);
+  const scope = spilled ? spillScope(parsed, v) : "";
+  if (spilled) addSpilledSecret(values, parsed, rest.slice(typedAt + 1).split("@").length - 1, scope);
   for (const userinfo of userinfos) {
     addUrlComponent(values, userinfo, `${userinfo}@`);
     const colon = userinfo.indexOf(":");
@@ -273,7 +283,7 @@ function addUrlSecrets(values: Set<string>, v: string): void {
     // the URLs on the audited host only; matched after its ? or # anywhere (`?t`) it rewrote every
     // `lib.js?t=123` in a raw Lighthouse result. Dropping it instead left a query of `?` alone (`??`
     // in `http://localhost//&??`) visible, which addSpilledSecret, holding no empty piece, missed (297-S1-2).
-    const host = spilled && offset + match!.index + match![0].length <= typedAt ? urlHostKey(parsed) : undefined;
+    const host = spilled && offset + match!.index + match![0].length <= typedAt ? scope : undefined;
     const add = (value: string, anchored: string): void => addUrlComponent(values, value, anchored, host);
     add(part, `${sep}${part}`);
     for (const pair of part.split("&")) {
@@ -310,7 +320,7 @@ export function spilledBaseSecrets(base: string): string[] {
     const slash = tail.indexOf("/", 1);
     if (!parsed && at > 1 && slash > 1 && slash < at) addUrlComponent(values, tail.slice(1, slash), tail.slice(0, slash));
   }
-  if (parsed) addSpilledSecret(values, parsed, 0);
+  if (parsed) addSpilledSecret(values, parsed, 0, spillScope(parsed, v));
   return [...values].filter(Boolean).sort((a, b) => b.length - a.length);
 }
 
@@ -329,7 +339,7 @@ export function redactConfiguredSecrets(text: string, configuredSecrets: readonl
       scoped.get(host)!.add(secret.slice(split + 1));
     } else if (secret && text.includes(secret)) coverOccurrences(text, secret, (covered ??= new Uint8Array(text.length)));
   }
-  if (scoped.size > 0) coverOnHosts(text, scoped, () => (covered ??= new Uint8Array(text.length)));
+  if (scoped.size > 0) coverOutsideOtherHosts(text, scoped, () => (covered ??= new Uint8Array(text.length)));
   if (!covered) return text;
   let out = "";
   for (let i = 0, j = 0; i < text.length; i = j) {
@@ -343,7 +353,8 @@ export function redactConfiguredSecrets(text: string, configuredSecrets: readonl
 // past each match re-compared the whole secret at every start of an overlapping run, and filling each occurrence whole
 // re-filled the run: `a` x 1M against `a` x 250k took minutes (283-S4-2). Each occurrence fills only past the end the
 // previous one covered.
-function coverOccurrences(text: string, secret: string, covered: Uint8Array, from = 0, to = text.length): void {
+// `keep`, when given, decides per occurrence (its start and end) whether it is covered.
+function coverOccurrences(text: string, secret: string, covered: Uint8Array, keep?: (start: number, end: number) => boolean): void {
   if (!secret) return;
   const border = new Int32Array(secret.length);
   for (let i = 1, k = 0; i < secret.length; i++) {
@@ -351,13 +362,15 @@ function coverOccurrences(text: string, secret: string, covered: Uint8Array, fro
     if (secret.charCodeAt(i) === secret.charCodeAt(k)) k++;
     border[i] = k;
   }
-  let end = from;
-  for (let i = from, k = 0; i < to; i++) {
+  let end = 0;
+  for (let i = 0, k = 0; i < text.length; i++) {
     while (k > 0 && text.charCodeAt(i) !== secret.charCodeAt(k)) k = border[k - 1]!;
     if (text.charCodeAt(i) === secret.charCodeAt(k)) k++;
     if (k < secret.length) continue;
-    covered.fill(1, Math.max(i + 1 - k, end), i + 1);
-    end = i + 1;
+    if (!keep || keep(i + 1 - k, i + 1)) {
+      covered.fill(1, Math.max(i + 1 - k, end), i + 1);
+      end = i + 1;
+    }
     k = border[k - 1]!;
   }
 }
@@ -367,52 +380,91 @@ function coverOccurrences(text: string, secret: string, covered: Uint8Array, fro
 const URL_AUTHORITY_END = /[/\\?#\s"'<>`]/;
 const URL_END = /[\s"<>`]/;
 
-// The hostKey of a URL's authority as written (`user@Host:80`, `[::1]:3000`, `u:` with an empty port).
-function authorityHostKey(scheme: string, authority: string): string {
+// What may stand right before a protocol-relative `//host`: never a path or word character.
+const PROTOCOL_RELATIVE_AFTER = /[\s"'=([{|,;<>`]/;
+
+// The hostKey an absolute address's authority provably names, or undefined when it does not parse as
+// a host (the address then counts as possibly the audited one). The hostname goes through WHATWG's
+// parser, so a raw Unicode host and its punycode, upper and lower case, and percent-escapes compare equal.
+function provableHostKey(authority: string): string | undefined {
   const host = authority.slice(authority.lastIndexOf("@") + 1);
   const colon = host.startsWith("[") ? host.indexOf("]:") + 1 : host.lastIndexOf(":");
-  return colon > 0 ? hostKey(scheme, host.slice(0, colon), host.slice(colon + 1)) : hostKey(scheme, host, "");
+  const name = colon > 0 ? host.slice(0, colon) : host;
+  if (!name || (colon > 0 && !/^\d*$/.test(host.slice(colon + 1)))) return undefined;
+  const parsed = parseUrl(`http://${name}`);
+  return parsed && parsed.port === "" && parsed.pathname === "/" && parsed.username === "" ? hostKey(parsed.hostname) : undefined;
 }
 
-// Covers the host-scoped pieces in every URL of `text` whose host they name. A URL is a colon, then a
-// run of / or \, with the scheme read back from the colon; its authority runs to the first / \ ? # and
-// the URL to URL_END. A URL nested in another one's query
-// (`https://cdn/x?next=http://u/a?t`) is read on its own, and every scan only moves forward: one URL
-// end serves all the URLs nested before it, and a host's pieces are scanned once per end.
-function coverOnHosts(text: string, scoped: ReadonlyMap<string, ReadonlySet<string>>, covered: () => Uint8Array): void {
-  let end = -1;
-  const scannedFrom = new Map<string, number>();
-  for (let colon = text.indexOf(":"); colon >= 0; colon = text.indexOf(":", colon + 1)) {
-    let start = colon + 1;
-    while (start < text.length && (text[start] === "/" || text[start] === "\\")) start++;
-    if (start === colon + 1) continue;
-    let schemeStart = colon;
-    while (schemeStart > 0 && colon - schemeStart < 32 && /[a-z0-9+.-]/i.test(text[schemeStart - 1]!)) schemeStart--;
-    let authorityEnd = start;
-    while (authorityEnd < text.length && !URL_AUTHORITY_END.test(text[authorityEnd]!)) authorityEnd++;
-    if (end < authorityEnd) {
-      end = authorityEnd;
-      while (end < text.length && !URL_END.test(text[end]!)) end++;
-      scannedFrom.clear();
+interface AbsoluteAddress {
+  start: number;
+  end: number;
+  host: string | undefined;
+  nested: boolean;
+}
+
+// The absolute addresses of `text`, in order: `<scheme>://` or a protocol-relative `//` (JSON's `\/\/`
+// too), with the hostKey each provably names. One address runs to URL_END or to the next address, so
+// an address nested in another's query (`https://cdn/x?next=http://u/a?t`) is judged on its own, and
+// `nested` marks one that starts inside an earlier address. Each character is read a bounded number
+// of times: authorities do not overlap, and the URL end is found once per run of nested addresses.
+function absoluteAddresses(text: string): AbsoluteAddress[] {
+  const found: AbsoluteAddress[] = [];
+  let urlEnd = -1;
+  for (let i = text.indexOf("/"); i >= 0; i = text.indexOf("/", i + 1)) {
+    let separator: number;
+    let authorityStart: number;
+    if (text[i + 1] === "/") [separator, authorityStart] = [i, i + 2];
+    else if (text[i - 1] === "\\" && text[i + 1] === "\\" && text[i + 2] === "/") [separator, authorityStart] = [i - 1, i + 3];
+    else continue;
+    let start = separator;
+    if (text[separator - 1] === ":") {
+      let schemeStart = separator - 1;
+      while (schemeStart > 0 && separator - schemeStart < 33 && /[a-z0-9+.-]/i.test(text[schemeStart - 1]!)) schemeStart--;
+      start = schemeStart;
+      if (!/^[a-z]/i.test(text.slice(schemeStart, separator - 1))) {
+        i = authorityStart - 1;
+        continue;
+      }
+    } else if (separator > 0 && !PROTOCOL_RELATIVE_AFTER.test(text[separator - 1]!)) {
+      i = authorityStart - 1;
+      continue;
     }
-    const host = authorityHostKey(text.slice(schemeStart, colon), text.slice(start, authorityEnd));
-    const pieces = scoped.get(host);
-    if (!pieces || (scannedFrom.get(host) ?? Infinity) <= authorityEnd) continue;
-    scannedFrom.set(host, authorityEnd);
-    for (const piece of pieces) coverOccurrences(text, piece, covered(), authorityEnd, end);
+    let authorityEnd = authorityStart;
+    while (authorityEnd < text.length && !URL_AUTHORITY_END.test(text[authorityEnd]!)) authorityEnd++;
+    const nested = start < urlEnd;
+    if (!nested) {
+      urlEnd = authorityEnd;
+      while (urlEnd < text.length && !URL_END.test(text[urlEnd]!)) urlEnd++;
+    }
+    const previous = found[found.length - 1];
+    if (previous && previous.end > start) previous.end = start;
+    found.push({ start, end: urlEnd, host: provableHostKey(text.slice(authorityStart, authorityEnd)), nested });
+    i = Math.max(i, authorityEnd - 1);
   }
-  // A path-absolute reference (`href="/a?t"` in a Lighthouse node snippet) names no host, so it is read
-  // as a URL on every scoped host. It starts at a lone / after a quote, =, (, a comma or whitespace,
-  // which the path inside a full URL never follows, and each stretch of text is scanned once.
-  let referenceEnd = -1;
-  for (let slash = text.indexOf("/"); slash >= 0; slash = text.indexOf("/", slash + 1)) {
-    if (slash < referenceEnd || text[slash + 1] === "/" || text[slash + 1] === "\\" || (slash > 0 && !REFERENCE_START.test(text[slash - 1]!))) continue;
-    referenceEnd = slash;
-    while (referenceEnd < text.length && !URL_END.test(text[referenceEnd]!)) referenceEnd++;
-    for (const pieces of scoped.values()) for (const piece of pieces) coverOccurrences(text, piece, covered(), slash, referenceEnd);
+  return found;
+}
+
+// Covers every occurrence of each host-scoped piece, except one that lies wholly inside absolute
+// addresses whose host is provably none of its scope's hosts (spillScope; `*` in a scope exempts
+// nothing). An address nested in another counts only if every address it is nested in is provably
+// elsewhere too.
+function coverOutsideOtherHosts(text: string, scoped: ReadonlyMap<string, ReadonlySet<string>>, covered: () => Uint8Array): void {
+  const occurring = [...scoped].map(([scope, pieces]) => [new Set(scope.split(" ")), [...pieces].filter((piece) => piece && text.includes(piece))] as const).filter(([, pieces]) => pieces.length > 0);
+  if (occurring.length === 0) return;
+  const addresses = absoluteAddresses(text);
+  for (const [hosts, pieces] of occurring) {
+    const exempt = new Uint8Array(text.length);
+    let chainElsewhere = false;
+    for (const address of addresses) {
+      chainElsewhere = !hosts.has("*") && address.host !== undefined && !hosts.has(address.host) && (!address.nested || chainElsewhere);
+      if (chainElsewhere) exempt.fill(1, address.start, address.end);
+    }
+    // exemptBefore[i]: how many of the first i characters lie in an address provably off the scope.
+    const exemptBefore = new Int32Array(text.length + 1);
+    for (let i = 0; i < text.length; i++) exemptBefore[i + 1] = exemptBefore[i]! + exempt[i]!;
+    for (const piece of pieces) coverOccurrences(text, piece, covered(), (start, end) => exemptBefore[end]! - exemptBefore[start]! < end - start);
   }
 }
-const REFERENCE_START = /[\s"'=(,<>`]/;
 
 /**
  * A 32+ character hex run written as a value (right after `=`, `:` or a quote). A git sha in a plain

@@ -273,6 +273,8 @@ describe("lighthouseUnavailableFinding", () => {
     const unavailable = lighthouseUnavailableFinding("Lighthouse could not measure http://u/[REDACTED]: NO_FCP", SPILLED_BASE_DISCLOSURE);
     expect(unavailable.evidence).toBe(`The Lighthouse (Core Web Vitals) tier could not run: Lighthouse could not measure http://u/[REDACTED]: NO_FCP. ${SPILLED_BASE_DISCLOSURE}`);
     expect(lighthouseScopeDisclosureFinding(SPILLED_BASE_DISCLOSURE).evidence).toMatch(/not get from Lighthouse\. The base URL given for this Lighthouse pass reads as carrying a password/);
+    // Review 297-S2-1: the sentence states the inverted rule the redactor applies.
+    expect(SPILLED_BASE_DISCLOSURE).toContain("hidden everywhere except inside addresses on other hosts");
     expect(lighthouseUnavailableFinding("x").evidence).not.toContain("base URL given");
     expect(lighthouseScopeDisclosureFinding().evidence).not.toContain("base URL given");
     expect(validateFindings({ meta: validMeta(), findings: [unavailable, lighthouseScopeDisclosureFinding(SPILLED_BASE_DISCLOSURE)] }).errors).toEqual([]);

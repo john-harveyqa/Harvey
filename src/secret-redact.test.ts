@@ -109,17 +109,80 @@ describe("short spilled password pieces (GitLab #1779)", () => {
     expect(redactConfiguredSecrets("http://localhost/?Pw4Xy9Q", secrets)).toBe("http://localhost/[REDACTED]");
     expect(redactConfiguredSecrets("see https://LocalHost:443/b?x=1?Pw4Xy9Q", secrets)).toBe("see https://LocalHost:443/b?x=1[REDACTED]");
     const short = secretsOf("http://localhost:/a?t#z@app.example");
-    for (const text of ["https://cdn.example/lib.js?t=123", "load http://cdn.example/a/?t=1, then ?t and #t in prose", "http://localhost:3000/b?t=1"]) expect(redactConfiguredSecrets(text, short)).toBe(text);
+    for (const text of ["https://cdn.example/lib.js?t=123", "load http://cdn.example/a/?t=1 now"]) expect(redactConfiguredSecrets(text, short)).toBe(text);
+    // Round 3 (297-S2-1): the same hostname on another port is not provably another host.
+    expect(redactConfiguredSecrets("http://localhost:3000/b?t=1", short)).toBe("http://localhost:3000/b[REDACTED]=1");
     expect(redactConfiguredSecrets("http://localhost/b?t=1 and https://cdn.example/x?next=http://localhost/c?t", short)).toBe("http://localhost/b[REDACTED]=1 and https://cdn.example/x?next=http://localhost/c[REDACTED]");
+    // Round 3 (297-S2-1): prose names no host, so the piece is hidden there, as on main.
+    expect(redactConfiguredSecrets("then ?t in prose", short)).toBe("then [REDACTED] in prose");
   });
 
-  // A path-absolute reference names a page on the audited host (review 297-S1-1 lists `/a?t` in a node snippet): main
-  // hid the piece there and so does this rule. A path inside a full off-host URL is not one.
+  // A relative reference names no host (review 297-S1-1 lists `/a?t` in a node snippet): main hid the piece there and
+  // so does this rule. Only an absolute address on another host keeps it.
   it("hides a short piece in a path-absolute reference, and not in an off-host URL's path", () => {
     const secrets = secretsOf("http://localhost:/a?t#z@app.example");
     expect(redactConfiguredSecrets(`<link rel="canonical" href="/a?t">`, secrets)).toBe(`<link rel="canonical" href="/a[REDACTED]">`);
     expect(redactConfiguredSecrets("snippet: /b/?t=1, src=/c?t", secrets)).toBe("snippet: /b/[REDACTED]=1, src=/c[REDACTED]");
-    for (const text of ["https://cdn.example/x/?t=1", "ratio 1/?t", "cdn.example/lib.js?t=123"]) expect(redactConfiguredSecrets(text, secrets)).toBe(text);
+    expect(redactConfiguredSecrets("https://cdn.example/x/?t=1", secrets)).toBe("https://cdn.example/x/?t=1");
+    expect(redactConfiguredSecrets("ratio 1/?t", secrets)).toBe("ratio 1/[REDACTED]");
+    expect(redactConfiguredSecrets("cdn.example/lib.js?t=123", secrets)).toBe("cdn.example/lib.js[REDACTED]=123");
+  });
+
+  // Review 297-S2-1 (round 2, confirmed blocking): forms that name the audited host, or no host, that round 2's
+  // positive matchers missed. Each is hidden, as on main.
+  it.each([
+    ["relative query link", "http://localhost:/a?Pw4Xy9Q#z@app.example", `<a href="?Pw4Xy9Q&amp;page=2">`, `<a href="[REDACTED]&amp;page=2">`],
+    ["form action", "http://localhost:/a?Pw4Xy9Q#z@app.example", `<form action="?Pw4Xy9Q">`, `<form action="[REDACTED]">`],
+    ["relative path link", "http://localhost:/a?Pw4Xy9Q#z@app.example", `<a href="page2?Pw4Xy9Q">`, `<a href="page2[REDACTED]">`],
+    ["protocol-relative same host", "http://localhost:/a?Pw4Xy9Q#z@app.example", `<img src="//localhost/a/?Pw4Xy9Q">`, `<img src="[REDACTED]/[REDACTED]">`],
+    ["JSON-escaped path", "http://localhost:/a?Pw4Xy9Q#z@app.example", `{"u":"\\/a\\/?Pw4Xy9Q"}`, `{"u":"\\/a\\/[REDACTED]"}`],
+    ["bracketed path", "http://localhost:/a?Pw4Xy9Q#z@app.example", "[/a/?Pw4Xy9Q]", "[/a/[REDACTED]]"],
+    ["path after a pipe", "http://localhost:/a?Pw4Xy9Q#z@app.example", "x|/a/?Pw4Xy9Q", "x|/a/[REDACTED]"],
+    ["raw Unicode host of a punycode-audited host", "http://bücher.example:/a?Pw4Xy9Q#z@app.example", "http://bücher.example/a/?Pw4Xy9Q", "http://bücher.example/a/[REDACTED]"],
+  ])("hides a short piece in a form round 2 missed: %s", (_name, base, text, expected) => {
+    expect(redactConfiguredSecrets(text, secretsOf(base))).toBe(expected);
+  });
+
+  // The other side of the inverted rule: an absolute address whose host is provably another host keeps the piece,
+  // after lowercasing, a trailing dot, the port and Unicode/punycode are normalised away; the same host in any of
+  // those spellings does not, nor does a loopback alias or the host typed after the @.
+  it.each([
+    ["http://localhost:/a?t#z@app.example", "https://cdn.other.example/lib.js?t=123", true],
+    ["http://localhost:/a?t#z@app.example", `<script src="//cdn.other.example/lib.js?t=123">`, true],
+    ["http://localhost:/a?t#z@app.example", "HTTPS://CDN.OTHER.EXAMPLE/lib.js?t=123", true],
+    ["http://localhost:/a?t#z@app.example", "https://cdn.other.example./lib.js?t=123", true],
+    ["http://localhost:/a?t#z@app.example", "http://cdn.other.example:80/lib.js?t=123", true],
+    ["http://localhost:/a?t#z@app.example", `"https:\\/\\/cdn.other.example\\/lib.js?t=123"`, true],
+    ["http://localhost:/a?t#z@app.example", "http://LOCALHOST./x?t", false],
+    ["http://localhost:/a?t#z@app.example", "http://localhost:80/x?t", false],
+    ["http://localhost:/a?t#z@app.example", "//localhost:443/x?t", false],
+    ["http://localhost:/a?t#z@app.example", "http://localhost/a?next=https://cdn.other.example/x&b=?t", false],
+    // Not provably another host: another port, a loopback alias, the host typed after the @.
+    ["http://localhost:/a?t#z@app.example", "http://localhost:3000/x?t", false],
+    ["http://localhost:/a?t#z@app.example", "http://127.0.0.1/x?t", false],
+    ["http://localhost:/a?t#z@app.example", "http://[::1]:8080/x?t", false],
+    ["http://localhost:/a?t#z@app.example", "https://APP.example/x?t", false],
+    // A typed host that does not parse leaves no address provably elsewhere.
+    ["http://u:/a?t#z@", "https://cdn.other.example/x?t", false],
+    ["http://bücher.example:/a?t#z@app.example", "https://xn--bcher-kva.example/x?t", false],
+    ["http://xn--bcher-kva.example:/a?t#z@app.example", "http://BÜCHER.example/x?t", false],
+    ["http://bücher.example:/a?t#z@app.example", "https://bucher.example/x?t=1", true],
+    ["http://localhost:/a?t#z@app.example", "http://[::2]:8080/x?t=1", true],
+    // An IPv6 base is not read as a spill by credentialSecretsFromUrl, so its `?t` stays hidden everywhere, as on main
+    // (the GitLab #2132 class).
+    ["http://[::1]:/a?t#z@app.example", "http://[::1]/x?t", false],
+  ])("for --url %s, %s keeps the piece: %s", (base, text, keeps) => {
+    const out = redactConfiguredSecrets(text, secretsOf(base));
+    if (keeps) expect(out).toBe(text);
+    else expect(out).not.toMatch(/\?t(?![a-z])/);
+  });
+
+  // The value layer also holds environment credentials (environmentCredentialValues). A database driver connects to the
+  // host typed after the @, not the one WHATWG reads, and its log names that host: the piece stays hidden there.
+  it("hides a short piece of an environment URL's spilled password in a log naming the typed host", () => {
+    const values = environmentCredentialValues({ DATABASE_URL: "postgres://admin:/p?Xy7#q@db.example:5432/app" });
+    expect(redactSecrets("connect postgres://admin@db.example:5432/app?Xy7 failed", values)).not.toContain("?Xy7");
+    expect(redactConfiguredSecrets("cdn https://cdn.other.example/x?Xy7=1", values)).toBe("cdn https://cdn.other.example/x?Xy7=1");
   });
 
   // Review 297-S1-2: a password whose query part is `?` alone; Chrome requests `http://localhost//&??`.
@@ -130,7 +193,8 @@ describe("short spilled password pieces (GitLab #1779)", () => {
 
   // Over generated passwords and same-host URLs: a redirect to the password's directory, to the root, to another path,
   // over https or with the default port written, and the base as typed without its @ (`http://u:/Zq?t`, review advisory
-  // 297-A1). The piece never survives after its ? on the audited host, and a cdn copy of the same URL is untouched.
+  // 297-A1), plus relative links (round 3). The piece never survives after its ? anywhere but an absolute address on
+  // another host, and a cdn copy of the same URL (scheme, protocol-relative or JSON-escaped) is untouched.
   it("property: a short piece is hidden in every same-host URL form and kept off the host", () => {
     let seed = 0x2971;
     const rand = (): number => {
@@ -149,14 +213,17 @@ describe("short spilled password pieces (GitLab #1779)", () => {
       const host = pick(["localhost", "127.0.0.1", "app.local"]);
       const secrets = secretsOf(`http://${host}:/${dir}?${piece}${pick(["#z", "#", ""])}@app.example`);
       const sameHost = [`http://${host}/${dir}/?${piece}`, `http://${host}/?${piece}`, `http://${host}/other/page?${piece}`, `https://${host}/${dir}?${piece}`, `http://${host}:80/x?${piece}`, `http://${host}:/${dir}?${piece}`];
-      for (const url of sameHost) {
+      // Round 3 (297-S2-1): relative and unrecognised forms name no other host, so the piece is hidden in them too.
+      const relative = [`<a href="?${piece}&amp;page=2">`, `<a href="page2?${piece}">`, `<img src="//${host}/${dir}/?${piece}">`, `{"u":"\\/${dir}\\/?${piece}"}`, `[/${dir}/?${piece}]`, `x|/${dir}/?${piece}`];
+      for (const url of [...sameHost, ...relative]) {
         forms++;
         expect(redactConfiguredSecrets(`GET ${url} 200`, secrets), url).not.toContain(`?${piece}`);
       }
-      const offHost = `https://cdn.example/${dir}/?${piece}=1`;
-      expect(redactConfiguredSecrets(offHost, secrets), offHost).toBe(offHost);
+      for (const offHost of [`https://cdn.example/${dir}/?${piece}=1`, `<script src="//cdn.example/lib.js?${piece}">`, `"https:\\/\\/cdn.example\\/x?${piece}"`]) {
+        expect(redactConfiguredSecrets(offHost, secrets), offHost).toBe(offHost);
+      }
     }
-    expect(forms).toBe(3000);
+    expect(forms).toBe(6000);
   });
 
   // Each short piece's anchor is bounded, so a password of n short pieces gives values linear in n, not one prefix of
@@ -705,6 +772,10 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     ["colons and slashes with no host", (n: number) => () => redactConfiguredSecrets(fill("a:/", n), spilledPieces)],
     ["one same-host URL holding a run of the piece", (n: number) => () => redactConfiguredSecrets(`http://u/${fill("?t", n)}`, spilledPieces)],
     ["path-absolute references in one run", (n: number) => () => redactConfiguredSecrets(fill("=/?t", n), spilledPieces)],
+    // Round 3 (297-S2-1): many absolute other-host addresses, apart and nested in one run.
+    ["absolute other-host addresses", (n: number) => () => redactConfiguredSecrets(fill(" https://cdn.example/?t", n), spilledPieces)],
+    ["other-host addresses nested in one run", (n: number) => () => redactConfiguredSecrets(fill("https://c.example/?t=", n), spilledPieces)],
+    ["protocol-relative addresses in one run", (n: number) => () => redactConfiguredSecrets(fill("=//c.example/?t", n), spilledPieces)],
   ])("grows linearly on an overlapping run: %s (283-S4-2)", (_label, make) => {
     const sizes = [80_000, 320_000, 1_000_000];
     const times: number[] = [];
