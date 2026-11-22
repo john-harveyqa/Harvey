@@ -12,6 +12,7 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { RunContext } from "./audit-runner.js";
 import {
@@ -20,6 +21,7 @@ import {
   type CommandExecutionReceipt,
   type CommandTerminalState,
 } from "./producer-execution-receipt.js";
+import { socketSafeTmpdir } from "./socket-safe-tmpdir.js";
 
 type ProbeExecOptions = NonNullable<Parameters<RunContext["exec"]>[2]>;
 
@@ -194,6 +196,15 @@ function finalizeReceipt(
   });
 }
 
+// GitLab #1828: every probe runs through `pnpm <script>` and so through tsx, whose launcher
+// socket path overflows under a long TMPDIR. Only the child's launch environment changes; the
+// receipt still describes the options the caller gave.
+function withSocketSafeTmpdir(options: ProbeExecOptions): ProbeExecOptions {
+  const inherited = options.env?.TMPDIR ?? process.env.TMPDIR ?? tmpdir();
+  const safe = socketSafeTmpdir(inherited);
+  return safe === inherited ? options : { ...options, env: { ...options.env, TMPDIR: safe } };
+}
+
 export const probeExec: RunContext["exec"] = async (command, argv, opts) => {
   // Receipt inputs must describe the launched invocation even if its caller changes shared
   // arrays, metadata, or the process cwd while this function yields. Keep only the live signal
@@ -222,7 +233,7 @@ export const probeExec: RunContext["exec"] = async (command, argv, opts) => {
     const receipt = finalizeReceipt(command, args, options, startedAt, now(), "", "command cancelled before start", "cancelled", null, null, "ABORT_ERR");
     return { ok: false, output: "command cancelled before start", stderr: "command cancelled before start", receipt };
   }
-  const r = await executeChild(command, args, options);
+  const r = await executeChild(command, args, withSocketSafeTmpdir(options));
   const stdout = r.stdout.toString("utf8");
   const stderr = r.stderr.toString("utf8");
   const state = terminalState(r);

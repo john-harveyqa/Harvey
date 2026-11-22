@@ -950,22 +950,29 @@ const m2: ModuleRunner = {
     // #416: a fresh dynamic-pass artifact (pentest.ts explore/verify results written after a real
     // run against a stood-up stack) is the reachable-stack evidence #356 said the flag was not.
     const pass = findFreshPass(ctx, "M2");
-    if (pass.fresh) {
+    const recorded = findFreshNotAssessed(ctx, "M2");
+    // GitLab #1753: both records can be fresh at once (a re-run that failed to boot after a good
+    // earlier run). The newer record is the current run's evidence, so a strictly newer
+    // not-assessed record outranks the pass; an equal timestamp keeps the pass. The pass is not
+    // dropped silently: the row names both timestamps.
+    const supersededPass = pass.fresh && recorded.fresh && Date.parse(recorded.record.generatedAt) > Date.parse(pass.artifact.generatedAt) ? pass.artifact : undefined;
+    const rejectedPass = pass.fresh ? undefined : pass.reason;
+    if (pass.fresh && !supersededPass) {
       const ran = ranFromPass(pass.artifact, "pnpm exec tsx src/cli/pentest.ts (dynamic)", ctx.now ?? Date.now());
       return { kind: "examined", detail: ran.detail, findings: ran.findings ?? [], unitsExamined: 1, scope: "recorded M2 dynamic pass artifact", reason: "This legacy pass does not enumerate assessed workspaces and surfaces. PostgREST or database results do not establish application-route isolation or complete tenant-boundary coverage [MEASURED from the pass schema; falsifier: retain separately bound PostgREST, application-route and tenant-isolation scope receipts]." };
     }
     // GitLab #1583 — a dynamic-validate run that stood the stack up but could not probe (e.g. the
     // app did not build) records WHY; that measured reason, not the generic wording, is the row.
-    const recorded = findFreshNotAssessed(ctx, "M2");
     if (recorded.fresh) {
-      return { kind: "not-assessed", reason: withRejectedPass(recorded.record.reason, pass.reason), provenance: recorded.record.provenance, falsifier: recorded.record.falsifier };
+      const superseded = supersededPass ? ` [A fresh M2 pass recorded ${supersededPass.generatedAt} was NOT used: this not-assessed record, generated ${recorded.record.generatedAt}, is newer, so the earlier pass does not describe the current run.]` : "";
+      return { kind: "not-assessed", reason: `${withRejectedPass(recorded.record.reason, rejectedPass)}${superseded}`, provenance: recorded.record.provenance, falsifier: recorded.record.falsifier };
     }
     const base = ctx.env.dynamic
       ? "no local supabase stack confirmed — --dynamic asserts a stack exists but the orchestrator cannot reach or verify one; run `tools/harvey-tsx src/cli/pentest.ts` directly against a stood-up two-tenant stack (docs/runbooks/m2-pentest-ops.md). A flag is not a reachable stack (#356; artifact path #416). No M2 findings are collected into this deliverable — they come from that live pen-test run, so absence here is not-collected, not clean (#420)"
       : "no local supabase stack in scope — M2 probes a running two-tenant stack (see CLAUDE.md's module table). No M2 findings are collected into this deliverable — they come from a live pen-test run (#420)";
     return {
       kind: "not-assessed",
-      reason: withRejectedPass(base, pass.reason),
+      reason: withRejectedPass(base, rejectedPass),
       provenance: "MEASURED",
       falsifier: "pnpm record-pass --module M2 --target <dir> --pass dynamic --out <artifacts-dir> --findings <pentest.json> — a fresh recorded pass makes this row Examined on the next run",
     };
