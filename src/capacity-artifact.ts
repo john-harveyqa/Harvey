@@ -85,7 +85,7 @@ const NO_BUDGET = "The contract states no budget for this metric.";
 /**
  * Which way a metric's budget runs: a ceiling the observed value may not exceed, or a floor it may
  * not fall below (only throughput). The verdict here and the size of an overage in the report
- * (capacity-findings.ts) both read this one rule, so the two cannot disagree on a metric.
+ * (capacity-findings.ts) both read this one rule, so a metric has one direction everywhere.
  */
 export function capacityBudgetDirection(metric: string): "at-most" | "at-least" {
   return metric === "throughputPerSecond" ? "at-least" : "at-most";

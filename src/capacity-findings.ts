@@ -50,7 +50,7 @@ export class CapacityEvidenceRejected extends Error {
 }
 
 /** What this reader takes from `evidence.json`. The rest of the document is checked for presence and left as written. */
-export interface CapacityEvidenceDocument {
+interface CapacityEvidenceDocument {
   readonly schema: typeof CAPACITY_EVIDENCE_SCHEMA;
   readonly generatedAt: string;
   readonly target: { readonly origin: string; readonly environment: string };
@@ -295,7 +295,7 @@ const absorbedMember = (member: Member, id: string): AbsorbedResult => member.ki
   : { ruleId: "not-assessed-record", location: clean(member.record.subject), disposition: "deduped", reason: `The collector's record of why it observed nothing; its provenance and what would change it are in ${id}.`, by: CONVERTER };
 
 /** How many of each thing the document held and where each went. Printed by the CLI and summarized on the M7 row. */
-export interface CapacityConversionCounts {
+interface CapacityConversionCounts {
   readonly received: number;
   readonly verdictRows: number;
   readonly notAssessedRecords: number;
