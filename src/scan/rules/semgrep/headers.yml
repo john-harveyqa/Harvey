@@ -1240,8 +1240,8 @@ rules:
   # `production` / `serve` script (NOT `dev`: that script is where `next dev` belongs), and a compose
   # `command:` or `entrypoint:`. Files named for development (*.dev.yml, compose override files,
   # Procfile.dev) are excluded. The Dockerfile spelling reports under this rule's id but is decided in code
-  # (runNextDevDockerfilePass in src/scan/semgrep.ts, MR !295 findings 295-R2-1 and 295-R2-2): the command
-  # a built image runs depends on build stages, continued lines and heredoc bodies, which a line regex
+  # (runNextDevDockerfilePass in src/scan/semgrep.ts, MR !295 findings 295-R2-1 and 295-R2-2): build
+  # stages, continued lines and heredoc bodies decide the command a built image runs, which a line regex
   # misread and a whole-file lookahead made quadratic.
   - id: harvey-next-dev-production-command
     languages: [regex]

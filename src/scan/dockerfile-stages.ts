@@ -1,7 +1,8 @@
 // GitLab #1889 (MR !295 findings 295-R2-1 and 295-R2-2): which CMD and ENTRYPOINT the image a Dockerfile
-// builds by default actually runs. A line regex cannot say: a HEALTHCHECK continued onto a `CMD ...` line and
-// a heredoc body line starting `from` both read as instructions, and a lookahead to end of file from every
-// line is quadratic. This reads the file once, the way BuildKit's parser does for the parts that decide it:
+// builds by default actually runs. A line regex gets this wrong: a HEALTHCHECK continued onto a `CMD ...`
+// line and a heredoc body line starting `from` both read as instructions, and a lookahead to end of file
+// from every line is quadratic. This reads the file once, the way BuildKit's parser does for the parts
+// that decide it:
 //   - instruction keywords are case-insensitive;
 //   - the `# escape=` parser directive (backslash or backtick) is honoured, and directives end at the
 //     first line that is not one;
