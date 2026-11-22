@@ -123,6 +123,8 @@ reads it through `findFreshNotAssessed` only when no fresh pass exists, holds it
 target and freshness rules as a pass, and returns its reason as M2's NotAssessed row. M2's `ran`
 derivation is unchanged: the record never makes M2 assessed, and a later fresh pass outranks it.
 
+When a fresh `M2.pass.json` and a fresh `M2.not-assessed.json` both exist in one artifacts directory, run-audit delivers the record with the strictly newer `generatedAt`. If the not-assessed record is newer, the M2 row is not-assessed and names both timestamps, so the earlier pass is disclosed as not used rather than dropped. On equal timestamps the pass wins.
+
 ## The write side — which passes emit their own artifact (#448/#1364)
 
 #448 asked for passes to write their own artifact rather than depend on an operator remembering a

@@ -8,7 +8,7 @@ registry tests (`src/metamorphic-*.test.ts`) answer that second question, and no
 treats a percentage as adequacy.
 
 This is the first slice. What it does not yet deliver (heavy shards, unions, the CI aggregate, the
-uncovered-branch disposition report) is GitLab #1737; code no root Vitest worker executes is GitLab #1736.
+uncovered-branch disposition report) is GitLab #1737; code no root Vitest worker executes is GitLab #2135 (the remainder of #1736).
 
 ## The pieces
 
@@ -62,11 +62,13 @@ Three dispositions were found by measurement rather than chosen:
   `src/scan/calibration/types.ts`, `src/trackers/types.ts` on the first run). TypeScript's own
   `transpileModule` decides what erases to nothing, and those files are `type-only` exclusions.
 - The census measures `src/` for the light and heavy consumers, and `tools/`, `report-template/`,
-  `dry-run/` and `vitest.infrastructure-errors.ts` for the light consumer.
+  `dry-run/`, `intake-site/` and `vitest.infrastructure-errors.ts` for the light consumer.
 
-Not assessed today: `site/`, `ci/`, `intake-site/` and shell/Python sources (GitLab #1736), and
-`.pnpmfile.mjs`, which only a spawned child reaches (GitLab #1737). Run `coverage-ratchet census` for
-the current counts.
+Not assessed today: `site/`, `ci/` and shell/Python sources (GitLab #2135), and, both owned by GitLab
+#1737, `.pnpmfile.mjs`, which only a spawned child reaches, and the Cypress and WebdriverIO reporters
+under `src/journey-reporters/`, which Node's `require` loads outside Vite's transform. `intake-site/`
+is measured by the light consumer (`src/intake-site.test.ts`). Run `coverage-ratchet census` for the
+current counts.
 
 ## The receipt
 
@@ -139,8 +141,10 @@ run in the light suite, so an unclassified new code root, a stale census rule, a
 version split, or a regression in the ratchet logic fails `pnpm verify` before merge. Whether a merge
 request lowered coverage is known only at the next scheduled run.
 
-The producer command is `pnpm coverage:light`: the same collection as `pnpm test`, with coverage on and
-the per-test and per-hook budget raised from 30 s to 55 s. MEASURED 2026-11-05 under istanbul at load
+The producer command is `pnpm coverage:light`: the same collection as `pnpm test`, with coverage on,
+the per-test and per-hook budget raised from 30 s to 55 s, and half the CPUs as workers
+(`--maxWorkers=50%`, 2 on the CI runner): MEASURED 2026-11-22, three workers plus the uncapped main
+process overran the job container's 3 GiB and the run was killed, exit 137 (job 18258400870). MEASURED 2026-11-05 under istanbul at load
 average 38-61, two tests ran past 30 s (`src/secret-spawn-guard.test.ts` 37.1 s,
 `src/scan/mechanical-phase-cross-process.test.ts` 36.1 s) while every test passed. 55 s stays below
 Vitest's 60 s worker RPC window, which `vitest.config.ts` and `src/vitest-timeout-budget.test.ts` keep
