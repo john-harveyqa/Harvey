@@ -407,7 +407,7 @@ export function parseLighthouseFindings(pages: LighthousePageResult[]): Finding[
 // run's disclosure row (M7-SCOPE-00 or M7L-00), so the trade-off reaches the M7 section of the report.
 // It quotes no URL or path: the value scrub would rewrite one that matched the operator's base.
 export const SPILLED_BASE_DISCLOSURE =
-  "The base URL given for this Lighthouse pass reads as carrying a password after its host (text between the host and a later @). Harvey hid that text from every saved result and finding. Where a page or resource URL on the audited host starts with the same characters, that part of it shows as [REDACTED] in the M7 Lighthouse findings and saved results. A base URL with no credential but an @ in its path is read the same way; giving that path as a route instead keeps it whole.";
+  "The base URL given for this Lighthouse pass reads as carrying a password after its host (text between the host and a later @). Harvey hid that text from every saved result and finding. Where a page or resource URL on the audited host starts with the same characters, or holds a short piece of that text after a ? or #, that part of it shows as [REDACTED] in the M7 Lighthouse findings and saved results. A base URL with no credential but an @ in its path is read the same way; giving that path as a route instead keeps it whole.";
 
 const withNote = (text: string, note: string | undefined): string => (note ? `${text.replace(/\.?$/, ".")} ${note}` : text);
 

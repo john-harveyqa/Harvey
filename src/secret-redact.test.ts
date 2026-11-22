@@ -120,8 +120,8 @@ describe("short spilled password pieces (GitLab #1779)", () => {
   });
 
   // Over generated passwords and same-host URLs: a redirect to the password's directory, to the root, to another path,
-  // over https or with the default port written. The piece never survives after its ? on the audited host, and a cdn
-  // copy of the same URL is untouched.
+  // over https or with the default port written, and the base as typed without its @ (`http://u:/Zq?t`, review advisory
+  // 297-A1). The piece never survives after its ? on the audited host, and a cdn copy of the same URL is untouched.
   it("property: a short piece is hidden in every same-host URL form and kept off the host", () => {
     let seed = 0x2971;
     const rand = (): number => {
@@ -138,7 +138,7 @@ describe("short spilled password pieces (GitLab #1779)", () => {
       const dir = pick(["a", "app", "Zq", "a/b", "x-1"]);
       const host = pick(["localhost", "127.0.0.1", "app.local"]);
       const secrets = secretsOf(`http://${host}:/${dir}?${piece}${pick(["#z", "#", ""])}@app.example`);
-      const sameHost = [`http://${host}/${dir}/?${piece}`, `http://${host}/?${piece}`, `http://${host}/other/page?${piece}`, `https://${host}/${dir}?${piece}`, `http://${host}:80/x?${piece}`];
+      const sameHost = [`http://${host}/${dir}/?${piece}`, `http://${host}/?${piece}`, `http://${host}/other/page?${piece}`, `https://${host}/${dir}?${piece}`, `http://${host}:80/x?${piece}`, `http://${host}:/${dir}?${piece}`];
       for (const url of sameHost) {
         forms++;
         expect(redactConfiguredSecrets(`GET ${url} 200`, secrets), url).not.toContain(`?${piece}`);
@@ -146,7 +146,7 @@ describe("short spilled password pieces (GitLab #1779)", () => {
       const offHost = `https://cdn.example/${dir}/?${piece}=1`;
       expect(redactConfiguredSecrets(offHost, secrets), offHost).toBe(offHost);
     }
-    expect(forms).toBe(2500);
+    expect(forms).toBe(3000);
   });
 
   // Each short piece's anchor is bounded, so a password of n short pieces gives values linear in n, not one prefix of
