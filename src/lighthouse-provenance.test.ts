@@ -196,6 +196,24 @@ describe("lighthouse provenance (#274)", () => {
     expect(redactUrl(base, "")).not.toContain("SECRET");
   });
 
+  // GitLab #1652, operator ruling 2026-10-31 (option 1, keep it fail-safe): the text alone does not tell a password
+  // typed unencoded after a numeric port apart from a credential-free base whose path holds an @, so as a --url BASE both are read
+  // as a spilled password, and both reach every output redacted. Quoted in free text, and given as a route instead,
+  // the credential-free one is kept whole.
+  it.each([
+    ["password after a numeric port", "http://u:12/SECRET@h.example", "http://u:12/[REDACTED]@h.example/slow"],
+    ["credential-free base with an @ in its path", "http://localhost:3000/users/@alice", "http://localhost:3000/[REDACTED]@alice/slow"],
+  ])("a --url base whose text reads both ways is redacted: %s", (_name, base, expected) => {
+    expect(redactUrl(base, "/slow")).toBe(expected);
+    expect(spilledBaseSecrets(base).length).toBeGreaterThan(0);
+  });
+
+  it("the credential-free @ path is kept whole as a route and in free text", () => {
+    expect(redactUrl("http://localhost:3000", "/users/@alice")).toBe("http://localhost:3000/users/@alice");
+    expect(redactUrlsInText("could not measure http://localhost:3000/users/@alice: NO_FCP")).toBe("could not measure http://localhost:3000/users/@alice: NO_FCP");
+    expect(spilledBaseSecrets("http://localhost:3000")).toEqual([]);
+  });
+
   // GitLab #1571: four rounds of hand-added rows each missed a shape, so the properties are checked
   // over a seeded, generated population. For every credentialed URL:
   //   (a) the planted token never reaches the output of redactUrl as a --url base (with a route
@@ -211,10 +229,11 @@ describe("lighthouse provenance (#274)", () => {
   // schemes, passwords holding whitespace, quotes, < > and ) in free text (GitLab #1630), and a
   // special scheme followed by no slash, one, or backslashes (`http:u:/S#@h`, GitLab #1643).
   // Excluded, with reasons:
-  //   - (a) for redactUrl on its own and in free text, a password read as a numeric port plus a path
-  //     (`http://u:12/S@h`, from the shape, not only the "12/" lead): there, without the base,
+  //   - (a) for redactUrl on its own and for redactUrlsInText, a password read as a numeric port plus
+  //     a path (`http://u:12/S@h`, from the shape, not only the "12/" lead): there, without the base,
   //     nothing tells it apart from `http://localhost:3000/users/@alice`, which (c) keeps whole. As
-  //     a base it is checked.
+  //     a base it is checked, and free text quoting it is checked through the value layer
+  //     (GitLab #1642, criterion 1 as the operator reworded it on 2026-10-31).
   //   - (a) in free text for the one shape GitLab #1778 records: a password whose first line is
   //     only digits and which then holds LF or CR (`foo://canaryuser:1\n ZQXTOKEN@host.example/x`).
   //     The first line reads as a complete `host:port` URL, and a URL followed by a line break and
@@ -270,11 +289,14 @@ describe("lighthouse provenance (#274)", () => {
     let lineBroken = 0;
     let brokenBothLayers = 0;
     let hostIsToken = 0;
+    let numericPortCases = 0;
+    let emptyUserNumericPort = 0;
     const CASES = 4000;
     // The main stream draws no digit-port + line break password (its first lines hold no bare run of digits
     // then a break), so every line-broken case in it goes through both layers.
     const LINE_BROKEN_DIGIT_PORT = 0;
     const BROKEN_BOTH_LAYERS = 940;
+    const NUMERIC_PORT_CASES = 591;
     for (let i = 0; i < CASES; i++) {
       const lead = pick(["", "/", "\\", "12/", "\t/", "\r\\", "a@"]);
       const password = `${lead}${piece()}${TOKEN}${piece()}`;
@@ -293,7 +315,14 @@ describe("lighthouse provenance (#274)", () => {
       if (tokenIsHost) hostIsToken++;
       else {
         expect(asBase.toUpperCase(), JSON.stringify(url)).not.toContain(TOKEN);
-        if (!numericPort) {
+        if (numericPort) {
+          // GitLab #1642 (criterion reworded by the operator, 2026-10-31): free text quoting this shape is covered by the
+          // value layer lighthouse-scan applies to every output; redactUrlsInText keeps `host:port/a/@b` verbatim.
+          numericPortCases++;
+          if (!user) emptyUserNumericPort++;
+          const sentence = `Lighthouse could not measure ${url}: NO_FCP (see ${url})`;
+          expect(redactConfiguredSecrets(sentence, [...credentialSecretsFromUrl(url), ...spilledBaseSecrets(url)]).toUpperCase(), JSON.stringify(url)).not.toContain(TOKEN);
+        } else {
           expect(alone.toUpperCase(), JSON.stringify(url)).not.toContain(TOKEN);
           const sentence = `Lighthouse could not measure ${url}: NO_FCP (see ${url})`;
           if (digitPortThenBreak(password)) {
@@ -361,6 +390,10 @@ describe("lighthouse provenance (#274)", () => {
     expect(inText).toBeGreaterThan(CASES / 10);
     expect(credentialFree).toBe(1000);
     expect(hostIsToken).toBe(40);
+    // GitLab #1642: digits after the colon and an empty username are drawn, and the free-text value-layer assertion
+    // above runs for them.
+    expect(numericPortCases).toBe(NUMERIC_PORT_CASES);
+    expect(emptyUserNumericPort).toBeGreaterThan(0);
     expect(lineBroken).toBe(LINE_BROKEN_DIGIT_PORT);
     expect(brokenBothLayers).toBe(BROKEN_BOTH_LAYERS);
     expect(gapShape).toBe(GAP_CASES);

@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readNamesSafe, readRecursiveSafe, statSafe } from "../fs-walk.js";
+import { SPILLED_BASE_DISCLOSURE } from "../lighthouse.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "lighthouse-scan.ts");
@@ -188,6 +189,9 @@ describe("lighthouse-scan: a retried route keeps every attempt's LHR (#1467)", (
     // The redaction kept the evidence: the host and the resource paths are still there.
     expect(readFileSync(join(lhrDir, manifest.lhrs[1]!.file), "utf8")).toContain("@localhost:1/a.js");
     expect(out.stderr).not.toMatch(/warning: --url carries credentials/);
+    // Ordinary userinfo is no spilled password: no GitLab #1652 notice, and no disclosure on the row.
+    expect(out.stderr).not.toContain("reads as carrying a password");
+    expect(findingsText).not.toContain("base URL given for this Lighthouse pass");
   });
 
   // GitLab #1571: main()'s catch prints the failure reason. With the credentialed URL in the reason,
@@ -239,18 +243,63 @@ describe("lighthouse-scan: a retried route keeps every attempt's LHR (#1467)", (
     expect(findings[0]!.id).toBe("M7L-00");
     expect(findings[0]!.evidence).toContain("could not measure http://localhost:3000/users/@alice: NO_FCP");
     expect(everyOutput(out)).not.toContain("[REDACTED]");
+    expect(out.stderr).not.toContain("reads as carrying a password");
   });
 
-  // GitLab #1642's value half: WHATWG reads this password as path (port 12), so it is no userinfo
-  // to credentialSecretsFromUrl; the base-only spill reading removes it from every output.
-  it("a --url password WHATWG reads as path reaches no output", async () => {
+  // GitLab #1642's value half: WHATWG reads the first password as path (port 12) and rejects the
+  // second URL (empty username), so neither is userinfo to credentialSecretsFromUrl; the base-only
+  // spill reading removes it from stderr, the raw LHRs, lighthouse-run.json and the findings. The
+  // first run measures (M7-SCOPE-00), the second NO_FCPs (M7L-00): both rows carry the disclosure.
+  it.each([
+    ["numeric port, then the password as path", "http://u:12/TOKSPILLEDPW@localhost:1", [FAKE_SLOW], "fake lighthouse: navigating to http://u:12/[REDACTED]@localhost:1/slow", "M7-SCOPE-00"],
+    ["empty username (WHATWG rejects it)", "http://:TOKSPILLEDPW/@localhost:1", [FAKE_NOFCP, FAKE_NOFCP, FAKE_NOFCP], "fake lighthouse: navigating to http://[REDACTED]@localhost:1/slow", "M7L-00"],
+  ])("a --url password WHATWG reads as path or rejects reaches no output: %s", async (_name, url, lhrs, navigating, row) => {
+    const lhrDir = join(workDir, "lhr");
+    const out = await run([CLI, "--url", url, "--route", "/slow", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")], fakeEnv(lhrs, { HARVEY_LIGHTHOUSE_FAKE_ECHO_URL: "1" }));
+    expect(out.stderr).toContain(navigating);
+    expect(everyOutput(out)).not.toContain("TOKSPILLEDPW");
+    expect(readNamesSafe(lhrDir).length).toBeGreaterThan(1);
+    // GitLab #1652 (b): the operator is told how the base was read.
+    expect(out.stderr).toContain("lighthouse-scan: the --url base reads as carrying a password after its host");
+    const findings = JSON.parse(readFileSync(join(workDir, "findings.json"), "utf8")) as { id: string; evidence: string }[];
+    expect(findings.find((f) => f.id === row)?.evidence).toContain(SPILLED_BASE_DISCLOSURE);
+  });
+
+  // GitLab #1652, operator ruling 2026-10-31 (option 1, keep it fail-safe): a credential-free base
+  // whose path holds an @ reads like a password after a port, so it is redacted as one; the operator
+  // gets the stderr notice and the M7 disclosure row says what it cost. Given as --url origin plus
+  // --route (the test above), the same page is kept whole and no notice is printed.
+  it("a credential-free --url base with an @ in its path is redacted, with the notice and the disclosure", async () => {
     const lhrDir = join(workDir, "lhr");
     const out = await run(
-      [CLI, "--url", "http://u:12/TOKSPILLEDPW@localhost:1", "--route", "/slow", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
-      fakeEnv([FAKE_SLOW], { HARVEY_LIGHTHOUSE_FAKE_ECHO_URL: "1" }),
+      [CLI, "--url", "http://localhost:3000/users/@alice", "--route", "/", "--route", "/slow", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_NOFCP, FAKE_MEASURED, FAKE_NOFCP]),
     );
-    expect(out.stderr).toContain("fake lighthouse: navigating to http://u:12/[REDACTED]@localhost:1/slow");
-    expect(everyOutput(out)).not.toContain("TOKSPILLEDPW");
+    expect(out.stderr).toContain("lighthouse: auditing http://localhost:3000/[REDACTED]@alice/slow");
+    expect(out.stderr).toContain("lighthouse-scan: the --url base reads as carrying a password after its host");
+    expect(out.stderr).toContain("pass the origin as --url and the path as --route instead");
+    expect(manifestOf(lhrDir).failure).toMatch(/could not measure http:\/\/localhost:3000\/\[REDACTED\]@alice\/slow: NO_FCP/);
+    const findings = JSON.parse(readFileSync(join(workDir, "findings.json"), "utf8")) as { id: string; evidence: string }[];
+    expect(findings[0]!.id).toBe("M7L-00");
+    expect(findings[0]!.evidence).toContain("could not measure http://localhost:3000/[REDACTED]@alice/slow: NO_FCP");
+    expect(findings[0]!.evidence).toContain(`(NO_FCP). ${SPILLED_BASE_DISCLOSURE}`);
+    expect(everyOutput(out)).not.toContain("/users/@alice");
+  });
+
+  // GitLab #1779: the short spilled piece `t` (after `?`) was redacted wherever `?t` appeared, so a
+  // resource URL in the raw LHR read `lib.js[REDACTED]=123`. It is redacted only in the audited URL.
+  it("a short spilled password piece leaves an unrelated lib.js?t=123 in the raw LHR whole", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const withLib = join(workDir, "fake-measured-lib.json");
+    const lhr = JSON.parse(readFileSync(FAKE_MEASURED, "utf8")) as { audits: Record<string, { details: { items: { url: string }[] } }> };
+    lhr.audits["network-requests"]!.details.items.push({ url: "https://cdn.example/lib.js?t=123" });
+    writeFileSync(withLib, JSON.stringify(lhr));
+    const out = await run([CLI, "--url", "http://u:/a?t@app.example", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")], fakeEnv([withLib]));
+    const saved = readFileSync(join(lhrDir, manifestOf(lhrDir).lhrs[0]!.file), "utf8");
+    expect(saved).toContain("https://cdn.example/lib.js?t=123");
+    expect(saved).not.toContain("lib.js[REDACTED]");
+    // The audited URL Chrome reports (`http://u/a?t@app.example/`) is still redacted.
+    expect(everyOutput(out)).not.toMatch(/\/\/u\/a\?t|a\?t@app/);
   });
 
   // GitLab #1643/#1629: forms WHATWG (and Chrome) accept that no layer read as a credentialed URL:

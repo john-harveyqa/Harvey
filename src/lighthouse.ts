@@ -401,7 +401,18 @@ export function parseLighthouseFindings(pages: LighthousePageResult[]): Finding[
 // M1-LANG-00 (src/scan/language-coverage.ts). One constant row per run — src/cli/lighthouse-scan.ts
 // appends it whenever the Lighthouse tier actually ran (the unavailable-tier disclosure already
 // covers the case where it didn't run at all).
-export function lighthouseScopeDisclosureFinding(): Finding {
+// GitLab #1652 (operator ruling 2026-10-31: keep it fail-safe) and #1779: a --url base that reads as
+// carrying a password past its host has that text hidden from every output; a short piece of it is
+// hidden everywhere except inside addresses on other hosts (review 297-S2-1), so other text holding
+// the same characters loses that part too. lighthouse-scan appends this to the run's disclosure row
+// (M7-SCOPE-00 or M7L-00), so the trade-off reaches the M7 section of the report.
+// It quotes no URL or path: the value scrub would rewrite one that matched the operator's base.
+export const SPILLED_BASE_DISCLOSURE =
+  "The base URL given for this Lighthouse pass reads as carrying a password after its host (text between the host and a later @). Harvey hid that text from every saved result and finding. Short pieces of it are hidden everywhere except inside addresses on other hosts, so where an address on the audited host, a link that names no host, or other text holds the same characters, that part shows as [REDACTED] in the M7 Lighthouse findings and saved results. A base URL with no credential but an @ in its path is read the same way; giving that path as a route instead keeps it whole.";
+
+const withNote = (text: string, note: string | undefined): string => (note ? `${text.replace(/\.?$/, ".")} ${note}` : text);
+
+export function lighthouseScopeDisclosureFinding(note?: string): Finding {
   return {
     id: "M7-SCOPE-00",
     status: "Open",
@@ -411,7 +422,7 @@ export function lighthouseScopeDisclosureFinding(): Finding {
     confidence: "N/A",
     taxonomy: "M7 — Lighthouse categories out of scope",
     location: "target app",
-    evidence: `This Lighthouse pass runs with onlyCategories: ["performance"] — the accessibility, best-practices, and SEO categories do not run at all. best-practices in particular includes csp-xss, is-on-https, deprecations, and errors-in-console — checks directly relevant to M1 that this audit does not get from Lighthouse.`,
+    evidence: withNote(`This Lighthouse pass runs with onlyCategories: ["performance"] — the accessibility, best-practices, and SEO categories do not run at all. best-practices in particular includes csp-xss, is-on-https, deprecations, and errors-in-console — checks directly relevant to M1 that this audit does not get from Lighthouse.`, note),
     impact: "Accessibility, best-practices, and SEO are a total gap in M7's Lighthouse tier. No other Harvey module runs an accessibility/axe-core pass, so this is not covered elsewhere in the report.",
     fix: "Widen onlyCategories to include accessibility/best-practices/seo (adds runtime per page), or run a dedicated a11y pass (axe-core, or Lighthouse CI with the full category set) alongside this tier.",
     value: 2,
@@ -457,7 +468,7 @@ export function serveCommand(framework: TargetFramework, port: number): { args: 
 // The fail-loud disclosure the coverage doctrine requires: when the target can't be built, served,
 // or driven (no build script, build failed, no Chrome, port in use), M7's CWV tier is UNMEASURED —
 // recorded as a finding with the reason, never a silent skip. Mirrors M7B-03 / M5-00 / M8-00.
-export function lighthouseUnavailableFinding(reason: string): Finding {
+export function lighthouseUnavailableFinding(reason: string, note?: string): Finding {
   return {
     id: "M7L-00",
     status: "Open",
@@ -467,7 +478,7 @@ export function lighthouseUnavailableFinding(reason: string): Finding {
     confidence: "N/A",
     taxonomy: "M7 — Core Web Vitals not measured",
     location: "target app",
-    evidence: `The Lighthouse (Core Web Vitals) tier could not run: ${redactUrlsInText(reason)}`,
+    evidence: withNote(`The Lighthouse (Core Web Vitals) tier could not run: ${redactUrlsInText(reason)}`, note),
     impact: "LCP/CLS/TBT were not measured for this engagement — a coverage disclosure, not a clean result. The other M7 tiers (code, bundle, DB advisors) still ran.",
     fix: "Supply a buildable/servable target (or a running URL via --url) and a Chrome/Chromium binary, then re-run `pnpm lighthouse-scan`.",
     value: 1,

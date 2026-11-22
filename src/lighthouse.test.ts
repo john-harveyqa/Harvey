@@ -7,6 +7,7 @@ import {
   lighthouseUnavailableFinding,
   parseLighthouseFindings,
   serveCommand,
+  SPILLED_BASE_DISCLOSURE,
   type LighthouseResult,
 } from "./lighthouse.js";
 
@@ -265,6 +266,20 @@ describe("lighthouseUnavailableFinding", () => {
     const f = lighthouseUnavailableFinding("Lighthouse could not measure http://u:TOKSECRET@localhost:3000/p?x-vercel-protection-bypass=TOKSECRET#TOKSECRET: NO_FCP");
     expect(f.evidence).not.toContain("SECRET");
     expect(f.evidence).toContain("could not measure http://localhost:3000/p: NO_FCP");
+  });
+
+  // GitLab #1652/#1779: a --url base read as a spilled password costs some evidence text; the disclosure row says so.
+  it("appends the spilled-base disclosure to either disclosure row, and to neither by default", () => {
+    const unavailable = lighthouseUnavailableFinding("Lighthouse could not measure http://u/[REDACTED]: NO_FCP", SPILLED_BASE_DISCLOSURE);
+    expect(unavailable.evidence).toBe(`The Lighthouse (Core Web Vitals) tier could not run: Lighthouse could not measure http://u/[REDACTED]: NO_FCP. ${SPILLED_BASE_DISCLOSURE}`);
+    expect(lighthouseScopeDisclosureFinding(SPILLED_BASE_DISCLOSURE).evidence).toMatch(/not get from Lighthouse\. The base URL given for this Lighthouse pass reads as carrying a password/);
+    // Review 297-S2-1: the sentence states the inverted rule the redactor applies.
+    expect(SPILLED_BASE_DISCLOSURE).toContain("hidden everywhere except inside addresses on other hosts");
+    expect(lighthouseUnavailableFinding("x").evidence).not.toContain("base URL given");
+    expect(lighthouseScopeDisclosureFinding().evidence).not.toContain("base URL given");
+    expect(validateFindings({ meta: validMeta(), findings: [unavailable, lighthouseScopeDisclosureFinding(SPILLED_BASE_DISCLOSURE)] }).errors).toEqual([]);
+    // It quotes no URL or path, which the value scrub could rewrite when it matched the operator's base.
+    expect(SPILLED_BASE_DISCLOSURE).not.toContain("/");
   });
 
   it("records the reason as a fail-loud disclosure finding, not a silent skip", () => {
