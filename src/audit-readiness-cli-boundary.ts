@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { credentialSecretsFromUrl, redactAdjacentHexTokens, redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, redactAdjacentHexTokens, redactSecrets } from "./secret-redact.js";
 import { validateReadinessEnvironmentNames } from "./audit-readiness-authority.js";
 
 interface CapturedReadinessAuthorization {
@@ -42,16 +42,10 @@ function redactCliText(text: string, values: readonly string[]): string {
   return redacted;
 }
 
-// Names whose VALUE in process.env is a credential. The boundary does not know which of them run-audit read,
-// so any such value present in the process is redacted wherever it appears in an exception message.
-const SECRET_ENV_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|API_?KEY|SERVICE_ROLE|DB_URL|DATABASE_URL|CREDENTIAL|ACCESS_KEY|AUTH)/i;
-
+// The boundary does not know which secret-named variables run-audit read, so any such value present in the
+// process is redacted wherever it appears in an exception message.
 function boundaryRedact(text: string, redactionValues: readonly string[], environment: Readonly<Record<string, string | undefined>>): string {
-  // A URL-valued variable also contributes its password alone, which a message may quote without the URL.
-  const envValues = Object.entries(environment).flatMap(([name, value]) => SECRET_ENV_NAME.test(name) && typeof value === "string" && value.length >= 8
-    ? [value, ...(value.includes("://") ? credentialSecretsFromUrl(value) : [])]
-    : []);
-  return redactAdjacentHexTokens(redactSecrets(redactCliText(text, redactionValues), [...redactionValues, ...envValues]));
+  return redactAdjacentHexTokens(redactSecrets(redactCliText(text, redactionValues), [...redactionValues, ...environmentCredentialValues(environment)]));
 }
 
 // A field that ends inside a connection string's userinfo (`postgres://admin:pw`) is the first half of one.

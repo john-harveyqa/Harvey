@@ -18,7 +18,7 @@ import { once } from "node:events";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -942,6 +942,26 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     expect(result.code, result.out).toBe(1);
     expect(result.out).toContain("during replay-binding: Replay refuses symlink ESCAPE.md -> ../outside.md");
     expect(result.out).not.toContain("an operation failed at the public CLI boundary");
+  }, CASE_TIMEOUT_MS);
+
+  // GitLab #1848: a module child inherits the environment, so it can print an engagement cookie or a value the operator
+  // declared through --readiness-authorizations into a coverage reason. A stand-in `pnpm` first on PATH makes every
+  // module child fail and print both; the ledger run-audit writes carries neither. Made-up values.
+  it("keeps an engagement cookie and a declared readiness value out of the coverage ledger (GitLab #1848)", async () => {
+    const dir = tinyTarget("credentials");
+    const bin = join(base, "credentials-bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "pnpm"), '#!/bin/sh\nprintf "login %s refused; session %s rejected\\n" "$APP_LOGIN_VALUE" "$HARVEY_APP_COOKIE_A" >&2\nexit 1\n');
+    chmodSync(join(bin, "pnpm"), 0o755);
+    writeFileSync(join(base, "credentials-auth.json"), JSON.stringify({ approvedEnvNames: ["APP_LOGIN_VALUE"] }));
+    const ledger = join(base, "credentials-coverage.json");
+    const result = await runCapturing([dir, "--readiness-authorizations", join(base, "credentials-auth.json"), "--out", ledger], {
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, APP_LOGIN_VALUE: "Zq9declaredLoginValue", HARVEY_APP_COOKIE_A: "base64-Zq9plainCookieBodyTenantA",
+    });
+    const text = readFileSync(ledger, "utf8");
+    expect(text, result.out).toContain("login [REDACTED] refused; session [REDACTED] rejected");
+    expect(text).not.toContain("Zq9declaredLoginValue");
+    expect(text).not.toContain("Zq9plainCookieBody");
   }, CASE_TIMEOUT_MS);
 
   it("a non-retained --findings-out run removes the capture directory it created (#1700)", async () => {

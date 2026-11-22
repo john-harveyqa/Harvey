@@ -1,0 +1,272 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createBoundedLineRedactor, redactSecrets } from "./secret-redact.js";
+
+// GitLab #1848 and #1853: the rules these issues add or rewrite must hide everything main's redactSecrets hid.
+// Main's redactor (pinned byte for byte below, checked by git blob id against main f89ca6ef1) and this tree's run
+// side by side over generated inputs: every credential shape main reads, at every position a URL rule reads, in
+// several surroundings. A planted value main hid that this tree shows fails its input, unless the input names one
+// of the two releases GitLab #1853 asks for: the host before a query's or fragment's @, and a userinfo that is a
+// word with no password. The `.pinned` extension keeps the copy out of typecheck, lint, knip and the duplication
+// check, where it would count as a second redactor.
+const MAIN_BLOB = "c5877caf8ed18e7ebed7e47242fd80476451c8ff";
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = join(HERE, "__fixtures__", "secret-redact-main-f89ca6ef1", "secret-redact.ts.pinned");
+
+let mainRedact: typeof redactSecrets;
+let mainLines: typeof createBoundedLineRedactor;
+let mainDir: string;
+const gitBlobId = (bytes: Buffer): string => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+
+beforeAll(async () => {
+  const bytes = readFileSync(FIXTURE);
+  expect(gitBlobId(bytes), "secret-redact.ts.pinned is not main's src/secret-redact.ts byte for byte").toBe(MAIN_BLOB);
+  mainDir = mkdtempSync(join(tmpdir(), "harvey-secret-redact-main-"));
+  writeFileSync(join(mainDir, "secret-redact.ts"), bytes);
+  const main = (await import(join(mainDir, "secret-redact.ts"))) as { redactSecrets: typeof redactSecrets; createBoundedLineRedactor: typeof createBoundedLineRedactor };
+  mainRedact = main.redactSecrets;
+  mainLines = main.createBoundedLineRedactor;
+});
+afterAll(() => {
+  rmSync(mainDir, { recursive: true, force: true });
+});
+
+type Input = { text: string; canary: string };
+
+// The only two things this tree may show that main hid, each a predicate over what main read as one URL userinfo
+// (`scheme://<region>@`, main's own pattern, so main's reading decides where a region is). 283-S1-1: a list of shown
+// strings let a password written into the port position (`alerts@corp.com:pw#@smtp`) pass as a "host".
+// - a one-word user with no password: the region, when it holds no ? # : or @ and is one word;
+// - a host WHATWG accepts in front of the region's first ? or #, with any user part in front of it one word: that
+//   host and that user. WHATWG's own parser decides what a host is.
+const ONE_WORD_USER = /^[A-Za-z][A-Za-z._-]{0,31}$/;
+const whatwgHost = (host: string): boolean => host !== "" && !/[@\s/?#\\]/.test(host) && URL.canParse(`http://${host}/`);
+function releasable(text: string): string[] {
+  const released: string[] = [];
+  for (const match of text.matchAll(/([a-z][a-z0-9+.-]*:\/\/)([^\s/]+)@/gi)) {
+    const region = match[2]!;
+    const query = region.search(/[?#]/);
+    if (query < 0) {
+      if (!/[:@]/.test(region) && ONE_WORD_USER.test(region)) released.push(region);
+      continue;
+    }
+    const authority = region.slice(0, query);
+    const at = authority.lastIndexOf("@");
+    const host = authority.slice(at + 1);
+    const user = at < 0 ? undefined : authority.slice(0, at);
+    // The ? or # that ends the authority is shown with it.
+    if (whatwgHost(host) && (user === undefined || ONE_WORD_USER.test(user))) released.push(region.slice(0, query + 1));
+  }
+  return released;
+}
+
+// Made-up credential values: digits in each, so none is a word, and the @ ? # / : forms a password can hold, ending in
+// ? or # too (283-S1-1).
+const SECRETS = ["Zq9wX7vB3nM5kL2p", "Hunt3r-2024_xyz", "Kq7p9ss@w0rdQ7", "Qx7pw9?x9#z7qK", "Wv5Ab1:cd2:ef3", "9f86d081884c7d65", "Hunter2024#", "Zq9!secret?", "Zq9pa#ss7", "Wx7?Yz3mN"];
+const SCHEMES = ["postgres", "redis", "https", "http", "amqp", "git+ssh", "npm", "mongodb+srv", "x1", "1x-y"];
+const HOSTS = ["db.local:5432", "example.com", "h"];
+const TAILS = ["", "/app", "?sslmode=require", "#frag", "/x?y=1", ":8080/x"];
+const CREDENTIAL_WORDS = ["password", "passwd", "pwd", "token", "api_key", "secret", "secret_key", "client_secret", "Bearer", "aws_secret_access_key"];
+const SEPARATORS = ["=", ": ", " ", '="', "='", " = "];
+// 283-R1-1: words a rule may decline (a longer name, a path, a shell variable, a suffixed word) as well as the words above.
+const LEADING_WORDS = [...CREDENTIAL_WORDS, "secrets", "secretary", "OLDPWD", "mypasswd", "user.pwd", "/etc/passwd", "$PWD", "PWD=/home/app/"];
+const WRAPS: [string, string][] = [["", ""], [" ", " "], ['"', '"'], ["(", ")."], ["x=", "\n"], ["`", "`,"]];
+
+function corpus(): Input[] {
+  const rows: Input[] = [];
+  const add = (text: string, canary: string): void => {
+    for (const [before, after] of WRAPS) rows.push({ text: `${before}${text}${after}`, canary });
+  };
+  for (const secret of SECRETS) {
+    for (const scheme of SCHEMES) for (const host of HOSTS) for (const tail of TAILS) {
+      for (const user of ["app", "", "git", "Zq9user"]) add(`${scheme}://${user}:${secret}@${host}${tail}`, secret);
+      add(`${scheme}://${secret}@${host}${tail}`, secret);
+      add(`${scheme}://git@${secret}@${host}${tail}`, secret);
+      // A query's or fragment's @: the planted value is in the query, which stays hidden.
+      for (const mark of ["?", "#", "?k=", "#k=", ":8080?k=", ":8080#"]) add(`${scheme}://${host}${mark}${secret}@${host}${tail}`, secret);
+      add(`${scheme}://user@${host}?k=${secret}@x${tail}`, secret);
+      add(`${scheme}://${host}?a=1&t=${secret}`, secret);
+      // Where the releases apply: a value in the host position, the query after it, a password then a query's @.
+      add(`${scheme}://${secret}?ref=Qz8user@${host}${tail}`, secret);
+      add(`${scheme}://user@${secret}#Qz8a@${host}`, secret);
+      for (const user of ["app", "", "Zq9user"]) add(`${scheme}://${user}:${secret}@${host}?k=Qz8v@x${tail}`, secret);
+      // 283-S1-1: an @ in the user part, then `:secret` (an email user, Azure's user@server): the secret sits where a
+      // port would; and a password holding an @ and a later ? or # (the Q4 shape).
+      for (const user of ["alerts@corp.com", "pgadmin@mydemoserver", "me@prod", "u@[::1]"]) add(`${scheme}://${user}:${secret}@${host}${tail}`, secret);
+      add(`${scheme}://default:Zq9@${secret}?x@${host}`, secret);
+    }
+    for (const word of CREDENTIAL_WORDS) for (const sep of SEPARATORS) add(`${word}${sep}${secret}`, secret);
+    add(`Authorization: Bearer ${secret}`, secret);
+    add(`authorization="basic ${secret}"`, secret);
+    add(`https://h/x?t=${secret}`, secret);
+    add(`http://h/x#${secret}`, secret);
+    add(`https://h/${secret}?x=1`, secret);
+  }
+  for (const word of ["deploykey", "registry", "lettersonlytokenvalue"]) {
+    for (const scheme of SCHEMES) {
+      add(`${scheme}://${word}@example.com/x`, word);
+      // A scheme inside another URL's userinfo or path, where the word may be a password (`//S`).
+      for (const lead of ["http://u:/", "http://u://", "https://proxy.example/", "jdbc:", "a@", "\\"]) add(`${lead}${scheme}://${word}@example.com/x`, word);
+      add(`http://u://${word}?q@example.com`, word);
+    }
+  }
+  // 283-S1-1: hosts that are not hosts, in front of a query's @.
+  for (const host of ["Zq9!sec$ret", "a b", "[::1]:Zq9pw", "corp.com:Hunter2024", "x%40y", "h:123456"]) {
+    for (const scheme of ["https", "postgres", "smtp"]) add(`${scheme}://${host}?q=Qz8w@example.com`, host);
+  }
+  // 283-R1-1: every leading word and separator in front of every credential assignment; a match the redactor declines
+  // must not take the assignment after it with it.
+  for (const secret of ["Zq9wX7vB3nM5kL2p", "Wv5Ab1:cd2:ef3"]) {
+    for (const lead of LEADING_WORDS) for (const gap of SEPARATORS) for (const word of CREDENTIAL_WORDS) for (const sep of SEPARATORS) {
+      rows.push({ text: `${lead}${gap}${word}${sep}${secret}`, canary: secret });
+    }
+  }
+  // 283-R2-1 / 283-S2-1: a declined secret* word, then credential words glued by commas, quotes and newlines (a
+  // JSON-ish or shell-quoted dump). Main's declined match took its value and read on after it; the planted value must
+  // stay hidden whatever the head's own passes do. Every word pair and separator, and the confirm pass's inputs.
+  for (const lead of ["secrets", "secret_key", "secretary", "secret-scanning"]) {
+    for (const gap of [" ", "\n", '"', "'"]) for (const filler of ["x,", ""]) for (const first of CREDENTIAL_WORDS) {
+      for (const sep of ["='", '="', ": ", "="]) for (const between of ["abc,", "Zq9tokenvalue/"]) for (const second of CREDENTIAL_WORDS) for (const last of ["='", ": "]) {
+        rows.push({ text: `${lead}${gap}${filler}${first}${sep}${between}${second}${last}Kx7RealSecret1'`, canary: "Kx7RealSecret1" });
+      }
+    }
+  }
+  for (const text of ["secrets a,token='xyz,password='Kp4Wm8Rt2Vb'", "secrets_dir note,api_key='1,client_secret='Tg5Hy7Ju9Ki2'", "secret_key\naws_secret_access_key: Zq9tokenvalue/secret: Kx7RealSecret1",
+    "secrets x,token='abc,client_secret='Hunter2hunter'", "secret_ref \"api_key: Zq9abcdefghsecret= Kx7RealSecret1\"", "secretary Zq9wX7vB3nM5kL2p&apikey\n~/proj,token\nHunter2hunter"]) {
+    for (const canary of ["Kp4Wm8Rt2Vb", "Tg5Hy7Ju9Ki2", "Kx7RealSecret1", "Hunter2hunter"]) if (text.includes(canary)) rows.push({ text, canary });
+  }
+  // 283-R3-1: a credential word glued by `,` `;` `",` or a newline to a URL whose query holds an @ (the released host
+  // keeps the `?`, and the query rule takes the word), and glued to a vendor key's tail, in the `word <S>` and
+  // `word: <S>` forms, over every credential word.
+  for (const url of ["https://h?x=a@b", "GET https://app.example.com?invite=bob@corp.com", "https://token:1?x@h", "log url=\"https://h?x=a@b"]) {
+    for (const glue of [",", ";", '",', "\n"]) for (const word of CREDENTIAL_WORDS) for (const sep of [" ", ": "]) {
+      rows.push({ text: `${url}${glue}${word}${sep}Kx7RealSecret1`, canary: "Kx7RealSecret1" });
+    }
+  }
+  for (const word of CREDENTIAL_WORDS) for (const sep of [" ", ": ", "=", "'"]) rows.push({ text: `sk_live_Mn4Bv8Cx2Zq7Lk9a${word}${sep}Kx7RealSecret1"`, canary: "Kx7RealSecret1" });
+  // 283-S4-1, 283-R4-1: 64 glued decoys, then a symbol-dense value (a bound on carried pieces must fail closed); and glued
+  // values that start with a vendor key this change rewrites, for every credential word.
+  const decoys = Array.from({ length: 64 }, (_, i) => `sk_live_ABCDEFGHIJ1234password=Zq9decoy${i}x! `).join("");
+  for (const value of ["Ab3!Cd4$Ef5%", "Kx7.Real/Secret1", "a1/b2/c3/Kd4"]) rows.push({ text: `${decoys}sk_live_ABCDEFGHIJ1234password=${value}`, canary: value });
+  for (const word of CREDENTIAL_WORDS) for (const key of ["AIzaSyQwErTyUiOp1234567890AsDf", "glpat-ABCDEFGHIJKLMNOPQRST"]) {
+    rows.push({ text: `GET https://api.example.com?invite=bob@corp.com,${word} ${key}.Kx7Real.2024!`, canary: "Kx7Real.2024!" });
+  }
+  const tokens = ["ghp_Ab12Cd34Ef56Gh78Ij90", "github_pat_Ab12Cd34Ef56Gh78Ij90Kl", "sk-Ab12Cd34Ef56Gh78Ij90", "AKIAQWERTYUIOP123456", "xoxb-123456789012-abcdef", "xapp-1-A0123456789-abc",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fw"];
+  for (const token of tokens) for (const lead of ["", "key ", "%3D", "x_", "/"]) add(`${lead}${token}`, token);
+  add("-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAsecretbody9\n-----END RSA PRIVATE KEY-----", "secretbody9");
+  return rows;
+}
+
+describe("redactSecrets hides everything main hid (GitLab #1848, #1853)", () => {
+  const rows = corpus();
+  // A part of a planted value counts: four characters of it that this tree shows and main did not (`app:Qx7pw` shown
+  // before a `?` is a leak even though the whole value is not). A part is released only when it lies inside text a
+  // release predicate allows for that input.
+  const windows = (value: string): string[] => Array.from({ length: value.length - 3 }, (_, i) => value.slice(i, i + 4));
+  const shownParts = (row: Input): { piece: string; released: boolean }[] => {
+    const main = mainRedact(row.text), head = redactSecrets(row.text);
+    const allowed = releasable(row.text);
+    return windows(row.canary).filter((piece) => head.includes(piece) && !main.includes(piece)).map((piece) => ({ piece, released: allowed.some((text) => text.includes(piece)) }));
+  };
+
+  it("generates a corpus that main hides and that exercises both releases", () => {
+    expect(rows.length).toBeGreaterThan(20_000);
+    const hidden = rows.filter((row) => !mainRedact(row.text).includes(row.canary));
+    expect(hidden.length / rows.length).toBeGreaterThan(0.85);
+    const released = rows.filter((row) => shownParts(row).some((part) => part.released));
+    expect(released.some((row) => /:\/\/[A-Za-z]+@/.test(row.text) && !/[?#]/.test(row.text.split("@")[0]!))).toBe(true);
+    expect(released.some((row) => /[?#]/.test(row.text))).toBe(true);
+    expect(released.length).toBeGreaterThan(500);
+  });
+
+  it("shows no part of a planted value main hid, except where a release predicate allows it", () => {
+    const leaked = rows.filter((row) => shownParts(row).some((part) => !part.released));
+    expect(leaked.length, leaked.slice(0, 10).map((row) => `${JSON.stringify(row.text)} -> ${JSON.stringify(redactSecrets(row.text))}`).join("\n")).toBe(0);
+  });
+
+  it("keeps hidden what main hid beside a release: the query up to its @, and any password", () => {
+    for (const text of ["https://Zq9wX7vB3nM5kL2p?ref=Qz8user@example.com", "redis://user@Zq9pa#Qz8a@h", "smtp://alerts@corp.com:Hunter2024#@smtp.corp.com:587", "redis://default:Zq9@Spring2024Secret?x@cache"]) {
+      const head = redactSecrets(text);
+      for (const hiddenPart of ["Qz8user", "Qz8a", "Hunter2024", "Spring2024Secret"]) if (text.includes(hiddenPart)) expect(head, text).not.toContain(hiddenPart);
+    }
+  });
+
+  // 283-R5-1, 283-S5-1: the windows above are 4 characters, longer than a piece of 1 to 3 characters. Here a
+  // value main hid is keys this change hides with short fragments around and between them, or a fragment before a
+  // credential word inside the value. Each fragment is text no other part of the input holds, so wherever main's
+  // output does not show it, this tree's must not either.
+  it("shows no fragment of 1 to 3 characters of a value main hid, cut short by this change's rules", () => {
+    const keys = ["glpat-ABCDEFGHIJKLMNOPQRST", "AIzaSyQwErTyUiOp1234567890AsDf", "ghp_ABCDEFGHIJKLMNOPQRSTUx99", "sk_live_ABCDEFGHIJ5678", `whsec_${"A".repeat(18)}`];
+    const leads = ["https://h?x=a@b,", "GET https://api.example.com?invite=bob@corp.com,", "https://h?x=a@b;", "sk_live_ABCDEFGHIJ1234", "log url=\"https://h?x=a@b\","];
+    let mainHid = 0;
+    const leaked: string[] = [];
+    for (const lead of leads) for (const word of CREDENTIAL_WORDS) for (const sep of [" ", "=", ": "]) for (const fragment of ["~", "%Q~", "^k", ":~q"]) {
+      const values = [...keys.flatMap((key) => [`${key}${fragment}`, `${fragment}${key}${fragment}${key}${fragment}`]), `${fragment},pwd=Kx7RealSecret1`];
+      for (const value of values) {
+        const text = `${lead}${word}${sep}${value}`;
+        if (mainRedact(text).includes(fragment)) continue;
+        mainHid++;
+        const head = redactSecrets(text);
+        if (head.includes(fragment)) leaked.push(`${JSON.stringify(text)} -> ${JSON.stringify(head)}`);
+      }
+    }
+    expect(mainHid).toBeGreaterThan(1_000);
+    expect(leaked.length, leaked.slice(0, 10).join("\n")).toBe(0);
+  });
+
+  // 283-S1-2: the line redactor holds a line's trailing credential label back for the value on the next line; the
+  // label is now found by reading backwards. Over generated label lines and value lines, it hides what main's hid.
+  it("the bounded line redactor hides every planted value main's hid, a label and its value on separate lines", () => {
+    const linesOf = (make: typeof createBoundedLineRedactor, text: string): string => {
+      let out = "";
+      const redactor = make({ write: (chunk) => { out += chunk; } });
+      redactor.write(text);
+      redactor.end();
+      return out;
+    };
+    const labels = [...LEADING_WORDS, "mytoken", "secret_secret_key", "my-api-key", "x"];
+    const secret = "Zq9wX7vB3nM5kL2p";
+    let compared = 0;
+    let mainHid = 0;
+    for (const label of labels) for (const sep of [...SEPARATORS, ":\n", "=\n\n", ": \n"]) for (const lead of ["", "log: ", "a "]) {
+      const text = `${lead}${label}${sep}\n${secret}\nnext line\n`;
+      const main = linesOf(mainLines, text), head = linesOf(createBoundedLineRedactor, text);
+      compared++;
+      if (!main.includes(secret)) {
+        mainHid++;
+        expect(head, JSON.stringify(text)).not.toContain(secret);
+      }
+    }
+    expect(compared).toBeGreaterThan(500);
+    expect(mainHid).toBeGreaterThan(100);
+  });
+
+  // With no @ in the text the userinfo rule fires on neither side, so every other rule this change keeps, and
+  // the http query rule it rewrites for linear time, must return exactly what main returned.
+  it("returns main's text exactly for generated text holding no @ and no credential word", () => {
+    let seed = 0x1853;
+    const rand = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pieces = ["http://", "https://", "HTTP://", "x://", "h", "a", "Q7", ".", "-", "+", "/", "?", "#", " ", "\n", "\t", ":", "=", "x=1", "&", "1"];
+    let differing = 0;
+    let queried = 0;
+    for (let i = 0; i < 20_000; i++) {
+      const text = Array.from({ length: 1 + Math.floor(rand() * 24) }, () => pieces[Math.floor(rand() * pieces.length)]!).join("");
+      const main = mainRedact(text);
+      if (main.includes("?[REDACTED]")) queried++;
+      if (main !== redactSecrets(text)) differing++;
+      expect(redactSecrets(text), JSON.stringify(text)).toBe(main);
+    }
+    expect(differing).toBe(0);
+    expect(queried).toBeGreaterThan(1_000);
+  });
+});

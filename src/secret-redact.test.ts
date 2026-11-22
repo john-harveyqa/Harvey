@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { credentialSecretsFromUrl, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -172,9 +172,79 @@ describe("credentialSecretsFromUrl", () => {
   });
 });
 
+// GitLab #1853: the userinfo rule read too much as userinfo. Each row fails with its guard removed.
+describe("redactSecrets: URL userinfo (GitLab #1853)", () => {
+  it.each([
+    ["an @ in the query is not userinfo: the host stays", "see https://example.com?ref=user@example.com now", "see https://example.com?[REDACTED] now"],
+    ["an @ in the fragment of a non-http URL", "redis://cache.internal#owner@team", "redis://cache.internal#[REDACTED]@team"],
+    ["a port before the query", "amqp://mq.internal:5672?k=a@b", "amqp://mq.internal:5672?[REDACTED]@b"],
+    ["a git user with no password", "clone git+ssh://git@github.com/org/repo.git failed", "clone git+ssh://git@github.com/org/repo.git failed"],
+    ["a registry user with no password", "resolve npm://registry@latest", "resolve npm://registry@latest"],
+    ["a user with no password before a query @", "ssh://deploy@host.example?via=a@b", "ssh://deploy@host.example?[REDACTED]@b"],
+    ["a password: the whole userinfo, as before", "postgres://app:Pw9xq7zz@db.local:5432/app", "postgres://[REDACTED]@db.local:5432/app"],
+    ["a password holding ? and @", "redis://default:pw?9@x7@cache:6379", "redis://[REDACTED]@cache:6379"],
+    // 283-S1-1 and Q4: with a password present the region is hidden whole, as on main, so no fragment of it prints.
+    ["a password, then an @ in the query: hidden whole, as on main", "fetch https://u:Pw9xq7zz@host.example?ref=a@b.com", "fetch https://[REDACTED]@b.com"],
+    ["a password, then an @ in a non-http query: hidden whole", "postgres://app:Pw9xq7zz@db?opt=a@b/app", "postgres://[REDACTED]@b/app"],
+    ["a password holding an unencoded @ and a later ?: hidden whole", "redis://default:p@ss?w0rd@cache:6379", "redis://[REDACTED]@cache:6379"],
+    ["a password with an @ and a later ?, the Q4 probe", "redis://default:Zq9@Spring2024Secret?x@cache:6379", "redis://[REDACTED]@cache:6379"],
+    // 283-S1-1: an @ in the user part, then `:password`: the password sits where a port would, so it is not a host.
+    ["an email user, then a password ending in #", "smtp://alerts@corp.com:Hunter2024#@smtp.corp.com:587", "smtp://[REDACTED]@smtp.corp.com:587"],
+    ["an email user, then a password holding ?", "ftp://me@corp.com:Zq9pa?ss@ftp.corp.com/x", "ftp://[REDACTED]@ftp.corp.com/x"],
+    ["Azure's user@server, then a password holding #", "postgres://pgadmin@mydemoserver:Zq9pa#ss7@mydemoserver.postgres.database.azure.com:5432/app", "postgres://[REDACTED]@mydemoserver.postgres.database.azure.com:5432/app"],
+    ["a user@host, then a password holding ?", "amqp://ops@mq.example.org:Wx7?Yz3mN@broker.example.org:5672", "amqp://[REDACTED]@broker.example.org:5672"],
+    ["an IPv6 literal, then a password", "postgres://u@[::1]:Zq9pw?x@h", "postgres://[REDACTED]@h"],
+    ["a host that is not a host before a query @", "https://Zq9!sec$ret?q=a@example.com", "https://[REDACTED]@example.com"],
+    ["a user that is not one word before a query @", "ssh://Zq9user@host.example?via=a@b", "ssh://[REDACTED]@b"],
+    ["a one-word user and an IPv6 host with a port before a query @: kept", "redis://u@[::1]:6379?k=a@b", "redis://u@[::1]:6379?[REDACTED]@b"],
+    ["a bare IPv6 host: its first colon reads as a password, so hidden, as on main", "redis://[::1]:6379?k=a@b", "redis://[REDACTED]@b"],
+    ["a digit-only password is not a port", "mysql://root:8080@db/app", "mysql://[REDACTED]@db/app"],
+    ["a token used as the user", "https://Zq9wX7vB3nM5kL2p@github.com/o/r.git", "https://[REDACTED]@github.com/o/r.git"],
+    ["a user that is not one word", "npm://user_1@latest", "npm://[REDACTED]@latest"],
+    ["two @ in the userinfo", "ssh://git@x@host/r", "ssh://[REDACTED]@host/r"],
+    ["a scheme inside another URL's userinfo: the word may be its password", "http://u://Secretword@h/x", "http://u://[REDACTED]@h/x"],
+    ["a scheme after a colon", "jdbc:postgresql://app@db/x", "jdbc:postgresql://[REDACTED]@db/x"],
+  ])("%s", (_label, text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  // Main read a long run of scheme characters again from every later letter: 3.5 s for 80,000 letters on main
+  // f89ca6ef1. Across 2,000 to 80,000 characters the time may grow at most as the 1.5th power of the input.
+  const fill = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+  const steadiest = (text: string): number => {
+    let fastest = Infinity;
+    for (let passes = 0, spent = 0; passes < 3 || (passes < 10 && spent < 100); passes++) {
+      const started = performance.now();
+      redactSecrets(text);
+      const took = performance.now() - started;
+      fastest = Math.min(fastest, took);
+      spent += took;
+    }
+    return fastest;
+  };
+  it.each([
+    ["one long run of letters", (n: number) => fill("a", n)],
+    ["letters and digits", (n: number) => fill("a1", n)],
+    ["a scheme then a run with no @", (n: number) => `x://${fill("b", n)}`],
+    ["a scheme at every start", (n: number) => fill(":a://", n)],
+    ["digits before every scheme", (n: number) => fill("1a://b@", n)],
+    ["a query @ at every start", (n: number) => fill("x://h?a@", n)],
+    ["http:// repeated with no query", (n: number) => fill("http://", n)],
+    ["http:// repeated, one ? at the end", (n: number) => `${fill("http://", n)}?`],
+    ["http://? repeated", (n: number) => fill("http://?", n)],
+  ])("grows linearly on a hostile %s input (GitLab #1853)", (_label, make) => {
+    const sizes = [2_000, 20_000, 80_000];
+    const times = sizes.map((n) => Math.max(steadiest(make(n)), 0.05));
+    const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
+    expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 2,000, 20,000 and 80,000 characters`).toBeLessThan(1.5);
+  });
+});
+
 // GitLab #1711: the CLI boundary prints exception text, so redactSecrets must hold every common credential
 // shape with no configured value to help. Each planted secret fails when its pattern is removed.
 describe("redactSecrets: credential shapes with no configured value (GitLab #1711)", () => {
+  const SECRET = "Zq9wX7vB3nM5kL2p";
+  const KEY = "sk_live_Mn4Bv8Cx2Zq7Lk9a";
   it.each([
     ["Authorization Basic header", "request failed: Authorization: Basic dXNlcjpodW50ZXIycHc=", "dXNlcjpodW50ZXIycHc="],
     ["Authorization Bearer header", 'headers {"Authorization": "Bearer abcDEF123456789xyz"}', "abcDEF123456789xyz"],
@@ -228,6 +298,283 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(redactAdjacentHexTokens(text)).not.toContain(secret);
   });
 
+  // GitLab #1848: vendor formats and the passwd/pwd words. Every value is made up; each row fails when its
+  // alternative is removed from VENDOR_KEY, SENDGRID_KEY or the credential words.
+  it.each([
+    ["Stripe secret key", "charge failed for sk_live_51HzQwErTy0123456789abcdef", "51HzQwErTy0123456789abcdef"],
+    ["Stripe test key", 'stripe = Stripe("sk_test_4eC39HqLyjWDarjtT1zdp7dc")', "4eC39HqLyjWDarjtT1zdp7dc"],
+    ["Stripe restricted key", "using rk_live_51HzQwErTy0123456789abcdef", "51HzQwErTy0123456789abcdef"],
+    ["Stripe webhook secret", 'sign(payload, "whsec_QwErTy0123456789abcdefGh")', "QwErTy0123456789abcdefGh"],
+    ["SendGrid key", "SENDGRID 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 rejected", "Mn12Op34Qr56St78Uv90Wx12Yz34Ab56Cd78Ef90Gh1"],
+    ["Google API key", "GET https://maps.example/v1/AIzaSyQwErTyUiOp1234567890AsDfGhJkL/geo", "SyQwErTyUiOp1234567890AsDfGhJkL"],
+    ["GitLab personal access token", "remote: glpat-Ab12Cd34Ef56Gh78Ij90 is expired", "Ab12Cd34Ef56Gh78Ij90"],
+    ["GitLab deploy token", "deploy gldt-Ab12Cd34Ef56Gh78Ij90", "Ab12Cd34Ef56Gh78Ij90"],
+    ["a vendor key after a percent-escape", "next=%2Fcb%3Fkey%3Dsk_live_51HzQwErTy0123456789abcdef", "51HzQwErTy0123456789abcdef"],
+    ["passwd: value", "login: passwd: Hunt3rZq9x for root", "Hunt3rZq9x"],
+    ["pwd=value", "mysql -u root pwd=Hunt3rZq9x", "Hunt3rZq9x"],
+    ["MYSQL_PWD=value", "env MYSQL_PWD=Hunt3rZq9x", "Hunt3rZq9x"],
+    ["a letters-only secret_key", "config secret_key=lettersonlyvalue", "lettersonlyvalue"],
+    ["a letters-only aws_secret_access_key", "aws_secret_access_key = lettersonlyvalue", "lettersonlyvalue"],
+  ])("redacts %s (GitLab #1848)", (_label, text, secret) => {
+    const out = redactSecrets(text);
+    expect(out).not.toContain(secret);
+    expect(out).toContain("[REDACTED]");
+  });
+
+  // 283-R1-1: a declined or hidden match takes no text it does not hide, so the assignment after it is read. Main hid
+  // every one of the first eight; the last three printed on main too.
+  it.each([
+    ["the passwd file, then a secret key", "cat /etc/passwd secret_key=Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+    ["$PWD, then a password", "echo $PWD password=Hunter2hunter", "Hunter2hunter"],
+    ["$OLDPWD, then an api key", "echo $OLDPWD api_key=Zz1Yy2Xx3Ww4Vv5U", "Zz1Yy2Xx3Ww4Vv5U"],
+    ["OLDPWD= holding a password assignment", "OLDPWD=password=Hunter2hunter", "Hunter2hunter"],
+    ["PWD= holding a path that ends in a token", "PWD=/home/app/token=abc123xyz99", "abc123xyz99"],
+    ["pwd before a quoted api key", "pwd 'api_key=Zq9wX7vB3nM5kL2p'", "Zq9wX7vB3nM5kL2p"],
+    ["a longer name ending in pwd", "xpwd=api_key=Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+    ["user.pwd, then a password", "git config user.pwd password=Gh7Jk9Lz2Xc4Vb6N", "Gh7Jk9Lz2Xc4Vb6N"],
+    ["a suffixed secret word, then a password", "secrets password=Hunter2hunter", "Hunter2hunter"],
+    ["secret-scanning, then a token", "secret-scanning token=Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+    ["a hidden passwd value that is itself a credential label", "passwd=password: Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+  ])("redacts the assignment after %s (283-R1-1)", (_label, text, secret) => {
+    expect(redactSecrets(text)).not.toContain(secret);
+  });
+
+  // A word inside a hidden value (`$RENOVATE_TOKEN`) takes nothing after the value; a single pass that read hidden values
+  // again blanked this flag (measured in .gitlab-ci.yml:306 during round 2).
+  it("keeps the flag after a hidden token value readable (283-R1-1)", () => {
+    expect(redactSecrets('renovate --token="$RENOVATE_TOKEN" --require-config=required')).toBe('renovate --token="[REDACTED]" --require-config=required');
+  });
+
+  // 283-R2-2: the usual shell errors that name passwd or pwd stay byte for byte as main leaves them, and a
+  // credential-shaped passwd/pwd value is still hidden.
+  it.each([
+    "cat: /etc/passwd: Permission denied",
+    "grep: /etc/passwd: Permission denied",
+    "open /etc/passwd: permission denied",
+    "bash: pwd: unrecognized option",
+    "sed: /etc/passwd: Operation not permitted",
+    "zsh: pwd: permission denied",
+    "chmod: /etc/passwd: Read-only file system",
+    // A line of the file itself, as grep prints it: only the path rule keeps it, its value holds digits and symbols.
+    "grep -H root /etc/passwd: /etc/passwd: root:x:0:0:root:/root:/bin/bash",
+  ])("keeps a shell error naming passwd or pwd readable: %s (283-R2-2)", (text) => {
+    expect(redactSecrets(text)).toBe(text);
+  });
+
+  it.each([
+    ["passwd=Hunter2hunter", "Hunter2hunter"],
+    ["MYSQL_PWD=Zq9wX7vB3n", "Zq9wX7vB3n"],
+    ['"pwd":"Zq9wX7vB3n"', "Zq9wX7vB3n"],
+    ["DB_PWD: 's3cr3t-Value9'", "s3cr3t-Value9"],
+  ])("still hides a credential-shaped passwd or pwd value: %s (283-R2-2)", (text, secret) => {
+    expect(redactSecrets(text)).not.toContain(secret);
+  });
+
+  // 283-R3-1: a credential word glued to a URL whose query holds an @, or to a vendor key, was removed by the URL, query
+  // or key rule before its value was found; main hid the value. The round-3 confirm pass's leaking inputs (made up).
+  it.each([
+    "GET https://app.example.com?invite=bob@corp.com,token SECRET",
+    "https://h.example?ref=a@b.example;password SECRET",
+    "https://h?x=a@b,token: SECRET",
+    "https://h?x=a@b;token SECRET",
+    "https://h?x=a@b,password: SECRET",
+    'log url="https://h?x=a@b",token SECRET',
+    'mypasswd"KEYpassword\'SECRET"',
+    "PWD'KEYapi_key=SECRET\"",
+    "KEYtoken SECRET",
+    "KEY_password=SECRET",
+    "KEYpassword SECRET",
+    "KEYsecret=SECRET",
+    // From the round-3 defect fuzz: main's value holds text this change rewrites differently (`pwd:git+ssh://...`), so
+    // only its words reach the output whole; and the same value hidden twice by main, once by these passes.
+    'user.pwdhttps://token:1?x@h"secret_key: SECRET&pwd:git+ssh://git@h/,$PWD: KEY"',
+    'passwd: abc,OLDPWD="x\nsecret\nSECRET"$PWD https://token:1?x@h&password\nSECRET ',
+  ])("redacts the value of a credential word glued to a URL or key: %s (283-R3-1)", (shape) => {
+    expect(redactSecrets(shape.replaceAll("KEY", KEY).replaceAll("SECRET", SECRET))).not.toContain(SECRET);
+  });
+
+  // 283-R4-1, 283-S4-1: past 64 carried pieces, or when this change rewrote part of a piece, the input fails closed to
+  // main's own hiding. Made-up values; each row printed part of a value main hid at round 4.
+  it.each([
+    ["a vendor key that starts a glued value", `GET https://api.example.com?invite=bob@corp.com,token AIzaSyQwErTyUiOp1234567890AsDf.Hunter.2024!`, ".Hunter.2024!"],
+    ["a vendor key that starts a glued password", `GET https://api.example.com?invite=bob@corp.com,password AIzaSyQwErTyUiOp1234567890AsDf.Zx9!qLmNop`, ".Zx9!qLmNop"],
+    ["a GitLab token that starts a glued value", "https://h?x=a@b,password glpat-ABCDEFGHIJKLMNOPQRST:Zq9.pw!", ":Zq9.pw!"],
+    ["a GitLab token after a key glued to a password", "sk_live_Zq9wX7vB3nM5kL2ppassword=glpat-ABCDEFGHIJKLMNOPQRST/Pw.24!", "/Pw.24!"],
+    ["the 65th of many glued values", Array.from({ length: 65 }, (_, i) => `https://h?x=a@b,token Zq.${i}x.Kp!.m${i}`).join("\n"), "Zq.64x.Kp!.m64"],
+    ["the 65th symbol-dense value behind 64 decoys", `${Array.from({ length: 64 }, (_, i) => `sk_live_ABCDEFGHIJ1234password=Zq9decoy${i}x! `).join("")}sk_live_ABCDEFGHIJ1234password=Ab3!Cd4$Ef5%`, "Ab3!Cd4$Ef5%"],
+  ])("fails closed on %s (283-R4-1, 283-S4-1)", (_label, text, secret) => {
+    expect(redactSecrets(text)).not.toContain(secret);
+  });
+
+  // 283-R4-2: a value main hid whose text main's output still shows elsewhere is not carried by its text, so that text
+  // stays. The clone lines come out exactly as at round 3; in the two glued lines the glued value stays hidden (main
+  // hides it; round 3 printed it, the 283-R3-1 leak) and the later error line reads as at round 3.
+  it.each([
+    ["export GIT_TOKEN=https://x-access-token@github.com/acme/widgets-service.git; git clone https://github.com/acme/widgets-service.git", "export GIT_TOKEN=[REDACTED] git clone https://github.com/acme/widgets-service.git"],
+    ["TOKEN=https://git@github.com/acme/widgets-service.git git clone https://github.com/acme/widgets-service.git", "TOKEN=[REDACTED] git clone https://github.com/acme/widgets-service.git"],
+    ["token=https://git@github.com/org/repo.git cloned; see https://docs.github.com/en for help", "token=[REDACTED] cloned; see https://docs.github.com/en for help"],
+    ["https://h?x=a@b,secret undefined\nTypeError: cannot read properties of undefined", "https://[REDACTED]@b,secret [REDACTED]\nTypeError: cannot read properties of undefined"],
+    ["https://h?x=a@b,token required\nerror: field email is required", "https://[REDACTED]@b,token [REDACTED]\nerror: field email is required"],
+  ])("keeps text main's output shows: %s (283-R4-2)", (text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  it("hides every one of 200 glued short values, as main does (283-R4-1)", () => {
+    // Main hides a value of 8 or more characters; the first ten here are shorter, and main prints them too.
+    const values = Array.from({ length: 200 }, (_, i) => `q!${i}x#z${i}`).filter((value) => value.length >= 8);
+    const out = redactSecrets(values.map((value) => `https://h?x=a@b,token ${value}`).join("\n"));
+    expect(values.filter((value) => out.includes(value))).toEqual([]);
+  });
+
+  // 283-R5-1, 283-S5-1: what this change's rules leave of a value main hid can be 1 to 3 characters (a tail after a key,
+  // text between keys, the rest of a value a credential word inside it took), and those printed. Any piece not in the
+  // output whole now fails the input closed. The reviewers' inputs, made up; each printed at round 5. The last three
+  // rows are round-3 neighbours that the query rule hid whole: they now fail closed too, and print main's text.
+  it.each([
+    ["https://h?x=a@b,password glpat-ABCDEFGHIJKLMNOPQRST:Zq", "https://[REDACTED]@b,password [REDACTED]"],
+    ["GET https://api.example.com?invite=bob@corp.com,token AIzaSyQwErTyUiOp1234567890AsDf.P!", "GET https://[REDACTED]@corp.com,token [REDACTED]"],
+    [`https://h?x=a@b,secret\nwhsec_${"A".repeat(18)}7%Q_ghp_${"B".repeat(21)}@K: ok`, "https://[REDACTED]@b,secret\n[REDACTED] ok"],
+    ["https://h?x=a@b,token Hu!sk_live_ABCDEFGHIJ5678!n!sk_live_ABCDEFGHIJ9999!er", "https://[REDACTED]@b,token [REDACTED]"],
+    ["https://h?x=a@b,token ab,pwd=Hunter2hunter", "https://[REDACTED]@b,token [REDACTED]"],
+    ["https://h?x=a@b,token=Zq9wX7vB3nM5kL2p", "https://[REDACTED]@b,token=[REDACTED]"],
+    ["{\"url\":\"https://h?x=a@b\",\"token\":\"Zq9wX7vB3nM5kL2p\"}", "{\"url\":\"https://[REDACTED]@b\",\"token\":\"[REDACTED]\"}"],
+    ["url=https://h?x=a@b&token=Zq9wX7vB3nM5kL2p", "url=https://[REDACTED]@b&token=[REDACTED]"],
+  ])("prints main's text when a piece of a value main hid is cut short: %s (283-R5-1, 283-S5-1)", (text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  // Two of the reviewers' inputs come out hiding more than main: this change also hides the keys main printed or left.
+  it.each([
+    ["https://h?x=a@b,token ghp_ABCDEFGHIJKLMNOPQRSTUx99!xQ", "https://h?[REDACTED] [REDACTED][REDACTED]"],
+    ["sk_live_ABCDEFGHIJ1234password=Hu!sk_live_ABCDEFGHIJ5678!n!sk_live_ABCDEFGHIJ9999!er", "[REDACTED]=[REDACTED]"],
+  ])("hides every short piece of a value main hid: %s (283-R5-1, 283-S5-1)", (text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  // Their non-leaking neighbours come out exactly as before this change.
+  it.each([
+    ["https://h?x=a@b token Zq9wX7vB3nM5kL2p", "https://h?[REDACTED] token [REDACTED]"],
+    ["https://h?x=a@b token=Zq9wX7vB3nM5kL2p", "https://h?[REDACTED] token=[REDACTED]"],
+    ["log url=\"https://h?x=a@b\" token Zq9wX7vB3nM5kL2p", "log url=\"https://h?[REDACTED] token [REDACTED]"],
+    ["sk_live_Mn4Bv8Cx2Zq7Lk9a password=Zq9wX7vB3nM5kL2p", "[REDACTED] password=[REDACTED]"],
+    ["sk_live_Mn4Bv8Cx2Zq7Lk9a, password: Zq9wX7vB3nM5kL2p", "[REDACTED], password: [REDACTED]"],
+    ["sk_live_Mn4Bv8Cx2Zq7Lk9a\" password Zq9wX7vB3nM5kL2p", "[REDACTED]\" password [REDACTED]"],
+    ["sk_live_Mn4Bv8Cx2Zq7Lk9a&password=Zq9wX7vB3nM5kL2p", "[REDACTED]&password=[REDACTED]"],
+    ["{\"key\":\"sk_live_Mn4Bv8Cx2Zq7Lk9a\",\"password\":\"Zq9wX7vB3nM5kL2p\"}", "{\"key\":\"[REDACTED]\",\"password\":\"[REDACTED]\"}"],
+    ["key=sk_live_Mn4Bv8Cx2Zq7Lk9a\npassword=Zq9wX7vB3nM5kL2p", "key=[REDACTED]\npassword=[REDACTED]"],
+  ])("leaves a non-glued neighbour as it was: %s (283-R3-1)", (text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  it.each([
+    ["a word that ends in sk_test_", "ran task_test_runnerabcdefghij twice"],
+    ["AIza inside a word", "xAIzaSyQwErTyUiOp1234567890AsDfGhJkL"],
+    ["a short Stripe-looking name", "sk_live_short"],
+    ["the passwd file in a command", "cat /etc/passwd /etc/shadowfile"],
+    ["pwd as a command", "pwd ; ls -la /var/www/application"],
+    ["OLDPWD in an environment dump", "OLDPWD=Hunt3rZq9xpath"],
+    ["PWD holding the working directory", "PWD=/home/app/workspace"],
+    ["a secret word without key, token or password", "the secretary: Johnathan"],
+  ])("keeps %s readable (GitLab #1848)", (_label, text) => {
+    expect(redactSecrets(text)).toBe(text);
+  });
+
+  // Every rule GitLab #1848 adds runs on target-controlled text: across 2,000 to 80,000 characters the time may grow
+  // at most as the 1.5th power of the input (a linear rule grows as the first, a quadratic one as the second).
+  const fill = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+  const steadiest = (text: string): number => {
+    let fastest = Infinity;
+    for (let passes = 0, spent = 0; passes < 3 || (passes < 10 && spent < 100); passes++) {
+      const started = performance.now();
+      redactSecrets(text);
+      const took = performance.now() - started;
+      fastest = Math.min(fastest, took);
+      spent += took;
+    }
+    return fastest;
+  };
+  it.each([
+    ["Stripe prefix at every start", (n: number) => fill("sk_live_", n)],
+    ["vendor prefixes, each one short", (n: number) => fill("sk_test_a whsec_a glpat-a AIzaa ", n)],
+    ["one long vendor key run", (n: number) => `glpat-${fill("a", n)}`],
+    ["percent-escapes before every prefix", (n: number) => fill("%3Dsk_live_", n)],
+    ["SendGrid prefix at every start", (n: number) => fill("SG.", n)],
+    ["SendGrid first part, no second", (n: number) => fill("SG.aaaaaaaaaaaaaaaaaaaaaa.", n)],
+    ["pwd= at every start", (n: number) => fill("pwd=", n)],
+    ["passwd and separators with no value", (n: number) => `passwd${fill(": ", n)}`],
+    ["a suffixed key at every start", (n: number) => fill("secret_key=", n)],
+    // 283-R1-1: declined matches resume after the word, hidden ones at their value's start.
+    ["OLDPWD= at every start", (n: number) => fill("OLDPWD=", n)],
+    ["a hidden passwd value holding a credential label at every start", (n: number) => fill("passwd=password: ", n)],
+    ["password= at every start in one run", (n: number) => fill("password=", n)],
+    ["a declined suffixed word before an assignment at every start", (n: number) => fill("secrets token=Ab12Cd34Ef ", n)],
+    // 283-S1-2 (older than this branch): one run of secret_ or secreta was read again from every `secret` in it.
+    ["secret_ repeated in one run", (n: number) => fill("secret_", n)],
+    ["secreta repeated in one run", (n: number) => fill("secreta", n)],
+    // 283-R3-1: every glued value distinct, so the values carried from main's reading are many.
+    ["distinct values glued to a URL", (n: number) => Array.from({ length: Math.ceil(n / 30) }, (_, k) => `https://h?x=a@b,token Zq9v${k.toString(36)}x `).join("").slice(0, n)],
+    ["distinct values glued to a vendor key", (n: number) => Array.from({ length: Math.ceil(n / 40) }, (_, k) => `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9v${k.toString(36)}x" `).join("").slice(0, n)],
+    ["distinct values behind a token:port URL", (n: number) => Array.from({ length: Math.ceil(n / 40) }, (_, k) => `https://token:1?x@h,client_secret Zq9v${k.toString(36)}x `).join("").slice(0, n)],
+  ])("grows linearly on a hostile %s input (GitLab #1848)", (_label, make) => {
+    const sizes = [2_000, 20_000, 80_000];
+    const times = sizes.map((n) => Math.max(steadiest(make(n)), 0.05));
+    const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
+    expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 2,000, 20,000 and 80,000 characters`).toBeLessThan(1.5);
+  });
+
+  // 283-S4-2: every occurrence of a value that overlaps the one before it (a run of one character against a long piece
+  // of it) was searched for and filled again from its own start: about 300 s at 1 MB, where a linear scan takes
+  // milliseconds. A configured value meets target-controlled text through redactSecrets. A size that already takes a
+  // second ends the row, so a quadratic scan fails here in seconds instead of holding the worker for minutes.
+  it.each([
+    ["a run against a quarter of itself", (n: number) => () => redactConfiguredSecrets(fill("a", n), [fill("a", n / 4)])],
+    ["a two-character period against an eighth of itself", (n: number) => () => redactConfiguredSecrets(fill("ab", n), [fill("ab", n / 8)])],
+    ["a configured value over a run of it", (n: number) => () => redactSecrets(fill("a", n), [fill("a", n / 4)])],
+  ])("grows linearly on an overlapping run: %s (283-S4-2)", (_label, make) => {
+    const sizes = [80_000, 320_000, 1_000_000];
+    const times: number[] = [];
+    for (const n of sizes) {
+      const run = make(n);
+      let fastest = Infinity;
+      for (let passes = 0, took = 0; passes < 3 && took < 1_000; passes++) {
+        const started = performance.now();
+        run();
+        took = performance.now() - started;
+        fastest = Math.min(fastest, took);
+      }
+      expect(fastest, `${n} characters took ${fastest.toFixed(0)} ms`).toBeLessThan(1_000);
+      times.push(Math.max(fastest, 0.05));
+    }
+    const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
+    expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 80,000, 320,000 and 1,000,000 characters`).toBeLessThan(1.5);
+  });
+
+  // 283-S1-2: the bounded line redactor's held-label check read a `secret_secret_...` line again from every `secret`.
+  it.each([
+    ["secret_ repeated, then a label separator", (n: number) => `${fill("secret_", n)}:\n`],
+    ["secreta repeated, then a label separator", (n: number) => `${fill("secreta", n)}:\n`],
+    ["separators with no word before them", (n: number) => `${fill(" :", n)}\n`],
+    // An end-anchored pattern matches at the first secret when the run ends the line; these make every secret fail.
+    ["secret_ repeated, then a separator and more text", (n: number) => `${fill("secret_", n)}:x\n`],
+    ["secreta repeated, then a space and more text", (n: number) => `${fill("secreta", n)} x\n`],
+  ])("the line redactor grows linearly on a hostile %s line (283-S1-2)", (_label, make) => {
+    const sizes = [2_000, 20_000, 60_000];
+    const once = (text: string): number => {
+      let fastest = Infinity;
+      for (let passes = 0; passes < 3; passes++) {
+        const started = performance.now();
+        const redactor = createBoundedLineRedactor({ write: () => {}, maxLineChars: 64 * 1024 });
+        redactor.write(text);
+        redactor.end();
+        fastest = Math.min(fastest, performance.now() - started);
+      }
+      return Math.max(fastest, 0.05);
+    };
+    const times = sizes.map((n) => once(make(n)));
+    const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
+    expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 2,000, 20,000 and 60,000 characters`).toBeLessThan(1.5);
+  });
+
   it("leaves what is not a credential: a git sha in a sentence, scp and file and jdbc and s3 and mailto forms, public keys and certificates", () => {
     const keep = [
       "reverted commit da39a3ee5e6b4b0d3255bfef95601890afd80709 on main",
@@ -243,5 +590,27 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
       expect(redactSecrets(text), text).toBe(text);
       expect(redactAdjacentHexTokens(text), text).toBe(text);
     }
+  });
+});
+
+// 283-S1-3: HARVEY_APP_COOKIE_* is a Cookie header of several cookies (supabaseSsrSessionCookie builds
+// `sb-<ref>-auth-token.0=<URI-encoded JSON>; sb-<ref>-auth-token.1=...`). A child or an app log can print one cookie
+// alone, raw or decoded; each is held by value. Made-up values.
+describe("environmentCredentialValues holds each cookie of a held Cookie header (283-S1-3)", () => {
+  const cookie = "sb-ref-auth-token.0=%7B%22access_token%22%3A%22opaqueAccessZq9%22; sb-ref-auth-token.1=%22refresh_token%22%3A%22Zq9refreshTok12%22%7D; sb-ref-chunk=%5B%22Zq9chunkValue77%22%2C%22Zq9more%22%5D";
+  const values = environmentCredentialValues({ HARVEY_APP_COOKIE_A: cookie, HOME: "/Users/someone" });
+  it.each([
+    ["one cookie as a name=value pair", "app log: cookie sb-ref-auth-token.1=%22refresh_token%22%3A%22Zq9refreshTok12%22%7D rejected", "Zq9refreshTok12"],
+    ["one cookie's value alone", "value %7B%22access_token%22%3A%22opaqueAccessZq9%22 expired", "opaqueAccessZq9"],
+    // Decoded, with no credential word in it, so only the held value can hide it.
+    ["one cookie's value decoded", 'parsed ["Zq9chunkValue77","Zq9more"] from the cookie', "Zq9chunkValue77"],
+    ["the whole header", `session ${cookie} rejected`, "opaqueAccessZq9"],
+  ])("redacts %s", (_label, text, secret) => {
+    expect(redactSecrets(text, values)).not.toContain(secret);
+  });
+
+  it("splits only cookie-named variables, and holds no part under 8 characters", () => {
+    expect(environmentCredentialValues({ API_TOKEN: "abcdefgh12; x=yz123456789" })).toEqual(["abcdefgh12; x=yz123456789"]);
+    expect(environmentCredentialValues({ HARVEY_APP_COOKIE_B: "a=b; longcookie=Zq9value1234" })).not.toContain("b");
   });
 });
