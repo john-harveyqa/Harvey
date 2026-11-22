@@ -82,7 +82,17 @@ interface Budget {
 
 const NO_BUDGET = "The contract states no budget for this metric.";
 
-function verdictRow(subject: string, metric: string, direction: "at-most" | "at-least", observation: Observation, budget: Budget): CapacityVerdictRow {
+/**
+ * Which way a metric's budget runs: a ceiling the observed value may not exceed, or a floor it may
+ * not fall below (only throughput). The verdict here and the size of an overage in the report
+ * (capacity-findings.ts) both read this one rule, so the two cannot disagree on a metric.
+ */
+export function capacityBudgetDirection(metric: string): "at-most" | "at-least" {
+  return metric === "throughputPerSecond" ? "at-least" : "at-most";
+}
+
+function verdictRow(subject: string, metric: string, observation: Observation, budget: Budget): CapacityVerdictRow {
+  const direction = capacityBudgetDirection(metric);
   const row = (verdict: CapacityVerdict, reason: string | null): CapacityVerdictRow =>
     Object.freeze({ subject, metric, observed: observation.value, budget: budget.value, budgetSource: budget.value === null ? null : budget.source, verdict, reason });
 
@@ -197,7 +207,6 @@ function routeVerdicts(contract: CapacityEngagementContract, raw: CapacityRawEvi
       verdictRow(
         subject,
         `latency.${percentile}Ms`,
-        "at-most",
         { value: row.latency?.[`${percentile}Ms`] ?? null, limit: none ?? bounded },
         { value: stated?.latencyMs[percentile] ?? null, source: `${source}.latencyMs.${percentile}` },
       );
@@ -206,10 +215,10 @@ function routeVerdicts(contract: CapacityEngagementContract, raw: CapacityRawEvi
       latency("p50"),
       latency("p95"),
       latency("p99"),
-      verdictRow(subject, "throughputPerSecond", "at-least", { value: row.throughputPerSecond, limit: none ?? (row.throughputPerSecond === null ? "The observed window had no measurable length." : null) }, { value: stated?.minThroughputPerSecond ?? null, source: `${source}.minThroughputPerSecond` }),
-      verdictRow(subject, "errorRate", "at-most", { value: row.errorRate, limit: none ?? (row.errorRate === null ? "The scheduler aborted every attempt, so none was judged." : null) }, { value: stated?.maxErrorRate ?? null, source: `${source}.maxErrorRate` }),
-      verdictRow(subject, "timeouts", "at-most", { value: none === null ? row.outcomes.timeout : null, limit: none }, { value: stated?.maxTimeouts ?? null, source: `${source}.maxTimeouts` }),
-      verdictRow(subject, "aborted", "at-most", { value: none === null ? row.outcomes.aborted : null, limit: none }, { value: stated?.maxAborted ?? null, source: `${source}.maxAborted` }),
+      verdictRow(subject, "throughputPerSecond", { value: row.throughputPerSecond, limit: none ?? (row.throughputPerSecond === null ? "The observed window had no measurable length." : null) }, { value: stated?.minThroughputPerSecond ?? null, source: `${source}.minThroughputPerSecond` }),
+      verdictRow(subject, "errorRate", { value: row.errorRate, limit: none ?? (row.errorRate === null ? "The scheduler aborted every attempt, so none was judged." : null) }, { value: stated?.maxErrorRate ?? null, source: `${source}.maxErrorRate` }),
+      verdictRow(subject, "timeouts", { value: none === null ? row.outcomes.timeout : null, limit: none }, { value: stated?.maxTimeouts ?? null, source: `${source}.maxTimeouts` }),
+      verdictRow(subject, "aborted", { value: none === null ? row.outcomes.aborted : null, limit: none }, { value: stated?.maxAborted ?? null, source: `${source}.maxAborted` }),
     ];
   });
 }
@@ -227,14 +236,14 @@ function observerVerdicts<P extends { readonly phase: CapacityPhase; readonly ga
 ): CapacityVerdictRow[] {
   return contractPhases(contract).flatMap((phase) => metrics.map(({ metric, value, budget, source, unreadable }) => {
     const label = `${subject} (${phase})`;
-    if (isNotAssessed(phases)) return verdictRow(label, metric, "at-most", { value: null, limit: phases.reason }, { value: budget, source });
+    if (isNotAssessed(phases)) return verdictRow(label, metric, { value: null, limit: phases.reason }, { value: budget, source });
     const observed = phases.find((candidate) => candidate.phase === phase);
-    if (observed === undefined) return verdictRow(label, metric, "at-most", { value: null, limit: "No request ran in this phase." }, { value: budget, source });
+    if (observed === undefined) return verdictRow(label, metric, { value: null, limit: "No request ran in this phase." }, { value: budget, source });
     if (observed.samples === 0) {
-      return verdictRow(label, metric, "at-most", { value: null, limit: observed.gap ?? "No sample fell inside this phase: it was shorter than the contract's sampleIntervalMs." }, { value: budget, source });
+      return verdictRow(label, metric, { value: null, limit: observed.gap ?? "No sample fell inside this phase: it was shorter than the contract's sampleIntervalMs." }, { value: budget, source });
     }
     const measured = value(observed);
-    return verdictRow(label, metric, "at-most", { value: measured, limit: measured === null ? unreadable(observed) : observed.gap }, { value: budget, source });
+    return verdictRow(label, metric, { value: measured, limit: measured === null ? unreadable(observed) : observed.gap }, { value: budget, source });
   }));
 }
 
@@ -248,7 +257,7 @@ function queryVerdicts(contract: CapacityEngagementContract, raw: CapacityRawEvi
   const terms = contract.evidence?.queryCounts ?? null;
   if (terms === null) {
     const limit = isNotAssessed(raw.queries) ? raw.queries.reason : "The contract approves no golden path.";
-    return [verdictRow("golden paths", "queries.maxPerRequest", "at-most", { value: null, limit }, { value: null, source: "" })];
+    return [verdictRow("golden paths", "queries.maxPerRequest", { value: null, limit }, { value: null, source: "" })];
   }
 
   return terms.goldenPaths.flatMap((golden, index) => contractPhases(contract).map((phase) => {
@@ -257,20 +266,20 @@ function queryVerdicts(contract: CapacityEngagementContract, raw: CapacityRawEvi
     const budget: Budget = phase === "measure"
       ? { value: golden.maxQueriesPerRequest, source: `contract.evidence.queryCounts.goldenPaths[${index}].maxQueriesPerRequest` }
       : { value: null, source: "", unstated: "The contract's query budget covers the measure phase; warm-up counts are recorded without a verdict." };
-    if (isNotAssessed(raw.queries)) return verdictRow(subject, "queries.maxPerRequest", "at-most", { value: null, limit: raw.queries.reason }, budget);
+    if (isNotAssessed(raw.queries)) return verdictRow(subject, "queries.maxPerRequest", { value: null, limit: raw.queries.reason }, budget);
 
     const attribution = raw.queries.attribution.find((candidate) => candidate.method === golden.method && candidate.path === golden.path && candidate.phase === phase);
     if (attribution === undefined || attribution.completedRequests === 0) {
-      return verdictRow(subject, "queries.maxPerRequest", "at-most", { value: null, limit: "No request to this golden path completed in this phase." }, budget);
+      return verdictRow(subject, "queries.maxPerRequest", { value: null, limit: "No request to this golden path completed in this phase." }, budget);
     }
     if (attribution.attributed.length === 0) {
       const limit = `None of the ${attribution.completedRequests} completed request(s) could be attributed (${summarizeUnattributed(attribution)}), so no query count is proven. Golden paths are attributed when requests do not overlap: use budget.concurrency 1.`;
-      return verdictRow(subject, "queries.maxPerRequest", "at-most", { value: null, limit }, budget);
+      return verdictRow(subject, "queries.maxPerRequest", { value: null, limit }, budget);
     }
     const limit = attribution.unattributed.length === 0
       ? null
       : `${attribution.unattributed.length} of ${attribution.completedRequests} completed request(s) could not be attributed (${summarizeUnattributed(attribution)}) and are not counted.`;
-    return verdictRow(subject, "queries.maxPerRequest", "at-most", { value: peak(attribution.attributed.map((request) => request.queries)), limit }, budget);
+    return verdictRow(subject, "queries.maxPerRequest", { value: peak(attribution.attributed.map((request) => request.queries)), limit }, budget);
   }));
 }
 
@@ -278,7 +287,7 @@ function planVerdicts(contract: CapacityEngagementContract, raw: CapacityRawEvid
   const terms = contract.evidence?.plans ?? null;
   if (terms === null) {
     const limit = isNotAssessed(raw.plans) ? raw.plans.reason : "The contract allowlists no hot query.";
-    return [verdictRow("hot queries", "plan.totalCost", "at-most", { value: null, limit }, { value: null, source: "" })];
+    return [verdictRow("hot queries", "plan.totalCost", { value: null, limit }, { value: null, source: "" })];
   }
 
   return terms.hotQueries.flatMap((query, index) => {
@@ -287,8 +296,8 @@ function planVerdicts(contract: CapacityEngagementContract, raw: CapacityRawEvid
     const cost: Budget = { value: query.maxTotalCost, source: `${source}.maxTotalCost` };
     const execution: Budget = { value: query.analyze?.maxExecutionMs ?? null, source: `${source}.analyze.maxExecutionMs` };
     const both = (limit: string): CapacityVerdictRow[] => [
-      verdictRow(subject, "plan.totalCost", "at-most", { value: null, limit }, cost),
-      verdictRow(subject, "plan.executionMs", "at-most", { value: null, limit }, execution),
+      verdictRow(subject, "plan.totalCost", { value: null, limit }, cost),
+      verdictRow(subject, "plan.executionMs", { value: null, limit }, execution),
     ];
 
     if (isNotAssessed(raw.plans)) return both(raw.plans.reason);
@@ -301,8 +310,8 @@ function planVerdicts(contract: CapacityEngagementContract, raw: CapacityRawEvid
       ? { value: analyze.capture.executionMs, limit: analyze.capture.executionMs === null ? "The executed plan carried no execution time." : null }
       : { value: null, limit: analyze.status === "not-requested" ? "The contract does not ask for EXPLAIN ANALYZE on this query, so it was not executed." : analyze.reason };
     return [
-      verdictRow(subject, "plan.totalCost", "at-most", { value: result.explain.totalCost, limit: result.explain.totalCost === null ? "The plan carried no total cost." : null }, cost),
-      verdictRow(subject, "plan.executionMs", "at-most", executed, execution),
+      verdictRow(subject, "plan.totalCost", { value: result.explain.totalCost, limit: result.explain.totalCost === null ? "The plan carried no total cost." : null }, cost),
+      verdictRow(subject, "plan.executionMs", executed, execution),
     ];
   });
 }

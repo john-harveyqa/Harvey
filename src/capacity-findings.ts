@@ -21,7 +21,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CAPACITY_EVIDENCE_SCHEMA, type CapacityNotAssessedRecord, type CapacityVerdict, type CapacityVerdictRow } from "./capacity-artifact.js";
+import { CAPACITY_EVIDENCE_SCHEMA, capacityBudgetDirection, type CapacityNotAssessedRecord, type CapacityVerdict, type CapacityVerdictRow } from "./capacity-artifact.js";
 import { CapacityAdmissionError, CapacityContractError, admitCapacityContract, parseCapacityContract } from "./capacity-contract.js";
 import { buildPassArtifact, passLabel, type PassArtifact, type RecordedPass } from "./audit-pass-artifact.js";
 import type { AbsorbedResult, Finding } from "./findings.js";
@@ -271,6 +271,20 @@ const measured = (row: CapacityVerdictRow): string => {
   return `observed ${shown(row.observed!)}${unit} against the contract's ${shown(row.budget!)}${unit} (${row.budgetSource!})`;
 };
 
+/**
+ * The value of an over-budget finding, by how far the measurement is past the contract's number
+ * (operator ruling 2026-11-21): up to 25% over is 3, more than 25% and up to 100% over is 4, more than
+ * 100% over is 5. "Over" runs the way the budget does (capacityBudgetDirection): for a ceiling it is
+ * observed / budget - 1, for a floor (throughput) budget / observed - 1, so doubling a ceiling and
+ * halving a floor sit on the same edge. Past a zero ceiling, or at zero throughput against a floor,
+ * the ratio is unbounded and the value is 5. Compared by multiplication, so an edge stated exactly in
+ * the contract lands in the lower band without rounding.
+ */
+export function overBudgetValue(metric: string, observed: number, budget: number): 3 | 4 | 5 {
+  const within = (factor: number): boolean => (capacityBudgetDirection(metric) === "at-most" ? observed <= budget * factor : observed * factor >= budget);
+  return within(1.25) ? 3 : within(2) ? 4 : 5;
+}
+
 type Member =
   | { readonly kind: "row"; readonly row: CapacityVerdictRow }
   | { readonly kind: "record"; readonly record: CapacityNotAssessedRecord };
@@ -323,9 +337,9 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
       evidence: `Over the budget the engagement contract states: ${measured(row)}.${row.reason === null ? "" : ` ${sentence(clean(row.reason))}`} ${source}`,
       impact,
       fix,
-      // Set by rule, not measured: a breach of the client's own stated number is worth acting on (4);
-      // the measurement shows where the budget is exceeded and not the cause, so ease and safety sit at the midpoint.
-      value: 4,
+      // Value scales with the overage (overBudgetValue). The measurement shows where the budget is
+      // exceeded and not the cause, so ease and safety sit at the midpoint, by rule.
+      value: overBudgetValue(row.metric, row.observed!, row.budget!),
       ease: 3,
       safety: 3,
       intake: intake(true),

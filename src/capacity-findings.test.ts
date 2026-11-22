@@ -13,6 +13,7 @@ import {
   capacityPassFromRefusedContract,
   capacityTierNote,
   capacityUnavailableFinding,
+  overBudgetValue,
   parseCapacityEvidence,
   readCapacityEvidenceDirectory,
 } from "./capacity-findings.js";
@@ -145,6 +146,34 @@ describe("every verdict row and not-assessed record has exactly one place in the
     expect(over).toHaveLength(1);
     expect(over[0]).toMatchObject({ id: "M7CAP-01", severity: "Perf", confidence: "Confirmed", category: "Performance", title: "GET /orders (measure): database queries per request over the contract's budget" });
     expect(over[0]!.evidence).toContain("observed 5 against the contract's 3 (contract.evidence.queryCounts.goldenPaths[0].maxQueriesPerRequest)");
+    // 5 against a ceiling of 3 is 67% over: the middle band.
+    expect(over[0]).toMatchObject({ value: 4, ease: 3, safety: 3 });
+  });
+
+  // Operator ruling 2026-11-21: value 3 up to 25% over, 4 up to 100% over, 5 beyond; "over" runs the
+  // way the budget does. Each edge row sits exactly on the edge the ruling names.
+  it.each([
+    ["a ceiling, 12.5% over", "queries.maxPerRequest", 4.5, 4, 3],
+    ["a ceiling, exactly 25% over", "queries.maxPerRequest", 5, 4, 3],
+    ["a ceiling, 37.5% over", "latency.p95Ms", 5.5, 4, 4],
+    ["a ceiling, exactly 100% over", "latency.p95Ms", 8, 4, 4],
+    ["a ceiling, 112.5% over", "pool.saturation", 8.5, 4, 5],
+    ["any amount past a zero ceiling", "timeouts", 1, 0, 5],
+    ["a floor, 11% short of it", "throughputPerSecond", 90, 100, 3],
+    ["a floor, exactly 25% over (80 against 100)", "throughputPerSecond", 80, 100, 3],
+    ["a floor, just past 25% over", "throughputPerSecond", 79, 100, 4],
+    ["a floor, exactly 100% over (half of it)", "throughputPerSecond", 50, 100, 4],
+    ["a floor, more than 100% over", "throughputPerSecond", 49, 100, 5],
+    ["zero throughput against a floor", "throughputPerSecond", 0, 100, 5],
+  ] as const)("values an over-budget row on %s", (_case, metric, observed, budget, value) => {
+    expect(overBudgetValue(metric, observed, budget)).toBe(value);
+  });
+
+  it("gives each over-budget finding the value of its own overage", () => {
+    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    const index = document.verdicts.findIndex((row) => row.verdict === "over-budget");
+    const at = (observed: number) => capacityEvidenceFindings({ ...document, verdicts: document.verdicts.map((row, i) => (i === index ? { ...row, observed } : row)) }, evidenceSha256).findings.find((finding) => finding.id === "M7CAP-01")!.value;
+    expect([at(3.75), at(6), at(7)]).toEqual([3, 4, 5]);
   });
 
   it("gives each reason for a missing verdict one disclosure that lists every measurement it covers", () => {
