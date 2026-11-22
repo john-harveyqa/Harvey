@@ -19,7 +19,7 @@
     "lint": "eslint .",
     "test": "vitest run --passWithNoTests",
     "test:watch": "vitest",
-    "coverage:light": "vitest run --passWithNoTests --coverage --testTimeout=55000 --hookTimeout=55000 --reporter=default --reporter=./vitest.infrastructure-errors.ts --reporter=json --outputFile.json=coverage/light.vitest.json",
+    "coverage:light": "vitest run --passWithNoTests --coverage --maxWorkers=50% --testTimeout=55000 --hookTimeout=55000 --reporter=default --reporter=./vitest.infrastructure-errors.ts --reporter=json --outputFile.json=coverage/light.vitest.json",
     "coverage:ratchet": "tools/harvey-tsx src/cli/coverage-ratchet.ts",
     "knip": "knip",
     "test-only-exports": "tools/harvey-tsx src/cli/validate-test-only-exports.ts",

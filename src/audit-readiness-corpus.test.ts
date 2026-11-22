@@ -293,3 +293,35 @@ describe("complete-population readiness corpus", () => {
     expect(() => validateAuditReadinessCorpusAttemptV1(f.manifest, firstAttempt(f))).toThrow(/retained byte binding/);
   });
 });
+
+// GitLab #1916: since flori-web left the corpus (MR !230), no pinned target carries an operator-selected
+// installation policy, so the branch that copies one into a preparation pin ran in no test and the
+// weekly coverage ratchet counted it lost. A corpus with one policy-bearing target exercises it.
+describe("a preparation pin carries its target's operator-selected installation policy", () => {
+  afterEach(() => {
+    vi.doUnmock("./scan/external-corpus.js");
+    vi.resetModules();
+  });
+
+  it("copies the policy rather than sharing it, and records null for a target without one", async () => {
+    vi.resetModules();
+    vi.doMock("./scan/external-corpus.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("./scan/external-corpus.js")>();
+      const [first, ...rest] = actual.EXTERNAL_CORPUS;
+      const policy = {
+        kind: "operator-selected" as const, targetSlug: first!.slug, targetRevision: first!.commit, sourceRoot: "." as const,
+        packageManager: "pnpm" as const, packageManagerVersion: "11.1.3", lockfile: "pnpm-lock.yaml" as const,
+        installConfigurationSha256: "0".repeat(64), provenance: "GitLab #1916 synthetic policy-bearing target",
+      };
+      return { ...actual, EXTERNAL_CORPUS: [{ ...first!, installationPolicy: policy }, ...rest] };
+    });
+    const corpus = await import("./scan/external-corpus.js");
+    const { createAuditReadinessCorpusPreparationV1: prepare } = await import("./audit-readiness-corpus.js");
+    const [withPolicy, without] = corpus.EXTERNAL_CORPUS;
+    const pins = prepare().targets;
+    const pinned = pins.find((pin) => pin.slug === withPolicy!.slug)!;
+    expect(pinned.priorInstallationPolicy).toEqual(withPolicy!.installationPolicy);
+    expect(pinned.priorInstallationPolicy).not.toBe(withPolicy!.installationPolicy);
+    expect(pins.find((pin) => pin.slug === without!.slug)!.priorInstallationPolicy).toBeNull();
+  });
+});

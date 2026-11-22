@@ -7,7 +7,7 @@
 // These tests fail if either half of the fix regresses: the loud rejection of an unknown flag, and
 // the `--target` alias that makes the natural guess work instead of silently retargeting.
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { arg, assertKnownFlags, positionalArgs, targetDir } from "./args.js";
 
 const FLAGS = ["--dir", "--target", "--out", "--json"] as const;
@@ -168,5 +168,36 @@ describe("targetDir", () => {
 describe("arg", () => {
   it("returns undefined for an absent flag", () => {
     expect(arg("--missing", ["node", "cli"])).toBeUndefined();
+  });
+});
+
+// GitLab #1916: args.ts is a control-plane file of the coverage ratchet, and these were its uncovered
+// branches on the 2026-11-11 weekly run. The plural wording is how a refusal names every bad token at
+// once rather than the first; the defaults are what every CLI actually calls.
+describe("a refusal names every offending token, in the plural", () => {
+  it.each([
+    ["unknown flags", ["--bogus", "--nope"], "Unrecognized flags: --bogus, --nope"],
+    ["repeated value flags", ["--dir", "a", "--dir", "b", "--out", "c", "--out", "d"], "Repeated value flags: --dir, --out"],
+    ["valueless value flags", ["--dir", "--out"], "Value flags given no value: --dir, --out"],
+    ["stray positionals", ["x", "y"], "Unexpected positional arguments: x, y"],
+  ])("%s", (_name, argv, wording) => {
+    const { code, stderr } = captureExit(() => assertKnownFlags(FLAGS, argv));
+    expect(code).toBe(2);
+    expect(stderr).toContain(wording);
+  });
+});
+
+describe("every reader defaults to the real command line", () => {
+  const original = process.argv;
+  afterEach(() => { process.argv = original; });
+
+  it("reads process.argv, skipping the node binary and the script for the flag checks", () => {
+    process.argv = ["/usr/bin/node", "/repo/src/cli/x.ts", "--target", "t/dir", "plan"];
+    expect(arg("--target")).toBe("t/dir");
+    expect(targetDir()).toBe("t/dir");
+    expect(positionalArgs(FLAGS)).toEqual(["plan"]);
+    expect(captureExit(() => assertKnownFlags(FLAGS, undefined, { positionals: 1 })).code).toBeUndefined();
+    // Had the default kept the node binary and the script, both would be stray positionals.
+    expect(captureExit(() => assertKnownFlags(FLAGS)).stderr).toContain("Unexpected positional argument: plan\n");
   });
 });

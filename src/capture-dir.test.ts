@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { readNamesSafe } from "./fs-walk.js";
 
 // GitLab #1700: run-audit and validate-conservation left their capture directories behind.
@@ -43,5 +43,43 @@ describe("mkdtempRemovedOnExit", () => {
     expect({ code, died }).toEqual({ code: null, died: signal });
     expect(existsSync(dir)).toBe(false);
     expect(leftovers()).toEqual([]);
+  });
+});
+
+// GitLab #1916: the children above prove the end-to-end behaviour, but worker coverage never sees a
+// child, so the weekly ratchet read this module as never executed. Here the listeners are captured
+// instead of installed, so nothing reaches the vitest worker's own process.
+describe("mkdtempRemovedOnExit, its listeners driven in this process", () => {
+  it("installs one exit and three signal listeners however many directories it hands out, and each removes them all", async () => {
+    vi.resetModules();
+    const { mkdtempRemovedOnExit } = await import("./capture-dir.js");
+    const listeners = new Map<string, () => void>();
+    const capture = ((event: string, listener: () => void) => { listeners.set(event, listener); return process; }) as never;
+    const once = vi.spyOn(process, "once").mockImplementation(capture);
+    const on = vi.spyOn(process, "on").mockImplementation(capture);
+    const removed = vi.spyOn(process, "removeListener").mockImplementation((() => process) as never);
+    const kill = vi.spyOn(process, "kill").mockImplementation((() => true) as never);
+    const made: string[] = [];
+    const make = () => { const dir = mkdtempRemovedOnExit("harvey-capture-dir-inproc-"); made.push(dir); return dir; };
+    try {
+      const first = [make(), make()];
+      expect(first.every((dir) => existsSync(dir))).toBe(true);
+      expect(once).toHaveBeenCalledTimes(1);
+      expect(on).toHaveBeenCalledTimes(3);
+      expect([...listeners.keys()].sort()).toEqual(["SIGHUP", "SIGINT", "SIGTERM", "exit"]);
+
+      listeners.get("exit")!();
+      expect(first.some((dir) => existsSync(dir))).toBe(false);
+
+      const later = make();
+      listeners.get("SIGTERM")!();
+      expect(existsSync(later)).toBe(false);
+      // It drops its own listeners before re-raising, so the re-raised signal takes Node's default action.
+      expect(removed.mock.calls.map(([event]) => event).sort()).toEqual(["SIGHUP", "SIGINT", "SIGTERM"]);
+      expect(kill).toHaveBeenCalledWith(process.pid, "SIGTERM");
+    } finally {
+      for (const spy of [once, on, removed, kill]) spy.mockRestore();
+      for (const dir of made) rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

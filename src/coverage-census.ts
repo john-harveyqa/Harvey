@@ -50,11 +50,12 @@ const JS_FAMILY = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|jsx)$/;
 const OTHER_LANGUAGE = /\.(?:sh|bash|py)$/;
 
 // The issues that own the consumers these rows are missing: #1737 (child-process capture, #1121's
-// remainder) and #1736 (consumers outside root Vitest). The census test checks only that every
-// not-assessed row names a `GitLab #N` reference; it does not check the issue is still open, because
-// the light suite does not query GitLab. Whether these two are open is a review question.
+// remainder) and #2135 (consumers outside root Vitest, #1736's remainder after intake-site/ became
+// measured). The census test checks only that every not-assessed row names a `GitLab #N` reference;
+// it does not check the issue is still open, because the light suite does not query GitLab. Whether
+// these two are open is a review question.
 const CHILD_CAPTURE_FOLLOW_UP = "GitLab #1737";
-const OTHER_CONSUMERS_FOLLOW_UP = "GitLab #1736";
+const OTHER_CONSUMERS_FOLLOW_UP = "GitLab #2135";
 
 const ROOT_SUITE: Disposition = { kind: "measured", consumers: ["light", "heavy"] };
 const LIGHT_ONLY: Disposition = { kind: "measured", consumers: ["light"] };
@@ -92,7 +93,13 @@ const ROOT_RULES: readonly RootRule[] = [
   { path: "src/", disposition: ROOT_SUITE },
   { path: "src/__fixtures__/", disposition: { kind: "excluded", category: "fixture", reason: "fixture programs a test spawns or reads as data; their behaviour is the input, not the product" } },
   { path: "src/scan/__fixtures__/", disposition: { kind: "excluded", category: "fixture", reason: "scanner corpus builders that write fixture files; they are inputs to scanner tests" } },
+  // GitLab #1916. MEASURED 2026-11-11 (schedule:coverage-light job 17924569929): all three read 0 executed
+  // statements although src/journey-run-report-reporter.test.ts drives each one. That test loads them with
+  // Node's own require, as Cypress and WebdriverIO do, and require never passes through Vite's transform.
+  { path: "src/journey-reporters/", disposition: { kind: "not-assessed", reason: "CommonJS reporters that Cypress and WebdriverIO load with require inside their own runner process; the light tests load them the same way, and the istanbul provider instruments only modules Vite transforms", followUp: CHILD_CAPTURE_FOLLOW_UP } },
   { path: "tools/", disposition: LIGHT_ONLY },
+  { path: "tools/journey-browser.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
+  { path: "tools/journey-runners.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
   { path: "tools/pg-controls.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
   { path: "tools/site-forms.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
   { path: "tools/test-deps.vitest.config.ts", disposition: VITEST_MAIN_PROCESS },
@@ -117,7 +124,8 @@ const ROOT_RULES: readonly RootRule[] = [
   { path: "docs/", disposition: { kind: "excluded", category: "evidence", reason: "evidence reproduction scripts retained as provenance; nothing in the product or its suite executes them" } },
   { path: "site/", disposition: { kind: "not-assessed", reason: "separately deployed Next.js app; root Vitest reads its sources as text and its browser journeys run in test:site-forms, which is not instrumented", followUp: OTHER_CONSUMERS_FOLLOW_UP } },
   { path: "ci/", disposition: { kind: "not-assessed", reason: "CI contract scripts tested by `node --test` in ci:migration-contract, which is not instrumented", followUp: OTHER_CONSUMERS_FOLLOW_UP } },
-  { path: "intake-site/", disposition: { kind: "not-assessed", reason: "a separately deployed Vercel function with no suite of its own", followUp: OTHER_CONSUMERS_FOLLOW_UP } },
+  // GitLab #1736: the separately deployed Vercel function, driven in-process by src/intake-site.test.ts.
+  { path: "intake-site/", disposition: LIGHT_ONLY },
 ];
 
 const OTHER_LANGUAGE_DISPOSITION: Disposition = {

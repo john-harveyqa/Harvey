@@ -35,6 +35,16 @@ describe("coverage census over the real tree", () => {
     expect(wrong).toEqual([]);
   });
 
+  // GitLab #1916: tools/journey-runners.vitest.config.ts joined the tree as a measured file, and the
+  // weekly ratchet read it as new uncovered production code. A Vitest config runs in Vitest's main
+  // process, so no worker map ever holds it.
+  it("measures no Vitest config, wherever one is added", () => {
+    const VITEST_CONFIG = /(?:^|\/)(?:vitest(?:\.[\w-]+)?\.config|[\w-]+\.vitest\.config)\.[cm]?[jt]s$/;
+    const configs = census.rows.filter((row) => VITEST_CONFIG.test(row.path));
+    expect(configs.map((row) => row.path)).toContain("tools/journey-runners.vitest.config.ts");
+    expect(configs.filter((row) => row.disposition.kind === "measured").map((row) => row.path)).toEqual([]);
+  });
+
   it("classifies a declarations-only module as type-only and leaves an executable one measured", () => {
     const rule = (path: string) => census.rows.find((row) => row.path === path)?.rule;
     expect(rule("src/pentest/types.ts")).toBe("type-only");
