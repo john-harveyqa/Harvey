@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { beforeEach, describe, expect, it } from "vitest";
-import { NOT_SCORED, SCORED_GATES, checkScoredGates, discoverValidateClis, jobExecutedLines, loadGateInputs, seedDeadVenue, startsOnDemand, type GateInputs, type ScoredGate, verifyChain } from "./scored-gates.js";
+import { NOT_SCORED, SCORED_GATES, checkScoredGates, discoverValidateClis, jobExecutedLines, jobStartProblem, loadGateInputs, seedDeadVenue, startsOnDemand, type GateInputs, type ScoredGate, verifyChain } from "./scored-gates.js";
 import { topLevelCommands } from "./shell-top-level.js";
 
 // Read in a hook, not at module load: a change that makes the real repo unreadable must fail the
@@ -587,6 +587,78 @@ describe("#1510 — a job's start is GitLab's first-match evaluation, not a per-
     it("Z4: reads `${VAR}` in a rules:if as unreadable, as GitLab's lexer does not accept it", () => {
       const braced = `  rules:\n    - if: '\${SKIP} == "1"'\n      when: never\n    - if: ${MR}\n`;
       expect(verdict(braced, automaticRow)).toContain("start cannot be read: deciding it reaches the rule `if: ${SKIP} == \"1\"`");
+    });
+  });
+
+  // GitLab #1916: scored-gates.ts is a control-plane file of the coverage ratchet, and the 2026-11-11
+  // weekly run found these fail-closed paths unexecuted. Each one is a shape the docstring on jobStart
+  // says reads as unreadable or as no automatic start; an untested refusal is a claim, not a guard.
+  describe("every refusal the start reader names is reachable and says what it refused (GitLab #1916)", () => {
+    const MR = `'$CI_PIPELINE_SOURCE == "merge_request_event"'`;
+    const STAGES = "stages: [build, test]\n";
+    const onDemandX = { ...manualRow, when: "on demand only — HARVEY_RUN_JOB=x" };
+
+    it.each([
+      ["a job stage `stages:` does not list", "  stage: nowhere\n", STAGES, "job x's stage `nowhere`, which `stages:` does not list"],
+      ["`needs:` that is not a list", "  needs: y\n", `${STAGES}y:\n  stage: build\n  script: [echo]\n`, "`needs:` on job x that is not a list"],
+      ["a `needs:` entry with a key the reader does not resolve", "  needs: [{job: y, project: other/repo}]\n", `${STAGES}y:\n  stage: build\n  script: [echo]\n`, "a `needs:` entry on job x this reader does not resolve"],
+      ["a `needs:` cycle", "  needs: [y]\n", "y:\n  needs: [x]\n  script: [echo]\n", "a `needs:` cycle through job x"],
+      ["a `needs:` on a job that is not defined", "  needs: [ghost]\n", "", "job ghost, which is not defined or extends a job that is not"],
+      ["an earlier-stage job the reader cannot read", "", `${STAGES}y:\n  stage: build\n  only: [main]\n  script: [echo]\n`, "`only:`/`except:` on job y"],
+      ["an earlier-stage manual job whose rules break before the manual one", "", `${STAGES}y:\n  stage: build\n  rules:\n    - if: '\${A} == "1"'\n    - when: manual\n  script: [echo]\n`, "the rule `if: ${A} == \"1\"`"],
+      ["`workflow:rules` that is not a list", "", "workflow:\n  rules: {}\n", "`workflow:rules` that is not a list"],
+      ["a workflow rule that compares a variable the YAML sets", "", `variables:\n  SKIP: "1"\nworkflow:\n  rules:\n    - if: '$SKIP == "1"'\n      when: never\n    - when: always\n`, "which compares `$SKIP`, a variable the YAML sets"],
+      ["an `if:` that is not a string", "  rules:\n    - if: 1\n", "", "the rule `if: 1`"],
+      ["an empty `if:`", "  rules:\n    - if: ''\n", "", "the rule `if: `"],
+      ["an unclosed parenthesis", `  rules:\n    - if: '($CI_PIPELINE_SOURCE == "push"'\n`, "", "the rule `if: ($CI_PIPELINE_SOURCE == \"push\"`"],
+      ["more variable combinations than the reader enumerates", `  rules:\n${Array.from({ length: 13 }, (_unused, i) => `    - if: '$V${i} == "a"'\n      when: never\n`).join("")}    - if: ${MR}\n`, "", "more than 4096 combinations of the variables its rules compare"],
+    ])("%s reads as unreadable", (_shape, keys, workflow, refused) => {
+      const text = verdict(keys, automaticRow, workflow);
+      expect(text).toContain("start cannot be read");
+      expect(text).toContain(refused);
+    });
+
+    it("holds a job behind a blocking manual job in `.pre`, and never behind one in `.post`", () => {
+      const manualIn = (stage: string) => `${STAGES}y:\n  stage: ${stage}\n  rules:\n    - when: manual\n  script: [echo]\n`;
+      expect(verdict("", automaticRow, manualIn(".pre"))).toContain(ON_DEMAND);
+      expect(verdict("", automaticRow, manualIn(".post"))).toBe("");
+    });
+
+    it("claims no automatic start when the workflow rule that creates the pipeline is path-filtered", () => {
+      const filtered = `workflow:\n  rules:\n    - if: ${MR}\n      changes: [src/**]\n`;
+      expect(verdict("", automaticRow, filtered)).toContain("starts only when a `changes:`/`exists:` filter matches");
+      expect(verdict("", automaticRow, filtered.replace("      changes: [src/**]\n", ""))).toBe("");
+    });
+
+    it("merges an `extends` parent's mappings key by key, so a variable the parent sets is still the YAML's", () => {
+      const parent = `.base:\n  variables: {A: "1"}\n`;
+      const keys = `  extends: .base\n  variables: {B: "2"}\n  rules:\n    - if: '$A == "1"'\n      when: never\n    - if: ${MR}\n`;
+      expect(verdict(keys, automaticRow, parent)).toContain("which compares `$A`, a variable the YAML sets");
+      expect(verdict(keys.replace("$A", "$C"), automaticRow, parent)).toBe("");
+    });
+
+    it("refuses an `extends` entry that names no job, as GitLab rejects the pipeline", () => {
+      expect(verdict("  extends: [1]\n", automaticRow)).toContain("extends a job that is not defined or extends itself");
+    });
+
+    it("reads a selector written literal-first, and names a missing selector rather than inventing one", () => {
+      const literalFirst = `  rules:\n    - if: '"x" == $HARVEY_RUN_JOB && $CI_PIPELINE_SOURCE == "web"'\n`;
+      expect(verdict(literalFirst, onDemandX)).toBe("");
+      expect(verdict(literalFirst, { ...manualRow, when: "on demand only — HARVEY_RUN_JOB=y" })).toContain("is selected by HARVEY_RUN_JOB=x, but its row tells a Maintainer HARVEY_RUN_JOB=y");
+      expect(verdict(`  rules:\n    - if: '$CI_PIPELINE_SOURCE == "web"'\n`, onDemandX)).toContain("is selected by HARVEY_RUN_JOB=(none), but its row tells a Maintainer HARVEY_RUN_JOB=x");
+    });
+
+    it("names a schedule of any kind when the rule does not compare HARVEY_SCHEDULE_KIND", () => {
+      expect(verdict(`  rules:\n    - if: '$CI_PIPELINE_SOURCE == "schedule"'\n`, onDemandX)).toContain("runs only on a pipeline schedule (any kind)");
+    });
+
+    it("leaves a missing venue or job to the executed-lines check instead of reporting a start for it", () => {
+      const venues = venue("").workflows;
+      expect(jobStartProblem(venues, { ...cadence, file: "absent.gitlab-ci.yml" })).toBeUndefined();
+      expect(jobStartProblem(venues, { ...cadence, job: "ghost" })).toBeUndefined();
+      expect(startsOnDemand(venues, { ...cadence, job: "ghost" })).toBe(false);
+      // Control: the same venue and job, read, does report a start that disagrees with the row.
+      expect(jobStartProblem(venues, { ...cadence, when: "on demand only" })).toContain("job x starts automatically");
     });
   });
 
