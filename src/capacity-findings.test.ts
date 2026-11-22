@@ -169,6 +169,31 @@ describe("every verdict row and not-assessed record has exactly one place in the
     expect(overBudgetValue(metric, observed, budget)).toBe(value);
   });
 
+  // 294-R1-3: in binary floating point 0.36 * 1.25 is 0.44999999999999996, so a ratio budget whose
+  // exact 25% edge is not representable put that edge in band 4. Each observed value here is parsed
+  // from its decimal literal, as evidence.json carries it, never computed in floating point.
+  it("puts an exact edge of a two-decimal budget in the lower band, and the next step past it in the upper", () => {
+    expect(overBudgetValue("pool.saturation", 0.45, 0.36)).toBe(3);
+    const misplaced: string[] = [];
+    for (let k = 1; k <= 99; k++) {
+      const budget = Number(`${k}e-2`);
+      const rows: [string, string, number, 3 | 4 | 5][] = [
+        ["pool.saturation", "25% over a ceiling", Number(`${125 * k}e-4`), 3],
+        ["pool.saturation", "past 25% over a ceiling", Number(`${125 * k + 1}e-4`), 4],
+        ["pool.saturation", "100% over a ceiling", Number(`${2 * k}e-2`), 4],
+        ["pool.saturation", "past 100% over a ceiling", Number(`${200 * k + 1}e-4`), 5],
+        ["throughputPerSecond", "25% over a floor", Number(`${8 * k}e-3`), 3],
+        ["throughputPerSecond", "past 25% over a floor", Number(`${80 * k - 1}e-4`), 4],
+        ["throughputPerSecond", "100% over a floor", Number(`${5 * k}e-3`), 4],
+        ["throughputPerSecond", "past 100% over a floor", Number(`${50 * k - 1}e-4`), 5],
+      ];
+      for (const [metric, edge, observed, value] of rows) {
+        if (overBudgetValue(metric, observed, budget) !== value) misplaced.push(`${observed} against ${budget} (${edge})`);
+      }
+    }
+    expect(misplaced).toEqual([]);
+  });
+
   it("gives each over-budget finding the value of its own overage", () => {
     const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
     const index = document.verdicts.findIndex((row) => row.verdict === "over-budget");

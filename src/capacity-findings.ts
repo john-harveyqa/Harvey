@@ -277,12 +277,29 @@ const measured = (row: CapacityVerdictRow): string => {
  * 100% over is 5. "Over" runs the way the budget does (capacityBudgetDirection): for a ceiling it is
  * observed / budget - 1, for a floor (throughput) budget / observed - 1, so doubling a ceiling and
  * halving a floor sit on the same edge. Past a zero ceiling, or at zero throughput against a floor,
- * the ratio is unbounded and the value is 5. Compared by multiplication, so an edge stated exactly in
- * the contract lands in the lower band without rounding.
+ * the ratio is unbounded and the value is 5. The two numbers are compared as the decimals evidence.json
+ * writes, in integers, so an edge stated exactly in the contract lands in the lower band: in binary
+ * floating point 0.36 * 1.25 is 0.44999999999999996, which put 0.45 against 0.36 in band 4 (294-R1-3).
  */
 export function overBudgetValue(metric: string, observed: number, budget: number): 3 | 4 | 5 {
-  const within = (factor: number): boolean => (capacityBudgetDirection(metric) === "at-most" ? observed <= budget * factor : observed * factor >= budget);
-  return within(1.25) ? 3 : within(2) ? 4 : 5;
+  const o = exactDecimal(observed);
+  const b = exactDecimal(budget);
+  // observed / budget against num / den, both sides scaled to integers by the other's decimal places.
+  const within = (num: bigint, den: bigint): boolean => {
+    const left = o.digits * 10n ** b.scale;
+    const right = b.digits * 10n ** o.scale;
+    return capacityBudgetDirection(metric) === "at-most" ? left * den <= right * num : left * num >= right * den;
+  };
+  return within(5n, 4n) ? 3 : within(2n, 1n) ? 4 : 5;
+}
+
+/** A finite number as `digits / 10^scale`, from its shortest round-trip decimal (the literal JSON wrote, to 15 significant digits). */
+function exactDecimal(value: number): { readonly digits: bigint; readonly scale: bigint } {
+  const [mantissa = "0", exponent = "0"] = String(value).split("e");
+  const [whole = "0", fraction = ""] = mantissa.split(".");
+  const scale = fraction.length - Number(exponent);
+  const digits = BigInt(`${whole}${fraction}`);
+  return scale >= 0 ? { digits, scale: BigInt(scale) } : { digits: digits * 10n ** BigInt(-scale), scale: 0n };
 }
 
 type Member =
