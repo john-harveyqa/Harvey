@@ -399,7 +399,18 @@ function coverOnHosts(text: string, scoped: ReadonlyMap<string, ReadonlySet<stri
     scannedFrom.set(host, authorityEnd);
     for (const piece of pieces) coverOccurrences(text, piece, covered(), authorityEnd, end);
   }
+  // A path-absolute reference (`href="/a?t"` in a Lighthouse node snippet) names no host, so it is read
+  // as a URL on every scoped host. It starts at a lone / after a quote, =, (, a comma or whitespace,
+  // which the path inside a full URL never follows, and each stretch of text is scanned once.
+  let referenceEnd = -1;
+  for (let slash = text.indexOf("/"); slash >= 0; slash = text.indexOf("/", slash + 1)) {
+    if (slash < referenceEnd || text[slash + 1] === "/" || text[slash + 1] === "\\" || (slash > 0 && !REFERENCE_START.test(text[slash - 1]!))) continue;
+    referenceEnd = slash;
+    while (referenceEnd < text.length && !URL_END.test(text[referenceEnd]!)) referenceEnd++;
+    for (const pieces of scoped.values()) for (const piece of pieces) coverOccurrences(text, piece, covered(), slash, referenceEnd);
+  }
 }
+const REFERENCE_START = /[\s"'=(,<>`]/;
 
 /**
  * A 32+ character hex run written as a value (right after `=`, `:` or a quote). A git sha in a plain

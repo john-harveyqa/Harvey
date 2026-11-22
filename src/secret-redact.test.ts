@@ -113,6 +113,15 @@ describe("short spilled password pieces (GitLab #1779)", () => {
     expect(redactConfiguredSecrets("http://localhost/b?t=1 and https://cdn.example/x?next=http://localhost/c?t", short)).toBe("http://localhost/b[REDACTED]=1 and https://cdn.example/x?next=http://localhost/c[REDACTED]");
   });
 
+  // A path-absolute reference names a page on the audited host (review 297-S1-1 lists `/a?t` in a node snippet): main
+  // hid the piece there and so does this rule. A path inside a full off-host URL is not one.
+  it("hides a short piece in a path-absolute reference, and not in an off-host URL's path", () => {
+    const secrets = secretsOf("http://localhost:/a?t#z@app.example");
+    expect(redactConfiguredSecrets(`<link rel="canonical" href="/a?t">`, secrets)).toBe(`<link rel="canonical" href="/a[REDACTED]">`);
+    expect(redactConfiguredSecrets("snippet: /b/?t=1, src=/c?t", secrets)).toBe("snippet: /b/[REDACTED]=1, src=/c[REDACTED]");
+    for (const text of ["https://cdn.example/x/?t=1", "ratio 1/?t", "cdn.example/lib.js?t=123"]) expect(redactConfiguredSecrets(text, secrets)).toBe(text);
+  });
+
   // Review 297-S1-2: a password whose query part is `?` alone; Chrome requests `http://localhost//&??`.
   it("hides a delimiter-only query piece in the URL Chrome requests, as main did", () => {
     expect(redactConfiguredSecrets("http://localhost//&??", secretsOf("http://localhost://&??#@app.example"))).toBe("http:[REDACTED]");
@@ -694,6 +703,7 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     ["same-host URLs nested in one run", (n: number) => () => redactConfiguredSecrets(fill("http://u/?t", n), spilledPieces)],
     ["colons and slashes with no host", (n: number) => () => redactConfiguredSecrets(fill("a:/", n), spilledPieces)],
     ["one same-host URL holding a run of the piece", (n: number) => () => redactConfiguredSecrets(`http://u/${fill("?t", n)}`, spilledPieces)],
+    ["path-absolute references in one run", (n: number) => () => redactConfiguredSecrets(fill("=/?t", n), spilledPieces)],
   ])("grows linearly on an overlapping run: %s (283-S4-2)", (_label, make) => {
     const sizes = [80_000, 320_000, 1_000_000];
     const times: number[] = [];
