@@ -964,6 +964,15 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     expect(text).not.toContain("Zq9plainCookieBody");
   }, CASE_TIMEOUT_MS);
 
+  // GitLab #1910 criterion 3: a graded run and a grant to start a new one contradict each other.
+  it("refuses --journey-run together with --journey-authorization with exit 2 and runs no module (#1910)", async () => {
+    const dir = tinyTarget("journey-flags");
+    const result = await runCapturing([dir, "--journey-run", join(base, "no-such-run"), "--journey-authorization", join(base, "no-such-grant.json")]);
+    expect(result.code, result.out).toBe(2);
+    expect(result.out).toContain("--journey-run grades a run that already happened; --journey-authorization authorizes a new one");
+    expect(result.out).not.toContain("LEDGER");
+  }, CASE_TIMEOUT_MS);
+
   it("a non-retained --findings-out run removes the capture directory it created (#1700)", async () => {
     const dir = tinyTarget("cleanup");
     const tmp = join(base, "tmp"); mkdirSync(tmp);
