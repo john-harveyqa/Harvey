@@ -111,8 +111,8 @@ describe("runInOwnGroup, driven in this process", () => {
 
   it("forwards a signal this process receives to the group, and reports it as 128 + the signal", async () => {
     const before = new Set(process.listeners("SIGTERM"));
-    // The leader ends itself after 20 s, so a failing assertion cannot leave it running; the grace period
-    // is longer than that, so only the forwarded signal can end it sooner.
+    // The leader ends itself after 20 s, so a failing assertion leaves nothing running past that; the
+    // grace period is longer still, so only the forwarded signal ends it sooner.
     const started = Date.now();
     const running = runInOwnGroup(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "ignore" }, 60_000);
     const forward = process.listeners("SIGTERM").find((listener) => !before.has(listener));
