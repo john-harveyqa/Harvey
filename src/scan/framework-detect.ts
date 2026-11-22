@@ -352,11 +352,14 @@ export function detectWorkspaceFrameworks(root: string, scope?: SourceInventoryS
   });
 }
 
-// Every non-root workspace under `root` whose framework M9 cannot analyse — Vite SPAs and (since
-// #872) the recognised non-Next SSR frameworks. The M9 gate suppresses the App-Router family for
-// files under any of these prefixes even when the repo root's OWN verdict is `next`/`other`, and
+// Every non-root workspace under `root` that M9 must dispatch on its own: Vite SPAs and (since #872)
+// the recognised non-Next SSR frameworks, whose files the App-Router family must not see even when the
+// repo root's OWN verdict is `next`/`other`; and (#1825) a Next workspace under a Vite-tooling root
+// (Remix, RR7, TanStack Start), whose files would otherwise fall to the root's adapter. The M9 gate
 // discloses each one by name. A single-app repo enumerates only the root (rel === "") and returns
 // [] — its suppression is the whole-target `detectTargetFramework(root)` path, unchanged.
 export function nonNextWorkspaces(root: string, scope?: SourceInventoryScope): WorkspaceFramework[] {
-  return detectWorkspaceFrameworks(root, scope).filter((w) => w.rel !== "" && isViteTooling(w.framework));
+  const all = detectWorkspaceFrameworks(root, scope);
+  const rootFramework = detectTargetFramework(root, scope);
+  return all.filter((w) => w.rel !== "" && (isViteTooling(w.framework) || (w.framework === "next" && isViteTooling(rootFramework))));
 }

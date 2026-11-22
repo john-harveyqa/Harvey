@@ -4275,7 +4275,7 @@ function nonSupabaseDataLayer(orm: TargetOrm | undefined, files: SourceInput[]):
   return ORM_LABELS[layer];
 }
 
-function dataLayerNotAssessed(nextId: NextId, layer: string): Finding[] {
+function dataLayerNotAssessed(nextId: NextId, layer: string, scope: string): Finding[] {
   return DATA_LAYER_CHECKS.map(({ taxonomy, check }) => ({
     id: nextId(),
     title: `M9 not assessed — ${check} (data layer: ${layer})`,
@@ -4283,7 +4283,7 @@ function dataLayerNotAssessed(nextId: NextId, layer: string): Finding[] {
     confidence: "N/A" as const,
     category: "Performance" as const,
     taxonomy: `${taxonomy} — not assessed`,
-    location: "(whole target)",
+    location: scope,
     status: "Open" as const,
     evidence: `This check recognizes Supabase call shapes (\`.from().select()\`, \`.insert/.update/.upsert/.delete/.rpc\`), but the target's data layer is \`${layer}\`. It was NOT assessed rather than reported clean — a Prisma/Drizzle/raw-SQL query is invisible to the current Supabase-shaped matcher.`,
     impact: "This M9 data-layer surface is unassessed on this target. Recorded explicitly so its absence reads as 'not assessed here', not 'assessed and clean' — the fail-loud coverage guard.",
@@ -4531,7 +4531,7 @@ function runBoundaryPass(adapter: BoundaryAdapter, files: SourceInput[], nextId:
   // The three Supabase-shaped data-layer checks run only on a Supabase/unknown data layer; on a
   // recognized non-Supabase ORM they are replaced by explicit not-assessed rows (#844).
   const dataLayer = otherDataLayer
-    ? dataLayerNotAssessed(nextId, otherDataLayer)
+    ? dataLayerNotAssessed(nextId, otherDataLayer, scope)
     : [
         ...(S.has("server-client-leak") ? adapter.detectServerClientLeak(sources, nextId, files) : []),
         // #1679 rides the `server-client-leak` capability rather than adding an M9Check of its own:
@@ -4646,6 +4646,10 @@ export function detectAppRouterFindings(
 // SvelteKit and Nuxt have no adapter yet → undefined → the #872 not-assessed note.
 function selectAdapter(framework: TargetFramework): BoundaryAdapter | undefined {
   switch (framework) {
+    // #1825: a Next workspace under a Vite-tooling root (Remix, RR7, TanStack Start) runs the Next pass
+    // over its own files instead of falling to the root's adapter.
+    case "next":
+      return nextAdapter;
     case "remix":
     case "react-router":
       return remixAdapter(framework);

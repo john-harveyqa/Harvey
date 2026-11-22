@@ -1760,6 +1760,31 @@ describe("nested workspaces and a root app with workspaces (#1682)", () => {
     expect(leaks.map((f) => f.location)).toEqual(["apps/plain/app/routes/dashboard.tsx:7"]);
     expect(findings.some((f) => f.taxonomy === `${LEAK} — not assessed` && f.title.includes("Prisma"))).toBe(true);
   });
+
+  // #1825: a workspace's data-layer not-assessed rows say which workspace they describe.
+  it("locates a workspace's data-layer not-assessed rows at the workspace, not '(whole target)'", () => {
+    const files = prefixPaths(loadFixtureDir("remix/leak/positive"), "apps/prisma");
+    const findings = detectAppRouterFindings(files, "other", [{ rel: "apps/prisma", framework: "remix", orm: "prisma" }], "supabase");
+    const rows = findings.filter((f) => f.title.startsWith("M9 not assessed") && f.title.includes("data layer: Prisma"));
+    expect(rows).toHaveLength(3);
+    expect(rows.map((f) => f.location)).toEqual(["apps/prisma", "apps/prisma", "apps/prisma"]);
+    // A whole-target pass keeps the whole-target location.
+    const whole = detectAppRouterFindings(loadFixtureDir("remix/leak/positive"), "remix", [], "prisma");
+    expect(whole.filter((f) => f.title.startsWith("M9 not assessed") && f.title.includes("data layer: Prisma")).map((f) => f.location)).toEqual(["(whole target)", "(whole target)", "(whole target)"]);
+  });
+
+  // #1825: a Next workspace under a Vite-tooling root runs the Next pass over its own files.
+  it("runs the Next pass over a Next workspace under a Remix root", () => {
+    const files = [
+      ...prefixPaths(loadFixtureDir("remix/leak/positive"), "."),
+      ...prefixPaths(loadFixtureDir("server-client-leak/positive"), "apps/web"),
+    ].map((f) => ({ ...f, path: f.path.replace(/^\.\//, "") }));
+    const nextLeaks = (workspaces: WorkspaceFramework[]) =>
+      detectAppRouterFindings(files, "remix", workspaces).filter((f) => f.taxonomy === LEAK && f.location.startsWith("apps/web/")).map((f) => f.location);
+    expect(nextLeaks([{ rel: "apps/web", framework: "next" }])).toEqual(["apps/web/app/dashboard/page.tsx:7"]);
+    // Without the workspace the root's Remix adapter owns those files and cannot read them.
+    expect(nextLeaks([])).toEqual([]);
+  });
 });
 
 // #627: a Vite/SPA has no framework-level error boundary (no Next error.tsx), so an entry that
