@@ -13,9 +13,16 @@ import "./sync-stdio.js";
 //   coverage-ratchet union   --consumer <name> --expect a,b --input <dir> ...
 //                                                merge producer receipts of one head into a union receipt
 //
-// The light consumer is produced by the same root Vitest selection `pnpm test` runs, with coverage on:
+// The light consumer is produced by the same root Vitest selection `pnpm test` runs, with coverage on
+// (`pnpm coverage:light`):
 //
-//   pnpm exec vitest run --passWithNoTests --coverage --reporter=default --reporter=json --outputFile.json=coverage/light.vitest.json
+//   pnpm exec vitest run --passWithNoTests --coverage --maxWorkers=50% --reporter=default --reporter=json --outputFile.json=coverage/light.vitest.json
+//
+// --maxWorkers=50% (GitLab #1916): the CI job container holds 3 GiB and sees 4 CPUs, so Vitest's default
+// of CPUs - 1 starts 3 workers. MEASURED 2026-11-22 on main 60d125a33 (job 18258400870): with 3 workers
+// the container sampled 2.61 GiB at 5 s intervals and the run was killed, exit 137, 7 minutes in, as on
+// 2026-11-18. On a 10-core laptop (9 workers) the uncapped main process peaked at 1936 MiB and each
+// worker at 767 MiB, its 768 MiB heap cap. Half the CPUs is 2 workers on CI.
 //
 // Why the gate rules are what they are, and where it runs: docs/design/coverage-ratchets.md.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
