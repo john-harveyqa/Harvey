@@ -69,7 +69,7 @@ useful recall hit in the current `MEMORY.md` before relying on it.
 - Account for every module M1–M10 against every enumerated target. A tier that does not run is `partial` or `requires-live-run` with a concrete reason, provenance, and falsifier; it is never silently skipped.
 - Prefer `tools/harvey-tsx src/cli/run-audit.ts <target>`; it derives coverage from probe results. `pnpm audit-coverage` is only for modules that ran outside the orchestrator, and its ledger proves bookkeeping, not ground truth.
 - A disclosure row is incomplete unless its reason reaches the rendered client deliverable. An internal finding or green ledger is not sufficient.
-- Preserve the conservation equation: `produced == delivered + deduped + suppressed + capped + not-applicable`. Every non-delivered finding needs a reason. A requested export that produced no file is a failure.
+- Preserve the conservation equation: `produced == delivered + deduped + suppressed + capped + not-applicable + within-budget`. Every non-delivered finding needs a reason. A requested export that produced no file is a failure.
 - A probe reports what it examined, not only what it found: `Examined { findings, unitsExamined, scope }` or `NotAssessed { reason, provenance, falsifier }`. Zero examined units is invalid.
 - New mechanical finding producers must be owned by their live phase registry, declare implementation, taxonomy, applicability, examined-unit, fallback, and evidence metadata, consume the shared `MechanicalScanContext`, and pass the discovery, registry, evidence-link, and readonly-context tests.
 - Infrastructure and unsupported-language/source shapes are disclosed as not assessed, never omitted. The disclosure-row family is extensible; no existing row is the final one.

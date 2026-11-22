@@ -2185,5 +2185,21 @@
     "approvedAt": "2026-11-20",
     "appliedAt": "2026-11-20",
     "appliedHash": "214884d6bcedb6cbc78ff79e38c04e6cc109e60858e48ec9f1f1d7bb73c42f0c"
+  },
+  {
+    "id": "DD-0140",
+    "file": "CLAUDE.md",
+    "anchor": "suppressed + capped + not-applicable`. Every",
+    "recommended": "suppressed + capped + not-applicable + within-budget`. Every",
+    "claim": "Audit invariants lists the conservation equation without the within-budget disposition that MR !294 added to the ledger.",
+    "provenance": "MEASURED 2026-11-22 - git show 60d125a33 contains !294; operator approved the exact wording on 2026-11-21 (\"Both approved\").",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-22",
+    "status": "applied",
+    "approvedWording": "suppressed + capped + not-applicable + within-budget`. Every",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-21",
+    "appliedAt": "2026-11-22",
+    "appliedHash": "5a2dbfb9b6dde361590844f2fdff2e1285c1ddaaaf70d7ca3b421a2bdbbe5664"
   }
 ]

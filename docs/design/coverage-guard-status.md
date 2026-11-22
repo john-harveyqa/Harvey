@@ -24,7 +24,7 @@ a #1033 falsifier rather than dropped. Full record: `docs/design/conservation-of
 **2026-07-26 (#1096, invariant 1) — the plant-and-assert watches ten rows, not the whole set.** It
 asks whether the finding planted for module Mn arrived; it cannot see the other 595. The
 conservation LEDGER closes that: at the produce→assemble seam,
-`produced == delivered + deduped + suppressed + capped + not-applicable`, every non-delivered
+`produced == delivered + deduped + suppressed + capped + not-applicable + within-budget`, every non-delivered
 finding carrying a reason, any unaccounted delta a non-zero exit. It is asserted on the real
 engagement path (`run-audit --findings-out/--sarif-out` refuses to export an unbalanced document),
 not only on the fixture, so it holds on a client engagement where nothing is planted. Measured
