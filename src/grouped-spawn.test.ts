@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { runInOwnGroup } from "./grouped-spawn.js";
 
 // GitLab #1530. runInOwnGroup runs in a child this test starts (through the guarded launcher), so a
 // signal is only ever sent to a process the test created, never to the vitest worker that runs it.
@@ -85,5 +86,40 @@ describe("runInOwnGroup (GitLab #1530)", () => {
     await untilDead(leader);
     expect(alive(leader)).toBe(false);
     expect(JSON.parse(readFileSync(join(run.dir, "result.json"), "utf8"))).toEqual({ status: 143, received: "SIGTERM" });
+  });
+});
+
+// GitLab #1916: the runs above are children, which worker coverage never sees, so the weekly ratchet
+// read this module as never executed. These drive it in this process. The only signal sent is to the
+// leader's own process group (it is spawned detached), and the forwarding listener is invoked directly
+// rather than by signalling the vitest worker.
+describe("runInOwnGroup, driven in this process", () => {
+  const FORWARDED = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
+  const counts = () => FORWARDED.map((signal) => process.listenerCount(signal));
+
+  it("returns the leader's exit code and removes every listener it added", async () => {
+    const before = counts();
+    expect(await runInOwnGroup(process.execPath, ["-e", "process.exit(3)"], { stdio: "ignore" })).toEqual({ status: 3, received: null });
+    expect(counts()).toEqual(before);
+  });
+
+  it("rejects a command that cannot start, and removes every listener it added", async () => {
+    const before = counts();
+    await expect(runInOwnGroup(join(ROOT, "no-such-launcher"), [], { stdio: "ignore" })).rejects.toThrow(/ENOENT/);
+    expect(counts()).toEqual(before);
+  });
+
+  it("forwards a signal this process receives to the group, and reports it as 128 + the signal", async () => {
+    const before = new Set(process.listeners("SIGTERM"));
+    // The leader ends itself after 20 s, so a failing assertion cannot leave it running; the grace period
+    // is longer than that, so only the forwarded signal can end it sooner.
+    const started = Date.now();
+    const running = runInOwnGroup(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "ignore" }, 60_000);
+    const forward = process.listeners("SIGTERM").find((listener) => !before.has(listener));
+    expect(forward).toBeDefined();
+    (forward as () => void)();
+    expect(await running).toEqual({ status: 143, received: "SIGTERM" });
+    expect(Date.now() - started, "the leader outlived the forwarded SIGTERM").toBeLessThan(15_000);
+    expect(process.listeners("SIGTERM").includes(forward!)).toBe(false);
   });
 });
