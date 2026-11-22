@@ -95,8 +95,8 @@ describe.runIf(LIVE)("the Next.js dev-server rules through the real Semgrep bina
         writeFileSync(join(dir, rel), text);
       }
       const run = execSemgrep(["--config", HEADERS, "--metrics", "off", "--disable-version-check", "--disable-nosem", "--json", "--exclude", "node_modules", dir]);
-      expect(run.out, "semgrep did not run").toBeDefined();
-      const results = (JSON.parse(run.out!) as { results: { check_id: string; path: string; extra: { metadata: { confidence: string } } }[] }).results.filter(
+      if (!("out" in run)) throw new Error(`semgrep did not run: ${run.failure}`);
+      const results = (JSON.parse(run.out) as { results: { check_id: string; path: string; extra: { metadata: { confidence: string } } }[] }).results.filter(
         (r) => r.check_id.endsWith(PM2_RULE) || r.check_id.endsWith(COMMAND_RULE),
       );
       const reportedAt = results.map((r) => r.path.slice(dir.length + 1));
