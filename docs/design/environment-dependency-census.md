@@ -35,7 +35,7 @@ The narrower populations are reused rather than copied into a second fixture reg
 
 | Existing registry | Reconciled members | Owner | Recorded status |
 | --- | ---: | --- | --- |
-| `#1853 external-corpus schema` | 186 | #1853 | not-present-at-base |
+| `#1853 external-corpus schema` | run `tools/harvey-tsx src/cli/corpus-baselines.ts check` for the row count | #1853 | present since GitLab #1119 |
 | `CORPUS imported/spread entries` | 1076 | src/scan/calibration.ts | present |
 | `SEMANTIC_CORPUS` | 4 | src/scan/semantic-corpus.ts | present |
 | `dry-run/artifact-family.json` | 5 | src/dry-run-artifacts.ts | present |

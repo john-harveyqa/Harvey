@@ -31,6 +31,8 @@ export JIRA_BASE_URL=... JIRA_EMAIL=... JIRA_API_TOKEN=... JIRA_PROJECT_KEY=SMOK
 tools/harvey-tsx src/cli/file-findings.ts dry-run/findings-report.json --target targets/calibration --tracker jira --connected --engagement jira-smoke --confirm --out <scratch>/tickets.json
 ```
 
+JIRA_BASE_URL / AZURE_ORG_URL must be an https URL; plain http is refused except for 127.0.0.1, ::1 or localhost, and a URL carrying a user name, password, query string or fragment is refused (the credential goes in its own variable). With --confirm the CLI first prints Filing to <scheme://host>; confirm that it is the intended tracker.
+
 The file holds the calibration target's full findings set, so the live run files every paid-tier row: the section 2 plan shows the count (MEASURED 2026-10-21: 160 findings in 10 epics; re-run to get today's). That is why this runs against a scratch project only.
 
 Pass criteria:
