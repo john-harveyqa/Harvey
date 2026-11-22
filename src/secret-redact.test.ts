@@ -144,7 +144,8 @@ describe("short spilled password pieces (GitLab #1779)", () => {
     let forms = 0;
     for (let i = 0; i < 500; i++) {
       const piece = Array.from({ length: 1 + Math.floor(rand() * 7) }, () => pick(chars)).join("");
-      const dir = pick(["a", "app", "Zq", "a/b", "x-1"]);
+      // An apostrophe stays raw in a WHATWG path (`/'2/?X`), so it must not end the URL (probe2 of review 297, round 2).
+      const dir = pick(["a", "app", "Zq", "a/b", "x-1", "'2.", "q'1"]);
       const host = pick(["localhost", "127.0.0.1", "app.local"]);
       const secrets = secretsOf(`http://${host}:/${dir}?${piece}${pick(["#z", "#", ""])}@app.example`);
       const sameHost = [`http://${host}/${dir}/?${piece}`, `http://${host}/?${piece}`, `http://${host}/other/page?${piece}`, `https://${host}/${dir}?${piece}`, `http://${host}:80/x?${piece}`, `http://${host}:/${dir}?${piece}`];

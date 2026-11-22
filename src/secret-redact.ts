@@ -362,8 +362,10 @@ function coverOccurrences(text: string, secret: string, covered: Uint8Array, fro
   }
 }
 
+// A URL ends where a URL Chrome reports never holds a character raw: whitespace, " < > and `. An
+// apostrophe does not end one (WHATWG leaves ' raw in a path: `http://u/'2?X`).
 const URL_AUTHORITY_END = /[/\\?#\s"'<>`]/;
-const URL_END = /[\s"'<>`]/;
+const URL_END = /[\s"<>`]/;
 
 // The hostKey of a URL's authority as written (`user@Host:80`, `[::1]:3000`, `u:` with an empty port).
 function authorityHostKey(scheme: string, authority: string): string {
@@ -374,7 +376,7 @@ function authorityHostKey(scheme: string, authority: string): string {
 
 // Covers the host-scoped pieces in every URL of `text` whose host they name. A URL is a colon, then a
 // run of / or \, with the scheme read back from the colon; its authority runs to the first / \ ? # and
-// the URL to the first whitespace, quote, < or >. A URL nested in another one's query
+// the URL to URL_END. A URL nested in another one's query
 // (`https://cdn/x?next=http://u/a?t`) is read on its own, and every scan only moves forward: one URL
 // end serves all the URLs nested before it, and a host's pieces are scanned once per end.
 function coverOnHosts(text: string, scoped: ReadonlyMap<string, ReadonlySet<string>>, covered: () => Uint8Array): void {
