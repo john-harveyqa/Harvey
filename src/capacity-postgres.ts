@@ -525,8 +525,26 @@ export async function openCapacitySqlSession(connectionString: string, database:
   // that accepts and then closes took 14,040 connections in 20 s (MEASURED 2026-11-21). The driver
   // asks this function for every connection it opens, so the limit is held where it is counted.
   let attempts = 0;
+  // Once the session is given up (any failure, the deadline, or close), nothing may dial and nothing
+  // in flight may finish: tearing the driver down does not cancel a socket it is still waiting on, so
+  // that dial could connect later, log in after "not assessed" was recorded, and hold the process
+  // open (288-S3-1).
+  let givenUp = false;
+  const pendingDials = new Set<() => void>();
+  // A dial that connected and was handed to the driver is destroyed too: the driver may not have
+  // sent its login yet when it is told to stop.
+  const dialed = new Set<Socket>();
+  const giveUp = (): void => {
+    givenUp = true;
+    for (const cancel of [...pendingDials]) cancel();
+    for (const socket of [...dialed]) socket.destroy();
+  };
   const dialOnce = (): Promise<Socket> =>
     new Promise((resolve, reject) => {
+      if (givenUp) {
+        reject(coded("CONNECT_ABANDONED"));
+        return;
+      }
       if (attempts >= OPEN_ATTEMPT_LIMIT) {
         reject(coded("CONNECT_ATTEMPT_LIMIT"));
         return;
@@ -536,13 +554,25 @@ export async function openCapacitySqlSession(connectionString: string, database:
       const socket = Object.assign(connect({ host: options.host, port: options.port }), { host: options.host, port: options.port });
       // The driver's own connect timeout starts once it is handed a connected socket, so the dial has this one.
       const timer = setTimeout(() => socket.destroy(coded("CONNECT_TIMEOUT")), CONNECT_TIMEOUT_SECONDS * 1_000);
-      const failed = (error: Error): void => {
+      const settle = (): void => {
         clearTimeout(timer);
+        pendingDials.delete(cancel);
+      };
+      // A destroyed socket that never connected emits no error, so the dial is rejected here.
+      const cancel = (): void => {
+        settle();
+        reject(coded("CONNECT_ABANDONED"));
+      };
+      pendingDials.add(cancel);
+      dialed.add(socket);
+      socket.once("close", () => dialed.delete(socket));
+      const failed = (error: Error): void => {
+        settle();
         reject(error);
       };
       socket.once("error", failed);
       socket.once("connect", () => {
-        clearTimeout(timer);
+        settle();
         socket.removeListener("error", failed);
         resolve(socket);
       });
@@ -590,7 +620,11 @@ export async function openCapacitySqlSession(connectionString: string, database:
       query,
       close: async () => {
         reserved.release();
-        await sql.end({ timeout: 5 });
+        try {
+          await sql.end({ timeout: 5 });
+        } finally {
+          giveUp();
+        }
       },
     };
   };
@@ -602,7 +636,9 @@ export async function openCapacitySqlSession(connectionString: string, database:
   try {
     return await Promise.race([open(), expired]);
   } catch (error) {
-    // Whatever failed, the driver has nothing left to finish: it is torn down at once, not drained.
+    // Whatever failed, the driver has nothing left to finish: it is torn down at once, not drained,
+    // and a dial it still has in flight is destroyed.
+    giveUp();
     await sql.end({ timeout: 0 });
     throw error;
   } finally {
