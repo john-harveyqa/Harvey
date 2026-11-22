@@ -737,6 +737,8 @@
       "src.scan.rules.semgrep.harvey-missing-nosniff",
       "src.scan.rules.semgrep.harvey-missing-server-only",
       "src.scan.rules.semgrep.harvey-missing-sri",
+      "src.scan.rules.semgrep.harvey-next-dev-pm2-production",
+      "src.scan.rules.semgrep.harvey-next-dev-production-command",
       "src.scan.rules.semgrep.harvey-nextconfig-env-secret",
       "src.scan.rules.semgrep.harvey-node-env-not-prod",
       "src.scan.rules.semgrep.harvey-node-secret-fallback",

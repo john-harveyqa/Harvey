@@ -83,8 +83,10 @@
 //   images.remotePatterns hostname wildcard -> b12 P-IMG-REMOTEPATTERNS-WILD / N-IMG-REMOTEPATTERNS-OK.
 //   productionBrowserSourceMaps -> b12 P-PROD-SOURCEMAPS / N-PROD-SOURCEMAPS-OFF.
 //   Server-side fetch destinations -> base P-SSRF-APPROUTER / N-SSRF-APPROUTER-FIXED.
-//   Keep Next.js on a patched release -> b2 P-NEXT-CVE-CACHE (CVE-2024-46982, the sheet's own
-//     example) and base P-NEXT-CVE-29927.
+//   Keep Next.js on a patched release -> b2 P-NEXT-CVE-CACHE (GHSA-wfc6-r584-vfw7 and
+//     GHSA-vfv6-92ff-j949 on next@14.2.35) and base P-NEXT-CVE-29927. The sheet's own example,
+//     CVE-2024-46982 (GHSA-gp8f-8m3g-qvj9), is reported on fixtures/b25-next-declared-range and
+//     fixtures/b25-next-pinned-vuln but no row scores it (GitLab #1894).
 //   CSP with 'unsafe-inline' -> b5 P-CSP-UNSAFE-INLINE, N-CSP-PRESENT. The 'unsafe-eval' half of that rule
 //     was never planted; it is the P-OWASP-NEXTJS-CSP-UNSAFE-EVAL pair below.
 //
@@ -116,10 +118,12 @@
 // THE ARITHMETIC, so nothing hides in it. This is this corpus's own numbering of the sheet's
 // recommendations, subdivided by hand (a different subdivision gives different totals); the test-advice
 // bullets under "Verify the Boundaries" are counted as one item. 42 items: 16 already covered by rows
-// elsewhere (listed above), 3 caught by new rows here, 6 planted as gaps and since caught by the M9 pass
-// (GitLab #1883 to #1888, each a scored review-tier row below), 7 planted and still measured as gaps, 0
-// by-design, 10 out-of-universe. 16 + 3 + 6 + 7 + 0 + 10 = 42, and every item is in exactly one bucket.
-// (The third caught item, the env-derived origin allow-list, was the by-design row until the #1893 ruling.)
+// elsewhere (listed above), 4 caught by new rows here, 6 planted as gaps and since caught by the M9 pass
+// (GitLab #1883 to #1888, each a scored review-tier row below), 6 planted and still measured as gaps, 0
+// by-design, 10 out-of-universe. 16 + 4 + 6 + 6 + 0 + 10 = 42, and every item is in exactly one bucket.
+// (The third caught item, the env-derived origin allow-list, was the by-design row until the #1893 ruling;
+// the fourth, `next dev` as the production service, was a measured gap until the Semgrep rules of
+// GitLab #1889.)
 //   OUT-OF-UNIVERSE (recorded, not dropped; no static source signal, or advice about process rather than
 //   a defect in code): Server Action rate limits for "expensive" operations (there is no source-level
 //   definition of expensive; P-NO-RATE-LIMIT scores login endpoints only); "do not infer that a handler is
@@ -532,15 +536,10 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     kind: "positive",
     cls: "Process manager config that runs the Next.js development server as the production service",
     location: "src/owasp-nextjs/deploy-dev-server/ecosystem.config.js",
-    match: ["next dev", "development server"],
-    expectedTier: "none",
-    gapKind: "measured-gap",
-    note: gapNote(
-      "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not expose `next dev` ... as the production service.'",
-      "A PM2 ecosystem.config.js whose app runs `next dev`. The same command could sit in a package.json start script, a Procfile, a compose file or a Dockerfile CMD; this fixture measures the PM2 spelling only. A Dockerfile spelling was planted first and measured silent too, then dropped from the fixtures (MEASURED 2026-11-10, dry-run over targets/calibration): any Dockerfile in the calibration target adds a repo-wide `Coverage — infrastructure/IaC out of scope` row to every scan of it, a side effect on the committed dry-run family that is not this corpus's to cause. deploy-prod-server/ecosystem.config.js is the twin (`next start`).",
-      1889,
-      "deploy-dev-server/ecosystem.config.js",
-    ),
+    match: ["harvey-next-dev-pm2-production"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not expose `next dev` ... as the production service.' A PM2 ecosystem.config.js whose app runs `next dev`. MEASURED 2026-11-10 before the rules existed (quick-scan over targets/calibration, semgrep 1.173.0, no SEM-00 row): nothing located at the fixture. CLOSED by GitLab #1889: harvey-next-dev-pm2-production (headers.yml) reports an object that names Next as `script` with `dev` as its `args` (string or array), `npx next dev`, or a `script` that already reads `next dev`, located at the script value, at review tier because a process file can be development-only without being named so. Its sibling harvey-next-dev-production-command (a regex rule) reads the text spellings of the same defect: a Dockerfile CMD or ENTRYPOINT, a Procfile line, the package.json start, start:prod, start:production, prod, production and serve scripts, and a compose command or entrypoint. Both are covered by src/scan/next-dev-production-rules.test.ts, which runs the real rules over each spelling and its `next start` twin. The calibration target plants the PM2, Procfile and compose spellings (rows below); the Dockerfile and package.json spellings are covered by that test only, on purpose. MEASURED 2026-11-21 (quick-scan over targets/calibration/src/owasp-nextjs, semgrep 1.173.0): a Dockerfile planted here is reported by the rule at review tier, but it also draws RUNTIME-NODE-CVE at High/Confirmed on its pinned node:24.22.1-slim base and two unrelated High/Review registry-rule rows (one per Dockerfile), so planting one would move the committed dry-run's free count for reasons that are not this rule's. Files named for development (Dockerfile.dev, *.dev.yml, compose override files) are skipped by design, and a command that reaches `next dev` through an npm script or a shell script is not seen. deploy-prod-server/ecosystem.config.js is the twin (`next start`).",
   },
   {
     id: "N-OWASP-NEXTJS-NEXT-START-PRODUCTION",
@@ -548,7 +547,54 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     kind: "negative",
     cls: "Process manager config that runs the Next.js production server",
     location: "src/owasp-nextjs/deploy-prod-server/ecosystem.config.js",
-    note: "Sheet, 'Treat Next.js Configuration as Security Code': the optimized production server the sheet asks for (`next start`). MEASURED 2026-11-10: silent.",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': the optimized production server the sheet asks for (`next start`). MEASURED 2026-11-10: silent; still silent with harvey-next-dev-pm2-production in place (GitLab #1889).",
+  },
+
+  {
+    id: "P-OWASP-NEXTJS-NEXT-DEV-PROCFILE",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "Procfile process that runs the Next.js development server as the production service",
+    location: "src/owasp-nextjs/deploy-dev-procfile/Procfile",
+    match: ["harvey-next-dev-production-command"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not expose `next dev` ... as the production service.' A Procfile `web:` line that runs `npx next dev`. MEASURED 2026-11-21 (quick-scan over targets/calibration/src/owasp-nextjs, semgrep 1.173.0) with origin/main's headers.yml: nothing located at the fixture. harvey-next-dev-production-command (headers.yml, a regex rule) now reports it at the line, at review tier. The twin is silent.",
+  },
+  {
+    id: "N-OWASP-NEXTJS-NEXT-START-PROCFILE",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Procfile process that runs the Next.js production server",
+    location: "src/owasp-nextjs/deploy-prod-procfile/Procfile",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not expose `next dev` ... as the production service.' The benign twin of P-OWASP-NEXTJS-NEXT-DEV-PROCFILE: `npx next start`. MEASURED 2026-11-21 (quick-scan, semgrep 1.173.0): silent with harvey-next-dev-production-command in place (GitLab #1889).",
+  },
+  {
+    id: "P-OWASP-NEXTJS-NEXT-DEV-COMPOSE",
+    operatorAuthored: true,
+    kind: "positive",
+    cls: "Compose service whose command runs the Next.js development server as the production service",
+    location: "src/owasp-nextjs/deploy-dev-compose/docker-compose.yml",
+    match: ["harvey-next-dev-production-command"],
+    expectedTier: "review",
+    expectedSeverity: "Medium",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not expose `next dev` ... as the production service.' A compose service with `command: npx next dev`. A compose file in this target adds the repo-wide INFRA-SCOPE-00 disclosure row (`Infrastructure code found and NOT assessed`, Info/N/A, naming this file as its example) to the dry-run family; that row is accepted deliberately for this fixture (GitLab #1889), the way GitLab #1889 asked. MEASURED 2026-11-21 (quick-scan over targets/calibration/src/owasp-nextjs, semgrep 1.173.0) with origin/main's headers.yml: nothing located at the fixture. harvey-next-dev-production-command (headers.yml, a regex rule) now reports it at the line, at review tier. The twin is silent.",
+  },
+  {
+    id: "N-OWASP-NEXTJS-NEXT-START-COMPOSE",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Compose service whose command runs the Next.js production server",
+    location: "src/owasp-nextjs/deploy-dev-compose/docker-compose-start.yml",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not expose `next dev` ... as the production service.' The benign twin of P-OWASP-NEXTJS-NEXT-DEV-COMPOSE: `command: npx next start`. MEASURED 2026-11-21 (quick-scan, semgrep 1.173.0): silent with harvey-next-dev-production-command in place (GitLab #1889).",
+  },
+  {
+    id: "N-OWASP-NEXTJS-NEXT-START-PM2-TWIN",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Process manager config that runs the Next.js production server (same directory as the positive)",
+    location: "src/owasp-nextjs/deploy-dev-server/ecosystem.config-start.js",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not expose `next dev` ... as the production service.' A second benign twin of P-OWASP-NEXTJS-NEXT-DEV-PRODUCTION, named so the corpus pairing reads it as the positive's own sibling (`ecosystem.config-start.js` beside `ecosystem.config.js`). MEASURED 2026-11-21 (quick-scan, semgrep 1.173.0): silent with harvey-next-dev-production-command in place (GitLab #1889).",
   },
 
   // ---------------------------------------------------------------------------------------------

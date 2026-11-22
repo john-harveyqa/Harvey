@@ -99,6 +99,22 @@ describe("OWASP Next.js corpus provenance (GitLab #1519, #1893)", () => {
     }
   });
 
+  // GitLab #1889: `next dev` as the production service was a measured gap; two Semgrep rules close it.
+  it("next dev as the production service is a scored review-tier positive in three spellings, each beside a `next start` twin", () => {
+    const byId = new Map(owaspNextjsEntries.map((e) => [e.id, e]));
+    const rows: [string, string, string][] = [
+      ["P-OWASP-NEXTJS-NEXT-DEV-PRODUCTION", "harvey-next-dev-pm2-production", "N-OWASP-NEXTJS-NEXT-START-PRODUCTION"],
+      ["P-OWASP-NEXTJS-NEXT-DEV-PROCFILE", "harvey-next-dev-production-command", "N-OWASP-NEXTJS-NEXT-START-PROCFILE"],
+      ["P-OWASP-NEXTJS-NEXT-DEV-COMPOSE", "harvey-next-dev-production-command", "N-OWASP-NEXTJS-NEXT-START-COMPOSE"],
+    ];
+    for (const [positive, rule, twin] of rows) {
+      expect(byId.get(positive), positive).toMatchObject({ kind: "positive", expectedTier: "review", expectedSeverity: "Medium" });
+      expect(byId.get(positive)?.gapKind, positive).toBeUndefined();
+      expect(byId.get(positive)?.match, positive).toContain(rule);
+      expect(byId.get(twin)?.kind, twin).toBe("negative");
+    }
+  });
+
   it("every measured gap names its tracking issue and carries a falsifier that can report 127", () => {
     const gaps = owaspNextjsEntries.filter((e) => e.kind === "positive" && e.expectedTier === "none" && e.gapKind === "measured-gap");
     expect(gaps.length).toBeGreaterThan(0);
