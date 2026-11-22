@@ -1967,6 +1967,27 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     expect((await status(AUDIT_RUNNERS, withRecord({ target: "/elsewhere" }), "M2"))?.reason).not.toContain("RECORDED-1583");
   });
 
+  // GitLab #1753: an older pass must not outrank a newer measured failure in the same artifacts dir.
+  it("a fresh M2 pass older than a fresh not-assessed record is not delivered as the current run, and the row names both timestamps (#1753)", async () => {
+    const both = (passAge: number, recordAge: number) => ctx({
+      artifactsDir: "/artifacts",
+      now: NOW,
+      readArtifact: (p: string) =>
+        p.endsWith("M2.not-assessed.json")
+          ? { module: "M2", target: "/target", generatedAt: iso(recordAge), reason: "RECORDED-1753 app did not boot", provenance: "MEASURED", falsifier: "re-run" }
+          : p.endsWith("M2.pass.json") ? { module: "M2", target: "/target", pass: "dynamic", generatedAt: iso(passAge) } : undefined,
+    });
+    const newerRecord = await status(AUDIT_RUNNERS, both(3 * DAY, DAY), "M2");
+    expect(newerRecord?.status).toBe("requires-live-run");
+    expect(newerRecord?.reason).toContain("RECORDED-1753");
+    expect(newerRecord?.reason).toContain(iso(3 * DAY));
+    expect(newerRecord?.reason).toContain(iso(DAY));
+    expect(newerRecord?.reason).toContain("was NOT used");
+    const newerPass = await status(AUDIT_RUNNERS, both(DAY, 3 * DAY), "M2");
+    expect(newerPass?.status).not.toBe("requires-live-run");
+    expect(newerPass?.reason ?? "").not.toContain("RECORDED-1753");
+  });
+
   it("a WRONG-TARGET artifact does not yield ran — M2 stays requires-live-run and flags the mismatch", async () => {
     const wrong = withPass("M2", { target: "/some-other-app" });
     const m2 = await status(AUDIT_RUNNERS, wrong, "M2");
