@@ -133,6 +133,17 @@ describe("the capacity evidence reader accepts one schema version and refuses th
     expect(rejection(() => parseCapacityEvidence(withVerdicts(accepted.verdicts.map((row, index) => (index === unassessed ? { ...row, reason: null } : row)))))).toMatch(/is not assessed and gives no reason/);
     expect(rejection(() => parseCapacityEvidence(withVerdicts(accepted.verdicts.map((row, index) => (index === 0 ? { ...row, note: "x" } : row)))))).toMatch(/verdicts\[0\] carries field\(s\) this reader does not know: note/);
   });
+
+  // 294-S1-1: a refusal that quotes a value of the document is the M7CAP-00 reason a client reads.
+  it("hides a route credential the refusal quotes from the document", () => {
+    const SIGNATURE = "madeUpSignatureValue4242";
+    const dir = copyOfAccepted((document) => ({ ...document, artifacts: [...(document.artifacts as unknown[]).slice(1), { name: `/orders?sig=${SIGNATURE}`, bytes: 1, sha256: "a".repeat(64) }] }));
+    const reason = rejection(() => readCapacityEvidenceDirectory(dir));
+    expect(reason).toMatch(/^artifacts names .*\/orders\?\[REDACTED\]/);
+    const pass = capacityPassFromEvidence(dir, "/audited", new Date());
+    expect(pass.measured).toBe(false);
+    expect(JSON.stringify(pass.artifact)).not.toContain(SIGNATURE);
+  });
 });
 
 describe("every verdict row and not-assessed record has exactly one place in the report", () => {

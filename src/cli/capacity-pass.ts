@@ -20,6 +20,7 @@ import { resolve } from "node:path";
 import { arg, assertKnownFlags } from "./args.js";
 import { writePassArtifact } from "../audit-pass-artifact.js";
 import { capacityPassFromEvidence, capacityPassFromRefusedContract } from "../capacity-findings.js";
+import { redactSecrets } from "../secret-redact.js";
 
 const USAGE = "usage: tools/harvey-tsx src/cli/capacity-pass.ts --target <audited-dir> --artifacts-dir <dir> (--evidence <capacity-scan-out-dir> | --refused-contract <capacity-contract.json>)";
 assertKnownFlags(["--target", "--artifacts-dir", "--evidence", "--refused-contract"]);
@@ -46,7 +47,8 @@ if (target === undefined || artifactsDir === undefined || (evidenceDir === undef
       process.exitCode = 1;
     }
   } catch (error) {
-    console.error(`capacity pass not recorded: ${error instanceof Error ? error.message : String(error)}`);
+    // A JSON.parse error can quote the start of the contract file it read (294-S1-1).
+    console.error(`capacity pass not recorded: ${redactSecrets(error instanceof Error ? error.message : String(error))}`);
     process.exitCode = 2;
   }
 }

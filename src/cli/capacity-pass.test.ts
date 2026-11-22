@@ -115,6 +115,34 @@ describe("capacity-pass records what a capacity run established as the M7 pass",
     expect(existsSync(admitted.artifactsDir)).toBe(false);
   });
 
+  // 294-S1-1: what the operator's terminal and the recorded pass file show, for a route carrying a credential.
+  it("prints and records no credential a contract route carries, accepted or refused", async () => {
+    const TOKEN = "madeUpAccessToken0123456789abcdef";
+    const route = `/orders?access_token=${TOKEN}`;
+    const passFile = (run: Run): string => readFileSync(join(run.artifactsDir, "M7.pass.json"), "utf8");
+
+    const accepted = await record(({ artifactsDir, target, dir }) => {
+      const evidence = acceptedMeasured(dir, DAY);
+      const text = readFileSync(join(evidence, "evidence.json"), "utf8");
+      writeFileSync(join(evidence, "evidence.json"), text.replaceAll("GET /orders (measure)", `GET ${route} (measure)`).replaceAll('"path":"/orders"', JSON.stringify({ path: route }).slice(1, -1)));
+      return ["--target", target, "--artifacts-dir", artifactsDir, "--evidence", evidence];
+    });
+    expect(accepted.code).toBe(0);
+    expect(passFile(accepted)).toContain("GET /orders?[REDACTED] (measure)");
+
+    const refused = await record(({ artifactsDir, target, dir }) => {
+      const contract = capacityFixtureContract("https://staging.example.test");
+      writeFileSync(join(dir, "contract.json"), JSON.stringify({ ...contract, routes: [...contract.routes, { path: route, method: "GET" }, { path: route, method: "GET" }] }));
+      return ["--target", target, "--artifacts-dir", artifactsDir, "--refused-contract", join(dir, "contract.json")];
+    });
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain("duplicates route GET /orders?[REDACTED]");
+
+    for (const run of [accepted, refused]) {
+      expect([run.stdout, run.stderr, passFile(run)].filter((text) => text.includes(TOKEN))).toEqual([]);
+    }
+  });
+
   it("exits 2 and records nothing without exactly one of --evidence and --refused-contract", async () => {
     for (const extra of [[], ["--evidence", join(FIXTURES, "accepted-v1"), "--refused-contract", "contract.json"]]) {
       const run = await record(({ artifactsDir, target }) => ["--target", target, "--artifacts-dir", artifactsDir, ...extra]);

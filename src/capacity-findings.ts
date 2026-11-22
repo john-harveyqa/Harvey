@@ -25,6 +25,7 @@ import { CAPACITY_EVIDENCE_SCHEMA, capacityBudgetDirection, type CapacityNotAsse
 import { CapacityAdmissionError, CapacityContractError, admitCapacityContract, parseCapacityContract } from "./capacity-contract.js";
 import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, buildPassArtifact, passLabel, type PassArtifact, type RecordedPass } from "./audit-pass-artifact.js";
 import type { AbsorbedResult, Finding } from "./findings.js";
+import { credentialSecretsFromUrl, redactSecrets } from "./secret-redact.js";
 import { stripTerminalControls } from "./terminal-text.js";
 
 /** The name the M7 runner looks for in the M7 pass slot. */
@@ -207,7 +208,14 @@ export function readCapacityEvidenceDirectory(dir: string): { readonly document:
   } catch {
     return reject("evidence.json is not valid JSON, as a file cut short by a run that did not finish is not");
   }
-  const document = parseCapacityEvidence(parsed);
+  let document: CapacityEvidenceDocument;
+  try {
+    document = parseCapacityEvidence(parsed);
+  } catch (error) {
+    // A refusal can quote a value from the document; it becomes the M7CAP-00 reason a client reads.
+    if (error instanceof CapacityEvidenceRejected) throw new CapacityEvidenceRejected(redactSecrets(error.message, urlSecrets(parsed)));
+    throw error;
+  }
   for (const artifact of document.artifacts) {
     const raw = readBounded(join(dir, artifact.name), artifact.name);
     if (raw.length !== artifact.bytes || createHash("sha256").update(raw).digest("hex") !== artifact.sha256) {
@@ -263,6 +271,46 @@ const metricText = (metric: string): MetricText => METRIC_TEXT[metric] ?? {
 const shown = (value: number): string => (Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(6))));
 const clean = (value: string): string => stripTerminalControls(value).replace(/\s+/g, " ").trim();
 const padded = (index: number): string => String(index + 1).padStart(2, "0");
+
+// 294-S1-1: a route's query is the only place the contract lets a load request carry a credential
+// (`/orders?access_token=...`), and the route is in every verdict subject. Each credential a URL or
+// origin-relative path in the input carries (userinfo, query and fragment values) is collected by
+// value, the way lighthouse-scan collects a route's (GitLab #1470/#1571), and redactSecrets removes
+// those values and its own credential patterns from every text this file puts in a finding.
+const ROUTE_BASE = "http://capacity-route.invalid";
+
+function urlSecrets(value: unknown): string[] {
+  const found = new Set<string>();
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const next = pending.pop();
+    if (typeof next === "string") {
+      for (const token of next.split(/\s+/)) {
+        if (!/[?#@]/.test(token)) continue;
+        const url = token.startsWith("/") && !token.startsWith("//") ? `${ROUTE_BASE}${token}` : token;
+        for (const secret of credentialSecretsFromUrl(url)) found.add(secret);
+      }
+    } else if (Array.isArray(next)) {
+      for (const entry of next) pending.push(entry);
+    } else if (isRecord(next)) {
+      for (const entry of Object.values(next)) pending.push(entry);
+    }
+  }
+  return [...found];
+}
+
+function redactFinding(finding: Finding, secrets: readonly string[]): Finding {
+  const scrub = (value: string): string => redactSecrets(value, secrets);
+  return {
+    ...finding,
+    title: scrub(finding.title),
+    location: scrub(finding.location),
+    evidence: scrub(finding.evidence),
+    impact: scrub(finding.impact),
+    fix: scrub(finding.fix),
+    ...(finding.absorbed === undefined ? {} : { absorbed: finding.absorbed.map((entry) => ({ ...entry, ruleId: scrub(entry.ruleId), location: scrub(entry.location), reason: scrub(entry.reason) })) }),
+  };
+}
 const sentence = (value: string): string => (/[.!?]$/.test(value) ? value : `${value}.`);
 
 const rowName = (row: CapacityVerdictRow): string => `${clean(row.subject)}: ${metricText(row.metric).label}`;
@@ -432,15 +480,19 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
   // The same recount the conservation ledger makes at assembly, made here so a converter that loses a row fails where it lost it.
   const carried = findings.reduce((sum, finding) => sum + (finding.intake?.fromResult ? 1 : 0) + (finding.absorbed?.length ?? 0), 0);
   if (carried !== received) throw new Error(`capacity conversion accounts for ${carried} of ${received} verdict rows and not-assessed records`);
+  const secrets = urlSecrets(document);
   return {
-    findings,
+    findings: findings.map((finding) => redactFinding(finding, secrets)),
     counts: { received, verdictRows: document.verdicts.length, notAssessedRecords: document.notAssessed.length, overBudget: over.length, withinBudget: within.length, notAssessedRows: unassessed.length, disclosures: disclosures.length },
   };
 }
 
-/** The disclosure for a capacity tier that was asked for and produced no accepted evidence: a gap with its reason, never a clean result. */
-export function capacityUnavailableFinding(reason: string, provenance: string, falsifier: string): Finding {
-  return {
+/**
+ * The disclosure for a capacity tier that was asked for and produced no accepted evidence: a gap with
+ * its reason, never a clean result. `secrets` are the credentials of the input the reason quotes.
+ */
+export function capacityUnavailableFinding(reason: string, provenance: string, falsifier: string, secrets: readonly string[] = []): Finding {
+  return redactFinding({
     id: CAPACITY_UNAVAILABLE_ID,
     status: "Open",
     category: "Performance",
@@ -455,7 +507,7 @@ export function capacityUnavailableFinding(reason: string, provenance: string, f
     value: 2,
     ease: 3,
     safety: 5,
-  };
+  }, secrets);
 }
 
 interface CapacityPass {
@@ -523,6 +575,8 @@ export function capacityPassFromRefusedContract(contract: unknown, target: strin
     `the engagement contract does not authorize capacity traffic, so no request was sent: ${refusal}`,
     "MEASURED: parseCapacityContract and admitCapacityContract, the checks capacity-scan runs before it sends anything, refused this contract.",
     "Correct the engagement contract until capacity-scan admits it, run capacity-scan --out, and record that directory",
+    // The parser's message quotes the route it refused (`duplicates route GET /orders?access_token=...`).
+    urlSecrets(contract),
   );
   return { artifact: buildPassArtifact({ module: "M7", target, pass: CAPACITY_PASS, generatedAt: now.toISOString(), summary: "contract refused, no request sent", findings: [finding] }), measured: false, counts: null };
 }

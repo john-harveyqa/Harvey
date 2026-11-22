@@ -44,11 +44,11 @@ const scratchDir = (): string => {
 };
 
 /** Runs the contract against a fixture with `options` and writes the artifact family, as `capacity-scan --out` does. */
-async function capacityRun(options: CapacityFixtureOptions): Promise<string> {
+async function capacityRun(options: CapacityFixtureOptions, contract: (fixtureContract: ReturnType<typeof capacityFixtureContract>) => unknown = (fixtureContract) => fixtureContract): Promise<string> {
   const out = join(scratchDir(), "capacity");
   const fixture = await startCapacityFixture(options);
   try {
-    const evidence = await collectCapacityEvidence(capacityFixtureContract(fixture.origin), { openSqlSession: async () => { throw new Error("this contract allowlists no hot query"); } });
+    const evidence = await collectCapacityEvidence(contract(capacityFixtureContract(fixture.origin)), { openSqlSession: async () => { throw new Error("this contract allowlists no hot query"); } });
     writeCapacityArtifacts(out, evidence.raw, evidence.normalized);
   } finally {
     await fixture.close();
@@ -211,6 +211,55 @@ describe("capacity budget verdicts reach the rendered report through the M7 row 
     expect(ids(delivered)).toEqual(["M7CAP-00"]);
     expect(card(delivered, "M7CAP-00")).toContain("does not authorize capacity traffic, so no request was sent: capacity admission refused: production-classified or non-loopback targets require connectedOptIn=true");
     expect(delivered.m7).toContain("The capacity tier was requested and NOT measured");
+  });
+
+  // 294-S1-1: a route's query is the only way the contract lets a load request carry a credential, and
+  // the route is in every verdict subject. Lighthouse removes the same input from its findings by value.
+  it("no credential from a contract route reaches the findings document or the rendered report", async () => {
+    const ACCESS = "madeUpAccessToken0123456789abcdef";
+    const KEY = "madeUpApiKeyValue9876543210zyxw";
+    const USERINFO = "madeUpUserinfoPassword5555";
+    const ORIGIN_USERINFO = "madeUpOriginPassword7777";
+    // A query value no credential pattern names; only the by-value collection hides it.
+    const SIGNATURE = "madeUpSignatureValue4242";
+    const FAST = `/fast?access_token=${ACCESS}&sig=${SIGNATURE}`;
+    const ORDERS = `/orders?api_key=${KEY}&next=http://svc:${USERINFO}@internal.example/`;
+    const tokened = (contract: ReturnType<typeof capacityFixtureContract>): Record<string, unknown> =>
+      JSON.parse(JSON.stringify(contract).replaceAll('"/fast"', JSON.stringify(FAST)).replaceAll('"/orders"', JSON.stringify(ORDERS))) as Record<string, unknown>;
+    const leaks = (delivered: Delivered): string[] => {
+      const findingsJson = JSON.stringify(delivered.document);
+      return [ACCESS, KEY, USERINFO, ORIGIN_USERINFO, SIGNATURE].flatMap((token) => [
+        ...(findingsJson.includes(token) ? [`findings document: ${token}`] : []),
+        ...(delivered.html.includes(token) ? [`report.html: ${token}`] : []),
+      ]);
+    };
+
+    // Real load against the fixture through the credential-bearing routes; GET /orders goes over its query budget.
+    const measured = await deliverEvidence(await capacityRun({ ordersQueries: 5 }, tokened));
+    expect(measured.html).toContain("GET /orders?[REDACTED] (measure): database queries per request over the contract's budget");
+    expect(measured.html).toContain("GET /fast?[REDACTED] (measure): p95 response time, observed");
+    expect(measured.m7).toContain("Capacity budgets WERE measured");
+    expect(measured.document.conservation?.ok).toBe(true);
+    expect(leaks(measured)).toEqual([]);
+
+    // Refused contracts: the parser's message quotes the route it refused, and the origin's userinfo is refused too.
+    const refusedContracts = [
+      (() => { const contract = tokened(capacityFixtureContract("https://staging.example.test")); return { ...contract, routes: [...(contract.routes as unknown[]), { path: ORDERS, method: "GET" }] }; })(),
+      (() => { const contract = tokened(capacityFixtureContract("https://staging.example.test")); return { ...contract, routes: [...(contract.routes as unknown[]), { path: FAST, method: "GET" }] }; })(),
+      { ...tokened(capacityFixtureContract("http://127.0.0.1:4100")), target: { origin: `http://admin:${ORIGIN_USERINFO}@127.0.0.1:4100`, environment: "local" } },
+    ];
+    const reasons: string[] = [];
+    for (const contract of refusedContracts) {
+      const artifactsDir = scratchDir();
+      writePassArtifact(artifactsDir, capacityPassFromRefusedContract(contract, "/audited", new Date()).artifact);
+      const refused = await deliver(artifactsDir);
+      expect(ids(refused)).toEqual(["M7CAP-00"]);
+      expect(leaks(refused)).toEqual([]);
+      reasons.push(card(refused, "M7CAP-00"));
+    }
+    expect(reasons[0]).toContain("so no request was sent: contract.routes[2]: duplicates route GET /orders?[REDACTED]");
+    expect(reasons[1]).toContain("so no request was sent: contract.routes[2]: duplicates route GET /fast?[REDACTED]");
+    expect(reasons[2]).toContain("so no request was sent: contract.target.origin: must be the canonical origin http://127.0.0.1:4100 with no credentials");
   });
 
   it("dropped at assembly: a capacity row lost before the assembler fails the conservation ledger by name", async () => {
