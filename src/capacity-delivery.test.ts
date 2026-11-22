@@ -1,6 +1,7 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderReport } from "../report-template/render.mjs";
 import { AUDIT_MODULES } from "./audit-coverage.js";
@@ -12,7 +13,7 @@ import { writeCapacityArtifacts } from "./capacity-artifact.js";
 import { collectCapacityEvidence } from "./capacity-evidence.js";
 import { capacityPassFromEvidence, capacityPassFromRefusedContract } from "./capacity-findings.js";
 import { capacityFixtureContract, startCapacityFixture, type CapacityFixtureOptions } from "./cli/capacity-fixture-test-support.js";
-import { validateFindings, type FindingsDocument, type ReportMeta } from "./findings.js";
+import { validateFindings, type Finding, type FindingsDocument, type ReportMeta } from "./findings.js";
 
 // GitLab #1151: the capacity tier from the safe local fixture to the report a client reads.
 //
@@ -28,6 +29,7 @@ const META: ReportMeta = {
   overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc",
   methodology: "m", outOfScope: "none",
 };
+const FIXTURES = fileURLToPath(new URL("./__fixtures__/capacity-evidence/", import.meta.url));
 const RUNNERS: ModuleRunner[] = AUDIT_MODULES.map((module) =>
   module === "M7" ? AUDIT_RUNNERS.find((runner) => runner.module === "M7")! : { module, producers: [], run: () => ({ status: "ran", detail: `stand-in for ${module}` }) });
 
@@ -63,7 +65,7 @@ interface Delivered {
 }
 
 /** The audit over `artifactsDir`, assembled and rendered. `lose` removes findings between the engine and the assembler. */
-async function deliver(artifactsDir: string | undefined, lose: (id: string) => boolean = () => false): Promise<Delivered> {
+async function deliver(artifactsDir: string | undefined, lose: (id: string) => boolean = () => false, now?: number): Promise<Delivered> {
   const context: RunContext = {
     targetDir: "/audited",
     env: { connected: false, dynamic: false, llm: false },
@@ -71,6 +73,7 @@ async function deliver(artifactsDir: string | undefined, lose: (id: string) => b
     exists: (path) => existsSync(path),
     readArtifact: (path) => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : undefined),
     ...(artifactsDir === undefined ? {} : { artifactsDir }),
+    ...(now === undefined ? {} : { now }),
   };
   const audit = await runAudit(RUNNERS, context);
   const document = assembleEngagementDocument(audit.recorded, context.env, audit.findings.filter((finding) => !lose(finding.id)), META);
@@ -154,6 +157,40 @@ describe("capacity budget verdicts reach the rendered report through the M7 row 
       expect(ids(delivered)).toEqual([]);
       expect(delivered.m7).toContain("Capacity tier not run: it is opt-in, sends load only under an engagement contract that authorizes it, and no capacity pass is recorded for this target");
       expect(delivered.m7).toContain("falsifier: run capacity-scan --out under the engagement contract");
+    }
+  });
+
+  // 294-R1-1: writePassArtifact makes the newest pass the top of the M7 slot, and findFreshPass judges
+  // the slot by that pass. A capacity pass dated by an older measurement made a fresh Lighthouse pass
+  // beside it read as stale, and the Lighthouse findings left the report.
+  it("an old capacity measurement recorded after a Lighthouse pass keeps the Lighthouse findings in the report", async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const lighthouseFinding: Finding = {
+      id: "M7L-01", title: "LCP over the Core Web Vitals good threshold", severity: "Perf", confidence: "Confirmed", status: "Open", category: "Performance",
+      taxonomy: "M7 — LCP over Core Web Vitals \"Good\" threshold", location: "/", evidence: "LCP 4.1 s on /", impact: "Slow first paint.", fix: "Preload the hero image.", value: 3, ease: 3, safety: 3,
+    };
+    for (const { measured, recorded, lighthouseAt, capacity } of [
+      // The reviewer's sequence: Lighthouse yesterday, then evidence measured 31 days ago recorded today. The capacity evidence is refused (M7CAP-00).
+      { measured: 31 * DAY, recorded: 0, lighthouseAt: DAY, capacity: "The capacity tier was requested and NOT measured" },
+      // Evidence measured 20 days before it was recorded, recorded after a Lighthouse pass, audited 11 days later.
+      { measured: 31 * DAY, recorded: 11 * DAY, lighthouseAt: 12 * DAY, capacity: "Capacity budgets WERE measured" },
+    ]) {
+      const auditAt = Date.now();
+      const artifactsDir = scratchDir();
+      writePassArtifact(artifactsDir, buildPassArtifact({ module: "M7", target: "/audited", pass: "lighthouse", generatedAt: new Date(auditAt - lighthouseAt).toISOString(), summary: "1 route", findings: [lighthouseFinding] }));
+      const evidence = join(scratchDir(), "evidence");
+      cpSync(join(FIXTURES, "accepted-v1"), evidence, { recursive: true });
+      const document = JSON.parse(readFileSync(join(evidence, "evidence.json"), "utf8")) as Record<string, unknown>;
+      writeFileSync(join(evidence, "evidence.json"), JSON.stringify({ ...document, generatedAt: new Date(auditAt - measured).toISOString() }));
+      writePassArtifact(artifactsDir, capacityPassFromEvidence(evidence, "/audited", new Date(auditAt - recorded)).artifact);
+
+      const delivered = await deliver(artifactsDir, undefined, auditAt);
+      expect(delivered.document.findings.map((finding) => finding.id)).toContain("M7L-01");
+      expect(card(delivered, "M7L-01")).toContain("LCP over the Core Web Vitals good threshold");
+      expect(delivered.m7).toContain("Core Web Vitals WERE measured");
+      expect(delivered.m7).toContain(capacity);
+      expect(delivered.m7).not.toMatch(/stale/);
+      expect(delivered.document.conservation?.ok).toBe(true);
     }
   });
 

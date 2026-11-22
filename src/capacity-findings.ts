@@ -23,7 +23,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CAPACITY_EVIDENCE_SCHEMA, capacityBudgetDirection, type CapacityNotAssessedRecord, type CapacityVerdict, type CapacityVerdictRow } from "./capacity-artifact.js";
 import { CapacityAdmissionError, CapacityContractError, admitCapacityContract, parseCapacityContract } from "./capacity-contract.js";
-import { buildPassArtifact, passLabel, type PassArtifact, type RecordedPass } from "./audit-pass-artifact.js";
+import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, buildPassArtifact, passLabel, type PassArtifact, type RecordedPass } from "./audit-pass-artifact.js";
 import type { AbsorbedResult, Finding } from "./findings.js";
 import { stripTerminalControls } from "./terminal-text.js";
 
@@ -465,17 +465,35 @@ interface CapacityPass {
   readonly counts: CapacityConversionCounts | null;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Evidence measured longer ago than a recorded pass may be old, or later than the recording, is refused rather than recorded. */
+function refuseOutOfWindow(measuredAt: string, now: Date): void {
+  const age = now.getTime() - Date.parse(measuredAt);
+  if (age > MAX_PASS_AGE_MS) {
+    reject(`evidence.json was measured ${measuredAt}, ${Math.floor(age / DAY_MS)} days before it was recorded, past the ${MAX_PASS_AGE_MS / DAY_MS}-day freshness window a recorded pass is held to`);
+  }
+  if (-age > MAX_PASS_FUTURE_SKEW_MS) {
+    reject(`evidence.json is dated ${measuredAt}, later than the time it was recorded (${now.toISOString()}) by more than the ${MAX_PASS_FUTURE_SKEW_MS / 60_000}-minute clock tolerance`);
+  }
+}
+
 /**
- * The M7 `capacity` pass for an evidence directory. Accepted evidence is dated by its own
- * measurement time, so the pass ages with the run and not with the day it was recorded. Refused
- * evidence is recorded too, as the M7CAP-00 disclosure with the reason.
+ * The M7 `capacity` pass for an evidence directory. The pass is dated when it is recorded, as every
+ * other pass writer dates its pass (294-R1-1): writePassArtifact makes the newest pass the top of the
+ * M7 slot and findFreshPass judges the slot by that pass, so a pass dated by an older measurement
+ * made a fresh Lighthouse pass beside it read as stale and dropped it from the report. The
+ * measurement time is kept in the summary the M7 row prints and in every finding's evidence, and
+ * evidence already past the freshness window is refused here, as the M7CAP-00 disclosure with the
+ * reason. Refused evidence is recorded that way too.
  */
 export function capacityPassFromEvidence(dir: string, target: string, now: Date): CapacityPass {
   try {
     const { document, evidenceSha256 } = readCapacityEvidenceDirectory(dir);
+    refuseOutOfWindow(document.generatedAt, now);
     const { findings, counts } = capacityEvidenceFindings(document, evidenceSha256);
-    const summary = `evidence ${evidenceSha256.slice(0, 12)}: ${counts.verdictRows} measurement(s), ${counts.overBudget} over budget, ${counts.withinBudget} within budget, ${counts.notAssessedRows} not assessed`;
-    return { artifact: buildPassArtifact({ module: "M7", target, pass: CAPACITY_PASS, generatedAt: document.generatedAt, summary, findings }), measured: true, counts };
+    const summary = `evidence ${evidenceSha256.slice(0, 12)} measured ${document.generatedAt}: ${counts.verdictRows} measurement(s), ${counts.overBudget} over budget, ${counts.withinBudget} within budget, ${counts.notAssessedRows} not assessed`;
+    return { artifact: buildPassArtifact({ module: "M7", target, pass: CAPACITY_PASS, generatedAt: now.toISOString(), summary, findings }), measured: true, counts };
   } catch (error) {
     if (!(error instanceof CapacityEvidenceRejected)) throw error;
     const finding = capacityUnavailableFinding(

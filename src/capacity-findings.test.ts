@@ -268,15 +268,33 @@ describe("every verdict row and not-assessed record has exactly one place in the
 });
 
 describe("a capacity tier that was asked for and measured nothing is recorded with its reason", () => {
-  const NOW = new Date("2026-11-21T12:00:00.000Z");
+  const MEASURED_AT = (JSON.parse(readFileSync(join(ACCEPTED, "evidence.json"), "utf8")) as { generatedAt: string }).generatedAt;
+  // Recorded an hour after the committed run was measured.
+  const NOW = new Date(Date.parse(MEASURED_AT) + 60 * 60 * 1000);
+  const DAY = 24 * 60 * 60 * 1000;
 
-  it("dates an accepted pass by the measurement, and summarizes it for the M7 row", () => {
+  it("dates an accepted pass when it is recorded, and keeps the measurement time on the M7 row", () => {
     const pass = capacityPassFromEvidence(ACCEPTED, "/audited", NOW);
-    const measuredAt = (JSON.parse(readFileSync(join(ACCEPTED, "evidence.json"), "utf8")) as { generatedAt: string }).generatedAt;
     expect(pass.measured).toBe(true);
-    expect(pass.artifact).toMatchObject({ module: "M7", target: "/audited", pass: "capacity", generatedAt: measuredAt });
-    expect(pass.artifact.summary).toMatch(/^evidence [0-9a-f]{12}: 20 measurement\(s\), 1 over budget, 11 within budget, 8 not assessed$/);
+    // 294-R1-1: dated like every other pass writer dates its pass, so it never makes the M7 slot look older than its newest pass.
+    expect(pass.artifact).toMatchObject({ module: "M7", target: "/audited", pass: "capacity", generatedAt: NOW.toISOString() });
+    expect(pass.artifact.summary).toBe(`evidence ${pass.artifact.findings![0]!.intake!.batch.slice(0, 12)} measured ${MEASURED_AT}: 20 measurement(s), 1 over budget, 11 within budget, 8 not assessed`);
     expect(pass.artifact.findings).toHaveLength(6);
+    expect(pass.artifact.findings!.every((finding) => finding.evidence.includes(`measured ${MEASURED_AT}`))).toBe(true);
+  });
+
+  it("refuses evidence already past the freshness window, or dated after it was recorded", () => {
+    const stale = capacityPassFromEvidence(ACCEPTED, "/audited", new Date(Date.parse(MEASURED_AT) + 31 * DAY));
+    expect(stale.measured).toBe(false);
+    expect(stale.artifact.findings!.map((finding) => finding.id)).toEqual([CAPACITY_UNAVAILABLE_ID]);
+    expect(stale.artifact.findings![0]!.evidence).toContain(`the capacity evidence was read and refused: evidence.json was measured ${MEASURED_AT}, 31 days before it was recorded, past the 30-day freshness window a recorded pass is held to`);
+    // Inside the window it is accepted, to the day.
+    expect(capacityPassFromEvidence(ACCEPTED, "/audited", new Date(Date.parse(MEASURED_AT) + 30 * DAY)).measured).toBe(true);
+
+    const early = capacityPassFromEvidence(ACCEPTED, "/audited", new Date(Date.parse(MEASURED_AT) - 6 * 60 * 1000));
+    expect(early.measured).toBe(false);
+    expect(early.artifact.findings![0]!.evidence).toMatch(/evidence\.json is dated .*, later than the time it was recorded \(.*\) by more than the 5-minute clock tolerance/);
+    expect(capacityPassFromEvidence(ACCEPTED, "/audited", new Date(Date.parse(MEASURED_AT) - 4 * 60 * 1000)).measured).toBe(true);
   });
 
   it("records refused evidence as the M7CAP-00 disclosure, never as a pass with no findings", () => {

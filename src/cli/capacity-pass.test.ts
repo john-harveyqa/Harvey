@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,9 +52,21 @@ const slot = (run: Run, now: number) => findFreshPass({
   now,
 }, "M7");
 
+const DAY = 24 * 60 * 60 * 1000;
+
+/** The committed accepted run, measured `ageMs` before now. evidence.json's own bytes are not digest-bound, its raw files are. */
+function acceptedMeasured(dir: string, ageMs: number): string {
+  const evidence = join(dir, "evidence");
+  cpSync(join(FIXTURES, "accepted-v1"), evidence, { recursive: true });
+  const document = JSON.parse(readFileSync(join(evidence, "evidence.json"), "utf8")) as Record<string, unknown>;
+  writeFileSync(join(evidence, "evidence.json"), JSON.stringify({ ...document, generatedAt: new Date(Date.now() - ageMs).toISOString() }));
+  return evidence;
+}
+
 describe("capacity-pass records what a capacity run established as the M7 pass", () => {
-  it("records accepted evidence and exits 0, dated by the measurement", async () => {
-    const run = await record(({ artifactsDir, target }) => ["--target", target, "--artifacts-dir", artifactsDir, "--evidence", join(FIXTURES, "accepted-v1")]);
+  it("records accepted evidence and exits 0, dated when it is recorded", async () => {
+    const before = Date.now();
+    const run = await record(({ artifactsDir, target, dir }) => ["--target", target, "--artifacts-dir", artifactsDir, "--evidence", acceptedMeasured(dir, 2 * DAY)]);
     expect(run.stderr).toBe("");
     expect(run.code).toBe(0);
     const printed = JSON.parse(run.stdout) as { measured: boolean; counts: Record<string, number>; findings: { id: string }[] };
@@ -62,11 +74,19 @@ describe("capacity-pass records what a capacity run established as the M7 pass",
     expect(printed.counts).toMatchObject({ received: 22, overBudget: 1, withinBudget: 11, notAssessedRows: 8, notAssessedRecords: 2 });
     expect(printed.findings.map((finding) => finding.id)).toEqual(["M7CAP-01", "M7CAP-NA-01", "M7CAP-NA-02", "M7CAP-NA-03", "M7CAP-NA-04", "M7CAP-SCOPE-00"]);
 
-    const measuredAt = Date.parse((JSON.parse(readFileSync(join(FIXTURES, "accepted-v1", "evidence.json"), "utf8")) as { generatedAt: string }).generatedAt);
-    const fresh = slot(run, measuredAt + 60_000);
-    expect(fresh).toMatchObject({ fresh: true, artifact: { pass: "capacity", findings: expect.any(Array) } });
-    // The pass is as old as the measurement: recorded today, a run from two months ago is still a stale run.
-    expect(slot(run, measuredAt + 60 * 24 * 60 * 60 * 1000)).toMatchObject({ fresh: false, reason: expect.stringMatching(/stale/) });
+    const fresh = slot(run, Date.now());
+    expect(fresh).toMatchObject({ fresh: true, artifact: { pass: "capacity", findings: expect.any(Array), summary: expect.stringMatching(/ measured \d{4}-\d\d-\d\dT/) } });
+    // 294-R1-1: the pass is as old as its recording, like every other pass in the slot, so it ages out 30 days after it.
+    expect(fresh.fresh && Date.parse(fresh.artifact.generatedAt)).toBeGreaterThanOrEqual(before);
+    expect(slot(run, Date.now() + 31 * DAY)).toMatchObject({ fresh: false, reason: expect.stringMatching(/stale/) });
+  });
+
+  it("records evidence measured past the freshness window as the M7CAP-00 disclosure and exits 1", async () => {
+    const run = await record(({ artifactsDir, target, dir }) => ["--target", target, "--artifacts-dir", artifactsDir, "--evidence", acceptedMeasured(dir, 31 * DAY)]);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toMatch(/capacity pass recorded WITHOUT a measurement: .*evidence\.json was measured .*, 31 days before it was recorded, past the 30-day freshness window/);
+    const fresh = slot(run, Date.now());
+    expect(fresh.fresh && fresh.artifact.findings?.map((finding) => finding.id)).toEqual(["M7CAP-00"]);
   });
 
   it("records refused evidence as the M7CAP-00 disclosure and exits 1", async () => {
