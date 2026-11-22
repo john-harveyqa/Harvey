@@ -23,7 +23,7 @@ import {
 } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { driveAppBehaviorSuite } from "./pentest/live-standup.js";
-import { appRouteDiscoveryRow, type AppBehaviorProbed } from "./pentest/scope-ledger.js";
+import { appRouteDiscoveryRow, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
 import { createProducerExecutionReceipt } from "./producer-execution-receipt.js";
 
 const layout = (over: Partial<RepoLayout> = {}): RepoLayout => ({
@@ -326,6 +326,21 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(scope.evidence).toContain("[probed] app HTTP routes (Next.js route handlers discovered from the source tree)");
     expect(scope.evidence).toContain("1 route file(s) in private folders were not requested");
     expect(scope.evidence).toContain('an intercepting-route segment such as "(..)name" is kept as written');
+  });
+
+  // GitLab #1833 — the identity ledger's invitation row is "probed" from the resolved surface at seed
+  // time; the door's own NOT ASSESSED row, returned by the pentest step, must win in the written ledger.
+  it("writes a door-NOT-ASSESSED identity class as not probed in the M2 scope ledger (GitLab #1833)", () => {
+    const seeded: ScopeRow = { surface: "identity: invitation (pending / accepted / revoked)", status: "probed", detail: "the invitation-state probe aged a seeded invitation" };
+    const door = { ...FINDING, id: "M2-INVITATION-SCOPE", evidence: "NOT ASSESSED: Probed 1 invitation surface(s). invitations: requires-live-run (control failed)" };
+    const r = run({ runner: runner({
+      standUpDb: () => ({ ok: true, output: "", scopeRows: [seeded] }),
+      pentest: () => ({ ok: true, findings: [FINDING, door], output: "" }),
+    }) });
+    const written = JSON.parse(readFileSync(r.artifactPath as string, "utf8"));
+    const scope = written.findings.find((f: Finding) => f.id === "M2-SCOPE-RECONSTRUCTION");
+    expect(scope.evidence).toContain("[not probed] identity: invitation (pending / accepted / revoked)");
+    expect(scope.evidence).not.toContain("[probed] identity: invitation");
   });
 
   it("carries an unreadable-manifest note from the layout into the written M2 pass artifact (#1681)", () => {
