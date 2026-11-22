@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { readNamesSafe } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { checkUnanalysedLanguages } from "./language-coverage.js";
 
 const dirs: string[] = [];
@@ -60,15 +61,48 @@ describe("checkUnanalysedLanguages (#871)", () => {
 // The disclosure's premise is that every custom M1 rule is JS/TS-only. That is a claim about the
 // rule set, and claims decay: if a rule is ever added for another language, this fails and the
 // disclosure wording (and LANGUAGES list) must be revisited rather than silently over-claiming.
+// GitLab #1889: a `regex` rule is not a source-language rule. It is allowed only when `paths.include` names
+// the deployment and manifest files it reads, none of them a source file of a language the disclosure lists.
+const SOURCE_FILE_EXTENSION = /\.(py|go|rb|java|php|rs|cs|kt|swift|c|cc|cpp|h|scala|ex|exs)\b/;
+
+interface RuleLanguages {
+  id: string;
+  languages: string[];
+  paths?: { include?: string[] };
+}
+
 describe("the premise the #871 disclosure rests on", () => {
-  it("every harvey-* semgrep rule still declares javascript/typescript only", () => {
-    const rulesDir = join(dirname(fileURLToPath(import.meta.url)), "rules", "semgrep");
-    const declared = readNamesSafe(rulesDir)
+  const rulesDir = join(dirname(fileURLToPath(import.meta.url)), "rules", "semgrep");
+  const loadRules = () =>
+    readNamesSafe(rulesDir)
       .filter((f) => f.endsWith(".yml"))
-      .flatMap((f) => [...readFileSync(join(rulesDir, f), "utf8").matchAll(/^\s*languages:\s*\[([^\]]+)\]/gm)].map((m) => m[1]!));
-    expect(declared.length).toBeGreaterThan(0);
-    for (const langs of declared) {
-      expect(langs.split(",").map((l) => l.trim()).sort()).toEqual(["javascript", "typescript"]);
-    }
+      .flatMap((f) => (parse(readFileSync(join(rulesDir, f), "utf8")) as { rules: RuleLanguages[] }).rules);
+
+  // Returns the rules that break the premise, with the reason.
+  const premiseBreaks = (rules: RuleLanguages[]): string[] =>
+    rules.flatMap((r) => {
+      const langs = [...r.languages].sort().join(",");
+      if (langs === "javascript,typescript") return [];
+      if (langs === "regex") {
+        const include = r.paths?.include ?? [];
+        if (include.length === 0) return [`${r.id}: a regex rule with no paths.include reads every file`];
+        const source = include.filter((g) => SOURCE_FILE_EXTENSION.test(g));
+        return source.length ? [`${r.id}: regex rule reads source files ${source.join(", ")}`] : [];
+      }
+      return [`${r.id}: declares ${langs}`];
+    });
+
+  it("every harvey-* semgrep rule still declares javascript/typescript only, or a regex over named config files", () => {
+    const rules = loadRules();
+    expect(rules.length).toBeGreaterThan(0);
+    expect(premiseBreaks(rules)).toEqual([]);
+    expect(rules.some((r) => r.languages.includes("regex"))).toBe(true);
+  });
+
+  it("fails when a rule reads another language, or a regex rule reads source files or every file", () => {
+    expect(premiseBreaks([{ id: "py", languages: ["python"] }])).toEqual(["py: declares python"]);
+    expect(premiseBreaks([{ id: "all", languages: ["regex"] }])).toHaveLength(1);
+    expect(premiseBreaks([{ id: "src", languages: ["regex"], paths: { include: ["**/Procfile", "**/*.py"] } }])).toEqual(["src: regex rule reads source files **/*.py"]);
+    expect(premiseBreaks([{ id: "ok", languages: ["regex"], paths: { include: ["**/Procfile", "**/package.json"] } }])).toEqual([]);
   });
 });

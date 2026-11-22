@@ -636,6 +636,14 @@ const PROSE_ONLY: string[] = [
   // list discloses. Adding a JSX-spread signature to CWE_MACHINE_EVIDENCE just to move this row out
   // would be writing the vocabulary to flatter the label.
   "harvey-jsx-prop-allowlist-admits-type",
+  // GitLab #1889. CWE-489's machine vocabulary is `process.env.NODE_ENV` and its siblings (a debug gate
+  // read in code). These two rules execute the COMMAND that starts the development server (the words
+  // `next dev` as a PM2 script/args pair or in a Dockerfile, Procfile, package.json or compose line),
+  // which is the same weakness (Active Debug Code shipped as the production service) on a surface that
+  // never reads a debug variable. Their CWE-489 evidence is the message's "debug server" and nothing in
+  // what the rules execute, which is what this list discloses.
+  "harvey-next-dev-pm2-production",
+  "harvey-next-dev-production-command",
 ];
 
 describe("#1521: a rule's declared CWE is bound to the rule's own id, patterns and message", () => {

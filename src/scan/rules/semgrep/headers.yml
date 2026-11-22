@@ -1170,6 +1170,123 @@ rules:
           regex: ^\(?\s*process\.env(?:\.[A-Za-z_]\w*|\[[^\]]+\])!?\s*(?:(?:\?\?|\|\|)[^)]*)?\)?$
       - focus-metavariable: $S
 
+  # GitLab #1889 (OWASP Next.js cheat sheet, "Treat Next.js Configuration as Security Code": "Do not expose
+  # `next dev` ... as the production service"). `next dev` serves hot reloading and development-mode error
+  # pages and is not built for hostile traffic. Two rules share one message shape: this one reads a PM2
+  # process file (any JS or TS object that names Next as `script` and `dev` as its arguments, in the string,
+  # array, `npx next dev` and `script: "next dev ..."` spellings); the next one reads the text entry points
+  # (Dockerfile, Procfile, package.json `start`, compose `command`). Review tier: a process file can be a
+  # development-only config that is simply not named as one.
+  - id: harvey-next-dev-pm2-production
+    languages: [javascript, typescript]
+    severity: WARNING
+    metadata:
+      cwe: ["CWE-489: Active Debug Code"]
+      confidence: MEDIUM
+      category: security
+      harveySeverity: Medium
+    message: >
+      This process manager app starts the Next.js development server (`next dev`) as the service.
+      `next dev` is a debug server: it enables hot reloading and development-mode error reporting that show source and stack
+      detail to every visitor, and it is not built to serve hostile traffic. Build with `next build` and
+      run `next start` (or a Next.js adapter for your platform) in production.
+      SCOPE OF THIS CHECK: it reads an object with a `script` and an `args` (or a `script` that already
+      contains `next dev`) written directly in a JavaScript or TypeScript file, for example a PM2
+      ecosystem.config.js app. Next named only through an npm script (`script: "npm", args: "run dev"`),
+      a value held in a variable, and a config whose file is named as development-only are not read, so a
+      process file that is silent here still needs reading by hand.
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern-either:
+                  - pattern: "{ ..., script: $S, args: $A, ... }"
+                  - pattern: "{ ..., args: $A, script: $S, ... }"
+              - metavariable-regex:
+                  metavariable: $S
+                  regex: ^["'`](?:[^"'`]*[/\\\s])?next(?:\.js)?["'`]$
+              - metavariable-regex:
+                  metavariable: $A
+                  regex: ^["'`]\s*dev(?:\s[^"'`]*)?["'`]$
+          - patterns:
+              - pattern-either:
+                  - pattern: "{ ..., script: $S, args: $A, ... }"
+                  - pattern: "{ ..., args: $A, script: $S, ... }"
+              - metavariable-regex:
+                  metavariable: $S
+                  regex: ^["'`](?:[^"'`]*[/\\\s])?(?:npx|pnpx|bunx|yarn|pnpm|npm)["'`]$
+              - metavariable-regex:
+                  metavariable: $A
+                  regex: ^["'`]\s*(?:(?:exec|dlx)\s+)?next\s+dev(?:\s[^"'`]*)?["'`]$
+          - patterns:
+              - pattern-either:
+                  - pattern: "{ ..., script: $S, args: [$A, ...], ... }"
+                  - pattern: "{ ..., args: [$A, ...], script: $S, ... }"
+              - metavariable-regex:
+                  metavariable: $S
+                  regex: ^["'`](?:[^"'`]*[/\\\s])?next(?:\.js)?["'`]$
+              - metavariable-regex:
+                  metavariable: $A
+                  regex: ^["'`]dev["'`]$
+          - patterns:
+              - pattern: "{ ..., script: $S, ... }"
+              - metavariable-regex:
+                  metavariable: $S
+                  regex: ^["'`][^"'`]*\bnext(?:\.js)?\s+dev(?:\s[^"'`]*)?["'`]$
+      - focus-metavariable: $S
+
+  # GitLab #1889: the text spellings of the same defect. A regex rule, because a Procfile, a package.json and
+  # a compose file have no shared syntax tree. Three line shapes, each tied to the file kind that uses it: a
+  # Procfile process line, the package.json `start` / `start:prod` / `start:production` / `prod` /
+  # `production` / `serve` script (NOT `dev`: that script is where `next dev` belongs), and a compose
+  # `command:` or `entrypoint:`. Files named for development (*.dev.yml, compose override files,
+  # Procfile.dev) are excluded. The Dockerfile spelling reports under this rule's id but is decided in code
+  # (runNextDevDockerfilePass in src/scan/semgrep.ts, MR !295 findings 295-R2-1 and 295-R2-2): build
+  # stages, continued lines and heredoc bodies decide the command a built image runs, which a line regex
+  # misread and a whole-file lookahead made quadratic.
+  - id: harvey-next-dev-production-command
+    languages: [regex]
+    severity: WARNING
+    paths:
+      include:
+        - "**/Procfile"
+        - "**/package.json"
+        - "**/docker-compose*.yml"
+        - "**/docker-compose*.yaml"
+        - "**/compose*.yml"
+        - "**/compose*.yaml"
+      exclude:
+        - "**/*.dev.yml"
+        - "**/*.dev.yaml"
+        - "**/*override*.yml"
+        - "**/*override*.yaml"
+        - "**/*development*"
+        - "**/node_modules/**"
+    metadata:
+      cwe: ["CWE-489: Active Debug Code"]
+      confidence: MEDIUM
+      category: security
+      harveySeverity: Medium
+    message: >
+      This entry point starts the Next.js development server (`next dev`) as the production service.
+      `next dev` is a debug server: it enables hot reloading and development-mode error reporting that show source and stack
+      detail to every visitor, and it is not built to serve hostile traffic. Build with `next build`
+      and run `next start` (or a Next.js adapter for your platform) in production.
+      SCOPE OF THIS CHECK: it reads one line of a Procfile, the package.json start, start:prod,
+      start:production, prod, production and serve scripts, and a compose command or entrypoint on one
+      line, for the words `next dev` (also after npx, pnpm or yarn). A Dockerfile is read as
+      instructions, not as lines: continued lines are joined, comments and heredoc bodies are skipped,
+      and only the CMD or ENTRYPOINT that takes effect in the final build stage is reported, so a
+      development build stage followed by a production stage is not reported, a HEALTHCHECK or ONBUILD
+      command is not taken for the stage's command, and a stage built from an earlier stage keeps that
+      stage's command. Files named for development (Dockerfile.dev, Dockerfile.local, *.dev.yml, compose
+      override files) are skipped.
+      A command that reaches `next dev` only through an npm script (`CMD ["npm", "run", "dev"]`), a
+      shell script or an environment variable, a compose command written as a multi-line list, and a
+      Dockerfile that picks its stage at build time (`docker build --target`) are not seen, so an entry
+      point that is silent here still needs reading by hand.
+    pattern-regex: >-
+      (?m)(?:^[ \t]*(?:command|entrypoint)[ \t]*:[^\n]*?|^[A-Za-z][\w-]*[ \t]*:[ \t][^\n]*?|"(?:start|start:prod|start:production|prod|production|serve)"[ \t]*:[ \t]*"[^"\n]*?)\bnext(?:\.js)?\b[ \t"',]+dev\b
+
   # A Supabase Storage signed URL minted with an excessive numeric TTL (here: > 7 days). Signed URLs
   # are meant to be short-lived; a multi-month/year expiry is effectively a permanent public link
   # that survives any later access revocation. metavariable-comparison fires only on a literal

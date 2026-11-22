@@ -1,0 +1,10 @@
+# OWASP Next.js Security CS, "Treat Next.js Configuration as Security Code": "Do not expose `next dev` ...
+# as the production service." This compose service starts the development server, which enables hot
+# reloading and development-mode error pages and is not built for hostile traffic.
+services:
+  web:
+    image: node:24.22.1-slim
+    working_dir: /app
+    command: npx next dev -H 0.0.0.0 -p 3000
+    ports:
+      - "3000:3000"

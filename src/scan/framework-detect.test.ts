@@ -594,6 +594,23 @@ describe("monorepo-aware framework resolution (#597)", () => {
     expect(rootFindings.filter((f) => f.taxonomy === "M9 — Server→client data leak").map((f) => f.location.split("/")[0]).sort()).toEqual(["app", "apps"]);
   });
 
+  // #1825: a Next workspace under a Vite-tooling root is dispatched too; under any other root it is not.
+  it("lists a Next workspace only when the root is a Vite-tooling app", () => {
+    const workspaces = {
+      "apps/web/package.json": JSON.stringify({ name: "web", dependencies: { next: "14.2.0" } }),
+    };
+    const remixRoot = makeTarget({
+      "package.json": JSON.stringify({ name: "root", dependencies: { "@remix-run/react": "^2.0.0" }, workspaces: ["apps/*"] }),
+      ...workspaces,
+    });
+    expect(nonNextWorkspaces(remixRoot).map((w) => `${w.rel}:${w.framework}`)).toEqual(["apps/web:next"]);
+    const plainRoot = makeTarget({
+      "package.json": JSON.stringify({ name: "root", private: true, workspaces: ["apps/*"] }),
+      ...workspaces,
+    });
+    expect(nonNextWorkspaces(plainRoot)).toEqual([]);
+  });
+
   it("returns [] for a single-app repo (root verdict handles it, no workspace prefixes)", () => {
     const dir = makeTarget({
       "package.json": JSON.stringify({ name: "spa", devDependencies: { vite: "^5.0.0" } }),

@@ -1,0 +1,10 @@
+# OWASP Next.js Security CS, "Treat Next.js Configuration as Security Code": the benign twin of
+# docker-compose.yml in this directory. The service starts the optimized production server
+# (`next start`, after a `next build` in the image build).
+services:
+  web:
+    image: node:24.22.1-slim
+    working_dir: /app
+    command: npx next start -H 0.0.0.0 -p 3000
+    ports:
+      - "3000:3000"

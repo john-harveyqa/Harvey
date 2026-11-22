@@ -67,6 +67,7 @@ import {
 } from "./semgrep-family-cache.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./guard-vocabulary.js";
 import { crossFileMutatedGuardLists, crossFilePathBuilders, type GuardListSource } from "./cross-file-guard-lists.js";
+import { finalStageCommands } from "./dockerfile-stages.js";
 import { canonicalizeSemgrepTime, SEMGREP_TIMEOUT_POLICY, SemgrepTimeoutTelemetryError, type SemgrepFixpointTimeout } from "./semgrep-time.js";
 import type { CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
 
@@ -2384,6 +2385,57 @@ export function withExplicitPassResults(output: SemgrepOutput, pass: ExplicitPas
     results: [...kept, ...added],
     paths: { ...output.paths, scanned: [...(output.paths?.scanned ?? []), ...pass.scanned] },
   };
+}
+
+// GitLab #1889 (MR !295, 295-R1-1, 295-R2-1, 295-R2-2): the Dockerfile spelling of
+// harvey-next-dev-production-command. Which CMD or ENTRYPOINT a built image runs depends on build stages,
+// line continuations and heredoc bodies, which a regex rule could only approximate (a dev stage reported as
+// production, a continued HEALTHCHECK hiding the real command, a quadratic lookahead). The rule in
+// headers.yml keeps the other spellings; here each Dockerfile the rule would have read is parsed once by
+// finalStageCommands, and a result is added for the effective final-stage CMD or ENTRYPOINT that runs
+// `next dev`, under the rule's own id, message and metadata, so the finding is the one the rule produced.
+const NEXT_DEV_COMMAND_RULE = "harvey-next-dev-production-command";
+// The same words the rule's regex ends with: `next` (or `next.js`) then `dev`, also inside exec form.
+const NEXT_DEV_WORDS = /\bnext(?:\.js)?\b[ \t"',]+dev\b/;
+// The rule's former Dockerfile include and exclude globs, and its exclusions that apply to every path.
+const NEXT_DEV_DOCKERFILE = /^(?:Dockerfile(?:\..+)?|.+\.Dockerfile)$/;
+const NEXT_DEV_DOCKERFILE_FOR_DEVELOPMENT = /^(?:Dockerfile\.(?:dev|local).*|.+\.dev\.Dockerfile)$/;
+const NEXT_DEV_EXCLUDED_SEGMENT = (segment: string): boolean => segment === "node_modules" || segment.includes("development");
+
+/** Results of the Dockerfile half of harvey-next-dev-production-command over the admitted `paths`. */
+export function runNextDevDockerfilePass(dir: string, paths: readonly string[], read: (path: string) => string | undefined): ExplicitPass {
+  const results: SemgrepResult[] = [];
+  let extra: SemgrepResult["extra"];
+  for (const path of paths) {
+    const segments = path.split("/");
+    const name = segments.at(-1)!;
+    if (!NEXT_DEV_DOCKERFILE.test(name) || NEXT_DEV_DOCKERFILE_FOR_DEVELOPMENT.test(name) || segments.some(NEXT_DEV_EXCLUDED_SEGMENT)) continue;
+    const text = read(path);
+    if (text === undefined) continue;
+    const { cmd, entrypoint } = finalStageCommands(text);
+    const running = [entrypoint, cmd].filter((instruction): instruction is NonNullable<typeof instruction> => instruction !== undefined && NEXT_DEV_WORDS.test(instruction.args));
+    if (running.length === 0) continue;
+    if (!extra) {
+      const document = parseYaml(readFileSync(join(CUSTOM_RULES, "headers.yml"), "utf8"), { maxAliasCount: -1 }) as { rules: { id: string; message: string; severity: string; metadata: NonNullable<SemgrepResult["extra"]>["metadata"] }[] };
+      const rule = document.rules.find((candidate) => candidate.id === NEXT_DEV_COMMAND_RULE)!;
+      extra = { message: rule.message, severity: rule.severity, metadata: rule.metadata };
+    }
+    // Semgrep's span convention: 1-based line and column, UTF-8 byte offsets, the end just past the last character.
+    const lines = text.split("\n");
+    for (const instruction of running.sort((a, b) => a.line - b.line)) {
+      const offset = Buffer.byteLength(lines.slice(0, instruction.line - 1).join("\n")) + (instruction.line > 1 ? 1 : 0);
+      const last = lines[instruction.endLine - 1]!.replace(/\r$/, "");
+      const span = [...lines.slice(instruction.line - 1, instruction.endLine - 1), last].join("\n");
+      results.push({
+        check_id: `src.scan.rules.semgrep.${NEXT_DEV_COMMAND_RULE}`,
+        path: join(dir, ...segments),
+        start: { line: instruction.line, col: 1, offset },
+        end: { line: instruction.endLine, col: last.length + 1, offset: offset + Buffer.byteLength(span) },
+        extra,
+      });
+    }
+  }
+  return { results, scanned: [] };
 }
 
 // GitLab #1678: a guard list exported by one file and widened by another. Each exporting file is copied

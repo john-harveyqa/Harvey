@@ -2829,10 +2829,12 @@ Reproduce the pin with a `curl` of
 piped to `shasum -a 256`. MEASURED 2026-11-10 it is byte-identical to the same path on master.
 
 The sheet's 42 recommendations (the entries file's own numbering, subdivided by hand) fall into: 16 already
-scored by rows elsewhere in the corpus (named in the entries file, not re-planted), 3 caught by new rows
+scored by rows elsewhere in the corpus (named in the entries file, not re-planted), 4 caught by new rows
 (Draft Mode redirecting to an untrusted query parameter; `'unsafe-eval'` in a production CSP; an origin
 allow-list assembled from an environment variable, Semgrep `harvey-serveractions-origin-env`, review tier,
-added for the #1893 ruling with a validated and a literal benign twin), 13 planted and measured as gaps, no
+added for the #1893 ruling with a validated and a literal benign twin; `next dev` as the production
+service, Semgrep `harvey-next-dev-pm2-production` and `harvey-next-dev-production-command`, review tier,
+GitLab #1889), 12 planted and measured as gaps, no
 by-design row, and 10 out-of-universe (process and architecture advice with no source-level signal). Every
 gap row carries its tracking issue (GitLab #1877 to #1889) and a falsifier that exits 0 once the scan reports
 the fixture. One false positive found on the way, on the Next.js CSP guide's own development-gated spelling,

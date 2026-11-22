@@ -4,7 +4,7 @@
   "producer": "src/cli/dry-run.ts",
   "source": {
     "target": "targets/calibration",
-    "targetTree": "16a82129e7664323a13981f94a4f04e6bda0c281",
+    "targetTree": "770c2a9a06f4a710dfd901cb8a2486bb20b5b235",
     "semgrepRegistry": {
       "schema": 1,
       "identity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647",
@@ -108,24 +108,24 @@
   },
   "artifacts": {
     "findings.json": {
-      "sha256": "0a269fda6c560c5b46b5d2fb99bce99b02a46cce866f00368644fca2b8ffd721"
+      "sha256": "0cfd0d5cf53bd6f1846c70b5b6a6988575e52dc4c5ec207145386c66a12487b2"
     },
     "pii-data-map.json": {
       "sha256": "b70d4fb05a6682f10f1aed009b04e647cd276b1325abcfa8cb169b87ffee6e88"
     },
     "scorecard.json": {
-      "sha256": "66e4e1145a39a585f928a460f259175a2c8bb1cbb3624947cdfdeb902802acdc"
+      "sha256": "2482cbd162489fb1ed62c08c2de54075420aa423a8ba48f798fc37a123cb388d"
     },
     "findings-report.json": {
-      "sha256": "0f14445fa8f6a2322ab69f4e3ba0420cfcff66c25a7c325126292a0dc7ee6ab5"
+      "sha256": "c93e7f311fa2006e802960bda204f3fb78421b67662c3ce710adf0d851a5c3b6"
     }
   },
   "transformations": {
     "report": {
       "kind": "findings-envelope-v1",
       "reason": "Add report metadata and source linkage; preserve every raw finding occurrence and field. Rendering rollups remain downstream of this artifact seam.",
-      "produced": 1671,
-      "delivered": 1671,
+      "produced": 1675,
+      "delivered": 1675,
       "deduped": 0,
       "suppressed": 0,
       "capped": 0,
