@@ -163,22 +163,43 @@ export function parseUrl(url: string): URL | undefined {
 // derives: the text between the authority and the @ that ended the typed userinfo. Its query and
 // fragment pieces are added on their own (a request URL drops the fragment), and so is each
 // directory prefix of its path piece (a relative resource resolves against that directory).
+// GitLab #1779: a piece too short to match bare is matched only where it follows the audited
+// origin and the password text before it (`//u/a?t`), never after its ? or # alone: `?t` alone
+// rewrote every `lib.js?t=123` in a raw Lighthouse result. The origin is written with and without
+// the href's own userinfo, which Chrome keeps in the URLs it reports, and the text after it is read
+// from the href too: an empty query (`/a?#9@h`) is in the href but not in `search`.
 function addSpilledSecret(values: Set<string>, parsed: URL, typedAtsAfter: number): void {
-  const tail = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  const userinfo = parsed.username || parsed.password ? `${parsed.username}${parsed.password ? `:${parsed.password}` : ""}@` : "";
+  const authority = `${parsed.protocol}//${userinfo}${parsed.host}`;
+  const tails = new Set([`${parsed.pathname}${parsed.search}${parsed.hash}`]);
+  if (parsed.href.startsWith(authority)) tails.add(parsed.href.slice(authority.length));
+  for (const tail of tails) addSpilledRegion(values, tail, typedAtsAfter, new Set([`//${parsed.host}`, `//${userinfo}${parsed.host}`]));
+}
+
+function addSpilledRegion(values: Set<string>, tail: string, typedAtsAfter: number, authorities: ReadonlySet<string>): void {
   const ats = [...tail.matchAll(/@/g)].map((a) => a.index);
   // @ is in no WHATWG percent-encode set for a path, query or fragment, so the typed @s after the
   // userinfo are still there to count; when a dot segment removed one, the last @ is the fallback.
   const at = ats[ats.length - 1 - typedAtsAfter] ?? ats[ats.length - 1];
   if (at === undefined) return;
-  const region = tail.slice(tail.startsWith("/") ? 1 : 0, at);
-  const origin = `//${parsed.host}/`;
-  addUrlComponent(values, region, `${origin}${region}@`);
-  const cut = region.search(/[?#]/);
-  const path = cut >= 0 ? region.slice(0, cut) : region;
-  for (let slash = path.indexOf("/"); slash >= 0; slash = path.indexOf("/", slash + 1)) addUrlComponent(values, path.slice(0, slash + 1), `${origin}${path.slice(0, slash + 1)}`);
-  addUrlComponent(values, path, `${origin}${path}`);
-  for (const piece of region.slice(path.length).match(/[?#][^?#]*/g) ?? []) addUrlComponent(values, piece.slice(1), piece);
+  const lead = tail.startsWith("/") ? "/" : "";
+  const region = tail.slice(lead.length, at);
+  for (const authority of authorities) {
+    const origin = `${authority}${lead}`;
+    addUrlComponent(values, region, `${origin}${region}@`);
+    const cut = region.search(/[?#]/);
+    const path = cut >= 0 ? region.slice(0, cut) : region;
+    for (let slash = path.indexOf("/"); slash >= 0; slash = path.indexOf("/", slash + 1)) addUrlComponent(values, path.slice(0, slash + 1), `${origin}${path.slice(0, slash + 1)}`);
+    addUrlComponent(values, path, `${origin}${path}`);
+    for (const piece of region.slice(path.length).matchAll(/[?#][^?#]*/g)) {
+      const before = region.slice(0, path.length + piece.index);
+      // Past SPILL_CONTEXT characters, the password text right before the piece is as specific as the
+      // origin, and a bounded anchor keeps the values linear in the password's length.
+      addUrlComponent(values, piece[0].slice(1), `${before.length > SPILL_CONTEXT ? before.slice(-SPILL_CONTEXT) : `${origin}${before}`}${piece[0]}`);
+    }
+  }
 }
+const SPILL_CONTEXT = 2 * MIN_BARE_SECRET;
 
 export function credentialSecretsFromUrl(url: string): string[] {
   const values = new Set<string>();
@@ -210,21 +231,31 @@ function addUrlSecrets(values: Set<string>, v: string): void {
   // The typed userinfo runs past the authority WHATWG ended (at / ? # or, for a special scheme, \):
   // part of the password is in the href's path, query or fragment.
   const authorityEnd = rest.search(/^(?:https?|wss?|ftp|file)$/i.test(m[1]!) ? /[/?#\\]/ : /[/?#]/);
-  if (parsed && authorityEnd >= 0 && typedAt > authorityEnd) addSpilledSecret(values, parsed, rest.slice(typedAt + 1).split("@").length - 1);
+  const spilled = parsed !== undefined && authorityEnd >= 0 && typedAt > authorityEnd;
+  if (spilled) addSpilledSecret(values, parsed, rest.slice(typedAt + 1).split("@").length - 1);
   for (const userinfo of userinfos) {
     addUrlComponent(values, userinfo, `${userinfo}@`);
     const colon = userinfo.indexOf(":");
     if (colon >= 0 && userinfo.length - colon - 1 >= MIN_BARE_SECRET) addUrlComponent(values, userinfo.slice(colon + 1), "");
   }
   // Query and fragment after the authority: every name=value pair, and the whole string.
-  const afterAuthority = rest.slice(head.includes("@") ? head.lastIndexOf("@") + 1 : 0);
-  for (const [sep, part] of [["?", /\?([^#]*)/.exec(afterAuthority)?.[1]], ["#", /#(.*)$/s.exec(afterAuthority)?.[1]]] as const) {
+  const offset = head.includes("@") ? head.lastIndexOf("@") + 1 : 0;
+  const afterAuthority = rest.slice(offset);
+  for (const [sep, match] of [["?", /\?([^#]*)/.exec(afterAuthority)], ["#", /#(.*)$/s.exec(afterAuthority)]] as const) {
+    const part = match?.[1];
     if (!part) continue;
-    addUrlComponent(values, part, `${sep}${part}`);
+    // GitLab #1779: a query or fragment wholly inside a spilled password is matched by addSpilledSecret
+    // after the audited origin; a short piece of it matched after its ? or # alone (`?t`) rewrote every
+    // `lib.js?t=123` in a raw Lighthouse result.
+    const inPassword = spilled && offset + match!.index + match![0].length <= typedAt;
+    const add = (value: string, anchored: string): void => {
+      if (!inPassword || value.length >= MIN_BARE_SECRET) addUrlComponent(values, value, anchored);
+    };
+    add(part, `${sep}${part}`);
     for (const pair of part.split("&")) {
       const eq = pair.indexOf("=");
-      if (eq >= 0) addUrlComponent(values, pair.slice(eq + 1), pair);
-      else addUrlComponent(values, pair, `${sep}${pair}`);
+      if (eq >= 0) add(pair.slice(eq + 1), pair);
+      else add(pair, `${sep}${pair}`);
     }
   }
 }
@@ -250,6 +281,10 @@ export function spilledBaseSecrets(base: string): string[] {
     const tail = parsed ? t[2]! : `/${t[1]!}${t[2]!}`;
     const at = tail.lastIndexOf("@");
     if (at > 1) addUrlComponent(values, tail.slice(1, at), tail.slice(0, at + 1));
+    // A rejected URL has no origin, so whatever names one cuts the text at its first / (`http://:S` for
+    // `http://:S/@h`), and the password before that cut is matched on its own too (GitLab #1642).
+    const slash = tail.indexOf("/", 1);
+    if (!parsed && at > 1 && slash > 1 && slash < at) addUrlComponent(values, tail.slice(1, slash), tail.slice(0, slash));
   }
   if (parsed) addSpilledSecret(values, parsed, 0);
   return [...values].filter(Boolean).sort((a, b) => b.length - a.length);

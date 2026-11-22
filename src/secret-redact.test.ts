@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { createBoundedLineRedactor, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
@@ -58,8 +59,103 @@ describe("spilledBaseSecrets", () => {
     expect(rewritten).toBeGreaterThan(200);
   });
 
+  // A rejected URL has no origin, so whatever names one cuts it at its first / and keeps the password before the cut.
+  it("removes the password of a rejected URL cut at its first slash", () => {
+    expect(redactConfiguredSecrets("origin http://:TOKSPILLED, page http://:TOKSPILLED/@host.example/x", spilledBaseSecrets("http://:TOKSPILLED/@host.example"))).not.toContain("TOKSPILLED");
+    expect(redactConfiguredSecrets("origin http://u:ab", spilledBaseSecrets("http://u:ab/@host.example"))).toBe("origin http:/[REDACTED]");
+  });
+
   it("finds nothing in a credential-free base, ported or not", () => {
     for (const base of ["http://localhost:3000", "https://app.example", "http://localhost:3000/@scope/pkg"]) expect(spilledBaseSecrets(base)).toEqual([]);
+  });
+});
+
+// GitLab #1779: a spilled piece too short to match bare (`t` in `http://u:/a?t@app.example`) was matched after its ? or
+// # alone, so every `?t` in a raw Lighthouse result was redacted. It is now matched only after the audited origin and
+// the password text before it.
+describe("short spilled password pieces (GitLab #1779)", () => {
+  const secretsOf = (base: string): string[] => [...credentialSecretsFromUrl(base), ...spilledBaseSecrets(base)];
+
+  // The second base also reaches credentialSecretsFromUrl's query pass, which read `t` as the URL's whole query.
+  it.each([
+    ["http://u:/a?t@app.example", ["http://u:/a?t@app.example", "http://u/a?t@app.example", "http://u/a?t@app.example/x.js"]],
+    ["http://u:/a?t#x@app.example", ["http://u:/a?t#x@app.example", "http://u/a?t#x@app.example", "http://u/a?t"]],
+  ])("keeps lib.js?t=123 and still removes the piece from every form Chrome reports: %s", (base, copies) => {
+    const secrets = secretsOf(base);
+    expect(redactConfiguredSecrets("https://cdn.example/lib.js?t=123", secrets)).toBe("https://cdn.example/lib.js?t=123");
+    expect(redactConfiguredSecrets("http://localhost:3000/lib.js?t=123#top", secrets)).toBe("http://localhost:3000/lib.js?t=123#top");
+    for (const copy of copies) expect(redactConfiguredSecrets(copy, secrets)).not.toMatch(/[?#][tx]/);
+  });
+
+  // The request URL drops the fragment, so the query piece is all of the password it carries.
+  it.each([
+    ["query piece before a fragment", "http://u:/a?t#x@app.example", "http://u/a?t", /[?#]t/],
+    ["fragment piece", "http://u:/a#t@app.example", "http://u/a#t@app.example", /[?#]t/],
+    // Chrome removes the dot segments, so only the href's own text (with its empty `?`) shows the piece.
+    ["empty query before the fragment", "http://u:/b/../a?#t@app.example", "http://u/a?#t@app.example", /[?#]t/],
+    ["userinfo kept in the href", "http://v@u:/a?t#x@app.example", "http://v@u/a?t", /[?#]t/],
+    // A resource resolved against the password's directory, under the userinfo Chrome keeps in the href.
+    ["userinfo kept in the href, directory prefix", "http://v@u:/ab/c@app.example", "http://v@u/ab/x.js", /ab\//],
+  ])("removes a short piece from the URL Chrome requests: %s", (_name, base, requested, piece) => {
+    expect(redactConfiguredSecrets(`GET ${requested} 200`, secretsOf(base))).not.toMatch(piece);
+  });
+
+  // Each short piece's anchor is bounded, so a password of n short pieces gives values linear in n, not one prefix of
+  // up to n characters per piece (32M characters for 4,000 `?a` pieces before the bound).
+  it("keeps the values linear in a password made of many short pieces", () => {
+    for (const unit of ["?a", "#a?b"]) {
+      const total = (n: number): number => secretsOf(`http://u:${unit.repeat(n)}@app.example`).reduce((sum, value) => sum + value.length, 0);
+      expect(total(4000), unit).toBeLessThan(total(1000) * 5);
+    }
+  });
+
+  // Criterion 1: the over-redaction rate on a raw LHR captured from a real run (placeholders filled as the
+  // HARVEY_LIGHTHOUSE_FAKE_LHRS seam fills them), with resource URLs in the shapes a real Next.js LHR holds
+  // (`?_rsc=`, `icon.svg?icon.`, MEASURED in ~/.cache/claude-raw-logs/Harvey/2026-10-15-274-atc-lhr-system-root.json)
+  // and the issue's `lib.js?t=123`. Every 1-character piece and every 1-3 character piece that follows a ? or # in
+  // the LHR is tried. A credential-free string that changes is over-redacted, except one on the audited host whose
+  // path starts with the password's path text, which the path anchor `//u/a` covers on purpose.
+  it("over-redacts no credential-free string of a raw LHR for a 1-3 character piece", () => {
+    const fixture = JSON.parse(readFileSync(new URL("./__fixtures__/lighthouse-fake-measured.json", import.meta.url), "utf8")) as { audits: Record<string, { details?: { items?: { url: string }[] } }> };
+    const extra = ["https://cdn.example/lib.js?t=123", "__HARVEY_FAKE_ORIGIN__/signup?_rsc=5CB68i4pnAekjehf", "__HARVEY_FAKE_ORIGIN__/icon.svg?icon.21526pyuxb_3m.svg", "https://fonts.example/css2?family=Inter#swap"];
+    fixture.audits["network-requests"]!.details!.items!.push(...extra.map((url) => ({ url })));
+    const template = JSON.stringify(fixture);
+    const strings = (value: unknown, out: string[] = []): string[] => {
+      if (typeof value === "string") out.push(value);
+      else if (value && typeof value === "object") for (const v of Object.values(value)) strings(v, out);
+      return out;
+    };
+    const inLhr = new Set<string>();
+    for (const m of template.matchAll(/([?#])([A-Za-z0-9_]{1,3})/g)) for (let k = 1; k <= m[2]!.length; k++) inLhr.add(`${m[1]!}${m[2]!.slice(0, k)}`);
+    const population = new Set([...inLhr, ...[..."abcdefghijklmnopqrstuvwxyz0123456789_"].flatMap((c) => [`?${c}`, `#${c}`])]);
+    let mangled = 0;
+    let mangledByDelimiterAnchor = 0;
+    let credentialStrings = 0;
+    // A query piece is tried followed by the @ and followed by a fragment, which credentialSecretsFromUrl's query
+    // pass reads as the URL's whole query.
+    const cases = [...population].flatMap((piece) => [[piece, `http://u:/a${piece}@app.example`], ...(piece.startsWith("?") ? [[piece, `http://u:/a${piece}#z@app.example`]] : [])]);
+    for (const [piece, base] of cases as [string, string][]) {
+      const href = new URL(`${base}/`).href;
+      const json = (s: string): string => JSON.stringify(s).slice(1, -1);
+      const lhr: unknown = JSON.parse(template.replaceAll("__HARVEY_FAKE_URL__", json(href)).replaceAll("__HARVEY_FAKE_ORIGIN__", "http://u"));
+      const before = strings(lhr);
+      const after = strings(redactJsonStrings(lhr, secretsOf(base)));
+      for (const [i, text] of before.entries()) {
+        if (text.includes(href)) {
+          credentialStrings++;
+          expect(after[i], JSON.stringify(text)).not.toContain(`//u/a${piece}`);
+        } else if (!text.includes("//u/a")) {
+          if (after[i] !== text) mangled++;
+          // What a match after the delimiter alone (the rule before this change) rewrites.
+          if (text.includes(piece)) mangledByDelimiterAnchor++;
+        }
+      }
+    }
+    expect(population.size).toBeGreaterThan(80);
+    expect(credentialStrings).toBeGreaterThan(population.size);
+    expect(mangled).toBe(0);
+    // The fixture is not degenerate: the delimiter-only rule rewrote this many credential-free strings.
+    expect(mangledByDelimiterAnchor).toBeGreaterThan(20);
   });
 });
 

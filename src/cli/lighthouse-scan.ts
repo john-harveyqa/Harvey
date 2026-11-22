@@ -62,7 +62,7 @@ import { Browser, detectBrowserPlatform, install as installBrowser, resolveBuild
 import { launch, type LaunchedChrome, type Options as LaunchOptions } from "chrome-launcher";
 import runLighthouse from "lighthouse";
 import type { Finding } from "../findings.js";
-import { lighthouseRunErrorReason, lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding, parseLighthouseFindings, serveCommand, type LighthousePageResult, type LighthouseResult } from "../lighthouse.js";
+import { lighthouseRunErrorReason, lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding, parseLighthouseFindings, serveCommand, SPILLED_BASE_DISCLOSURE, type LighthousePageResult, type LighthouseResult } from "../lighthouse.js";
 import { tryChromeCandidates, type ChromeCandidate } from "../lighthouse-chrome-candidates.js";
 import { buildLhrProvenance, lhrFileName, redactUrl, redactUrlsInText, type SavedLhr } from "../lighthouse-provenance.js";
 import { detectTargetFramework } from "../scan/framework-detect.js";
@@ -99,12 +99,16 @@ if (routes.length === 0) routes.push("/");
 // repeat the --url's userinfo on every resource URL (MEASURED 2026-10-30, Lighthouse 13.4.0), and the
 // TTFB opportunity copied that URL into the client-facing findings. The redactUrl calls at each
 // message and redactUrlsInText on free text stay as independent layers in front of this one.
+const spilledBase = baseUrl ? spilledBaseSecrets(baseUrl) : [];
 const urlSecrets = [
   ...new Set([
     ...[baseUrl, ...routes.map((r) => `${(baseUrl ?? `http://localhost:${port}`).replace(/\/$/, "")}${r.startsWith("/") ? r : `/${r}`}`)].flatMap((u) => (u ? credentialSecretsFromUrl(u) : [])),
-    ...(baseUrl ? spilledBaseSecrets(baseUrl) : []),
+    ...spilledBase,
   ]),
 ];
+// GitLab #1652 (operator ruling 2026-10-31, option 1): a base read as a spilled password stays
+// redacted, the operator is told so on stderr, and the run's disclosure row carries the trade-off.
+const spilledBaseNote = spilledBase.length > 0 ? SPILLED_BASE_DISCLOSURE : undefined;
 const scrub = (text: string): string => redactConfiguredSecrets(text, urlSecrets);
 const scrubJson = <T>(value: T): T => redactJsonStrings(value, urlSecrets) as T;
 if (urlSecrets.length > 0) {
@@ -145,6 +149,11 @@ if (process.env.LIGHTHOUSE_PRINT_CHROME_ORDER) {
 if (!baseUrl && !targetArg) {
   console.error("usage: pnpm lighthouse-scan <target-dir> [--route /path]... [--port 3000] [--out file]  (or --url <base>)");
   process.exit(2);
+}
+if (spilledBaseNote) {
+  console.error(
+    "lighthouse-scan: the --url base reads as carrying a password after its host (the text between the host and a later @), so that text is redacted from every output. If the base holds no credential and its path holds an @, pass the origin as --url and the path as --route instead (--url <scheme>://<host>:<port> --route <path>).",
+  );
 }
 
 function emit(findings: Finding[]): void {
@@ -434,7 +443,7 @@ async function main(): Promise<void> {
       // appended unconditionally whenever this tier actually produced a result, so the gap is
       // disclosed rather than silent.
       writeRunManifest(target.base);
-      const findings = [...parseLighthouseFindings(pages), lighthouseScopeDisclosureFinding()];
+      const findings = [...parseLighthouseFindings(pages), lighthouseScopeDisclosureFinding(spilledBaseNote)];
       console.error(`M7 Lighthouse: ${pages.length} page(s) audited -> ${findings.length} finding(s)`);
       emit(findings);
     } finally {
@@ -448,7 +457,7 @@ async function main(): Promise<void> {
     // The unhappy path is the evidence that matters most: keep whatever LHRs the failed attempts
     // produced (a NO_FCP candidate's LHR) and say why the run ended, instead of leaving no trace.
     writeRunManifest(baseUrl?.replace(/\/$/, "") ?? `http://localhost:${port}`, reason);
-    emit([lighthouseUnavailableFinding(reason)]);
+    emit([lighthouseUnavailableFinding(reason, spilledBaseNote)]);
   } finally {
     cleanup();
   }
