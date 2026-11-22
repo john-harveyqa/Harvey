@@ -1364,7 +1364,6 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
     "/** A framework-native env access the process.env/import.meta.env diff cannot see — disclose it. */",
     "// malformed package.json can't assert a dependency either way, so treat it as absent.",
     "// #696: a third-party scan target usually ships NO knip config, so knip can't infer non-app entry",
-    "// Every non-root workspace under `root` whose framework M9 cannot analyse — Vite SPAs and (since",
   ],
   "src/scan/genai-admission.ts": [
     "// removes generated content. An admitted .js/.cjs/.mts/.cts change cannot disappear from the",

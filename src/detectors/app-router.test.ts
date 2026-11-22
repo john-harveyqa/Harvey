@@ -1782,7 +1782,7 @@ describe("nested workspaces and a root app with workspaces (#1682)", () => {
     const nextLeaks = (workspaces: WorkspaceFramework[]) =>
       detectAppRouterFindings(files, "remix", workspaces).filter((f) => f.taxonomy === LEAK && f.location.startsWith("apps/web/")).map((f) => f.location);
     expect(nextLeaks([{ rel: "apps/web", framework: "next" }])).toEqual(["apps/web/app/dashboard/page.tsx:7"]);
-    // Without the workspace the root's Remix adapter owns those files and cannot read them.
+    // Without the workspace the root's Remix adapter owns those files and does not read them.
     expect(nextLeaks([])).toEqual([]);
   });
 });

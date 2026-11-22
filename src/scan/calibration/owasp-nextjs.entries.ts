@@ -122,7 +122,7 @@
 // (GitLab #1883 to #1888, each a scored review-tier row below), 6 planted and still measured as gaps, 0
 // by-design, 10 out-of-universe. 16 + 4 + 6 + 6 + 0 + 10 = 42, and every item is in exactly one bucket.
 // (The third caught item, the env-derived origin allow-list, was the by-design row until the #1893 ruling;
-// the fourth, `next dev` as the production service, was a measured gap until the Semgrep rules of
+// the fourth, `next dev` as the production service, was a gap row until the Semgrep rules of
 // GitLab #1889.)
 //   OUT-OF-UNIVERSE (recorded, not dropped; no static source signal, or advice about process rather than
 //   a defect in code): Server Action rate limits for "expensive" operations (there is no source-level
