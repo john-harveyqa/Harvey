@@ -1,9 +1,10 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { CorpusCacheableScanner, CorpusScannerCacheMode, CorpusScannerCacheOptions } from "./corpus-scanner-cache.js";
 import { statSafe } from "./fs-walk.js";
 import { binaryVersion, digestFiles, digestParts, digestTree } from "./scan/mechanical-phase-cache.js";
+import { socketSafeTmpdir } from "./socket-safe-tmpdir.js";
 import { discoverTransitiveImplementationFiles } from "./scan/mechanical-phase-identity.js";
 
 const ENTRY: Record<CorpusCacheableScanner, string> = {
@@ -30,30 +31,6 @@ function invocationArtifactIdentity(args: readonly string[], targetDir: string):
     }
   }
   return digestParts(identities.length > 0 ? identities : ["no-external-invocation-artifacts"]);
-}
-
-// tsx's launcher listens on <TMPDIR>/tsx-<uid>/<pid>.pipe, a Unix-domain socket. sun_path holds 104
-// bytes on macOS (108 on Linux), so a long TMPDIR kills the quality scanner at launch with
-// `listen EINVAL` and the client row degrades from M5-98 to M5-00. GitLab #1651 blamed a
-// case-sensitive volume; the failing volume's long mount path was the cause, and a short
-// case-sensitive TMPDIR passes.
-const UNIX_SOCKET_PATH_LIMIT = 103;
-
-// tsx names its directory with geteuid. The replacement is a short directory of our own, mode 0700 and
-// verified owned by us, never the shared /tmp itself: a deterministic name keeps the cache identity
-// stable, and the checks refuse a directory another user pre-created.
-function socketSafeTmpdir(tmp: string): string {
-  const euid = process.geteuid?.() ?? 0;
-  const longestPipe = join(tmp, `tsx-${euid}`, `${"9".repeat(7)}.pipe`);
-  if (Buffer.byteLength(longestPipe) <= UNIX_SOCKET_PATH_LIMIT) return tmp;
-  const own = `/tmp/hv-${euid}`;
-  try {
-    mkdirSync(own, { mode: 0o700 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") return tmp;
-  }
-  const stat = lstatSync(own);
-  return stat.isDirectory() && stat.uid === euid && (stat.mode & 0o077) === 0 ? own : tmp;
 }
 
 export function corpusQualityEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {

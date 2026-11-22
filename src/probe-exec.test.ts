@@ -12,6 +12,25 @@ import {
   verifyCommandExecutionReceiptArtifacts,
 } from "./producer-execution-receipt.js";
 
+// GitLab #1828: a probe is a tsx child; under a long TMPDIR tsx's launcher socket overflows the
+// Unix path limit and the child dies with `listen EINVAL`, which the row reports as not run.
+describe("probeExec under a long TMPDIR (#1828)", () => {
+  const base = mkdtempSync(join(tmpdir(), "harvey-long-tmp-"));
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+  const tsx = join(import.meta.dirname, "..", "node_modules", ".bin", "tsx");
+
+  it("launches a tsx child whose socket path would overflow, and leaves a short TMPDIR untouched", async () => {
+    const long = join(base, "x".repeat(100));
+    mkdirSync(long);
+    const r = await probeExec(tsx, ["-e", "console.log('probe-ran:' + process.env.TMPDIR)"], { env: { TMPDIR: long }, timeoutMs: 30_000 });
+    expect(r.stderr ?? "").not.toContain("EINVAL");
+    expect(r.ok).toBe(true);
+    expect(r.output).toMatch(/probe-ran:\/tmp\/hv-\d+/);
+    const short = await probeExec(process.execPath, ["-e", "console.log('probe-ran:' + process.env.TMPDIR)"], { env: { TMPDIR: base } });
+    expect(short.output.trim()).toBe(`probe-ran:${base}`);
+  });
+});
+
 describe("probeExec command execution receipts", () => {
   const root = mkdtempSync(join(tmpdir(), "harvey-command-receipt-"));
   afterAll(() => rmSync(root, { recursive: true, force: true }));
