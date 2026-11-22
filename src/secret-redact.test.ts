@@ -113,6 +113,12 @@ describe("short spilled password pieces (GitLab #1779)", () => {
     expect(redactConfiguredSecrets("http://localhost/b?t=1 and https://cdn.example/x?next=http://localhost/c?t", short)).toBe("http://localhost/b[REDACTED]=1 and https://cdn.example/x?next=http://localhost/c[REDACTED]");
   });
 
+  // Review 297-S1-2: a password whose query part is `?` alone; Chrome requests `http://localhost//&??`.
+  it("hides a delimiter-only query piece in the URL Chrome requests, as main did", () => {
+    expect(redactConfiguredSecrets("http://localhost//&??", secretsOf("http://localhost://&??#@app.example"))).toBe("http:[REDACTED]");
+    expect(redactConfiguredSecrets("http://u/?/%&a@?", secretsOf("http://u:?/%&a@?#@app.example"))).not.toMatch(/\?$/);
+  });
+
   // Over generated passwords and same-host URLs: a redirect to the password's directory, to the root, to another path,
   // over https or with the default port written. The piece never survives after its ? on the audited host, and a cdn
   // copy of the same URL is untouched.

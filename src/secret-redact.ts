@@ -269,13 +269,12 @@ function addUrlSecrets(values: Set<string>, v: string): void {
   for (const [sep, match] of [["?", /\?([^#]*)/.exec(afterAuthority)], ["#", /#(.*)$/s.exec(afterAuthority)]] as const) {
     const part = match?.[1];
     if (!part) continue;
-    // GitLab #1779: a query or fragment wholly inside a spilled password is matched by addSpilledSecret
-    // after the audited origin; a short piece of it matched after its ? or # alone (`?t`) rewrote every
-    // `lib.js?t=123` in a raw Lighthouse result.
-    const inPassword = spilled && offset + match!.index + match![0].length <= typedAt;
-    const add = (value: string, anchored: string): void => {
-      if (!inPassword || value.length >= MIN_BARE_SECRET) addUrlComponent(values, value, anchored);
-    };
+    // GitLab #1779: a short piece of a query or fragment wholly inside a spilled password is matched in
+    // the URLs on the audited host only; matched after its ? or # anywhere (`?t`) it rewrote every
+    // `lib.js?t=123` in a raw Lighthouse result. Dropping it instead left a query of `?` alone (`??`
+    // in `http://localhost//&??`) visible, which addSpilledSecret, holding no empty piece, missed (297-S1-2).
+    const host = spilled && offset + match!.index + match![0].length <= typedAt ? urlHostKey(parsed) : undefined;
+    const add = (value: string, anchored: string): void => addUrlComponent(values, value, anchored, host);
     add(part, `${sep}${part}`);
     for (const pair of part.split("&")) {
       const eq = pair.indexOf("=");
