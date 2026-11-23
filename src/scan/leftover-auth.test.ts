@@ -861,6 +861,32 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     }
   });
 
+  // The production scan runs detectors inside the shared, immutable AST cache; binding a cached tree
+  // with the compiler threw "shared TypeScript AST is immutable" in the dry-run at round 4.
+  it("reads a route through the live registry inside the shared AST cache", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-1981-"));
+    try {
+      const files: Record<string, string> = {
+        "pages/api/admin/guarded.ts": IMPORTS + H(`${M405}\nres.statusCode = 405;\n${GUARD}\nres.json({});`),
+        "pages/api/admin/helper-first.ts": IMPORTS + H(`await resetDatabase();\n${GUARD}\nres.json({});`),
+      };
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(root, rel, ".."), { recursive: true });
+        writeFileSync(join(root, rel), text);
+      }
+      const context = new MechanicalScanContext(root);
+      try {
+        const registered = MECHANICAL_DETECTORS.find((d) => d.id === "leftover-auth")!;
+        const rows = context.withAstCache(() => registered.invoke(context, registered.applicableFiles.select(context)));
+        expect(rows.filter((f) => f.taxonomy === SENSITIVE).map((f) => f.location)).toEqual(["pages/api/admin/helper-first.ts"]);
+      } finally {
+        context.dispose();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("clears an App Router answer through NextResponse imported from next/server, and only from there", () => {
     for (const [label, pre] of [
       ["N1 literal error", `if (!body.id) return NextResponse.json({ error: "missing" }, { status: 400 });`],

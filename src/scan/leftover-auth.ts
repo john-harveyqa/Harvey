@@ -6,7 +6,7 @@
 import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { resolveImport, type PathAlias } from "../detectors/app-router.js";
-import { parse, type SourceInput } from "../detectors/common.js";
+import { parse, parseFresh, type SourceInput } from "../detectors/common.js";
 import type { PathScopedClass } from "./path-scope.js";
 import { mechanicalFinding } from "./common.js";
 import { SourceBindings } from "./source-bindings.js";
@@ -907,7 +907,9 @@ function nestedGuardName(fn: ts.FunctionLikeDeclaration): string | undefined {
 
 /** Undefined when every exported handler is guarded; otherwise why the service-call guard does not clear the route (empty when no guard-shaped call exists). */
 function serviceGuardGap(path: string, content: string, authModule: AuthModuleCheck): string | undefined {
-  const sf = parse(path, content);
+  // A tree of its own: unstableNames binds it with the compiler, which writes into the nodes, and the
+  // scan's shared parse cache is immutable.
+  const sf = parseFresh(path, content);
   const functions = localFunctions(sf);
   const { handlers, unresolved } = routeHandlers(sf, functions);
   if (unresolved.length > 0) return unresolved[0];
