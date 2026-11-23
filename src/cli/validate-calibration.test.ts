@@ -356,7 +356,7 @@ describe("the active-exploit-app fixture is held to real scanner output (GitLab 
 
   it("holds the committed fixture, and fails naming the control when a rule would clear it", async () => {
     const held = await fixtureCheck();
-    expect(held.out, "semgrep must run in this lane; the check does not skip without it").not.toContain("THE SEMGREP PASS DID NOT RUN");
+    expect(held.out, "the scanners must run in this lane; the check does not skip without them").not.toContain("THE SCAN DID NOT RUN");
     expect(held.code, held.out.slice(-2000)).toBe(0);
     expect(held.out).toContain("active-exploit-app fixture HELD");
 
