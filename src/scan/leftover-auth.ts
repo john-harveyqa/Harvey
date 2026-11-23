@@ -54,7 +54,6 @@ const ROUTE_FILE = /(^|\/)(route\.(ts|tsx|js)|pages\/api\/.*\.(ts|tsx|js))$/;
 // A route that fails any of these keeps its row, and the row says which (a name, never source text).
 const GUARD_METHOD = /^\w*(?:auth|admin|permission)\w*$/i;
 const THROWING_GUARD_METHOD = /^(?:assert|require|ensure|enforce|authorize)(?:auth|admin|permission)\w*$/i;
-const SIDE_EFFECT = /\.\s*(?:insert|update|delete|upsert|rpc|remove|destroy|create|save|exec|execute|query|publish|enqueue|add|set|write|fetch|post|put|patch)\w*\s*\(|\bfetch\s*\(/i;
 const HTTP_METHOD = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/;
 
 // MEASURED 2026-11-18 over the 16 real local targets (Langfuse @ 0ca8994 and the 15 pinned corpus
@@ -288,7 +287,8 @@ interface RouteHandlers {
 const isHandlerName = (name: string): boolean => name === "default" || HTTP_METHOD.test(name);
 const handlerLabel = (name: string): string => (name === "default" ? "the default export" : name);
 
-function routeHandlers(sf: ts.SourceFile): RouteHandlers {
+// The functions a module defines at top level, by name.
+function localFunctions(sf: ts.SourceFile): Map<string, ts.FunctionLikeDeclaration> {
   const locals = new Map<string, ts.FunctionLikeDeclaration>();
   for (const stmt of sf.statements) {
     if (ts.isFunctionDeclaration(stmt) && stmt.name) locals.set(stmt.name.text, stmt);
@@ -297,6 +297,10 @@ function routeHandlers(sf: ts.SourceFile): RouteHandlers {
       if (fn !== undefined && ts.isIdentifier(d.name)) locals.set(d.name.text, fn);
     }
   }
+  return locals;
+}
+
+function routeHandlers(sf: ts.SourceFile, locals: Map<string, ts.FunctionLikeDeclaration>): RouteHandlers {
   const handlers: RouteHandler[] = [];
   const unresolved: string[] = [];
   const add = (name: string, fn: ts.FunctionLikeDeclaration | undefined, how: string) => {
@@ -405,6 +409,127 @@ interface GuardFile {
   sf: ts.SourceFile;
   imports: Map<string, ImportBinding>;
   authModule: AuthModuleCheck;
+  functions: Map<string, ts.FunctionLikeDeclaration>;
+}
+
+// GitLab #1981: what runs before the guard is read from the syntax tree, call by call, so a comment
+// or a string never moves the answer. A call stops the search for a guard (the route keeps its row)
+// unless the scan has shown it free of side effects, which it does for these calls only:
+//   - a method whose name does not start with a write verb, on the handler's own request or response
+//     (reading the request, answering the caller), on a built-in below, on a literal, or on a local
+//     value read off one of these;
+//   - a built-in below called directly (`JSON.parse`, `new URL(…)`);
+//   - a function this file defines whose own body, read the same way, makes only such calls.
+// A callback handed to any of them is read the same way, since the call runs it.
+// Anything else (an imported helper, a method of an imported client, a function from another file)
+// is a call the scan has not followed, so it may write, and a guard after it does not cover it.
+// The old method-name test is kept on method calls as a floor, read from the call's name node.
+const WRITE_METHOD = /^(?:insert|update|delete|upsert|rpc|remove|destroy|create|save|exec|execute|query|publish|enqueue|add|set|write|fetch|post|put|patch)/i;
+const PURE_BUILTIN = new Set(["JSON", "Math", "Number", "String", "Boolean", "Array", "Date", "URL", "URLSearchParams", "Headers", "Response", "NextResponse", "Error", "TypeError", "Map", "Set", "console", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent"]);
+const MAX_HELPER_DEPTH = 4;
+
+/** Names a call may be rooted at and still be shown free of side effects. */
+type PureRoots = ReadonlySet<string>;
+
+// What an expression's object chain starts from (`res.status(405).json` -> `res`).
+function chainBase(expr: ts.Expression): ts.Expression {
+  let e: ts.Expression = expr;
+  while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) || ts.isCallExpression(e) || ts.isNewExpression(e) || ts.isNonNullExpression(e) || ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isAwaitExpression(e)) e = e.expression;
+  return e;
+}
+
+function chainRoot(expr: ts.Expression): ts.Identifier | undefined {
+  const base = chainBase(expr);
+  return ts.isIdentifier(base) ? base : undefined;
+}
+
+// A literal holds no function of its own, so a method of it (`["GET"].includes(m)`, `"a".split(",")`)
+// does nothing but compute. An array counts only when its elements are literals too: `[db].forEach(f)`
+// hands `f` an imported client.
+const isLiteral = (e: ts.Expression): boolean =>
+  ts.isStringLiteral(e) || ts.isNumericLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) || ts.isTemplateExpression(e) || (ts.isArrayLiteralExpression(e) && e.elements.every(isLiteral)) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword;
+
+function callLabel(callee: ts.Expression, sf: ts.SourceFile): string {
+  const root = chainRoot(callee);
+  const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : undefined;
+  if (root !== undefined && name !== undefined && root.text !== name) return `\`${root.text}.${name}(…)\``;
+  if (name !== undefined) return `\`${name}(…)\``;
+  return `\`${callee.getText(sf).slice(0, 40)}(…)\``;
+}
+
+// The first call in `node` (outside nested functions, which run only when called) that the scan has
+// not shown free of side effects, labelled for the row's evidence; undefined when there is none.
+function unprovenCall(file: GuardFile, node: ts.Node, roots: PureRoots, depth: number, seen: Set<ts.Node>): string | undefined {
+  let found: string | undefined;
+  const isPureRoot = (expr: ts.Expression): boolean => pureBase(file, chainBase(expr), roots);
+  // A function's body runs when the call runs it: a helper this file defines, or a callback handed
+  // to a call (`req.body.ids.forEach((id) => …)`). `params` are its parameters the caller fills
+  // with pure roots.
+  const body = (fn: ts.FunctionLikeDeclaration, params: Set<string>): string | undefined => {
+    if (fn.body === undefined || depth >= MAX_HELPER_DEPTH || seen.has(fn)) return "unread";
+    seen.add(fn);
+    const why = unprovenStatements(file, ts.isBlock(fn.body) ? fn.body.statements : [fn.body], params, depth + 1, seen);
+    seen.delete(fn);
+    return why;
+  };
+  const callbacks = (args: readonly ts.Expression[]): boolean =>
+    args.every((arg) => {
+      const fn = ts.isArrowFunction(arg) || ts.isFunctionExpression(arg) ? arg : ts.isIdentifier(arg) ? file.functions.get(arg.text) : undefined;
+      if (fn === undefined) return true;
+      const params = new Set<string>(fn === arg ? roots : []);
+      for (const p of fn.parameters) bindingNames(p.name, params);
+      return body(fn, params) === undefined;
+    });
+  const check = (callee: ts.Expression, args: readonly ts.Expression[]): string | undefined => {
+    const label = callLabel(callee, file.sf);
+    if (ts.isPropertyAccessExpression(callee)) return !WRITE_METHOD.test(callee.name.text) && isPureRoot(callee) && callbacks(args) ? undefined : label;
+    if (!ts.isIdentifier(callee)) return label;
+    if (isPureRoot(callee) && !roots.has(callee.text)) return callbacks(args) ? undefined : label;
+    const fn = file.functions.get(callee.text);
+    if (fn === undefined) return label;
+    // A parameter of the helper is a pure root when the caller hands it a pure root.
+    const params = new Set<string>();
+    fn.parameters.forEach((p, i) => {
+      const arg = args[i];
+      if (ts.isIdentifier(p.name) && arg !== undefined && isPureRoot(arg)) params.add(p.name.text);
+    });
+    return body(fn, params) === undefined && callbacks(args) ? undefined : label;
+  };
+  const visit = (n: ts.Node) => {
+    if (found !== undefined || ts.isFunctionLike(n)) return;
+    if (ts.isCallExpression(n)) found = check(n.expression, n.arguments);
+    else if (ts.isNewExpression(n)) found = check(n.expression, n.arguments ?? []);
+    else if (ts.isTaggedTemplateExpression(n)) found = check(n.tag, []);
+    if (found === undefined) ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return found;
+}
+
+// Statement by statement, so a local read off a pure root (`const { id } = req.query`, `const url =
+// new URL(req.url)`) or set to a literal becomes a pure root for the rest. A local bound to anything
+// else (an imported client, an object literal that may hold functions) does not.
+function unprovenStatements(file: GuardFile, stmts: readonly ts.Node[], roots: Set<string>, depth: number, seen: Set<ts.Node>): string | undefined {
+  for (const stmt of stmts) {
+    const why = unprovenCall(file, stmt, roots, depth, seen);
+    if (why !== undefined) return why;
+    if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) {
+      if (d.initializer !== undefined && pureValue(file, d.initializer, roots)) bindingNames(d.name, roots);
+    }
+  }
+  return undefined;
+}
+
+function pureBase(file: GuardFile, base: ts.Expression, roots: PureRoots): boolean {
+  if (isLiteral(base)) return true;
+  return ts.isIdentifier(base) && (roots.has(base.text) || (PURE_BUILTIN.has(base.text) && !file.functions.has(base.text) && !file.imports.has(base.text)));
+}
+
+const pureValue = (file: GuardFile, init: ts.Expression, roots: PureRoots): boolean => pureBase(file, chainBase(init), roots);
+
+function bindingNames(name: ts.BindingName, into: Set<string>): void {
+  if (ts.isIdentifier(name)) into.add(name.text);
+  else for (const el of name.elements) if (ts.isBindingElement(el)) bindingNames(el.name, into);
 }
 
 // Why this guard-shaped call does not guard the handler, or undefined when it does.
@@ -438,9 +563,33 @@ const hasAwait = (node: ts.Node): boolean => containsOutsideFunctions(node, ts.i
 // own, read from the syntax tree; the word in a comment, a string or a nested callback is not one.
 const leavesHandler = (node: ts.Node): boolean => containsOutsideFunctions(node, (n) => ts.isReturnStatement(n) || ts.isThrowStatement(n));
 
+interface GuardSearch {
+  guarded: boolean;
+  problem?: string;
+  stopped: boolean;
+  /** The call before any guard that the scan has not shown free of side effects (GitLab #1981), and the statements after it. */
+  unproven?: { call: string; rest: readonly ts.Statement[] };
+}
+
+// A guard among `stmts` that would clear the handler had nothing run before it (GitLab #1981 names
+// it in the row, so the reader sees which call the scan stopped at, not only that it stopped).
+function laterGuard(file: GuardFile, stmts: readonly ts.Statement[], request: string | undefined): string | undefined {
+  for (let i = 0; i < stmts.length; i++) {
+    const stmt = stmts[i]!;
+    const candidate = statementGuard(stmt, stmts[i + 1]);
+    if (candidate !== undefined && guardProblem(file, candidate.guard, candidate.throws, request) === undefined) return `\`${candidate.guard.root}.${candidate.guard.method}(…)\``;
+    if (ts.isTryStatement(stmt)) {
+      const inner = laterGuard(file, stmt.tryBlock.statements, request);
+      if (inner !== undefined) return inner;
+    }
+  }
+  return undefined;
+}
+
 // Scan a statement list in source order for the guard. `tail` is what follows the list in the
-// handler, which decides whether a swallowing catch is harmless.
-function findGuard(file: GuardFile, stmts: readonly ts.Statement[], request: string | undefined, tailEmpty: boolean): { guarded: boolean; problem?: string; stopped: boolean } {
+// handler, which decides whether a swallowing catch is harmless. `roots` are the names a call may be
+// rooted at and still be shown free of side effects; it grows as pure locals are declared.
+function findGuard(file: GuardFile, stmts: readonly ts.Statement[], request: string | undefined, tailEmpty: boolean, roots: Set<string>): GuardSearch {
   let problem: string | undefined;
   for (let i = 0; i < stmts.length; i++) {
     const stmt = stmts[i]!;
@@ -454,15 +603,17 @@ function findGuard(file: GuardFile, stmts: readonly ts.Statement[], request: str
       const catchBody = stmt.catchClause?.block;
       const after = stmts.slice(i + 1).length === 0 && tailEmpty;
       if (catchBody === undefined || leavesHandler(catchBody) || after) {
-        const inner = findGuard(file, stmt.tryBlock.statements, request, after);
+        const inner = findGuard(file, stmt.tryBlock.statements, request, after, roots);
         if (inner.guarded) return inner;
         problem ??= inner.problem;
-        if (inner.stopped) return { guarded: false, problem, stopped: true };
+        if (inner.stopped) return { guarded: false, problem, stopped: true, unproven: inner.unproven && { call: inner.unproven.call, rest: [...inner.unproven.rest, ...stmts.slice(i + 1)] } };
       }
     }
-    const text = stmt.getText(file.sf);
-    // A write, or an early return that has already done async work, happens before any later guard.
-    if (SIDE_EFFECT.test(text) || (hasReturn(stmt) && hasAwait(stmt))) return { guarded: false, problem, stopped: true };
+    // A call that may write, or an early return that has already done async work, happens before any
+    // later guard.
+    const unproven = unprovenStatements(file, [stmt], roots, 0, new Set());
+    if (unproven !== undefined) return { guarded: false, problem, stopped: true, unproven: { call: unproven, rest: stmts.slice(i + 1) } };
+    if (hasReturn(stmt) && hasAwait(stmt)) return { guarded: false, problem, stopped: true };
   }
   return { guarded: false, problem, stopped: false };
 }
@@ -484,17 +635,23 @@ function nestedGuardName(fn: ts.FunctionLikeDeclaration): string | undefined {
 /** Undefined when every exported handler is guarded; otherwise why the service-call guard does not clear the route (empty when no guard-shaped call exists). */
 function serviceGuardGap(path: string, content: string, authModule: AuthModuleCheck): string | undefined {
   const sf = parse(path, content);
-  const { handlers, unresolved } = routeHandlers(sf);
+  const functions = localFunctions(sf);
+  const { handlers, unresolved } = routeHandlers(sf, functions);
   if (unresolved.length > 0) return unresolved[0];
   if (handlers.length === 0) return "";
-  const file: GuardFile = { path, sf, imports: importBindings(sf), authModule };
+  const file: GuardFile = { path, sf, imports: importBindings(sf), authModule, functions };
   for (const h of handlers) {
-    const first = h.fn.parameters[0];
+    const [first, second] = h.fn.parameters;
     const request = first !== undefined && ts.isIdentifier(first.name) ? first.name.text : undefined;
-    const result = h.fn.body !== undefined && ts.isBlock(h.fn.body) ? findGuard(file, h.fn.body.statements, request, true) : { guarded: false, problem: undefined };
+    // Reading the request and answering the caller are not writes; nothing else starts out proven.
+    const roots = new Set<string>();
+    for (const p of [first, second]) if (p !== undefined && ts.isIdentifier(p.name) && !file.imports.has(p.name.text)) roots.add(p.name.text);
+    const result: GuardSearch = h.fn.body !== undefined && ts.isBlock(h.fn.body) ? findGuard(file, h.fn.body.statements, request, true, roots) : { guarded: false, stopped: false };
     if (result.guarded) continue;
     const who = handlers.length > 1 ? `${h.name} ` : "";
     if (result.problem !== undefined) return `${who}${result.problem}`;
+    const later = result.unproven === undefined ? undefined : laterGuard(file, result.unproven.rest, request);
+    if (later !== undefined) return `${who}${later} would guard the handler, but ${result.unproven!.call} runs before it and the scan has not shown that call to be free of side effects, so it runs for every caller, signed in or not (a call before the guard counts as harmless only when it reads the request, answers the caller, is a JavaScript built-in, or is a function of this file that makes only such calls)`;
     const nested = nestedGuardName(h.fn);
     if (nested !== undefined) return `${who}${nested} appears, but not as a top-level check whose denial ends the handler before any write (its answer is ignored, it runs after a write, a catch swallows it, or it sits in a branch or nested function)`;
     if (handlers.length > 1 && handlers.some((other) => other !== h && nestedGuardName(other.fn) !== undefined)) return `${h.name} has no auth guard of its own; a guard in another handler of this file does not cover it`;

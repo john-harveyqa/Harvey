@@ -663,3 +663,45 @@ describe("leftover-auth service-call guard corroboration (GitLab #1805)", () => 
     }
   });
 });
+
+// GitLab #1981 — a call before the guard stops the search unless the scan has shown it free of side
+// effects. The old test was a method-name regex over the statement's text, so a helper with no write
+// verb in its name was invisible, and a write verb in a string or comment stopped the search.
+describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
+  const SENSITIVE = "Unauthenticated debug/admin route";
+  const IMPORTS = 'import { AdminAuth } from "@/lib/auth/admin";\nimport { resetDatabase, db } from "@/lib/db";\n';
+  const GUARD = "if (!AdminAuth.isAdmin(req)) return res.status(401).end();";
+  const H = (body: string) => `export default async function handler(req, res) {\n${body}\n}`;
+  const row = (content: string) => classifyLeftoverAuth({ path: "pages/api/admin/env.ts", content: IMPORTS + content }).find((f) => f.taxonomy === SENSITIVE);
+
+  it("reports the issue's probe: an imported helper awaited before the guard, and names the call", () => {
+    const f = row(H(`await resetDatabase();\n${GUARD}\nres.json({});`));
+    expect(f).toBeDefined();
+    expect(f?.evidence).toContain("`AdminAuth.isAdmin(…)` would guard the handler, but `resetDatabase(…)` runs before it");
+  });
+
+  it("reports a helper that is not awaited, a client method with no write verb, and a write in a callback of a request read", () => {
+    expect(row(H(`resetDatabase();\n${GUARD}\nres.json({});`))?.evidence).toContain("`resetDatabase(…)` runs before it");
+    expect(row(H(`await db.wipe();\n${GUARD}\nres.json({});`))?.evidence).toContain("`db.wipe(…)` runs before it");
+    expect(row(H(`req.body.ids.forEach((id) => resetDatabase(id));\n${GUARD}\nres.json({});`))).toBeDefined();
+    expect(row(H(`const client = db;\nawait client.flush();\n${GUARD}\nres.json({});`))?.evidence).toContain("`client.flush(…)` runs before it");
+    expect(row(H(`[db].forEach((c) => c.flush());\n${GUARD}\nres.json({});`))).toBeDefined();
+  });
+
+  it("reports a local helper that itself calls an imported function", () => {
+    const content = `async function prepare(req) { await resetDatabase(); return req.method; }\n` + H(`await prepare(req);\n${GUARD}\nres.json({});`);
+    expect(row(content)?.evidence).toContain("`prepare(…)` runs before it");
+  });
+
+  it("clears a guard preceded only by request reads, a pure local helper, built-ins and an answer to the caller", () => {
+    const content = `function allowed(req) { return ["GET", "POST"].includes(req.method); }\n` +
+      H(`const { id } = req.query;\nconst url = new URL(req.url, "http://x");\nconst body = JSON.parse(req.body);\nif (!allowed(req)) { res.status(405).json({ error: "x" }); return; }\nreq.body.ids.forEach((i) => console.log(i, url.searchParams.get("q")));\n${GUARD}\nawait resetDatabase(id, body);\nres.json({});`);
+    expect(row(content)).toBeUndefined();
+    expect(row(H(`${GUARD}\nawait resetDatabase();\nres.json({});`))).toBeUndefined();
+  });
+
+  it("is read from the syntax tree: a write verb in a string or comment does not stop the search", () => {
+    expect(row(H(`const doc = "await prisma.user.deleteMany({}); fetch(x)";\n${GUARD}\nres.json({ doc });`))).toBeUndefined();
+    expect(row(H(`const n = 1 /* db.delete(x); fetch(y) */;\n${GUARD}\nres.json({ n });`))).toBeUndefined();
+  });
+});
