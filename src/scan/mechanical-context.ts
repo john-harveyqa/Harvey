@@ -151,7 +151,7 @@ function migrationOrder(path: string): number {
 /**
  * The context's admitted files, for a configuration producer that selects its own surface from them
  * instead of listing a directory (GitLab #2116): a file the context declined is in neither `paths`
- * nor readable through `readAdmittedText`, so the producer cannot open it.
+ * nor readable through `readAdmittedText`, so a producer that reads only through this type does not open it.
  */
 export type AdmittedFiles = Pick<MechanicalScanContext, "paths" | "readAdmittedText" | "admittedFileSize">;
 
