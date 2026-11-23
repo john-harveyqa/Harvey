@@ -1368,7 +1368,14 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ["a short value assigned to a credential-named element", (v) => `headers["x-api-key"] = "${v}";`, "hunterpass", "otherpass"],
     ["a short value paired with a credential-named header in a tuple", (v) => `void new Headers([["x-api-key", "${v}"]]);`, "hunterpass", "otherpass"],
     ["a key with one random part between separators", (v) => `headers.set("x-client-ref", "${v}");`, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "aBcDeFgHiJkLm/Q2RSTUV/zYxWvUtSrQpOnMlKjI"],
-    ["a user:password@ part", (v) => `log("${v}");`, "user:hunter@db.internal", "user:other@db.internal"],
+    ["a user:password@ part", (v) => `log("${v}");`, "user:hunter@db.internal", "user:wdfjplkz@db.internal"],
+    // MR !311 round 3 (311-R2-1, 311-S2-1): groupings of short parts, each name-shaped alone.
+    ["a hyphen-grouped mixed-case key", (v) => `headers.set("x-client-ref", "${v}");`, "hJkLmNoPqRsT-uVwXyZaBcDeF-gHiJkLmNoP", "pQrStUvWxYzA-bCdEfGhIjKlM-nOpQrStUvW"],
+    ["a dot-grouped single-case key", (v) => `headers.set("x-client-ref", "${v}");`, "qmzvhxkplrtwnb.cydsfgjaeuoiqm", "wdfjplkzrqtxmb.vnaeoiuyhgsdcf"],
+    ["an xxxx-xxxx-xxxx-xxxx app password", (v) => `void smtp.login("ops@example.com", "${v}");`, "qmzv-hxkp-lrtw-nbcy", "wdfj-plkz-rqtx-mbvn"],
+    ["a user:pass pair with no @", (v) => `void btoa("${v}");`, "svc:qmzvhxkplrtw", "svc:wdfjplkzrqtx"],
+    ["a user:pass pair made of known names", (v) => `void client.basic("${v}");`, "admin:admin", "admin:member"],
+    ["a name with two digit runs", (v) => `headers.set("x-client-ref", "${v}");`, "user482admin913", "user739admin104"],
   ];
 
   it.each(statementCases)("prints no part of %s in any finding", (_label, stmt, a, b) => {
@@ -1379,12 +1386,53 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ];
     expect(findings.length).toBeGreaterThanOrEqual(2);
     const text = JSON.stringify(findings);
-    for (const secret of [a, b]) for (const part of secret.split(/[/:@.]/).filter((p) => p.length >= 6)) expect(text).not.toContain(part);
+    for (const secret of [a, b]) for (const part of secret.split(/[/:@.-]/).filter((p) => p.length >= 4 && !["user", "admin", "member"].includes(p))) expect(text).not.toContain(part);
+    for (const secret of [a, b]) if (secret.includes(":") || secret.includes("-")) expect(text).not.toContain(secret);
     expect(findings.every((f) => f.evidence.includes(EVIDENCE_PLACEHOLDER))).toBe(true);
   });
 
   // 311-R1-2: a name joined by punctuation prints, as base printed it: a dotted column, a route segment
   // and a hyphenated header are the drift these rows exist to show.
+  // 311-R2-2: a role or column whose name only contains a credential word is not a credential name,
+  // so the role drift in its value prints as base printed it; a real credential name still blanks.
+  const roleCases: [string, (v: string) => string][] = [
+    ["after an \"authenticated\" argument", (v) => `void hasRole("authenticated", "${v}");`],
+    ["in an [\"author\", …] pair", (v) => `const grant = ["author", "${v}"];\n  void grant;`],
+    ["under an author: key", (v) => `const grant = { author: "${v}" };\n  void grant;`],
+    ["in a .eq(\"bypass_rls\", …) filter", (v) => `void db.from("grants").eq("bypass_rls", "${v}");`],
+  ];
+  it.each(roleCases)("prints the role drift %s", (_label, stmt) => {
+    const source = call("chargeLive", stmt("admin")) + call("chargeBackup", stmt("member"));
+    const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
+    expect(finding!.evidence).toContain('"admin" ↔ "member"');
+  });
+
+  const credentialKeys: [string, (v: string) => string][] = [
+    ["x-api-key", (v) => `headers.set("x-api-key", "${v}");`],
+    ["Authorization", (v) => `headers.set("Authorization", "${v}");`],
+    ["auth_token", (v) => `const grant = { auth_token: "${v}" };\n  void grant;`],
+    ["apiKey", (v) => `const apiKey = "${v}";\n  void apiKey;`],
+    ["accesstoken (one run-together segment)", (v) => `const grant = { accesstoken: "${v}" };\n  void grant;`],
+  ];
+  it.each(credentialKeys)("still blanks a value made of known names under %s", (_label, stmt) => {
+    const source = call("chargeLive", stmt("admin")) + call("chargeBackup", stmt("member"));
+    const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
+    expect(finding!.evidence).toContain(`${EVIDENCE_PLACEHOLDER} ↔ ${EVIDENCE_PLACEHOLDER}`);
+    expect(finding!.evidence).not.toContain('"admin" ↔ "member"');
+  });
+
+  // The known names besides the seed: the pair's own identifier segments, and the words of a literal
+  // both copies share.
+  it.each<[string, (v: string) => string, string, string]>([
+    ["a word the pair's identifiers name", (v) => `const ${v} = await db.from("${v}").select("*");\n  void ${v};`, "invoices", "refunds"],
+    ["a word a shared literal names", (v) => `void tags("ledger", "payroll", "${v}");`, "ledger", "payroll"],
+    ["a request method the seed names", (v) => `void fetch("/api/ledger", { method: "${v}" });`, "PUT", "PATCH"],
+  ])("prints %s", (_label, stmt, a, b) => {
+    const source = call("chargeLive", stmt(a)) + call("chargeBackup", stmt(b));
+    const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
+    expect(finding!.evidence).toContain(`"${a}" ↔ "${b}"`);
+  });
+
   it("still prints dotted, route and hyphenated names", () => {
     const read = (name: string, col: string, seg: string, hdr: string) => `
 export async function ${name}(db: Db, session: Session, id: string) {

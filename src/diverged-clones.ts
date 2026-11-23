@@ -458,51 +458,94 @@ interface Divergence {
 // goes to findings.json and the client report without the redaction scanned lines get (a planted
 // `Bearer <key>` string was printed whole). An identifier prints as written. Any other token prints
 // only the words that differ from the other copy's, the shared words before and after them elided as
-// `…`, so a SQL string still names its drift as `"… tenant_id …" ↔ "… owner_id …"`. Three tests
-// decide what a differing word may print (MR !311 round 2):
-//  - redactSecrets over each side's WHOLE literal: when it hides anything in either, every differing
-//    word is the placeholder. It reads context a lone word has lost (`Bearer`, `token:`, `password`),
-//    which the shared-word elision would otherwise drop before any redactor saw it;
-//  - a literal keyed or assigned by a credential name (credentialValue) is the placeholder whatever
-//    its shape, because a password can be a plain word;
-//  - otherwise each word is split at `./:-,=@?&#` and prints only when every part is a short number
-//    or name-shaped (namedWord), so `members.tenant_id`, `/api/tenants/` and `x-tenant-id` print and
-//    a key with one random part does not; a `user:pass@` part never prints.
-// Residual, on record on GitLab #2151: a short password of name-shaped words under a key no
-// credential name marks (`"qmzv hxkp lrtw nbcy"` passed as `x-client-ref`) prints.
+// `…`, so a SQL string still names its drift as `"… tenant_id …" ↔ "… owner_id …"`. A differing word
+// prints only when all of these hold, and as EVIDENCE_PLACEHOLDER otherwise (MR !311 round 3):
+//  - redactSecrets hides nothing in either side's WHOLE literal. It reads context a lone word has
+//    lost (`Bearer`, `token:`, `password`), which the shared-word elision would otherwise drop;
+//  - the literal is not keyed or assigned by a credential name (credentialValue): a password can be
+//    a plain word;
+//  - the word is a short number, or it has a name grammar (an identifier, a dotted name, a `/` route
+//    or a hyphenated name; `:` `@` `=` `?` `&` `#` `,` inside it are refused) and EVERY segment of it
+//    is a known name (knownNames). This fails closed. Rounds 1 and 2 tested a word's shape, and no
+//    shape tells `qmzv-hxkp` from `user-role`, so each shape rule let the next grouping through.
+// Residuals, on record on GitLab #2151: a credential spelled entirely from known names under a key
+// no credential name marks (an unkeyed `"admin"`); a number of six digits or fewer (a PIN); and a
+// credential key outside CREDENTIAL_SEGMENTS (`x-signature`, `cookie`), whose value is still blanked
+// unless it is made of known names.
 const SHORT_NUMBER = /^\d{1,6}$|^(?=.{1,6}$)\d+\.\d+$/;
 const TEXT_EDGES = /^(['"`}]?)([\s\S]*?)(['"`]|\$\{)?$/;
-const WORD_SEPARATORS = /([./:\-,=@?&#]+)/;
-const USERINFO = /[^\s:@/]+:[^\s@/]*@/;
+const NAME_GRAMMAR = /^[\p{L}_$][\p{L}\p{N}_$]*(?:[./-]+[\p{L}_$][\p{L}\p{N}_$]*)*$/u;
 
-// A word that reads as a name, not a credential: identifier-shaped, its digits at most one run of
-// at most three (`oauth2`, `v10`, not `Sup3rS3cret`), and when it is 16 characters or longer, two or
-// more segments of at least three characters split at `_`, `$` or a camelCase boundary
-// (`markOutboundThreadStatusProcessed`, not `hJkLmNoPqRsT…`, `qmzvhxkplrtwnbcy…` or `QMZVHX…`).
-function namedWord(w: string): boolean {
-  if (!WORD.test(w) || w.length > 40) return false;
-  const digitRuns = w.match(/\d+/g) ?? [];
-  if (digitRuns.length > 1 || (digitRuns[0]?.length ?? 0) > 3) return false;
-  if (w.length < 16) return true;
-  const segments = w.split(/[_$]+|(?<=[a-z])(?=[A-Z])/).filter(Boolean);
-  return segments.length >= 2 && segments.every((seg) => seg.length >= 3);
+// The names a differing word may be built from, besides the pair's own identifiers and the words of
+// the literals both copies share. Kept small on purpose: a word outside it prints as the placeholder,
+// which costs a reader some text, never a secret.
+const NAME_SEED = new Set([
+  // Scope and tenancy: the drift these rows exist to show (`tenant_id` -> `owner_id`).
+  "id", "uuid", "user", "member", "tenant", "org", "organization", "owner", "account", "team", "company",
+  "workspace", "project", "group", "admin", "role", "scope", "session",
+  // Auth strategies and access levels a check compares (`jwt` -> `anonymous`, #1068).
+  "anonymous", "anon", "authenticated", "public", "private", "internal", "service", "jwt", "oauth",
+  "auth", "bearer", "read", "write",
+  // SQL and filter words a query string differs in around a scope column.
+  "select", "insert", "update", "delete", "from", "where", "and", "or", "not", "null", "is", "in", "on",
+  "to", "by", "at", "of", "for", "with",
+  // HTTP and route words around a differing route or header, and the request methods (`PUT` ->
+  // `PATCH` is a behaviour drift to show; `delete` is above).
+  "api", "v", "x", "app", "email", "name", "type", "status", "value", "content", "accept", "origin",
+  "host", "path", "query", "body", "header", "request", "response", "client", "server", "get", "post",
+  "put", "patch",
+]);
+
+// A word's segments, lowercased: split at punctuation, camelCase and acronym boundaries and at the
+// edges of digit runs (`members.tenant_id` -> members, tenant, id; `XMLHttp2` -> xml, http, 2).
+function segmentsOf(w: string): string[] {
+  return w
+    .split(/[^\p{L}\p{N}]+|(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})|(?<=\P{N})(?=\p{N})|(?<=\p{N})(?=\P{N})/u)
+    .filter(Boolean)
+    .map((seg) => seg.toLowerCase());
 }
 
+// The known names of a pair: NAME_SEED, every identifier segment of either copy, and every word of a
+// literal both copies share at the same position, unless redactSecrets hides something in it.
+function knownNames(a: FnTokens, b: FnTokens): Set<string> {
+  const known = new Set(NAME_SEED);
+  for (const fn of [a, b]) for (let i = 0; i < fn.raw.length; i++) if (fn.norm[i] === "ID") for (const seg of segmentsOf(fn.raw[i]!)) known.add(seg);
+  for (let i = 0; i < a.raw.length; i++) {
+    const t = a.raw[i]!;
+    if (a.norm[i] === "LIT" && t === b.raw[i] && redactSecrets(t) === t) for (const seg of segmentsOf(t)) if (!/^\d/.test(seg)) known.add(seg);
+  }
+  return known;
+}
+
+const knownSegment = (known: Set<string>, seg: string): boolean => /^\d{1,3}$/.test(seg) || known.has(seg) || (seg.endsWith("s") && known.has(seg.slice(0, -1)));
+
 // One differing word, punctuation around it kept (`tenant_id,`).
-function evidenceWord(w: string): string {
+function evidenceWord(w: string, known: Set<string>): string {
   const [, before = "", core = "", after = ""] = /^([^\p{L}\p{N}_$]*)([\s\S]*?)([^\p{L}\p{N}_$]*)$/u.exec(w) ?? [];
-  if (core === "") return w;
-  const parts = core.split(WORD_SEPARATORS);
-  const printable = !USERINFO.test(core) && parts.every((part, k) => k % 2 === 1 || part === "" || SHORT_NUMBER.test(part) || namedWord(part));
+  if (core === "" || SHORT_NUMBER.test(core)) return w;
+  const segments = segmentsOf(core);
+  const printable = NAME_GRAMMAR.test(core) && segments.filter((seg) => /^\d/.test(seg)).length <= 1 && segments.every((seg) => knownSegment(known, seg));
   return printable ? w : `${before}${EVIDENCE_PLACEHOLDER}${after}`;
+}
+
+// A credential name, matched by whole segment so `x-api-key`, `Authorization`, `auth_token`, `apiKey`
+// and `accessToken` mark a credential and `authenticated`, `author`, `author_id` and `bypass_rls`
+// (a role or a column, whose value is the drift to show) do not.
+const CREDENTIAL_SEGMENTS = new Set([
+  "password", "passwd", "pwd", "pass", "passphrase", "secret", "secrets", "token", "tokens", "credential",
+  "credentials", "auth", "authorization", "bearer", "apikey", "privatekey",
+]);
+const KEY_QUALIFIERS = new Set(["api", "private", "secret", "access", "signing", "client"]);
+function credentialName(text: string): boolean {
+  const segments = segmentsOf(text);
+  return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || (seg === "key" && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || /(?:password|passwd|secret|token|apikey)$/.test(seg));
 }
 
 // A literal keyed or assigned by a credential name prints as the placeholder whatever its shape:
 // `password: "…"`, `apiKey = "…"`, `const apiKey: string = "…"` (the annotation is skipped),
 // `headers.set("Authorization", "…")` or `["Authorization", "…"]`, and `headers["Authorization"] = "…"`.
-const CREDENTIAL_NAME = /pass(?:word|wd)?|pwd|secret|token|api[_-]?key|private[_-]?key|credential|auth/i;
 function credentialValue(fn: FnTokens, i: number): boolean {
-  const named = (k: number): boolean => k >= 0 && CREDENTIAL_NAME.test(fn.raw[k]!);
+  const named = (k: number): boolean => k >= 0 && credentialName(fn.raw[k]!);
   const before = fn.raw[i - 1];
   if (before === ":" || before === "=") {
     let k = i - 2;
@@ -514,10 +557,10 @@ function credentialValue(fn: FnTokens, i: number): boolean {
   return before === "," && fn.norm[i - 2] === "LIT" && (fn.raw[i - 3] === "(" || fn.raw[i - 3] === "[") && named(i - 2);
 }
 
-function evidencePair(ra: string, rb: string, identifier: boolean): string {
+function evidencePair(ra: string, rb: string, identifier: boolean, known: () => Set<string>): string {
   if (identifier) return `${ra} ↔ ${rb}`;
   const hidden = redactSecrets(ra) !== ra || redactSecrets(rb) !== rb;
-  const word = (w: string): string => (!hidden ? evidenceWord(w) : w === "" ? w : EVIDENCE_PLACEHOLDER);
+  const word = (w: string): string => (!hidden ? evidenceWord(w, known()) : w === "" ? w : EVIDENCE_PLACEHOLDER);
   const ea = TEXT_EDGES.exec(ra)!;
   const eb = TEXT_EDGES.exec(rb)!;
   const wa = ea[2]!.split(/\s+/);
@@ -538,17 +581,19 @@ function alignedDivergence(a: FnTokens, b: FnTokens): string[] | null {
   const fwd = new Map<string, string>();
   const rev = new Map<string, string>();
   const diffs: string[] = [];
+  let names: Set<string> | undefined;
+  const known = (): Set<string> => (names ??= knownNames(a, b));
   for (let i = 0; i < a.norm.length; i++) {
     const ra = a.raw[i]!;
     const rb = b.raw[i]!;
     if (a.norm[i] === "LIT") {
       if (ra === rb) continue;
-      diffs.push(credentialValue(a, i) || credentialValue(b, i) ? `${EVIDENCE_PLACEHOLDER} ↔ ${EVIDENCE_PLACEHOLDER}` : evidencePair(ra, rb, false));
+      diffs.push(credentialValue(a, i) || credentialValue(b, i) ? `${EVIDENCE_PLACEHOLDER} ↔ ${EVIDENCE_PLACEHOLDER}` : evidencePair(ra, rb, false, known));
     } else if (a.norm[i] === "ID") {
       const mappedTo = fwd.get(ra);
       const mappedFrom = rev.get(rb);
       if ((mappedTo !== undefined && mappedTo !== rb) || (mappedFrom !== undefined && mappedFrom !== ra)) {
-        diffs.push(evidencePair(ra, rb, true));
+        diffs.push(evidencePair(ra, rb, true, known));
       } else {
         fwd.set(ra, rb);
         rev.set(rb, ra);
@@ -1267,7 +1312,7 @@ const MAX_DIFFS_SHOWN = 4;
 // The differing tokens a finding prints, each already passed through evidencePair (GitLab #2151).
 function shownDiffs(diffs: string[]): string {
   const shown = `${diffs.slice(0, MAX_DIFFS_SHOWN).join("; ")}${diffs.length > MAX_DIFFS_SHOWN ? "; …" : ""}`;
-  const placeholder = shown.includes(EVIDENCE_PLACEHOLDER) ? `, and a word that is not name-shaped as ${EVIDENCE_PLACEHOLDER}` : "";
+  const placeholder = shown.includes(EVIDENCE_PLACEHOLDER) ? `, and a word that could hold a credential as ${EVIDENCE_PLACEHOLDER}` : "";
   return placeholder || /… | …/.test(shown) ? `${shown} (in a differing text only the differing words are shown${placeholder})` : shown;
 }
 
