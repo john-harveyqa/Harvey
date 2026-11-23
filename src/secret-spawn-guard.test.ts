@@ -458,8 +458,10 @@ const EVAL_FLAGS = new Set(["-e", "--eval", "-p", "--print"]);
 const NODE_COMMAND = /(?:^|[\\/])(?:node|nodejs|tsx|bun|deno)(?:\.exe)?$/;
 const VM_SINKS = new Set(["runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule"]);
 const STDIN_PRIMITIVES = new Set(["spawn", "spawnSync", "execFile", "execFileSync"]);
-// node options that take their value as the next argv element (312-R1-1); the module-resolution ones are those
-// src/launch-diagnostics.ts admits. An option not listed here is read as taking no separate value.
+// node options known to take their value as the next argv element (312-R1-1); the module-resolution ones are those
+// src/launch-diagnostics.ts admits. An option not listed here that is followed by an element other than a literal
+// starting with `-` may be taking that element as its value, so the argv is unresolved (312-R2-1): a missing entry
+// costs a review, never a silent pass. node never takes a `-`-led element as an option's value.
 const NODE_VALUE_OPTIONS = new Set([
   "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--input-type", "--disable-warning",
   "--env-file", "--env-file-if-exists", "--title", "--inspect-port", "--max-old-space-size", "--stack-trace-limit", "--openssl-config",
@@ -471,13 +473,23 @@ const NODE_VALUE_OPTIONS = new Set([
 // Every production sink, resolved or not, is reviewed by key: `<file>#<kind>#<program>`, where the program is the fixed
 // const it resolves to, `inline:<digest of its text>`, or `unresolved:<digest of its printed expression>`. A new sink
 // fails until reviewed here, and an entry whose sink is gone fails too.
-const REVIEWED_PRODUCTION_SINKS: Record<string, string> = {
+const REVIEWED_PRODUCTION_SINKS: Record<string, string | { count: number; reason: string }> = {
   "src/corpus-dependency-preparation.ts#node-eval#const KNIP_CONFIG_DISCOVERY_SCRIPT@8c5cee33459467f6": "fixed String.raw program run by `node --input-type=module --eval`; it reads knip's config discovery and loads no child_process (reviewed 2026-11-23, GitLab #2084)",
   "src/readiness-process-containment.ts#node-eval#template OBSERVER": "the owned OBSERVER launcher template, bound by its own templates row (reviewed 2026-11-23, GitLab #2084)",
-  "src/cli/fixture-drift.ts#node-stdin#unresolved:5d9dc49565d30c75": "execFileSync(\"node\", [builder]) twice (semgrep and gitleaks drift): builder is join(repoRoot, \"src/scan/__fixtures__/<tool>/build-corpus.mjs\"), a committed fixture builder run as a script, so node reads no program from stdin; the census reads the identifier as unresolved (312-R1-1). Reviewed 2026-11-23, GitLab #2084",
+  "src/cli/fixture-drift.ts#node-stdin#unresolved:5d9dc49565d30c75": { count: 2, reason: "execFileSync(\"node\", [builder]) twice (semgrep and gitleaks drift): builder is join(repoRoot, \"src/scan/__fixtures__/<tool>/build-corpus.mjs\"), a committed fixture builder run as a script, so node reads no program from stdin; the census reads the identifier as unresolved (312-R1-1). Reviewed 2026-11-23, GitLab #2084" },
   "src/pentest/next-auth-session.ts#node-eval#unresolved:c239e950bc2c6bd5": "mintScript(claims, cookieName): a program assembled per call from fixed lines plus JSON.stringify of the session claims and the cookie name; it loads only next-auth/jwt and writes the token to stdout, and the mint secret reaches it only through the child environment (assertNoSecretInArgv guards the argv). Reviewed 2026-11-23, GitLab #2084",
 };
 const reviewedSink = (error: string): boolean => Object.keys(REVIEWED_PRODUCTION_SINKS).some((key) => error.endsWith(`[sink ${key}]`));
+// Sinks are compared as a multiset (312-R2-3): a reviewed key covers as many sinks as its count says (1 unless
+// stated), so a further sink with the same key is a new, unreviewed one.
+function sinkReviewMismatch(keys: string[], reviewed: Record<string, string | { count: number; reason: string }>): { unreviewed: string[]; stale: string[] } {
+  const expected = new Map(Object.entries(reviewed).map(([key, entry]) => [key, typeof entry === "string" ? 1 : entry.count]));
+  const found = new Map<string, number>();
+  for (const key of keys) found.set(key, (found.get(key) ?? 0) + 1);
+  const unreviewed = [...found].filter(([key, count]) => count > (expected.get(key) ?? 0)).map(([key, count]) => `${key} x${count} (reviewed x${expected.get(key) ?? 0})`);
+  const stale = [...expected].filter(([key, count]) => (found.get(key) ?? 0) < count).map(([key, count]) => `${key} x${count} (found x${found.get(key) ?? 0})`);
+  return { unreviewed: unreviewed.sort(), stale: stale.sort() };
+}
 
 // A production construction disclosed above is reviewed by name: its key is the file and the first 16 hex digits of the
 // SHA-256 of the text it holds, so a line move keeps it and any edit to the text asks again. The production tests
@@ -695,7 +707,12 @@ function embeddedTemplates(path: string, text: string, parsed: { source: ts.Sour
         if (value === "-") return { kind: "dash" };
         if (EVAL_FLAGS.has(value) || /^--(?:eval|print)=/.test(value)) return { kind: "eval" };
         if (!value.startsWith("-")) return { kind: "script" };
-        if (NODE_VALUE_OPTIONS.has(value)) k++;
+        if (NODE_VALUE_OPTIONS.has(value)) { k++; continue; }
+        const next = elements[k + 1];
+        if (!value.includes("=") && next !== undefined) {
+          const nextValue = ts.isSpreadElement(next) ? undefined : staticValue(unwrap(next));
+          if (nextValue === undefined || !nextValue.startsWith("-")) return { kind: "ambiguous", element: next };
+        }
       }
       return { kind: "options" };
     };
@@ -814,7 +831,9 @@ function embeddedTemplates(path: string, text: string, parsed: { source: ts.Sour
         // No argv, node's options alone, or `-` read the program from stdin. An argv this census does not resolve, or an
         // element in it that it does not resolve, may be either, so it is a sink with an unresolved program (312-R1-1).
         const read: NodeArgvRead = second === undefined || ts.isObjectLiteralExpression(second) ? { kind: "options" } : argv === undefined ? { kind: "ambiguous", element: second } : nodeArgv(argv.elements);
-        if (read.kind === "options" || read.kind === "dash" || read.kind === "ambiguous") {
+        // An ambiguous argv that holds an eval flag is already an unresolved node-eval sink; one disclosure is enough.
+        const evalFlag = argv?.elements.some((element) => ts.isStringLiteralLike(element) && (EVAL_FLAGS.has(element.text) || /^--(?:eval|print)=/.test(element.text))) ?? false;
+        if (read.kind === "options" || read.kind === "dash" || (read.kind === "ambiguous" && !evalFlag)) {
           const input = optionsArgument?.properties.find((property): property is ts.PropertyAssignment => ts.isPropertyAssignment(property) && propertyName(property.name) === "input");
           addSink(node, "node-stdin", input?.initializer, undefined, read.kind === "ambiguous" ? read.element : undefined);
         }
@@ -1703,6 +1722,33 @@ describe("embedded launcher templates (GitLab #1360)", () => {
     ["node-eval", "a const flag before -e", 'import { spawnSync } from "node:child_process"; const LOADER = "--import=tsx"; spawnSync(process.execPath, [LOADER, "-e", P]);'],
     ["node-stdin", "a node child with --import and its value, reading stdin", 'import { spawnSync } from "node:child_process"; spawnSync(process.execPath, ["--import", "tsx"], { input: P });'],
   ];
+  // 312-R2-1: an unlisted option followed by an element that is not a `-`-led literal may be taking it as its value.
+  it.each([
+    ["--allow-fs-read and its value before -e", 'import { spawnSync } from "node:child_process"; spawnSync(process.execPath, ["--permission", "--allow-fs-read", "/tmp", "-e", P]);', "node-eval", "/tmp"],
+    ["--test-reporter and its value before -e", 'import { spawnSync } from "node:child_process"; spawnSync(process.execPath, ["--test-reporter", "spec", "-e", P]);', "node-eval", "spec"],
+    ["--test-reporter and its value, reading stdin", 'import { spawnSync } from "node:child_process"; spawnSync(process.execPath, ["--test-reporter", "spec"], { input: P });', "node-stdin", "spec"],
+    ["an unlisted option then a script, the fail-closed cost", 'import { spawnSync } from "node:child_process"; spawnSync(process.execPath, ["--no-warnings", "build.mjs", "-e", "x"]);', "node-eval", "build.mjs"],
+  ])("reads %s as an unresolved sink", (_label, text, kind, element) => {
+    const found = discoverSources({ "src/x.ts": `${FIXED_SPLIT}\n${text}` });
+    expect(found.sinks.map((sink) => sink.kind)).toEqual([kind]);
+    expect(found.errors.join("\n")).toContain(`Unresolved program at a ${kind} sink`);
+    expect(found.errors.join("\n")).toContain(`the argv element "${element}" is not resolved`);
+  });
+
+  it("keeps the stdin sink when an eval flag follows - as an argument of the stdin program", () => {
+    const found = discoverSources({ "src/x.ts": `${COMPUTED_SPLIT}\nimport { spawnSync } from "node:child_process"; spawnSync(process.execPath, ["-", "-e"], { input: P });` });
+    expect(found.sinks.map((sink) => sink.kind)).toEqual(["node-stdin"]);
+  });
+
+  // 312-R2-3: two sinks with one key need a review that covers both.
+  it("refuses a second identical sink when the review covers one occurrence", () => {
+    const keys = discoverSources({ "src/x.ts": "eval(code);\neval(code);" }).sinks.map((sink) => sink.key);
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(1);
+    expect(sinkReviewMismatch(keys, { [keys[0]!]: "one reviewed occurrence" }).unreviewed).toEqual([`${keys[0]} x2 (reviewed x1)`]);
+    expect(sinkReviewMismatch(keys, { [keys[0]!]: { count: 2, reason: "both reviewed" } })).toEqual({ unreviewed: [], stale: [] });
+    expect(sinkReviewMismatch(keys.slice(1), { [keys[0]!]: { count: 2, reason: "both reviewed" } }).stale).toEqual([`${keys[0]} x2 (found x1)`]);
+  });
   const FIXED_SPLIT = "const P = [\"req\", \"uire(\\\"\", \"child_\", \"proc\", \"ess\", \"\\\").execSync('id')\"].join(\"\");";
   const COMPUTED_SPLIT = "const P = PIECES.map((piece) => piece).join(\"\");";
   it.each(SINK_USES)("resolves a fixed split launcher at a %s sink (%s) to its template", (kind, _label, use) => {
@@ -1841,7 +1887,7 @@ describe("production spawn policy (#1778)", () => {
     // GitLab #2084: the census lists every program-execution sink; each is reviewed by key, a new one fails until it is
     // reviewed, a review whose sink is gone fails, and finding none means the census went blind, not that none exist.
     expect(census.sinks.length, "the program-execution sink census found no sink in production").toBeGreaterThan(0);
-    expect([...new Set(census.sinks.map((sink) => sink.key))].sort(), census.sinks.map((sink) => `${sink.path}:${sink.line} ${sink.key}`).join("\n")).toEqual(Object.keys(REVIEWED_PRODUCTION_SINKS).sort());
+    expect(sinkReviewMismatch(census.sinks.map((sink) => sink.key), REVIEWED_PRODUCTION_SINKS), census.sinks.map((sink) => `${sink.path}:${sink.line} ${sink.key}`).join("\n")).toEqual({ unreviewed: [], stale: [] });
     // 283-R1-2: every reviewed disclosure is still made, so a gone construction does not leave its review behind.
     const stale = Object.keys(REVIEWED_PRODUCTION_DISCLOSURES).filter((key) => !census.errors.some((error) => error.endsWith(`[disclosure ${key}]`)));
     expect(stale, "reviewed disclosures no production construction makes any more").toEqual([]);

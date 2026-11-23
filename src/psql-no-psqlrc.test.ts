@@ -22,10 +22,14 @@ const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const PSQL_PROGRAM = /^(?:.*\/)?psql$/;
 const NO_PSQLRC = new Set(["-X", "--no-psqlrc"]);
 // psql as a word in command position: at the start, or after whitespace, ; & | ( a backtick, a quote or
-// /, and followed by whitespace or the end. That covers `psql mydb`, `psql < f.sql`, `cat f | psql` and
-// an `sh -c` argument; a quoted name such as "`psql`" is not a command position.
-const SHELL_PSQL = /(?:^|[\s;&|(`'"/])psql(?=\s|$)/;
-const SHELL_NO_PSQLRC = /(?:^|[\s;&|(`'"/])psql\s(?:.*\s)?(?:-X|--no-psqlrc)(?:\s|$)/;
+// /, and followed by anything that does not continue a command name, or the end (312-R2-2). That covers
+// `psql mydb`, `psql<f.sql`, `psql|tee o`, `(psql)`, `"psql" db` and an `sh -c` argument. Prose that names
+// psql this way is reviewed by content key below.
+const SHELL_PSQL = /(?:^|[\s;&|(`'"/])psql(?![\w-])/;
+// -X in the same command segment as the psql it starts, with the same end boundary.
+const SHELL_NO_PSQLRC = /(?:^|[\s'"/])psql(?![\w-])(?:.*?[\s'"])?(?:-X|--no-psqlrc)(?![\w-])/;
+// Shell command separators: each command-position psql needs its own -X (`psql a; psql -X b` fails).
+const SHELL_SEPARATORS = /[;&|\n()`]/;
 // Production strings that name psql in command position but are prose, not a command line; each keyed by
 // its file and the first 16 hex digits of the SHA-256 of its text, so an edit to the text asks again.
 const REVIEWED_PSQL_PROSE: Record<string, string> = {
@@ -34,6 +38,16 @@ const REVIEWED_PSQL_PROSE: Record<string, string> = {
   "src/scan/supabase-splinter.ts#85fc560503c92f58": "failure text `psql not found on PATH` recorded on the Advisor result",
   "src/scan/supabase-splinter.ts#436d7bae11086bb0": "failure text `psql found on PATH but not executable` recorded on the Advisor result",
   "src/scan/supabase-splinter.ts#013515b9a1232de6": "failure text `psql run did not complete (...)` recorded on the Advisor result",
+  // Reviewed 2026-11-23 (312-R2-2): psql inside backticks or before an apostrophe or `;` in prose. None is passed to a
+  // shell; the two falsifiers name `command -v psql`, which looks psql up on PATH and does not start it.
+  "src/engagement-requirements.ts#69e4e51fc30c8392": "engagement-requirements metadata item `whether an executable `psql` is on the operator machine's PATH`",
+  "src/engagement-requirements.ts#5cee07fe8702a053": "engagement-requirements limitation text: without an executable `psql` the Advisor pass does not run",
+  "src/engagement-requirements.ts#2ce7fc561107591e": "engagement-requirements falsifier text ``command -v psql` exits 0`: a PATH lookup, not a psql start",
+  "src/scan/supabase-splinter.ts#35c3a929320dcaed": "PREFLIGHT warning printed on stderr when psql is missing; its falsifier is the same `command -v psql` lookup",
+  "src/scan/supabase.ts#d044120bc82da581": "a fragment of the SB-SPLINTER finding's evidence text (`psql's command-tag and ...`)",
+  "src/scan/supabase.ts#30071e95605fded0": "client-facing cause text: starting `psql` failed with ENOENT or EACCES",
+  "src/scan/supabase.ts#6ae984010fdcd96a": "client-facing remediation text: the operator installs a PostgreSQL client (`psql`)",
+  "src/suite-scope.ts#141373054373f4ef": "venue note for the pg-controls test: needs a `supabase start` database and psql",
 };
 const proseKey = (path: string, text: string): string => `${path}#${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
 const reviewedProse = (error: string): boolean => Object.keys(REVIEWED_PSQL_PROSE).some((key) => error.endsWith(`[prose ${key}]`));
@@ -86,7 +100,7 @@ function scanPsqlSpawns(path: string, text: string): PsqlScan {
     const shellText = ts.isTemplateExpression(node) ? templateText(node) : literalText(node);
     if (shellText !== undefined && !PSQL_PROGRAM.test(shellText) && SHELL_PSQL.test(shellText)) {
       spawns.push(`${at(node)} shell command line`);
-      if (!SHELL_NO_PSQLRC.test(shellText.replace(/\s+/g, " "))) errors.push(`${at(node)}: a shell command line starts psql without -X; add -X, or review the string as prose in REVIEWED_PSQL_PROSE [prose ${proseKey(path, shellText)}]`);
+      if (shellText.split(SHELL_SEPARATORS).some((segment) => SHELL_PSQL.test(segment) && !SHELL_NO_PSQLRC.test(segment.replace(/\s+/g, " ")))) errors.push(`${at(node)}: a shell command line starts psql without -X; add -X, or review the string as prose in REVIEWED_PSQL_PROSE [prose ${proseKey(path, shellText)}]`);
     }
     const value = literalText(node);
     if (value !== undefined && PSQL_PROGRAM.test(value)) {
@@ -136,6 +150,13 @@ describe("every psql child passes -X (GitLab #1991)", () => {
     ["a stdin redirect", "execSync(\"psql < schema.sql\");", "execSync(\"psql -X < schema.sql\");"],
     ["the end of a pipe", "execSync(\"cat a.sql | psql\");", "execSync(\"cat a.sql | psql -X\");"],
     ["an sh -c argv element", 'spawnSync("sh", ["-c", "psql mydb -f x.sql"]);', 'spawnSync("sh", ["-c", "psql -X mydb -f x.sql"]);'],
+    // 312-R2-2: an end of the command word that is not whitespace, and a second psql in another command segment.
+    ["a redirect with no space", 'execSync("psql<f.sql");', 'execSync("psql -X<f.sql");'],
+    ["a here-document", "execSync(\"psql<<'SQL'\\nselect 1\\nSQL\");", "execSync(\"psql -X<<'SQL'\\nselect 1\\nSQL\");"],
+    ["a pipe with no space", 'execSync("psql|tee o");', 'execSync("psql -X|tee o");'],
+    ["a subshell", 'execSync("(psql)");', 'execSync("(psql -X)");'],
+    ["a quoted command word", "execSync('\"psql\" db');", "execSync('\"psql\" -X db');"],
+    ["two psql commands, only the second with -X", 'execSync("psql a; psql -X b");', 'execSync("psql -X a; psql -X b");'],
   ])("finds %s without -X and accepts it with -X", (_label, without, withFlag) => {
     const missing = scanPsqlSpawns("src/fixture.ts", without);
     expect(missing.spawns).toHaveLength(1);
@@ -152,14 +173,23 @@ describe("every psql child passes -X (GitLab #1991)", () => {
     expect(scanPsqlSpawns("src/fixture.ts", text).errors.join("\n")).toContain(message);
   });
 
+  it("flags psql started through a command substitution", () => {
+    expect(scanPsqlSpawns("src/fixture.ts", 'execSync("$(command -v psql) db");').errors.join("\n")).toContain("a shell command line starts psql without -X");
+  });
+
   it("asks for review of prose that names psql in command position, keyed by its text", () => {
     const text = 'const why = "apply the schema file(s) via psql (no migrations dir)";';
     expect(scanPsqlSpawns("src/fixture.ts", text).errors).toEqual([`src/fixture.ts:1: a shell command line starts psql without -X; add -X, or review the string as prose in REVIEWED_PSQL_PROSE [prose ${proseKey("src/fixture.ts", "apply the schema file(s) via psql (no migrations dir)")}]`]);
   });
 
+  // 312-R2-2: in sh a backtick pair is a command substitution, so `psql` in backticks reads as a start of psql too.
+  it("asks for review of prose that quotes psql in backticks", () => {
+    expect(scanPsqlSpawns("src/fixture.ts", 'const how = "install `psql` and re-run";').errors.join("\n")).toContain("[prose src/fixture.ts#");
+  });
+
   it.each([
     ["a PATH lookup", 'const found = dirs.some((dir) => executable(join(dir, "psql")));'],
-    ["prose quoting the name", 'const how = "install `psql` and re-run";'],
+    ["a name that continues the word", 'const tool = "psql-wrapper and psql_client";'],
     ["a comment", '// psql -c "select 1" runs here\nconst x = 1;'],
   ])("reads %s as no spawn", (_label, text) => {
     expect(scanPsqlSpawns("src/fixture.ts", text)).toEqual({ spawns: [], errors: [] });
