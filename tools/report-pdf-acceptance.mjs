@@ -1,10 +1,11 @@
 // Browser/PDF acceptance runs in CI's bounded build step; fast HTML controls stay in Vitest.
-/* global addEventListener, document, getComputedStyle, location, performance, window, XMLHttpRequest */
+/* global addEventListener, document, getComputedStyle, location, performance, requestAnimationFrame, window, XMLHttpRequest */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import http from "node:http";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { clearInterval, clearTimeout, setInterval, setTimeout } from "node:timers";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
@@ -80,18 +81,73 @@ async function launchMetered() {
     close: async () => { await browser.close().catch(() => {}); await server.close().catch(() => {}); } };
 }
 
+// [[hh:]mm:]ss.cc, as macOS ps prints CPU time.
+const psTimeMs = (time) => Math.round(time.split(":").reduce((total, part) => total * 60 + Number(part), 0) * 1000);
+
+function execText(command, args) {
+  return new Promise((done, fail) => {
+    execFile(command, args, { encoding: "utf8", timeout: 5_000 }, (error, output) => { if (error) fail(error); else done(output); });
+  });
+}
+
+// CPU of the main thread of each renderer in process group `pgid`, keyed by renderer pid: the sample
+// function GroupCpuMeter takes. page.pdf and page.evaluate run on a renderer's main thread: MEASURED
+// 2026-11-23 in the CI image (chromium-headless-shell-1248, Linux 6.8), a real page.pdf and a 5 s busy
+// evaluate put all their CPU there. The rest of the group is not evidence of progress: while a renderer
+// is blocked, Chromium can keep its Compositor and VizCompositor threads ticking (10-45 ms of CPU a second
+// in the same measurements). Summed over the whole group, that trickle delayed the stall by minutes in 9 of
+// 32 light:delivery runs, 4 of which ended only at the 600 s wall ceiling (GitLab #1790). Linux reads the main thread's
+// own utime+stime from /proc/<pid>/task/<pid>/stat; macOS reads the first row of `ps -M`, which is the
+// main thread.
+async function rendererMainThreadCpu(pgid) {
+  const members = new Map();
+  if (process.platform === "linux") {
+    for (const pid of await readdir("/proc")) {
+      if (!/^\d+$/.test(pid)) continue;
+      const gone = (error) => { if (error.code === "ENOENT" || error.code === "ESRCH") return null; throw error; };
+      const stat = await readFile(`/proc/${pid}/task/${pid}/stat`, "utf8").catch(gone);
+      if (stat === null) continue;
+      // After the parenthesised command name: state, ppid, pgrp, ... then utime and stime at offsets
+      // 11 and 12, in USER_HZ ticks (100 a second on Linux).
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (Number(fields[2]) !== pgid) continue;
+      const command = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(gone);
+      // Chromium may rewrite its command line with spaces in place of the NUL separators.
+      if (command === null || !/(^|[\0 ])--type=renderer([\0 ]|$)/.test(command)) continue;
+      members.set(Number(pid), (Number(fields[11]) + Number(fields[12])) * 10);
+    }
+    return members;
+  }
+  const renderers = [];
+  for (const line of (await execText("ps", ["-Ao", "pid=,pgid=,command="])).split("\n")) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (match !== null && Number(match[2]) === pgid && match[3].split(" ").includes("--type=renderer")) renderers.push(match[1]);
+  }
+  for (const pid of renderers) {
+    const [header, main] = (await execText("ps", ["-M", "-p", pid])).split("\n");
+    const columns = header.trim().split(/\s+/), cells = main?.trim().split(/\s+/) ?? [];
+    const [user, system] = [cells[columns.indexOf("UTIME")], cells[columns.indexOf("STIME")]];
+    if (cells[columns.indexOf("PID")] !== pid || !/^[\d:.]+$/.test(user ?? "") || !/^[\d:.]+$/.test(system ?? "")) {
+      throw new Error(`ps -M printed no main-thread row for renderer ${pid}: ${JSON.stringify(main?.slice(0, 80))}`);
+    }
+    members.set(Number(pid), psTimeMs(user) + psTimeMs(system));
+  }
+  return members;
+}
+
 // page.pdf and a long page.evaluate block the renderer, so the page-turn counter behind waitForPageProgress
-// cannot run during them (GitLab #1790). They are bounded by the CPU the browser's process group uses
-// instead (src/process-group-cpu.ts, docs/runbooks/flaky-test-policy.md): a loaded host slows the group but
-// it keeps advancing, and a call that stops using CPU for stallMs is stuck. The wall ceiling is only a
-// backstop for a group that trickles CPU; it is not the measure of progress.
+// cannot run during them (GitLab #1790). They are bounded by the CPU of the renderers' main threads
+// instead (rendererMainThreadCpu, judged by src/process-group-cpu.ts): a loaded host slows those threads
+// but a working call keeps them advancing, and a call whose renderer main threads use no CPU for stallMs is
+// stuck. Chromium's other threads are not read, because they can tick while the page is stuck. The wall
+// ceiling is only a backstop for a renderer that trickles CPU or a sampler that keeps failing.
 function boundedByBrowserCpu(label, pgid, work, { stallMs = 30_000, wallCeilingMs = 600_000, sampleMs = 250 } = {}) {
   let bound;
   const stuck = new Promise((_, reject) => { bound = reject; });
   const judge = createCpuBoundJudge({
     limits: { budgetMs: Number.POSITIVE_INFINITY, stallMs, wallCeilingMs },
-    meter: new GroupCpuMeter(pgid),
-    onBound: (kind, cause) => bound(new Error(`${label}: ${kind}: ${cause}`)),
+    meter: new GroupCpuMeter(pgid, rendererMainThreadCpu),
+    onBound: (kind, cause) => bound(new Error(`${label}: ${kind}: ${cause} (CPU read: the renderers' main threads)`)),
   });
   const timer = setInterval(() => { void judge.tick(); }, sampleMs);
   work.catch(() => {});
@@ -168,36 +224,70 @@ async function holdRendererOnRequest(page, url, arrived, deadlineMs = 60_000) {
   try { await Promise.race([arrived, failed, deadline]); } finally { clearTimeout(timer); }
 }
 
-// Controls for boundedByBrowserCpu. A renderer blocked in a synchronous request to a server that never
-// answers uses no CPU: both browser calls must fail on it. A renderer blocked in a busy loop is just as
-// unresponsive to page turns but keeps using CPU, so the same bound must let it finish.
-async function cpuBoundControls() {
+// Stuck pages for the controls below. Each blocks its renderer in a synchronous request to a server that
+// never answers, so the renderer's main thread uses no CPU. They differ in what the rest of Chromium does
+// meanwhile. `animated` blocks behind a running compositor animation, which keeps Chromium's Compositor
+// and VizCompositor threads ticking: the state in which a stuck call met only the wall ceiling while the
+// bound read the whole process group (GitLab #1790). MEASURED 2026-11-23 in the CI image: with the
+// whole-group meter this control ended at its wall ceiling in 6 of 6 runs, and in 11 runs of this bound the
+// group used 70-300 ms of CPU across the control's two stalled calls. `settled` lets two frames and 500 ms
+// pass before blocking, so nothing is left to draw. `plain` blocks at once, as the original control did,
+// and lands in either state.
+const STUCK_PAGES = {
+  plain: { html: "<body>stuck</body>" },
+  animated: { html: "<style>@keyframes spin { to { transform: rotate(360deg); } } div { width: 50px; height: 50px; background: red; will-change: transform; animation: spin 1s linear infinite; }</style><body><div></div>stuck</body>" },
+  settled: { html: "<body>stuck</body>", settle: true },
+};
+// A stuck call must end in its CPU stall within seconds. The short wall ceiling makes a regression (a stall
+// the bound no longer sees) fail the gate in under half a minute rather than ten.
+const STUCK_LIMITS = { stallMs: 3_000, wallCeilingMs: 25_000 };
+
+async function stuckControl(variant) {
+  const { html, settle = false } = STUCK_PAGES[variant];
   const sockets = new Set();
   let arrive;
   const arrived = new Promise((done) => { arrive = done; });
   const silent = http.createServer((request) => { sockets.add(request.socket); arrive(); });
   await new Promise((done) => silent.listen(0, "127.0.0.1", done));
-  const url = `http://127.0.0.1:${silent.address().port}/hold`;
   const stuck = await launchMetered();
   try {
     const page = await stuck.browser.newPage();
-    await page.setContent("<body>stuck</body>");
-    await holdRendererOnRequest(page, url, arrived);
-    const evaluated = await boundedByBrowserCpu("stuck evaluate", stuck.pgid, page.evaluate(() => 1), { stallMs: 3_000 }).then(() => null, (error) => error);
-    assert.match(String(evaluated?.message), /stuck evaluate: cpu-stall: process group made no CPU progress/, "A stuck evaluate must fail the gate");
-    // A request that fails before reaching the server must fail fast with the named error, not hang.
-    const refusedPort = await new Promise((done) => { const probe = http.createServer(); probe.listen(0, "127.0.0.1", () => { const port = probe.address().port; probe.close(() => done(port)); }); });
-    const refusing = await stuck.browser.newPage();
-    await refusing.setContent("<body>refused</body>");
-    const refused = await holdRendererOnRequest(refusing, `http://127.0.0.1:${refusedPort}/hold`, new Promise(() => {}), 20_000).then(() => null, (error) => error);
-    assert.match(String(refused?.message), /the request never reached the silent server/, "A refused request must fail the control with a named error");
-    const printed = await boundedByBrowserCpu("stuck page.pdf", stuck.pgid, page.pdf({ format: "A4" }), { stallMs: 3_000 }).then(() => null, (error) => error);
-    assert.match(String(printed?.message), /stuck page\.pdf: cpu-stall: process group made no CPU progress/, "A stuck page.pdf must fail the gate");
+    await page.setContent(html);
+    if (settle) await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 500)))));
+    await holdRendererOnRequest(page, `http://127.0.0.1:${silent.address().port}/hold`, arrived);
+    if (variant === "plain") {
+      // A request that fails before reaching the server must fail fast with the named error, not hang.
+      const refusedPort = await new Promise((done) => { const probe = http.createServer(); probe.listen(0, "127.0.0.1", () => { const port = probe.address().port; probe.close(() => done(port)); }); });
+      const refusing = await stuck.browser.newPage();
+      await refusing.setContent("<body>refused</body>");
+      const refused = await holdRendererOnRequest(refusing, `http://127.0.0.1:${refusedPort}/hold`, new Promise(() => {}), 20_000).then(() => null, (error) => error);
+      assert.match(String(refused?.message), /the request never reached the silent server/, "A refused request must fail the control with a named error");
+    }
+    // What the whole process group used meanwhile is reported, not judged: it shows whether this run
+    // landed in the ticking state.
+    const wholeGroup = new GroupCpuMeter(stuck.pgid);
+    await wholeGroup.advance();
+    const ended = [];
+    for (const [call, work] of [["evaluate", () => page.evaluate(() => 1)], ["page.pdf", () => page.pdf({ format: "A4" })]]) {
+      const label = `stuck ${variant} ${call}`;
+      const startedAt = performance.now();
+      const outcome = await boundedByBrowserCpu(label, stuck.pgid, work(), STUCK_LIMITS).then(() => null, (error) => error);
+      assert.ok(String(outcome?.message).startsWith(`${label}: cpu-stall: `), `A ${label} must fail the gate by its CPU stall, not its wall ceiling: ${outcome?.message}`);
+      ended.push(`${call} in ${Math.round(performance.now() - startedAt)} ms`);
+    }
+    console.log(`PASS: stuck ${variant} control: cpu-stall for ${ended.join(", ")}; the whole process group used ${await wholeGroup.advance()} ms of CPU meanwhile`);
   } finally {
     for (const socket of sockets) socket.destroy();
     await stuck.kill();
     silent.close();
   }
+}
+
+// Controls for boundedByBrowserCpu. Every stuck page must fail both browser calls by CPU stall. A renderer
+// blocked in a busy loop is just as unresponsive to page turns but keeps using CPU, so the same bound must
+// let it finish.
+async function cpuBoundControls() {
+  for (const variant of Object.keys(STUCK_PAGES)) await stuckControl(variant);
   const busy = await launchMetered();
   try {
     const page = await busy.browser.newPage();
@@ -304,10 +394,11 @@ try {
   const missingRow = join(output, "control-missing-row.pdf");
   await boundedByBrowserCpu("page.pdf", metered.pgid, page.pdf({ path: missingRow, format: "A4", printBackground: true }));
   assert.notEqual((await inspect(missingRow)).status, 0, "Dropped detail must fail the independent consumer");
-  await cpuBoundControls();
 } finally {
   await metered.close();
 }
+// After the gate's own browser has closed, so each control's browser is the only one running.
+await cpuBoundControls();
 
 const truncated = join(output, "control-truncated.pdf");
 writeFileSync(truncated, pdf.subarray(0, 128));
