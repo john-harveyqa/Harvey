@@ -410,6 +410,14 @@ interface GuardFile {
   imports: Map<string, ImportBinding>;
   authModule: AuthModuleCheck;
   functions: Map<string, ts.FunctionLikeDeclaration>;
+  /** Names whose binding can change or leak out of its block (MR !316, 316-R2-1): never resolved to a function, never pure. */
+  unstable: Set<string>;
+  /** Every name the module declares at top level. */
+  topNames: Set<string>;
+  /** Top-level `const`s bound to a literal, or to an array or object built only from literals. */
+  constants: Set<string>;
+  /** The scope a local function was declared in: its body is read there, not where it is called. */
+  declaredIn: WeakMap<ts.Node, Scope>;
 }
 
 // GitLab #1981: what runs before the guard is read from the syntax tree, call by call, so a comment
@@ -424,8 +432,23 @@ interface GuardFile {
 // Anything else (an imported helper, a method of an imported client, a function from another file)
 // is a call the scan has not followed, so it may write, and a guard after it does not cover it.
 // The old method-name test is kept on method calls as a floor, read from the call's name node.
+//
+// MR !316, 316-R2-1: a name counts only when the scan can pin its binding. Blocks, loops, catch
+// clauses and try blocks bind their own names; a local function is read in the scope that declared
+// it; and a name the file assigns anywhere (`del = …`, `({ del } = …)`, `x.y = …` for the root `x`,
+// `++`, a `for (x of …)`), or a `var` or function declared in a nested block, is never a known
+// function and never pure. Rebinding a name pure (`let page = 1; page = 2`) also reports: that is the
+// accepted cost of reading names without following values.
+// MR !316, 316-R2-2: a call that only answers the caller (`res.status(405).json(x)`,
+// `NextResponse.json(x)`, `new Response(x)`) never calls its arguments, so any read is accepted there;
+// an inline function or object method handed to it is still read (JSON.stringify runs `toJSON`).
+// `res.end`, `res.write` and `res.on` take callbacks and are not answering calls. A top-level `const`
+// built only from literals, and `undefined`, `NaN` and `Infinity`, are pure; a built-in counts only
+// when the module does not declare the same name.
 const WRITE_METHOD = /^(?:insert|update|delete|upsert|rpc|remove|destroy|create|save|exec|execute|query|publish|enqueue|add|set|write|fetch|post|put|patch)/i;
-const PURE_BUILTIN = new Set(["JSON", "Math", "Number", "String", "Boolean", "Array", "Date", "URL", "URLSearchParams", "Headers", "Response", "NextResponse", "Error", "TypeError", "Map", "Set", "console", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent"]);
+const PURE_BUILTIN = new Set(["JSON", "Math", "Number", "String", "Boolean", "Array", "Date", "URL", "URLSearchParams", "Headers", "Response", "NextResponse", "Error", "TypeError", "Map", "Set", "console", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent", "undefined", "NaN", "Infinity"]);
+// The response methods that only answer the caller: none of them calls an argument.
+const ANSWER_METHOD = new Set(["status", "json", "send", "sendStatus", "redirect", "type"]);
 const MAX_HELPER_DEPTH = 4;
 
 // What a call may be rooted at and still be shown free of side effects (`roots`: the request, the
@@ -436,9 +459,19 @@ const MAX_HELPER_DEPTH = 4;
 interface Scope {
   roots: Set<string>;
   locals: Map<string, ts.FunctionLikeDeclaration | undefined>;
+  /** The handler's response, whose answering methods (ANSWER_METHOD) never call their arguments. */
+  answer: Set<string>;
 }
 
-const childScope = (scope: Scope): Scope => ({ roots: new Set(scope.roots), locals: new Map(scope.locals) });
+const emptyScope = (): Scope => ({ roots: new Set(), locals: new Map(), answer: new Set() });
+const childScope = (scope: Scope): Scope => ({ roots: new Set(scope.roots), locals: new Map(scope.locals), answer: new Set(scope.answer) });
+
+// Every (re)binding goes through here, so a name bound again loses all it was known as.
+function bindUnknown(scope: Scope, name: string): void {
+  scope.locals.set(name, undefined);
+  scope.roots.delete(name);
+  scope.answer.delete(name);
+}
 
 // What an expression's object chain starts from (`res.status(405).json` -> `res`).
 function chainBase(expr: ts.Expression): ts.Expression {
@@ -483,20 +516,19 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   let found: string | undefined;
   const isPureBase = (expr: ts.Expression): boolean => pureBase(file, chainBase(expr), scope);
   // The function a name calls: the function being read binds it, or the file defines it at top level.
-  const resolve = (name: string): ts.FunctionLikeDeclaration | undefined => (scope.locals.has(name) ? scope.locals.get(name) : file.functions.get(name));
+  const resolve = (name: string): ts.FunctionLikeDeclaration | undefined => (file.unstable.has(name) ? undefined : scope.locals.has(name) ? scope.locals.get(name) : file.functions.get(name));
   // A function's body runs when the call runs it. A function declared inside the one being read sees
-  // its scope (a closure); a top-level function sees only its own parameters. `pure` names the
-  // parameters the caller fills with pure values.
+  // the scope that declared it (a closure), not the caller's; a top-level function sees only its own
+  // parameters. `pure` names the parameters the caller fills with pure values.
   const body = (fn: ts.FunctionLikeDeclaration, pure: (p: ts.ParameterDeclaration, i: number) => boolean): string | undefined => {
     if (fn.body === undefined || depth >= MAX_HELPER_DEPTH || seen.has(fn)) return "unread";
-    const inner: Scope = [...file.functions.values()].includes(fn) ? { roots: new Set(), locals: new Map() } : childScope(scope);
+    const inner: Scope = [...file.functions.values()].includes(fn) ? emptyScope() : childScope(file.declaredIn.get(fn) ?? scope);
     fn.parameters.forEach((p, i) => {
       const names = new Set<string>();
       bindingNames(p.name, names);
       for (const name of names) {
-        inner.locals.set(name, undefined);
+        bindUnknown(inner, name);
         if (pure(p, i)) inner.roots.add(name);
-        else inner.roots.delete(name);
       }
     });
     seen.add(fn);
@@ -510,45 +542,78 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   // a value that is never a function (arithmetic, a comparison, a negation); or an object, array or
   // conditional built only from these. An imported function, a method reference (`db.user.delete`),
   // an unknown local or another call's result is not, and the call stays unproven.
-  const safeArg = (arg: ts.Expression): boolean => {
+  // `lenient` (an answering call's arguments, 316-R2-2): a name or property read is accepted, since the
+  // callee never calls it; a function written inline is still read.
+  const safeArg = (arg: ts.Expression, lenient: boolean): boolean => {
+    const safe = (x: ts.Expression): boolean => safeArg(x, lenient);
     const e = ts.isParenthesizedExpression(arg) || ts.isAsExpression(arg) || ts.isNonNullExpression(arg) || ts.isAwaitExpression(arg) ? arg.expression : arg;
-    if (e !== arg) return safeArg(e);
+    if (e !== arg) return safe(e);
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return body(e, () => true) === undefined;
     if (ts.isIdentifier(e)) {
       const fn = resolve(e.text);
       if (fn !== undefined) return body(fn, () => true) === undefined;
-      return isPureBase(e);
+      return lenient || isPureBase(e);
     }
-    if (ts.isSpreadElement(e)) return safeArg(e.expression);
-    if (ts.isArrayLiteralExpression(e)) return e.elements.every((el) => ts.isOmittedExpression(el) || safeArg(el));
+    if (ts.isSpreadElement(e)) return safe(e.expression);
+    if (ts.isArrayLiteralExpression(e)) return e.elements.every((el) => ts.isOmittedExpression(el) || safe(el));
     if (ts.isObjectLiteralExpression(e)) {
       return e.properties.every((p) => {
-        if (ts.isPropertyAssignment(p)) return safeArg(p.initializer);
-        if (ts.isShorthandPropertyAssignment(p)) return safeArg(p.name);
-        if (ts.isSpreadAssignment(p)) return safeArg(p.expression);
+        if (ts.isPropertyAssignment(p)) return safe(p.initializer);
+        if (ts.isShorthandPropertyAssignment(p)) return safe(p.name);
+        if (ts.isSpreadAssignment(p)) return safe(p.expression);
         if (ts.isMethodDeclaration(p)) return body(p, () => true) === undefined;
         return false;
       });
     }
-    if (ts.isConditionalExpression(e)) return safeArg(e.whenTrue) && safeArg(e.whenFalse);
+    if (ts.isConditionalExpression(e)) return safe(e.whenTrue) && safe(e.whenFalse);
     if (ts.isPrefixUnaryExpression(e) || ts.isTypeOfExpression(e) || ts.isVoidExpression(e)) return true;
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind;
-      return op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken ? safeArg(e.left) && safeArg(e.right) : op !== ts.SyntaxKind.CommaToken && op !== ts.SyntaxKind.EqualsToken;
+      return op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken ? safe(e.left) && safe(e.right) : op !== ts.SyntaxKind.CommaToken && op !== ts.SyntaxKind.EqualsToken;
     }
-    return isPureBase(e);
+    return lenient || isPureBase(e);
+  };
+  // An answering call: an ANSWER_METHOD on the handler's response, or `NextResponse.json`/`.redirect`
+  // and `new Response(…)`/`new NextResponse(…)` while those names are the built-ins.
+  const answering = (callee: ts.Expression): boolean => {
+    const base = chainBase(callee);
+    if (!ts.isIdentifier(base) || file.unstable.has(base.text)) return false;
+    if (scope.answer.has(base.text)) return ts.isPropertyAccessExpression(callee) && ANSWER_METHOD.has(callee.name.text);
+    if ((base.text !== "NextResponse" && base.text !== "Response") || !isPureBase(base)) return false;
+    return ts.isIdentifier(callee) || (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && (callee.name.text === "json" || callee.name.text === "redirect"));
   };
   const check = (callee: ts.Expression, args: readonly ts.Expression[]): string | undefined => {
     const label = callLabel(callee);
-    if (ts.isPropertyAccessExpression(callee)) return !WRITE_METHOD.test(callee.name.text) && isPureBase(callee) && args.every(safeArg) ? undefined : label;
+    const lenient = answering(callee);
+    const argsSafe = (): boolean => args.every((a) => safeArg(a, lenient));
+    if (ts.isPropertyAccessExpression(callee)) return !WRITE_METHOD.test(callee.name.text) && isPureBase(callee) && argsSafe() ? undefined : label;
     if (!ts.isIdentifier(callee)) return label;
     const fn = resolve(callee.text);
-    if (fn === undefined) return !scope.locals.has(callee.text) && isPureBase(callee) && args.every(safeArg) ? undefined : label;
+    if (fn === undefined) return !scope.locals.has(callee.text) && isPureBase(callee) && argsSafe() ? undefined : label;
     // A parameter of the function is a pure value when the caller hands it a pure value.
-    return body(fn, (p, i) => ts.isIdentifier(p.name) && args[i] !== undefined && isPureBase(args[i]!)) === undefined && args.every(safeArg) ? undefined : label;
+    return body(fn, (p, i) => ts.isIdentifier(p.name) && args[i] !== undefined && isPureBase(args[i]!)) === undefined && argsSafe() ? undefined : label;
   };
   const visit = (n: ts.Node) => {
     if (found !== undefined || ts.isFunctionLike(n)) return;
+    // 316-R2-1: a block, switch, loop or catch binds its own names, so it is read in a scope of its own.
+    if (ts.isBlock(n) || ts.isCaseBlock(n)) {
+      const stmts = ts.isBlock(n) ? n.statements : n.clauses.flatMap((c) => [...(ts.isCaseClause(c) ? [c.expression] : []), ...c.statements]);
+      found = unprovenStatements(file, stmts, childScope(scope), depth, seen);
+      return;
+    }
+    if (ts.isForStatement(n) || ts.isForInStatement(n) || ts.isForOfStatement(n) || ts.isCatchClause(n)) {
+      const inner = childScope(scope);
+      const decls = ts.isCatchClause(n) ? (n.variableDeclaration ? [n.variableDeclaration] : []) : n.initializer !== undefined && ts.isVariableDeclarationList(n.initializer) ? n.initializer.declarations : [];
+      for (const d of decls) {
+        const names = new Set<string>();
+        bindingNames(d.name, names);
+        for (const name of names) bindUnknown(inner, name);
+      }
+      ts.forEachChild(n, (child) => {
+        found ??= unprovenCall(file, child, inner, depth, seen);
+      });
+      return;
+    }
     if (ts.isCallExpression(n)) found = check(n.expression, n.arguments);
     else if (ts.isNewExpression(n)) found = check(n.expression, n.arguments ?? []);
     else if (ts.isTaggedTemplateExpression(n)) found = check(n.tag, []);
@@ -559,8 +624,13 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
 }
 
 // The functions a statement list declares, which are bound before any statement runs.
-function hoist(stmts: readonly ts.Node[], scope: Scope): void {
-  for (const stmt of stmts) if (ts.isFunctionDeclaration(stmt) && stmt.name) scope.locals.set(stmt.name.text, stmt);
+function hoist(file: GuardFile, stmts: readonly ts.Node[], scope: Scope): void {
+  for (const stmt of stmts) {
+    if (!ts.isFunctionDeclaration(stmt) || !stmt.name) continue;
+    bindUnknown(scope, stmt.name.text);
+    scope.locals.set(stmt.name.text, stmt);
+    file.declaredIn.set(stmt, scope);
+  }
 }
 
 // Statement by statement, so a local read off a pure root (`const { id } = req.query`, `const url =
@@ -568,7 +638,7 @@ function hoist(stmts: readonly ts.Node[], scope: Scope): void {
 // else (an imported client, an object literal that may hold functions) does not; a local bound to an
 // arrow or function expression is read when it is called or handed to a call.
 function unprovenStatements(file: GuardFile, stmts: readonly ts.Node[], scope: Scope, depth: number, seen: Set<ts.Node>): string | undefined {
-  hoist(stmts, scope);
+  hoist(file, stmts, scope);
   for (const stmt of stmts) {
     const why = unprovenCall(file, stmt, scope, depth, seen);
     if (why !== undefined) return why;
@@ -583,18 +653,91 @@ function declare(file: GuardFile, d: ts.VariableDeclaration, scope: Scope): void
   const init = d.initializer === undefined ? undefined : unwrap(d.initializer);
   const fn = init !== undefined && ts.isIdentifier(d.name) && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) ? init : undefined;
   const pure = d.initializer !== undefined && fn === undefined && pureBase(file, chainBase(d.initializer), scope);
+  if (fn !== undefined) file.declaredIn.set(fn, scope);
   for (const name of names) {
+    bindUnknown(scope, name);
     scope.locals.set(name, fn);
     if (pure) scope.roots.add(name);
-    else scope.roots.delete(name);
   }
 }
 
 function pureBase(file: GuardFile, base: ts.Expression, scope: Scope): boolean {
   if (isLiteral(base)) return true;
   if (!ts.isIdentifier(base)) return false;
-  if (scope.roots.has(base.text)) return true;
-  return PURE_BUILTIN.has(base.text) && !scope.locals.has(base.text) && !file.functions.has(base.text) && !file.imports.has(base.text);
+  const name = base.text;
+  if (file.unstable.has(name)) return false;
+  if (scope.roots.has(name)) return true;
+  if (scope.locals.has(name)) return false;
+  if (file.constants.has(name)) return true;
+  return PURE_BUILTIN.has(name) && !file.topNames.has(name) && !file.imports.has(name);
+}
+
+// A value built only from literals holds no function, so nothing it is handed to runs code of it.
+function literalOnly(expr: ts.Expression): boolean {
+  const e = ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isParenthesizedExpression(expr) ? expr.expression : expr;
+  if (e !== expr) return literalOnly(e);
+  if (isLiteral(e)) return true;
+  if (ts.isPrefixUnaryExpression(e) && ts.isNumericLiteral(e.operand)) return true;
+  if (ts.isArrayLiteralExpression(e)) return e.elements.every(literalOnly);
+  if (ts.isObjectLiteralExpression(e)) return e.properties.every((p) => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && literalOnly(p.initializer));
+  return false;
+}
+
+// The names an assignment target binds: an identifier, the root of `x.y` or `x[i]`, or every name in
+// a destructuring pattern (over-counting a key there only reports more).
+function assignedNames(target: ts.Expression, into: Set<string>): void {
+  const e = ts.isParenthesizedExpression(target) || ts.isNonNullExpression(target) || ts.isAsExpression(target) ? target.expression : target;
+  if (e !== target) return assignedNames(e, into);
+  if (ts.isIdentifier(e)) into.add(e.text);
+  else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+    const root = chainBase(e);
+    if (ts.isIdentifier(root)) into.add(root.text);
+  } else {
+    const visit = (n: ts.Node): void => {
+      if (ts.isIdentifier(n)) into.add(n.text);
+      else ts.forEachChild(n, visit);
+    };
+    visit(e);
+  }
+}
+
+const isFunctionBody = (node: ts.Node): boolean => ts.isBlock(node) && ts.isFunctionLike(node.parent);
+const isAssignment = (kind: ts.SyntaxKind): boolean => kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+
+// MR !316, 316-R2-1: the names the statement-by-statement scope does not pin to one binding, file-wide
+// (module level, closures and nested functions alike, with no flow analysis): every assignment
+// target, `++`/`--` operand and `for (x of …)` / `for (x in …)` target, and every `var` or function
+// declared below a function body's or the module's own statement list, where it leaks out of its block.
+function unstableNames(sf: ts.SourceFile): Set<string> {
+  const out = new Set<string>();
+  const visit = (n: ts.Node): void => {
+    if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind)) assignedNames(n.left, out);
+    else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) assignedNames(n.operand, out);
+    else if ((ts.isForInStatement(n) || ts.isForOfStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) assignedNames(n.initializer, out);
+    else if (ts.isVariableDeclarationList(n) && (n.flags & ts.NodeFlags.BlockScoped) === 0) {
+      const owner = n.parent.parent;
+      const top = ts.isVariableStatement(n.parent) && (ts.isSourceFile(owner) || isFunctionBody(owner));
+      if (!top) for (const d of n.declarations) bindingNames(d.name, out);
+    } else if (ts.isFunctionDeclaration(n) && n.name && !ts.isSourceFile(n.parent) && !isFunctionBody(n.parent)) out.add(n.name.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+function topLevelNames(sf: ts.SourceFile): { topNames: Set<string>; constants: Set<string> } {
+  const topNames = new Set<string>();
+  const constants = new Set<string>();
+  for (const stmt of sf.statements) {
+    if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt)) && stmt.name) topNames.add(stmt.name.text);
+    if (!ts.isVariableStatement(stmt)) continue;
+    const isConst = (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0;
+    for (const d of stmt.declarationList.declarations) {
+      bindingNames(d.name, topNames);
+      if (isConst && ts.isIdentifier(d.name) && d.initializer !== undefined && literalOnly(d.initializer)) constants.add(d.name.text);
+    }
+  }
+  return { topNames, constants };
 }
 
 function bindingNames(name: ts.BindingName, into: Set<string>): void {
@@ -661,7 +804,7 @@ function laterGuard(file: GuardFile, stmts: readonly ts.Statement[], request: st
 // as locals are declared.
 function findGuard(file: GuardFile, stmts: readonly ts.Statement[], request: string | undefined, tailEmpty: boolean, scope: Scope): GuardSearch {
   let problem: string | undefined;
-  hoist(stmts, scope);
+  hoist(file, stmts, scope);
   for (let i = 0; i < stmts.length; i++) {
     const stmt = stmts[i]!;
     const candidate = statementGuard(stmt, stmts[i + 1]);
@@ -674,7 +817,7 @@ function findGuard(file: GuardFile, stmts: readonly ts.Statement[], request: str
       const catchBody = stmt.catchClause?.block;
       const after = stmts.slice(i + 1).length === 0 && tailEmpty;
       if (catchBody === undefined || leavesHandler(catchBody) || after) {
-        const inner = findGuard(file, stmt.tryBlock.statements, request, after, scope);
+        const inner = findGuard(file, stmt.tryBlock.statements, request, after, childScope(scope));
         if (inner.guarded) return inner;
         problem ??= inner.problem;
         if (inner.stopped) return { guarded: false, problem, stopped: true, unproven: inner.unproven && { call: inner.unproven.call, rest: [...inner.unproven.rest, ...stmts.slice(i + 1)] } };
@@ -710,24 +853,25 @@ function serviceGuardGap(path: string, content: string, authModule: AuthModuleCh
   const { handlers, unresolved } = routeHandlers(sf, functions);
   if (unresolved.length > 0) return unresolved[0];
   if (handlers.length === 0) return "";
-  const file: GuardFile = { path, sf, imports: importBindings(sf), authModule, functions };
+  const file: GuardFile = { path, sf, imports: importBindings(sf), authModule, functions, unstable: unstableNames(sf), ...topLevelNames(sf), declaredIn: new WeakMap() };
   for (const h of handlers) {
     const [first, second] = h.fn.parameters;
     const request = first !== undefined && ts.isIdentifier(first.name) ? first.name.text : undefined;
     // Reading the request and answering the caller are not writes; nothing else starts out proven.
-    const scope: Scope = { roots: new Set(), locals: new Map() };
+    const scope = emptyScope();
     for (const p of h.fn.parameters) {
       const names = new Set<string>();
       bindingNames(p.name, names);
-      for (const name of names) scope.locals.set(name, undefined);
+      for (const name of names) bindUnknown(scope, name);
     }
     for (const p of [first, second]) if (p !== undefined && ts.isIdentifier(p.name)) scope.roots.add(p.name.text);
+    if (second !== undefined && ts.isIdentifier(second.name)) scope.answer.add(second.name.text);
     const result: GuardSearch = h.fn.body !== undefined && ts.isBlock(h.fn.body) ? findGuard(file, h.fn.body.statements, request, true, scope) : { guarded: false, stopped: false };
     if (result.guarded) continue;
     const who = handlers.length > 1 ? `${h.name} ` : "";
     if (result.problem !== undefined) return `${who}${result.problem}`;
     const later = result.unproven === undefined ? undefined : laterGuard(file, result.unproven.rest, request);
-    if (later !== undefined) return `${who}${later} would guard the handler, but ${result.unproven!.call} runs before it and the scan has not shown that call to be free of side effects, so it runs for every caller, signed in or not (a call before the guard counts as harmless only when it reads the request, answers the caller, is a JavaScript built-in, or is a function of this file that makes only such calls)`;
+    if (later !== undefined) return `${who}${later} would guard the handler, but ${result.unproven!.call} runs before it and the scan has not shown that call to be free of side effects, so it runs for every caller, signed in or not (a call before the guard counts as harmless only when it reads the request, answers the caller, is a JavaScript built-in, or is a function of this file that makes only such calls; a function handed to a call counts only when the scan reads it the same way, and a name the file assigns anywhere counts as unknown)`;
     const nested = nestedGuardName(h.fn);
     if (nested !== undefined) return `${who}${nested} appears, but not as a top-level check whose denial ends the handler before any write (its answer is ignored, it runs after a write, a catch swallows it, or it sits in a branch or nested function)`;
     if (handlers.length > 1 && handlers.some((other) => other !== h && nestedGuardName(other.fn) !== undefined)) return `${h.name} has no auth guard of its own; a guard in another handler of this file does not cover it`;

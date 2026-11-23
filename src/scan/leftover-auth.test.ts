@@ -748,4 +748,78 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(row(H(`await db["plainwordsecret"]("x");\n${GUARD}\nres.json({});`))?.evidence).toContain("but `db[…](…)` runs before it");
     expect(row(H(`await (await connect("postgres://u:hunter2@h"))("x");\n${GUARD}\nres.json({});`))?.evidence).toContain("but a computed call runs before it");
   });
+
+  // MR !316 round 2, 316-R2-1 and 316-S2-1: a name counts only when the scan can pin its binding.
+  const PURE_FN = "(id) => String(id)";
+  const WRITE_FN = "(id) => db.user.delete({ where: { id } })";
+  const TOP_PURE_DEL = "function del(id) { return String(id); }\n";
+  const reported = (content: string) => row(content) !== undefined;
+  it("reports a function name the file reassigns, wherever the assignment is (part 1)", () => {
+    for (const [label, content] of [
+      ["1 reassigned, callback", H(`let del = ${PURE_FN};\ndel = ${WRITE_FN};\nreq.body.ids.forEach(del);\n${GUARD}\nres.json({});`)],
+      ["2 reassigned, direct call", H(`let del = ${PURE_FN};\ndel = ${WRITE_FN};\ndel(1);\n${GUARD}\nres.json({});`)],
+      ["3 reassigned in an if", H(`let h = ${PURE_FN};\nif (req.query.force) h = ${WRITE_FN};\nreq.body.ids.forEach(h);\n${GUARD}\nres.json({});`)],
+      ["4 hoisted local function reassigned", H(`function del(id) { return String(id); }\ndel = ${WRITE_FN};\ndel(1);\n${GUARD}\nres.json({});`)],
+      ["5 top-level let reassigned in the handler", `let del = ${PURE_FN};\n` + H(`del = ${WRITE_FN};\nreq.body.ids.forEach(del);\n${GUARD}\nres.json({});`)],
+      ["6 reassigned inside a callback", H(`let del = ${PURE_FN};\n[1].forEach(() => { del = ${WRITE_FN}; });\nreq.body.ids.forEach(del);\n${GUARD}\nres.json({});`)],
+      ["7 destructuring assignment", H(`let del = ${PURE_FN};\n({ del } = { del: resetDatabase });\ndel(1);\n${GUARD}\nres.json({});`)],
+      ["8 a pure root reassigned", H(`let q = req.query;\nq = db.user;\nq.wipe();\n${GUARD}\nres.json({});`)],
+      ["9 a module let reassigned by an exported setter", `let f = ${PURE_FN};\nexport function setF(g) { f = g; }\n` + H(`req.body.ids.forEach(f);\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(reported(content), label).toBe(true);
+    }
+  });
+
+  it("reads block, try and catch bindings in their own scope, and a var or function declared in a block as unknown (part 2)", () => {
+    for (const [label, content] of [
+      ["10 try-block var leaks over a pure top-level function", TOP_PURE_DEL + H(`try { var del = ${WRITE_FN}; } catch (e) { return res.status(500).end(); }\ndel(1);\n${GUARD}\nres.json({});`)],
+      ["11 block const shadows a pure top-level function", TOP_PURE_DEL + H(`if (req.query.x) { const del = ${WRITE_FN}; del(1); }\n${GUARD}\nres.json({});`)],
+      ["12 block function declaration shadows it", TOP_PURE_DEL + H(`if (req.query.x) { function del(id) { return db.user.delete({ where: { id } }); } del(1); }\n${GUARD}\nres.json({});`)],
+      ["13 a try-block pure const does not hide a writing top-level function", "function del(id) { return db.user.delete({ where: { id } }); }\n" + H(`try { const del = ${PURE_FN}; } catch (e) { return res.status(500).end(); }\ndel(1);\n${GUARD}\nres.json({});`)],
+      ["14 a try-block pure const does not hide an outer client", H(`const q = db.user;\ntry { const q = req.query; } catch (e) { return res.status(500).end(); }\nq.wipe();\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(reported(content), label).toBe(true);
+    }
+    expect(row(H(`try { const del = ${PURE_FN}; req.body.ids.forEach(del); } catch (e) { return res.status(500).end(); }\n${GUARD}\nres.json({});`)), "16 a pure const used inside its try block").toBeUndefined();
+    // part 4: a block binding drops everything the outer name was known as.
+    expect(reported(H(`const q = req.query;\nif (req.query.x) { const q = db.user; q.wipe(); }\n${GUARD}\nres.json({});`)), "a block const rebinding a pure root").toBe(true);
+  });
+
+  it("reads a local function in the scope that declared it, not the caller's (part 3)", () => {
+    expect(reported(H(`const del = ${WRITE_FN};\nconst w = () => del(1);\nreq.body.ids.forEach((id) => { const del = (x) => String(x); w(); });\n${GUARD}\nres.json({});`)), "15").toBe(true);
+  });
+
+  it("pins the accepted fail-closed cost: a local the file reassigns, even to a pure value, is unknown", () => {
+    expect(reported(H(`let page = Number(req.query.page);\npage = 1;\nconsole.log(page);\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !316 round 2, 316-R2-2 and 316-S2-2: a guarded route that answers a wrong method with a constant.
+  const IMPORTS_405 = 'import { StatusCodes } from "http-status-codes";\nimport { METHOD_MSG, ERRORS } from "@/lib/errors";\n';
+  it("clears a 405 answer built from a block const, an imported constant or a module literal const (parts 2, 5 and 6)", () => {
+    for (const [label, content] of [
+      ["17 block const", H(`if (req.method !== "POST") { const msg = "x"; return res.status(405).json({ error: msg }); }\n${GUARD}\nres.json({});`)],
+      ["18 imported status code", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(StatusCodes.METHOD_NOT_ALLOWED).end();\n${GUARD}\nres.json({});`)],
+      ["19 imported message", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json({ error: METHOD_MSG });\n${GUARD}\nres.json({});`)],
+      ["20 imported message table", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json(ERRORS.method);\n${GUARD}\nres.json({});`)],
+      ["21 NextResponse.json", IMPORTS_405 + H(`if (req.method !== "POST") return NextResponse.json({ e: METHOD_MSG }, { status: 405 });\n${GUARD}\nres.json({});`)],
+      ["22 module string const", 'const MSG = "nope";\n' + H(`if (req.method !== "POST") return res.status(405).json({ error: MSG });\n${GUARD}\nres.json({});`)],
+      ["23 module object const", 'const M = { bad: "nope" };\n' + H(`if (req.method !== "POST") return res.status(405).json(M.bad);\n${GUARD}\nres.json({});`)],
+      ["24 module URL const", 'const BASE_URL = "https://x";\n' + H(`console.log(BASE_URL, req.url);\nconst u = new URL(req.url, BASE_URL);\n${GUARD}\nres.json({ u: String(u) });`)],
+      ["25 undefined", H(`console.log(undefined, req.url);\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(row(content), label).toBeUndefined();
+    }
+  });
+
+  it("keeps the answering-call and constant rules narrow (parts 5 and 6 boundaries)", () => {
+    for (const [label, content] of [
+      ["26 res.end with a function", H(`res.end(resetDatabase);\n${GUARD}\nres.json({});`)],
+      ["26 res.on with a function", H(`res.on("finish", resetDatabase);\n${GUARD}\nres.json({});`)],
+      ["27 toJSON that writes", H(`if (req.method !== "POST") return res.status(405).json({ toJSON: () => db.user.deleteMany({}) });\n${GUARD}\nres.json({});`)],
+      ["28 module const holding a function", "const HANDLER = { run: resetDatabase };\n" + H(`req.body.ids.forEach(HANDLER);\n${GUARD}\nres.json({});`)],
+      ["28 module const shadowing console", "const console = { log: resetDatabase };\n" + H(`console.log(req.url);\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(reported(content), label).toBe(true);
+    }
+  });
 });
