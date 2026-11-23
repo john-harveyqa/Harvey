@@ -634,7 +634,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
   }, INVALID_MANIFEST_SCAN_MS + 30_000);
 
   // GitLab #1800: one unreadable tracked file aborted the scope copy with EACCES and the whole scan with it.
-  // A process that can read mode-000 files (root) cannot reproduce it; CI runs as `node`.
+  // Root reads mode-000 files, so the case is skipped there; CI runs as `node`.
   it.skipIf(process.getuid?.() === 0)("completes the real quick-scan over a mode-000 tracked file and carries M1-UNREAD-00 in the raw findings", async () => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quick-unreadable-"));
     dirs.push(repo);

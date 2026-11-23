@@ -48,7 +48,7 @@ afterEach(() => {
 });
 
 describe("filtered source copies", () => {
-  // GitLab #1800. A process that can read mode-000 files (root) cannot reproduce the error.
+  // GitLab #1800. Root reads mode-000 files, so this case is skipped there.
   it.skipIf(process.getuid?.() === 0)("skips an unreadable file only for a caller that reports it, and still fails loud for one that does not", () => {
     const root = temp(), dest = temp(), other = temp();
     writeFileSync(join(root, "ok.ts"), "ok");

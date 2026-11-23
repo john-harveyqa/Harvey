@@ -2,7 +2,7 @@
 // scope copy with EACCES, so quick-scan, hotspot-scan and detect-static lost every module over a single path. The
 // copy now skips it and the scan names it in M1-UNREAD-00. These tests drive runMechanicalScan, the seam quick-scan
 // and dry-run share, over a git target (tracked-file copy) and a non-git target (tree copy), and render the
-// result. A process that can read mode-000 files (root) cannot reproduce the defect, so it skips; CI runs as `node`.
+// result. Root reads mode-000 files, so these cases are skipped there; CI runs as `node`.
 // Network, secrets and Semgrep are stubbed the way scope-alias-disclosure.test.ts stubs them.
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
