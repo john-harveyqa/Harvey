@@ -664,6 +664,10 @@ describe("runMechanicalScan Prisma/Supabase architecture gating (#757)", () => {
     const findings = await runMechanicalScan({ dir: writeSupabaseTarget(), skipNetworkChecks: true });
     expect(findings.some((f) => f.id === "SB-RLS-STATIC-audit_logs")).toBe(true);
     expect(findings.some((f) => f.id === "M1-ARCH-PRISMA")).toBe(false);
+    // GitLab #1866: a non-Semgrep finding carries the excerpt the scan read, not only Semgrep's.
+    expect(findings.find((f) => f.id === "SB-RLS-STATIC-audit_logs")?.sourceSnippet).toEqual({
+      startLine: 1, highlight: 1, lines: ["create table public.audit_logs (id uuid primary key);"],
+    });
   });
 
   // #869/#901: a Drizzle target has no RLS surface. #901 ships a builder-chain tenant-scope detector,

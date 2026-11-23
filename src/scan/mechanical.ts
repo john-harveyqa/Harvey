@@ -37,6 +37,7 @@ import { liveRegistryIntegritySource, type RegistryIntegritySource } from "./reg
 import { runRegisteredSemgrepEngines } from "./mechanical-semgrep-registry.js";
 import { runRegisteredSecretsEngines } from "./mechanical-secrets-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
+import { attachSourceExcerpts } from "./source-excerpt.js";
 import { parseJsonObject } from "../workspaces.js";
 import { MECHANICAL_REGISTRY, type MechanicalRegistryEntry } from "./mechanical-engine-registry.js";
 import type { SemgrepDiagnosticEvidence, SemgrepExecutionOutcomeReceipt, SemgrepExecutionPlanReceipt } from "./semgrep-family-cache.js";
@@ -405,7 +406,9 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     if (!semgrepDiagnostics) throw new Error("Semgrep phase did not retain complete diagnostic evidence");
     const semgrepOutcome = semgrepPhase.evidence?.semgrepExecution;
     return {
-      findings: normalized.findings,
+      // GitLab #1866: every finding located at a line carries a redacted excerpt read from the scan copy, and
+      // one credential mask built from every producer's credential findings covers every excerpt and trace.
+      findings: attachSourceExcerpts(normalized.findings, (path) => context.readAdmittedText(path)),
       phases,
       detectors: detectorRecords,
       context: context.metrics(),
