@@ -155,6 +155,9 @@ function migrationOrder(path: string): number {
  */
 export type AdmittedFiles = Pick<MechanicalScanContext, "paths" | "readAdmittedText" | "admittedFileSize">;
 
+/** An entry the scan did not follow or open; `special-file` marks a FIFO or device, which M1-ALIAS-00 must not call a link (GitLab #2129). */
+export type ContextAlias = UnassessedAlias & { readonly kind?: "special-file" };
+
 /**
  * Entries a detector must never open on the target as given (GitLab #2129): a FIFO or device (an open
  * would block), and a symbolic link, to a file or a directory, that resolves outside the root. The
@@ -162,8 +165,8 @@ export type AdmittedFiles = Pick<MechanicalScanContext, "paths" | "readAdmittedT
  * the shared reader safe by construction instead of by call order. Each is returned so the context
  * discloses it through M1-ALIAS-00 rather than dropping it silently.
  */
-function refusedUnreadable(root: string, present: readonly string[]): UnassessedAlias[] {
-  const refused: UnassessedAlias[] = [];
+function refusedUnreadable(root: string, present: readonly string[]): ContextAlias[] {
+  const refused: ContextAlias[] = [];
   let rootReal: string | undefined;
   for (const path of present) {
     let stat;
@@ -217,7 +220,7 @@ export class MechanicalScanContext {
   /** Regular files present in the target whose path the identity contract refuses (target-path-identity.ts). */
   readonly unadmittedPaths: readonly string[];
   /** Links the scan scope could not copy (outside the target, or a directory loop), named by M1-ALIAS-00 (#1829). */
-  readonly unassessedAliases: readonly UnassessedAlias[];
+  readonly unassessedAliases: readonly ContextAlias[];
   readonly pathAliases: ReturnType<typeof collectPathAliases>;
 
   readonly #metrics: MutableMetrics;

@@ -12,6 +12,7 @@
 // TOUCHES: src/scan/target-path-identity.ts, src/scan/mechanical-context.ts
 
 import type { Finding } from "../findings.js";
+import type { ContextAlias } from "./mechanical-context.js";
 import { encodedTargetPath, targetPathIdentityProblem } from "./target-path-identity.js";
 
 const SHOWN = 10;
@@ -45,7 +46,7 @@ export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] 
 // a link that resolves outside the target (or a directory link that loops), so the copy omits it and no
 // detector, the dependency and supply-chain producers included, could see it: a `linked -> ../shared/package.json`
 // left no row at all. The scope reports each one it refused (src/scan/scan-scope.ts), and this names them.
-export function checkUnassessedAliases(aliases: readonly { path: string; reason: string; kind?: "special-file" }[]): Finding[] {
+export function checkUnassessedAliases(aliases: readonly ContextAlias[]): Finding[] {
   if (aliases.length === 0) return [];
   const listed = [...aliases].sort((a, b) => a.path.localeCompare(b.path)).slice(0, SHOWN)
     // The inventory's reason quotes the name raw; a control character in it would reach the client text, so it is spelled encoded too.
