@@ -790,7 +790,8 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
   });
 
   it("pins the accepted fail-closed cost: a local the file reassigns, even to a pure value, is unknown", () => {
-    expect(reported(H(`let page = Number(req.query.page);\npage = 1;\nconsole.log(page);\n${GUARD}\nres.json({});`))).toBe(true);
+    // MR !316 round 3: console calls only print their arguments now, so the row uses String(page).
+    expect(reported(H(`let page = Number(req.query.page);\npage = 1;\nString(page);\n${GUARD}\nres.json({});`))).toBe(true);
   });
 
   // MR !316 round 2, 316-R2-2 and 316-S2-2: a guarded route that answers a wrong method with a constant.
@@ -801,7 +802,7 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
       ["18 imported status code", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(StatusCodes.METHOD_NOT_ALLOWED).end();\n${GUARD}\nres.json({});`)],
       ["19 imported message", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json({ error: METHOD_MSG });\n${GUARD}\nres.json({});`)],
       ["20 imported message table", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json(ERRORS.method);\n${GUARD}\nres.json({});`)],
-      ["21 NextResponse.json", IMPORTS_405 + H(`if (req.method !== "POST") return NextResponse.json({ e: METHOD_MSG }, { status: 405 });\n${GUARD}\nres.json({});`)],
+      ["21 NextResponse.json", 'import { NextResponse } from "next/server";\n' + IMPORTS_405 + H(`if (req.method !== "POST") return NextResponse.json({ e: METHOD_MSG }, { status: 405 });\n${GUARD}\nres.json({});`)],
       ["22 module string const", 'const MSG = "nope";\n' + H(`if (req.method !== "POST") return res.status(405).json({ error: MSG });\n${GUARD}\nres.json({});`)],
       ["23 module object const", 'const M = { bad: "nope" };\n' + H(`if (req.method !== "POST") return res.status(405).json(M.bad);\n${GUARD}\nres.json({});`)],
       ["24 module URL const", 'const BASE_URL = "https://x";\n' + H(`console.log(BASE_URL, req.url);\nconst u = new URL(req.url, BASE_URL);\n${GUARD}\nres.json({ u: String(u) });`)],
@@ -820,6 +821,61 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
       ["28 module const shadowing console", "const console = { log: resetDatabase };\n" + H(`console.log(req.url);\n${GUARD}\nres.json({});`)],
     ] as const) {
       expect(reported(content), label).toBe(true);
+    }
+  });
+
+  // MR !316 round 3, 316-R3-1 and 316-S3-1: the handler's request and response stay pinned through
+  // data written onto them and through other bindings that share their spelling; 316-R3-2: an App
+  // Router answer through `NextResponse` from `next/server`; and three shapes base cleared.
+  const M405 = `if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });`;
+  const IMPORT_NEXT = 'import { NextResponse } from "next/server";\n';
+  const ROUTE = (pre: string, imports = IMPORT_NEXT) =>
+    `${imports}import { AdminAuth } from "@/lib/auth/admin";\nimport { resetDatabase, db } from "@/lib/db";\nimport { METHOD_MSG } from "@/lib/msg";\nexport async function POST(req) {\nconst body = await req.json();\n${pre}\nif (!AdminAuth.isAdmin(req)) return NextResponse.json({}, { status: 401 });\nreturn NextResponse.json({ ok: true });\n}`;
+  const routeRow = (content: string) => classifyLeftoverAuth({ path: "app/api/admin/env/route.ts", content }).find((f) => f.taxonomy === SENSITIVE);
+  it("keeps the request and response pinned through data written onto them and through other bindings of the same name", () => {
+    for (const [label, content] of [
+      ["U1 res.statusCode after the guard", H(`${M405}\n${GUARD}\nres.statusCode = 200;\nres.end();`)],
+      ["U2 res.statusCode in the method check", H(`if (req.method !== "POST") { res.statusCode = 405; return res.end(); }\n${GUARD}\nres.json({});`)],
+      ["U4 a helper's own res", "async function load(url) { let res = await fetch(url); if (!res.ok) res = await fetch(url); return res; }\n" + H(`${M405}\n${GUARD}\nres.json({});`)],
+      ["U5 res.statusCode after a 405 end", H(`if (req.method !== "POST") return res.status(405).end();\n${GUARD}\nres.statusCode = 201;\nres.end();`)],
+      ["U6 req.user = 1 after the guard", H(`console.log(req.url);\n${GUARD}\nreq.user = 1;\nres.json({});`)],
+      ["G2 a helper's res parameter", "function fail(res) { res.statusCode = 500; res.end(); }\n" + H(`${M405}\n${GUARD}\nres.json({});`)],
+      ["G4 req.user = a call result after the guard", H(`console.log(req.method, req.url);\n${GUARD}\nreq.user = await AdminAuth.user(req);\nres.json({});`)],
+      ["G5 req.body.updatedAt", H(`const { id } = req.query;\nconst n = Number(id);\n${GUARD}\nreq.body.updatedAt = 1;\nres.json({});`)],
+      ["S2 a template answer after the guard", H(`${M405}\n${GUARD}\nres.statusCode = 200;\nres.setHeader("Content-Type", "application/json");\nres.end(JSON.stringify({ name: "x" }));`)],
+      ["V1 req.body = JSON.parse(...)", H(`const n = Number(req.query.id);\n${GUARD}\nreq.body = JSON.parse(req.body);\nres.json({ n });`)],
+      ["E1 Object.keys", H(`const keys = Object.keys(req.query);\nconst n = Number(keys.length);\n${GUARD}\nres.json({});`)],
+      ["E2 for-of over the body", H(`const out = [];\nfor (const x of req.body.ids) out.push(Number(x));\n${GUARD}\nres.json({});`)],
+      ["E3 console.error in a catch", H(`try { JSON.parse(req.body); } catch (e) { console.error(e); return res.status(400).end(); }\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(row(content), label).toBeUndefined();
+    }
+    for (const [label, content] of [
+      ["K1 req.x = an imported function", H(`req.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+      ["K2 res.cb = an imported function", H(`res.cb = resetDatabase;\nres.cb();\n${GUARD}\nres.json({});`)],
+      ["K5 res.hook = a writing arrow", H(`res.hook = ${WRITE_FN};\nres.hook(1);\n${GUARD}\nres.json({});`)],
+      ["K6 req.user = an object holding a function", H(`req.user = { wipe: resetDatabase };\nreq.user.wipe();\n${GUARD}\nres.json({});`)],
+      ["K7 res rebound", H(`res = db.user;\nres.wipe();\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(reported(content), label).toBe(true);
+    }
+  });
+
+  it("clears an App Router answer through NextResponse imported from next/server, and only from there", () => {
+    for (const [label, pre] of [
+      ["N1 literal error", `if (!body.id) return NextResponse.json({ error: "missing" }, { status: 400 });`],
+      ["N2 imported message", `if (!body.id) return NextResponse.json({ error: METHOD_MSG }, { status: 400 });`],
+      ["N11 no status", `if (!body.id) return NextResponse.json({ error: "x" });`],
+    ] as const) {
+      expect(routeRow(ROUTE(pre)), label).toBeUndefined();
+    }
+    const answer = `if (!body.id) return NextResponse.json({ error: "missing" }, { status: 400 });`;
+    for (const [label, imports] of [
+      ["N7 NextResponse from another module", 'import { NextResponse } from "@/lib/fake";\n'],
+      ["N9 another next/server export renamed NextResponse", 'import { cookies as NextResponse } from "next/server";\n'],
+      ["N8 a local NextResponse", "const NextResponse = { json: resetDatabase };\n"],
+    ] as const) {
+      expect(routeRow(ROUTE(answer, imports)), label).toBeDefined();
     }
   });
 });

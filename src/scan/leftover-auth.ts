@@ -9,6 +9,7 @@ import { resolveImport, type PathAlias } from "../detectors/app-router.js";
 import { parse, type SourceInput } from "../detectors/common.js";
 import type { PathScopedClass } from "./path-scope.js";
 import { mechanicalFinding } from "./common.js";
+import { SourceBindings } from "./source-bindings.js";
 
 interface SourceFile {
   path: string; // relative to the scanned project root
@@ -410,8 +411,8 @@ interface GuardFile {
   imports: Map<string, ImportBinding>;
   authModule: AuthModuleCheck;
   functions: Map<string, ts.FunctionLikeDeclaration>;
-  /** Names whose binding can change or leak out of its block (MR !316, 316-R2-1): never resolved to a function, never pure. */
-  unstable: Set<string>;
+  /** Whether this reference's binding can change or leak out of its block (MR !316, 316-R2-1, 316-R3-1): never resolved to a function, never pure. */
+  unstable: (reference: ts.Identifier) => boolean;
   /** Every name the module declares at top level. */
   topNames: Set<string>;
   /** Top-level `const`s bound to a literal, or to an array or object built only from literals. */
@@ -435,20 +436,27 @@ interface GuardFile {
 //
 // MR !316, 316-R2-1: a name counts only when the scan can pin its binding. Blocks, loops, catch
 // clauses and try blocks bind their own names; a local function is read in the scope that declared
-// it; and a name the file assigns anywhere (`del = …`, `({ del } = …)`, `x.y = …` for the root `x`,
-// `++`, a `for (x of …)`), or a `var` or function declared in a nested block, is never a known
-// function and never pure. Rebinding a name pure (`let page = 1; page = 2`) also reports: that is the
+// it; and a binding the file assigns anywhere (`del = …`, `({ del } = …)`, `++`, a `for (x of …)`),
+// or a `var` or function declared in a nested block, is never a known function and never pure.
+// MR !316, 316-R3-1: a binding is the compiler's, not a spelling, so a helper's own `res` leaves the
+// handler's `res` alone. A property write (`x.y = v`) unpins its root `x` only when `v` may be a
+// function: `res.statusCode = 405` or `req.body = JSON.parse(req.body)` stores data, `req.x = helper`
+// does not. Rebinding a name to a pure value (`let page = 1; page = 2`) still reports: that is the
 // accepted cost of reading names without following values.
 // MR !316, 316-R2-2: a call that only answers the caller (`res.status(405).json(x)`,
 // `NextResponse.json(x)`, `new Response(x)`) never calls its arguments, so any read is accepted there;
 // an inline function or object method handed to it is still read (JSON.stringify runs `toJSON`).
-// `res.end`, `res.write` and `res.on` take callbacks and are not answering calls. A top-level `const`
-// built only from literals, and `undefined`, `NaN` and `Infinity`, are pure; a built-in counts only
-// when the module does not declare the same name.
+// `res.end`, `res.write` and `res.on` take callbacks and are not answering calls. `console.log`,
+// `error`, `warn`, `info` and `debug` print their arguments and are read the same way. A top-level
+// `const` built only from literals, and `undefined`, `NaN` and `Infinity`, are pure; a built-in counts
+// only when the module does not declare the same name, and `NextResponse` (316-R3-2) only when it is
+// the one `next/server` exports.
 const WRITE_METHOD = /^(?:insert|update|delete|upsert|rpc|remove|destroy|create|save|exec|execute|query|publish|enqueue|add|set|write|fetch|post|put|patch)/i;
-const PURE_BUILTIN = new Set(["JSON", "Math", "Number", "String", "Boolean", "Array", "Date", "URL", "URLSearchParams", "Headers", "Response", "NextResponse", "Error", "TypeError", "Map", "Set", "console", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent", "undefined", "NaN", "Infinity"]);
+const PURE_BUILTIN = new Set(["JSON", "Math", "Number", "String", "Boolean", "Array", "Date", "URL", "URLSearchParams", "Headers", "Response", "NextResponse", "Object", "Error", "TypeError", "Map", "Set", "console", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent", "undefined", "NaN", "Infinity"]);
 // The response methods that only answer the caller: none of them calls an argument.
 const ANSWER_METHOD = new Set(["status", "json", "send", "sendStatus", "redirect", "type"]);
+// The console methods, which print their arguments and never call them.
+const CONSOLE_METHOD = new Set(["log", "error", "warn", "info", "debug"]);
 const MAX_HELPER_DEPTH = 4;
 
 // What a call may be rooted at and still be shown free of side effects (`roots`: the request, the
@@ -516,7 +524,7 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   let found: string | undefined;
   const isPureBase = (expr: ts.Expression): boolean => pureBase(file, chainBase(expr), scope);
   // The function a name calls: the function being read binds it, or the file defines it at top level.
-  const resolve = (name: string): ts.FunctionLikeDeclaration | undefined => (file.unstable.has(name) ? undefined : scope.locals.has(name) ? scope.locals.get(name) : file.functions.get(name));
+  const resolve = (id: ts.Identifier): ts.FunctionLikeDeclaration | undefined => (file.unstable(id) ? undefined : scope.locals.has(id.text) ? scope.locals.get(id.text) : file.functions.get(id.text));
   // A function's body runs when the call runs it. A function declared inside the one being read sees
   // the scope that declared it (a closure), not the caller's; a top-level function sees only its own
   // parameters. `pure` names the parameters the caller fills with pure values.
@@ -550,7 +558,7 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if (e !== arg) return safe(e);
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return body(e, () => true) === undefined;
     if (ts.isIdentifier(e)) {
-      const fn = resolve(e.text);
+      const fn = resolve(e);
       if (fn !== undefined) return body(fn, () => true) === undefined;
       return lenient || isPureBase(e);
     }
@@ -573,12 +581,14 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     }
     return lenient || isPureBase(e);
   };
-  // An answering call: an ANSWER_METHOD on the handler's response, or `NextResponse.json`/`.redirect`
-  // and `new Response(…)`/`new NextResponse(…)` while those names are the built-ins.
+  // An answering call: an ANSWER_METHOD on the handler's response, a CONSOLE_METHOD on the global
+  // console, or `NextResponse.json`/`.redirect` and `new Response(…)`/`new NextResponse(…)` while
+  // those names are the built-ins.
   const answering = (callee: ts.Expression): boolean => {
     const base = chainBase(callee);
-    if (!ts.isIdentifier(base) || file.unstable.has(base.text)) return false;
+    if (!ts.isIdentifier(base) || file.unstable(base)) return false;
     if (scope.answer.has(base.text)) return ts.isPropertyAccessExpression(callee) && ANSWER_METHOD.has(callee.name.text);
+    if (base.text === "console") return isPureBase(base) && ts.isPropertyAccessExpression(callee) && callee.expression === base && CONSOLE_METHOD.has(callee.name.text);
     if ((base.text !== "NextResponse" && base.text !== "Response") || !isPureBase(base)) return false;
     return ts.isIdentifier(callee) || (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && (callee.name.text === "json" || callee.name.text === "redirect"));
   };
@@ -588,7 +598,7 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     const argsSafe = (): boolean => args.every((a) => safeArg(a, lenient));
     if (ts.isPropertyAccessExpression(callee)) return !WRITE_METHOD.test(callee.name.text) && isPureBase(callee) && argsSafe() ? undefined : label;
     if (!ts.isIdentifier(callee)) return label;
-    const fn = resolve(callee.text);
+    const fn = resolve(callee);
     if (fn === undefined) return !scope.locals.has(callee.text) && isPureBase(callee) && argsSafe() ? undefined : label;
     // A parameter of the function is a pure value when the caller hands it a pure value.
     return body(fn, (p, i) => ts.isIdentifier(p.name) && args[i] !== undefined && isPureBase(args[i]!)) === undefined && argsSafe() ? undefined : label;
@@ -604,10 +614,15 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if (ts.isForStatement(n) || ts.isForInStatement(n) || ts.isForOfStatement(n) || ts.isCatchClause(n)) {
       const inner = childScope(scope);
       const decls = ts.isCatchClause(n) ? (n.variableDeclaration ? [n.variableDeclaration] : []) : n.initializer !== undefined && ts.isVariableDeclarationList(n.initializer) ? n.initializer.declarations : [];
+      // A for-of or for-in over a pure value yields pure values (an element or a key of it).
+      const pureLoop = (ts.isForOfStatement(n) || ts.isForInStatement(n)) && isPureBase(n.expression);
       for (const d of decls) {
         const names = new Set<string>();
         bindingNames(d.name, names);
-        for (const name of names) bindUnknown(inner, name);
+        for (const name of names) {
+          bindUnknown(inner, name);
+          if (pureLoop) inner.roots.add(name);
+        }
       }
       ts.forEachChild(n, (child) => {
         found ??= unprovenCall(file, child, inner, depth, seen);
@@ -665,11 +680,13 @@ function pureBase(file: GuardFile, base: ts.Expression, scope: Scope): boolean {
   if (isLiteral(base)) return true;
   if (!ts.isIdentifier(base)) return false;
   const name = base.text;
-  if (file.unstable.has(name)) return false;
+  if (file.unstable(base)) return false;
   if (scope.roots.has(name)) return true;
   if (scope.locals.has(name)) return false;
   if (file.constants.has(name)) return true;
-  return PURE_BUILTIN.has(name) && !file.topNames.has(name) && !file.imports.has(name);
+  if (!PURE_BUILTIN.has(name) || file.topNames.has(name)) return false;
+  const imported = file.imports.get(name);
+  return imported === undefined || (name === "NextResponse" && imported.specifier === "next/server" && imported.importedName === "NextResponse");
 }
 
 // A value built only from literals holds no function, so nothing it is handed to runs code of it.
@@ -683,46 +700,88 @@ function literalOnly(expr: ts.Expression): boolean {
   return false;
 }
 
-// The names an assignment target binds: an identifier, the root of `x.y` or `x[i]`, or every name in
-// a destructuring pattern (over-counting a key there only reports more).
-function assignedNames(target: ts.Expression, into: Set<string>): void {
+// A value that is never a function: a literal or template, a primitive an operator yields, a
+// one-argument `JSON.parse(x)` on the global JSON, or an array, object or choice built only from these.
+function dataValue(e: ts.Expression, global: (id: ts.Identifier) => boolean): boolean {
+  if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e) || ts.isAwaitExpression(e)) return dataValue(e.expression, global);
+  if (isLiteral(e) || ts.isPrefixUnaryExpression(e) || ts.isPostfixUnaryExpression(e) || ts.isTypeOfExpression(e) || ts.isVoidExpression(e) || ts.isDeleteExpression(e)) return true;
+  if (ts.isConditionalExpression(e)) return dataValue(e.whenTrue, global) && dataValue(e.whenFalse, global);
+  if (ts.isArrayLiteralExpression(e)) return e.elements.every((x) => !ts.isSpreadElement(x) && dataValue(x, global));
+  if (ts.isObjectLiteralExpression(e)) return e.properties.every((p) => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && dataValue(p.initializer, global));
+  if (ts.isBinaryExpression(e)) {
+    const op = e.operatorToken.kind;
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken) return dataValue(e.left, global) && dataValue(e.right, global);
+    if (op === ts.SyntaxKind.CommaToken || isAssignment(op)) return dataValue(e.right, global);
+    return true;
+  }
+  if (!ts.isCallExpression(e) || e.arguments.length !== 1 || !ts.isPropertyAccessExpression(e.expression) || e.expression.name.text !== "parse") return false;
+  const json = e.expression.expression;
+  return ts.isIdentifier(json) && json.text === "JSON" && global(json);
+}
+
+// The references an assignment target rebinds: an identifier, every name in a destructuring pattern
+// (over-counting a key there only reports more), and the root of `x.y` or `x[i]` when the value
+// written may be a function (`mayStoreFunction`).
+function assignedNames(target: ts.Expression, mayStoreFunction: boolean, into: ts.Identifier[]): void {
   const e = ts.isParenthesizedExpression(target) || ts.isNonNullExpression(target) || ts.isAsExpression(target) ? target.expression : target;
-  if (e !== target) return assignedNames(e, into);
-  if (ts.isIdentifier(e)) into.add(e.text);
+  if (e !== target) return assignedNames(e, mayStoreFunction, into);
+  if (ts.isIdentifier(e)) into.push(e);
   else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
     const root = chainBase(e);
-    if (ts.isIdentifier(root)) into.add(root.text);
+    if (ts.isIdentifier(root) && mayStoreFunction) into.push(root);
   } else {
     const visit = (n: ts.Node): void => {
-      if (ts.isIdentifier(n)) into.add(n.text);
+      if (ts.isIdentifier(n)) into.push(n);
       else ts.forEachChild(n, visit);
     };
     visit(e);
   }
 }
 
+// The assignments that store their right-hand value; the others (`+=`, `|=`, …) store a primitive.
+const STORING_ASSIGNMENT = new Set([ts.SyntaxKind.EqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken]);
 const isFunctionBody = (node: ts.Node): boolean => ts.isBlock(node) && ts.isFunctionLike(node.parent);
 const isAssignment = (kind: ts.SyntaxKind): boolean => kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
 
-// MR !316, 316-R2-1: the names the statement-by-statement scope does not pin to one binding, file-wide
-// (module level, closures and nested functions alike, with no flow analysis): every assignment
-// target, `++`/`--` operand and `for (x of …)` / `for (x in …)` target, and every `var` or function
-// declared below a function body's or the module's own statement list, where it leaks out of its block.
-function unstableNames(sf: ts.SourceFile): Set<string> {
-  const out = new Set<string>();
+// MR !316, 316-R2-1: the bindings the statement-by-statement scope does not pin, file-wide (module
+// level, closures and nested functions alike, with no flow analysis): every assignment target,
+// `++`/`--` operand and `for (x of …)` / `for (x in …)` target, and every `var` or function declared
+// below a function body's or the module's own statement list, where it leaks out of its block.
+// MR !316, 316-R3-1: each is keyed by the compiler's symbol for it (src/scan/source-bindings.ts, this
+// file alone), so a helper's own `res` leaves the handler's `res` pinned; a name the source does not
+// declare (a global) is keyed by its spelling.
+function unstableNames(sf: ts.SourceFile): (reference: ts.Identifier) => boolean {
+  const bindings = new SourceBindings(sf);
+  const global = (id: ts.Identifier): boolean => bindings.symbol(id) === undefined;
+  const ids: ts.Identifier[] = [];
   const visit = (n: ts.Node): void => {
-    if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind)) assignedNames(n.left, out);
-    else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) assignedNames(n.operand, out);
-    else if ((ts.isForInStatement(n) || ts.isForOfStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) assignedNames(n.initializer, out);
+    if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind)) assignedNames(n.left, STORING_ASSIGNMENT.has(n.operatorToken.kind) && !dataValue(n.right, global), ids);
+    else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) assignedNames(n.operand, false, ids);
+    else if ((ts.isForInStatement(n) || ts.isForOfStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) assignedNames(n.initializer, true, ids);
     else if (ts.isVariableDeclarationList(n) && (n.flags & ts.NodeFlags.BlockScoped) === 0) {
       const owner = n.parent.parent;
       const top = ts.isVariableStatement(n.parent) && (ts.isSourceFile(owner) || isFunctionBody(owner));
-      if (!top) for (const d of n.declarations) bindingNames(d.name, out);
-    } else if (ts.isFunctionDeclaration(n) && n.name && !ts.isSourceFile(n.parent) && !isFunctionBody(n.parent)) out.add(n.name.text);
+      if (!top) for (const d of n.declarations) bindingIds(d.name, ids);
+    } else if (ts.isFunctionDeclaration(n) && n.name && !ts.isSourceFile(n.parent) && !isFunctionBody(n.parent)) ids.push(n.name);
     ts.forEachChild(n, visit);
   };
   visit(sf);
-  return out;
+  const symbols = new Set<ts.Symbol>();
+  const spellings = new Set<string>();
+  for (const id of ids) {
+    const symbol = bindings.symbol(id);
+    if (symbol === undefined) spellings.add(id.text);
+    else symbols.add(symbol);
+  }
+  return (reference) => {
+    const symbol = bindings.symbol(reference);
+    return symbol === undefined ? spellings.has(reference.text) : symbols.has(symbol);
+  };
+}
+
+function bindingIds(name: ts.BindingName, into: ts.Identifier[]): void {
+  if (ts.isIdentifier(name)) into.push(name);
+  else for (const el of name.elements) if (ts.isBindingElement(el)) bindingIds(el.name, into);
 }
 
 function topLevelNames(sf: ts.SourceFile): { topNames: Set<string>; constants: Set<string> } {
