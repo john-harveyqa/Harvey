@@ -354,9 +354,9 @@ export async function ${name}(req: Request, session: Session, id: string, t: str
       expect(divergedCloneFindings([file(read("readA", callA) + read("readB", callB))])).toHaveLength(1);
     });
 
-    // GitLab #1806: carriesScope is a name test, so a scope the vocabularies cannot name read as
-    // payload. A literal that is the other copy's literal minus members stays compared whatever the
-    // lost member is called. Each row is one MR !192 verifier probe.
+    // GitLab #1806: carriesScope is a name test, so a scope the vocabularies have no name for read
+    // as payload. A literal that is the other copy's literal minus members stays compared whatever
+    // the lost member is called. Each row is one MR !192 verifier probe.
     const sb = (method: string, payload: string): string => `supabase.from("invoices").${method}(${payload})`;
     const diverged = (source: string): string[] => divergedCloneFindings([file(source)]).map((f) => f.taxonomy);
     it.each([

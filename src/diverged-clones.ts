@@ -592,7 +592,7 @@ function literalMembers(fn: FnTokens, shape: CallShape, open: number, rename: (n
 // against `upsert({ id, total })`. GitLab #1444 reads a differing literal as "a different function
 // takes different inputs", and a literal that only lost members is no evidence of that: the smaller
 // call supplies nothing the larger one lacks. What was removed is an unknown, and it stays compared
-// whatever it is called, because the name is exactly what carriesScope cannot be trusted to know:
+// whatever it is called, because the name is exactly what carriesScope's vocabularies may not hold:
 // `orgRef`, `workspaceSlug`, `accountUuid`, a `...scope` spread and a codebase's own tenant key
 // (inbox-zero's `emailAccountId`) all read as payload to it. Names the two copies rename
 // consistently outside the substituted calls are followed, so `insert({ ...invoice, orgRef })`
