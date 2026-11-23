@@ -130,8 +130,8 @@ function sourceFingerprint(path: string, text: string, parsed?: { source: ts.Sou
   if (fingerprint === undefined) {
     // The printer keeps a literal's source spelling ('a' vs "a", 0x10 vs 16) only for a node with a
     // parent pointer, and parsedSource's program.getTypeChecker() call is what binds those pointers.
-    // Parse without it and the printer normalises literals: 306 of 395 entry anchors would move
-    // (GitLab #1899), so keep the checker call or set parent nodes some other way.
+    // Parse without it and the printer normalises literals, so a large share of the policy's anchors go
+    // stale at once (GitLab #1899); keep the checker call or set parent nodes some other way.
     const { source, syntaxErrors } = parsed ?? parsedSource(path, text);
     fingerprint =syntaxErrors.length > 0 ? sha256(text) : sha256(ts.createPrinter({ removeComments: true }).printFile(source));
     fingerprints.set(key, fingerprint);
