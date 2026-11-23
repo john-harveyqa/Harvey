@@ -69,4 +69,5 @@ console.log(JSON.stringify({
   verdict: failures.length === 0 ? "pure re-stamp" : "NOT a pure re-stamp",
   rows,
 }, null, 2));
-process.exit(failures.length === 0 ? 0 : 1);
+// exitCode, not process.exit(): exiting at once cuts a piped stdout at the pipe buffer (64 KB, GitLab #1899).
+process.exitCode = failures.length === 0 ? 0 : 1;

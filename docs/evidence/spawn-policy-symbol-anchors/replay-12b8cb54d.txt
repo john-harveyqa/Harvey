@@ -1,0 +1,238 @@
+v2s avoided 38cdedf39 src/cli/mutation-scan.ts#runSuite:spawnSync:996fba3cfd60c260:1
+v2s avoided 38cdedf39 src/cli/osv-fixture-drift.ts#osvVersion:execFileSync:e5b0cf36ea56160d:1
+v2s avoided 38cdedf39 src/cli/osv-fixture-drift.ts#runOsvScanner:execFileSync:0ad877a260502eff:1
+v2s avoided 38cdedf39 src/cli/validate-reasons.ts#runFalsifier:spawnSync:4cf5e954cf882170:1
+v2s avoided 38cdedf39 src/cli/validate-reasons.ts#commitsSince:spawnSync:352ba96483abef4e:1
+v2s avoided 38cdedf39 src/cli/validate-reasons.ts#blameLine:spawnSync:579ea7f57d25abf7:1
+v2s avoided 38cdedf39 src/corpus-scanner-runner.ts#waitForScannerChild.<callback:Promise:0>:spawn:17d31bb39a35ed4c:1
+v2s avoided 38cdedf39 src/corpus-package-manager.ts#observePackageManager.<callback:Promise:0>:execFile:75ccf88cf1ad994a:1
+v2s avoided 38cdedf39 src/probe-exec.ts#executeChild.<callback:Promise:0>:spawn:8773585046f3b99a:1
+v2s avoided 45187a1fa src/scan/scan-scope.ts#isGitWorkTree:execFileSync:46acaaad1c542a89:1
+v2s avoided 45187a1fa src/scan/scan-scope.ts#trackedFiles:execFileSync:b92f746cdaa4e81a:1
+v2s avoided 45187a1fa src/cli/verified-source-policy.ts#trackedFiles.git:execFileSync:81bb250449665d13:1
+v2s avoided e0fc893bf src/scan/corpus-clone.ts#cloneAtPin.git:execFileSync:4497a9d7821d8481:1
+v2s avoided e0fc893bf src/scan/corpus-clone.ts#cloneAtPin:execFileSync:30a9989a552e21d8:1
+v2s avoided e0fc893bf src/scan/corpus-clone.ts#cloneAtPinCached:execFileSync:aaab5b016ad1ab88:1
+v2s avoided e0fc893bf src/scan/corpus-clone.ts#isFreshClone:execFileSync:e8e64be297b9e00f:1
+v2s avoided e0fc893bf src/scan/corpus-clone.ts#isFreshClone:execFileSync:c5accb4c71d5686a:1
+v2s avoided d434457bf src/cli/fixture-drift.ts#jscpdDrift.rerun:execFileSync:0af7bab46531c925:1
+v2s avoided d434457bf src/scan/duplication.ts#runJscpd:execFileSync:64941304bc38a889:1
+v2s avoided ec63a70bd src/cli/fixture-drift.ts#vitalsDrift:execFileSync:fa7af69c5a2487f3:1
+v2s avoided ec63a70bd src/cli/hotspot-scan.ts#loadReport:execFileSync:8eb057025aacbfc5:1
+v2s avoided ec63a70bd src/cli/hotspot-scan.ts#loadReport:execFileSync:8eb057025aacbfc5:2
+v2s avoided ec63a70bd src/cli/mutation-scan.ts#runSuite:spawnSync:996fba3cfd60c260:1
+v2s avoided 454cabcf5 src/cli/validate-reasons.ts#runFalsifier:spawnSync:4cf5e954cf882170:1
+v2s avoided 454cabcf5 src/cli/validate-reasons.ts#commitsSince:spawnSync:352ba96483abef4e:1
+v2s avoided 454cabcf5 src/cli/validate-reasons.ts#blameLine:spawnSync:579ea7f57d25abf7:1
+v2s avoided 454cabcf5 src/cli/validate-reasons.ts#blameLine:spawnSync:8694eb6100c60b6c:1
+v2s avoided 454cabcf5 src/cli/validate-reasons.ts#branchCommits:spawnSync:bd15eee7ee002f9a:1
+v2s avoided 454cabcf5 src/cli/validate-reasons.ts#branchCommits:spawnSync:6b26e33e93c6f777:1
+v2s avoided 454cabcf5 src/cli/validate-reasons.ts#ghOutput:spawnSync:c1ab2a2919f6b324:1
+v2s avoided 2f91a323b src/cli/corpus-drift.ts#runMutationScan:execFileSync:aa9532169b61c609:1
+v2s avoided 2f91a323b src/cli/corpus-m8.ts#<module>:spawn:94652c664c73c50f:1
+v2s avoided 2f91a323b src/cli/genai-admission-census.ts#<module>:execFileSync:4ad9f0c1f693d603:1
+v2s avoided 2f91a323b src/cli/genai-admission-census.ts#<module>:execFileSync:cf066ae67003cb78:1
+v2s avoided 2f91a323b src/cli/genai-admission-census.ts#<module>:execFileSync:ecf3db4f0de24372:1
+v2s avoided 2f91a323b src/cli/genai-admission-census.ts#<module>:execFileSync:b08e30b876ac5323:1
+v2s avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:4ad9f0c1f693d603:1
+v2s avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:f19d64d3f3895fe2:1
+v2s avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:8a9c8db3f1416e9b:1
+v2s avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:7de0c24886aa7185:1
+v2s avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:dd87ae8bf5888c1d:1
+v2s avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:b7f81f2ec77d60f9:1
+v2s avoided 2f91a323b src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget:execFileSync:894519fa5e602d94:1
+v2s avoided 2f91a323b src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget:execFileSync:4bc59e419065ce28:1
+v2s avoided 2f91a323b src/scan/corpus-clone.ts#cloneAtPin.git:execFileSync:4497a9d7821d8481:1
+v2s avoided 2f91a323b src/scan/corpus-clone.ts#cloneAtPin:execFileSync:30a9989a552e21d8:1
+v2s avoided 2f91a323b src/scan/corpus-clone.ts#cloneAtPinCached:execFileSync:aaab5b016ad1ab88:1
+v2s avoided 2f91a323b src/scan/corpus-clone.ts#isFreshClone:execFileSync:e8e64be297b9e00f:1
+v2s avoided 2f91a323b src/scan/corpus-clone.ts#isFreshClone:execFileSync:c5accb4c71d5686a:1
+v2s avoided 2f91a323b src/corpus-package-manager.ts#observePackageManager.<callback:Promise:0>:execFile:75ccf88cf1ad994a:1
+v2s avoided 12b8cb54d src/cli/fixture-drift.ts#jscpdDrift.rerun:execFileSync:0af7bab46531c925:1
+v2s avoided 12b8cb54d src/scan/duplication.ts#runJscpd:execFileSync:64941304bc38a889:1
+v2sg avoided 38cdedf39 src/cli/mutation-scan.ts#runSuite:spawnSync:996fba3cfd60c260:1
+v2sg avoided 38cdedf39 src/cli/osv-fixture-drift.ts#osvVersion:execFileSync:e5b0cf36ea56160d:1
+v2sg avoided 38cdedf39 src/cli/osv-fixture-drift.ts#runOsvScanner:execFileSync:0ad877a260502eff:1
+v2sg avoided 38cdedf39 src/cli/validate-reasons.ts#runFalsifier:spawnSync:4cf5e954cf882170:1
+v2sg avoided 38cdedf39 src/cli/validate-reasons.ts#commitsSince:spawnSync:352ba96483abef4e:1
+v2sg avoided 38cdedf39 src/cli/validate-reasons.ts#blameLine:spawnSync:579ea7f57d25abf7:1
+v2sg avoided 38cdedf39 src/corpus-scanner-runner.ts#waitForScannerChild.<callback:Promise:0>:spawn:17d31bb39a35ed4c:1
+v2sg avoided 38cdedf39 src/corpus-package-manager.ts#observePackageManager.<callback:Promise:0>:execFile:75ccf88cf1ad994a:1
+v2sg avoided 38cdedf39 src/probe-exec.ts#executeChild.<callback:Promise:0>:spawn:8773585046f3b99a:1
+v2sg avoided 45187a1fa src/scan/scan-scope.ts#isGitWorkTree:execFileSync:46acaaad1c542a89:1
+v2sg avoided 45187a1fa src/scan/scan-scope.ts#trackedFiles:execFileSync:b92f746cdaa4e81a:1
+v2sg avoided 45187a1fa src/cli/verified-source-policy.ts#trackedFiles.git:execFileSync:81bb250449665d13:1
+v2sg avoided e0fc893bf src/scan/corpus-clone.ts#cloneAtPin.git:execFileSync:4497a9d7821d8481:1
+v2sg avoided e0fc893bf src/scan/corpus-clone.ts#cloneAtPin:execFileSync:30a9989a552e21d8:1
+v2sg avoided e0fc893bf src/scan/corpus-clone.ts#cloneAtPinCached:execFileSync:aaab5b016ad1ab88:1
+v2sg avoided e0fc893bf src/scan/corpus-clone.ts#isFreshClone:execFileSync:e8e64be297b9e00f:1
+v2sg avoided e0fc893bf src/scan/corpus-clone.ts#isFreshClone:execFileSync:c5accb4c71d5686a:1
+v2sg avoided d434457bf src/cli/fixture-drift.ts#jscpdDrift.rerun:execFileSync:0af7bab46531c925:1
+v2sg avoided d434457bf src/scan/duplication.ts#runJscpd:execFileSync:64941304bc38a889:1
+v2sg avoided ec63a70bd src/cli/fixture-drift.ts#vitalsDrift:execFileSync:fa7af69c5a2487f3:1
+v2sg avoided ec63a70bd src/cli/hotspot-scan.ts#loadReport:execFileSync:8eb057025aacbfc5:1
+v2sg avoided ec63a70bd src/cli/hotspot-scan.ts#loadReport:execFileSync:8eb057025aacbfc5:2
+v2sg avoided ec63a70bd src/cli/mutation-scan.ts#runSuite:spawnSync:996fba3cfd60c260:1
+v2sg avoided 454cabcf5 src/cli/validate-reasons.ts#runFalsifier:spawnSync:4cf5e954cf882170:1
+v2sg avoided 454cabcf5 src/cli/validate-reasons.ts#commitsSince:spawnSync:352ba96483abef4e:1
+v2sg avoided 454cabcf5 src/cli/validate-reasons.ts#blameLine:spawnSync:579ea7f57d25abf7:1
+v2sg avoided 454cabcf5 src/cli/validate-reasons.ts#blameLine:spawnSync:8694eb6100c60b6c:1
+v2sg avoided 454cabcf5 src/cli/validate-reasons.ts#branchCommits:spawnSync:bd15eee7ee002f9a:1
+v2sg avoided 454cabcf5 src/cli/validate-reasons.ts#branchCommits:spawnSync:6b26e33e93c6f777:1
+v2sg avoided 454cabcf5 src/cli/validate-reasons.ts#ghOutput:spawnSync:c1ab2a2919f6b324:1
+v2sg avoided 2f91a323b src/cli/corpus-drift.ts#runMutationScan:execFileSync:aa9532169b61c609:1
+v2sg avoided 2f91a323b src/cli/corpus-m8.ts#<module>:spawn:94652c664c73c50f:1
+v2sg avoided 2f91a323b src/cli/genai-admission-census.ts#<module>:execFileSync:4ad9f0c1f693d603:1
+v2sg avoided 2f91a323b src/cli/genai-admission-census.ts#<module>:execFileSync:cf066ae67003cb78:1
+v2sg avoided 2f91a323b src/cli/genai-admission-census.ts#<module>:execFileSync:ecf3db4f0de24372:1
+v2sg avoided 2f91a323b src/cli/genai-admission-census.ts#<module>:execFileSync:b08e30b876ac5323:1
+v2sg avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:4ad9f0c1f693d603:1
+v2sg avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:f19d64d3f3895fe2:1
+v2sg avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:8a9c8db3f1416e9b:1
+v2sg avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:7de0c24886aa7185:1
+v2sg avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:dd87ae8bf5888c1d:1
+v2sg avoided 2f91a323b src/cli/genai-admission-census.ts#tallyFor:execFileSync:b7f81f2ec77d60f9:1
+v2sg avoided 2f91a323b src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget:execFileSync:894519fa5e602d94:1
+v2sg avoided 2f91a323b src/corpus-mechanical-readiness.ts#prepareCurrentMechanicalTarget:execFileSync:4bc59e419065ce28:1
+v2sg avoided 2f91a323b src/scan/corpus-clone.ts#cloneAtPin.git:execFileSync:4497a9d7821d8481:1
+v2sg avoided 2f91a323b src/scan/corpus-clone.ts#cloneAtPin:execFileSync:30a9989a552e21d8:1
+v2sg avoided 2f91a323b src/scan/corpus-clone.ts#cloneAtPinCached:execFileSync:aaab5b016ad1ab88:1
+v2sg avoided 2f91a323b src/scan/corpus-clone.ts#isFreshClone:execFileSync:e8e64be297b9e00f:1
+v2sg avoided 2f91a323b src/scan/corpus-clone.ts#isFreshClone:execFileSync:c5accb4c71d5686a:1
+v2sg avoided 2f91a323b src/corpus-package-manager.ts#observePackageManager.<callback:Promise:0>:execFile:75ccf88cf1ad994a:1
+v2sg avoided 12b8cb54d src/cli/fixture-drift.ts#jscpdDrift.rerun:execFileSync:0af7bab46531c925:1
+v2sg avoided 12b8cb54d src/scan/duplication.ts#runJscpd:execFileSync:64941304bc38a889:1
+needed-input 945f8dcff802aa7876663a55e8afbb3cf6292010 src/guard-mutation-bundle.ts
+needed-input 0e26ffed9a8f215fbfe196e843fb45e6370d01e7 src/cli/dynamic-validate.ts
+needed-input 9f99b045d63dccbc574b7ae941d1ec3fcb206de9 src/cli/environment-dependency-census.ts
+needed-input ebaa47f9e6fd1916e088363ce6f7293231a5b08b src/scan/supabase.ts
+needed-input 3f6b4007a76f4d71b2a7637f9e0599b6ba831364 src/audit-runners.ts
+needed-input bf7fdb70413f38f948797c6a01ae5ba5dce998ee src/cli/args.ts
+needed-input a6f7041bb3626a2f87a456162f7659696c19a93b src/corpus-dependency-preparation.ts
+needed-input 5f507cb4d348b81c8ee18d22303f92a3d83d6991 src/journey-run-admission.ts
+needed-input 5f507cb4d348b81c8ee18d22303f92a3d83d6991 src/journey-run-plan.ts
+needed-input 5f507cb4d348b81c8ee18d22303f92a3d83d6991 src/journey-run-registry.ts
+needed-input 38cdedf39ab7ac9e2c773a88fdf0fd6b0b0c8f84 src/corpus-mechanical-readiness.ts
+needed-input 3405346a5bbfc77ea75942d8e750a575848feeb4 src/corpus-mechanical-readiness.ts
+needed-input 3405346a5bbfc77ea75942d8e750a575848feeb4 src/cli/corpus-drift.ts
+needed-input 3405346a5bbfc77ea75942d8e750a575848feeb4 src/cli/replay-current-mechanical.ts
+needed-input b6ab0e74282e869a4ad4d5714bafc41a48074e59 src/audit-runners.ts
+needed-input b6ab0e74282e869a4ad4d5714bafc41a48074e59 src/pentest/prisma-standup.ts
+needed-input b6ab0e74282e869a4ad4d5714bafc41a48074e59 src/cli/dynamic-validate.ts
+needed-input 4850b32844bc4263c68abf5ead1889c7b132013f src/cli/environment-dependency-census.ts
+needed-input a1bfba49134f0f4ef955b2657b877d34e199935b src/cli/path-scope-census.ts
+needed-input 1aa4b181a8842e627680ba82f8a488e9dd236ea4 src/acceptance-conservation.ts
+needed-input 876430c0ad873e3e7d58d546d05f0275387e1877 src/secret-redact.ts
+needed-input 7220bdfa477f71022d75f8e047df89c6254f2279 src/mutation-scan.ts
+needed-input 7220bdfa477f71022d75f8e047df89c6254f2279 src/audit-runners.ts
+needed-input 7220bdfa477f71022d75f8e047df89c6254f2279 src/mutation-workspace.ts
+needed-input 6c7ab25f939a0af05777a474a17df864ae1fa130 src/scan/supabase.ts
+needed-input 6c7ab25f939a0af05777a474a17df864ae1fa130 src/cli/scan.ts
+needed-input 2abf1ab28e97fc7f63dfe359bc651e0d1d87d391 src/cli/args.ts
+needed-input 2abf1ab28e97fc7f63dfe359bc651e0d1d87d391 src/cli/dynamic-validate.ts
+needed-input fe42879f29e4f4733267c566cbd888311f42458d src/audit-runners.ts
+needed-input fe42879f29e4f4733267c566cbd888311f42458d src/scan/scan-scope.ts
+needed-input fe42879f29e4f4733267c566cbd888311f42458d src/cli/run-audit.ts
+needed-input d434457bf6ac46d8c3926ce9aadea767cf38106f src/scan/external-corpus.ts
+needed-input d434457bf6ac46d8c3926ce9aadea767cf38106f src/quality-scan.ts
+needed-input 46dfabfec177b9b594208add54d484da9284ccca src/cli/quick-scan-test-support.ts
+needed-input ec63a70bd9c8d52df4cf151b0d2058b589220ce6 src/fs-walk.ts
+needed-input e05f3ca864a9acbc2eb16119c682dd0f0a7e2c52 src/audit-runners.ts
+needed-input e05f3ca864a9acbc2eb16119c682dd0f0a7e2c52 src/pentest/prisma-standup.ts
+needed-input 454cabcf52c8661e23b9e58abbb5c952844abe73 src/journey-run-registry.ts
+needed-input e67603832d0fd96639917d889d5272cf0374b75b src/cli/corpus-drift.ts
+needed-input 989f06fe04d4f59cb75941db0d0e82b5406858bf src/audit-runners.ts
+needed-input 989f06fe04d4f59cb75941db0d0e82b5406858bf src/corpus-scanner-identity.ts
+needed-input 989f06fe04d4f59cb75941db0d0e82b5406858bf src/cli/validate-conservation.ts
+needed-input c783e0fec4c8adca5675c88011b18c655f45848a src/fix/detector-rerun.ts
+needed-input ea83789d9ad876bdcbe4695bde882c8c49b4e064 src/audit-runners.ts
+needed-input ea83789d9ad876bdcbe4695bde882c8c49b4e064 src/secret-redact.ts
+needed-input ea83789d9ad876bdcbe4695bde882c8c49b4e064 src/cli/run-audit.ts
+needed-input ea83789d9ad876bdcbe4695bde882c8c49b4e064 src/cli/validate-conservation.ts
+needed-input 2f91a323b95503cd2995bb09ba2e1ea9f44db202 src/cli/run-audit.ts
+needed-input 64b49f9f7a75817998852a6ca263bff26baeea80 src/corpus-dependency-preparation.ts
+needed-input cb6f957672f5d69d837dcd8c0a463d18d5ce6583 src/journey-run-registry.ts
+needed-input 78094ce76f29909c61d6491035021a8919d17603 src/cli/args.ts
+needed-input 78094ce76f29909c61d6491035021a8919d17603 src/cli/corpus-drift.ts
+needed-input 2e48e1cb5ecac5c9481e02831cc85cf2052f05d7 src/scan/external-corpus.ts
+needed-input 2e48e1cb5ecac5c9481e02831cc85cf2052f05d7 src/scan/handrolled-frequency.ts
+needed-input 8959026f5c003058096e231e250fe82d77f6e347 src/scan/external-corpus.ts
+needed-input 8959026f5c003058096e231e250fe82d77f6e347 src/scan/handrolled-frequency.ts
+needed-input 12b8cb54da789f52f896734476df1710ef96b64b src/scan/external-corpus.ts
+needed-input 12b8cb54da789f52f896734476df1710ef96b64b src/quality-scan.ts
+needed-input 12b8cb54da789f52f896734476df1710ef96b64b src/audit-runners.ts
+needed-input 12b8cb54da789f52f896734476df1710ef96b64b src/cli/quality-scan.ts
+input src/scan/external-corpus.ts moved=80 narrowable=4 stillMovedWhenNarrowed=4
+input src/cli/corpus-drift.ts moved=30 narrowable=0 stillMovedWhenNarrowed=0
+input src/scan/handrolled-frequency.ts moved=20 narrowable=8 stillMovedWhenNarrowed=8
+input src/audit-runners.ts moved=16 narrowable=0 stillMovedWhenNarrowed=0
+input src/cli/dynamic-validate.ts moved=15 narrowable=0 stillMovedWhenNarrowed=0
+input src/cli/args.ts moved=12 narrowable=6 stillMovedWhenNarrowed=6
+input src/corpus-mechanical-readiness.ts moved=12 narrowable=0 stillMovedWhenNarrowed=0
+input src/fs-walk.ts moved=9 narrowable=4 stillMovedWhenNarrowed=0
+input src/cli/replay-current-mechanical.ts moved=7 narrowable=0 stillMovedWhenNarrowed=0
+input src/cli/path-scope-census.ts moved=5 narrowable=0 stillMovedWhenNarrowed=0
+input src/corpus-dependency-preparation.ts moved=4 narrowable=0 stillMovedWhenNarrowed=0
+input src/pentest/prisma-standup.ts moved=4 narrowable=0 stillMovedWhenNarrowed=0
+input src/quality-scan.ts moved=4 narrowable=4 stillMovedWhenNarrowed=0
+input src/journey-run-registry.ts moved=3 narrowable=0 stillMovedWhenNarrowed=0
+input src/mutation-scan.ts moved=3 narrowable=1 stillMovedWhenNarrowed=1
+input src/cli/run-audit.ts moved=3 narrowable=0 stillMovedWhenNarrowed=0
+input src/cli/environment-dependency-census.ts moved=2 narrowable=0 stillMovedWhenNarrowed=0
+input src/scan/supabase.ts moved=2 narrowable=0 stillMovedWhenNarrowed=0
+input src/secret-redact.ts moved=2 narrowable=0 stillMovedWhenNarrowed=0
+input src/scan/scan-scope.ts moved=2 narrowable=0 stillMovedWhenNarrowed=0
+input src/cli/validate-conservation.ts moved=2 narrowable=0 stillMovedWhenNarrowed=0
+input src/guard-mutation-bundle.ts moved=1 narrowable=0 stillMovedWhenNarrowed=0
+input src/journey-run-admission.ts moved=1 narrowable=0 stillMovedWhenNarrowed=0
+input src/journey-run-plan.ts moved=1 narrowable=0 stillMovedWhenNarrowed=0
+input src/acceptance-conservation.ts moved=1 narrowable=0 stillMovedWhenNarrowed=0
+input src/mutation-workspace.ts moved=1 narrowable=1 stillMovedWhenNarrowed=1
+input src/cli/scan.ts moved=1 narrowable=0 stillMovedWhenNarrowed=0
+input src/cli/quick-scan-test-support.ts moved=1 narrowable=0 stillMovedWhenNarrowed=0
+input src/corpus-scanner-identity.ts moved=1 narrowable=0 stillMovedWhenNarrowed=0
+input src/fix/detector-rerun.ts moved=1 narrowable=0 stillMovedWhenNarrowed=0
+input src/cli/quality-scan.ts moved=1 narrowable=0 stillMovedWhenNarrowed=0
+{
+  "anchor": "12b8cb54da789f52f896734476df1710ef96b64b",
+  "commits": 120,
+  "policyCommits": 65,
+  "pureRestampRows": 390,
+  "needed": {
+    "v2": 346,
+    "v2s": 338,
+    "v2sg": 338,
+    "v2p": 306
+  },
+  "inputAnchorsMovedInNeededV2": 247,
+  "movedInputAnchorsNarrowable": 28,
+  "movedInputAnchorsStillMovedWhenNarrowed": 20,
+  "inputAnchorsNarrowedUnchanged": 8,
+  "avoidedBeyondV2": {
+    "v2s": 8,
+    "v2sg": 8,
+    "v2p": 40
+  },
+  "avoidedRowsWithAMiss": {
+    "v2s": 0,
+    "v2sg": 0
+  },
+  "conflicts": {
+    "v2": {
+      "issueMethod": 147,
+      "concurrent": 54
+    },
+    "v2s": {
+      "issueMethod": 147,
+      "concurrent": 53
+    },
+    "v2sg": {
+      "issueMethod": 147,
+      "concurrent": 53
+    },
+    "v2p": {
+      "issueMethod": 146,
+      "concurrent": 50
+    }
+  }
+}
