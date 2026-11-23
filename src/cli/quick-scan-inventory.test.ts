@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -632,4 +632,27 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(readFileSync(sarifOut, "utf8")).toContain(disclosure);
     expect(readFileSync(sarifOut, "utf8")).toContain("DEP-OSV-00");
   }, INVALID_MANIFEST_SCAN_MS + 30_000);
+
+  // GitLab #1800: one unreadable tracked file aborted the scope copy with EACCES and the whole scan with it.
+  // A process that can read mode-000 files (root) cannot reproduce it; CI runs as `node`.
+  it.skipIf(process.getuid?.() === 0)("completes the real quick-scan over a mode-000 tracked file and carries M1-UNREAD-00 in the raw findings", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-unreadable-"));
+    dirs.push(repo);
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, "db"), { recursive: true });
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "x", version: "1.0.0" }));
+    writeFileSync(join(repo, "src", "main.ts"), "export const main = 1;\n");
+    writeFileSync(join(repo, "db", "schema.sql"), "create table t (id int);\n");
+    const gitIn = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
+    gitIn("init", "-q");
+    gitIn("add", ".");
+    gitIn("commit", "-qm", "fixture");
+    chmodSync(join(repo, "db", "schema.sql"), 0);
+    const jsonOut = join(repo, "quick.json");
+    const findingsOut = join(repo, "raw.json");
+    await run([CLI, "--dir", repo, "--json", "--out", jsonOut, "--findings-out", findingsOut]);
+    const raw = JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[];
+    expect(raw.find((finding) => finding.id === "M1-UNREAD-00")?.evidence).toContain("db/schema.sql");
+    expect(raw.length).toBeGreaterThan(1);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });

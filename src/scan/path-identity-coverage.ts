@@ -76,3 +76,29 @@ export function checkUnassessedAliases(aliases: readonly ContextAlias[]): Findin
     mechanical: true,
   }];
 }
+
+// GitLab #1800 — the unreadable half. One file the process may not read (mode 000, or under a directory it may not
+// search) used to abort the scope copy with EACCES and take quick-scan, hotspot-scan and detect-static with it. The
+// copy now skips such a path and reports it (src/scan/scan-scope.ts), and this names it so the gap reaches the client.
+export function checkUnreadablePaths(paths: readonly string[]): Finding[] {
+  if (paths.length === 0) return [];
+  const listed = [...paths].sort().slice(0, SHOWN).map(encodedTargetPath).join("; ");
+  const more = paths.length > SHOWN ? `; and ${paths.length - SHOWN} more` : "";
+  return [{
+    id: "M1-UNREAD-00",
+    title: `${paths.length} file${paths.length === 1 ? "" : "s"} or director${paths.length === 1 ? "y" : "ies"} the audit was not permitted to read not assessed`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — file or directory the audit could not read not assessed",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Harvey scans a scratch copy of the target. The operating system refused it read access to these paths, so they were left out of the copy: ${listed}${more}.`,
+    impact: "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. Every other file in the target was scanned and its findings are delivered.",
+    fix: "Grant the audit read access to these paths (for example `chmod u+r`), then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  }];
+}

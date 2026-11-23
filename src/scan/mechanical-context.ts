@@ -221,6 +221,8 @@ export class MechanicalScanContext {
   readonly unadmittedPaths: readonly string[];
   /** Links the scan scope could not copy (outside the target, or a directory loop), named by M1-ALIAS-00 (#1829). */
   readonly unassessedAliases: readonly ContextAlias[];
+  /** Paths the scan scope could not read and so did not copy, named by M1-UNREAD-00 (#1800). */
+  readonly unreadablePaths: readonly string[];
   readonly pathAliases: ReturnType<typeof collectPathAliases>;
 
   readonly #metrics: MutableMetrics;
@@ -238,7 +240,7 @@ export class MechanicalScanContext {
   readonly #producerScopes: string[] = [];
   #disposed = false;
 
-  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[] } = {}) {
+  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[] } = {}) {
     const started = performance.now();
     const present = readRecursiveSafe(root);
     // Admission enforces the same identity contract phase evidence validates (GitLab #1373). A
@@ -250,6 +252,7 @@ export class MechanicalScanContext {
     this.#admittedPaths = new Set(paths);
     this.unadmittedPaths = Object.freeze(present.filter((path) => targetPathIdentityProblem(path) && statSafe(join(root, path))?.isFile()));
     this.unassessedAliases = Object.freeze([...(options.unassessedAliases ?? []), ...refused].map((alias) => Object.freeze({ ...alias })));
+    this.unreadablePaths = Object.freeze([...(options.unreadablePaths ?? [])]);
     const inventory: SourceInput[] = [];
     const identityInputs: SourceInput[] = [];
     const unreadClassBearing: string[] = [];

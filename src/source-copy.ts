@@ -20,6 +20,8 @@ export function copyFilteredSourceTree(
   destination: string,
   include: (relativePath: string) => boolean,
   tracked?: readonly string[],
+  /** Called for a file the process may not read; without it that error aborts the copy. */
+  onUnreadable?: (path: string) => void,
 ): void {
   const root = realpathSync(source);
   const dest = realpathSync(destination);
@@ -42,6 +44,17 @@ export function copyFilteredSourceTree(
     if (!inside(root, real)) throw new SourceCopyError(`Cannot stage source alias ${path}: its target is outside the selected source tree`);
     return real;
   };
+  // EACCES/EPERM on one entry must not cost every other file (#1800). Only a caller that will disclose the path opts in.
+  const skipUnreadable = (path: string, action: () => void): boolean => {
+    try {
+      action();
+      return true;
+    } catch (error) {
+      if (!onUnreadable || !["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      onUnreadable(path);
+      return false;
+    }
+  };
   const copyEntry = (src: string, path: string): void => {
     if (!included(path)) return;
     const stat = lstatSync(src);
@@ -55,8 +68,7 @@ export function copyFilteredSourceTree(
       for (const entry of readEntriesLstatSafe(src)) copyEntry(entry.path, path ? `${path}/${entry.name}` : entry.name);
     } else if (stat.isFile()) {
       mkdirSync(dirname(join(dest, path)), { recursive: true });
-      copyFileSync(src, join(dest, path));
-      files.set(path, src);
+      if (skipUnreadable(path, () => copyFileSync(src, join(dest, path)))) files.set(path, src);
     }
   };
   if (tracked) {
@@ -94,7 +106,7 @@ export function copyFilteredSourceTree(
       for (const entry of readEntriesLstatSafe(real)) materialize(entry.path, `${path}/${entry.name}`, new Set([...ancestors, real]));
     } else if (stat.isFile() && (!selected || selected.has(target))) {
       mkdirSync(dirname(join(dest, path)), { recursive: true });
-      copyFileSync(real, join(dest, path));
+      skipUnreadable(path, () => copyFileSync(real, join(dest, path)));
     }
   };
   for (const link of links) {

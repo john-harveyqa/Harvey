@@ -48,6 +48,9 @@ interface ScanScope {
   // directory link that loops). The copy omits them, so nothing downstream can see them: they travel
   // with the scope and the configuration phase names them in M1-ALIAS-00.
   unassessedAliases: readonly UnassessedAlias[];
+  // GitLab #1800: target-relative paths the process could not read (EACCES/EPERM). The copy skips each one
+  // instead of aborting, and the configuration phase names them in M1-UNREAD-00.
+  unreadablePaths: readonly string[];
 }
 
 export interface UnassessedAlias {
@@ -89,12 +92,13 @@ export function resolveScanScope(dir: string): ScanScope {
   const inventory = productSourceInventoryForTarget(dir);
   let refusal: string | undefined;
   let tracked: string[] | undefined;
+  const unreadablePaths: string[] = [];
   try {
     const state = gitWorkTreeState(dir);
     refusal = state.refusal;
     tracked = state.workTree ? trackedFiles(dir) : undefined;
     copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
-      && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked);
+      && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, (path) => unreadablePaths.push(path));
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;
@@ -107,7 +111,7 @@ export function resolveScanScope(dir: string): ScanScope {
     .map(({ path, reason }) => ({ path, reason }))
     // A member's own link is found by both its inventory and its workspace root's, so one path can arrive twice.
     .filter((alias, index, all) => all.findIndex((other) => other.path === alias.path) === index);
-  return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
+  return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, unreadablePaths: Object.freeze([...new Set(unreadablePaths)].sort()), ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
 }
 
 export interface VerifiedScanScopePolicy {
