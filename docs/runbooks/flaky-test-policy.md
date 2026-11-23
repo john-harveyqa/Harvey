@@ -165,6 +165,13 @@ Light-suite tests that start a synchronous child (`spawnSync`, `execFileSync`, `
 
 Tests that drive the real quick-scan CLI go through `createQuickScanTestHarness` (`src/cli/quick-scan-test-support.ts`, GitLab #1691), which bounds the child by its own CPU (`cpuBound`: budget, stall and wall ceiling, with the measured basis and the ASSUMED multiples recorded beside the constants in that file) and exports `QUICK_SCAN_TEST_TIMEOUT_MS`, a per-test timeout just above the wall ceiling so the child's bound fires first. Read the constants there rather than quoting them from here.
 
+## Adding a heavy, browser-backed or timing test
+
+- **Heavy workload.** A new workload in `src/heavy-test-workloads.json` is refused by `loadHeavyRegistry` (`src/heavy-test-plan.mjs`, loaded by the light suite's `src/heavy-test-plan.test.ts`) until `weightProvenance` carries a hosted-run receipt for it whose observed seconds its `weightSeconds` covers.
+- **Workload paths.** A workload's `paths` list does not follow the helpers its test file imports (GitLab #1758). List a helper yourself when a change to it should re-run the workload.
+- **Browser-backed test.** It goes in a `tools/*.vitest.config.ts` lane listed in `OTHER_VENUES` in `src/suite-scope.ts`, not in the heavy registry.
+- **Timing.** Keep any single blocking test window well under the 60 s process-ack timeout, and anchor timing tests to the child's first byte, not spawn. For CPU-bound children and process-group signalling see "Child processes: CPU progress and process groups" above.
+
 ## What this policy is NOT
 
 - It is NOT permission to ignore real regressions disguised as "flaky."
