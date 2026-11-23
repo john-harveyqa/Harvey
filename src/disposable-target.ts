@@ -87,10 +87,6 @@ const sourceObservations = new WeakMap<SourceSentinelV1, SourceObservation>();
 class BoundaryError extends Error {
   constructor(readonly code: string, message: string) { super(message); }
 }
-/** The per-directory bound this target was created with, for callers that enumerate inside it. */
-export function directoryEntryLimit(target: DisposableTarget): number {
-  return targets.get(target)?.limits.maxDirectoryEntries ?? DIRECTORY_ENTRY_LIMIT;
-}
 const wideDirectory = (code: string) => (): BoundaryError =>
   new BoundaryError(code, "A directory holds more entries than the per-directory enumeration bound; reading stopped at the bound instead of listing the rest.");
 // Revalidation reads no further than the admitted child count: one name more is already a change.
