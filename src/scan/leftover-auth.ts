@@ -507,7 +507,7 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   // MR !316, 316-R1-1 and 316-S1-2: a value handed to a call may be a function the call runs, so it is
   // accepted only when the scan can read it: an inline function, or a named function of this file or
   // of the function being read, whose body checks clean; a value read off a pure root or a literal;
-  // a value that cannot be a function (arithmetic, a comparison, a negation); or an object, array or
+  // a value that is never a function (arithmetic, a comparison, a negation); or an object, array or
   // conditional built only from these. An imported function, a method reference (`db.user.delete`),
   // an unknown local or another call's result is not, and the call stays unproven.
   const safeArg = (arg: ts.Expression): boolean => {
