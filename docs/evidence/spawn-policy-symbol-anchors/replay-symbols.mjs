@@ -159,7 +159,7 @@ function resolveSpec(rev, fromPath, spec) {
   for (const candidate of [base, `${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.cts`, `${stem}.js`, `${stem}.mjs`, `${stem}/index.ts`]) if (blobAt(rev, candidate) !== undefined) return candidate;
   return undefined;
 }
-// The symbols the spawn uses from one input file, or undefined when the anchor cannot be narrowed.
+// The symbols the spawn uses from one input file, or undefined when the anchor stays whole-file.
 function symbolList(rev, row, inputPath) {
   const pb = blobAt(rev, row.path), ib = blobAt(rev, inputPath);
   if (!pb || !ib || !SOURCE_EXTENSIONS.has(extname(inputPath))) return undefined;

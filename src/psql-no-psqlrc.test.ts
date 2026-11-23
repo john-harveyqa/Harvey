@@ -40,7 +40,7 @@ function calleeName(call: ts.CallExpression | ts.NewExpression): string {
 }
 
 // The array a call's argv argument names: an array literal, or a const in an enclosing scope whose
-// initializer is one. Anything else is not resolved, which is an error: the -X cannot be read.
+// initializer is one. Anything else is left unresolved and reported as an error, since its -X is unknown.
 function resolveArray(node: ts.Expression | undefined): ts.ArrayLiteralExpression | undefined {
   if (!node) return undefined;
   if (ts.isArrayLiteralExpression(node)) return node;
@@ -83,7 +83,7 @@ function scanPsqlSpawns(path: string, text: string): PsqlScan {
       } else if (call && call.arguments?.[0] === node) {
         spawns.push(`${at(node)} ${calleeName(call)}(${JSON.stringify(value)}, ...)`);
         const argv = resolveArray(call.arguments[1]);
-        if (!argv) errors.push(`${at(node)}: the argv of this psql spawn does not resolve to an array literal, so its -X cannot be read`);
+        if (!argv) errors.push(`${at(node)}: the argv of this psql spawn does not resolve to an array literal, so whether it carries -X is unknown`);
         else if (!carriesNoPsqlrc(argv.elements)) errors.push(`${at(node)}: psql spawn without -X`);
       } else if (ts.isArrayLiteralExpression(parent)) {
         spawns.push(`${at(node)} argv element`);

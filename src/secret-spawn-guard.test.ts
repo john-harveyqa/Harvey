@@ -1693,7 +1693,7 @@ describe("embedded launcher templates (GitLab #1360)", () => {
     ["the Function constructor through an alias", "const F = Function; new F(P);", "Function is referenced other than by a direct call"],
     ["eval captured in an object shorthand", "const tools = { eval }; tools.eval(P);", "eval is referenced other than by a direct call"],
     ["the vm module passed on", 'import * as vm from "node:vm"; use(vm);', "the vm module value escapes a direct member call"],
-    ["Worker options the census cannot read", 'import { Worker } from "node:worker_threads"; new Worker(P, options);', "Unresolved program at a worker-eval sink (no program argument)"],
+    ["Worker options the census does not resolve", 'import { Worker } from "node:worker_threads"; new Worker(P, options);', "Unresolved program at a worker-eval sink (no program argument)"],
     ["a node child whose stdin program is written elsewhere", 'import { spawn } from "node:child_process"; spawn(process.execPath, []).stdin.end(P);', "Unresolved program at a node-stdin sink (no program argument)"],
   ])("refuses %s rather than reading it as no sink", (_label, text, message) => {
     expect(discoverSources({ "src/x.ts": `${FIXED_SPLIT}\n${text}` }).errors.join("\n")).toContain(message);
