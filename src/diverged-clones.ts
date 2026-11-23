@@ -112,6 +112,9 @@ const TYPE_SYNTAX = 1;
 // #1400: the body of a function nested inside the compared one — a callback's statements are
 // logic in their own right, never "an argument of a different call".
 const NESTED_BODY = 2;
+// GitLab #1802: a JSX text child (`<p>We've sent you a link</p>`), one literal token. It is text the
+// component renders, so the data-only rule reads it as a text unit the way it reads a string.
+const JSX_TEXT = 4;
 
 function isTsxPath(path: string): boolean {
   return path.endsWith(".tsx") || path.endsWith(".jsx");
@@ -126,9 +129,18 @@ const LITERAL_KINDS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.NumericLiteral,
   ts.SyntaxKind.BigIntLiteral,
   ts.SyntaxKind.RegularExpressionLiteral,
+  ts.SyntaxKind.JsxText,
 ]);
 
-function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[]; starts: number[] } {
+/** GitLab #1802: where the parser re-scans, in compared-text positions: the start of each regular
+ *  expression literal, and the full start (the end of the token before it) of each JSX text child
+ *  that holds more than whitespace. */
+interface ReScans {
+  regex: Set<number>;
+  jsxText: Set<number>;
+}
+
+function tokenize(text: string, tsx: boolean, reScans: ReScans): { norm: string[]; raw: string[]; starts: number[]; jsxText: Set<number> } {
   const scanner = ts.createScanner(
     ts.ScriptTarget.Latest,
     /* skipTrivia */ true,
@@ -138,12 +150,22 @@ function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[]; 
   const norm: string[] = [];
   const raw: string[] = [];
   const starts: number[] = [];
+  const jsxText = new Set<number>();
   // #1443: a bare scanner reads every `}` as a block close, including one that closes a template `${`; the parser
   // tells it to re-scan. Without that, the rest of the template and every token up to the next
   // backtick came back as ONE literal, so the code in it was compared as a string. `true` marks an
   // open substitution, `false` an ordinary brace.
   const braces: boolean[] = [];
   for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    // GitLab #1802: the two other re-scans the parser asks for. Without them `/["']/g` read as `/`, `[`
+    // and a string running to the end of the line, and `<p>We've sent…</p>` opened a string at the
+    // apostrophe; a backtick in either swallowed every token up to the next backtick (#1443's
+    // defect), and a brace in a regex inside a template substitution desynced the stack below.
+    if ((kind === ts.SyntaxKind.SlashToken || kind === ts.SyntaxKind.SlashEqualsToken) && reScans.regex.has(scanner.getTokenStart())) {
+      kind = scanner.reScanSlashToken();
+    } else if (reScans.jsxText.has(scanner.getTokenFullStart())) {
+      kind = scanner.reScanJsxToken();
+    }
     if (kind === ts.SyntaxKind.OpenBraceToken) braces.push(false);
     else if (kind === ts.SyntaxKind.TemplateHead) braces.push(true);
     else if (kind === ts.SyntaxKind.CloseBraceToken && braces.pop()) {
@@ -153,10 +175,15 @@ function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[]; 
     if (kind === ts.SyntaxKind.Identifier || kind === ts.SyntaxKind.PrivateIdentifier) norm.push("ID");
     else if (LITERAL_KINDS.has(kind)) norm.push("LIT");
     else norm.push(String(kind));
-    raw.push(scanner.getTokenText());
+    if (kind === ts.SyntaxKind.JsxText) {
+      jsxText.add(raw.length);
+      raw.push(scanner.getTokenText().trim().replace(/\s+/g, " ")); // its line breaks and indentation are layout
+    } else {
+      raw.push(scanner.getTokenText());
+    }
     starts.push(scanner.getTokenStart());
   }
-  return { norm, raw, starts };
+  return { norm, raw, starts, jsxText };
 }
 
 // #1400: per-source-position TYPE_SYNTAX / NESTED_BODY bits over `node`'s full span (index 0 is
@@ -279,11 +306,15 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
   // vs `anonymous/charge` AuthGuard('anonymous') still diverges.
   // `bodyAt` is where the verbatim source slice starts inside the compared text, and `bodyFrom`
   // where that slice starts in the file — so a body token's file position is recoverable (#1400).
-  const comparedText = (node: ts.Node): { text: string; bodyAt: number; bodyFrom: number } => {
+  // `toCompared` maps a file position to the compared text, for each part copied verbatim (GitLab #1802).
+  const comparedText = (node: ts.Node): { text: string; bodyAt: number; bodyFrom: number; toCompared: (filePos: number) => number | undefined } => {
     const decorators = ts.canHaveDecorators(node) ? ts.getDecorators(node) ?? [] : [];
-    if (decorators.length === 0) return { text: node.getText(sf), bodyAt: 0, bodyFrom: node.getStart(sf) };
+    if (decorators.length === 0) {
+      const from = node.getStart(sf);
+      return { text: node.getText(sf), bodyAt: 0, bodyFrom: from, toCompared: (filePos) => filePos - from };
+    }
     const routeSegments = new Set<string>();
-    const kept: string[] = [];
+    const kept: ts.Decorator[] = [];
     for (const d of decorators) {
       const name = decoratorName(d);
       if (name && ROUTING_DECORATORS.has(name)) {
@@ -294,14 +325,41 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
         }
         continue;
       }
-      kept.push(d.getText(sf));
+      kept.push(d);
     }
     const providerLiteral = /\bAuthGuard\(\s*(['"`])([^'"`]+)\1\s*\)/g;
-    const keptText = kept
-      .map((t) => t.replace(providerLiteral, (whole, _q: string, strategy: string) => (THIRD_PARTY_IDP_STRATEGIES.has(strategy) && routeSegments.has(strategy) ? "AuthGuard('<route-provider>')" : whole)))
-      .join("\n");
+    const verbatim: [from: number, end: number, at: number][] = [];
+    let keptText = "";
+    for (const d of kept) {
+      const original = d.getText(sf);
+      const t = original.replace(providerLiteral, (whole, _q: string, strategy: string) => (THIRD_PARTY_IDP_STRATEGIES.has(strategy) && routeSegments.has(strategy) ? "AuthGuard('<route-provider>')" : whole));
+      if (keptText) keptText += "\n";
+      if (t === original) verbatim.push([d.getStart(sf), d.getEnd(), keptText.length]);
+      keptText += t;
+    }
     const bodyFrom = decorators[decorators.length - 1]!.getEnd();
-    return { text: `${keptText}\n${sf.text.slice(bodyFrom, node.getEnd())}`, bodyAt: keptText.length + 1, bodyFrom };
+    const bodyAt = keptText.length + 1;
+    const toCompared = (filePos: number): number | undefined => {
+      if (filePos >= bodyFrom) return filePos - bodyFrom + bodyAt;
+      const part = verbatim.find(([from, end]) => filePos >= from && filePos < end);
+      return part && filePos - part[0] + part[2];
+    };
+    return { text: `${keptText}\n${sf.text.slice(bodyFrom, node.getEnd())}`, bodyAt, bodyFrom, toCompared };
+  };
+  // GitLab #1802: the parser's re-scan positions inside `node`, read from the parsed source file.
+  const reScansOf = (node: ts.Node, toCompared: (filePos: number) => number | undefined): ReScans => {
+    const reScans: ReScans = { regex: new Set(), jsxText: new Set() };
+    const add = (set: Set<number>, filePos: number): void => {
+      const at = toCompared(filePos);
+      if (at !== undefined) set.add(at);
+    };
+    const visit = (n: ts.Node): void => {
+      if (n.kind === ts.SyntaxKind.RegularExpressionLiteral) add(reScans.regex, n.getStart(sf));
+      else if (ts.isJsxText(n) && n.text.trim() !== "") add(reScans.jsxText, n.pos);
+      ts.forEachChild(n, visit);
+    };
+    visit(node);
+    return reScans;
   };
   // #1773: `cookies: { get, set, remove }` is the @supabase/ssr adapter contract (mvp-boilerplate
   // and subscription-payments utils/supabase/middleware.ts). `set` and `remove` are the same
@@ -314,13 +372,14 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
 
   const record = (name: string, node: ts.Node): void => {
     const compared = comparedText(node);
-    const { norm, raw, starts } = tokenize(compared.text, tsx);
+    const { norm, raw, starts, jsxText } = tokenize(compared.text, tsx, reScansOf(node, compared.toCompared));
     if (norm.length < MIN_FN_TOKENS) return;
     const sourceMarks = tokenMarks(node, sf);
     const marks = new Uint8Array(norm.length);
     for (let i = 0; i < starts.length; i++) {
+      if (jsxText.has(i)) marks[i] = JSX_TEXT;
       if (starts[i]! < compared.bodyAt) continue; // kept decorator text is compared as-is, never marked
-      marks[i] = sourceMarks[starts[i]! - compared.bodyAt + compared.bodyFrom - node.pos] ?? 0;
+      marks[i]! |= sourceMarks[starts[i]! - compared.bodyAt + compared.bodyFrom - node.pos] ?? 0;
     }
     const at = (filePos: number): number => filePos - compared.bodyFrom + compared.bodyAt;
     const parameters = (node as ts.SignatureDeclaration).parameters;
@@ -851,7 +910,7 @@ const WORD_TEXT = /^[A-Za-z][\w-]*$/;
 const isTemplateHead = (t: string): boolean => t.length > 2 && t.startsWith("`") && t.endsWith("${");
 const isTemplateTail = (t: string): boolean => t.startsWith("}") && t.endsWith("`");
 
-// The function's units: a whole template literal or a string literal is one TEXT unit, every other
+// The function's units: a whole template literal, a string literal or a JSX text child is one TEXT unit, every other
 // token its own unit keyed by its structure class. Type syntax is erased.
 function textUnits(fn: FnTokens): { kind: string; unit: TextUnit }[] {
   const out: { kind: string; unit: TextUnit }[] = [];
@@ -869,7 +928,8 @@ function textUnits(fn: FnTokens): { kind: string; unit: TextUnit }[] {
       out.push({ kind: "TEXT", unit: { from: i, to: j } });
       i = j - 1;
     } else {
-      out.push({ kind: fn.norm[i] === "LIT" && /^['"`]/.test(t) ? "TEXT" : fn.norm[i]!, unit: { from: i, to: i + 1 } });
+      const text = fn.norm[i] === "LIT" && (/^['"`]/.test(t) || (fn.marks[i]! & JSX_TEXT) !== 0);
+      out.push({ kind: text ? "TEXT" : fn.norm[i]!, unit: { from: i, to: i + 1 } });
     }
   }
   return out;
@@ -881,6 +941,10 @@ function textOf(fn: FnTokens, u: TextUnit): string {
   for (let i = u.from; i < u.to; i++) {
     if (fn.norm[i] !== "LIT") continue;
     const t = fn.raw[i]!;
+    if (fn.marks[i]! & JSX_TEXT) {
+      text += t; // JSX text has no quotes to strip
+      continue;
+    }
     const open = t.endsWith("${");
     text += t.slice(1, open ? -2 : -1) + (open ? "{}" : "");
   }
@@ -901,7 +965,9 @@ const isBoundRef = (fn: FnTokens, shape: CallShape, i: number): boolean => fn.lo
 function inCheckPosition(fn: FnTokens, shape: CallShape, callees: Map<number, number>, u: TextUnit): boolean {
   const keyed = (k: number): boolean => fn.raw[k - 1] === ":" && (QUERY_SCOPE_KEYS.has(fn.raw[k - 2]!) || isScopeName(fn.raw[k - 2]!));
   const before = fn.raw[u.from - 1]!;
-  if (keyed(u.from) || COMPARISON.has(before) || COMPARISON.has(fn.raw[u.to] ?? "") || before === "case") return true;
+  // The `>` or `<` beside JSX text is a tag bracket, not a comparison (GitLab #1802).
+  const comparand = !(fn.marks[u.from]! & JSX_TEXT) && (COMPARISON.has(before) || COMPARISON.has(fn.raw[u.to] ?? ""));
+  if (keyed(u.from) || comparand || before === "case") return true;
   for (let k = shape.enclosing[u.from]!; k >= 0; k = shape.enclosing[k]!) {
     const callee = callees.get(k);
     if (callee !== undefined && isCheckCallee(fn.raw[callee]!)) return true;

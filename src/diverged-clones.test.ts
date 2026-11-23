@@ -605,6 +605,66 @@ export async function ${name}(client: Client, body: Body, session: Session) {
   });
 });
 
+// GitLab #1802: the two other re-scans the parser asks for. A bare scanner read a regular expression
+// holding a quote or backtick, and JSX text holding one, as the start of a string or template, so the
+// code after it was compared as one literal. Each pair below drifts one scope reference after such a
+// token (`session.tenantId` -> `session.ownerId`, with an earlier `session.tenantId` both copies
+// keep); the finding must name that identifier, not a literal that swallowed it.
+describe("divergedCloneFindings — regular expressions and JSX text (#1802)", () => {
+  const view = (name: string, line: (scope: string) => string, scope: string): string => `
+export function ${name}({ session, input, audit }: Props) {
+  audit.record(session.tenantId, input.length);
+  const started = Date.now();
+  ${line(scope)}
+  audit.finish(started, input.length);
+  return { started, view };
+}`;
+  const BT = "`";
+  it.each([
+    ["a regular expression holding a quote", (s: string) => `const view = input.replace(/["']/g, "") + session.${s};`],
+    ["a regular expression holding a backtick", (s: string) => `const view = input.replace(/[${BT}]/g, "");\n  view.concat(session.${s});`],
+    ["a regular expression holding a brace inside a template substitution", (s: string) => `const view = ${BT}a \${input.replace(/{/g, "")} b${BT};\n  view.concat(session.${s});`],
+    ["JSX text holding an apostrophe", (s: string) => `const view = <p>We've linked {input} to {session.${s}}</p>;`],
+    ["JSX text holding a backtick", (s: string) => `const view = <p>Press ${BT} to open {input}</p>;\n  void session.${s};`],
+  ])("names the drifted scope reference after %s, not a literal that swallowed it", (_shape, line) => {
+    const findings = divergedCloneFindings([{ path: "lib/auth/view.tsx", source: view("viewA", line, "tenantId") + view("viewB", line, "ownerId") }]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toContain("disagree at 1 token position(s): tenantId ↔ ownerId.");
+  });
+
+  it("re-scans a regular expression inside a kept decorator, whose text precedes the body in the compared text", () => {
+    const handler = (name: string, scope: string): string => `
+  @UseGuards(new PatternGuard(/[${BT}]/))
+  async ${name}(@Req() req: Request, @Body() body: Payload) {
+    audit.record(req.session.tenantId, body.kind);
+    const started = Date.now();
+    const rows = await this.records.list(req.session.${scope}, body.kind);
+    audit.finish(started, rows.length);
+    return { rows, started };
+  }`;
+    const source = `class RecordsController {${handler("listA", "tenantId")}\n${handler("listB", "ownerId")}\n}`;
+    const findings = divergedCloneFindings([{ path: "lib/auth/records.controller.ts", source }]);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]!.evidence).toContain("disagree at 1 token position(s): tenantId ↔ ownerId.");
+  });
+
+  it("reads JSX text as one literal: two copies differing only in a rendered sentence are a data-only duplicate", () => {
+    const card = (name: string, text: string): string => `
+export function ${name}({ session, invite }: Props) {
+  const team = session.tenantId;
+  const sentAt = invite.sentAt.toISOString();
+  return (
+    <section data-team={team}>
+      <p>${text}</p>
+      <time dateTime={sentAt}>{invite.sentAt.toLocaleString()}</time>
+    </section>
+  );
+}`;
+    const findings = divergedCloneFindings([{ path: "lib/auth/card.tsx", source: card("SentCard", "We've sent you a magic link") + card("ResentCard", "We have resent your invitation link") }]);
+    expect(findings.map((f) => [f.id, f.taxonomy])).toEqual([["M4-DUPD-01", "M4 — Duplication"]]);
+  });
+});
+
 describe("divergedCloneFindings — divergence classes", () => {
   it("flags an inconsistent identifier mapping (one call site switched a variable, the rest still match)", () => {
     const a = { path: "auth/a.ts", source: guardSource("requireRecord", "tenant_id") };
