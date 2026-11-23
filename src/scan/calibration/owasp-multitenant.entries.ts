@@ -231,7 +231,7 @@ export const owaspMultiTenantEntries: CorpusEntry[] = [
     cls: "Storage object path prefixed with the tenant id off the verified session",
     location: "src/owasp-mt/storage-path-no-tenant.ts",
     match: ["uploadAttachmentScoped"],
-    note: "uploadAttachmentScoped's `${session.user.tenantId}/${filename}` path, the negative #1198's storage-tenant-scope.ts had to clear to ship. Confirmed silent: the path resolves (through the local `path` binding) to text mentioning `session`/`tenantId`, which clears the finding.",
+    note: "uploadAttachmentScoped's `${session.user.tenantId}/${filename}` path, the negative #1198's storage-tenant-scope.ts had to clear to ship. Confirmed silent: the path resolves (through the local `path` binding) to the access chain `session.user.tenantId`, whose names carry `session`/`tenantId` and which is not request data, which clears the finding. Since GitLab #2009 only names are read, never source text, so a comment or a request key spelled `org` no longer clears a path.",
   },
   {
     id: "N-OWASP-MT-STORAGE-PATH-DB-DERIVED",

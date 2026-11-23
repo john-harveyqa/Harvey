@@ -15,23 +15,39 @@
 // High for coverage of the tenant-path class (the #1062 masking shape, in miniature — see the
 // corpus entry note).
 //
-// The path is judged by NAME, not full taint: does the path expression's printed text mention a
-// tenant/org discriminator or a session/auth accessor ANYWHERE? A bare parameter (`filename`) does
-// not; `${tenantId}/${filename}` or `${session.user.tenantId}/${filename}` does. A plain string
-// literal path (a fixed, non-caller-supplied name) is not this bug and is excluded.
+// The rule that clears a path (GitLab #2009; it replaced a regex over the path's printed source,
+// which a comment such as `/* auth */` or a request key named "org" satisfied):
+//
+//   A path is tenant-scoped when some part of it is a NAME REFERENCE (an identifier or a
+//   property-access chain) whose identifier or property names carry a tenant/org or session word,
+//   and that reference is not request data. Only names are read: string literals, template text,
+//   element-access keys and comments never count. A part that is request data (the shared
+//   same-function tracer in ./request-taint.ts) never counts, whatever it is called. A bare
+//   identifier bound in the same function is judged by what it was bound to, not by its own name,
+//   so `const org = q.get("org")` is the request value it holds, not an org.
+//
+// So `${tenantId}/${filename}` (a parameter named for a tenant) and `${session.user.tenantId}/...`
+// clear; `q.get("org") + "/" + q.get("p")` and `req.query.orgId + "/" + name` do not. A plain
+// string literal path (a fixed, non-caller-supplied name) is not this bug and is excluded.
+// GitLab #2002's identity-source rule, once it lands, is the stronger provenance test for the
+// session half; this narrower rule only stops spelling from clearing a request value.
 
 import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { callChainNames, loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { EVIDENCE_PLACEHOLDER, accessChainLabel } from "./evidence-label.js";
+import { requestTaintIn, taintOf } from "./request-taint.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 const NON_SHIPPING_PATH = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?)\//i;
 const NON_SHIPPING_FILE = /\.(test|spec)([.-]|$)|\.stories\./i;
 
-// Clears the finding: the path mentions a tenant/org discriminator, or a verified-session accessor
-// (the sheet's own remedy — "validate tenant ownership before serving files" via the session).
-const TENANT_OR_SESSION_HINT = /(tenant|organi[sz]ation|\borg\b|workspace|session|auth|claims|jwt|principal|viewer|membership)/i;
+// A name that denotes a tenant/org discriminator or a verified-session accessor (the sheet's own
+// remedy, "validate tenant ownership before serving files", via the session). Tested against one
+// identifier or property name at a time, never against source text. `org` counts only as the whole
+// name (`user.org`), as the former `\borg\b` text test did: `orgId` matched neither then nor now.
+const TENANT_OR_SESSION_NAME = /(tenant|organi[sz]ation|^org$|workspace|session|auth|claims|jwt|principal|viewer|membership)/i;
 
 const STORAGE_METHOD = /^(upload|download)$/;
 
@@ -74,12 +90,39 @@ function localBinding(fn: ts.Node, name: string): ts.Expression | undefined {
   return found;
 }
 
-// The expression whose text is judged for tenant/session wording: the argument itself, or — when
-// it is a bare identifier — the local binding it resolves to in the enclosing function.
-function resolvePathExpr(objectPath: ts.Expression, call: ts.CallExpression): ts.Expression {
-  if (!ts.isIdentifier(objectPath)) return objectPath;
-  const fn = enclosingFunction(call);
-  return (fn && localBinding(fn, objectPath.text)) ?? objectPath;
+// Does a name reference inside `expr` carry a tenant or session name (the rule in the header)?
+// Walks the AST, so comments and literal text are never seen. `seen` stops a binding cycle
+// (`let p = …; p = p + x`) from recursing forever.
+function mentionsTenantOrSession(
+  expr: ts.Expression,
+  fn: ts.Node | undefined,
+  tainted: ReadonlyMap<string, string>,
+  seen: Set<string> = new Set(),
+): boolean {
+  if (taintOf(expr, tainted) !== undefined) return false;
+  if (ts.isIdentifier(expr)) {
+    const bound = fn && !seen.has(expr.text) ? localBinding(fn, expr.text) : undefined;
+    if (bound) return mentionsTenantOrSession(bound, fn, tainted, new Set([...seen, expr.text]));
+    return TENANT_OR_SESSION_NAME.test(expr.text);
+  }
+  if (ts.isPropertyAccessExpression(expr)) {
+    if (TENANT_OR_SESSION_NAME.test(expr.name.text)) return true;
+    return mentionsTenantOrSession(expr.expression, fn, tainted, seen);
+  }
+  if (ts.isElementAccessExpression(expr)) {
+    if (mentionsTenantOrSession(expr.expression, fn, tainted, seen)) return true;
+    const key = expr.argumentExpression;
+    return !ts.isStringLiteralLike(key) && mentionsTenantOrSession(key, fn, tainted, seen);
+  }
+  let found = false;
+  ts.forEachChild(expr, (child) => {
+    if (!found && ts.isExpression(child) && !ts.isStringLiteralLike(child)) {
+      found = mentionsTenantOrSession(child, fn, tainted, seen);
+    } else if (!found && ts.isTemplateSpan(child)) {
+      found = mentionsTenantOrSession(child.expression, fn, tainted, seen);
+    }
+  });
+  return found;
 }
 
 // #1198/#1344: the path came OUT OF A ROW the caller already had to be entitled to fetch.
@@ -131,8 +174,16 @@ function pathIsDbDerived(objectPath: ts.Expression, call: ts.CallExpression): bo
   return fn !== undefined && root !== undefined && bindsToDbRead(fn, root);
 }
 
+// The path argument as the evidence prints it: an identifier or access chain by its names, anything
+// else as the placeholder, so no literal from the target's source reaches the report (GitLab #2009,
+// the treatment GitLab #2006 gave client-supplied-tenant).
+function pathLabel(objectPath: ts.Expression): string {
+  return accessChainLabel(objectPath)?.join(".") ?? EVIDENCE_PLACEHOLDER;
+}
+
 function detectFile(path: string, sf: ts.SourceFile): Finding[] {
   const findings: Finding[] = [];
+  const taintAt = requestTaintIn(sf);
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && STORAGE_METHOD.test(n.expression.name.text)) {
       const method = n.expression.name.text;
@@ -141,7 +192,7 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
         if (
           objectPath &&
           !ts.isStringLiteralLike(objectPath) &&
-          !TENANT_OR_SESSION_HINT.test(resolvePathExpr(objectPath, n).getText(sf)) &&
+          !mentionsTenantOrSession(objectPath, enclosingFunction(n), taintAt(n)) &&
           !pathIsDbDerived(objectPath, n)
         ) {
           findings.push(
@@ -152,7 +203,7 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
               category: "Broken access control",
               taxonomy: "Storage object path without a tenant prefix (cross-tenant object read/overwrite)",
               location: loc(path, sf, n),
-              evidence: `Heuristic "storage-tenant-scope" matched \`storage.from(...).${method}(${objectPath.getText(sf)}, …)\`, whose path does not mention a tenant/org discriminator or a session accessor.`,
+              evidence: `Heuristic "storage-tenant-scope" matched \`storage.from(...).${method}(${pathLabel(objectPath)}, …)\`, whose path does not mention a tenant/org discriminator or a session accessor.`,
               impact:
                 "In a shared bucket, one tenant can overwrite or read another tenant's object by supplying the same filename — the path is the only isolation gate and it carries no tenant scope.",
               fix: "Prefix the object path with the tenant/org id from the verified session (e.g. `${session.user.tenantId}/${filename}`), and validate the caller owns that prefix before serving a download.",
