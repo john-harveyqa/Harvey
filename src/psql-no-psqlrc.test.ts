@@ -6,6 +6,9 @@
 // a call, an element of an argv array (`docker exec ... psql ...`), or the head of a shell command
 // line. Each must carry -X in the argv it resolves to; any other use of the literal must be classified
 // here, so a new spelling is reviewed rather than missed. Test files are outside the scan.
+// A shell command line is read fail-closed (312-S1-1): any string with psql as a word in command
+// position must carry -X after it, or be prose reviewed by content key in REVIEWED_PSQL_PROSE.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,11 +21,22 @@ const SOURCE_EXTENSIONS = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx",
 const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const PSQL_PROGRAM = /^(?:.*\/)?psql$/;
 const NO_PSQLRC = new Set(["-X", "--no-psqlrc"]);
-// A shell command line that starts psql: the word psql followed by an option, a quoted or expanded
-// argument, a conninfo keyword or a connection URI. Prose such as "via psql (no migrations dir)",
-// "psql run did not complete" or "`psql`" is not a command line.
-const SHELL_PSQL = /(?:^|[\s;&|(`'"/])psql\s+(?:-|["'$]|\w+=|postgres(?:ql)?:)/;
+// psql as a word in command position: at the start, or after whitespace, ; & | ( a backtick, a quote or
+// /, and followed by whitespace or the end. That covers `psql mydb`, `psql < f.sql`, `cat f | psql` and
+// an `sh -c` argument; a quoted name such as "`psql`" is not a command position.
+const SHELL_PSQL = /(?:^|[\s;&|(`'"/])psql(?=\s|$)/;
 const SHELL_NO_PSQLRC = /(?:^|[\s;&|(`'"/])psql\s(?:.*\s)?(?:-X|--no-psqlrc)(?:\s|$)/;
+// Production strings that name psql in command position but are prose, not a command line; each keyed by
+// its file and the first 16 hex digits of the SHA-256 of its text, so an edit to the text asks again.
+const REVIEWED_PSQL_PROSE: Record<string, string> = {
+  // Reviewed 2026-11-23 (312-S1-1): each is a message or a plan note, never passed to a shell.
+  "src/dynamic-validate.ts#06038091bf35b3a0": "plan note `apply the standalone schema file(s) via psql (no migrations dir): ...`, shown to the operator",
+  "src/scan/supabase-splinter.ts#85fc560503c92f58": "failure text `psql not found on PATH` recorded on the Advisor result",
+  "src/scan/supabase-splinter.ts#436d7bae11086bb0": "failure text `psql found on PATH but not executable` recorded on the Advisor result",
+  "src/scan/supabase-splinter.ts#013515b9a1232de6": "failure text `psql run did not complete (...)` recorded on the Advisor result",
+};
+const proseKey = (path: string, text: string): string => `${path}#${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
+const reviewedProse = (error: string): boolean => Object.keys(REVIEWED_PSQL_PROSE).some((key) => error.endsWith(`[prose ${key}]`));
 // Calls that take the program name without starting it (path construction).
 const NON_SPAWN_CALLEES = new Set(["join", "resolve"]);
 
@@ -70,9 +84,9 @@ function scanPsqlSpawns(path: string, text: string): PsqlScan {
   const at = (node: ts.Node): string => `${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`;
   const visit = (node: ts.Node): void => {
     const shellText = ts.isTemplateExpression(node) ? templateText(node) : literalText(node);
-    if (shellText !== undefined && SHELL_PSQL.test(shellText)) {
+    if (shellText !== undefined && !PSQL_PROGRAM.test(shellText) && SHELL_PSQL.test(shellText)) {
       spawns.push(`${at(node)} shell command line`);
-      if (!SHELL_NO_PSQLRC.test(shellText.replace(/\s+/g, " "))) errors.push(`${at(node)}: a shell command line starts psql without -X`);
+      if (!SHELL_NO_PSQLRC.test(shellText.replace(/\s+/g, " "))) errors.push(`${at(node)}: a shell command line starts psql without -X; add -X, or review the string as prose in REVIEWED_PSQL_PROSE [prose ${proseKey(path, shellText)}]`);
     }
     const value = literalText(node);
     if (value !== undefined && PSQL_PROGRAM.test(value)) {
@@ -117,6 +131,11 @@ describe("every psql child passes -X (GitLab #1991)", () => {
     ["a shell command string", "execSync(\"psql host=db -c 'select 1'\");", "execSync(\"psql -X host=db -c 'select 1'\");"],
     ["a shell command template", "execSync(`psql ${url} -tA -c 'select 1'`);", "execSync(`psql ${url} -X -tA -c 'select 1'`);"],
     ["a shell command after another", "execSync(\"cd /tmp && psql -tA -c 'select 1'\");", "execSync(\"cd /tmp && psql -tA -X -c 'select 1'\");"],
+    // 312-S1-1: shapes the positive pattern used to read as prose.
+    ["a bare database name", "execSync(\"psql mydb -c 'select 1'\");", "execSync(\"psql -X mydb -c 'select 1'\");"],
+    ["a stdin redirect", "execSync(\"psql < schema.sql\");", "execSync(\"psql -X < schema.sql\");"],
+    ["the end of a pipe", "execSync(\"cat a.sql | psql\");", "execSync(\"cat a.sql | psql -X\");"],
+    ["an sh -c argv element", 'spawnSync("sh", ["-c", "psql mydb -f x.sql"]);', 'spawnSync("sh", ["-c", "psql -X mydb -f x.sql"]);'],
   ])("finds %s without -X and accepts it with -X", (_label, without, withFlag) => {
     const missing = scanPsqlSpawns("src/fixture.ts", without);
     expect(missing.spawns).toHaveLength(1);
@@ -133,9 +152,14 @@ describe("every psql child passes -X (GitLab #1991)", () => {
     expect(scanPsqlSpawns("src/fixture.ts", text).errors.join("\n")).toContain(message);
   });
 
+  it("asks for review of prose that names psql in command position, keyed by its text", () => {
+    const text = 'const why = "apply the schema file(s) via psql (no migrations dir)";';
+    expect(scanPsqlSpawns("src/fixture.ts", text).errors).toEqual([`src/fixture.ts:1: a shell command line starts psql without -X; add -X, or review the string as prose in REVIEWED_PSQL_PROSE [prose ${proseKey("src/fixture.ts", "apply the schema file(s) via psql (no migrations dir)")}]`]);
+  });
+
   it.each([
     ["a PATH lookup", 'const found = dirs.some((dir) => executable(join(dir, "psql")));'],
-    ["prose naming psql", 'const why = "apply the schema file(s) via psql (no migrations dir)";\nconst how = "install `psql` and re-run";'],
+    ["prose quoting the name", 'const how = "install `psql` and re-run";'],
     ["a comment", '// psql -c "select 1" runs here\nconst x = 1;'],
   ])("reads %s as no spawn", (_label, text) => {
     expect(scanPsqlSpawns("src/fixture.ts", text)).toEqual({ spawns: [], errors: [] });
@@ -146,7 +170,10 @@ describe("every psql child passes -X (GitLab #1991)", () => {
     expect(sources.length).toBeGreaterThan(100);
     const scans = sources.map((path) => scanPsqlSpawns(path, readFileSync(join(ROOT, path), "utf8")));
     const spawns = scans.flatMap((scan) => scan.spawns);
-    expect(scans.flatMap((scan) => scan.errors)).toEqual([]);
+    const errors = scans.flatMap((scan) => scan.errors);
+    expect(errors.filter((error) => !reviewedProse(error))).toEqual([]);
+    const stale = Object.keys(REVIEWED_PSQL_PROSE).filter((key) => !errors.some((error) => error.endsWith(`[prose ${key}]`)));
+    expect(stale, "reviewed psql prose no production string holds any more").toEqual([]);
     // A floor, not the list: the scan going blind (zero spawns, or a known one gone) is a failure.
     for (const file of ["src/scan/supabase-splinter.ts:", "src/pentest/live-standup.ts:", "src/pentest/prisma-standup.ts:", "tools/postgrest-delete-probe-harness.mjs:"]) {
       expect(spawns.some((spawn) => spawn.startsWith(file)), file).toBe(true);

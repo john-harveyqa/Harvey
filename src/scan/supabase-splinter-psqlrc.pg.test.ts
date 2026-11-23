@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { splitPgPassword } from "../secret-argv.js";
 import { runSplinter } from "./supabase-splinter.js";
 
@@ -33,17 +33,22 @@ const url = process.env.HARVEY_LOCAL_SCAN_PG_URL;
 const MARKER = "HARVEY_PSQLRC_MARKER_1991";
 
 describe.runIf(url !== undefined && url !== "")("the Advisor pass ignores the operator's psql startup files on a real server (GitLab #1991)", () => {
-  const scratch = mkdtempSync(join(tmpdir(), "harvey-psqlrc-1991-"));
-  const emptyHome = join(scratch, "empty-home");
-  const rcHome = join(scratch, "rc-home");
-  mkdirSync(emptyHome);
-  mkdirSync(rcHome);
+  // Created in beforeAll, not while the suite is collected: vitest collects a skipped runIf suite but runs none of
+  // its hooks, so files made at collection would be left behind on every run without a database (312-R1-3).
+  let scratch = "", emptyHome = "", rcHome = "", homeShell = "", envShell = "", psqlrc = "";
   const startupFile = (shellMarker: string): string => `\\pset format wrapped\nselect '${MARKER}' as marker;\n\\! touch ${shellMarker}\n`;
-  const homeShell = join(scratch, "home-shell-ran");
-  const envShell = join(scratch, "psqlrc-shell-ran");
-  writeFileSync(join(rcHome, ".psqlrc"), startupFile(homeShell));
-  const psqlrc = join(scratch, "psqlrc");
-  writeFileSync(psqlrc, startupFile(envShell));
+  beforeAll(() => {
+    scratch = mkdtempSync(join(tmpdir(), "harvey-psqlrc-1991-"));
+    emptyHome = join(scratch, "empty-home");
+    rcHome = join(scratch, "rc-home");
+    mkdirSync(emptyHome);
+    mkdirSync(rcHome);
+    homeShell = join(scratch, "home-shell-ran");
+    envShell = join(scratch, "psqlrc-shell-ran");
+    writeFileSync(join(rcHome, ".psqlrc"), startupFile(homeShell));
+    psqlrc = join(scratch, "psqlrc");
+    writeFileSync(psqlrc, startupFile(envShell));
+  });
 
   const advisorPass = (env: { HOME: string; PSQLRC?: string }) => {
     vi.stubEnv("HOME", env.HOME);
@@ -54,12 +59,13 @@ describe.runIf(url !== undefined && url !== "")("the Advisor pass ignores the op
   };
 
   afterEach(() => { vi.unstubAllEnvs(); });
-  afterAll(() => { rmSync(scratch, { recursive: true, force: true }); });
+  afterAll(() => { if (scratch) rmSync(scratch, { recursive: true, force: true }); });
 
   it.each([
-    ["a ~/.psqlrc under HOME", { HOME: rcHome }, homeShell],
-    ["a file PSQLRC names", { HOME: emptyHome, PSQLRC: psqlrc }, envShell],
-  ])("%s leaves the lints unchanged, and neither its SELECT nor its shell escape runs", (_label, env, shellMarker) => {
+    ["a ~/.psqlrc under HOME", () => ({ env: { HOME: rcHome }, shellMarker: homeShell })],
+    ["a file PSQLRC names", () => ({ env: { HOME: emptyHome, PSQLRC: psqlrc }, shellMarker: envShell })],
+  ] as const)("%s leaves the lints unchanged, and neither its SELECT nor its shell escape runs", (_label, setup) => {
+    const { env, shellMarker } = setup();
     const baseline = advisorPass({ HOME: emptyHome });
     expect(baseline.result.failure).toBeUndefined();
     expect(baseline.result.lints.length).toBeGreaterThan(0);
