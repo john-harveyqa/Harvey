@@ -483,6 +483,10 @@ const NAME_SEED = new Set([
   // Scope and tenancy: the drift these rows exist to show (`tenant_id` -> `owner_id`).
   "id", "uuid", "user", "member", "tenant", "org", "organization", "owner", "account", "team", "company",
   "workspace", "project", "group", "admin", "role", "scope", "session",
+  // Roles, permissions and ownership columns a check compares (`editor` -> `viewer`, `created_by`).
+  "editor", "viewer", "manager", "staff", "moderator", "guest", "superadmin", "superuser", "maintainer",
+  "contributor", "collaborator", "reviewer", "operator", "support", "billing", "readonly", "only",
+  "permission", "created", "creator", "author", "assignee", "customer", "profile", "merchant",
   // Auth strategies and access levels a check compares (`jwt` -> `anonymous`, #1068).
   "anonymous", "anon", "authenticated", "public", "private", "internal", "service", "jwt", "oauth",
   "auth", "bearer", "read", "write",
@@ -505,16 +509,30 @@ function segmentsOf(w: string): string[] {
     .map((seg) => seg.toLowerCase());
 }
 
-// The known names of a pair: NAME_SEED, every identifier segment of either copy, and every word of a
-// literal both copies share at the same position, unless redactSecrets hides something in it.
+// The known names of a pair: NAME_SEED, every identifier segment of either copy, and the name-shaped
+// words (sharedNameWord) of a literal both copies share at the same position. A shared literal in a
+// credential slot, or one redactSecrets touches, adds nothing: a copy carries its secret on both
+// sides, so "shared" alone would make a key known wherever one copy reuses it (MR !311 round 4).
 function knownNames(a: FnTokens, b: FnTokens): Set<string> {
   const known = new Set(NAME_SEED);
   for (const fn of [a, b]) for (let i = 0; i < fn.raw.length; i++) if (fn.norm[i] === "ID") for (const seg of segmentsOf(fn.raw[i]!)) known.add(seg);
   for (let i = 0; i < a.raw.length; i++) {
     const t = a.raw[i]!;
-    if (a.norm[i] === "LIT" && t === b.raw[i] && redactSecrets(t) === t) for (const seg of segmentsOf(t)) if (!/^\d/.test(seg)) known.add(seg);
+    if (a.norm[i] !== "LIT" || t !== b.raw[i] || redactSecrets(t) !== t || credentialValue(a, i) || credentialValue(b, i)) continue;
+    for (const word of t.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}_$]+|[^\p{L}\p{N}_$]+$/gu, ""))) {
+      if (sharedNameWord(word)) for (const seg of segmentsOf(word)) if (!/^\d/.test(seg)) known.add(seg);
+    }
   }
   return known;
+}
+
+// A shared literal word that may become a known name: one identifier-shaped word (so a hyphen- or
+// dot-grouped key is refused) of at most 15 characters, at most one run of at most three digits, and
+// no repeated lower-to-upper alternation (`hJkLmN…`, which segmentsOf would cut into two-letter names).
+function sharedNameWord(w: string): boolean {
+  if (!WORD.test(w) || w.length > 15) return false;
+  const runs = w.match(/\d+/g) ?? [];
+  return runs.length <= 1 && (runs[0]?.length ?? 0) <= 3 && !/\p{Ll}\p{Lu}.*\p{Ll}\p{Lu}.*\p{Ll}\p{Lu}/u.test(w);
 }
 
 const knownSegment = (known: Set<string>, seg: string): boolean => /^\d{1,3}$/.test(seg) || known.has(seg) || (seg.endsWith("s") && known.has(seg.slice(0, -1)));
@@ -533,12 +551,15 @@ function evidenceWord(w: string, known: Set<string>): string {
 // (a role or a column, whose value is the drift to show) do not.
 const CREDENTIAL_SEGMENTS = new Set([
   "password", "passwd", "pwd", "pass", "passphrase", "secret", "secrets", "token", "tokens", "credential",
-  "credentials", "auth", "authorization", "bearer", "apikey", "privatekey",
+  "credentials", "auth", "authorization", "bearer", "apikey", "privatekey", "passcode", "passcodes", "passkey", "passkeys",
 ]);
+// A run-together credential name (`rootpwd`, `dbpass`, `accesstokens`); a word that only ends in `pass`
+// (`bypass_rls`, `compass`) is not one.
+const CREDENTIAL_SUFFIX = /(?:password|passwd|pwd|passcode|passkey|secret|token|apikey)s?$|(?<!by|com|sur|tres|over|under)pass$/;
 const KEY_QUALIFIERS = new Set(["api", "private", "secret", "access", "signing", "client"]);
 function credentialName(text: string): boolean {
   const segments = segmentsOf(text);
-  return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || (seg === "key" && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || /(?:password|passwd|secret|token|apikey)$/.test(seg));
+  return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg));
 }
 
 // A literal keyed or assigned by a credential name prints as the placeholder whatever its shape:

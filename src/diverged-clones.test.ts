@@ -1376,6 +1376,13 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ["a user:pass pair with no @", (v) => `void btoa("${v}");`, "svc:qmzvhxkplrtw", "svc:wdfjplkzrqtx"],
     ["a user:pass pair made of known names", (v) => `void client.basic("${v}");`, "admin:admin", "admin:member"],
     ["a name with two digit runs", (v) => `headers.set("x-client-ref", "${v}");`, "user482admin913", "user739admin104"],
+    // MR !311 round 4 (311-S3-1): a copy carries its secret on both sides, so a literal both copies
+    // share may itself be a key; one copy reusing it where the other differs must not print it.
+    ["a key rotation list whose first key both copies share", (v) => `void verify(sig, ["qmzvhxkplrtwnbcyfdgs", "${v}"]);`, "qmzvhxkplrtwnbcyfdgs", "wdfjplkzrqtxmbvnhgyu"],
+    ["a key shared under apiKey and reused by one copy", (v) => `const apiKey = "qmzvhxkplrtw";\n  void client.configure(apiKey, "${v}");`, "qmzvhxkplrtw", "wdfjplkzrqtx"],
+    ["a mixed-case key shared and reused by one copy", (v) => `void cache.set("hJkLmNoPqRsTuV");\n  void cache.get("${v}");`, "hJkLmNoPqRsTuV", "pQrStUvWxYzAbC"],
+    ["an app password shared by smtp.login and reused by imap.login", (v) => `void smtp.login("ops@example.com", "qmzv-hxkp-lrtw");\n  void imap.login("ops@example.com", "${v}");`, "qmzv-hxkp-lrtw", "wdfj-plkz-rqtx"],
+    ["a key prefix reused beside a shared key with a long digit run", (v) => `void cache.set("qmzvhxkp4829");\n  void cache.get("${v}");`, "qmzvhxkp", "wdfjplkz"],
   ];
 
   it.each(statementCases)("prints no part of %s in any finding", (_label, stmt, a, b) => {
@@ -1407,18 +1414,23 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     expect(finding!.evidence).toContain('"admin" ↔ "member"');
   });
 
-  const credentialKeys: [string, (v: string) => string][] = [
+  const credentialKeys: [string, (v: string) => string, string?, string?][] = [
     ["x-api-key", (v) => `headers.set("x-api-key", "${v}");`],
     ["Authorization", (v) => `headers.set("Authorization", "${v}");`],
     ["auth_token", (v) => `const grant = { auth_token: "${v}" };\n  void grant;`],
     ["apiKey", (v) => `const apiKey = "${v}";\n  void apiKey;`],
     ["accesstoken (one run-together segment)", (v) => `const grant = { accesstoken: "${v}" };\n  void grant;`],
+    // MR !311 round 4 (311-R3-1): names the round-2 substring rule marked and whole segments dropped.
+    ["passcode, with a six-digit value", (v) => `const passcode = "${v}";\n  void passcode;`, "482913", "739104"],
+    ["rootpwd", (v) => `const grant = { rootpwd: "${v}" };\n  void grant;`],
+    ["dbpass", (v) => `const grant = { dbpass: "${v}" };\n  void grant;`],
+    ["apiKeys", (v) => `const grant = { apiKeys: "${v}" };\n  void grant;`],
   ];
-  it.each(credentialKeys)("still blanks a value made of known names under %s", (_label, stmt) => {
-    const source = call("chargeLive", stmt("admin")) + call("chargeBackup", stmt("member"));
+  it.each(credentialKeys)("still blanks a value made of known names under %s", (_label, stmt, a = "admin", b = "member") => {
+    const source = call("chargeLive", stmt(a)) + call("chargeBackup", stmt(b));
     const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
     expect(finding!.evidence).toContain(`${EVIDENCE_PLACEHOLDER} ↔ ${EVIDENCE_PLACEHOLDER}`);
-    expect(finding!.evidence).not.toContain('"admin" ↔ "member"');
+    expect(finding!.evidence).not.toContain(`"${a}" ↔ "${b}"`);
   });
 
   // The known names besides the seed: the pair's own identifier segments, and the words of a literal
@@ -1427,6 +1439,9 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ["a word the pair's identifiers name", (v) => `const ${v} = await db.from("${v}").select("*");\n  void ${v};`, "invoices", "refunds"],
     ["a word a shared literal names", (v) => `void tags("ledger", "payroll", "${v}");`, "ledger", "payroll"],
     ["a request method the seed names", (v) => `void fetch("/api/ledger", { method: "${v}" });`, "PUT", "PATCH"],
+    // MR !311 round 4 (311-R3-2): role and ownership words the seed names.
+    ["a role the seed names", (v) => `void hasRole("${v}");`, "editor", "viewer"],
+    ["an ownership column the seed names", (v) => `void db.from("ledger").eq("${v}", session.id);`, "tenant_id", "created_by"],
   ])("prints %s", (_label, stmt, a, b) => {
     const source = call("chargeLive", stmt(a)) + call("chargeBackup", stmt(b));
     const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
