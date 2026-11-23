@@ -74,7 +74,7 @@ describe("the baseline files state what the scorer's constants state", () => {
     // Pinned on purpose: a third entry is a new movement nobody has read yet. Remove one only by
     // making the two sides agree.
     expect(corpusBaselineParity(files).reordered.map((line) => line.slice(0, line.indexOf(":")))).toEqual(["tanstack-com", "free-tier expectations"]);
-    expect(corpusBaselineParity(files).reordered[0]).toContain("the constants list M1-boundary, M4, M4-diverged, M5-knip, M5-slop, M6-indicator, M7, M8-intent, M8, M9; the files list M1-boundary, M4, M4-diverged, M5-knip, M5-slop, M6-indicator, M7, M8, M8-intent, M9");
+    expect(corpusBaselineParity(files).reordered[0]).toContain("the constants list M1-boundary, M4, M4-diverged, M5-knip, M5-slop, M6-indicator, M7, M8-intent, M8, M9, M10; the files list M1-boundary, M4, M4-diverged, M5-knip, M5-slop, M6-indicator, M7, M8, M8-intent, M9, M10");
   });
 
   it("names the row and the field when one number, one note, one flag or one reason differs", () => {
@@ -495,10 +495,11 @@ describe("a baseline file loads only when the schema and the registry both accep
   it("refuses a target that does not account for every module", () => {
     expect(() => acme((file) => { delete file.modules.M9; })).toThrow(/modules\.M9: missing\. Every module is a measured baseline or a not-assessed entry/);
     expect(() => acme((file) => { delete file.modules.M10; })).toThrow(/modules\.M10: missing/);
-    // Without a schemaPath no run scores M10, so the only M10 row such a target may carry is a reasoned one.
+    // Without a schemaPath no run scores M10, so the only M10 row such a target may carry is a reasoned one,
+    // and omitting it is no exception: the absence needs its reason like any other module (GitLab #2079).
     const noSchema = [{ slug: "acme", ...PIN }];
     expect(() => acme(undefined, noSchema)).toThrow(/modules\.M10: carries a baseline, but the registry names no schemaPath/);
-    expect(acme((file) => { delete file.modules.M10; }, noSchema).get("acme")!.modules.M10).toBeUndefined();
+    expect(() => acme((file) => { delete file.modules.M10; }, noSchema)).toThrow(/modules\.M10: missing/);
     expect(acme((file) => { file.modules.M10 = { kind: "not-assessed", reason: "r", falsifier: "f" }; }, noSchema).size).toBe(1);
   });
 

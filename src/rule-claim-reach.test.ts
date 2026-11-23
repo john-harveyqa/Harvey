@@ -127,6 +127,9 @@ describe("the live rule set", () => {
     const hits = unreachedMessageTokens(loadSemgrepRuleFiles());
     expect(hits.map((h) => h.id).sort()).toEqual([
       "harvey-client-trusted-price",
+      // GitLab #1881: `crypto.randomUUID()` and `crypto.getRandomValues`, the per-request nonce sources the message
+      // RECOMMENDS in place of the constant the rule reports, so the tokens are the fix and not coverage the patterns lack.
+      "harvey-csp-nonce-constant",
       "harvey-csv-formula-injection",
       "harvey-jwt-decode-render",
       "harvey-jwt-verify-noalg",

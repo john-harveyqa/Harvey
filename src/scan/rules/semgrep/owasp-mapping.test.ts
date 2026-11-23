@@ -599,6 +599,14 @@ const UNDISCRIMINATED: string[] = [
   // CWE-693: the defect is a weakened protection mechanism in production; the NODE_ENV text marks the
   // development-only case the rule declines to report.
   "harvey-csp-unsafe-inline",
+  // GitLab #1881 and #1882 JOINED this list. harvey-csp-nonce-constant carries CWE-693 and sits in the
+  // NO_CATEGORY bucket with its siblings, whose vocabulary its message and regex also touch.
+  // harvey-route-revalidate-no-caller-check carries CWE-862 (missing authority), but its guard list names
+  // `requireAuth`, `verify*` and `isAuthorized*`, which is CWE-863's vocabulary too: a relabel to CWE-863
+  // would stay green. What separates them is whether any identity check exists at all (862) or one exists
+  // and is too weak (863), and the rule reports only the first.
+  "harvey-csp-nonce-constant",
+  "harvey-route-revalidate-no-caller-check",
 ];
 
 /**

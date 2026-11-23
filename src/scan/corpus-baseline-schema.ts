@@ -280,13 +280,13 @@ export function loadCorpusBaselines(registry: readonly RegistryEntry[], options:
     }
     for (const module of CORPUS_MODULE_KEYS) {
       const entry = file.modules[module];
-      // M10 is scored only from a schema the registry points at (corpus-drift's `if (target.schemaPath)`).
-      // Without one, an M10 count would be a baseline no run ever scores. One target is in this state
-      // and omits the row without a recorded reason; giving it one is GitLab #2079.
-      if (module === "M10" && target.schemaPath === undefined) {
-        if (entry !== undefined && entry.kind !== "not-assessed") bad("modules.M10: carries a baseline, but the registry names no schemaPath for this target, so no run would score it");
-      } else if (entry === undefined) {
+      if (entry === undefined) {
         bad(`modules.${module}: missing. Every module is a measured baseline or a not-assessed entry with its reason, never an absent row`);
+      }
+      // M10 is scored only from a schema the registry points at (corpus-drift's `if (target.schemaPath)`),
+      // so without one a measured count would be a baseline no run ever scores.
+      if (module === "M10" && target.schemaPath === undefined && entry?.kind !== "not-assessed") {
+        bad("modules.M10: carries a baseline, but the registry names no schemaPath for this target, so no run would score it");
       }
     }
     if ((file.modules.M8?.kind === "mutation-score") !== (target.m8 !== undefined)) {

@@ -39,6 +39,7 @@ import {
   type MutationBaseline,
 } from "./external-corpus.js";
 import { buildQuickScanReport } from "../quick-scan.js";
+import { CORPUS_MODULE_KEYS } from "./corpus-baseline-schema.js";
 import { DOC_CONTEXT_CREDENTIAL_TAXONOMY } from "./secrets.js";
 import type { Finding, Severity } from "../findings.js";
 
@@ -100,6 +101,16 @@ describe("external corpus manifest", () => {
         if (isNotRun(baseline)) expect(baseline.reason.length, `${t.slug}/${module}`).toBeGreaterThan(20);
         else expect(baseline.note.length, `${t.slug}/${module}`).toBeGreaterThan(20);
       }
+    }
+  });
+
+  it("accounts for every module key on every target, so an omitted key cannot stand in for a reason (GitLab #2079)", () => {
+    for (const t of EXTERNAL_CORPUS) {
+      for (const module of CORPUS_MODULE_KEYS) {
+        expect(t.modules[module], `${t.slug} omits ${module} with no not-assessed entry`).toBeDefined();
+      }
+      // corpus-drift scores M10 only from a schemaPath, so without one the row can only be a reasoned not-run.
+      if (t.schemaPath === undefined) expect(isNotRun(t.modules.M10!), `${t.slug}/M10`).toBe(true);
     }
   });
 

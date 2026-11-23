@@ -149,6 +149,7 @@ const CLIENT_URL_PARAM_OUT_OF_CLASS: Record<string, string> = {
   "harvey-dynamic-require": "sink is require($X) — CommonJS require is not a runtime capability of client-bundled code",
   "harvey-html-template-literal": "sink is res.send() — a server response object, absent from a client component",
   "harvey-crlf-header-injection": "sink is res.setHeader — a server response object; there is no HTTP response to set headers on from a client component",
+  "harvey-route-revalidate-no-caller-check": "sink is revalidatePath/revalidateTag from next/cache, which only a server entry point (a Route Handler or Server Action) can call; a client component has no cache to invalidate and its URL value never reaches this sink (GitLab #1882)",
   "harvey-xxe-parse": "browser-native DOMParser.parseFromString does not fetch or expand external DTD entities, so a client URL value is outside this XXE threat model; server-side DOMParser polyfills and libxmljs request flows remain covered. MEASURED 2026-10-20 in Chrome 155.0.8059.84, Safari 27.0.1 and Firefox 158.0 with tools/xxe-domparser-probe.mjs: zero DTD/entity fetches against a live loopback capture while the xmllint --noent control fetched all three; re-measure with its `serve` then `summarize` commands (exit 0 holds, 1 falsified, 127 not checked)",
 };
 

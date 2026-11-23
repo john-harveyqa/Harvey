@@ -927,7 +927,13 @@ export function checkMissingCsp(dir: string): Finding[] {
 const PUBLIC_SENSITIVE = [
   /^\.env(\.|$)/i, // .env, .env.local, .env.production, ...
   /\.(sql|pem|key|bak|sqlite|sqlite3|db|p12|pfx|keystore|kdbx)$/i,
-  /^(backup|dump|database|db[-_]?dump)\b/i,
+  // A backup/dump/database name fires with ANY extension, as it did before GitLab #1767 (`database.json`,
+  // `backup.wpress` and `backup.sql.gpg` are dumps). It stays silent only when the stem is followed by `-`
+  // and the final extension is a document or media type: `-` is a word boundary, so the earlier `\b`-only
+  // form reported `backup-policy.pdf`, `database-notes.md` and `dump-truck.png`. Any other extension, and an
+  // unknown one, fails closed (reported). A dump extension before the document one (`backup-2026-11-22.sql.txt`,
+  // `backup-2026.tar.gz.txt`) is still a dump and fires.
+  /^(?:backup|dump|database|db[-_]?dump)\b(?![-_](?!.*\.(?:sql|bak|dump|dmp|tar|t?gz|bz2|xz|zst|zip|7z|rar|sqlite3?|db|bson|rdb|csv|tsv|ndjson|jsonl?|ya?ml|xml|mdb|accdb|dat|bin)\.).*\.(?:txt|md|markdown|pdf|html?|png|jpe?g|gif|webp|svg|ico|css|docx?|rtf)$)/i,
   /^id_(rsa|ed25519|ecdsa|dsa)$/i,
   /\.(env|secrets?)\.(json|ya?ml)$/i,
 ];
