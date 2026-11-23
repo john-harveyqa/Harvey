@@ -462,7 +462,7 @@ interface Divergence {
 // word prints only when it is a short number or name-shaped (namedWord), anything else as
 // EVIDENCE_PLACEHOLDER. The shape test is the src/scan/evidence-label.ts rule applied per word;
 // redactSecrets is added because a vendor key (`sk_live_…`) is name-shaped, and is not used alone
-// because it knows only the formats it lists, never a password or a random key.
+// because it knows only the formats it lists, and a password or a random key matches none of them.
 const SHORT_NUMBER = /^\d{1,6}$|^(?=.{1,6}$)\d+\.\d+$/;
 const TEXT_EDGES = /^(['"`}]?)([\s\S]*?)(['"`]|\$\{)?$/;
 
