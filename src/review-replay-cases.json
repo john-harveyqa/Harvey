@@ -32,6 +32,11 @@
       "issue": 2130,
       "reason": "MEASURED 2026-11-22: GitLab #2130 (Introduced-by: !295, Should-have-caught: pipeline) is an omitted pin, not a wrong line. !295's range 6ae1d5b66..4044007eb adds two local Semgrep rules to src/scan/rules/semgrep/headers.yml (`harvey-next-dev-pm2-production`, `harvey-next-dev-production-command`), which moves the production population from 124 to 126 rule ids; the defect is that src/effectiveness-registry.test.ts still pins `localSemgrepRuleIds: 124` (`git diff --quiet 6ae1d5b66 4044007eb -- src/effectiveness-registry.test.ts` exits 0, so the range never touches the file). A replay case scores a reviewer on lines the range shows; the stale pin is on a line the range does not show, and the only way to see it is to run that test, which is heavy-only (`HARVEY_HEAVY_CLI_TESTS=1`) and so not run by a merge-request pipeline. Should-have-caught on the issue is pipeline for that reason.",
       "falsifier": "git cat-file -e 4044007eb3c6cdd8c0de97330e7f61c276370844 2>/dev/null || exit 127; ! git diff --quiet 6ae1d5b666be5357f253afb757b7bc0a14dea6db 4044007eb3c6cdd8c0de97330e7f61c276370844 -- src/effectiveness-registry.test.ts"
+    },
+    {
+      "issue": 2146,
+      "reason": "MEASURED 2026-11-22: GitLab #2146 (Introduced-by: !192, a scope no vocabulary names is still read as payload when a swapped call's literal did more than lose members) is what GitLab #1806 left open, and #1806 is the gap the acceptance verification of !192 itself found before merge. !192's description records it: 'The residual name gap is stated in the `carriesScope` comment and filed: `orgRef`, `workspaceSlug`, `accountUuid`, `project_id`, a dropped `...scope` spread, and inbox-zero's `emailAccountId` still read as payload. follow-up #1806', and !192's commit ce46761f6 writes the same trade into the carriesScope comment. The review reported it and the merge recorded it, so there is no missed catch to replay; a positive case would score a finding the review already made. Filed from the #1806 merge request so the remainder is not lost when #1806 closes.",
+      "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab mr view 192 2>/dev/null) || exit 127; ! printf %s \"$out\" | grep -qF \"residual name gap is stated\""
     }
   ],
   "notReplayable": [
