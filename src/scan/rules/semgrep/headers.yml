@@ -1505,3 +1505,128 @@ rules:
           function $F(...) { ... if (<... $Q.query.secret ...>) {...} ... }
       - pattern-not-inside: |
           ($A, $B) => { ... if (<... $Q.query.secret ...>) {...} ... }
+
+  # GitLab #1881 (OWASP Next.js cheat sheet, "Choose a CSP compatible with the rendering model": "A nonce must
+  # be unpredictable and unique for each response"). A `nonce-` source built from a name bound once to a
+  # string literal gives every response the same nonce, so one read of it defeats the policy. The regex reads
+  # `const NAME = "<literal>"` and then, later in the same file and with no second `const NAME` between,
+  # `nonce-${NAME}` or `"nonce-" + NAME`. A nonce bound by a call (randomUUID, crypto.getRandomValues,
+  # randomBytes) never matches the first half. Review tier: the literal may be a placeholder the build
+  # replaces. The span is bounded because an unbounded one costs a whole file per candidate constant, and 1,800 does not compile in Semgrep 1.173.0.
+  - id: harvey-csp-nonce-constant
+    languages: [javascript, typescript]
+    severity: WARNING
+    metadata:
+      cwe: ["CWE-693: Protection Mechanism Failure"]
+      confidence: MEDIUM
+      category: security
+      harveySeverity: Medium
+    message: >
+      A Content-Security-Policy (CSP) `nonce-` source is built from a constant: the name is bound to a string
+      literal, so every response carries the same nonce. A nonce must be unpredictable and unique for each
+      response; a value an attacker has read once defeats the policy for ever. Generate a fresh random
+      value for each request (for example `crypto.randomUUID()` or `crypto.getRandomValues`) and never
+      cache HTML in a way that reuses one.
+      SCOPE OF THIS CHECK: it reads a `const` bound to a string literal and a `nonce-` interpolation or
+      concatenation of the same name in the same file, within 1,200 characters of each other. A constant
+      imported from another module, a nonce read from a header or environment variable, a literal held in an
+      object or a class field, and a generated nonce that is cached across responses are not seen, so a file
+      that is silent here still needs reading by hand.
+    pattern-regex: |-
+      (?s)\bconst\s+(\w+)\s*=\s*(["'`])[^"'`$\n]*\2\s*;?(?:(?!\bconst\s+\1\b).){0,1200}?nonce-(?:\$\{\s*\1\s*\}|["'`]\s*\+\s*\1\b)
+
+  # GitLab #1882 (OWASP Next.js cheat sheet, "Scope Caches to Their Audiences": "Treat cache invalidation as a
+  # mutation capability ... Authenticate and authorize callers, derive the invalidation target from an
+  # authorized object or validate it against constrained application-owned path and tag patterns"). The Pages
+  # Router form is harvey-isr-revalidate-nosecret; this reads an App Router Route Handler. Taint: a request
+  # query parameter or a request JSON/form body reaching `revalidatePath` or `revalidateTag`. The sink is
+  # dropped when its enclosing function calls something that reads as an authentication, secret or
+  # validation check, reads a request header or a cookie, or compares against process.env. Review tier: the
+  # check could live in middleware or a wrapper this rule cannot see.
+  - id: harvey-route-revalidate-no-caller-check
+    languages: [javascript, typescript]
+    severity: WARNING
+    metadata:
+      cwe: ["CWE-862: Missing Authorization"]
+      owasp: ["A01:2021 - Broken Access Control"]
+      confidence: MEDIUM
+      category: security
+      harveySeverity: Medium
+    message: >
+      A Route Handler passes a value taken from the request to revalidatePath or revalidateTag with no
+      caller check in the handler, so any anonymous request can purge any path or tag, including a global
+      one. Cache invalidation is a mutation capability: authenticate and authorize the caller (a session, or a
+      shared secret compared in constant time), derive the target from an authorized object, or match it
+      against an application-owned pattern before revalidating.
+      SCOPE OF THIS CHECK: it reads a request query parameter (searchParams.get), or a JSON or form body, that
+      reaches the call inside one handler function, and stays silent when that function calls an
+      authentication, token, secret or validation helper, reads a header or a cookie, or reads process.env.
+      A check that lives in middleware or in a function that wraps the handler is not seen, and neither is a
+      target that reaches the call through another module, so confirm none applies before treating the
+      endpoint as open.
+    paths:
+      include:
+        - "**/route.js"
+        - "**/route.jsx"
+        - "**/route.ts"
+        - "**/route.tsx"
+        - "**/route.mjs"
+    mode: taint
+    pattern-sources:
+      - *request_source
+      # The destructured form `const { searchParams } = new URL(request.url)`, which the canonical block's
+      # `$U.searchParams.get(...)` arm does not read.
+      - pattern: searchParams.get(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: revalidatePath($X, ...)
+              - pattern: revalidateTag($X, ...)
+          - focus-metavariable: $X
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: |
+                        function $F(...) { ... <... $CHECK(...) ...>; ... }
+                    - pattern: |
+                        async function $F(...) { ... <... $CHECK(...) ...>; ... }
+                    - pattern: |
+                        ($A, ...) => { ... <... $CHECK(...) ...>; ... }
+                    - pattern: |
+                        async ($A, ...) => { ... <... $CHECK(...) ...>; ... }
+                - metavariable-regex:
+                    metavariable: $CHECK
+                    regex: (?i)^(auth|getServerSession|getSession|getToken|currentUser|requireUser|requireAuth|requireAdmin|authorize\w*|verify\w*|validate\w*|isValid\w*|isAuthori[sz]ed\w*|assert\w*|check\w*|timingSafeEqual|jwtVerify|cookies|headers)$
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: |
+                        function $F(...) { ... <... $R.headers.get(...) ...>; ... }
+                    - pattern: |
+                        async function $F(...) { ... <... $R.headers.get(...) ...>; ... }
+                    - pattern: |
+                        ($A, ...) => { ... <... $R.headers.get(...) ...>; ... }
+                    - pattern: |
+                        async ($A, ...) => { ... <... $R.headers.get(...) ...>; ... }
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: |
+                        function $F(...) { ... <... $RX.test(...) ...>; ... }
+                    - pattern: |
+                        async function $F(...) { ... <... $RX.test(...) ...>; ... }
+                    - pattern: |
+                        ($A, ...) => { ... <... $RX.test(...) ...>; ... }
+                    - pattern: |
+                        async ($A, ...) => { ... <... $RX.test(...) ...>; ... }
+          - pattern-not-inside:
+              patterns:
+                - pattern-either:
+                    - pattern: |
+                        function $F(...) { ... <... process.env.$V ...>; ... }
+                    - pattern: |
+                        async function $F(...) { ... <... process.env.$V ...>; ... }
+                    - pattern: |
+                        ($A, ...) => { ... <... process.env.$V ...>; ... }
+                    - pattern: |
+                        async ($A, ...) => { ... <... process.env.$V ...>; ... }

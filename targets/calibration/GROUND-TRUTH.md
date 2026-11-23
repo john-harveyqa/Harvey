@@ -1096,6 +1096,7 @@ B9's `P-SIGNED-URL-TOKEN-SRC` (a committed signed-URL token) — different file,
 | P-SERVERACTIONS-ORIGIN-WILD-SATISFIES | `config-variants/server-actions-shapes/satisfies.config.ts:6` | Semgrep `harvey-serveractions-origin-wild` (`satisfies` constant in next.config.ts; mustCatch, 287-R1-1) | high |
 | P-SERVERACTIONS-ORIGIN-WILD-NAMED-THEN-USED | `config-variants/server-actions-shapes/named-cors-used.config.js:4` | Semgrep `harvey-serveractions-origin-wild` (a cors-named binding used as `serverActions`; mustCatch, 287-R2-1) | high |
 | P-PUBLIC-DIR-SENSITIVE | `public/backup.sql`, `public/.env.production` | `checkPublicDirSensitive` (filesystem walk of `public/`) | high |
+| P-PUBLIC-DIR-BACKUP-ARCHIVE | `public/backup.tar.gz` | `checkPublicDirSensitive` (a `backup`/`dump`/`database` name with an archive or data extension; GitLab #1767) | high |
 | P-SIGNED-URL-TTL | `lib/signed-url-ttl.js:11` | Semgrep `harvey-signed-url-ttl` (`createSignedUrl($P, $N)`, `$N > 604800`) | high |
 | P-POSTMESSAGE-WILDCARD | `components/PostMessageWild.jsx:6` | Semgrep `harvey-postmessage-wildcard` (literal `"*"` targetOrigin; #996: still high tier / detected, but routed non-grading/informational — the data's sensitivity is a paid-LLM-tier judgment) | high |
 | P-TOKEN-IN-WEBSTORAGE | `lib/webstorage-token.js:6` | Semgrep `harvey-token-in-webstorage` (auth-token-named Web Storage key) | review |
@@ -1116,6 +1117,7 @@ B9's `P-SIGNED-URL-TOKEN-SRC` (a committed signed-URL token) — different file,
 | N-SERVERACTIONS-ORIGIN-WILD-CORS-NAMED | `config-variants/server-actions-shapes/cors-named.js` | `const cors = { allowedOrigins: ["*"] }`, the issue's example; left out by its cors binding name. |
 | N-SERVERACTIONS-ORIGIN-WILD-CORS-CALL | `config-variants/server-actions-shapes/cors-call.js` | options passed straight to `createCorsHandler(...)`; left out as an argument of a cors-named call. |
 | N-PUBLIC-DIR-BENIGN | `public/favicon.ico` | `favicon.ico`, `fonts/inter.woff2`, `robots.txt` are benign assets; none match `checkPublicDirSensitive`'s sensitive-name patterns. |
+| N-PUBLIC-DIR-BACKUP-POLICY | `public/backup-policy.txt` | a hyphenated textual page whose name starts with `backup`; the name pattern needs a bare name or an archive or data extension, so a `.txt` draws nothing (GitLab #1767). It is also the name-derived benign twin of `public/backup.sql` for the pairing gate. |
 | N-SIGNED-URL-TTL-OK | `lib/signed-url-ttl-ok.js` | `createSignedUrl(path, 300)` — a 5-min TTL; the `metavariable-comparison` fires only above 7 days. |
 | N-POSTMESSAGE-ORIGIN-OK | `components/PostMessageOrigin.jsx` | `postMessage(session, 'https://app.example.com')` — an explicit origin; `harvey-postmessage-wildcard` matches only `"*"`. |
 | N-WEBSTORAGE-CSRF | `lib/webstorage-csrf.js` | `localStorage.setItem('csrfToken', …)` — JS-readable by design; the key regex excludes `csrf`-prefixed keys. |
@@ -2830,12 +2832,14 @@ Reproduce the pin with a `curl` of
 piped to `shasum -a 256`. MEASURED 2026-11-10 it is byte-identical to the same path on master.
 
 The sheet's 42 recommendations (the entries file's own numbering, subdivided by hand) fall into: 16 already
-scored by rows elsewhere in the corpus (named in the entries file, not re-planted), 4 caught by new rows
+scored by rows elsewhere in the corpus (named in the entries file, not re-planted), 6 caught by new rows
 (Draft Mode redirecting to an untrusted query parameter; `'unsafe-eval'` in a production CSP; an origin
 allow-list assembled from an environment variable, Semgrep `harvey-serveractions-origin-env`, review tier,
 added for the #1893 ruling with a validated and a literal benign twin; `next dev` as the production
 service, Semgrep `harvey-next-dev-pm2-production` and `harvey-next-dev-production-command`, review tier,
-GitLab #1889), 12 planted and measured as gaps, no
+GitLab #1889; a CSP nonce bound to a string literal, Semgrep `harvey-csp-nonce-constant`, GitLab #1881; an App
+Router Route Handler that revalidates a request-derived path or tag with no caller check, Semgrep
+`harvey-route-revalidate-no-caller-check`, GitLab #1882, both review tier), 10 planted and measured as gaps, no
 by-design row, and 10 out-of-universe (process and architecture advice with no source-level signal). Every
 gap row carries its tracking issue (GitLab #1877 to #1889) and a falsifier that exits 0 once the scan reports
 the fixture. One false positive found on the way, on the Next.js CSP guide's own development-gated spelling,

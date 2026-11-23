@@ -1,0 +1,3 @@
+Backup policy
+
+This page describes how often we back up customer data. It is a handbook page, not a backup.

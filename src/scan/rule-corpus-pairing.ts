@@ -107,7 +107,8 @@ export const stem = (p: string): string => p.replace(/(?<=[^/])\.[a-z]+$/i, "");
 // bare `index` collapse would make `dead/index.ts` read as "dead" and prefix-match unrelated files.
 export const twinKey = (p: string): string =>
   stem(p)
-    .replace(/^(app\/.+)\/route$/, "$1")
+    // GitLab #1882: an App Router tree can sit under a prefix (src/owasp-nextjs/app/api/<name>/route.ts).
+    .replace(/^((?:.+\/)?app\/.+)\/route$/, "$1")
     .replace(/^(supabase\/functions\/[^/]+)\/index$/, "$1")
     .replace(/^(supabase\/migrations\/)\d+_/, "$1");
 const filePart = (location: string): string => location.replace(/^\[source\] /, "").split(":")[0] ?? location;
@@ -259,38 +260,26 @@ export function ruleCorpusPairings(
 //   through an executed dependency root (dependency-pairings.ts, "Unpinned dependency"), and the
 //   rest through the name-derived twins in b31-benign-twins.entries.ts — one tracked file per
 //   positive, each keeping the rule's sink and removing only the defect.
-//   2 rows remain, each with a structured reason in TWIN_BACKLOG_REASONS below. One of them,
+//   2 rows remained then, each with a structured reason in TWIN_BACKLOG_REASONS below (both are gone since
+//   GitLab #1767 and #1768, so the list is empty). One of them,
 //   "Copyleft license conflict", is NEW here: until this sweep it read as paired because `package`
 //   was a bare prefix of its manifest coordinate, the #1676 class of defect at a different letter
 //   count, and the `-` boundary in the derivation above ended that.
 //
 // Every row on this list has a reason on TWIN_BACKLOG_REASONS, and the test holds the two in
 // lockstep: a row with no reason, or a reason for a row that gained a twin, fails.
-export const TWIN_BACKLOG: readonly string[] = ["Copyleft license conflict", "Sensitive file in public/ directory"];
+export const TWIN_BACKLOG: readonly string[] = [];
 
 /**
  * GitLab #1090 — why each TWIN_BACKLOG row has no twin. A row here is a MEASURED claim about the
- * derivation and the detector, not a judgement that the class has no safe form: both classes have
- * one, and in both cases the corpus already scores it. Each `falsifier` is a shell command that
- * exits 0 once the stated blocker is gone (127 when the check is unavailable), so the reason can be
- * re-tested rather than believed.
+ * derivation and the detector, not a judgement that the class has no safe form. Each `falsifier` is a
+ * shell command that exits 0 once the stated blocker is gone (127 when the check is unavailable), so the
+ * reason can be re-tested rather than believed. Empty since GitLab #1767 and #1768 gave the last two rows
+ * their twins: "Sensitive file in public/ directory" through public/backup-policy.txt, once the backup
+ * name pattern stopped reading `-` as a word boundary, and "Copyleft license conflict" through an executed
+ * pair over the calibration root and test-quality (calibration/dependency-pairings.ts).
  */
-export const TWIN_BACKLOG_REASONS: readonly { unit: string; engine: string; reason: string; falsifier: string }[] = [
-  {
-    unit: "Sensitive file in public/ directory",
-    engine: "Harvey TS/AST detectors",
-    reason:
-      "MEASURED 2026-11-06: the safe form exists and is examined — public/robots.txt and public/favicon.ico are walked by checkPublicDirSensitive (src/scan/semgrep.ts) and draw nothing — but no name-derived twin can exist for either positive. The derivation needs a tracked file whose name extends the positive's (public/backup-* for backup.sql, public/.env-* for .env.production) and the detector keys on that same basename: its `^(backup|dump|database|db[-_]?dump)\\b` reads `-` as a word boundary, so every public/backup-* name re-fires it, and no conventional benign file carries a public/.env- prefix. The executed-pair route is closed too: this check runs inside the semgrep phase, whose producer receipts need the semgrep binary `pnpm verify` runs without.",
-    falsifier: "test -f src/scan/semgrep.ts || exit 127; ! grep -qF '(backup|dump|database|db[-_]?dump)\\\\b' src/scan/semgrep.ts",
-  },
-  {
-    unit: "Copyleft license conflict",
-    engine: "dependency / supply-chain / licence checks",
-    reason:
-      "MEASURED 2026-11-06: its one artifact finding is located at a manifest coordinate, `package.json (@img/sharp-libvips-linux-riscv64@1.2.4)`, not at a fixture path, so no tracked file can extend its name; the permissive twin the corpus scores (N-LICENSE-PERMISSIVE-TRANSITIVE, sharp@0.34.5) resolves from the same root lockfile. An executed pair, the route its sibling dependency units take, needs a second lockfile root carrying a copyleft resolution, and the pairing test's provider substitute admits the osv-scanner call for the test-quality lockfile only (src/scan/rule-corpus-pairing.test.ts).",
-    falsifier: "test -f src/scan/calibration/dependency-pairings.ts || exit 127; grep -q 'detector: \"dependency-license\"' src/scan/calibration/dependency-pairings.ts",
-  },
-];
+export const TWIN_BACKLOG_REASONS: readonly { unit: string; engine: string; reason: string; falsifier: string }[] = [];
 
 /**
  * #1676 — outside-engine units the corpus emits at free-count tier with NO positive entry scoring

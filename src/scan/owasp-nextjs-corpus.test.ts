@@ -115,6 +115,22 @@ describe("OWASP Next.js corpus provenance (GitLab #1519, #1893)", () => {
     }
   });
 
+  // GitLab #1881 and #1882: a constant CSP nonce and a Route Handler that revalidates a request-derived
+  // path or tag with no caller check were measured gaps; two Semgrep rules close them.
+  it("a constant CSP nonce and an unguarded Route Handler revalidation are scored review-tier positives, each beside its twin", () => {
+    const byId = new Map(owaspNextjsEntries.map((e) => [e.id, e]));
+    const rows: [string, string, string][] = [
+      ["P-OWASP-NEXTJS-CSP-NONCE-CONSTANT", "harvey-csp-nonce-constant", "N-OWASP-NEXTJS-CSP-NONCE-PER-RESPONSE"],
+      ["P-OWASP-NEXTJS-REVALIDATE-ROUTE-OPEN", "harvey-route-revalidate-no-caller-check", "N-OWASP-NEXTJS-REVALIDATE-ROUTE-GUARDED"],
+    ];
+    for (const [positive, rule, twin] of rows) {
+      expect(byId.get(positive), positive).toMatchObject({ kind: "positive", expectedTier: "review", expectedSeverity: "Medium" });
+      expect(byId.get(positive)?.gapKind, positive).toBeUndefined();
+      expect(byId.get(positive)?.match, positive).toContain(rule);
+      expect(byId.get(twin)?.kind, twin).toBe("negative");
+    }
+  });
+
   it("every measured gap names its tracking issue and carries a falsifier that can report 127", () => {
     const gaps = owaspNextjsEntries.filter((e) => e.kind === "positive" && e.expectedTier === "none" && e.gapKind === "measured-gap");
     expect(gaps.length).toBeGreaterThan(0);

@@ -927,7 +927,12 @@ export function checkMissingCsp(dir: string): Finding[] {
 const PUBLIC_SENSITIVE = [
   /^\.env(\.|$)/i, // .env, .env.local, .env.production, ...
   /\.(sql|pem|key|bak|sqlite|sqlite3|db|p12|pfx|keystore|kdbx)$/i,
-  /^(backup|dump|database|db[-_]?dump)\b/i,
+  // A backup/dump/database name is a dump only when it is bare or carries an archive or data extension.
+  // GitLab #1767: the earlier `\b`-only form read `-` as a boundary, so `backup-policy.pdf` and
+  // `database-notes.txt` drew a High finding. Textual and markup extensions (.txt, .md, .pdf, .html,
+  // .json, .xml, .yaml) are no longer enough on their own; `.sql`, `.bak`, `.db` and the other rows of
+  // this list still fire for the dumps they name.
+  /^(backup|dump|database|db[-_]?dump)(\b.*\.(tar|tgz|gz|bz2|xz|zst|zip|7z|rar|dump|dmp|bson|rdb|mdb|accdb|csv|ndjson|jsonl|dat|bin))?$/i,
   /^id_(rsa|ed25519|ecdsa|dsa)$/i,
   /\.(env|secrets?)\.(json|ya?ml)$/i,
 ];

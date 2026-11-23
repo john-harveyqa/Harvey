@@ -743,6 +743,8 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
   afterAll(() => rmSync(pubDir, { recursive: true, force: true }));
   mkdirSync(join(pubDir, "public", "fonts"), { recursive: true });
   writeFileSync(join(pubDir, "public", "backup.sql"), "-- inert");
+  writeFileSync(join(pubDir, "public", "backup.tar.gz"), "inert");
+  writeFileSync(join(pubDir, "public", "backup-policy.txt"), "how often we back up");
   writeFileSync(join(pubDir, "public", ".env.production"), "X=1");
   writeFileSync(join(pubDir, "public", "favicon.ico"), "x");
   writeFileSync(join(pubDir, "public", "fonts", "inter.woff2"), "x");
@@ -758,11 +760,11 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
     }
   });
 
-  it("promotes only the exact config-parse / literal / filesystem sinks to the free count (11 high, 7 review)", () => {
+  it("promotes only the exact config-parse / literal / filesystem sinks to the free count (12 high, 7 review)", () => {
     const m = buildCoverageMatrix(findings, b12NextconfigEntries);
     const positives = b12NextconfigEntries.filter((e) => e.kind === "positive");
     expect(m.positivesCaught).toBe(positives.length);
-    expect(m.positivesCaughtHigh).toBe(11);
+    expect(m.positivesCaughtHigh).toBe(12);
     expect(positives.filter((e) => e.expectedTier === "review")).toHaveLength(7);
     expect(m.negativesCleared).toBe(m.negativesTotal);
     expect(m.ok).toBe(true);
@@ -770,8 +772,23 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
 
   it("the public/ walk flags only the sensitive files, not the benign assets", () => {
     const pub = checkPublicDirSensitive(pubDir);
-    expect(pub.map((f) => f.location).sort()).toEqual(["public/.env.production", "public/backup.sql"]);
+    expect(pub.map((f) => f.location).sort()).toEqual(["public/.env.production", "public/backup.sql", "public/backup.tar.gz"]);
     expect(pub.every((f) => f.precisionTier === "high")).toBe(true);
+  });
+
+  // GitLab #1767: `-` is a word boundary, so the earlier `\b`-only backup/dump/database pattern reported every
+  // `public/backup-*` name, a handbook page included. Both directions are pinned: the dumps still fire, the prose does not.
+  it("reads a backup, dump or database name as a dump only when it is bare or carries an archive or data extension", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-public-names-"));
+    try {
+      mkdirSync(join(dir, "public"), { recursive: true });
+      const fires = ["backup", "dump", "database", "db_dump", "backup.tar.gz", "backup-2026-11-22.zip", "dump.rdb", "database.csv", "db-dump.gz", "Backup.TGZ"];
+      const silent = ["backup-policy.txt", "backup-instructions.txt", "backup-policy.pdf", "database-notes.md", "dump-truck.png", "database.json", "backups.html"];
+      for (const name of [...fires, ...silent]) writeFileSync(join(dir, "public", name), "x");
+      expect(checkPublicDirSensitive(dir).map((f) => f.location.replace(/^public\//, "")).sort()).toEqual([...fires].sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

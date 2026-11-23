@@ -81,6 +81,13 @@ export async function observeDependencyCorpusPairs(targetDir: string): Promise<D
     // coordinates, not fixture paths, so the filename-stem derivation can never twin it. The
     // test-quality root's caret-ranged devDependencies draw the finding; the b29 patched root's
     // single exact pin (next@16.4.1) is the benign twin, observed with its own producer receipt.
+    // GitLab #1768: "Copyleft license conflict" findings sit at a manifest coordinate, so no fixture path can
+    // extend their name. The calibration root is the executed positive, as for the lockfile-sync row above:
+    // its lockfile resolves @img/sharp-libvips-linux-riscv64 (LGPL-3.0-or-later), which no manifest declares
+    // (P-LICENSE-COPYLEFT-TRANSITIVE). test-quality's lockfile records a license for each package it resolves
+    // and none is copyleft, so it is the benign twin, observed with its own producer receipt. No lockfile
+    // is added: a new root would change the pinned dry-run OSV capture's input inventory.
+    pair({ unit: "Copyleft license conflict", detector: "dependency-license", positive: "P-LICENSE-COPYLEFT-TRANSITIVE", negative: "N-LICENSE-PERMISSIVE-ROOT", location: "test-quality", note: "Scored only against the independently executed test-quality root, whose selected lockfile records a license for every package it resolves and none of them is copyleft. Absence of this taxonomy requires a completed producer receipt; it is not inferred from a missing file." }, drifted, negative),
     pair({ unit: "Unpinned dependency", detector: "dependency-pinning", positive: "P-UNPINNED-DEP", negative: "N-DEP-PINNED-ROOT", location: "fixtures/b29-next-patched-transitive", note: "Scored only against the independently executed b29-next-patched-transitive root, whose one declaration is an exact pin. Absence of this taxonomy requires a completed producer receipt with a nonzero examination; it is not inferred from the root target's aggregate output." }, negative, assessed),
   ];
 }

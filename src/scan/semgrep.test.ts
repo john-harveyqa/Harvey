@@ -1470,8 +1470,8 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       expect(excluded?.ownedRuleIds).not.toContain("fixture-overlapping-registry-rule");
       expect(excluded?.excludedRuleIds).toContain("fixture-overlapping-registry-rule");
       expect(receipt.families.flatMap((family) => family.ownedRuleIds).filter((id) => id === "fixture-overlapping-registry-rule")).toHaveLength(1);
-      // 41 since GitLab #1514 added harvey-unvalidated-resource-origin (xss.yml, mode: taint).
-      expect(receipt.families.filter((family) => family.sourceKind === "local-config").flatMap((family) => family.ownedTaintRuleIds)).toHaveLength(41);
+      // 41 since GitLab #1514 added harvey-unvalidated-resource-origin (xss.yml, mode: taint); 42 since GitLab #1882 added harvey-route-revalidate-no-caller-check (headers.yml, mode: taint).
+      expect(receipt.families.filter((family) => family.sourceKind === "local-config").flatMap((family) => family.ownedTaintRuleIds)).toHaveLength(42);
       const implementation = readFileSync(new URL("./semgrep.ts", import.meta.url), "utf8");
       expect(implementation).toContain("2720a80865498f7a782b59d616a91789fee17aaa852102bc1430316a25c9f49f");
       expect(implementation).toContain('const LOCAL_INJECTION_FAMILY = "local-injection"');

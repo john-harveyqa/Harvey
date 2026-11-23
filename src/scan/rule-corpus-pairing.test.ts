@@ -168,7 +168,7 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
 
   it("proves dependency disclosure and missing-lockfile presence against executed existing roots", () => {
     const rows = outside();
-    expect(executedPairs.map((pair) => pair.detector).sort()).toEqual(["dependency-pinning", "lockfile-presence", "lockfile-sync", "manifest-osv-advisories", "osv-advisories"]);
+    expect(executedPairs.map((pair) => pair.detector).sort()).toEqual(["dependency-license", "dependency-pinning", "lockfile-presence", "lockfile-sync", "manifest-osv-advisories", "osv-advisories"]);
     for (const pair of executedPairs.filter((candidate) => candidate.detector === "lockfile-presence" || candidate.detector === "osv-advisories")) {
       expect(freeCountOutsideUnits().some((unit) => unit.id === pair.unit), pair.unit).toBe(true);
       expect(rows.find((row) => row.rule === pair.unit)?.twin?.fixture).toBe("test-quality");
@@ -217,6 +217,24 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
     expect(pair.negative.findings.some((finding) => finding.taxonomy === pair.unit)).toBe(false);
   });
 
+  // GitLab #1768: "Copyleft license conflict" findings sit at a manifest coordinate, so it twins through an
+  // executed pair: the calibration root (its lockfile resolves an LGPL package no manifest declares) is the
+  // positive and test-quality (every resolved package records a permissive license) is the benign twin.
+  it("proves the copyleft-license unit against the executed calibration root and a permissive-only lockfile root", () => {
+    const pair = executedPairs.find((candidate) => candidate.detector === "dependency-license")!;
+    expect(pair.unit).toBe("Copyleft license conflict");
+    expect(freeCountOutsideUnits().some((unit) => unit.id === pair.unit)).toBe(true);
+    expect(outside().find((row) => row.rule === pair.unit)?.twin?.fixture).toBe("test-quality");
+    expect(pair.positive.fixture).toBe("package.json");
+    expect(pair.positive.receipt).toMatchObject({ detector: "dependency-license", status: "ran" });
+    const copyleft = pair.positive.findings.filter((finding) => finding.taxonomy === pair.unit);
+    expect(copyleft.length).toBeGreaterThan(0);
+    expect(copyleft.map((finding) => finding.evidence).join("\n")).toContain("LGPL-3.0-or-later");
+    expect(pair.negative.receipt).toMatchObject({ detector: "dependency-license", status: "ran" });
+    expect(pair.negative.receipt.unitsExamined).toBeGreaterThan(0);
+    expect(pair.negative.findings.some((finding) => finding.taxonomy === pair.unit)).toBe(false);
+  });
+
   // GitLab #1090: "Unpinned dependency" findings sit at manifest coordinates, so it twins through
   // an executed exact-pin root; the caret-ranged test-quality root is the executed positive.
   it("proves the unpinned-range unit against an executed caret-ranged root and an executed exact-pin root", () => {
@@ -245,13 +263,13 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
     }
   });
 
-  // #1781: one test per paired unit. Looping all eight pairs in one test blocked the worker for 15.8 s on
+  // #1781: one test per paired unit. Looping all pairs in one test blocked the worker for 15.8 s on
   // a quiet host (MEASURED 2026-11-08, about 2 s a pair) and 45.8 s under load 60-82, past the 30 s
   // budget; each test's budget now covers one pair's eight pairUnits calls.
   const PAIRED_UNITS: ReadonlyArray<readonly ["executed" | "runtime", number]> = [
-    ["executed", 0], ["executed", 1], ["executed", 2], ["executed", 3], ["executed", 4], ["runtime", 0], ["runtime", 1], ["runtime", 2],
+    ["executed", 0], ["executed", 1], ["executed", 2], ["executed", 3], ["executed", 4], ["executed", 5], ["runtime", 0], ["runtime", 1], ["runtime", 2],
   ];
-  it("pairs the eight units the split tests below cover, so a new pair cannot escape them", () => {
+  it("pairs the nine units the split tests below cover, so a new pair cannot escape them", () => {
     expect(executedPairs).toHaveLength(PAIRED_UNITS.filter(([venue]) => venue === "executed").length);
     expect(runtimePairs).toHaveLength(PAIRED_UNITS.filter(([venue]) => venue === "runtime").length);
   });
@@ -345,6 +363,8 @@ describe("#1676 outside-engine pairing, and the twin ratchet", () => {
   // invisible; the last two are the shapes a broader collapse would wrongly merge.
   it("twinKey reads through App Router handlers, edge-function index files and migration versions only", () => {
     expect(twinKey("app/api/ar-debug-env/route.ts")).toBe("app/api/ar-debug-env");
+    expect(twinKey("src/owasp-nextjs/app/api/revalidate-open-guarded/route.ts")).toBe("src/owasp-nextjs/app/api/revalidate-open-guarded");
+    expect(twinKey("lib/app/route.ts")).toBe("lib/app/route");
     expect(twinKey("supabase/functions/send-email-safe/index.ts")).toBe("supabase/functions/send-email-safe");
     expect(twinKey("supabase/migrations/20260726000003_owasp_mt_isolation-safe.sql")).toBe("supabase/migrations/owasp_mt_isolation-safe");
     expect(twinKey("dead/index.ts")).toBe("dead/index");
