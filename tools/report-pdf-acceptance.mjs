@@ -3,12 +3,16 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import http from "node:http";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { clearTimeout, setTimeout } from "node:timers";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
 import { chromium } from "playwright";
+import { loadTs } from "../report-template/load-ts.mjs";
 import { assertFindingNavigation } from "../report-template/navigation.mjs";
+
+const { GroupCpuMeter, createCpuBoundJudge } = await loadTs("../src/process-group-cpu.ts", import.meta.url);
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = resolve(process.argv[2] ?? join(root, "tmp/report-pdf-acceptance"));
@@ -66,26 +70,121 @@ async function waitForPageProgress(page, label, predicate, { arg = null, turnBud
   } finally { stopped.done = true; }
 }
 
-// Keyboard step: Enter on the first finding link must land focus on its card. Every click above leaves
-// two revealFinding calls pending (hashchange and the click handler's timer), and either can fire late
-// and steal focus to the card named by location.hash. Reloading without a hash drops both, so the
-// step starts from a page with nothing pending (#1662).
-async function keyboardNavigation(page, url) {
-  await page.goto(url);
-  assert.equal(await page.evaluate(() => location.hash), "", "keyboard step must start without a pending reveal");
+// A browser the gate can measure: launchServer exposes the browser's pid, and Playwright starts it as the
+// leader of its own process group (renderer, GPU and network processes included), which is what
+// GroupCpuMeter samples.
+async function launchMetered() {
+  const server = await chromium.launchServer();
+  const browser = await chromium.connect(server.wsEndpoint());
+  return { browser, pgid: server.process().pid, kill: () => server.kill().catch(() => {}),
+    close: async () => { await browser.close().catch(() => {}); await server.close().catch(() => {}); } };
+}
+
+// page.pdf and a long page.evaluate block the renderer, so the page-turn counter behind waitForPageProgress
+// cannot run during them (GitLab #1790). They are bounded by the CPU the browser's process group uses
+// instead (src/process-group-cpu.ts, docs/runbooks/flaky-test-policy.md): a loaded host slows the group but
+// it keeps advancing, and a call that stops using CPU for stallMs is stuck. The wall ceiling is only a
+// backstop for a group that trickles CPU; it is not the measure of progress.
+function boundedByBrowserCpu(label, pgid, work, { stallMs = 30_000, wallCeilingMs = 600_000, sampleMs = 250 } = {}) {
+  let bound;
+  const stuck = new Promise((_, reject) => { bound = reject; });
+  const judge = createCpuBoundJudge({
+    limits: { budgetMs: Number.POSITIVE_INFINITY, stallMs, wallCeilingMs },
+    meter: new GroupCpuMeter(pgid),
+    onBound: (kind, cause) => bound(new Error(`${label}: ${kind}: ${cause}`)),
+  });
+  const timer = setInterval(() => { void judge.tick(); }, sampleMs);
+  work.catch(() => {});
+  return Promise.race([work, stuck]).finally(() => clearInterval(timer));
+}
+
+// Keyboard step: Enter on the first finding link must land focus on its card. Every click leaves two
+// revealFinding calls pending (hashchange and the click handler's zero-delay timer), and either can fire
+// late and steal focus to the card named by location.hash. Reloading without a hash drops both, so a
+// `drained` step starts from a page with nothing pending (#1662); `drained: false` skips the reload and
+// the hash assertion and exists only so the seeded steal control below can prove they matter.
+// The first link is reached by real Tab presses, so the ring is checked under keyboard modality.
+async function reachFirstLinkByKeyboard(page, firstHref) {
+  await page.evaluate(() => {
+    window.__linkFocus = [];
+    document.addEventListener("focusin", (event) => {
+      if (event.target.matches?.("a.finding-link")) window.__linkFocus.push(event.target.getAttribute("href"));
+    }, true);
+  });
+  for (let presses = 1; presses <= 120; presses++) {
+    await page.keyboard.press("Tab");
+    if ((await page.evaluate(() => window.__linkFocus)).includes(firstHref)) return presses;
+  }
+  throw new Error("Tab never reached the first finding link");
+}
+
+async function assertFocusRing(links) {
+  const ring = await links.first().evaluate((el) => ({ width: getComputedStyle(el).outlineWidth, style: getComputedStyle(el).outlineStyle, visible: el.matches(":focus-visible") }));
+  assert.deepEqual(ring, { width: "3px", style: "solid", visible: true }, "keyboard focus must draw the 3px outline");
+}
+
+async function keyboardNavigation(page, url, { drained = true } = {}) {
+  if (drained) {
+    await page.goto(url);
+    assert.equal(await page.evaluate(() => location.hash), "", "keyboard step must start without a pending reveal");
+  }
   const links = page.locator("a.finding-link");
   const firstHref = await links.first().getAttribute("href");
   assert.equal(await links.nth(1).evaluate((el) => getComputedStyle(el).outlineStyle), "none", "an unfocused link has no outline");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Shift+Tab");
-  // Where Shift+Tab lands follows Chrome's sequential-focus starting point, so the first link is
-  // focused explicitly after the keyboard modality is set, and asserted before Enter.
-  await links.first().focus();
+  await reachFirstLinkByKeyboard(page, firstHref);
   await waitForPageProgress(page, "first link focused", (href) => document.activeElement?.getAttribute("href") === href, { arg: firstHref });
-  const ring = await links.first().evaluate((el) => ({ width: getComputedStyle(el).outlineWidth, style: getComputedStyle(el).outlineStyle, visible: el.matches(":focus-visible") }));
-  assert.deepEqual(ring, { width: "3px", style: "solid", visible: true }, "keyboard focus must draw the 3px outline");
+  await assertFocusRing(links);
   await page.keyboard.press("Enter");
   await waitForPageProgress(page, "Enter on a finding link", (href) => location.hash === href && document.activeElement?.id === href.slice(1), { arg: firstHref });
+}
+
+// Seeded steal: keeps the click handler's deferred reveal pending and replays it synchronously the first
+// time a finding link takes focus, which is the worst moment for it to land.
+function stealFocusOnFirstLink() {
+  const pending = [];
+  const original = window.setTimeout;
+  window.setTimeout = (fn, wait, ...rest) => {
+    if (wait === 0 && fn?.name === "revealFinding") { pending.push(fn); return 0; }
+    return original(fn, wait, ...rest);
+  };
+  window.addEventListener("focusin", (event) => {
+    if (event.target?.matches?.("a.finding-link")) pending.splice(0).forEach((fn) => fn());
+  });
+}
+
+// Controls for boundedByBrowserCpu. A renderer blocked in a synchronous request to a server that never
+// answers uses no CPU: both browser calls must fail on it. A renderer blocked in a busy loop is just as
+// unresponsive to page turns but keeps using CPU, so the same bound must let it finish.
+async function cpuBoundControls() {
+  const sockets = new Set();
+  const silent = http.createServer((request) => { sockets.add(request.socket); });
+  await new Promise((done) => silent.listen(0, "127.0.0.1", done));
+  const url = `http://127.0.0.1:${silent.address().port}/hold`;
+  const stuck = await launchMetered();
+  try {
+    const page = await stuck.browser.newPage();
+    await page.setContent("<body>stuck</body>");
+    const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+    page.evaluate((target) => { const request = new XMLHttpRequest(); request.open("GET", target, false); request.send(); }, url).catch(() => {});
+    while (sockets.size === 0) await sleep(50);
+    const evaluated = await boundedByBrowserCpu("stuck evaluate", stuck.pgid, page.evaluate(() => 1), { stallMs: 3_000 }).then(() => null, (error) => error);
+    assert.match(String(evaluated?.message), /stuck evaluate: cpu-stall: process group made no CPU progress/, "A stuck evaluate must fail the gate");
+    const printed = await boundedByBrowserCpu("stuck page.pdf", stuck.pgid, page.pdf({ format: "A4" }), { stallMs: 3_000 }).then(() => null, (error) => error);
+    assert.match(String(printed?.message), /stuck page\.pdf: cpu-stall: process group made no CPU progress/, "A stuck page.pdf must fail the gate");
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await stuck.kill();
+    silent.close();
+  }
+  const busy = await launchMetered();
+  try {
+    const page = await busy.browser.newPage();
+    await page.setContent("<body>busy</body>");
+    const finished = await boundedByBrowserCpu("busy evaluate", busy.pgid, page.evaluate(() => { const end = performance.now() + 5_000; while (performance.now() < end); return "done"; }), { stallMs: 2_000 });
+    assert.equal(finished, "done", "A blocked renderer that keeps using CPU must not be called stuck");
+  } finally {
+    await busy.close();
+  }
 }
 
 const rendered = await run(process.execPath, [join(root, "report-template/render.mjs"), fixture, output]);
@@ -113,7 +212,8 @@ assert.equal(inspected.status, 0, inspected.stderr);
 writeFileSync(join(output, "pdf-receipt.json"), inspected.stdout);
 
 const reportUrl = pathToFileURL(join(output, "report.html")).href;
-const browser = await chromium.launch();
+const metered = await launchMetered();
+const { browser } = metered;
 try {
   // The wait must still fail when the page never reaches the state, and when the page stops turning.
   const probe = await browser.newPage();
@@ -126,19 +226,30 @@ try {
   const hung = await waitForPageProgress(probe, "hung", () => false, { turnBudget: 1e9, stallMs: 1500 }).then(() => null, (error) => error);
   assert.match(String(hung?.message), /hung: page stalled/, "A page that stops turning must fail");
   await probe.close({ runBeforeUnload: false }).catch(() => {});
-  // Seeded race: the click handler's reveal timer (and so its focus move) fires 300/800 ms late, after
-  // the click returns. The keyboard step must still pass because it starts from a drained page.
-  for (const delay of [300, 800]) {
+  // Seeded steal controls. Both clicks leave the deferred reveal pending and replay it when the first link
+  // takes focus. The drained step reloads, so nothing is pending and it must pass; the same step without
+  // the reload and the hash assertion must fail. Delaying the reveal by a timer cannot fail: a reveal that
+  // fires after Enter reads the hash Enter just set and focuses the same card (GitLab #1794).
+  for (const drained of [true, false]) {
     const racing = await browser.newPage();
-    await racing.addInitScript((ms) => {
-      const original = window.setTimeout;
-      window.setTimeout = (fn, wait, ...rest) => original(fn, wait === 0 ? ms : wait, ...rest);
-    }, delay);
+    await racing.addInitScript(stealFocusOnFirstLink);
     await racing.goto(reportUrl);
     await racing.locator("a.finding-link").last().click();
-    await keyboardNavigation(racing, reportUrl);
+    const outcome = await keyboardNavigation(racing, reportUrl, { drained }).then(() => null, (error) => error);
+    if (drained) assert.equal(outcome, null, `The drained keyboard step must survive a pending reveal: ${outcome?.message}`);
+    else assert.match(String(outcome?.message), /first link focused: not reached/, "An undrained keyboard step must lose to the pending reveal");
     await racing.close();
   }
+  // The ring check must fail when keyboard focus styling is broken.
+  const unstyled = await browser.newPage();
+  await unstyled.addInitScript(() => addEventListener("DOMContentLoaded", () => {
+    const style = document.createElement("style");
+    style.textContent = "a.finding-link:focus-visible { outline: none !important; }";
+    document.head.append(style);
+  }));
+  const unstyledOutcome = await keyboardNavigation(unstyled, reportUrl).then(() => null, (error) => error);
+  assert.match(String(unstyledOutcome?.message), /keyboard focus must draw the 3px outline/, "Broken keyboard focus styling must fail the ring check");
+  await unstyled.close();
   const page = await browser.newPage();
   await page.goto(pathToFileURL(join(output, "report.html")).href);
   const links = page.locator("a.finding-link");
@@ -162,17 +273,18 @@ try {
   await keyboardNavigation(page, reportUrl);
 
   // Dropping an actual target card must break both HTML navigation and the exported PDF.
-  const brokenHtml = await page.evaluate(() => {
+  const brokenHtml = await boundedByBrowserCpu("serialise brokenHtml", metered.pgid, page.evaluate(() => {
     document.querySelector('[data-finding-id="GROUP-44"]').remove();
     return document.documentElement.outerHTML;
-  });
+  }));
   assert.throws(() => assertFindingNavigation(brokenHtml), /no unique intended detail/);
   await page.locator("details.linked-findings").evaluateAll((nodes) => nodes.forEach((node) => { node.open = true; }));
   const missingRow = join(output, "control-missing-row.pdf");
-  await page.pdf({ path: missingRow, format: "A4", printBackground: true });
+  await boundedByBrowserCpu("page.pdf", metered.pgid, page.pdf({ path: missingRow, format: "A4", printBackground: true }));
   assert.notEqual((await inspect(missingRow)).status, 0, "Dropped detail must fail the independent consumer");
+  await cpuBoundControls();
 } finally {
-  await browser.close();
+  await metered.close();
 }
 
 const truncated = join(output, "control-truncated.pdf");
