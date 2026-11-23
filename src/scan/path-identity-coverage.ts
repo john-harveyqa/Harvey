@@ -87,7 +87,7 @@ export function checkUnreadablePaths(paths: readonly string[]): Finding[] {
   const more = paths.length > SHOWN ? `; and ${paths.length - SHOWN} more` : "";
   return [{
     id: "M1-UNREAD-00",
-    title: `${paths.length} file${paths.length === 1 ? "" : "s"} or director${paths.length === 1 ? "y" : "ies"} the audit was not permitted to read not assessed`,
+    title: `${paths.length} file${paths.length === 1 ? "" : "s"} the audit was not permitted to read not assessed`,
     severity: "Info",
     confidence: "N/A",
     category: "Coverage",
@@ -95,7 +95,7 @@ export function checkUnreadablePaths(paths: readonly string[]): Finding[] {
     location: "(repo-wide)",
     status: "Open",
     evidence: `Harvey scans a scratch copy of the target. The operating system refused it read access to these paths, so they were left out of the copy: ${listed}${more}.`,
-    impact: "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. Every other file in the target was scanned and its findings are delivered.",
+    impact: "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned every other file in the target; each other module states its own coverage in its own rows.",
     fix: "Grant the audit read access to these paths (for example `chmod u+r`), then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
     value: 1,
     ease: 4,
