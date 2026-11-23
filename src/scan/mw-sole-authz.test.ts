@@ -86,7 +86,8 @@ describe("confirmed gate shapes: the route is judged and, with no check of its o
     const row = detectMiddlewareSoleAuthzFindings(files({ "app/admin/page.tsx": UNGATED_PAGE })).find((f) => f.id.startsWith("AUTH-mw-sole-authz-"));
     expect(row).toMatchObject({ precisionTier: "review", severity: "Medium", taxonomy: "Middleware is the sole authorization layer for a privileged route" });
     expect(row?.evidence).toContain('matches the confirmed gate shape "read-then-deny"');
-    expect(row?.evidence).toContain("with the deny `NextResponse.redirect(new URL(\"/login\", req.url))`");
+    // GitLab #2063: the deny is quoted by its identifiers; the path literal prints as the placeholder.
+    expect(row?.evidence).toContain("with the deny `NextResponse.redirect(new URL([…], req.url))`");
     // Operator ruling 2026-11-03 (round 11): the claim is scoped to what was verified, and names the
     // build-time inputs it does not evaluate. The old absolute wording must not come back.
     expect(row?.evidence).not.toContain("before anything else runs");

@@ -21,6 +21,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { callChainNames, loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSourceText } from "./evidence-label.js";
 import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
@@ -54,7 +55,7 @@ function quotaBindings(sf: ts.SourceFile): Map<string, string> {
         const chain = callChainNames(init);
         if (chain.includes("select") && chain.includes("from")) {
           for (const id of boundIdentifiers(n.name)) {
-            if (QUOTA_NAME.test(id)) bindings.set(id, init.getText(sf).replace(/\s+/g, " ").slice(0, 120));
+            if (QUOTA_NAME.test(id)) bindings.set(id, redactedSourceText(init, sf, 120));
           }
         }
       }
