@@ -827,7 +827,7 @@ describe("runSupabaseScan", () => {
       expect(row.evidence).toContain("was not read to the end");
       expect(row.evidence).toContain("the 1.5 s deadline passed");
       expect(target.sinceFirstSign()).toBeLessThan(LIMITS.timeoutMs + 3000);
-    }, 15_000);
+    });
 
     it("returns SB-SCOPE-00 naming the size cap when the REST surface streams without end", async () => {
       const target = await serve(streamsForever);
@@ -837,7 +837,7 @@ describe("runSupabaseScan", () => {
       expect(row.evidence).toContain("size cap");
       expect(row.evidence).toContain(String(LIMITS.maxBytes));
       expect(target.sinceFirstSign()).toBeLessThan(5000);
-    }, 15_000);
+    });
 
     it("carries the deadline reason to the rendered report", async () => {
       const target = await serve(neverAnswers);
@@ -846,7 +846,7 @@ describe("runSupabaseScan", () => {
       const html = buildHtml(doc);
       expect(renderFidelityBreaches(doc, html)).toEqual([]);
       expect(html).toContain(esc("was not read to the end: the 1.5 s deadline passed before the response was complete"));
-    }, 15_000);
+    });
 
     it("returns SB-GOTRUE-00 naming the deadline when the auth server never answers, and renders it", async () => {
       const target = await serve(neverAnswers);
@@ -860,7 +860,7 @@ describe("runSupabaseScan", () => {
       const html = buildHtml(doc);
       expect(renderFidelityBreaches(doc, html)).toEqual([]);
       expect(html).toContain(esc("the 1.5 s deadline passed before the response was complete"));
-    }, 15_000);
+    });
 
     it("returns SB-GOTRUE-00 naming the size cap when the auth server streams without end", async () => {
       const target = await serve(streamsForever);
@@ -868,7 +868,7 @@ describe("runSupabaseScan", () => {
       const row = findings.find((f) => f.id === "SB-GOTRUE-00")!;
       expect(row.evidence).toContain("size cap");
       expect(target.sinceFirstSign()).toBeLessThan(5000);
-    }, 15_000);
+    });
 
     it("leaves no GoTrue gap row when the auth server answers normally", async () => {
       const target = await serve((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ version: "v2.190.0", external: {} })); });
