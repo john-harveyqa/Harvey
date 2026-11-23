@@ -366,12 +366,12 @@ export function setDeclaredCredentials(values: readonly string[]): void {
 // an engagement cookie that matches no pattern (GitLab #1848). GitLab #2155: the run's target root is written
 // `<target>`, and a temp scratch path stably, so the same failure reads the same on every run.
 type ExcerptContext = Pick<RunContext, "targetDir">;
-const redactChildText = (output: string): string => redactSecrets(stripTerminalControls(output), [...declaredCredentials, ...environmentCredentialValues(process.env)]);
-const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(redactChildText(output), limit, ctx.targetDir);
+const heldCredentials = (): string[] => [...declaredCredentials, ...environmentCredentialValues(process.env)];
+const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(redactSecrets(stripTerminalControls(output), heldCredentials()), limit, ctx.targetDir);
 
 // GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
 // it) quotes its child's output as it was, so the row it becomes is redacted again, the same way, here.
-const recordedReason = (ctx: ExcerptContext, reason: string): string => relativizeRunPaths(redactChildText(reason), ctx.targetDir);
+const recordedReason = (ctx: ExcerptContext, reason: string): string => relativizeRunPaths(redactSecrets(stripTerminalControls(reason), heldCredentials()), ctx.targetDir);
 
 // GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read
 // "exited non-zero", so a child the probe itself stopped — at the output cap, or a deadline — was
