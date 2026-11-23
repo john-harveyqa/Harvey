@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { SecretInArgvError } from "../secret-argv.js";
@@ -208,6 +208,83 @@ describe("scrubSecrets", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// GitLab #2083: the client's own verify output is stored as evidence (`<finding>.fix-ingest.json` and
+// fix-execution.json serialize CommandRun.outputTail as runCommand returns it). The private pattern list this file
+// had missed the shapes below; scrubSecrets is now the shared redactor. Every value is made up.
+describe("runCommand evidence holds no credential the shared redactor hides (GitLab #2083)", () => {
+  const SHAPES: [string, string, string][] = [
+    ["a postgres URL with a password", "connect postgres://app:Zq9pgPassw0rd@db.internal:5432/orders refused", "Zq9pgPassw0rd"],
+    ["a Stripe live key", "stripe: invalid key sk_live_51HzQwErTyMadeUp0123456789", "51HzQwErTyMadeUp0123456789"],
+    ["a Slack bot token", "slack webhook xoxb-123456789012-MadeUpSlackTok", "MadeUpSlackTok"],
+    ["a PEM private key block", "fixture key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEMadeUpPemBody0123\n-----END RSA PRIVATE KEY-----", "MIIEMadeUpPemBody0123"],
+    ["a passwd assignment", "mysql login passwd: Hunt3rMadeUp9", "Hunt3rMadeUp9"],
+    ["a pwd assignment", "env MYSQL_PWD=Hunt3rMadeUp7 set", "Hunt3rMadeUp7"],
+  ];
+  // A failing run of an ordinary test suite: every line must come back byte for byte.
+  const ORDINARY_LOG = [
+    " FAIL  src/cart.test.ts > cart > totals the order",
+    "AssertionError: expected 41.99 to be 42.99 // Object.is equality",
+    "",
+    "- Expected",
+    "+ Received",
+    "",
+    "- 42.99",
+    "+ 41.99",
+    "",
+    " ❯ src/cart.test.ts:18:27",
+    "     17|     const cart = createCart([{ sku: \"A1\", price: 20.99 }, { sku: \"B2\", price: 21 }]);",
+    "     18|     expect(cart.total()).toBe(42.99);",
+    "  ✓ auth > refreshes an expired token (12ms)",
+    "  × login > rejects a wrong password (8ms)",
+    "  ✓ settings > shows the api key form (4ms)",
+    "GET http://localhost:3000/api/orders 500 (Internal Server Error)",
+    " Test Files  1 failed | 3 passed (4)",
+    "      Tests  2 failed | 27 passed (29)",
+    "   Duration  1.84s",
+    "ELIFECYCLE  Command failed with exit code 1.",
+  ].join("\n");
+
+  const emit = async (text: string): Promise<CommandRun> => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-2083-"));
+    try {
+      writeFileSync(join(dir, "emit.cjs"), `process.stdout.write(${JSON.stringify(text)});\n`);
+      return await runCommand(`${node} emit.cjs`, dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it.each(SHAPES)("keeps %s out of a real child's outputTail", async (_label, line, secret) => {
+    const run = await emit(`${ORDINARY_LOG}\n${line}\n`);
+    expect(run.outputTail).not.toContain(secret);
+    expect(run.outputTail).toContain("[REDACTED]");
+    expect(run.outputTail.startsWith(`${ORDINARY_LOG}\n`)).toBe(true);
+  });
+
+  it("still masks http(s) userinfo and the query, and keeps the 50-line tail", async () => {
+    const lines = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`);
+    lines[55] = "fetch https://alice:MadeUpPass1@registry.example/pkg?auth=MadeUpQuery2 failed";
+    const run = await emit(lines.join("\n"));
+    expect(run.outputTail.split("\n")).toHaveLength(50);
+    expect(run.outputTail.split("\n")[0]).toBe("line 11");
+    expect(run.outputTail).toContain("fetch https://[REDACTED]@registry.example/pkg?[REDACTED] failed");
+  });
+
+  it("leaves an ordinary failing-test log readable byte for byte", async () => {
+    expect((await emit(ORDINARY_LOG)).outputTail).toBe(ORDINARY_LOG);
+  });
+
+  // Criterion 2, the ratchet: a second credential pattern list under src/fix/ fails here. Each needle is a piece of a
+  // credential rule's source text (the shared redactor's or the retired private list's).
+  it("finds no credential pattern list under src/fix/ outside the shared redactor", () => {
+    const fixDir = new URL("./", import.meta.url);
+    const needles = ["gh[pousr]_", "github_pat_", "AKIA[", "eyJ[", "xox[", "sk_live", "PRIVATE KEY", "(bearer|token"];
+    const offenders = readdirSync(fixDir).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+      .flatMap((name) => needles.filter((needle) => readFileSync(new URL(name, fixDir), "utf8").includes(needle)).map((needle) => `${name}: ${needle}`));
+    expect(offenders).toEqual([]);
   });
 });
 
