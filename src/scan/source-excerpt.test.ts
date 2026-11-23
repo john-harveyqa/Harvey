@@ -7,6 +7,7 @@ import { validateFindings, type Finding } from "../findings.js";
 import { toSarif } from "../sarif.js";
 import { mechanicalFinding } from "./common.js";
 import { redactSecrets } from "../secret-redact.js";
+import { classifyLeftoverAuth } from "./leftover-auth.js";
 import { parseGitleaksFindings, parseTruffleHogFindings } from "./secrets.js";
 import { attachSourceExcerpts, redactedLines, WITHHELD_LINE } from "./source-excerpt.js";
 
@@ -138,6 +139,66 @@ describe("the credential mask reads the secret scanners' own location shapes", (
     expect(html).toContain("excerpt read at scan time");
     expect(html).not.toContain("hooks.slack.com/services/T0ABCDEFG");
     expect(JSON.stringify(toSarif(document.findings, { coverage: [] }, {}))).not.toContain("hooks.slack.com/services/T0ABCDEFG");
+  });
+});
+
+// GitLab #1866 fix round 3 (306-R2-1): only a row that reports a credential it does not place withholds a
+// whole file. A whole-file row from another detector names no line to protect.
+describe("whole-file withholding is kept to credentials the scan could not place", () => {
+  const path = "pages/api/profile/update.js";
+  const content = [
+    "import { pool } from '../../../lib/db';",
+    "export default async function handler(req, res) {",
+    "  const id = req.query.id;",
+    "  await pool.query(\"UPDATE profiles SET plan = 'free'\");",
+    "  eval(req.body.code);",
+    "  res.json({ ok: true });",
+    "}",
+  ].join("\n");
+  const read = (p: string): string | undefined => (p === path ? content : undefined);
+  const semgrep = row("SEM-x", `${path}:5`, { category: "Code injection", taxonomy: "eval of request input", sourceSnippet: { startLine: 3, highlight: 5, lines: content.split("\n").slice(2, 7) } });
+  const m4 = row("M4-x", `${path}:3`, { category: "Duplication", taxonomy: "Duplicate block" });
+  const unscopedWrite = classifyLeftoverAuth({ path, content }).filter((finding) => finding.id.startsWith("AUTH-unscoped-write"));
+
+  it("the real leftover-auth row is a bare-path, line-less row the credential test matches", () => {
+    expect(unscopedWrite).toHaveLength(1);
+    expect(unscopedWrite[0]!.location).toBe(path);
+    expect(unscopedWrite[0]!.taxonomy).toMatch(/service-role/i);
+  });
+
+  it("keeps the Semgrep excerpt and the M4 excerpt beside an unscoped service-role write row", () => {
+    const out = attachSourceExcerpts([semgrep, m4, ...unscopedWrite], read, "/scan");
+    expect(out.find((finding) => finding.id === "SEM-x")!.sourceSnippet).toEqual(semgrep.sourceSnippet);
+    expect(out.find((finding) => finding.id === "M4-x")!.sourceSnippet?.highlight).toBe(3);
+  });
+
+  it("still withholds the file for a line-less Secret exposure row, and a scoped row withholds only its own path", () => {
+    const exposure = row("SEC-SRL-x", path, { category: "Secret exposure", taxonomy: "Service-role key in source" });
+    expect(attachSourceExcerpts([m4, exposure], read, "/scan")[0]!.sourceSnippet).toBeUndefined();
+    const sameName = parseTruffleHogFindings([{ Verified: true, DetectorName: "Custom", SourceMetadata: { Data: { Filesystem: { file: "update.js" } } } }], "source")[0]!;
+    expect(sameName.location).toBe("[source] update.js:?");
+    expect(attachSourceExcerpts([m4, sameName], read, "/scan")[0]!.sourceSnippet?.highlight).toBe(3);
+  });
+});
+
+// GitLab #1866 fix round 3 (306-R2-2, 306-S2-1): gitleaks reports a private-key block from BEGIN to END; the
+// mask covers that whole span. A PGP block is the case the secret redaction leaves in place (GitLab #2149).
+describe("the mask covers a multi-line gitleaks match", () => {
+  const ci = ".github/workflows/ci.yml";
+  const pgp = ["name: ci", "on: push", "jobs:", "  x:", "    env:", "      KEY: |", "        -----BEGIN PGP PRIVATE KEY BLOCK-----", "", "        lQOYBF0SECRETBODYLINEONEabcdefghijklmnopqrstuvwxyz", "        SECRETBODYLINETWOabcdefghijklmnopqrstuvwxyzABCDEF", "        SECRETBODYLINETHREEabcdefghijklmnopqrstuvwxyzABCD", "        =SECR", "        -----END PGP PRIVATE KEY BLOCK-----", "    steps: []"].join("\n");
+  const read = (p: string): string | undefined => (p === ci ? pgp : undefined);
+  const key = parseGitleaksFindings([{ RuleID: "private-key", Description: "Private Key", File: ci, StartLine: 7, EndLine: 13, Secret: "x", Match: "-----BEGIN PGP PRIVATE KEY BLOCK-----" }], "source")[0]!;
+  const inside = row("CI-x", `${ci}:10`, { category: "CI/CD pipeline hygiene", taxonomy: "CI config" });
+
+  it("prints the span in the location, and the redaction alone leaves the body", () => {
+    expect(key.location).toBe(`[source] ${ci}:7-13`);
+    expect(redactSecrets(pgp)).toContain("SECRETBODYLINETWO");
+  });
+
+  it("withholds every body line in the key row's excerpt and a neighbour's inside the block", () => {
+    const out = attachSourceExcerpts([key, inside], read, "/scan");
+    expect(out.every((finding) => finding.sourceSnippet !== undefined)).toBe(true);
+    expect(JSON.stringify(out)).not.toMatch(/SECRETBODYLINE|lQOYBF0|=SECR/);
   });
 });
 

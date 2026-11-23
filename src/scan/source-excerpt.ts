@@ -61,28 +61,29 @@ function isCredentialFinding(finding: Finding): boolean {
   return cwe.some((entry) => CREDENTIAL_CWE.test(entry)) || CREDENTIAL_WORDS.test(finding.category) || CREDENTIAL_WORDS.test(finding.taxonomy);
 }
 
-/** Where a finding points, as far as an excerpt is concerned. */
+/**
+ * Where a finding points, as far as an excerpt is concerned: not a line of the current tree (a git-history
+ * commit or a built bundle), or a file of it. `placed` is false for an absolute path outside the scan root;
+ * `lines` is absent when the location states none (TruffleHog prints `?`, gitleaks may omit it, and many
+ * detectors locate a whole file); `scoped` marks a secret scanner's `[<scope>] ` row.
+ */
 type Located =
-  /** A line range of a file in the scanned tree, scan-relative. */
-  | { kind: "line"; path: string; first: number; last: number }
-  /** A file in the scanned tree whose line is not stated (TruffleHog prints `?`, gitleaks may omit it). */
-  | { kind: "file"; path: string }
-  /** Not a line of the current tree: a git-history commit or a built bundle. */
   | { kind: "elsewhere" }
-  /** A file the scan root does not place: an absolute path outside it. */
-  | { kind: "unresolved"; path: string };
+  | { kind: "tree"; path: string; placed: boolean; scoped: boolean; lines?: { first: number; last: number } };
 
 const SCOPE_LABEL = /^\[([a-z-]+)\] /;
 const HISTORY_SUFFIX = / \(commit [^)]*\)$/;
 const LINE_SUFFIX = /^(.+?):(\d+|\?)(?:-(\d+))?$/;
 const BARE_PATH = /^[^\s()]+$/;
+const SECRET_EXPOSURE = "Secret exposure";
 
 /**
  * GitLab #1866 fix round 2 (306-R1-1, 306-S1-1): the one reader of a finding location for excerpts and for
  * the credential mask. It knows the producers' display shapes: a secret scanner's leading `[<scope>] `
  * (src/scan/secrets.ts: `source`, `git-history`, `bundle`), a history row's trailing ` (commit …)`, a
  * TruffleHog Filesystem path printed as the tool gave it (absolute, or under the scan-scope scratch
- * directory) and an unknown line (`:?`). Undefined for a location that names no file (`(repo-wide)`).
+ * directory), an unknown line (`:?`) and a line range (`:5-13`, which gitleaks prints for a multi-line match
+ * since fix round 3). Undefined for a location that names no file (`(repo-wide)`).
  */
 function locateFinding(location: string, root: string | undefined): Located | undefined {
   let rest = location;
@@ -93,15 +94,15 @@ function locateFinding(location: string, root: string | undefined): Located | un
   const rawPath = match ? match[1]! : BARE_PATH.test(rest) ? rest : undefined;
   if (rawPath === undefined || rawPath.startsWith("(")) return undefined;
   let path = relativizeScanScope(rawPath).replace(/^\.\//, "");
+  let placed = true;
   if (isAbsolute(path)) {
     const inside = root === undefined ? undefined : relative(root, path);
-    if (inside === undefined || inside === "" || inside.startsWith("..") || isAbsolute(inside)) return { kind: "unresolved", path };
-    path = inside.split(sep).join("/");
+    if (inside === undefined || inside === "" || inside.startsWith("..") || isAbsolute(inside)) placed = false;
+    else path = inside.split(sep).join("/");
   }
-  if (!match || match[2] === "?") return { kind: "file", path };
-  const first = Number(match[2]);
-  const last = match[3] === undefined ? first : Math.max(first, Number(match[3]));
-  return first >= 1 ? { kind: "line", path, first, last } : { kind: "file", path };
+  const first = match && match[2] !== "?" ? Number(match[2]) : 0;
+  const last = match?.[3] === undefined ? first : Math.max(first, Number(match[3]));
+  return { kind: "tree", path, placed, scoped: scope !== null, ...(first >= 1 ? { lines: { first, last } } : {}) };
 }
 
 /**
@@ -109,9 +110,12 @@ function locateFinding(location: string, root: string | undefined): Located | un
  * through `read` (the scan context's admitted text, so a declined or unreadable file yields none), and no
  * excerpt or trace quotes a line a credential-class finding flags. Order and every other field are unchanged.
  *
- * Fail closed: a credential finding whose file is named but whose line is not, or whose file is not placed
- * as an admitted path of `root`, withholds every excerpt and trace line of that file (matched by path suffix
- * when the path is not scan-relative), rather than being skipped.
+ * Fail closed where a credential line is known to exist but is not placed (fix round 3, 306-R2-1): a secret
+ * scanner row or a `Secret exposure` row with no stated line, and a line-located credential row whose path is
+ * outside the root or does not read, withhold every excerpt and trace line of that file. A whole-file row from
+ * another detector (an unscoped service-role write, a sensitive console log) names no line to protect and
+ * withholds nothing. A path outside the root matches the scan-relative path it ends with; a scan-relative
+ * path matches only itself.
  */
 export function attachSourceExcerpts(findings: readonly Finding[], read: (path: string) => string | undefined, root?: string): Finding[] {
   const credentialLines = new Map<string, Set<number>>();
@@ -120,15 +124,19 @@ export function attachSourceExcerpts(findings: readonly Finding[], read: (path: 
     if (!isCredentialFinding(finding)) continue;
     const at = locateFinding(finding.location, root);
     if (!at || at.kind === "elsewhere") continue;
-    if (at.kind !== "line" || read(at.path) === undefined) {
+    if (!at.lines) {
+      if (at.scoped || finding.category === SECRET_EXPOSURE) withheldPaths.add(at.path);
+      continue;
+    }
+    if (!at.placed || read(at.path) === undefined) {
       withheldPaths.add(at.path);
       continue;
     }
     const lines = credentialLines.get(at.path) ?? new Set<number>();
-    for (let line = at.first; line <= at.last; line += 1) lines.add(line);
+    for (let line = at.lines.first; line <= at.lines.last; line += 1) lines.add(line);
     credentialLines.set(at.path, lines);
   }
-  const fullyWithheld = (path: string): boolean => [...withheldPaths].some((named) => named === path || named.endsWith(`/${path}`) || path.endsWith(`/${named}`));
+  const fullyWithheld = (path: string): boolean => [...withheldPaths].some((named) => named === path || (isAbsolute(named) && named.endsWith(`/${path}`)));
   const texts = new Map<string, string[] | undefined>();
   const linesOf = (path: string): string[] | undefined => {
     if (!texts.has(path)) {
@@ -143,8 +151,9 @@ export function attachSourceExcerpts(findings: readonly Finding[], read: (path: 
     const withheld = fullyWithheld(at.path);
     const masked = credentialLines.get(at.path);
     const hidden = (line: number): boolean => withheld || masked?.has(line) === true;
-    const lines = finding.sourceSnippet || withheld || at.kind !== "line" ? undefined : linesOf(at.path);
-    const snippet = withheld ? undefined : finding.sourceSnippet ?? (lines && at.kind === "line" ? snippetFor(lines, at.first) : undefined);
+    const firstLine = at.placed ? at.lines?.first : undefined;
+    const lines = finding.sourceSnippet || withheld || firstLine === undefined ? undefined : linesOf(at.path);
+    const snippet = withheld ? undefined : finding.sourceSnippet ?? (lines && firstLine !== undefined ? snippetFor(lines, firstLine) : undefined);
     const sourceSnippet = snippet && masked ? { ...snippet, lines: snippet.lines.map((entry, i) => masked.has(snippet.startLine + i) ? WITHHELD_LINE : entry) } : snippet;
     const hide = (step: TaintTraceStep): TaintTraceStep => (hidden(step.line) ? { line: step.line, text: WITHHELD_LINE } : step);
     const trace = finding.taintTrace;
