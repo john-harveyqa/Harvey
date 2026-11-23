@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { EVIDENCE_PLACEHOLDER } from "./scan/evidence-label.js";
 import {
   divergedCloneFindings,
   divergedScopeFinding,
@@ -538,9 +539,9 @@ export async function ${name}(db: Db, session: Session, id: string) {
   ])("names the drifted scoping literal after %s, not a run of swallowed code", (_shape, template) => {
     const findings = divergedCloneFindings([file(scoped("readA", template, "tenant_id"), scoped("readB", template, "owner_id"))]);
     expect(findings).toHaveLength(1);
-    expect(findings[0]!.evidence).toContain(
-      'disagree at 1 token position(s): "select * from reports where id = $1 and tenant_id = $2" ↔ "select * from reports where id = $1 and owner_id = $2"',
-    );
+    // GitLab #2151: only the differing words of the SQL string print; the opening `"` still shows the
+    // token is that string, not a template run that swallowed it.
+    expect(findings[0]!.evidence).toContain('disagree at 1 token position(s): "… tenant_id …" ↔ "… owner_id …"');
   });
 
   it("reads a scoping call added after a template substitution as a statement edit, not a literal difference", () => {
@@ -1136,5 +1137,84 @@ export async function ${name}(${params}) {
       expect(divergedRows(findings)).toHaveLength(1);
       expect(duplicateRows(findings)).toEqual([]);
     }
+  });
+
+  // GitLab #1897: the rule admits a reshaped template (bot.ts: 2 vs 1 substitutions) and one extra
+  // parameter read only inside such a template, so the evidence may not claim identical structure.
+  it.each([
+    ["a reshaped template (bot.ts)", "lib/auth/bot.ts", senders(DM_TEMPLATE)],
+    ["an extra template-only parameter (apiQueries.ts)", "src/auth/apiQueries.ts", fetchers('tenantId: string, period: string = "30d"', "`/api/reports?period=${period}`")],
+  ])("states the admitted structural differences for %s instead of claiming identical structure", (_shape, path, source) => {
+    const [row] = duplicateRows(divergedCloneFindings([{ path, source }]));
+    expect(row?.evidence).toContain("token structure is identical with type syntax erased, apart from template literals whose ${…} substitutions differ in number or shape and at most one extra parameter on one side that is read only inside such a template");
+    expect(row?.evidence).not.toContain("identical code structure");
+  });
+});
+
+// GitLab #2151: differing literals reached findings.json and the client report word for word, so a
+// hard-coded credential in one copy was printed whole. Every differing token now passes one step
+// (evidenceToken) before any of the three finding shapes prints it. The keys are assembled at run time
+// so no scanner reads this file as holding one.
+describe("differing literals are redacted before they reach evidence (#2151)", () => {
+  const live = ["sk", "live", ""].join("_");
+  const STRIPE_A = `${live}51HxQe2Lk3VbN8yTq0wZrPmA7`;
+  const STRIPE_B = `${live}51HxQe2Lk3VbN8yTq0wZrPmB9`;
+  const STRIPE_SAME_DIGITS = `${live}51HxQe2Lk3VbN8yTq0wZrPmC7`; // STRIPE_A's digit runs: the data-only rule admits it
+  const AWS_A = ["AKIA", "QWERTYUIOPASDFGH"].join(""); // name-shaped: only redactSecrets knows it
+  const AWS_B = ["AKIA", "ZXCVBNMLKJHGFDSA"].join("");
+  const HEX_A = "a9f86d081884c7d659a2feaa0c55ad01"; // name-shaped but for its digit runs
+  const HEX_B = "b60303ae22b998861bce3b28f33eec1b";
+  const MIXED_A = "hJkLmNoPqRsTuVwXyZaB"; // no digits: only the segment test reads it
+  const MIXED_B = "qWeRtYuIoPaSdFgHjKlZ";
+  const charge = (fn: string, header: string, value: string) => `
+export async function ${fn}(customerId: string, amount: number): Promise<Charge> {
+  const response = await fetch("https://api.example.com/v1/charges", {
+    method: "POST",
+    headers: { ${header}: ${value}, Accept: "application/json" },
+    body: new URLSearchParams({ customer: customerId, amount: String(amount) }),
+  });
+  if (!response.ok) {
+    throw new Error("charge failed");
+  }
+  return (await response.json()) as Charge;
+}
+`;
+  const pair = (header: string, a: string, b: string): string => charge("chargeLive", header, a) + charge("chargeBackup", header, b);
+  const cases: [string, string, string, string, string[]][] = [
+    ["a Bearer key (the security reviewer's probe)", "Authorization", `"Bearer ${STRIPE_A}"`, `"Bearer ${STRIPE_B}"`, [STRIPE_A, STRIPE_B]],
+    ["a Bearer key with the same digits, under a header no credential name marks (data-only shape)", '"x-upstream"', `"Bearer ${STRIPE_A}"`, `"Bearer ${STRIPE_SAME_DIGITS}"`, [STRIPE_A, STRIPE_SAME_DIGITS]],
+    ["a name-shaped key in a format the redactor lists", '"x-client-ref"', `"${AWS_A}"`, `"${AWS_B}"`, [AWS_A, AWS_B]],
+    ["a key with letters and digits in no listed format", '"x-client-ref"', `"${HEX_A}"`, `"${HEX_B}"`, [HEX_A, HEX_B]],
+    ["a letters-only key in no listed format", '"x-client-ref"', `"${MIXED_A}"`, `"${MIXED_B}"`, [MIXED_A, MIXED_B]],
+    ["a long number (an account or card number)", '"x-account"', "482910375", "739104826", ["482910375", "739104826"]],
+    ["a plain-word password under a credential key", "password", '"correcthorsebattery"', '"tr0ubadorandthree"', ["correcthorsebattery", "tr0ubadorandthree"]],
+  ];
+
+  it.each(cases)("prints no part of %s in any finding", (_label, header, a, b, secrets) => {
+    const source = pair(header, a, b);
+    const findings = [
+      ...divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]),
+      ...wholeRepoDivergedCloneFindings([{ path: "lib/billing/charges.ts", source }]),
+    ];
+    expect(findings.map((f) => f.id.replace(/-\d+$/, "")).sort()).toEqual(expect.arrayContaining([expect.stringMatching(/^M4-(DIV|DUPD)$/), expect.stringMatching(/^M4-(DIVW|DUPDW)$/)]));
+    const text = JSON.stringify(findings);
+    for (const secret of secrets) expect(text).not.toContain(secret.slice(-12));
+    expect(findings.every((f) => f.evidence.includes(`${EVIDENCE_PLACEHOLDER}" ↔ "`) || f.evidence.includes(`${EVIDENCE_PLACEHOLDER} ↔ `))).toBe(true);
+  });
+
+  it("reaches all three finding shapes: security drift, data-only duplicate and whole-repo drift", () => {
+    const ids = cases.flatMap(([, header, a, b]) => {
+      const source = pair(header, a, b);
+      return [...divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]), ...wholeRepoDivergedCloneFindings([{ path: "lib/billing/charges.ts", source }])].map((f) => f.id.replace(/-\d+$/, ""));
+    });
+    expect(new Set(ids)).toEqual(new Set(["M4-DIV", "M4-DUPD", "M4-DIVW", "M4-DUPDW"]));
+  });
+
+  // The identifier (`tenantId ↔ userId`) and short-number (`500 ↔ 2000`) controls are the
+  // divergence-class and whole-repo tests above.
+  it("still names the differing words of the planted tenant pair", () => {
+    const [finding] = divergedCloneFindings([fixture("require-tenant-api.ts"), fixture("require-tenant-admin.ts")]);
+    expect(finding!.evidence).toContain('"… tenant_id, …" ↔ "… owner_id, …"; "tenant_id" ↔ "owner_id"; "tenant …" ↔ "admin …"');
+    expect(finding!.evidence).not.toContain(EVIDENCE_PLACEHOLDER);
   });
 });

@@ -52,8 +52,10 @@ import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from ".
 import type { Finding } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
 import { mechanicalFinding } from "./scan/common.js";
+import { EVIDENCE_PLACEHOLDER } from "./scan/evidence-label.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./scan/guard-vocabulary.js";
 import { TENANT_KEY_RE, TENANT_SCOPE_COLUMN } from "./scan/scope-vocabulary.js";
+import { redactSecrets } from "./secret-redact.js";
 
 export const M4_DIVERGED_TAXONOMY = "M4 — Diverged security-path clone";
 // #809: the opt-in whole-repo extension's taxonomy — deliberately distinct from the taxonomy
@@ -80,6 +82,7 @@ const MIN_LENGTH_RATIO = 0.8;
 // `["ab","c"]` never compare equal. It used to sit inline as a raw U+001F byte, invisible in every
 // editor and diff; naming it keeps #474's guarantee legible.
 const TOKEN_SEP = "\u001f";
+const WORD = /^[\p{L}_$#][\p{L}\p{N}_$]*$/u;
 
 interface FnTokens {
   path: string;
@@ -381,6 +384,55 @@ interface Divergence {
   dataOnly?: boolean;
 }
 
+// GitLab #2151: the one step every differing token passes through before it reaches evidence, which
+// goes to findings.json and the client report without the redaction scanned lines get (a planted
+// `Bearer <key>` string was printed whole). An identifier prints as written. Any other token prints
+// only the words that differ from the other copy's, the shared words before and after them elided as
+// `…`, so a SQL string still names its drift as `"… tenant_id …" ↔ "… owner_id …"`; each differing
+// word prints only when it is a short number or name-shaped (namedWord), anything else as
+// EVIDENCE_PLACEHOLDER. The shape test is the src/scan/evidence-label.ts rule applied per word;
+// redactSecrets is added because a vendor key (`sk_live_…`) is name-shaped, and is not used alone
+// because it knows only the formats it lists, never a password or a random key.
+const SHORT_NUMBER = /^\d{1,6}$|^(?=.{1,6}$)\d+\.\d+$/;
+const TEXT_EDGES = /^(['"`}]?)([\s\S]*?)(['"`]|\$\{)?$/;
+
+// A word that reads as a name, not a credential: identifier-shaped, its digits at most one run of
+// at most three (`oauth2`, `v10`, not `Sup3rS3cret`), and when it is 16 characters or longer, made of
+// segments of at least three characters (`markOutboundThreadStatusProcessed`, not `hJkLmNoPqRsT…`).
+function namedWord(w: string): boolean {
+  if (!WORD.test(w) || w.length > 40) return false;
+  const digitRuns = w.match(/\d+/g) ?? [];
+  if (digitRuns.length > 1 || (digitRuns[0]?.length ?? 0) > 3) return false;
+  return w.length < 16 || w.split(/[_$]+|(?<=[a-z])(?=[A-Z])/).every((seg) => seg === "" || seg.length >= 3);
+}
+
+// One differing word, punctuation around it kept (`tenant_id,`): printed when its core is a short
+// number or a name-shaped word that redactSecrets leaves alone.
+function evidenceWord(w: string): string {
+  const [, before = "", core = "", after = ""] = /^([^\p{L}\p{N}_$]*)([\s\S]*?)([^\p{L}\p{N}_$]*)$/u.exec(w) ?? [];
+  return core === "" || SHORT_NUMBER.test(core) || (namedWord(core) && redactSecrets(w) === w) ? w : `${before}${EVIDENCE_PLACEHOLDER}${after}`;
+}
+
+// A literal keyed or assigned by a credential name (`password: "…"`, `apiKey = "…"`) prints as the
+// placeholder whatever its shape: a password can be a plain word.
+const CREDENTIAL_NAME = /pass(?:word|wd)?|pwd|secret|token|api[_-]?key|private[_-]?key|credential|auth/i;
+const credentialValue = (fn: FnTokens, i: number): boolean => (fn.raw[i - 1] === ":" || fn.raw[i - 1] === "=") && CREDENTIAL_NAME.test(fn.raw[i - 2] ?? "");
+
+function evidencePair(ra: string, rb: string, identifier: boolean): string {
+  if (identifier) return `${ra} ↔ ${rb}`;
+  const ea = TEXT_EDGES.exec(ra)!;
+  const eb = TEXT_EDGES.exec(rb)!;
+  const wa = ea[2]!.split(/\s+/);
+  const wb = eb[2]!.split(/\s+/);
+  let pre = 0;
+  while (pre < Math.min(wa.length, wb.length) && wa[pre] === wb[pre]) pre++;
+  let suf = 0;
+  while (suf < Math.min(wa.length, wb.length) - pre && wa[wa.length - 1 - suf] === wb[wb.length - 1 - suf]) suf++;
+  const side = (edges: RegExpExecArray, words: string[]): string =>
+    `${edges[1]}${[...(pre ? ["…"] : []), ...words.slice(pre, words.length - suf).map(evidenceWord), ...(suf ? ["…"] : [])].join(" ")}${edges[3] ?? ""}`;
+  return `${side(ea, wa)} ↔ ${side(eb, wb)}`;
+}
+
 // Norm-identical pair: same structure, only identifier/literal values can differ. Returns the
 // diverging positions, or null when the pair is a CONSISTENT rename (Type-2) — identifiers map
 // bijectively and every literal matches — which is faithful duplication, not drift.
@@ -392,12 +444,13 @@ function alignedDivergence(a: FnTokens, b: FnTokens): string[] | null {
     const ra = a.raw[i]!;
     const rb = b.raw[i]!;
     if (a.norm[i] === "LIT") {
-      if (ra !== rb) diffs.push(`${ra} ↔ ${rb}`);
+      if (ra === rb) continue;
+      diffs.push(credentialValue(a, i) || credentialValue(b, i) ? `${EVIDENCE_PLACEHOLDER} ↔ ${EVIDENCE_PLACEHOLDER}` : evidencePair(ra, rb, false));
     } else if (a.norm[i] === "ID") {
       const mappedTo = fwd.get(ra);
       const mappedFrom = rev.get(rb);
       if ((mappedTo !== undefined && mappedTo !== rb) || (mappedFrom !== undefined && mappedFrom !== ra)) {
-        diffs.push(`${ra} ↔ ${rb}`);
+        diffs.push(evidencePair(ra, rb, true));
       } else {
         fwd.set(ra, rb);
         rev.set(rb, ra);
@@ -434,8 +487,6 @@ function lcsAlignment(a: string[], b: string[]): [number, number][] {
   }
   return pairs.reverse();
 }
-
-const WORD = /^[\p{L}_$#][\p{L}\p{N}_$]*$/u;
 
 // Bracket nesting of one function's tokens: `enclosing[i]` is the innermost open bracket around
 // token i (-1 at top level) and `callParen` maps a callee token to the `(` it opens. A template
@@ -1064,6 +1115,14 @@ function compare(a: FnTokens, b: FnTokens): Divergence | null {
 }
 
 const MAX_DIFFS_SHOWN = 4;
+
+// The differing tokens a finding prints, each already passed through evidencePair (GitLab #2151).
+function shownDiffs(diffs: string[]): string {
+  const shown = `${diffs.slice(0, MAX_DIFFS_SHOWN).join("; ")}${diffs.length > MAX_DIFFS_SHOWN ? "; …" : ""}`;
+  const placeholder = shown.includes(EVIDENCE_PLACEHOLDER) ? `, and a word that is not name-shaped as ${EVIDENCE_PLACEHOLDER}` : "";
+  return placeholder || /… | …/.test(shown) ? `${shown} (in a differing text only the differing words are shown${placeholder})` : shown;
+}
+
 const MAX_MEMBERS_SHOWN = 5;
 
 // #1095: two-member titles. Since same-file pairs are now compared, printing the path on both
@@ -1115,7 +1174,7 @@ function familyFinding(fam: Family, i: number): Finding {
   const aligned = fam.divergences.filter((d) => d.diffs);
   const best = aligned[0] ?? [...fam.divergences].sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))[0]!;
   const pairEvidence = best.diffs
-    ? `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are structurally IDENTICAL but disagree at ${best.diffs.length} token position(s): ${best.diffs.slice(0, MAX_DIFFS_SHOWN).join("; ")}${best.diffs.length > MAX_DIFFS_SHOWN ? "; …" : ""}`
+    ? `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are structurally IDENTICAL but disagree at ${best.diffs.length} token position(s): ${shownDiffs(best.diffs)}`
     : `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are ${Math.round((best.similarity ?? 0) * 100)}% token-identical after normalization — a copy-pasted check with statement(s) added, removed, or reordered`;
   const memberList = members.slice(0, MAX_MEMBERS_SHOWN).map(loc).join(" ↔ ");
   const overflow = members.length > MAX_MEMBERS_SHOWN ? ` (+${members.length - MAX_MEMBERS_SHOWN} more)` : "";
@@ -1182,7 +1241,7 @@ function duplicateFamilyFinding(fam: Family, i: number, idPrefix: string, securi
   const securityPath = securityPass && members.some((f) => touchesSecurityPath(f.path));
   const severity = securityPath ? elevateForSecurityPath(severityForClone(lines)) : severityForClone(lines);
   const best = fam.divergences.find((d) => d.diffs) ?? fam.divergences[0]!;
-  const shown = best.diffs ? `: ${best.diffs.slice(0, MAX_DIFFS_SHOWN).join("; ")}${best.diffs.length > MAX_DIFFS_SHOWN ? "; …" : ""}` : "";
+  const shown = best.diffs ? `: ${shownDiffs(best.diffs)}` : "";
   const overflow = members.length > MAX_MEMBERS_SHOWN ? ` (+${members.length - MAX_MEMBERS_SHOWN} more)` : "";
   return mechanicalFinding({
     id: `${idPrefix}-${String(i + 1).padStart(2, "0")}`,
@@ -1194,7 +1253,7 @@ function duplicateFamilyFinding(fam: Family, i: number, idPrefix: string, securi
     category: "Maintainability",
     taxonomy: "M4 — Duplication",
     location: members.slice(0, MAX_MEMBERS_SHOWN).map(loc).join(" ↔ ") + overflow,
-    evidence: `${members.length} copies of one function (up to ${lines} lines each) have identical code structure and differ only in data${shown}. The detector verified that their token structure is identical with type syntax erased, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits, and that no differing route is the other copy's route with a substituted part that scoped it removed. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.`,
+    evidence: `${members.length} copies of one function (up to ${lines} lines each) differ only in data${shown}. The detector verified that their token structure is identical with type syntax erased, apart from template literals whose \${…} substitutions differ in number or shape and at most one extra parameter on one side that is read only inside such a template, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits, and that no differing route is the other copy's route with a substituted part that scoped it removed. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.`,
     impact: `${members.length} copies of the same logic: a fix in one copy is a fix missed in the others.`,
     fix: "Extract one function that takes the differing text, route or entity name as a parameter, and call it from each site.",
     precisionTier: "high",
@@ -1212,7 +1271,7 @@ function wideFamilyFinding(fam: Family, i: number): Finding {
   const aligned = fam.divergences.filter((d) => d.diffs);
   const best = aligned[0] ?? [...fam.divergences].sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))[0]!;
   const pairEvidence = best.diffs
-    ? `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are structurally IDENTICAL but disagree at ${best.diffs.length} token position(s): ${best.diffs.slice(0, MAX_DIFFS_SHOWN).join("; ")}${best.diffs.length > MAX_DIFFS_SHOWN ? "; …" : ""}`
+    ? `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are structurally IDENTICAL but disagree at ${best.diffs.length} token position(s): ${shownDiffs(best.diffs)}`
     : `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are ${Math.round((best.similarity ?? 0) * 100)}% token-identical after normalization — a copy-pasted block with statement(s) added, removed, or reordered`;
   const memberList = members.slice(0, MAX_MEMBERS_SHOWN).map(loc).join(" ↔ ");
   const overflow = members.length > MAX_MEMBERS_SHOWN ? ` (+${members.length - MAX_MEMBERS_SHOWN} more)` : "";
