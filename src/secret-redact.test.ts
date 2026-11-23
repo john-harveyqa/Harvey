@@ -559,6 +559,40 @@ describe("routeCredentialSecrets (GitLab #2127)", () => {
     expect(routeCredentialSecrets(route)).toEqual([]);
     for (const out of forms(route)) expect(out).not.toContain("[REDACTED]");
   });
+
+  // GitLab #2187: a camelCase step name, and a token two segments after the step (Django's `/reset/<uidb64>/<token>/`),
+  // printed whole on main. Made-up values; each row fails with the case split or the second-segment reading removed.
+  it.each([
+    ["/resetPassword/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/passwordReset/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/verifyEmail/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/acceptInvite/Zq9x7Kp2Lm4NabC/accept", "Zq9x7Kp2Lm4NabC"],
+    ["/api/ResetPasswordToken/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/XMLReset/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/confirmMagicLink/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/activateAccount/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/password/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/reset/MQ/c3x-1a2b3c4d5e6f7a8b9c0d/", "c3x-1a2b3c4d5e6f7a8b9c0d"],
+    ["/accounts/reset/MTIzNDU2/c3x-1a2b3c4d5e6f7a8b9c0d", "c3x-1a2b3c4d5e6f7a8b9c0d"],
+    ["/verifyEmail/u42/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+  ])("hides the token in route %s (GitLab #2187)", (route, secret) => {
+    for (const out of forms(route)) expect(out).not.toContain(secret);
+  });
+
+  it.each([
+    "/resetPassword",
+    "/verifyEmail/sent",
+    "/acceptInvite/12345678",
+    "/reset/12345/67890",
+    "/resetPassword/done/thanks",
+    "/verifyEmail/sent/again",
+    "/orders/12345/items/67890",
+  ])("keeps ordinary route %s readable (GitLab #2187)", (route) => {
+    expect(routeCredentialSecrets(route)).toEqual([]);
+    // The route itself; in `GET /resetPassword (measure)` the credential word `Password` still takes the next word, as on
+    // main.
+    for (const out of forms(route)) expect(out).toContain(route);
+  });
 });
 
 // GitLab #1853: the userinfo rule read too much as userinfo. Each row fails with its guard removed.

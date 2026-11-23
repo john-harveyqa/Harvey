@@ -193,6 +193,13 @@ describe("every verdict row and not-assessed record has exactly one place in the
     ["/verify?smscode=482913", "/verify?[REDACTED]", "smscode=482913"],
     ["/orders?onetimepassword=hunter", "/orders?[REDACTED]", "onetimepassword=hunter"],
     ["/orders?userpin=1234", "/orders?[REDACTED]", "userpin=1234"],
+    // GitLab #2187: a camelCase step, and a token two segments after the step (Django's reset link), printed on main.
+    ["/resetPassword/Zq9x7Kp2Lm4NabC", "/resetPassword/[REDACTED]", "Zq9x7Kp2Lm4NabC"],
+    ["/verifyEmail/Zq9x7Kp2Lm4NabC", "/verifyEmail/[REDACTED]", "Zq9x7Kp2Lm4NabC"],
+    ["/acceptInvite/Zq9x7Kp2Lm4NabC", "/acceptInvite/[REDACTED]", "Zq9x7Kp2Lm4NabC"],
+    ["/reset/MQ/c3x-1a2b3c4d5e6f7a8b9c0d/", "/reset/MQ/[REDACTED]/", "c3x-1a2b3c4d5e6f7a8b9c0d"],
+    ["/verifyEmail/sent", "/verifyEmail/sent", undefined],
+    ["/acceptInvite/12345678", "/acceptInvite/12345678", undefined],
   ])("shows route %s in every finding as %s (GitLab #2127)", (route, shown, secret) => {
     const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
     const routed = { ...document, verdicts: document.verdicts.map((row) => ({ ...row, subject: row.subject.replace("GET /orders", `GET ${route}`) })) };

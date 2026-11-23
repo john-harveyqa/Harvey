@@ -214,6 +214,24 @@ describe("lighthouse-scan: a retried route keeps every attempt's LHR (#1467)", (
     expect(readFileSync(join(lhrDir, manifest.lhrs[2]!.file), "utf8")).toContain("http://localhost:1/slow?page=2&sort=asc");
   });
 
+  // GitLab #2187: a token after a camelCase step and two segments after the step (Django's reset link) reached every
+  // output whole. Made-up values; `/verifyEmail/sent` stays readable.
+  it("hides a route token after a camelCase step or two segments on in every output (GitLab #2187)", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const out = await run(
+      [CLI, "--url", "http://localhost:1", "--route", "/resetPassword/Zq9x7Kp2Lm4NabC", "--route", "/reset/MQ/c3x-1a2b3c4d5e6f7a8b9c0d/", "--route", "/verifyEmail/sent", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_SLOW, FAKE_SLOW, FAKE_SLOW], { HARVEY_LIGHTHOUSE_FAKE_ECHO_URL: "1" }),
+    );
+    const all = everyOutput(out);
+    expect(all).not.toContain("Zq9x7Kp2Lm4NabC");
+    expect(all).not.toContain("c3x-1a2b3c4d5e6f7a8b9c0d");
+    const evidence = (JSON.parse(readFileSync(join(workDir, "findings.json"), "utf8")) as { evidence: string }[]).map((f) => f.evidence).join("\n");
+    expect(evidence).toContain("http://localhost:1/resetPassword/[REDACTED]");
+    expect(evidence).toContain("/reset/MQ/[REDACTED]/ (4.5s observed");
+    expect(evidence).toContain("/verifyEmail/sent (4.5s observed");
+    expect(manifestOf(lhrDir).lhrs.map((l) => l.route)).toEqual(["/resetPassword/[REDACTED]", "/reset/MQ/[REDACTED]/", "/verifyEmail/sent"]);
+  });
+
   // Review 317-R1-2 and 317-S1-1 (round 1): a route with a tab Chrome removes, a credential name the round-1 word list
   // missed, and a token in the name position each reached the LHRs, their file names, the manifest and the findings.
   it("keeps round 1's leaking route credentials out of every output (review 317-R1-2, 317-S1-1)", async () => {

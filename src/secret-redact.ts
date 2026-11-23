@@ -277,6 +277,7 @@ export function routeCredentialSecrets(route: string): string[] {
 function addRouteSecrets(values: Set<string>, route: string): void {
   const cut = route.search(/[?#]/);
   const segments = (cut >= 0 ? route.slice(0, cut) : route).split("/");
+  const steps = segments.map(credentialStep);
   for (const [index, segment] of segments.entries()) {
     const userinfo = segment.slice(0, Math.max(0, segment.lastIndexOf("@")));
     if (userinfo.includes(":")) {
@@ -284,7 +285,9 @@ function addRouteSecrets(values: Set<string>, route: string): void {
       const password = userinfo.slice(userinfo.indexOf(":") + 1);
       if (password.length >= MIN_BARE_SECRET) addUrlComponent(values, password, "");
     }
-    if (segment && ((index > 0 && CREDENTIAL_STEP.test(segments[index - 1]!) && credentialShaped(segment)) || patternHidden(segment))) addUrlComponent(values, segment, `/${segment}`);
+    // GitLab #2187: a token one or two segments after the step (Django's `/reset/<uidb64>/<token>/`).
+    const afterStep = (steps[index - 1] ?? false) || (steps[index - 2] ?? false);
+    if (segment && ((afterStep && credentialShaped(segment)) || patternHidden(segment))) addUrlComponent(values, segment, `/${segment}`);
   }
   for (const part of cut >= 0 ? route.slice(cut + 1).split(/[?#]/) : []) {
     for (const pair of part.split("&")) {
@@ -298,7 +301,13 @@ function addRouteSecrets(values: Set<string>, route: string): void {
     }
   }
 }
-const CREDENTIAL_STEP = /(?:^|[-_.])(?:reset|forgot|recover|recovery|tokens?|invites?|invitations?|verify|verification|confirm|confirmation|activate|activation|magic|unsubscribe|share|secrets?|keys?|sessions?)(?:$|[-_.])/i;
+const CREDENTIAL_STEP = /(?:^|[-_.])(?:reset|forgot|recover|recovery|passwords?|tokens?|invites?|invitations?|verify|verification|confirm|confirmation|activate|activation|magic|unsubscribe|share|secrets?|keys?|sessions?)(?:$|[-_.])/i;
+
+// GitLab #2187: a step name is also split where its case changes (`resetPassword`, `acceptInvite`, `XMLReset`), so a
+// camelCase step reads as its words do.
+function credentialStep(segment: string): boolean {
+  return CREDENTIAL_STEP.test(segment.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-"));
+}
 
 function decodedQueryText(raw: string): string {
   try {
