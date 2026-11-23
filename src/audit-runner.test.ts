@@ -2826,6 +2826,23 @@ describe("every probe child failure is described by childFailure, not by quoting
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // GitLab #2133: a DATABASE_URL whose password the URL parser reads partly as path and query leaves short pieces
+  // (`?Xy7`, `#q`). A failing child that names a replica or a mirror with them reaches the row hidden, as before GitLab
+  // #1779 scoped such pieces to the URL's own hosts. Made-up values.
+  it("short pieces of an environment URL's password a failing child prints on another host reach the row as [REDACTED] (GitLab #2133)", async () => {
+    const previous = process.env.DATABASE_URL;
+    process.env.DATABASE_URL = "postgres://admin:/p?Xy7#q@db.example:5432/app";
+    try {
+      const script = `process.stderr.write("replica postgres://replica.other.example:5432/app?Xy7 failed; mirror ftp://mirror.other.example/p#q\\n"); process.exit(1);`;
+      const result = await runAudit(AUDIT_RUNNERS, ctx({ env: { connected: true, dynamic: false, llm: false }, supabaseRefs: ["proj-main"], ...failing(script, "perf-scan") }));
+      const reason = result.recorded.find((r) => r.module === "M7" && /advisors failed/.test(r.reason ?? ""))?.reason ?? "";
+      expect(reason).toContain("replica postgres://replica.other.example:5432/app[REDACTED] failed; mirror ftp://mirror.other.example/p[REDACTED]");
+    } finally {
+      if (previous === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = previous;
+    }
+  });
 });
 
 // GitLab #1665: the coverage rows the runners write reach the client as module reasons in the assembled

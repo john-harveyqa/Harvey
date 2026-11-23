@@ -179,10 +179,23 @@ describe("short spilled password pieces (GitLab #1779)", () => {
 
   // The value layer also holds environment credentials (environmentCredentialValues). A database driver connects to the
   // host typed after the @, not the one WHATWG reads, and its log names that host: the piece stays hidden there.
-  it("hides a short piece of an environment URL's spilled password in a log naming the typed host", () => {
+  // GitLab #2133: a child holding the variable can name any host (a replica, a mirror), so an environment value's
+  // piece is hidden on every host, as before GitLab #1779. The rows are the places the redactor before #1779 (blob
+  // d60e0a1e) hid `?Xy7` and `#q` and #1779's host scoping showed them; each fails with the scoping restored.
+  it.each([
+    "connect postgres://admin@db.example:5432/app?Xy7 failed",
+    "replica postgres://replica.other.example:5432/app?Xy7 failed",
+    "redis://cache.other.example/0?Xy7",
+    "ftp://mirror.other.example/p#q",
+    "cdn https://cdn.other.example/x?Xy7=1",
+  ])("hides a short piece of an environment URL's spilled password on any host: %s (GitLab #2133)", (text) => {
     const values = environmentCredentialValues({ DATABASE_URL: "postgres://admin:/p?Xy7#q@db.example:5432/app" });
-    expect(redactSecrets("connect postgres://admin@db.example:5432/app?Xy7 failed", values)).not.toContain("?Xy7");
-    expect(redactConfiguredSecrets("cdn https://cdn.other.example/x?Xy7=1", values)).toBe("cdn https://cdn.other.example/x?Xy7=1");
+    for (const out of [redactSecrets(text, values), redactConfiguredSecrets(text, values)]) expect(out).not.toMatch(/\?Xy7|#q/);
+  });
+
+  // The Lighthouse value list keeps #1779's scoping: the --url's pieces still leave another host's address readable.
+  it("keeps the --url's short piece readable on another host (GitLab #2133)", () => {
+    expect(redactConfiguredSecrets("cdn https://cdn.other.example/x?Xy7=1", secretsOf("postgres://admin:/p?Xy7#q@db.example:5432/app"))).toBe("cdn https://cdn.other.example/x?Xy7=1");
   });
 
   // Review 297-S1-2: a password whose query part is `?` alone; Chrome requests `http://localhost//&??`.

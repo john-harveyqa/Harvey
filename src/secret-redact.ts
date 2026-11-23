@@ -65,8 +65,15 @@ function cookieParts(value: string): string[] {
  */
 export function environmentCredentialValues(environment: Readonly<Record<string, string | undefined>>): string[] {
   return Object.entries(environment).flatMap(([name, value]) => SECRET_ENV_NAME.test(name) && typeof value === "string" && value.length >= MIN_BARE_SECRET
-    ? [value, ...(value.includes("://") ? credentialSecretsFromUrl(value) : []), ...(/COOKIE/i.test(name) ? cookieParts(value) : [])]
+    ? [value, ...(value.includes("://") ? credentialSecretsFromUrl(value).map(unscoped) : []), ...(/COOKIE/i.test(name) ? cookieParts(value) : [])]
     : []);
+}
+
+// GitLab #2133: a short spilled password piece is scoped to its URL's hosts for a raw Lighthouse result (GitLab #1779),
+// where `?t` matched everywhere rewrote every `lib.js?t=123`. A child that holds an environment URL can name any host
+// (a replica, a mirror), so an environment value's piece is hidden everywhere, as before #1779.
+function unscoped(value: string): string {
+  return value.startsWith(HOST_SCOPED) ? value.slice(value.indexOf("\u0000", HOST_SCOPED.length) + 1) : value;
 }
 
 function addSecretVariant(values: Set<string>, value: string): void {
