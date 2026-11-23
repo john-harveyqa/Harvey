@@ -546,19 +546,92 @@ const isScopeName = (name: string): boolean => QUERY_SCOPE_KEYS.has(name) || TEN
 // 1 was scoping (boxyhq `findMany({ where: { teamId } })` vs `findUnique({ where: { id } })`) and 1
 // formatter options. This keeps the scoping pair and one payload that carries `userId`.
 //
-// What this costs, stated because it is a recall trade: it is a NAME test. A copy that drops a scope
-// the vocabularies have no name for is spared as two callers of different things. That covers a
-// name outside both (`orgRef`, `workspaceSlug`, `accountUuid`, `project_id`), a scope carried
-// only through a spread (`...scope`), and a codebase's own tenant key (inbox-zero's
-// `emailAccountId`). All of these fired under #1400's rule. GitLab #1806 holds that gap.
+// It is a NAME test, so on its own it reads a scope the vocabularies have no name for as payload.
+// payloadLosesMember below is the test that does not depend on the name.
 function carriesScope(fn: FnTokens, shape: CallShape, subs: Set<number>): boolean {
   for (let i = 0; i < fn.raw.length; i++) {
-    if (fn.marks[i]! & NESTED_BODY) continue;
     const text = fn.norm[i] === "LIT" ? stripQuotes(fn.raw[i]!) : fn.raw[i]!;
-    if (!(fn.norm[i] === "LIT" || WORD.test(text)) || !isScopeName(text)) continue;
-    let k = shape.enclosing[i]!;
-    while (k >= 0 && !subs.has(k) && (fn.raw[k] === "(" || fn.raw[k] === "{" || fn.raw[k] === "[")) k = shape.enclosing[k]!;
-    if (k >= 0 && subs.has(k)) return true;
+    if ((fn.norm[i] === "LIT" || WORD.test(text)) && isScopeName(text) && inSwappedArgs(fn, shape, subs, i, true)) return true;
+  }
+  return false;
+}
+
+// True when token i sits in the argument list of a substituted call (`subs` holds the `(` of each),
+// reached through call parentheses and, when `literals` is set, through object and array literals.
+// A callback body never does.
+function inSwappedArgs(fn: FnTokens, shape: CallShape, subs: Set<number>, i: number, literals: boolean): boolean {
+  if (fn.marks[i]! & NESTED_BODY) return false;
+  for (let k = shape.enclosing[i]!; k >= 0; k = shape.enclosing[k]!) {
+    if (subs.has(k)) return true;
+    if (fn.raw[k] !== "(" && !(literals && (fn.raw[k] === "{" || fn.raw[k] === "["))) return false;
+  }
+  return false;
+}
+
+// The members of the object or array literal opened at `open`, nested literals flattened: each run
+// of tokens between the commas and brackets inside it. `{ data: { id, orgRef: t } }` gives `data :`,
+// `id` and `orgRef : t`. Type syntax is erased and a callback body is compared on its own.
+function literalMembers(fn: FnTokens, shape: CallShape, open: number, rename: (name: string) => string): string[] {
+  const members: string[] = [];
+  let run: string[] = [];
+  for (let i = open + 1; i < fn.raw.length && within(shape, i, open); i++) {
+    if (fn.marks[i]! & (TYPE_SYNTAX | NESTED_BODY)) continue;
+    const t = fn.raw[i]!;
+    if (t !== "," && t !== "{" && t !== "}" && t !== "[" && t !== "]") {
+      run.push(rename(t));
+    } else if (run.length > 0) {
+      members.push(run.join(TOKEN_SEP));
+      run = [];
+    }
+  }
+  return members;
+}
+
+// GitLab #1806: true when an object or array literal passed to a substituted call is, on one side,
+// the other side's literal with members removed and nothing of its own: `insert({ id, total, orgRef })`
+// against `upsert({ id, total })`. GitLab #1444 reads a differing literal as "a different function
+// takes different inputs", and a literal that only lost members is no evidence of that: the smaller
+// call supplies nothing the larger one lacks. What was removed is an unknown, and it stays compared
+// whatever it is called, because the name is exactly what carriesScope cannot be trusted to know:
+// `orgRef`, `workspaceSlug`, `accountUuid`, a `...scope` spread and a codebase's own tenant key
+// (inbox-zero's `emailAccountId`) all read as payload to it. Names the two copies rename
+// consistently outside the substituted calls are followed, so `insert({ ...invoice, orgRef })`
+// against `upsert({ ...order })` is still a lost member.
+//
+// Literals are paired through the token alignment, so a literal one side passes where the other
+// passes a plain argument is GitLab #1400's "different argument list", not a lost member (carbon's
+// `DateTimeFormat(locale, defaultFormatOptions)` against `RelativeTimeFormat(locale, { numeric: "auto" })`).
+//
+// What this costs, MEASURED 2026-11-22 on the GitLab #1444 census (15 mirrored pins, 21 pairs, 19
+// of them spared by that rule): 2 of the 19 are reported again, both in the opt-in whole-repo pass
+// and both inbox-zero redis helpers whose second call takes the first one's object minus two
+// settings (`markOwnedLockProcessed({ key, lockToken, processedStatus, processedTtlSeconds })`
+// against `clearOwnedLock({ key, lockToken })`). The other 17 each carry something of their own on
+// both sides. What it leaves to the name test, GitLab #2146: a copy that loses an unnamed scope
+// while the same literal gains or changes something on the other side, and one that no longer
+// passes the literal that held it at all.
+function payloadLosesMember(a: FnTokens, shapeA: CallShape, subA: Set<number>, b: FnTokens, shapeB: CallShape, subB: Set<number>, pairs: [number, number][]): boolean {
+  const renamed = new Map<string, string>();
+  for (const [i, j] of pairs) {
+    if (a.norm[i] !== "ID" || a.raw[i] === b.raw[j] || renamed.has(a.raw[i]!)) continue;
+    if (!inSwappedArgs(a, shapeA, subA, i, true) && !inSwappedArgs(b, shapeB, subB, j, true)) renamed.set(a.raw[i]!, b.raw[j]!);
+  }
+  for (const [i, j] of pairs) {
+    if (a.raw[i] !== "{" && a.raw[i] !== "[") continue;
+    // Keeps the work to payload literals. It decides no verdict: a literal anywhere else that lost
+    // members is an unexplained difference already.
+    if (!inSwappedArgs(a, shapeA, subA, i, true) || !inSwappedArgs(b, shapeB, subB, j, true)) continue;
+    const membersA = literalMembers(a, shapeA, i, (name) => renamed.get(name) ?? name);
+    const membersB = literalMembers(b, shapeB, j, (name) => name);
+    if (membersA.length === membersB.length) continue;
+    const [fewer, more] = membersA.length < membersB.length ? [membersA, membersB] : [membersB, membersA];
+    const unmatched = [...more];
+    const onlyLost = fewer.every((member) => {
+      const at = unmatched.indexOf(member);
+      if (at >= 0) unmatched.splice(at, 1);
+      return at >= 0;
+    });
+    if (onlyLost) return true;
   }
   return false;
 }
@@ -579,7 +652,8 @@ function carriesScope(fn: FnTokens, shape: CallShape, subs: Set<number>): boolea
 //    object/array literal passed to the swapped call is explained too, but only when no such
 //    literal on EITHER side names scope (carriesScope) — so `logger.info(msg, { durationMs })` vs
 //    `logger.warn(msg, { ...failureFields })` is two log calls, while `findMany({ where: { orgId } })`
-//    vs `findFirst({ where: {} })` still fires. A swap where
+//    vs `findFirst({ where: {} })` still fires. GitLab #1806: and only when neither literal is the
+//    other one minus members (payloadLosesMember), whatever the lost member is called. A swap where
 //    EITHER method is a query filter or a guard (isCheckCallee) is never explained — which is why
 //    ghostfolio's own accessTokenLogin/verifyAuthentication pair, the shape this rule was filed for,
 //    still fires: `verifyAuthentication` is a guard name in harvey-route-noauth's vocabulary.
@@ -608,17 +682,11 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
     }
   }
   // Only the substituted call's own argument list counts, reached through call parentheses — and,
-  // when neither side's literals name scope (#1444), through the object/array literals passed to
-  // it. A callback body always stays compared.
-  const objectsExplained = !carriesScope(a, shapeA, subA) && !carriesScope(b, shapeB, subB);
-  const inSubstitutedArgs = (fn: FnTokens, shape: CallShape, subs: Set<number>, i: number): boolean => {
-    if (fn.marks[i]! & NESTED_BODY) return false;
-    for (let k = shape.enclosing[i]!; k >= 0; k = shape.enclosing[k]!) {
-      if (subs.has(k)) return true;
-      if (fn.raw[k] !== "(" && !(objectsExplained && (fn.raw[k] === "{" || fn.raw[k] === "["))) return false;
-    }
-    return false;
-  };
+  // when neither side's literals name scope (#1444) and neither literal is the other minus members
+  // (GitLab #1806), through the object/array literals passed to it. A callback body always stays
+  // compared.
+  const objectsExplained = !carriesScope(a, shapeA, subA) && !carriesScope(b, shapeB, subB) && !payloadLosesMember(a, shapeA, subA, b, shapeB, subB, pairs);
+  const inSubstitutedArgs = (fn: FnTokens, shape: CallShape, subs: Set<number>, i: number): boolean => inSwappedArgs(fn, shape, subs, i, objectsExplained);
 
   const fwd = new Map<string, string>();
   const rev = new Map<string, string>();
@@ -698,6 +766,8 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
 //  - a template whose substitutions differ in shape interpolates only names the function binds
 //    (and their properties), none of them a scope name, and a differing template interpolates no
 //    tenant key (TENANT_KEY_RE), so a tenant segment moved within a route stays drift;
+//  - no route is the other copy's route minus a substituted part that scoped it
+//    (routeLosesSubstitution, GitLab #1806), whatever the lost value is called;
 //  - the one structural difference allowed is a parameter on one side that only feeds such a
 //    template (cravab's `period: string = '30d'`, read only in `/api/reports?period=${period}`).
 //
@@ -706,8 +776,8 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
 // route that now reaches a different handler is data under the ruling; a user-, owner- or
 // member-keyed segment moved within a route is data, because the moved-segment test uses the tenant
 // vocabulary only (cravab's per-entity `/api/company/employees/${userId}` is one of the four ruled
-// rows); and a scope name outside both vocabularies (`tid`) is not recognised anywhere, the name
-// gap GitLab #1806 holds.
+// rows); and a scope name outside both vocabularies (`tid`) is recognised only where a route lost
+// it, not where it moved or was renamed, the name gap GitLab #2146 holds.
 interface TextUnit {
   from: number;
   to: number;
@@ -892,6 +962,7 @@ function dataOnlySubstitution(a: FnTokens, b: FnTokens): boolean {
   };
   for (const [ua, ub] of reshaped) {
     if (!interpolatesBoundNames(a, ua) || !interpolatesBoundNames(b, ub)) return false;
+    if (routeLosesSubstitution(textOf(a, ua), textOf(b, ub))) return false;
     texts.push([ua, ub]);
   }
   if (texts.length === 0) return false;
@@ -918,6 +989,43 @@ function dataOnlySubstitution(a: FnTokens, b: FnTokens): boolean {
     if (!wholeTable && !(isText(textA) && isText(textB)) && !entityWord(textA, textB)) return false;
   }
   return true;
+}
+
+// GitLab #1806: one route is the other with parts removed and nothing of its own, and a removed
+// part carried a substitution that scoped what both copies still address: a path segment with a
+// shared segment after it (`/api/t/${tid}/records` against `/api/records`) or a query parameter
+// (`/api/records?org=${ref}` against `/api/records`). The copy lost a value from its address, and
+// the value's name (`tid`) says nothing about whether it was the scope, so the pair stays drift.
+// Still data under the 2026-11-10 ruling: two different routes, each with parts of its own
+// (cravab's `/api/reports?period=${period}` against `/api/company/settings`), and a route that only
+// goes deeper, the collection against one of its items (inbox-zero's `/me/mailFolders` against
+// `/me/mailFolders/${folderId}/childFolders`). Texts are in textOf's form, each substitution `{}`.
+function routeLosesSubstitution(textA: string, textB: string): boolean {
+  if (!ROUTE_TEXT.test(textA) || !ROUTE_TEXT.test(textB)) return false;
+  const QUERY = "?";
+  const parts = (text: string): string[] => {
+    const at = text.indexOf(QUERY);
+    const [path, query] = at < 0 ? [text, ""] : [text.slice(0, at), text.slice(at + 1)];
+    return [...path.split("/").filter(Boolean), QUERY, ...query.split("&").filter(Boolean)];
+  };
+  const partsA = parts(textA);
+  const partsB = parts(textB);
+  const [fewer, more] = partsA.length < partsB.length ? [partsA, partsB] : [partsB, partsA];
+  let matched = 0;
+  let inQuery = false;
+  let lostSegment = false; // a substituted path segment was removed, no shared segment seen after it yet
+  let lostScope = false;
+  for (const part of more) {
+    if (part === fewer[matched]) {
+      matched++;
+      if (part === QUERY) inQuery = true;
+      else if (!inQuery && lostSegment) lostScope = true;
+    } else if (part.includes("{}")) {
+      if (inQuery) lostScope = true;
+      else lostSegment = true;
+    }
+  }
+  return matched === fewer.length && lostScope;
 }
 
 // cravab's getReportsData(tenantId, period = '30d'): the extra parameter (`, period = '30d'`, its
@@ -1086,7 +1194,7 @@ function duplicateFamilyFinding(fam: Family, i: number, idPrefix: string, securi
     category: "Maintainability",
     taxonomy: "M4 — Duplication",
     location: members.slice(0, MAX_MEMBERS_SHOWN).map(loc).join(" ↔ ") + overflow,
-    evidence: `${members.length} copies of one function (up to ${lines} lines each) have identical code structure and differ only in data${shown}. The detector verified that their token structure is identical with type syntax erased, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.`,
+    evidence: `${members.length} copies of one function (up to ${lines} lines each) have identical code structure and differ only in data${shown}. The detector verified that their token structure is identical with type syntax erased, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits, and that no differing route is the other copy's route with a substituted part that scoped it removed. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.`,
     impact: `${members.length} copies of the same logic: a fix in one copy is a fix missed in the others.`,
     fix: "Extract one function that takes the differing text, route or entity name as a parameter, and call it from each site.",
     precisionTier: "high",

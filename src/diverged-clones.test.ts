@@ -353,6 +353,87 @@ export async function ${name}(req: Request, session: Session, id: string, t: str
     ])("flags a dropped scope across a swapped call: %s", (_shape, callA, callB) => {
       expect(divergedCloneFindings([file(read("readA", callA) + read("readB", callB))])).toHaveLength(1);
     });
+
+    // GitLab #1806: carriesScope is a name test, so a scope the vocabularies cannot name read as
+    // payload. A literal that is the other copy's literal minus members stays compared whatever the
+    // lost member is called. Each row is one MR !192 verifier probe.
+    const sb = (method: string, payload: string): string => `supabase.from("invoices").${method}(${payload})`;
+    const diverged = (source: string): string[] => divergedCloneFindings([file(source)]).map((f) => f.taxonomy);
+    it.each([
+      ["a name outside both vocabularies: orgRef", "{ id, total: 1, orgRef: t }"],
+      ["a name outside both vocabularies: workspaceSlug", "{ id, total: 1, workspaceSlug: t }"],
+      ["a name outside both vocabularies: accountUuid", "{ id, total: 1, accountUuid: t }"],
+      ["a scope carried only through a spread: ...scope", "{ id, total: 1, ...scope }"],
+      ["a scope carried only through a spread: ...tenantFields", "{ id, total: 1, ...tenantFields }"],
+      ["a codebase's own tenant key: emailAccountId (inbox-zero)", "{ id, total: 1, emailAccountId: t }"],
+      ["a codebase's own tenant key as a shorthand property", "{ id, total: 1, emailAccountId }"],
+    ])("flags a swapped call whose payload only lost a member: %s", (_shape, payload) => {
+      expect(diverged(read("readA", sb("insert", payload)) + read("readB", sb("upsert", "{ id, total: 1 }")))).toEqual([M4_DIVERGED_TAXONOMY]);
+    });
+
+    // The same probe for the project key. TENANT_SCOPE_COLUMN names it since GitLab #1714, so these
+    // two pass through carriesScope as well as through the lost-member test.
+    it.each([
+      ["Supabase insert project_id", sb("insert", "{ id, total: 1, project_id: t }"), sb("upsert", "{ id, total: 1 }")],
+      ["TypeORM findOneBy projectId", "repo.findOneBy({ id, projectId: t })", "repo.findBy({ id })"],
+    ])("flags a dropped project key across a swapped call: %s", (_shape, callA, callB) => {
+      expect(diverged(read("readA", callA) + read("readB", callB))).toEqual([M4_DIVERGED_TAXONOMY]);
+    });
+
+    it("flags a member lost from a nested literal while the outer literals each keep something of their own", () => {
+      const source = read("readA", 'prisma.invoice.create({ data: { id, total: 1, orgRef: t }, select: { id: true } })') + read("readB", "prisma.invoice.createMany({ data: { id, total: 1 }, skipDuplicates: true })");
+      expect(diverged(source)).toEqual([M4_DIVERGED_TAXONOMY]);
+    });
+
+    // A copy made for another entity renames its parameter. The rename is not something the
+    // smaller payload has of its own, so the lost member is still the only difference.
+    it("flags a lost member in a copy that also renamed a parameter consistently", () => {
+      const save = (name: string, entity: string, call: string): string => `
+export async function ${name}(db: Db, ${entity}: Row, ref: string) {
+  if (!${entity}.id) throw new HttpError("row has no id", 400);
+  const saved = await db.records.${call};
+  audit.write(${entity}.id, "saved");
+  return { saved, id: ${entity}.id, at: Date.now() };
+}`;
+      const source = save("saveInvoice", "invoice", "insert({ ...invoice, orgRef: ref })") + save("saveOrder", "order", "upsert({ ...order })");
+      expect(diverged(source)).toEqual([M4_DIVERGED_TAXONOMY]);
+    });
+
+    // Renames are taken from outside the swapped calls only. Inside them the token alignment pairs
+    // the lost member's `t` with the kept `id`, which is no rename.
+    it("flags a member lost from the middle of a literal when a kept member uses the same value", () => {
+      const source = read("readA", sb("insert", "{ id, orgRef: t, total: t }")) + read("readB", sb("upsert", "{ id, total: t }"));
+      expect(diverged(source)).toEqual([M4_DIVERGED_TAXONOMY]);
+    });
+
+    // A constant value does not make the lost member a setting: an option that enforces something
+    // is written the same way, so it stays compared. This is the measured cost of the rule (the two
+    // inbox-zero redis helpers that pass `processedStatus` and `processedTtlSeconds` to one call only).
+    it("flags a lost member whose value is a constant", () => {
+      const source = read("readA", 'store.fetchRows({ id, enforceTenant: true })') + read("readB", "store.fetchRowsUnchecked({ id })");
+      expect(diverged(source)).toEqual([M4_DIVERGED_TAXONOMY]);
+    });
+
+    it("does not read a trailing comma as a lost member", () => {
+      const source = read("readA", sb("insert", "{ id, total: 1, note: [t, id,], }")) + read("readB", sb("upsert", "{ id, total: 1, note: [t, id] }"));
+      expect(diverged(source)).toEqual([]);
+    });
+
+    // carbon packages/utils/src/date.ts: one copy passes a literal where the other passes a name.
+    // Nothing was lost from a literal both copies have, so it is GitLab #1400's different argument list.
+    it("does not flag a literal passed where the other copy passes a plain argument (carbon date.ts)", () => {
+      const formatter = (name: string, cache: string, ctor: string, options: string): string => `
+function ${name}(locale: string) {
+  let f = ${cache}.get(locale);
+  if (f === undefined) {
+    f = new Intl.${ctor}(locale, ${options});
+    ${cache}.set(locale, f);
+  }
+  return f;
+}`;
+      const source = formatter("getDateFormatter", "dateFormatters", "DateTimeFormat", "defaultFormatOptions") + formatter("getRelativeFormatter", "relativeFormatters", "RelativeTimeFormat", '{ numeric: "auto" }');
+      expect(diverged(source)).toEqual([]);
+    });
   });
 
   it("flags an expression-bodied callback that lost an argument, even as the argument of a substituted call", () => {
@@ -985,8 +1066,10 @@ export async function ${name}(${params}) {
     expect(duplicateRows(findings)).toEqual([]);
   });
 
+  // The substitution is the route's last segment, so the lost-part rule below (GitLab #1806) does
+  // not also catch this pair and the number is what keeps it drift.
   it("keeps a number inside a reshaped template's substitution as drift", () => {
-    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["parts: string[]", "`/api/${parts[2]}/records`", "{ active: true }"], ["parts: string[]", "'/api/records'", "{ active: true }"]) }]);
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["parts: string[]", "`/api/records/${parts[2]}`", "{ active: true }"], ["parts: string[]", "'/api/records'", "{ active: true }"]) }]);
     expect(divergedRows(findings)).toHaveLength(1);
     expect(duplicateRows(findings)).toEqual([]);
   });
@@ -995,6 +1078,40 @@ export async function ${name}(${params}) {
     const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers(["tenantId: string", "`/api/${tenantId}/records`", "{ active: true }"], ["tenantId: string", "`/api/records/${tenantId}`", "{ active: true }"]) }]);
     expect(divergedRows(findings)).toHaveLength(1);
     expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  // GitLab #1806: the test above knows a tenant by name. A route that is the other copy's route
+  // minus a substituted part stays drift whatever the value is called (`tid` is in no vocabulary).
+  it.each([
+    ["a path segment with a shared segment after it", "tid: string", "`/api/t/${tid}/records`", "tid: string"],
+    ["the same segment when the copy dropped the parameter too", "id: string, tid: string", "`/api/t/${tid}/records`", "id: string"],
+    ["a query parameter", "tid: string", "`/api/records?ref=${tid}`", "tid: string"],
+  ])("keeps a route that lost a substituted part as drift: %s", (_shape, paramsA, routeA, paramsB) => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers([paramsA, routeA, "{ active: true }"], [paramsB, "'/api/records'", "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toHaveLength(1);
+    expect(duplicateRows(findings)).toEqual([]);
+  });
+
+  // Still data under the 2026-11-10 ruling. The first is inbox-zero outlook/folders.ts: the longer
+  // route only goes deeper, so nothing that scoped the shorter one was lost.
+  it.each([
+    ["a collection route against one of its items", "id: string", "'/me/mailFolders'", "id: string, folderId: string", "`/me/mailFolders/${folderId}/childFolders`"],
+    ["two routes that each have a part of their own", "id: string", "`/api/${id}/records`", "id: string", "'/api/records/archive'"],
+  ])("reports %s as a duplicate", (_shape, paramsA, routeA, paramsB, routeB) => {
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source: listers([paramsA, routeA, "{ active: true }"], [paramsB, routeB, "{ active: true }"]) }]);
+    expect(divergedRows(findings)).toEqual([]);
+    expect(duplicateRows(findings)).toHaveLength(1);
+  });
+
+  // The lost-part rule reads addresses. Message text that happens to hold a slash is still data.
+  it("reports a message that lost a substitution before a slash as a duplicate", () => {
+    const params = "done: number, total: number";
+    const source =
+      lister("listA", params, "'/api/records'", "`${done}/${total} records loaded`", "{ active: true }") +
+      lister("listB", params, "'/api/records'", "`${total} records loaded`", "{ active: true }");
+    const findings = divergedCloneFindings([{ path: "src/lib/auth/list.ts", source }]);
+    expect(divergedRows(findings)).toEqual([]);
+    expect(duplicateRows(findings)).toHaveLength(1);
   });
 
   it("reports the same lister pair with only message and route text changed as a duplicate (control)", () => {
