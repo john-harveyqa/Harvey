@@ -663,3 +663,245 @@ describe("leftover-auth service-call guard corroboration (GitLab #1805)", () => 
     }
   });
 });
+
+// GitLab #1981 — a call before the guard stops the search unless the scan has shown it free of side
+// effects. The old test was a method-name regex over the statement's text, so a helper with no write
+// verb in its name was invisible, and a write verb in a string or comment stopped the search.
+describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
+  const SENSITIVE = "Unauthenticated debug/admin route";
+  const IMPORTS = 'import { AdminAuth } from "@/lib/auth/admin";\nimport { resetDatabase, db } from "@/lib/db";\n';
+  const GUARD = "if (!AdminAuth.isAdmin(req)) return res.status(401).end();";
+  const H = (body: string) => `export default async function handler(req, res) {\n${body}\n}`;
+  const row = (content: string) => classifyLeftoverAuth({ path: "pages/api/admin/env.ts", content: IMPORTS + content }).find((f) => f.taxonomy === SENSITIVE);
+
+  it("reports the issue's probe: an imported helper awaited before the guard, and names the call", () => {
+    const f = row(H(`await resetDatabase();\n${GUARD}\nres.json({});`));
+    expect(f).toBeDefined();
+    expect(f?.evidence).toContain("`AdminAuth.isAdmin(…)` would guard the handler, but `resetDatabase(…)` runs before it");
+  });
+
+  it("reports a helper that is not awaited, a client method with no write verb, and a write in a callback of a request read", () => {
+    expect(row(H(`resetDatabase();\n${GUARD}\nres.json({});`))?.evidence).toContain("`resetDatabase(…)` runs before it");
+    expect(row(H(`await db.wipe();\n${GUARD}\nres.json({});`))?.evidence).toContain("`db.wipe(…)` runs before it");
+    expect(row(H(`req.body.ids.forEach((id) => resetDatabase(id));\n${GUARD}\nres.json({});`))).toBeDefined();
+    expect(row(H(`const client = db;\nawait client.flush();\n${GUARD}\nres.json({});`))?.evidence).toContain("`client.flush(…)` runs before it");
+    expect(row(H(`[db].forEach((c) => c.flush());\n${GUARD}\nres.json({});`))).toBeDefined();
+  });
+
+  it("reports a local helper that itself calls an imported function", () => {
+    const content = `async function prepare(req) { await resetDatabase(); return req.method; }\n` + H(`await prepare(req);\n${GUARD}\nres.json({});`);
+    expect(row(content)?.evidence).toContain("`prepare(…)` runs before it");
+  });
+
+  it("clears a guard preceded only by request reads, a pure local helper, built-ins and an answer to the caller", () => {
+    const content = `function allowed(req) { return ["GET", "POST"].includes(req.method); }\n` +
+      H(`const { id } = req.query;\nconst url = new URL(req.url, "http://x");\nconst body = JSON.parse(req.body);\nif (!allowed(req)) { res.status(405).json({ error: "x" }); return; }\nreq.body.ids.forEach((i) => console.log(i, url.searchParams.get("q")));\n${GUARD}\nawait resetDatabase(id, body);\nres.json({});`);
+    expect(row(content)).toBeUndefined();
+    expect(row(H(`${GUARD}\nawait resetDatabase();\nres.json({});`))).toBeUndefined();
+  });
+
+  it("is read from the syntax tree: a write verb in a string or comment does not stop the search", () => {
+    expect(row(H(`const doc = "await prisma.user.deleteMany({}); fetch(x)";\n${GUARD}\nres.json({ doc });`))).toBeUndefined();
+    expect(row(H(`const n = 1 /* db.delete(x); fetch(y) */;\n${GUARD}\nres.json({ n });`))).toBeUndefined();
+  });
+
+  // MR !316 round 1, 316-R1-1 and 316-S1-2: a function value handed to a call is read, never assumed
+  // pure, and a name the handler binds is looked up before the file's top-level functions.
+  it("reports a handler-local write function passed by name to forEach, map or req.on", () => {
+    expect(row(H(`const del = () => db.user.delete({});\nconst { ids } = req.body;\nids.forEach(del);\n${GUARD}\nres.json({});`))?.evidence).toContain("`ids.forEach(…)` runs before it");
+    expect(row(H(`const del = (id) => db.user.delete({ where: { id } });\nreq.body.ids.map(del);\n${GUARD}\nres.json({});`))).toBeDefined();
+    expect(row(H(`const wipe = async () => { await db.user.deleteMany({}); };\nreq.on("end", wipe);\n${GUARD}\nres.json({});`))).toBeDefined();
+  });
+
+  it("reads a handler-local function that shadows a pure top-level function of the same name", () => {
+    const PURE_DEL = "function del(id) { return String(id); }\n";
+    expect(row(PURE_DEL + H(`const del = (id) => db.user.delete({ where: { id } });\ndel(1);\n${GUARD}\nres.json({});`))?.evidence).toContain("`del(…)` runs before it");
+    expect(row(PURE_DEL + H(`const del = (id) => db.user.delete({ where: { id } });\nreq.body.ids.forEach(del);\n${GUARD}\nres.json({});`))).toBeDefined();
+  });
+
+  it("reports a callback the scan cannot read: an imported function, a method reference, an imported mapper, a local arrow calling an import", () => {
+    expect(row(H(`req.body.ids.forEach(resetDatabase);\n${GUARD}\nres.json({});`))?.evidence).toContain("`req.body.ids.forEach(…)` runs before it");
+    expect(row(H(`[1].forEach(resetDatabase);\n${GUARD}\nres.json({});`))).toBeDefined();
+    expect(row(H(`req.body.ids.forEach(db.user.delete);\n${GUARD}\nres.json({});`))).toBeDefined();
+    expect(row(H(`const r = Array.from(req.body.ids, resetDatabase);\n${GUARD}\nres.json({ r });`))).toBeDefined();
+    expect(row(H(`const w = () => resetDatabase();\nreq.body.ids.forEach(w);\n${GUARD}\nres.json({});`))).toBeDefined();
+  });
+
+  it("clears a pure callback passed by name, top-level or handler-local", () => {
+    expect(row(`function fmt(id) { return String(id); }\n` + H(`req.body.ids.forEach(fmt);\n${GUARD}\nres.json({});`))).toBeUndefined();
+    expect(row(H(`const fmt = (id) => String(id);\nreq.body.ids.map(fmt);\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !316 round 1, 316-S1-1: the row names a computed callee without quoting its source.
+  it("names a computed callee without quoting source text into the evidence", () => {
+    for (const [code, secret] of [
+      [`await ky.create({prefixUrl:"https://u:hunter2@h"})("x");`, ["hunter2", "prefixUrl"]],
+      [`await db["sk_live_51HabcdefghijklmnopQRS"]("x");`, ["sk_live_"]],
+      [`await db["plainwordsecret"]("x");`, ["plainwordsecret"]],
+      [`await (await connect("postgres://u:hunter2@h"))("x");`, ["hunter2", "postgres"]],
+    ] as const) {
+      const f = row(H(`${code}\n${GUARD}\nres.json({});`));
+      expect(f, code).toBeDefined();
+      for (const s of secret) expect(f?.evidence, code).not.toContain(s);
+    }
+    expect(row(H(`await ky.create({prefixUrl:"https://u:hunter2@h"})("x");\n${GUARD}\nres.json({});`))?.evidence).toContain("but `ky.create(…)(…)` runs before it");
+    expect(row(H(`await db["plainwordsecret"]("x");\n${GUARD}\nres.json({});`))?.evidence).toContain("but `db[…](…)` runs before it");
+    expect(row(H(`await (await connect("postgres://u:hunter2@h"))("x");\n${GUARD}\nres.json({});`))?.evidence).toContain("but a computed call runs before it");
+  });
+
+  // MR !316 round 2, 316-R2-1 and 316-S2-1: a name counts only when the scan can pin its binding.
+  const PURE_FN = "(id) => String(id)";
+  const WRITE_FN = "(id) => db.user.delete({ where: { id } })";
+  const TOP_PURE_DEL = "function del(id) { return String(id); }\n";
+  const reported = (content: string) => row(content) !== undefined;
+  it("reports a function name the file reassigns, wherever the assignment is (part 1)", () => {
+    for (const [label, content] of [
+      ["1 reassigned, callback", H(`let del = ${PURE_FN};\ndel = ${WRITE_FN};\nreq.body.ids.forEach(del);\n${GUARD}\nres.json({});`)],
+      ["2 reassigned, direct call", H(`let del = ${PURE_FN};\ndel = ${WRITE_FN};\ndel(1);\n${GUARD}\nres.json({});`)],
+      ["3 reassigned in an if", H(`let h = ${PURE_FN};\nif (req.query.force) h = ${WRITE_FN};\nreq.body.ids.forEach(h);\n${GUARD}\nres.json({});`)],
+      ["4 hoisted local function reassigned", H(`function del(id) { return String(id); }\ndel = ${WRITE_FN};\ndel(1);\n${GUARD}\nres.json({});`)],
+      ["5 top-level let reassigned in the handler", `let del = ${PURE_FN};\n` + H(`del = ${WRITE_FN};\nreq.body.ids.forEach(del);\n${GUARD}\nres.json({});`)],
+      ["6 reassigned inside a callback", H(`let del = ${PURE_FN};\n[1].forEach(() => { del = ${WRITE_FN}; });\nreq.body.ids.forEach(del);\n${GUARD}\nres.json({});`)],
+      ["7 destructuring assignment", H(`let del = ${PURE_FN};\n({ del } = { del: resetDatabase });\ndel(1);\n${GUARD}\nres.json({});`)],
+      ["8 a pure root reassigned", H(`let q = req.query;\nq = db.user;\nq.wipe();\n${GUARD}\nres.json({});`)],
+      ["9 a module let reassigned by an exported setter", `let f = ${PURE_FN};\nexport function setF(g) { f = g; }\n` + H(`req.body.ids.forEach(f);\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(reported(content), label).toBe(true);
+    }
+  });
+
+  it("reads block, try and catch bindings in their own scope, and a var or function declared in a block as unknown (part 2)", () => {
+    for (const [label, content] of [
+      ["10 try-block var leaks over a pure top-level function", TOP_PURE_DEL + H(`try { var del = ${WRITE_FN}; } catch (e) { return res.status(500).end(); }\ndel(1);\n${GUARD}\nres.json({});`)],
+      ["11 block const shadows a pure top-level function", TOP_PURE_DEL + H(`if (req.query.x) { const del = ${WRITE_FN}; del(1); }\n${GUARD}\nres.json({});`)],
+      ["12 block function declaration shadows it", TOP_PURE_DEL + H(`if (req.query.x) { function del(id) { return db.user.delete({ where: { id } }); } del(1); }\n${GUARD}\nres.json({});`)],
+      ["13 a try-block pure const does not hide a writing top-level function", "function del(id) { return db.user.delete({ where: { id } }); }\n" + H(`try { const del = ${PURE_FN}; } catch (e) { return res.status(500).end(); }\ndel(1);\n${GUARD}\nres.json({});`)],
+      ["14 a try-block pure const does not hide an outer client", H(`const q = db.user;\ntry { const q = req.query; } catch (e) { return res.status(500).end(); }\nq.wipe();\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(reported(content), label).toBe(true);
+    }
+    expect(row(H(`try { const del = ${PURE_FN}; req.body.ids.forEach(del); } catch (e) { return res.status(500).end(); }\n${GUARD}\nres.json({});`)), "16 a pure const used inside its try block").toBeUndefined();
+    // part 4: a block binding drops everything the outer name was known as.
+    expect(reported(H(`const q = req.query;\nif (req.query.x) { const q = db.user; q.wipe(); }\n${GUARD}\nres.json({});`)), "a block const rebinding a pure root").toBe(true);
+  });
+
+  it("reads a local function in the scope that declared it, not the caller's (part 3)", () => {
+    expect(reported(H(`const del = ${WRITE_FN};\nconst w = () => del(1);\nreq.body.ids.forEach((id) => { const del = (x) => String(x); w(); });\n${GUARD}\nres.json({});`)), "15").toBe(true);
+  });
+
+  it("pins the accepted fail-closed cost: a local the file reassigns, even to a pure value, is unknown", () => {
+    // MR !316 round 3: console calls only print their arguments now, so the row uses String(page).
+    expect(reported(H(`let page = Number(req.query.page);\npage = 1;\nString(page);\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !316 round 2, 316-R2-2 and 316-S2-2: a guarded route that answers a wrong method with a constant.
+  const IMPORTS_405 = 'import { StatusCodes } from "http-status-codes";\nimport { METHOD_MSG, ERRORS } from "@/lib/errors";\n';
+  it("clears a 405 answer built from a block const, an imported constant or a module literal const (parts 2, 5 and 6)", () => {
+    for (const [label, content] of [
+      ["17 block const", H(`if (req.method !== "POST") { const msg = "x"; return res.status(405).json({ error: msg }); }\n${GUARD}\nres.json({});`)],
+      ["18 imported status code", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(StatusCodes.METHOD_NOT_ALLOWED).end();\n${GUARD}\nres.json({});`)],
+      ["19 imported message", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json({ error: METHOD_MSG });\n${GUARD}\nres.json({});`)],
+      ["20 imported message table", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json(ERRORS.method);\n${GUARD}\nres.json({});`)],
+      ["21 NextResponse.json", 'import { NextResponse } from "next/server";\n' + IMPORTS_405 + H(`if (req.method !== "POST") return NextResponse.json({ e: METHOD_MSG }, { status: 405 });\n${GUARD}\nres.json({});`)],
+      ["22 module string const", 'const MSG = "nope";\n' + H(`if (req.method !== "POST") return res.status(405).json({ error: MSG });\n${GUARD}\nres.json({});`)],
+      ["23 module object const", 'const M = { bad: "nope" };\n' + H(`if (req.method !== "POST") return res.status(405).json(M.bad);\n${GUARD}\nres.json({});`)],
+      ["24 module URL const", 'const BASE_URL = "https://x";\n' + H(`console.log(BASE_URL, req.url);\nconst u = new URL(req.url, BASE_URL);\n${GUARD}\nres.json({ u: String(u) });`)],
+      ["25 undefined", H(`console.log(undefined, req.url);\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(row(content), label).toBeUndefined();
+    }
+  });
+
+  it("keeps the answering-call and constant rules narrow (parts 5 and 6 boundaries)", () => {
+    for (const [label, content] of [
+      ["26 res.end with a function", H(`res.end(resetDatabase);\n${GUARD}\nres.json({});`)],
+      ["26 res.on with a function", H(`res.on("finish", resetDatabase);\n${GUARD}\nres.json({});`)],
+      ["27 toJSON that writes", H(`if (req.method !== "POST") return res.status(405).json({ toJSON: () => db.user.deleteMany({}) });\n${GUARD}\nres.json({});`)],
+      ["28 module const holding a function", "const HANDLER = { run: resetDatabase };\n" + H(`req.body.ids.forEach(HANDLER);\n${GUARD}\nres.json({});`)],
+      ["28 module const shadowing console", "const console = { log: resetDatabase };\n" + H(`console.log(req.url);\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(reported(content), label).toBe(true);
+    }
+  });
+
+  // MR !316 round 3, 316-R3-1 and 316-S3-1: the handler's request and response stay pinned through
+  // data written onto them and through other bindings that share their spelling; 316-R3-2: an App
+  // Router answer through `NextResponse` from `next/server`; and three shapes base cleared.
+  const M405 = `if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });`;
+  const IMPORT_NEXT = 'import { NextResponse } from "next/server";\n';
+  const ROUTE = (pre: string, imports = IMPORT_NEXT) =>
+    `${imports}import { AdminAuth } from "@/lib/auth/admin";\nimport { resetDatabase, db } from "@/lib/db";\nimport { METHOD_MSG } from "@/lib/msg";\nexport async function POST(req) {\nconst body = await req.json();\n${pre}\nif (!AdminAuth.isAdmin(req)) return NextResponse.json({}, { status: 401 });\nreturn NextResponse.json({ ok: true });\n}`;
+  const routeRow = (content: string) => classifyLeftoverAuth({ path: "app/api/admin/env/route.ts", content }).find((f) => f.taxonomy === SENSITIVE);
+  it("keeps the request and response pinned through data written onto them and through other bindings of the same name", () => {
+    for (const [label, content] of [
+      ["U1 res.statusCode after the guard", H(`${M405}\n${GUARD}\nres.statusCode = 200;\nres.end();`)],
+      ["U2 res.statusCode in the method check", H(`if (req.method !== "POST") { res.statusCode = 405; return res.end(); }\n${GUARD}\nres.json({});`)],
+      ["U4 a helper's own res", "async function load(url) { let res = await fetch(url); if (!res.ok) res = await fetch(url); return res; }\n" + H(`${M405}\n${GUARD}\nres.json({});`)],
+      ["U5 res.statusCode after a 405 end", H(`if (req.method !== "POST") return res.status(405).end();\n${GUARD}\nres.statusCode = 201;\nres.end();`)],
+      ["U6 req.user = 1 after the guard", H(`console.log(req.url);\n${GUARD}\nreq.user = 1;\nres.json({});`)],
+      ["G2 a helper's res parameter", "function fail(res) { res.statusCode = 500; res.end(); }\n" + H(`${M405}\n${GUARD}\nres.json({});`)],
+      ["G4 req.user = a call result after the guard", H(`console.log(req.method, req.url);\n${GUARD}\nreq.user = await AdminAuth.user(req);\nres.json({});`)],
+      ["G5 req.body.updatedAt", H(`const { id } = req.query;\nconst n = Number(id);\n${GUARD}\nreq.body.updatedAt = 1;\nres.json({});`)],
+      ["S2 a template answer after the guard", H(`${M405}\n${GUARD}\nres.statusCode = 200;\nres.setHeader("Content-Type", "application/json");\nres.end(JSON.stringify({ name: "x" }));`)],
+      ["V1 req.body = JSON.parse(...)", H(`const n = Number(req.query.id);\n${GUARD}\nreq.body = JSON.parse(req.body);\nres.json({ n });`)],
+      ["E1 Object.keys", H(`const keys = Object.keys(req.query);\nconst n = Number(keys.length);\n${GUARD}\nres.json({});`)],
+      ["E2 for-of over the body", H(`const out = [];\nfor (const x of req.body.ids) out.push(Number(x));\n${GUARD}\nres.json({});`)],
+      ["E3 console.error in a catch", H(`try { JSON.parse(req.body); } catch (e) { console.error(e); return res.status(400).end(); }\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(row(content), label).toBeUndefined();
+    }
+    for (const [label, content] of [
+      ["K1 req.x = an imported function", H(`req.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+      ["K2 res.cb = an imported function", H(`res.cb = resetDatabase;\nres.cb();\n${GUARD}\nres.json({});`)],
+      ["K5 res.hook = a writing arrow", H(`res.hook = ${WRITE_FN};\nres.hook(1);\n${GUARD}\nres.json({});`)],
+      ["K6 req.user = an object holding a function", H(`req.user = { wipe: resetDatabase };\nreq.user.wipe();\n${GUARD}\nres.json({});`)],
+      ["K7 res rebound", H(`res = db.user;\nres.wipe();\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(reported(content), label).toBe(true);
+    }
+  });
+
+  // The production scan runs detectors inside the shared, immutable AST cache; binding a cached tree
+  // with the compiler threw "shared TypeScript AST is immutable" in the dry-run at round 4.
+  it("reads a route through the live registry inside the shared AST cache", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-1981-"));
+    try {
+      const files: Record<string, string> = {
+        "pages/api/admin/guarded.ts": IMPORTS + H(`${M405}\nres.statusCode = 405;\n${GUARD}\nres.json({});`),
+        "pages/api/admin/helper-first.ts": IMPORTS + H(`await resetDatabase();\n${GUARD}\nres.json({});`),
+      };
+      for (const [rel, text] of Object.entries(files)) {
+        mkdirSync(join(root, rel, ".."), { recursive: true });
+        writeFileSync(join(root, rel), text);
+      }
+      const context = new MechanicalScanContext(root);
+      try {
+        const registered = MECHANICAL_DETECTORS.find((d) => d.id === "leftover-auth")!;
+        const rows = context.withAstCache(() => registered.invoke(context, registered.applicableFiles.select(context)));
+        expect(rows.filter((f) => f.taxonomy === SENSITIVE).map((f) => f.location)).toEqual(["pages/api/admin/helper-first.ts"]);
+      } finally {
+        context.dispose();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("clears an App Router answer through NextResponse imported from next/server, and only from there", () => {
+    for (const [label, pre] of [
+      ["N1 literal error", `if (!body.id) return NextResponse.json({ error: "missing" }, { status: 400 });`],
+      ["N2 imported message", `if (!body.id) return NextResponse.json({ error: METHOD_MSG }, { status: 400 });`],
+      ["N11 no status", `if (!body.id) return NextResponse.json({ error: "x" });`],
+    ] as const) {
+      expect(routeRow(ROUTE(pre)), label).toBeUndefined();
+    }
+    const answer = `if (!body.id) return NextResponse.json({ error: "missing" }, { status: 400 });`;
+    for (const [label, imports] of [
+      ["N7 NextResponse from another module", 'import { NextResponse } from "@/lib/fake";\n'],
+      ["N9 another next/server export renamed NextResponse", 'import { cookies as NextResponse } from "next/server";\n'],
+      ["N8 a local NextResponse", "const NextResponse = { json: resetDatabase };\n"],
+    ] as const) {
+      expect(routeRow(ROUTE(answer, imports)), label).toBeDefined();
+    }
+  });
+});

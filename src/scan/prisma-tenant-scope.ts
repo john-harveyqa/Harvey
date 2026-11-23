@@ -924,7 +924,9 @@ export function prismaModelCall(node: ts.CallExpression): { model: string; verb:
 // syntax tree is kept, only these summaries. A procedure is resolved once per run, and within a
 // resolution each (module, name, hops) re-export key is walked once (ProcedureResolver.#exported),
 // so one resolution enters at most modules x names x (MAX_ALIAS_HOPS + 1) keys, each costing its
-// module's `export *` lines.
+// module's `export *` lines. The walk behind a router file's import is shared by every router file
+// that imports the same name from the same module (ProcedureResolver.#sharedImport, GitLab #2062), so
+// a scan pays that bound once per distinct import, not once per router file.
 // ------------------------------------------------------------------------------------------------
 
 const MAX_ALIAS_HOPS = 8;
@@ -1032,17 +1034,27 @@ function summarise(sf: ts.SourceFile): ModuleSummary {
 
 type Resolution = "bare" | "trpc-init" | "unknown" | "not-found";
 
-// One resolution's bookkeeping: the (module, name) pairs `#local` has entered, and the (module,
-// name, hops) keys `#exported` has entered.
+// One resolution's bookkeeping: the (module, name) pairs `#local` has entered, the (module, name,
+// hops) keys `#exported` has entered, and the modules `#local` has entered.
 interface Walk {
   locals: Set<string>;
   exported: Set<string>;
+  modules: Set<string>;
+}
+
+const freshWalk = (): Walk => ({ locals: new Set(), exported: new Set(), modules: new Set() });
+
+// GitLab #2062: what one router file's first import leads to, shared with every other router file.
+interface SharedImport {
+  answer: Resolution;
+  modules: ReadonlySet<string>;
 }
 
 class ProcedureResolver {
   readonly #summaries = new Map<string, ModuleSummary | undefined>();
   readonly #procedures = new Map<string, Resolution>();
   readonly #revisits = new Map<string, Resolution>();
+  readonly #shared = new Map<string, SharedImport>();
   readonly #paths: Set<string>;
   #aliases?: PathAlias[];
 
@@ -1086,7 +1098,7 @@ class ProcedureResolver {
     let r = this.#procedures.get(key);
     if (r === undefined) {
       try {
-        r = this.#local(path, name, 0, { locals: new Set(), exported: new Set() }) === "bare" ? "bare" : "unknown";
+        r = this.#local(path, name, 0, freshWalk()) === "bare" ? "bare" : "unknown";
       } catch {
         r = "unknown";
       }
@@ -1100,6 +1112,7 @@ class ProcedureResolver {
   #local(path: string, name: string, hops: number, walk: Walk): Resolution {
     this.counters.steps += 1;
     const key = `${path}\u0000${name}`;
+    walk.modules.add(path);
     if (hops > MAX_ALIAS_HOPS || walk.locals.has(key)) return "unknown";
     walk.locals.add(key);
     const s = this.#summary(path);
@@ -1116,9 +1129,29 @@ class ProcedureResolver {
     if (imp) {
       if (imp.name === "*" || imp.name === "default") return "unknown";
       const target = this.#resolveImport(path, imp.specifier);
-      return target ? this.#exported(target, imp.name, hops + 1, walk) : "unknown";
+      if (!target) return "unknown";
+      return walk.exported.size === 0 ? this.#sharedImport(path, target, imp.name, hops + 1, walk) : this.#exported(target, imp.name, hops + 1, walk);
     }
     return "not-found";
+  }
+
+  // GitLab #2062: every router file that imports a procedure starts a resolution, and each used to
+  // walk the whole re-export graph behind its import again, so one scan cost (router files) x
+  // (re-export lines reachable). The walk behind a resolution's FIRST cross-module step is shared:
+  // until then `#exported` has entered nothing and every `#local` pair is in the starting module
+  // `from` (an alias chain inside one file). So the walk behind the import, run from an empty Walk,
+  // meets the real Walk's state only if it enters `from` itself. It is computed once per (module,
+  // name, hops) and reused by every resolution whose starting module it never entered; a resolution
+  // starting in a module it did enter walks its own way, unshared, exactly as before.
+  #sharedImport(from: string, target: string, name: string, hops: number, walk: Walk): Resolution {
+    const key = `${target}\u0000${name}\u0000${hops}`;
+    let shared = this.#shared.get(key);
+    if (shared === undefined) {
+      const own = freshWalk();
+      shared = { answer: this.#exported(target, name, hops, own), modules: own.modules };
+      this.#shared.set(key, shared);
+    } else this.counters.steps += 1;
+    return shared.modules.has(from) ? this.#exported(target, name, hops, walk) : shared.answer;
   }
 
   // 274-S1-1: entered once per (path, name, hops) in a resolution. A key met again (a diamond of

@@ -70,6 +70,7 @@ import { crossFileMutatedGuardLists, crossFilePathBuilders, type GuardListSource
 import { finalStageCommands } from "./dockerfile-stages.js";
 import { canonicalizeSemgrepTime, SEMGREP_TIMEOUT_POLICY, SemgrepTimeoutTelemetryError, type SemgrepFixpointTimeout } from "./semgrep-time.js";
 import type { CorpusCacheSeedReadiness } from "../corpus-cache-preflight.js";
+import type { PathAlias } from "../detectors/app-router.js";
 
 
 // The whole custom-rule directory is loaded as one --config; each security batch adds its own
@@ -2565,14 +2566,16 @@ function poolBuilderFiles(verdicts: ReadonlyMap<string, ReadonlyMap<string, bool
     .filter((pool) => pool.heads.length > 0);
 }
 
-export function runCrossFilePathBuilderPass(dir: string, output: SemgrepOutput): ExplicitPass {
+// `aliases` is the scan's own path-alias inventory (MechanicalScanContext.pathAliases): the builder reader places
+// each import with it, the way the rest of the scanner does (GitLab #2086).
+export function runCrossFilePathBuilderPass(dir: string, output: SemgrepOutput, aliases: readonly PathAlias[]): ExplicitPass {
   const relativePath = (path: string): string => relative(dir, resolve(dir, path)).split(sep).join("/");
   const reported = (output.results ?? []).filter((result) => result.check_id.endsWith(OPEN_REDIRECT_RULE));
   if (reported.length === 0) return { results: [], scanned: [] };
   const importers = [...new Set(reported.map((result) => relativePath(result.path)))];
   const skipped: string[] = [];
   const sources = crossFileSources(dir, skipped);
-  const pools = poolBuilderFiles(crossFilePathBuilders(sources, importers, skipped));
+  const pools = poolBuilderFiles(crossFilePathBuilders(sources, importers, skipped, undefined, aliases));
   if (pools.length === 0) return { results: [], scanned: [] };
   const document = parseYaml(readFileSync(join(CUSTOM_RULES, "base.yml"), "utf8"), { maxAliasCount: -1 }) as { rules: Record<string, unknown>[] };
   const rule = document.rules.find((candidate) => candidate.id === OPEN_REDIRECT_RULE)!;

@@ -425,6 +425,45 @@ describe("prisma-tenant-scope — a bare alias of an unprotected procedure (GitL
     }
   });
 
+  // GitLab #2062: each router file used to walk the whole re-export graph behind its import again.
+  // MEASURED at the change: 100 routers over 80 barrels that each `export *` from every other cost
+  // 86,760 steps with the walk shared and 4,466,520 without (the figure the issue quotes from the defect review).
+  it("shares the walk behind an import across router files, so 100 routers over 80 barrels stay under a fixed step count", () => {
+    const k = 80;
+    const barrels = Object.fromEntries(Array.from({ length: k }, (_, i) => [`src/server/b${i}.ts`, Array.from({ length: k }, (_, j) => j).filter((j) => j !== i).map((j) => `export * from "./b${j}";`).join("\n")]));
+    const routers = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`src/server/routers/r${i}.ts`, router(`import { protectedProjectProcedure } from "../b0";`)]));
+    const counters = { steps: 0, parses: {} as Record<string, number> };
+    const files = { "src/server/trpc.ts": TRPC, ...barrels, ...routers };
+    expect(detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text })), { counters })).toHaveLength(0);
+    expect(counters.steps).toBeLessThanOrEqual(100_000);
+  });
+
+  // The shared walk is keyed by the module imported from, the name and the hops already spent. Two
+  // routers import the same name from different modules (one a bare alias, one behind middleware),
+  // and two reach the same module with different hops left: five re-export hops to the bare alias are
+  // within MAX_ALIAS_HOPS from a direct import and past it behind a two-step local alias chain.
+  // Every router gets the answer it gets alone, in either order.
+  it("gives every router the answer it gets alone, whatever the order and whoever shares the walk", () => {
+    const chain = Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`src/server/c${i}.ts`, `export { protectedProjectProcedure } from "./c${i + 1}";\n`]));
+    const shared = {
+      "src/server/trpc.ts": `${TRPC}export const guardedProcedure = t.procedure.use(isMember);\n`,
+      "src/server/bare.ts": `export { publicProcedure as protectedProjectProcedure } from "./trpc";\n`,
+      "src/server/guarded.ts": `export { guardedProcedure as protectedProjectProcedure } from "./trpc";\n`,
+      ...chain,
+      "src/server/c4.ts": `export { protectedProjectProcedure } from "./bare";\n`,
+    };
+    const routers: Record<string, string> = {
+      "src/server/routers/a-bare.ts": router(`import { protectedProjectProcedure } from "../bare";`),
+      "src/server/routers/b-guarded.ts": router(`import { protectedProjectProcedure } from "../guarded";`),
+      "src/server/routers/c-near.ts": router(`import { protectedProjectProcedure } from "../c0";`),
+      "src/server/routers/d-far.ts": router(`import { protectedProjectProcedure as p0 } from "../c0";`, "const p1 = p0;\nconst protectedProjectProcedure = p1;"),
+    };
+    const reported = (names: string[]) => new Set(detectPrismaTenantScopeFindings([...Object.entries(shared), ...names.map((n) => [n, routers[n]!] as const)].map(([path, text]) => ({ path, text }))).map((f) => f.location.split(":")[0]));
+    const alone = Object.keys(routers).filter((n) => reported([n]).has(n));
+    expect(alone).toEqual(["src/server/routers/a-bare.ts", "src/server/routers/c-near.ts"]);
+    for (const order of [Object.keys(routers), Object.keys(routers).reverse()]) expect([...reported(order)].sort()).toEqual(alone);
+  });
+
   // A key met again answers as walking it again would: every name it reaches was entered the first
   // time, so each is "unknown". Here x.ts's procedure aliases an undeclared name ("not-found" the
   // first time); met again through b.ts it is "unknown", so m0.ts's `export *` lines find two
