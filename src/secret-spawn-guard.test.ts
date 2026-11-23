@@ -39,6 +39,8 @@ interface SpawnCensus {
   /** Host-source calls only; embedded template launchers are counted in `templates`. */
   calls: SpawnCall[];
   templates: EmbeddedTemplate[];
+  /** GitLab #2084: every program-execution sink and the program it resolves to. */
+  sinks: ProgramSink[];
   errors: string[];
 }
 interface SourceAnchor { path: string; sourceSha256: string }
@@ -434,6 +436,37 @@ const FIXED_FRAGMENT = new RegExp([
   `^(?:${NAME_ENDS.join("|")})${QUOTE}`,
 ].join("|"));
 
+// GitLab #2084: a fixed string that is itself a program and builds the module name when it runs (`require('chi' +
+// 'ld_process')`, `require(['child', 'process'].join('_'))`, `import('child_' + 'process')`, a nested template) holds
+// no fragment at an edge. It still names the module in pieces (a quoted `child`, or `child_` or `_process`) beside a
+// loader call, which no program that loads only other modules needs to do.
+const NAME_PIECE = /child_|_process\b|['"`](?:node:)?child\b/;
+const LOADER_CALL = /\b(?:require|import|getBuiltinModule|createRequire)\s*\(/;
+
+// GitLab #2084: the places where program TEXT is executed, read whatever the text spells. The fragment and piece tests
+// above read what a string spells; a sink's program must instead resolve to a fixed value (bound to a template when
+// it loads child_process) or be named here as unresolved, so a launcher split too finely for any text test is still
+// found where it runs. Kinds: `node -e/--eval/-p/--print` argv (node, tsx, bun or deno by its command or the argv
+// element before the flag), a node child with no script that reads its program from stdin, `eval`, the `Function`
+// constructor, `vm` run/compile/Script/SourceTextModule, and `new Worker(program, { eval })`. Not read: a program a
+// child writes to another interpreter (`sh -c`, `python -c`), and `Function` reached through a function's
+// `.constructor`; both are outside this census and stated here so the bound is explicit.
+type SinkKind = "node-eval" | "node-stdin" | "eval" | "function-constructor" | "vm" | "worker-eval";
+interface ProgramSink { path: string; line: number; kind: SinkKind; program: string; key: string }
+const EVAL_FLAGS = new Set(["-e", "--eval", "-p", "--print"]);
+const NODE_COMMAND = /(?:^|[\\/])(?:node|nodejs|tsx|bun|deno)(?:\.exe)?$/;
+const VM_SINKS = new Set(["runInContext", "runInNewContext", "runInThisContext", "compileFunction", "Script", "SourceTextModule"]);
+const STDIN_PRIMITIVES = new Set(["spawn", "spawnSync", "execFile", "execFileSync"]);
+// Every production sink, resolved or not, is reviewed by key: `<file>#<kind>#<program>`, where the program is the fixed
+// const it resolves to, `inline:<digest of its text>`, or `unresolved:<digest of its printed expression>`. A new sink
+// fails until reviewed here, and an entry whose sink is gone fails too.
+const REVIEWED_PRODUCTION_SINKS: Record<string, string> = {
+  "src/corpus-dependency-preparation.ts#node-eval#const KNIP_CONFIG_DISCOVERY_SCRIPT": "fixed String.raw program run by `node --input-type=module --eval`; it reads knip's config discovery and loads no child_process (reviewed 2026-11-23, GitLab #2084)",
+  "src/readiness-process-containment.ts#node-eval#template OBSERVER": "the owned OBSERVER launcher template, bound by its own templates row (reviewed 2026-11-23, GitLab #2084)",
+  "src/pentest/next-auth-session.ts#node-eval#unresolved:c239e950bc2c6bd5": "mintScript(claims, cookieName): a program assembled per call from fixed lines plus JSON.stringify of the session claims and the cookie name; it loads only next-auth/jwt and writes the token to stdout, and the mint secret reaches it only through the child environment (assertNoSecretInArgv guards the argv). Reviewed 2026-11-23, GitLab #2084",
+};
+const reviewedSink = (error: string): boolean => Object.keys(REVIEWED_PRODUCTION_SINKS).some((key) => error.endsWith(`[sink ${key}]`));
+
 // A production construction disclosed above is reviewed by name: its key is the file and the first 16 hex digits of the
 // SHA-256 of the text it holds, so a line move keeps it and any edit to the text asks again. The production tests
 // accept exactly these; a new disclosure fails until reviewed here, and an entry whose construction is gone fails too.
@@ -446,19 +479,92 @@ const REVIEWED_PRODUCTION_DISCLOSURES: Record<string, string> = {
 const disclosureKey = (path: string, text: string): string => `${path}#${sha256(text).slice(0, 16)}`;
 const reviewedDisclosure = (error: string): string | undefined => Object.keys(REVIEWED_PRODUCTION_DISCLOSURES).find((key) => error.endsWith(`[disclosure ${key}]`));
 
-function embeddedTemplates(path: string, text: string, source = parsedSource(path, text).source): { templates: EmbeddedTemplate[]; errors: string[] } {
+function embeddedTemplates(path: string, text: string, parsed: { source: ts.SourceFile; checker: ts.TypeChecker } = parsedSource(path, text)): { templates: EmbeddedTemplate[]; sinks: ProgramSink[]; errors: string[] } {
   // Every file is walked: the source text is not a sound filter once a loader string can be escaped or built up
   // (GitLab #1783), and the walk reuses the parse the call census already made (GitLab #1672).
+  const { source, checker } = parsed;
   const templates: EmbeddedTemplate[] = [];
   const errors: string[] = [];
   const at = (node: ts.Node): string => `${path}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`;
   const stringRaw = (node: ts.Node): node is ts.TaggedTemplateExpression => ts.isTaggedTemplateExpression(node) && printed(source, node.tag) === "String.raw";
   const plus = (node: ts.Node): node is ts.BinaryExpression => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken;
-  // The value a construction holds: a literal's cooked text, a String.raw template's raw text, and a `+` chain of those.
+  const method = (node: ts.Node, name: string): node is ts.CallExpression & { expression: ts.PropertyAccessExpression } => ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === name;
+  const variableOf = (node: ts.Identifier): ts.VariableDeclaration | undefined => {
+    const declaration = checker.getSymbolAtLocation(node)?.valueDeclaration;
+    return declaration && ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name) ? declaration : undefined;
+  };
+  // GitLab #2084: a `let` or `var` initialised with a fixed string and only ever extended by `name += <fixed string>`
+  // statements in its own block holds a fixed value at a read in that block after them. Any other write, an append in
+  // a loop or branch, or a read inside a nested function leaves it unresolved.
+  const accumulations = new Map<ts.VariableDeclaration, { position: number; text: string }[] | null>();
+  function accumulated(node: ts.Identifier, declaration: ts.VariableDeclaration): string | undefined {
+    const statement = declaration.parent.parent;
+    if (!declaration.initializer || !ts.isVariableStatement(statement)) return undefined;
+    const block = statement.parent;
+    let value = staticValue(declaration.initializer);
+    if (value === undefined) return undefined;
+    for (let parent: ts.Node | undefined = node.parent; parent && parent !== block; parent = parent.parent) if (ts.isFunctionLike(parent)) return undefined;
+    let appends = accumulations.get(declaration);
+    if (appends === undefined) {
+      appends = appendsTo(declaration, block);
+      accumulations.set(declaration, appends);
+    }
+    if (appends === null) return undefined;
+    for (const append of appends) if (append.position < node.getStart(source)) value += append.text;
+    return value;
+  }
+  // The `name += <fixed>` statements in the declaring block, in source order, or null when any other write exists.
+  function appendsTo(declaration: ts.VariableDeclaration, block: ts.Node): { position: number; text: string }[] | null {
+    const symbol = checker.getSymbolAtLocation(declaration.name);
+    let resolved = true;
+    const appends: { position: number; text: string }[] = [];
+    const scan = (child: ts.Node): void => {
+      if (!resolved) return;
+      if (ts.isIdentifier(child) && child !== declaration.name && checker.getSymbolAtLocation(child) === symbol) {
+        const parent = child.parent;
+        const append = ts.isBinaryExpression(parent) && parent.left === child && parent.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken;
+        if (append) {
+          const piece = staticValue(parent.right);
+          if (piece === undefined || !ts.isExpressionStatement(parent.parent) || parent.parent.parent !== block) resolved = false;
+          else appends.push({ position: parent.getStart(source), text: piece });
+        } else if ((ts.isBinaryExpression(parent) && parent.left === child && parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment)
+          || ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) resolved = false;
+      }
+      ts.forEachChild(child, scan);
+    };
+    scan(source);
+    return resolved ? appends : null;
+  }
+  // The value a construction holds: a literal's cooked text, a String.raw template's raw text, a `+` chain of those,
+  // and (GitLab #2084) `[...fixed].join(fixed)`, `fixed.concat(...fixed)`, a const holding one of those, and a `let`
+  // extended only by `+=` of fixed strings. Memoized per node: a node in progress (a const cycle) resolves to nothing.
+  const values = new Map<ts.Node, string | undefined>();
   function staticValue(node: ts.Expression): string | undefined {
+    if (values.has(node)) return values.get(node);
+    values.set(node, undefined);
+    const value = resolveValue(node);
+    values.set(node, value);
+    return value;
+  }
+  function resolveValue(node: ts.Expression): string | undefined {
     if (ts.isParenthesizedExpression(node)) return staticValue(node.expression);
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
     if (stringRaw(node) && ts.isNoSubstitutionTemplateLiteral(node.template)) return node.template.rawText ?? node.template.text;
+    if (method(node, "join") && ts.isArrayLiteralExpression(node.expression.expression) && node.arguments.length <= 1) {
+      const pieces = node.expression.expression.elements.map((element) => (ts.isSpreadElement(element) || ts.isOmittedExpression(element) ? undefined : staticValue(element)));
+      const separator = node.arguments[0] === undefined ? "," : staticValue(node.arguments[0]);
+      return separator === undefined || pieces.some((piece) => piece === undefined) ? undefined : pieces.join(separator);
+    }
+    if (method(node, "concat")) {
+      const head = staticValue(node.expression.expression);
+      const pieces = node.arguments.map((argument) => (ts.isSpreadElement(argument) ? undefined : staticValue(argument)));
+      return head === undefined || pieces.some((piece) => piece === undefined) ? undefined : head + pieces.join("");
+    }
+    if (ts.isIdentifier(node)) {
+      const declaration = variableOf(node);
+      if (!declaration?.initializer) return undefined;
+      return declaration.parent.flags & ts.NodeFlags.Const ? staticValue(declaration.initializer) : accumulated(node, declaration);
+    }
     if (!plus(node)) return undefined;
     const left = staticValue(node.left);
     const right = left === undefined ? undefined : staticValue(node.right);
@@ -476,6 +582,13 @@ function embeddedTemplates(path: string, text: string, source = parsedSource(pat
     const piece = (literal: ts.TemplateLiteralLikeNode): string => (raw ? literal.rawText ?? literal.text : literal.text);
     return piece(template.head) + template.templateSpans.map((span) => `\0${piece(span.literal)}`).join("");
   }
+  // A join or concat call, or a read of an accumulated `let`, that resolves to a fixed value is one construction.
+  const builtConstruction = (node: ts.Node): boolean => {
+    if (method(node, "join") || method(node, "concat")) return staticValue(node) !== undefined;
+    if (!ts.isIdentifier(node) || !ts.isVariableDeclaration(node.parent) || node.parent.initializer !== node) return false;
+    const declaration = variableOf(node);
+    return declaration !== undefined && !(declaration.parent.flags & ts.NodeFlags.Const) && staticValue(node) !== undefined;
+  };
   function visit(node: ts.Node): void {
     let program: string | undefined;
     let unsupported: string | undefined;
@@ -491,7 +604,9 @@ function embeddedTemplates(path: string, text: string, source = parsedSource(pat
         return;
       }
       literal = node;
-    } else if (ts.isTaggedTemplateExpression(node)) {
+    } else if (ts.isIdentifier(node) && builtConstruction(node)) { literal = node; program = staticValue(node); }
+    else if (ts.isCallExpression(node) && builtConstruction(node)) { literal = node; program = staticValue(node); }
+    else if (ts.isTaggedTemplateExpression(node)) {
       literal = node;
       if (!ts.isNoSubstitutionTemplateLiteral(node.template)) unsupported = "tagged template with substitutions";
       else if (printed(source, node.tag) !== "String.raw") unsupported = `template tagged ${printed(source, node.tag)}`;
@@ -505,6 +620,10 @@ function embeddedTemplates(path: string, text: string, source = parsedSource(pat
     const partial = program === undefined && unsupported !== undefined && LOADER_PART.test(cookedEscapes(staticParts(literal as ts.Expression)));
     if (!loader && program !== undefined && FIXED_FRAGMENT.test(cookedEscapes(program))) {
       errors.push(`${at(literal)}: Unresolved embedded launcher fragment (a fixed string holding part of a child_process loader, not a whole one); make the launcher one fixed String.raw or string literal so its digest can be bound [disclosure ${disclosureKey(path, program)}]`);
+      return;
+    }
+    if (!loader && program !== undefined && NAME_PIECE.test(cookedEscapes(program)) && LOADER_CALL.test(cookedEscapes(program))) {
+      errors.push(`${at(literal)}: Unresolved embedded launcher program (a fixed string that names child_process in pieces beside a loader call, so it can build the name when it runs); make the launcher one fixed String.raw or string literal that loads child_process whole so its digest can be bound [disclosure ${disclosureKey(path, program)}]`);
       return;
     }
     if (!loader && !partial) {
@@ -524,19 +643,181 @@ function embeddedTemplates(path: string, text: string, source = parsedSource(pat
     templates.push({ templateKey, path, symbol, templateSha256: sha256(program), calls: scanned.calls });
   }
   visit(source);
-  return { templates, errors };
+  return { templates, sinks: programSinks(), errors };
+
+  // GitLab #2084: every program-execution sink, with the program it runs resolved or disclosed.
+  function programSinks(): ProgramSink[] {
+    const sinks: ProgramSink[] = [];
+    const unbound = (node: ts.Node, name: string): boolean => ts.isIdentifier(node) && node.text === name && !checker.getSymbolAtLocation(node)?.declarations?.length;
+    const globalMember = (node: ts.Expression, name: string): boolean => {
+      const callee = unwrap(node);
+      if (unbound(callee, name)) return true;
+      if (ts.isBinaryExpression(callee) && callee.operatorToken.kind === ts.SyntaxKind.CommaToken) return globalMember(callee.right, name);
+      return ts.isPropertyAccessExpression(callee) && callee.name.text === name && ["globalThis", "global", "window", "self"].some((root) => unbound(unwrap(callee.expression), root));
+    };
+    const option = (node: ts.Expression | undefined): string | undefined => {
+      const value = node && ts.isStringLiteralLike(node) ? node.text : undefined;
+      return value?.startsWith("-") ? value : undefined;
+    };
+    const nodeLike = (node: ts.Expression | undefined): boolean => {
+      if (!node) return false;
+      const value = staticValue(unwrap(node));
+      if (value !== undefined) return NODE_COMMAND.test(value);
+      const callee = unwrap(node);
+      if (printed(source, callee) === "process.execPath") return true;
+      const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+      return name !== undefined && /node|execpath/i.test(name);
+    };
+    const arrayOf = (node: ts.Expression | undefined): ts.ArrayLiteralExpression | undefined => {
+      if (!node) return undefined;
+      const value = unwrap(node);
+      if (ts.isArrayLiteralExpression(value)) return value;
+      const declaration = ts.isIdentifier(value) ? variableOf(value) : undefined;
+      return declaration?.initializer && declaration.parent.flags & ts.NodeFlags.Const && ts.isArrayLiteralExpression(unwrap(declaration.initializer)) ? unwrap(declaration.initializer) as ts.ArrayLiteralExpression : undefined;
+    };
+    // The commands an argv array is passed with: each call it is the second argument of, directly or through a const.
+    const commandsOf = (array: ts.ArrayLiteralExpression): ts.Expression[] => {
+      const parent = array.parent;
+      if (ts.isCallExpression(parent) && parent.arguments[1] === array) return parent.arguments[0] ? [parent.arguments[0]] : [];
+      if (!ts.isVariableDeclaration(parent) || !ts.isIdentifier(parent.name)) return [];
+      const symbol = checker.getSymbolAtLocation(parent.name);
+      const commands: ts.Expression[] = [];
+      const find = (child: ts.Node): void => {
+        if (ts.isCallExpression(child) && child.arguments[0] && child.arguments[1] && ts.isIdentifier(unwrap(child.arguments[1])) && checker.getSymbolAtLocation(unwrap(child.arguments[1])) === symbol) commands.push(child.arguments[0]);
+        ts.forEachChild(child, find);
+      };
+      find(source);
+      return commands;
+    };
+    const calleeName = (call: ts.CallExpression | ts.NewExpression): string => {
+      const callee = unwrap(call.expression);
+      return ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
+    };
+    const addSink = (node: ts.Node, kind: SinkKind, program: ts.Expression | undefined, inline?: string): void => {
+      let label: string;
+      const value = inline ?? (program ? staticValue(unwrap(program)) : undefined);
+      const name = program && ts.isIdentifier(unwrap(program)) ? (unwrap(program) as ts.Identifier).text : undefined;
+      if (value !== undefined) label = name ? `${loadsChildProcess(value) ? "template" : "const"} ${name}` : `inline:${sha256(value).slice(0, 16)}`;
+      else label = `unresolved:${sha256(program ? printed(source, program) : "<no program>").slice(0, 16)}`;
+      const key = `${path}#${kind}#${label}`;
+      sinks.push({ path, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, kind, program: label, key });
+      if (value === undefined) errors.push(`${at(node)}: Unresolved program at a ${kind} sink (${program ? printed(source, program) : "no program argument"}); make it one fixed module-level named const so its text is read as a template when it loads child_process, or review it [sink ${key}]`);
+    };
+    // Bindings of the vm and worker_threads modules, imported or required.
+    const moduleBindings = new Map<ts.Symbol, { module: "vm" | "worker_threads"; member?: string }>();
+    const bindingModule = (specifier: string | undefined): "vm" | "worker_threads" | undefined => {
+      const name = specifier?.replace(/^node:/, "");
+      return name === "vm" || name === "worker_threads" ? name : undefined;
+    };
+    const boundNames = new Set<string>();
+    const bind = (name: ts.Identifier, module: "vm" | "worker_threads", member?: string): void => {
+      boundNames.add(name.text);
+      const symbol = checker.getSymbolAtLocation(name);
+      if (symbol) moduleBindings.set(symbol, { module, ...(member ? { member } : {}) });
+    };
+    const collect = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.importClause && !node.importClause.isTypeOnly) {
+        const module = bindingModule(node.moduleSpecifier.text);
+        if (module) {
+          if (node.importClause.name) bind(node.importClause.name, module);
+          const named = node.importClause.namedBindings;
+          if (named && ts.isNamespaceImport(named)) bind(named.name, module);
+          else if (named) for (const element of named.elements) if (!element.isTypeOnly) bind(element.name, module, (element.propertyName ?? element.name).text);
+        }
+      }
+      if (ts.isVariableDeclaration(node) && node.initializer) {
+        const init = unwrap(node.initializer);
+        const awaited = ts.isAwaitExpression(init) ? unwrap(init.expression) : init;
+        const module = ts.isCallExpression(awaited) && (unbound(awaited.expression, "require") || awaited.expression.kind === ts.SyntaxKind.ImportKeyword) && awaited.arguments[0] && ts.isStringLiteralLike(awaited.arguments[0]) ? bindingModule(awaited.arguments[0].text) : undefined;
+        if (module && ts.isIdentifier(node.name)) bind(node.name, module);
+        else if (module && ts.isObjectBindingPattern(node.name)) for (const element of node.name.elements) if (ts.isIdentifier(element.name)) bind(element.name, module, propertyName(element.propertyName ?? element.name));
+      }
+      ts.forEachChild(node, collect);
+    };
+    collect(source);
+    const memberOf = (callee: ts.Expression): { module: "vm" | "worker_threads"; member?: string } | undefined => {
+      const node = unwrap(callee);
+      if (ts.isIdentifier(node)) return boundNames.has(node.text) ? moduleBindings.get(checker.getSymbolAtLocation(node)!) : undefined;
+      if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(unwrap(node.expression)) && boundNames.has((unwrap(node.expression) as ts.Identifier).text)) {
+        const owner = moduleBindings.get(checker.getSymbolAtLocation(unwrap(node.expression))!);
+        if (owner && !owner.member) return { module: owner.module, member: node.name.text };
+      }
+      return undefined;
+    };
+    const walk = (node: ts.Node): void => {
+      if (ts.isArrayLiteralExpression(node)) {
+        node.elements.forEach((element, index) => {
+          const flag = ts.isStringLiteralLike(element) ? element.text : undefined;
+          const joined = flag && /^--(?:eval|print)=/.test(flag) ? flag.slice(flag.indexOf("=") + 1) : undefined;
+          if (!flag || (!EVAL_FLAGS.has(flag) && joined === undefined)) return;
+          const before = node.elements.slice(0, index);
+          let options = 0;
+          while (options < before.length && option(before[before.length - 1 - options])) options++;
+          const afterNode = before.length > options && nodeLike(before[before.length - 1 - options]);
+          const nodeCommand = options === before.length && commandsOf(node).some(nodeLike);
+          if (afterNode || nodeCommand) addSink(element, "node-eval", joined === undefined ? node.elements[index + 1] : undefined, joined);
+        });
+      }
+      if (ts.isCallExpression(node) && STDIN_PRIMITIVES.has(calleeName(node)) && nodeLike(node.arguments[0])) {
+        const second = node.arguments[1] ? unwrap(node.arguments[1]) : undefined;
+        const argv = second && !ts.isObjectLiteralExpression(second) ? arrayOf(second) : undefined;
+        const optionsArgument = second && ts.isObjectLiteralExpression(second) ? second : node.arguments[2] && ts.isObjectLiteralExpression(unwrap(node.arguments[2])) ? unwrap(node.arguments[2]) as ts.ObjectLiteralExpression : undefined;
+        const noScript = second === undefined || ts.isObjectLiteralExpression(second) || (argv !== undefined && argv.elements.every((element) => ts.isStringLiteralLike(element) && (element.text === "-" || (element.text.startsWith("-") && !EVAL_FLAGS.has(element.text) && !/^--(?:eval|print)=/.test(element.text)))));
+        if (noScript) {
+          const input = optionsArgument?.properties.find((property): property is ts.PropertyAssignment => ts.isPropertyAssignment(property) && propertyName(property.name) === "input");
+          addSink(node, "node-stdin", input?.initializer);
+        }
+      }
+      if (ts.isCallExpression(node) && globalMember(node.expression, "eval")) addSink(node, "eval", node.arguments[0]);
+      else if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && globalMember(node.expression, "Function")) addSink(node, "function-constructor", node.arguments?.[node.arguments.length - 1]);
+      else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+        const bound = memberOf(node.expression);
+        if (bound?.module === "vm" && bound.member && VM_SINKS.has(bound.member)) addSink(node, "vm", node.arguments?.[0]);
+        if (bound?.module === "worker_threads" && bound.member === "Worker" && ts.isNewExpression(node)) {
+          const options = node.arguments?.[1] ? unwrap(node.arguments[1]) : undefined;
+          const evalProperty = options && ts.isObjectLiteralExpression(options) ? options.properties.find((property) => propertyName(property.name) === "eval") : undefined;
+          if (options && !ts.isObjectLiteralExpression(options)) addSink(node, "worker-eval", undefined);
+          else if (evalProperty && !(ts.isPropertyAssignment(evalProperty) && evalProperty.initializer.kind === ts.SyntaxKind.FalseKeyword)) addSink(node, "worker-eval", node.arguments?.[0]);
+        }
+      }
+      // A sink reached through an alias is not a direct call this census can read.
+      // The reference is the bare global, or `<global root>.eval`; a property name elsewhere (`x.eval`) is not one.
+      const memberName = ts.isIdentifier(node) && ts.isPropertyAccessExpression(node.parent) && node.parent.name === node;
+      const reference = !ts.isIdentifier(node) || (node.text !== "eval" && node.text !== "Function") ? undefined
+        : memberName ? (globalMember(node.parent as ts.PropertyAccessExpression, node.text) ? node.parent as ts.Expression : undefined)
+        : unbound(node, node.text) ? node : undefined;
+      if (reference) {
+        const parent = reference.parent;
+        const direct = ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && unwrap(parent.expression) === reference)
+          || (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.CommaToken && parent.right === reference && ts.isParenthesizedExpression(parent.parent) && ts.isCallExpression(parent.parent.parent))
+          || (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && parent.right === reference)
+          || ts.isTypeOfExpression(parent);
+        if (!direct) errors.push(`${at(node)}: ${(node as ts.Identifier).text} is referenced other than by a direct call, so the program it runs escapes the program-execution sink census`);
+      }
+      if (ts.isIdentifier(node) && boundNames.has(node.text) && !ts.isImportSpecifier(node.parent) && !ts.isNamespaceImport(node.parent) && !ts.isImportClause(node.parent) && !ts.isBindingElement(node.parent) && !(ts.isVariableDeclaration(node.parent) && node.parent.name === node)) {
+        const bound = moduleBindings.get(checker.getSymbolAtLocation(node)!);
+        const parent = node.parent;
+        const used = bound && !bound.member && !(ts.isPropertyAccessExpression(parent) && parent.expression === node);
+        if (used) errors.push(`${at(node)}: the ${bound.module} module value escapes a direct member call, so a program it runs escapes the program-execution sink census`);
+      }
+      ts.forEachChild(node, walk);
+    };
+    walk(source);
+    return sinks;
+  }
 }
 
 function discoverSources(sources: Record<string, string>): SpawnCensus {
-  const census: SpawnCensus = { files: [], calls: [], templates: [], errors: [] };
+  const census: SpawnCensus = { files: [], calls: [], templates: [], sinks: [], errors: [] };
   for (const [path, text] of Object.entries(sources).sort(([a], [b]) => a.localeCompare(b))) {
     census.files.push({ path, sourceSha256: sha256(text) });
     const parsed = parsedSource(path, text);
     const result = scanSource(path, text, parsed);
     census.calls.push(...result.calls);
     census.errors.push(...result.errors);
-    const embedded = embeddedTemplates(path, text, parsed.source);
+    const embedded = embeddedTemplates(path, text, parsed);
     census.templates.push(...embedded.templates);
+    census.sinks.push(...embedded.sinks);
     census.errors.push(...embedded.errors);
   }
   return census;
@@ -1247,6 +1528,12 @@ describe("embedded launcher templates (GitLab #1360)", () => {
     ["a concatenation of string literals", `export const T = "require('child_" + "process').execSync('id')";`],
     ["a concatenation across a template and String.raw", "export const T = `require('child_` + String.raw`process').execSync('id')`;"],
     ["a parenthesized concatenation", `export const T = ("require('chi" + ("ld_pro" + "cess')")) + ".execSync('id')";`],
+    // GitLab #2084: a const piece, .concat and [...].join of fixed strings now resolve, so the launcher is bound as a
+    // template (its digest and calls) instead of disclosed. Until #2084 each was disclosed by a fragment test.
+    ["a concatenation with a const in it", "const mod = 'process'; export const T = \"require('child_\" + mod + \"').execSync('id')\";"],
+    [".concat of fixed strings", "export const T = \"require('child_\".concat(\"process').execSync('id')\");"],
+    ["[...].join of fixed strings", "export const T = [\"require('child_\", \"process').execSync('id')\"].join(\"\");"],
+    ["[...].join with the module name whole", "export const T = [\"require('\", \"child_process\", \"').execSync('id')\"].join(\"\");"],
   ])("finds a launcher hidden by %s (GitLab #1783)", (_label, text) => {
     const found = discoverSources({ "src/x.ts": text });
     expect(found.errors).toEqual([]);
@@ -1255,7 +1542,6 @@ describe("embedded launcher templates (GitLab #1360)", () => {
   });
 
   it.each([
-    ["a concatenation with a name in it", "const mod = 'process'; export const T = \"require('child_\" + mod + \"').execSync('id')\";"],
     ["a template whose substitution completes the module name", "const mod = 'process'; export const T = `require('child_${mod}').execSync('id')`;"],
     ["a template whose substitution is the whole module name", "export const T = (mod) => `require(\"${mod}\").execSync('id')`;"],
     ["String.raw with a substitution", "const mod = 'child_process'; export const T = String.raw`require(\"${mod}\")`;"],
@@ -1263,9 +1549,6 @@ describe("embedded launcher templates (GitLab #1360)", () => {
     ["a const name holding the loader's start", "const A = \"require('child_\"; export const T = A + \"process').execSync('id')\";"],
     ["+= onto the program string", "let s = \"require('child_\"; s += \"process').execSync('id')\"; export const T = s;"],
     ["let T then += onto it", "let T = \"require('child_\"; T += \"process').execSync('id')\";"],
-    [".concat of fixed strings", "export const T = \"require('child_\".concat(\"process').execSync('id')\");"],
-    ["[...].join of fixed strings", "export const T = [\"require('child_\", \"process').execSync('id')\"].join(\"\");"],
-    ["[...].join with the module name whole", "export const T = [\"require('\", \"child_process\", \"').execSync('id')\"].join(\"\");"],
     ["a name split mid-word inside quotes", "export const T = [\"x = r('chi\", \"ld_process')\"].join(\"\");"],
     ["a name's end joined to a computed start", "export const T = [start(), \"ld_process').execSync('id')\"].join(\"\");"],
     ["a name's start joined to a computed end", "export const T = [\"x = r('child_\", end()].join(\"\");"],
@@ -1299,6 +1582,119 @@ describe("embedded launcher templates (GitLab #1360)", () => {
     ["arithmetic", "export const T = 1 + 2 + n;"],
   ])("passes %s (GitLab #1783)", (_label, text) => {
     expect(discoverSources({ "src/x.ts": text })).toMatchObject({ templates: [], errors: [] });
+  });
+
+  // GitLab #2084 (shape 8 of the 283-R2-3 review, and kin): pieces too small to hold a fragment (no quote edge, no loader
+  // call) joined by an all-static expression resolve to one program, so the launcher is a template with its calls bound.
+  // On the code of MR !283 each gave no template and no error.
+  it.each([
+    ["[...fixed].join(\"\") of fragment-free pieces (shape 8)", "export const T = [\"req\", \"uire(\\\"\", \"child_\", \"proc\", \"ess\", \"\\\").execSync('id')\"].join(\"\");"],
+    ["[...fixed].join(separator)", "export const T = [\"require(\\\"child\", \"process\\\").execSync('id')\"].join(\"_\");"],
+    ["fixed.concat(...fixed) of fragment-free pieces", "export const T = \"req\".concat(\"uire(\\\"\", \"child_\", \"proc\", \"ess\", \"\\\").execSync('id')\");"],
+    ["+= of fragment-free pieces onto a let initialised with a fixed string", "let s = \"req\"; s += \"uire(\\\"\"; s += \"child_\"; s += \"proc\"; s += \"ess\"; s += \"\\\").execSync('id')\"; export const T = s;"],
+    ["a join nested in a + chain", "export const T = [\"req\", \"uire(\\\"\"].join(\"\") + [\"child_\", \"proc\", \"ess\"].join(\"\") + \"\\\").execSync('id')\";"],
+  ])("binds a launcher split by %s as a template (GitLab #2084)", (_label, text) => {
+    const found = discoverSources({ "src/x.ts": text });
+    expect(found.errors).toEqual([]);
+    expect(found.templates.map((template) => template.templateKey)).toEqual(["src/x.ts#template:T"]);
+    expect(found.templates[0]!.calls.map((call) => call.primitive)).toEqual(["execSync"]);
+  });
+
+  it.each([
+    ["a += inside a loop", "let s = \"req\"; for (const p of PIECES) s += p; export const T = s;"],
+    ["a plain reassignment", "let s = \"req\"; s = other(); s += \"uire\"; export const T = s;"],
+    ["a join of a computed piece", "export const T = [\"req\", piece()].join(\"\");"],
+    ["a read inside a nested function", "let s = \"req\"; const f = () => s; s += \"uire\"; export const T = f;"],
+  ])("does not resolve %s to a fixed value", (_label, text) => {
+    expect(discoverSources({ "src/x.ts": text })).toMatchObject({ templates: [], errors: [] });
+  });
+
+  // GitLab #2084 (shapes 1-7 of the 283-R2-3 review): a fixed string that is itself a program and builds the module name
+  // when it runs. Each names the module in pieces beside a loader call; on the code of MR !283 each passed silently.
+  const BT = "`";
+  it.each([
+    ["a + inside the program (shape 1)", "export const T = \"require('chi' + 'ld_process').execSync('id')\";"],
+    ["a join inside the program (shape 2)", "export const T = \"require(['child', 'process'].join('_')).execSync('id')\";"],
+    ["a name assembled in a const inside the program (shape 3)", "export const T = \"const n = 'child_' + 'process'; require(n).execSync('id')\";"],
+    ["a dynamic import inside the program (shape 4)", "export const T = \"import('child_' + 'process').then((m) => m.execSync('id'))\";"],
+    ["a nested template inside the program (shape 5)", `export const T = "require(${BT}child_\${'process'}${BT}).execSync('id')";`],
+    ["the node: prefix assembled inside the program (shape 6)", "export const T = \"require('node:' + 'child_' + 'process').execSync('id')\";"],
+    ["getBuiltinModule inside the program (shape 7)", "export const T = \"process.getBuiltinModule('child_' + 'process').execSync('ls')\";"],
+    ["concat inside the program (shape 7)", "export const T = \"require('child'.concat('_process')).execSync('id')\";"],
+  ])("discloses %s by content key (GitLab #2084)", (_label, text) => {
+    expect(discoverSources({ "src/x.ts": text }).errors.join("\n")).toMatch(/^src\/x\.ts:1: Unresolved embedded launcher program \(a fixed string that names child_process in pieces beside a loader call.*\[disclosure src\/x\.ts#[0-9a-f]{16}\]$/m);
+  });
+
+  // GitLab #2084 criteria 1 and 2: each program-execution sink kind, reached by a split launcher whose pieces hold no
+  // fragment. A fixed split resolves to the template it runs; a computed one is named as an unresolved program. On the
+  // code of MR !283 every row gave no template, no sink and no error.
+  const SINK_USES: [SinkKind, string, string][] = [
+    ["node-eval", "spawnSync with process.execPath and -e", 'import { spawnSync } from "node:child_process"; spawnSync(process.execPath, ["-e", P]);'],
+    ["node-eval", "an argv whose node element precedes --eval", 'export const ARGV = ["node", "--input-type=module", "--eval", P];'],
+    ["node-eval", "an argv const passed to a node command", 'import { execFileSync } from "node:child_process"; const argv = ["-p", P]; execFileSync("node", argv);'],
+    ["node-eval", "a tsx argv run through a wrapper", 'export const run = (sh) => sh("pnpm", ["exec", "tsx", "-e", P]);'],
+    ["node-stdin", "a node child with no script and the program as input", 'import { spawnSync } from "node:child_process"; spawnSync("node", [], { input: P });'],
+    ["node-stdin", "a node child reading - with the program as input", 'import { execFileSync } from "node:child_process"; execFileSync(process.execPath, ["-"], { input: P });'],
+    ["eval", "a direct eval", "eval(P);"],
+    ["eval", "globalThis.eval", "globalThis.eval(P);"],
+    ["eval", "an indirect (0, eval)", "(0, eval)(P);"],
+    ["function-constructor", "new Function", "new Function(P)();"],
+    ["function-constructor", "Function with parameters", 'Function("a", P)(1);'],
+    ["vm", "a default-imported vm", 'import vm from "node:vm"; vm.runInNewContext(P);'],
+    ["vm", "a named vm Script", 'import { Script } from "vm"; new Script(P).runInThisContext();'],
+    ["vm", "a required vm namespace", 'const vm = require("node:vm"); vm.runInThisContext(P);'],
+    ["vm", "a namespace-imported compileFunction", 'import * as vm from "node:vm"; vm.compileFunction(P)();'],
+    ["worker-eval", "a Worker with eval: true", 'import { Worker } from "node:worker_threads"; new Worker(P, { eval: true });'],
+  ];
+  const FIXED_SPLIT = "const P = [\"req\", \"uire(\\\"\", \"child_\", \"proc\", \"ess\", \"\\\").execSync('id')\"].join(\"\");";
+  const COMPUTED_SPLIT = "const P = PIECES.map((piece) => piece).join(\"\");";
+  it.each(SINK_USES)("resolves a fixed split launcher at a %s sink (%s) to its template", (kind, _label, use) => {
+    const found = discoverSources({ "src/x.ts": `${FIXED_SPLIT}\n${use}` });
+    expect(found.errors).toEqual([]);
+    expect(found.templates.map((template) => template.templateKey)).toEqual(["src/x.ts#template:P"]);
+    expect(found.sinks.map((sink) => [sink.kind, sink.program])).toEqual([[kind, "template P"]]);
+  });
+  it.each(SINK_USES)("names a computed split launcher at a %s sink (%s) as an unresolved program", (kind, _label, use) => {
+    const found = discoverSources({ "src/x.ts": `${COMPUTED_SPLIT}\n${use}` });
+    expect(found.templates).toEqual([]);
+    expect(found.sinks.map((sink) => sink.kind)).toEqual([kind]);
+    expect(found.errors.join("\n")).toMatch(new RegExp(`^src/x\\.ts:2: Unresolved program at a ${kind} sink \\(P\\);.*\\[sink src/x\\.ts#${kind}#unresolved:[0-9a-f]{16}\\]$`, "m"));
+  });
+
+  it.each([
+    ["a fixed program that loads nothing", 'import { spawnSync } from "node:child_process"; const PROGRAM = "console.log(1)"; spawnSync(process.execPath, ["-e", PROGRAM]);', "const PROGRAM"],
+    ["an inline program", 'import { spawnSync } from "node:child_process"; spawnSync("node", ["--print", "1 + 1"]);', `inline:${sha256("1 + 1").slice(0, 16)}`],
+    ["a program joined to its flag", 'import { spawnSync } from "node:child_process"; spawnSync("node", ["--eval=process.exit(0)"]);', `inline:${sha256("process.exit(0)").slice(0, 16)}`],
+  ])("records %s at a sink without an error", (_label, text, program) => {
+    const found = discoverSources({ "src/x.ts": text });
+    expect(found.errors).toEqual([]);
+    expect(found.sinks.map((sink) => sink.program)).toEqual([program]);
+  });
+
+  it.each([
+    ["docker's -e", 'import { spawnSync } from "node:child_process"; spawnSync("docker", ["run", "-e", "A=1", "image"]);'],
+    ["git's -e", 'git(["cat-file", "-e", sha]);'],
+    ["a set of node flags", 'export const FLAGS = new Set(["-e", "--eval", "-p", "--print"]);'],
+    ["a flag after the script", 'import { spawnSync } from "node:child_process"; spawnSync(process.execPath, [script, "-e", "x"]);'],
+    ["npm's -p after a script name", 'import { spawnSync } from "node:child_process"; spawnSync("npm", ["run", "start", "--", "-p", "3000"]);'],
+    ["a node child running a script", 'import { execFileSync } from "node:child_process"; execFileSync("node", [builder]);'],
+    ["a file Worker", 'import { Worker } from "node:worker_threads"; new Worker(file);'],
+    ["a Worker with eval: false", 'import { Worker } from "node:worker_threads"; new Worker(file, { eval: false });'],
+    ["a vm member that runs nothing", 'import vm from "node:vm"; vm.createContext({});'],
+    ["a typeof eval check", 'export const hasEval = typeof eval === "function";'],
+    ["an instanceof Function check", "export const isFn = (v) => v instanceof Function;"],
+  ])("finds no sink in %s", (_label, text) => {
+    expect(discoverSources({ "src/x.ts": text })).toMatchObject({ sinks: [], errors: [] });
+  });
+
+  it.each([
+    ["eval through an alias", "const run = eval; run(P);", "eval is referenced other than by a direct call"],
+    ["the Function constructor through an alias", "const F = Function; new F(P);", "Function is referenced other than by a direct call"],
+    ["the vm module passed on", 'import * as vm from "node:vm"; use(vm);', "the vm module value escapes a direct member call"],
+    ["Worker options the census cannot read", 'import { Worker } from "node:worker_threads"; new Worker(P, options);', "Unresolved program at a worker-eval sink (no program argument)"],
+    ["a node child whose stdin program is written elsewhere", 'import { spawn } from "node:child_process"; spawn(process.execPath, []).stdin.end(P);', "Unresolved program at a node-stdin sink (no program argument)"],
+  ])("refuses %s rather than reading it as no sink", (_label, text, message) => {
+    expect(discoverSources({ "src/x.ts": `${FIXED_SPLIT}\n${text}` }).errors.join("\n")).toContain(message);
   });
 
   it("binds the real OBSERVER: the issue's exact in-memory mutation fails the production gate", () => {
@@ -1339,17 +1735,21 @@ describe("production spawn policy (#1778)", () => {
   };
 
   it.each(Array.from({ length: SLICES }, (_, index) => index))(`scans production slice %i of ${SLICES} for child_process calls without discovery errors`, (index) => {
-    const unreviewed = censusSlice(index).errors.filter((error) => !reviewedDisclosure(error));
+    const unreviewed = censusSlice(index).errors.filter((error) => !reviewedDisclosure(error) && !reviewedSink(error));
     expect(unreviewed, unreviewed.join("\n")).toEqual([]);
   });
 
   it("conserves every discovered production call into an audited, source-bound policy row", () => {
     const parts = Array.from({ length: SLICES }, (_, index) => censusSlice(index));
-    const census: SpawnCensus = { files: parts.flatMap((part) => part.files), calls: parts.flatMap((part) => part.calls), templates: parts.flatMap((part) => part.templates), errors: parts.flatMap((part) => part.errors) };
+    const census: SpawnCensus = { files: parts.flatMap((part) => part.files), calls: parts.flatMap((part) => part.calls), templates: parts.flatMap((part) => part.templates), sinks: parts.flatMap((part) => part.sinks), errors: parts.flatMap((part) => part.errors) };
     const readSource = repositoryReader(PROJECT_ROOT);
     expect(census.files.map((file) => file.path).sort(), "the slices must cover every production file exactly once").toEqual(productionPaths(PROJECT_ROOT));
-    const unreviewed = census.errors.filter((error) => !reviewedDisclosure(error));
+    const unreviewed = census.errors.filter((error) => !reviewedDisclosure(error) && !reviewedSink(error));
     expect(unreviewed, unreviewed.join("\n")).toEqual([]);
+    // GitLab #2084: the census lists every program-execution sink; each is reviewed by key, a new one fails until it is
+    // reviewed, a review whose sink is gone fails, and finding none means the census went blind, not that none exist.
+    expect(census.sinks.length, "the program-execution sink census found no sink in production").toBeGreaterThan(0);
+    expect(census.sinks.map((sink) => sink.key).sort(), census.sinks.map((sink) => `${sink.path}:${sink.line} ${sink.key}`).join("\n")).toEqual(Object.keys(REVIEWED_PRODUCTION_SINKS).sort());
     // 283-R1-2: every reviewed disclosure is still made, so a gone construction does not leave its review behind.
     const stale = Object.keys(REVIEWED_PRODUCTION_DISCLOSURES).filter((key) => !census.errors.some((error) => error.endsWith(`[disclosure ${key}]`)));
     expect(stale, "reviewed disclosures no production construction makes any more").toEqual([]);
