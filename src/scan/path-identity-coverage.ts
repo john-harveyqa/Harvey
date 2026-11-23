@@ -77,9 +77,10 @@ export function checkUnassessedAliases(aliases: readonly ContextAlias[]): Findin
   }];
 }
 
-// GitLab #1800 — the unreadable half. One file the process may not read (mode 000, or under a directory it may not
-// search) used to abort the scope copy with EACCES and take quick-scan, hotspot-scan and detect-static with it. The
-// copy now skips such a path and reports it (src/scan/scan-scope.ts), and this names it so the gap reaches the client.
+// GitLab #1800 — the unreadable half. One file the process may not read (mode 000) used to abort the scope copy with
+// EACCES and take the mechanical scan down with it. When the mechanical scan asks (resolveScanScope's
+// skipUnreadable), the copy skips such a file and reports it, and this names it so the gap reaches the client. A
+// directory the process may not search is not covered: the copy treats a file beneath one as absent (GitLab #2152).
 export function checkUnreadablePaths(paths: readonly string[]): Finding[] {
   if (paths.length === 0) return [];
   const listed = [...paths].sort().slice(0, SHOWN).map(encodedTargetPath).join("; ");

@@ -86,8 +86,10 @@ function isPathInTarget(path: string): boolean {
 }
 
 // Builds the scratch copy and returns it plus a cleanup callback. Callers MUST call cleanup()
-// (e.g. in a finally block) once scanning is done.
-export function resolveScanScope(dir: string): ScanScope {
+// (e.g. in a finally block) once scanning is done. An unreadable file aborts the copy unless the caller passes
+// `skipUnreadable`: only a caller that carries `unreadablePaths` to a client-visible row may turn it on (#1800),
+// so a caller that would drop the file silently keeps failing loud.
+export function resolveScanScope(dir: string, options: { readonly skipUnreadable?: boolean } = {}): ScanScope {
   const scratch = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
   const inventory = productSourceInventoryForTarget(dir);
   let refusal: string | undefined;
@@ -98,7 +100,7 @@ export function resolveScanScope(dir: string): ScanScope {
     refusal = state.refusal;
     tracked = state.workTree ? trackedFiles(dir) : undefined;
     copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
-      && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, (path) => unreadablePaths.push(path));
+      && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, options.skipUnreadable ? (path) => unreadablePaths.push(path) : undefined);
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;

@@ -1,13 +1,15 @@
 // GitLab #1800: one unreadable file (mode 000) aborted the
-// scope copy with EACCES, so quick-scan, hotspot-scan and detect-static lost every module over a single path. The
-// copy now skips it and the scan names it in M1-UNREAD-00. These tests drive runMechanicalScan, the seam quick-scan
+// scope copy with EACCES, so one path cost the whole mechanical scan. The mechanical scan now asks the copy to skip it and
+// names it in M1-UNREAD-00; detect-static does not disclose, so it keeps failing loud (a silent skip there would
+// drop the file with no row). These tests drive runMechanicalScan, the seam quick-scan
 // and dry-run share, over a git target (tracked-file copy) and a non-git target (tree copy), and render the
 // result. Root reads mode-000 files, so these cases are skipped there; CI runs as `node`.
 // Network, secrets and Semgrep are stubbed the way scope-alias-disclosure.test.ts stubs them.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
@@ -104,6 +106,17 @@ describe.skipIf(canReadMode000)("an unreadable path is named, not fatal (#1800)"
     chmodSync(join(dir, "db", "schema.sql"), 0o644);
     const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
     expect(findings.some((finding) => finding.id === "M1-UNREAD-00")).toBe(false);
+  });
+});
+
+describe.skipIf(canReadMode000)("detect-static does not skip an unreadable file silently (#1800)", () => {
+  it.each(["git", "plain"] as const)("%s target: exits non-zero and names the file", (kind) => {
+    const dir = target(kind);
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+    const out = join(dirname(dir), "static.json");
+    const run = spawnSync(process.execPath, ["--import", "tsx", join(root, "src/cli/static-detect.ts"), dir, "--out", out], { cwd: root, encoding: "utf8", timeout: 60_000 });
+    expect(run.status, run.stderr).not.toBe(0);
+    expect(run.stderr).toContain("schema.sql");
   });
 });
 
