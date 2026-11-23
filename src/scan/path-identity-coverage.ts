@@ -95,7 +95,7 @@ export function checkUnreadablePaths(paths: readonly string[]): Finding[] {
     location: "(repo-wide)",
     status: "Open",
     evidence: `Harvey scans a scratch copy of the target. The operating system refused it read access to these paths, so they were left out of the copy: ${listed}${more}.`,
-    impact: "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned every other file in the target; each other module states its own coverage in its own rows.",
+    impact: "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a file inside a directory the audit was not permitted to search is not listed here (GitLab #2152); each other module states its own coverage in its own rows.",
     fix: "Grant the audit read access to these paths (for example `chmod u+r`), then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
     value: 1,
     ease: 4,

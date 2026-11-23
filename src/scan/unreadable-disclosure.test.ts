@@ -127,7 +127,7 @@ describe("checkUnreadablePaths (#1800)", () => {
     expect(one!.title).toBe("1 file the audit was not permitted to read not assessed");
     expect(checkUnreadablePaths(["a.sql", "b.sql"])[0]!.title).toBe("2 files the audit was not permitted to read not assessed");
     // Other modules (M3, M5-M9) do not skip the file, so the row must not promise every module scanned the rest.
-    expect(one!.impact).toContain("The mechanical (M1) scan copied and scanned every other file in the target; each other module states its own coverage");
+    expect(one!.impact).toContain("The mechanical (M1) scan copied and scanned the other files it could reach; a file inside a directory the audit was not permitted to search is not listed here (GitLab #2152); each other module states its own coverage in its own rows.");
     expect(one!.impact).not.toContain("findings are delivered");
     expect(checkUnreadablePaths(["tab\there.sql"])[0]!.evidence).toContain("tab%09here.sql");
     const [row] = checkUnreadablePaths(Array.from({ length: 13 }, (_, index) => `p${String(index).padStart(2, "0")}`));
