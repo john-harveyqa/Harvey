@@ -32,10 +32,9 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
-const NON_SHIPPING_PATH = /(^|\/)(tests?|__tests__|__mocks__|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?)\//i;
-const NON_SHIPPING_FILE = /\.(test|spec)([.-]|$)|\.stories\./i;
 
 // Deliberately excludes `account`/`company`, which read as tenant words in TENANT_TOKEN below.
 const ACTOR_PARAM = /^(user|actor|member|principal|caller|admin|editor|author|operator)_?id$/i;
@@ -137,6 +136,6 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
 
 export function detectAuditLogTenantFindings(files: SourceInput[]): Finding[] {
   return files
-    .filter((f) => SOURCE_EXT.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path))
+    .filter((f) => SOURCE_EXT.test(f.path) && !leftOutOfQueryScan(f.path, LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FILES))
     .flatMap((f) => detectFile(f.path, parse(f.path, f.text)));
 }

@@ -31,10 +31,9 @@ import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
 import type { PathScopedClass } from "./path-scope.js";
+import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
-const NON_SHIPPING_PATH = /(^|\/)(tests?|__tests__|__mocks__|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?)\//i;
-const NON_SHIPPING_FILE = /\.(test|spec)([.-]|$)|\.stories\./i;
 
 const SEND_CALLEE = /^(send|dispatch|deliver|notify|email|publish|enqueue|post|fire)[A-Za-z0-9_]*$/i;
 const STAMP_FIELD = /^(sent|delivered|notified|emailed|dispatched|published|fired|processed)_at$/i;
@@ -143,7 +142,7 @@ type AliasEligibility =
 
 /** Generic shipping-source filter shared by all four idempotency classes. */
 function idempotencySourceFiles(files: readonly SourceInput[]): SourceInput[] {
-  return files.filter((file) => SOURCE_EXT.test(file.path) && !NON_SHIPPING_PATH.test(file.path) && !NON_SHIPPING_FILE.test(file.path));
+  return files.filter((file) => SOURCE_EXT.test(file.path) && !leftOutOfQueryScan(file.path, LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FILES));
 }
 
 function isRetryableExternalSendPath(path: string): boolean {

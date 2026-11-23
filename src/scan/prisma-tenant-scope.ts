@@ -27,11 +27,11 @@ import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
 import { requestTaintIn, taintOf } from "./request-taint.js";
 import { TENANT_SCOPE_COLUMN } from "./scope-vocabulary.js";
-import { NON_SHIPPING_FILE, NON_SHIPPING_PATH } from "./shipping-path.js";
+import { leftOutOfQueryScan } from "./shipping-path.js";
 
 // Shared with the Drizzle idiom of this same cross-tenant BOLA class (#901,
 // src/scan/drizzle-tenant-scope.ts): the source-extension gate, the tenant/owner column vocabulary,
-// and the non-shipping-path filter are the same question asked of a different query shape, so the
+// and the path filter (leftOutOfQueryScan, ./shipping-path.ts) are the same question asked of a different query shape, so the
 // two detectors stay in lockstep by importing these rather than drifting apart.
 export const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 
@@ -1248,12 +1248,6 @@ function detectFile(path: string, sf: ts.SourceFile, counters: { steps: number; 
   return candidates;
 }
 
-// #896 — non-shipping code, which this detector must not report on (an ORM test suite is wall-to-
-// wall `prisma.post.update({ where: { id } })` by construction). The classifier moved, widened, to
-// ./shipping-path.ts (GitLab #1715) so the secret producers and Semgrep rules share it; re-exported
-// here for this module's existing importers.
-export { NON_SHIPPING_FILE, NON_SHIPPING_PATH };
-
 // #911: an APPLICATION built on a tenant-scoping wrapper library still draws findings from this
 // detector, because the wrapper injects the tenant predicate at runtime — a `db.post.findUnique({
 // where: { id } })` call site is safe when `db` is a prisma-rls/ZenStack-enhanced client, but the
@@ -1345,7 +1339,7 @@ export function detectPrismaTenantScopeFindings(
   };
   const resolver = new ProcedureResolver(files, () => (options.pathAliases ? [...options.pathAliases] : collectPathAliases(files)), parseFile, counters);
   const candidates = files
-    .filter((f) => SOURCE_EXT.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path))
+    .filter((f) => SOURCE_EXT.test(f.path) && !leftOutOfQueryScan(f.path))
     .flatMap((f) => {
       const sf = parseFile(f);
       let summary: ModuleSummary | undefined;

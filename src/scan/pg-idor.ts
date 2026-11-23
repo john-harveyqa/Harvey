@@ -24,7 +24,7 @@
 import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
-import { NON_SHIPPING_FILE, NON_SHIPPING_PATH } from "./prisma-tenant-scope.js";
+import { leftOutOfQueryScan } from "./shipping-path.js";
 import { mechanicalFinding } from "./common.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
@@ -154,6 +154,6 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
 // the shape planted, fires identically at `tests/orders.test.js` and `src/lib/orders.js`.
 export function detectPgIdorFindings(files: SourceInput[]): Finding[] {
   return files
-    .filter((f) => SOURCE_EXT.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path))
+    .filter((f) => SOURCE_EXT.test(f.path) && !leftOutOfQueryScan(f.path))
     .flatMap((f) => detectFile(f.path, parse(f.path, f.text)));
 }

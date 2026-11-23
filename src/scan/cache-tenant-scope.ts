@@ -35,10 +35,9 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS_WITH_FIXTURES } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
-const NON_SHIPPING_PATH = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?)\//i;
-const NON_SHIPPING_FILE = /\.(test|spec)([.-]|$)|\.stories\./i;
 
 // Narrower than TENANT_SCOPE_COLUMN (prisma-tenant-scope.ts): deliberately excludes user/owner/
 // member/author, which are ordinary per-user cache keys and not the cross-TENANT class this sheet
@@ -244,7 +243,7 @@ function cacheScopeDisclosure(census: CacheScopeCensus): Finding[] {
 export function detectCacheTenantScopeFindings(files: SourceInput[]): Finding[] {
   const census: CacheScopeCensus = { unscoped: 0, writeOnly: 0 };
   const findings = files
-    .filter((f) => SOURCE_EXT.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path))
+    .filter((f) => SOURCE_EXT.test(f.path) && !leftOutOfQueryScan(f.path, LEGACY_QUERY_FOLDERS_WITH_FIXTURES, LEGACY_QUERY_FILES))
     .flatMap((f) => detectFile(f.path, parse(f.path, f.text), census));
   return [...findings, ...cacheScopeDisclosure(census)];
 }

@@ -22,10 +22,9 @@
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS_WITH_FIXTURES } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
-const NON_SHIPPING_PATH = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?)\//i;
-const NON_SHIPPING_FILE = /\.(test|spec)([.-]|$)|\.stories\./i;
 
 // A raw-SQL execution call — the JS-side call, not the SQL text.
 const QUERY_CALL_HINT = /\.(?:query|execute)\s*\(|\$executeRaw/;
@@ -75,6 +74,6 @@ function detectFile(path: string, content: string): Finding[] {
 
 export function detectTenantGucScopeFindings(files: SourceInput[]): Finding[] {
   return files
-    .filter((f) => SOURCE_EXT.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path))
+    .filter((f) => SOURCE_EXT.test(f.path) && !leftOutOfQueryScan(f.path, LEGACY_QUERY_FOLDERS_WITH_FIXTURES, LEGACY_QUERY_FILES))
     .flatMap((f) => detectFile(f.path, f.text));
 }
