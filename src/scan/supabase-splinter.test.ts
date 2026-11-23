@@ -204,6 +204,17 @@ describe("runSplinter argv (#1297)", () => {
     expect(argv).toContain("-f");
   });
 
+  // GitLab #1991: the operator's psqlrc must not run in the session opened to the client's database.
+  it.each([["with a password", "postgresql://postgres:not-a-real-db-password@db/postgres"], ["without one", "postgresql://postgres@db/postgres"]])("passes -X and drops PSQLRC from the child's environment, %s", (_label, input) => {
+    vi.stubEnv("PSQLRC", "/operator/home/.psqlrc");
+    vi.mocked(execFileSync).mockClear().mockReturnValue("");
+    runSplinter(input);
+    const [, argv, opts] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
+    expect(argv).toContain("-X");
+    expect(opts.env).not.toHaveProperty("PSQLRC");
+    expect(process.env.PSQLRC).toBe("/operator/home/.psqlrc");
+  });
+
   // #1264 — the parser can only recover a piped identifier if psql was asked for a separator the
   // identifier will not contain. Revert this to "|" and the pipe-bearing lint above goes back to
   // being unparseable on every real local scan.

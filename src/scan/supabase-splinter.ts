@@ -171,12 +171,17 @@ export function runSplinter(connectionString: string): AdvisorsResponse {
   // #1297 — the connection string is the CLIENT's, so its password is a real credential of the
   // database being audited. libpq reads it from PGPASSWORD, keeping it out of the world-readable argv.
   const { conninfo, password, extractedPasswords = [] } = splitPgPassword(connectionString);
-  const argv = [conninfo, "-v", "ON_ERROR_STOP=1", "-t", "-A", "-F", FIELD_SEP, "-f", SPLINTER_SQL_PATH];
+  // GitLab #1991: -X skips the operator's ~/.psqlrc and the system psqlrc, which would otherwise run
+  // inside the session opened to the client's database (a `\pset` reshapes the output parsed below,
+  // a statement or `\!` runs). PSQLRC is dropped too, so no inherited setting names a startup file.
+  const argv = [conninfo, "-X", "-v", "ON_ERROR_STOP=1", "-t", "-A", "-F", FIELD_SEP, "-f", SPLINTER_SQL_PATH];
   assertNoSecretInArgv("runSplinter", argv, extractedPasswords);
+  const env = { ...process.env };
+  delete env.PSQLRC;
   try {
     const out = execFileSync("psql", argv, {
       encoding: "utf8",
-      env: password !== undefined ? { ...process.env, PGPASSWORD: password } : process.env,
+      env: password !== undefined ? { ...env, PGPASSWORD: password } : env,
       maxBuffer: 1024 * 1024 * 64,
     });
     return parseSplinterOutput(out);

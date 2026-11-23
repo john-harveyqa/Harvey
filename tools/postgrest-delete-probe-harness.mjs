@@ -98,7 +98,7 @@ async function until(label, deadlineMs, probe) {
 
 const pgName = `${run}-pg`;
 function psql(sql) {
-  return mustDocker(["exec", "-i", pgName, "psql", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-At", "-q"], sql);
+  return mustDocker(["exec", "-i", pgName, "psql", "-X", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-At", "-q"], sql);
 }
 
 function schemaSql() {
@@ -218,9 +218,9 @@ async function main() {
   mustDocker(["run", "-d", "--name", pgName, "--network", run, "-e", `POSTGRES_PASSWORD=${password}`, POSTGRES_IMAGE]);
   await until("postgres", 60_000, async () => docker(["exec", pgName, "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]).status === 0);
   // pg_isready answers during the image's init restart; wait for a query that survives it.
-  await until("postgres query", 60_000, async () => docker(["exec", pgName, "psql", "-U", "postgres", "-h", "127.0.0.1", "-Atc", "select 1"]).status === 0);
+  await until("postgres query", 60_000, async () => docker(["exec", pgName, "psql", "-X", "-U", "postgres", "-h", "127.0.0.1", "-Atc", "select 1"]).status === 0);
   await sleep(1000);
-  await until("postgres settled", 60_000, async () => docker(["exec", pgName, "psql", "-U", "postgres", "-h", "127.0.0.1", "-Atc", "select 1"]).status === 0);
+  await until("postgres settled", 60_000, async () => docker(["exec", pgName, "psql", "-X", "-U", "postgres", "-h", "127.0.0.1", "-Atc", "select 1"]).status === 0);
   const schema = schemaSql();
   psql(schema);
   psql(`ALTER ROLE authenticator PASSWORD '${password}';`);
