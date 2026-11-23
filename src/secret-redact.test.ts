@@ -286,6 +286,46 @@ describe("short spilled password pieces (GitLab #1779)", () => {
     }
   });
 
+  // GitLab #2131: one value per directory prefix of a spilled password's path, with its encoded forms, was quadratic in
+  // the path's segments (5.2 million characters at 1,000 `/a` segments, 83.6 million at 4,000).
+  it("keeps the values linear in a password made of many path segments (GitLab #2131)", () => {
+    for (const derive of [credentialSecretsFromUrl, spilledBaseSecrets]) {
+      const total = (n: number): number => derive(`http://u:${"/a".repeat(n)}@app.example`).reduce((sum, value) => sum + value.length, 0);
+      expect(total(4000), derive.name).toBeLessThan(total(1000) * 5);
+    }
+  });
+
+  // GitLab #2131: the prefixes are now matched as one family per form, so each one main matched as a value of its own is
+  // still hidden whole wherever it stands: as typed, decoded, with \ as /, URI-encoded, in base64 and base64url. A
+  // prefix's base64 ends in a group of its own, so prefixes of 8, 9 and 10 bytes are each tried.
+  it.each([
+    ["http://u:/Zq9dir/Kp2w/x7Mn/last@app.example", ["Zq9dir/Kp2w/", "Zq9dir/Kp2w/x7Mn/"]],
+    ["http://u:/Zq9dirX/Kp2w/x7@app.example", ["Zq9dirX/Kp2w/"]],
+    ["http://u:/Zq9dirXY/Kp2w/x7@app.example", ["Zq9dirXY/Kp2w/"]],
+    ["x1://u:/Zq9%41b%20c/d\\e7/f@app.example", ["Zq9%41b%20c/", "Zq9%41b%20c/d\\e7/"]],
+  ])("hides every directory prefix of %s in every form main hid it in (GitLab #2131)", (url, prefixes) => {
+    const secrets = secretsOf(url);
+    for (const prefix of prefixes) {
+      let decoded = prefix;
+      try {
+        decoded = decodeURIComponent(prefix);
+      } catch {
+        // As addUrlComponent reads it.
+      }
+      for (const form of new Set([prefix, decoded, prefix.replaceAll("\\", "/")])) {
+        for (const shown of [form, encodeURIComponent(form), Buffer.from(form).toString("base64"), Buffer.from(form).toString("base64url")]) {
+          expect(redactConfiguredSecrets(`lib at ${shown}next.js, then ok`, secrets), `${prefix} as ${shown}`).toBe("lib at [REDACTED]next.js, then ok");
+        }
+      }
+    }
+  });
+
+  // The family matches its members and nothing else: text that shares a prefix's beginning but not the whole of it stays.
+  it("keeps text that is not a whole directory prefix readable (GitLab #2131)", () => {
+    const secrets = secretsOf("http://u:/Zq9dir/Kp2w/x7Mn/last@app.example");
+    for (const text of ["see Zq9dir/Kp2 now", "see Zq9dir/Kp2wX/ now", "see WnE5ZGlyL0tw now", "see Zq9dir%2FKp now"]) expect(redactConfiguredSecrets(text, secrets)).toBe(text);
+  });
+
   // Criterion 1: the over-redaction rate on a raw LHR captured from a real run (placeholders filled as the
   // HARVEY_LIGHTHOUSE_FAKE_LHRS seam fills them), with resource URLs in the shapes a real Next.js LHR holds
   // (`?_rsc=`, `icon.svg?icon.`, MEASURED in ~/.cache/claude-raw-logs/Harvey/2026-10-15-274-atc-lhr-system-root.json)
