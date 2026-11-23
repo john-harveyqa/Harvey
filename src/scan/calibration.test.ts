@@ -782,7 +782,7 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
     const dir = mkdtempSync(join(tmpdir(), "harvey-public-names-"));
     try {
       mkdirSync(join(dir, "public"), { recursive: true });
-      const fires = ["backup", "dump", "database", "db_dump", "backup.tar.gz", "backup-2026-11-22.zip", "dump.rdb", "database.csv", "db-dump.gz", "Backup.TGZ", "database.json", "database.yml", "database.php", "backup.wpress", "backup.sql.gpg", "backup.tar.lz4", "db_dump.json", "backup.tsv"];
+      const fires = ["backup", "dump", "database", "db_dump", "backup.tar.gz", "backup-2026-11-22.zip", "dump.rdb", "database.csv", "db-dump.gz", "Backup.TGZ", "database.json", "database.yml", "database.php", "backup.wpress", "backup.sql.gpg", "backup.tar.lz4", "db_dump.json", "backup.tsv", "backup-2026-11-22.sql.txt", "backup-2026.tar.gz.txt"];
       const silent = ["backup-policy.txt", "backup-instructions.txt", "backup-policy.pdf", "database-notes.md", "dump-truck.png", "backups.html", "backup-policy.html", "database-diagram.svg"];
       for (const name of [...fires, ...silent]) writeFileSync(join(dir, "public", name), "x");
       expect(checkPublicDirSensitive(dir).map((f) => f.location.replace(/^public\//, "")).sort()).toEqual([...fires].sort());

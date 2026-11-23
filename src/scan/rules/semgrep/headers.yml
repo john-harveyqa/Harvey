@@ -1562,7 +1562,7 @@ rules:
       reaches the call inside one handler function, and stays silent when that function calls an
       authentication, token, secret or validation helper (a plain call or a member call such as
       `supabase.auth.getUser` or `crypto.timingSafeEqual`), reads a header or a cookie, or reads process.env,
-      directly or through a secret bound from process.env at module scope before the handler. A check that lives in middleware or in a function that wraps the handler is not seen, and neither is a
+      directly or through a secret bound from process.env at module scope that the handler tests in an `if`. A check that lives in middleware or in a function that wraps the handler is not seen, and neither is a
       target that reaches the call through another module, so confirm none applies before treating the
       endpoint as open.
     paths:
@@ -1620,10 +1620,21 @@ rules:
                         ($A, ...) => { ... <... $RX.test(...) ...>; ... }
                     - pattern: |
                         async ($A, ...) => { ... <... $RX.test(...) ...>; ... }
-          # A secret bound once at module scope from process.env, read by a handler declared after it.
-          - pattern-not-inside: |
-              const $S = <... process.env.$V ...>;
-              ...
+          # A secret bound once at module scope from process.env that the handler tests in an `if` (a bare env const the handler never compares does not count).
+          - pattern-not-inside:
+              patterns:
+                - pattern-inside: |
+                    const $S = <... process.env.$V ...>;
+                    ...
+                - pattern-either:
+                    - pattern-inside: |
+                        function $F(...) { ... if (<... $S ...>) $BODY; ... }
+                    - pattern-inside: |
+                        async function $F(...) { ... if (<... $S ...>) $BODY; ... }
+                    - pattern-inside: |
+                        ($A, ...) => { ... if (<... $S ...>) $BODY; ... }
+                    - pattern-inside: |
+                        async ($A, ...) => { ... if (<... $S ...>) $BODY; ... }
           - pattern-not-inside:
               patterns:
                 - pattern-either:
