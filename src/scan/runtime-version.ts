@@ -54,6 +54,10 @@ interface RuntimeAdvisory {
   // the advisory: with one `fixed` per line, a pin on the October release would otherwise be shown the
   // October CVEs as unpatched because a November release exists (GitLab #1944).
   fixedIn: Readonly<Record<string, string>>;
+  // The first release of a line that the flaw affects, where it is not the line's first release (GitLab #2033): a CVE
+  // record can open a range mid-line, and a pin below the start is not affected. A line absent here is affected from its
+  // first release.
+  introducedIn?: Readonly<Record<string, string>>;
 }
 
 export interface RuntimeTable {
@@ -83,10 +87,11 @@ export interface RuntimeTable {
 //          a line is on that line only because the record says so: CVE-2026-129182, -129438 and
 //          -129474 are 8.5 only, -129501 is 8.4 and 8.5, -129481 is 8.3 to 8.5. Those records open
 //          some ranges mid-line (CVE-2026-127960 at 8.2.28, 8.3.18 and 8.4.5; CVE-2026-129291 at
-//          8.2.7) and a pin below such a start is still told of it, because an advisory here carries
-//          only the release that fixes it (GitLab #2033). The 8.5.13 entry also names CVE-2026-48841, a
-//          uriparser CVE with an "Upgrade to uriparser 1.0.3" note: cveawg.mitre.org answers 404 for it, so
-//          it is not read and not in the table. Security-support end dates for 8.2 to 8.6 from
+//          8.2.7), which `introducedIn` carries so that a pin below the start is not told of the CVE
+//          (GitLab #2033; both records re-read 2026-11-23). The 8.5.13 entry also names CVE-2026-48841, a
+//          uriparser CVE with an "Upgrade to uriparser 1.0.3" note: cveawg.mitre.org answered 404 for it on
+//          2026-11-19 and 2026-11-23, so it is not read and not in the table. It is in PENDING_ADVISORIES below,
+//          which the freshness check asks the registry about (GitLab #2036). Security-support end dates for 8.2 to 8.6 from
 //          php.net/supported-versions.php and https://www.php.net/releases/branches.php (8.6: initial
 //          release 2026-11-19, active support 2028-12-31, security support 2030-12-31).
 //   Node — 2026-10-22: nodejs.org/en/blog/vulnerability/october-2026-security-releases (fixed 22.23.4,
@@ -103,6 +108,22 @@ const NODE_NOVEMBER_FIXED = { "22": "22.23.5", "24": "24.22.3", "26": "26.13.1" 
 const PHP_OCTOBER_FIXED = { "8.2": "8.2.35", "8.3": "8.3.36", "8.4": "8.4.27", "8.5": "8.5.12" } as const;
 const PHP_NOVEMBER_FIXED = { "8.2": "8.2.36", "8.3": "8.3.37", "8.4": "8.4.28", "8.5": "8.5.13" } as const;
 const GHSA = "https://github.com/php/php-src/security/advisories/";
+
+// A CVE that a release's notes name but whose public record is not published yet (GitLab #2036). It is not a table row,
+// which needs the affected lines and severity from the record, and the release-number comparison in runtime-feeds.ts
+// does not see a missing id, so the freshness check asks the registry for each one and reports when it answers.
+export interface PendingAdvisory {
+  id: string;
+  runtime: Runtime;
+  // The release whose notes name the id.
+  release: string;
+  // The day the registry was read and had no record.
+  readUnpublishedOn: string;
+}
+
+export const PENDING_ADVISORIES: readonly PendingAdvisory[] = [
+  { id: "CVE-2026-48841", runtime: "php", release: "8.5.13", readUnpublishedOn: "2026-11-19" },
+];
 
 export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
   php: {
@@ -129,10 +150,10 @@ export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
       { id: "CVE-2026-129474", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-8mjj-2r7p-4hg2`, lines: ["8.5"], fixedIn: { "8.5": "8.5.13" } },
       { id: "CVE-2026-129481", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-g3vh-838c-65v7`, lines: ["8.3", "8.4", "8.5"], fixedIn: { "8.3": "8.3.37", "8.4": "8.4.28", "8.5": "8.5.13" } },
       { id: "CVE-2026-129496", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-gr4f-wgx5-jpfv`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
-      { id: "CVE-2026-127960", severity: "high, CVSS v4 8.7", url: `${GHSA}GHSA-mmf9-xm3v-hg2x`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-127960", severity: "high, CVSS v4 8.7", url: `${GHSA}GHSA-mmf9-xm3v-hg2x`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED, introducedIn: { "8.2": "8.2.28", "8.3": "8.3.18", "8.4": "8.4.5" } },
       { id: "CVE-2026-128064", severity: "high, CVSS v4 8.2", url: `${GHSA}GHSA-f6gg-rchx-xw8j`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
       { id: "CVE-2026-128090", severity: "high, CVSS v4 7.7", url: `${GHSA}GHSA-68fq-fh7h-f8gr`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
-      { id: "CVE-2026-129291", severity: "high, CVSS v4 8.8", url: `${GHSA}GHSA-jm4m-qfqx-967m`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-129291", severity: "high, CVSS v4 8.8", url: `${GHSA}GHSA-jm4m-qfqx-967m`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED, introducedIn: { "8.2": "8.2.7" } },
       { id: "CVE-2026-129538", severity: "medium, CVSS v4 6.9", url: `${GHSA}GHSA-5j3f-64r7-f564`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
       { id: "CVE-2026-15353", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-q23r-hr55-xmpg`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
       { id: "CVE-2026-129438", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-mg3p-mxj9-g2mm`, lines: ["8.5"], fixedIn: { "8.5": "8.5.13" } },
@@ -171,7 +192,12 @@ export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
       { id: "CVE-2026-106070", severity: "low", url: NODE_OCTOBER_2026, lines: ["26"], fixedIn: NODE_OCTOBER_FIXED },
       { id: "CVE-2026-106073", severity: "low", url: NODE_OCTOBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_OCTOBER_FIXED },
       // The November post lists this October CVE again: it affects 22.x and 24.x too, so those lines are fixed only by the
-      // November release, while 26.x was already fixed by the October one.
+      // November release, while 26.x was already fixed by the October one. 26.12.1 is read from three primary sources, none
+      // of them the blog's prose (GitLab #1955, re-read 2026-11-23): the fixing commit "src: fix the fs permission tree node
+      // on wildcard nodes" is in the nodejs.org release pages for v26.12.1 (c273a408c9), v22.23.5 and v24.22.3 and not in
+      // v26.13.1's; nodejs/security-wg vuln/core/index.json carries the CVE as vulnerable "26.x", patched "^26.12.1"; and
+      // the CVE record lists 26.12.0 as the last affected release. The November blog's "22.x, 24.x, 26.x" is the one
+      // source that names 22 and 24 here, so they stay at the November fix.
       { id: "CVE-2026-106071", severity: "low", url: NODE_NOVEMBER_2026, lines: ["22", "24", "26"], fixedIn: { "22": "22.23.5", "24": "24.22.3", "26": "26.12.1" } },
       { id: "CVE-2026-123863", severity: "high", url: NODE_NOVEMBER_2026, lines: ["24", "26"], fixedIn: NODE_NOVEMBER_FIXED },
       { id: "CVE-2026-123864", severity: "high", url: NODE_NOVEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_NOVEMBER_FIXED },
@@ -210,6 +236,13 @@ export function assertTableTiles(runtime: string, table: Pick<RuntimeTable, "cei
   if (next !== table.ceiling) throw new Error(`runtime table ${runtime}: spans end at ${next}, not the table ceiling ${table.ceiling}`);
   for (const line of table.supported) {
     if (!within(parseVersion(line.fixed), line.floor, line.ceiling)) throw new Error(`runtime table ${runtime}: ${line.line} fix ${line.fixed} is outside its line`);
+    for (const a of table.advisories) {
+      const start = a.introducedIn?.[line.line];
+      const fix = a.fixedIn[line.line];
+      if (start === undefined) continue;
+      if (!a.lines.includes(line.line) || fix === undefined) throw new Error(`runtime table ${runtime}: ${a.id} starts on ${line.line} but does not name it as affected and fixed`);
+      if (!within(parseVersion(start), line.floor, line.ceiling) || cmp(parseVersion(start), parseVersion(fix)) >= 0) throw new Error(`runtime table ${runtime}: ${a.id} start ${start} is outside ${line.line} or not below its fix ${fix}`);
+    }
     // A line's `fixed` is the newest fix any advisory on it names; otherwise a pin below `fixed` could match no advisory.
     // A line no advisory affects yet (just launched) carries its first release instead: nothing is below it to judge.
     const named = table.advisories.flatMap((a) => (a.lines.includes(line.line) && a.fixedIn[line.line] ? [a.fixedIn[line.line]!] : []));
@@ -364,7 +397,8 @@ function exactVersion(intervals: readonly Interval[]): Version | undefined {
 }
 
 interface Classified {
-  vulnerable: Map<string, { line: SupportedLine; version: Version }>;
+  // `upper` is the exclusive bound of what the pin admits on the line: the pin itself plus one patch, or a range's end.
+  vulnerable: Map<string, { line: SupportedLine; version: Version; upper: Version | undefined }>;
   eol: Map<string, Version>;
   unknownOnly: boolean;
 }
@@ -375,13 +409,13 @@ function within(v: Version, floor: string, ceiling: string): boolean {
 
 function classify(table: RuntimeTable, intervals: readonly Interval[]): Classified {
   const lineStarts = [...table.supported.map((s) => s.floor), ...table.eol.map((e) => e.floor)].map(parseVersion);
-  const candidates: Version[] = [];
+  const candidates: { v: Version; hi: Version | undefined }[] = [];
   for (const interval of intervals) {
-    candidates.push(interval.lo);
-    if (interval.hi) for (const start of lineStarts) if (cmp(start, interval.lo) > 0 && cmp(start, interval.hi) < 0) candidates.push(start);
+    candidates.push({ v: interval.lo, hi: interval.hi });
+    if (interval.hi) for (const start of lineStarts) if (cmp(start, interval.lo) > 0 && cmp(start, interval.hi) < 0) candidates.push({ v: start, hi: interval.hi });
   }
   const result: Classified = { vulnerable: new Map(), eol: new Map(), unknownOnly: true };
-  for (const v of candidates) {
+  for (const { v, hi } of candidates) {
     if (cmp(v, parseVersion(table.ceiling)) >= 0) continue;
     result.unknownOnly = false;
     const line = table.supported.find((s) => within(v, s.floor, s.ceiling));
@@ -389,7 +423,12 @@ function classify(table: RuntimeTable, intervals: readonly Interval[]): Classifi
       const label = `${table.label} ${line.line} (security support ended ${line.supportEnds})`;
       if (!result.eol.has(label)) result.eol.set(label, v);
     } else if (line) {
-      if (cmp(v, parseVersion(line.fixed)) < 0 && !result.vulnerable.has(line.line)) result.vulnerable.set(line.line, { line, version: v });
+      if (cmp(v, parseVersion(line.fixed)) < 0) {
+        const seen = result.vulnerable.get(line.line);
+        // Two alternatives on one line keep the lowest-listed version and the widest bound either admits (no bound wins).
+        if (!seen) result.vulnerable.set(line.line, { line, version: v, upper: hi });
+        else if (seen.upper && (!hi || cmp(hi, seen.upper) > 0)) seen.upper = hi;
+      }
     } else {
       const span = table.eol.find((e) => within(v, e.floor, e.ceiling));
       if (span && !result.eol.has(span.label)) result.eol.set(span.label, v);
@@ -529,11 +568,15 @@ function subject(p: Pin, label: string, exact: Version | undefined): string {
   return exact ? `${locationOf(p)} pins ${label} ${show(exact)}` : `${locationOf(p)} declares \`${p.spec}\`, which allows`;
 }
 
-// The advisories that still apply to at least one of the evaluated pins: on an affected line and below that line's fix.
-function applicableAdvisories(table: RuntimeTable, rows: readonly { line: SupportedLine; version: Version }[]): RuntimeAdvisory[] {
-  return table.advisories.filter((a) => rows.some(({ line, version }) => {
+// The advisories that still apply to at least one of the evaluated pins: on an affected line, below that line's fix, and
+// with the pin admitting at least one release from the line's affected start (GitLab #2033). A range admits up to its upper
+// bound, so `^8.2` is still told of a CVE that starts at 8.2.28; an exact pin below the start is not.
+function applicableAdvisories(table: RuntimeTable, rows: readonly { line: SupportedLine; version: Version; upper: Version | undefined }[]): RuntimeAdvisory[] {
+  return table.advisories.filter((a) => rows.some(({ line, version, upper }) => {
     const fixedIn = a.fixedIn[line.line];
-    return a.lines.includes(line.line) && fixedIn !== undefined && cmp(version, parseVersion(fixedIn)) < 0;
+    if (!a.lines.includes(line.line) || fixedIn === undefined || cmp(version, parseVersion(fixedIn)) >= 0) return false;
+    const start = a.introducedIn?.[line.line];
+    return start === undefined || upper === undefined || cmp(parseVersion(start), upper) < 0;
   }));
 }
 

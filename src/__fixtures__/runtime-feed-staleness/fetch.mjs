@@ -2,7 +2,7 @@
 // synthesized FROM the live runtime table, so the clean scenario agrees with whatever the table says
 // today and each other scenario plants exactly one fault. An unexpected URL throws before any network
 // request can escape this replacement fetch.
-import { NODE_LTS_CODENAMES, RUNTIME_TABLE, RUNTIME_TABLE_AS_OF } from "../../scan/runtime-version.ts";
+import { NODE_LTS_CODENAMES, PENDING_ADVISORIES, RUNTIME_TABLE, RUNTIME_TABLE_AS_OF } from "../../scan/runtime-version.ts";
 
 const scenario = process.env.HARVEY_RUNTIME_FEED_SCENARIO ?? "current";
 const today = process.env.HARVEY_RUNTIME_FEED_TODAY ?? RUNTIME_TABLE_AS_OF;
@@ -44,9 +44,18 @@ function feeds() {
   };
 }
 
+// The CVE registry: 404 for a record it has not published, which is every pending id unless the scenario says otherwise.
+const pendingUrls = new Map(PENDING_ADVISORIES.map((p) => [`https://cveawg.mitre.org/api/cve/${p.id}`, p]));
+
 let requests = 0;
 globalThis.fetch = async (url) => {
   requests++;
+  if (pendingUrls.has(url)) {
+    if (scenario === "pending_unreachable") throw new TypeError("fetch failed");
+    if (scenario === "pending_unavailable") return new globalThis.Response(null, { status: 503 });
+    if (scenario === "pending_published") return globalThis.Response.json({ cveMetadata: { cveId: pendingUrls.get(url).id, state: "PUBLISHED", datePublished: "2026-11-30T10:00:00.000Z" } });
+    return new globalThis.Response(null, { status: 404 });
+  }
   const answers = feeds();
   if (!(url in answers)) throw new Error(`Unexpected feed request ${url}`);
   if (scenario === "unreachable" && url === "https://www.php.net/releases/branches.php") throw new TypeError("fetch failed");

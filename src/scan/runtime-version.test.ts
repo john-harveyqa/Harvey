@@ -172,6 +172,60 @@ describe("table boundaries, exact pins (#1498)", () => {
   });
 });
 
+// GitLab #2033: a CVE record can open its affected range mid-line, so a pin below the start is not affected.
+// CVE-2026-127960 starts at 8.2.28, 8.3.18 and 8.4.5 and CVE-2026-129291 at 8.2.7 (cveawg.mitre.org, read 2026-11-23).
+describe("advisories that start mid-line (GitLab #2033)", () => {
+  const told = (file: string, spec: string): string => byId(scanFiles({ [file]: spec }), "RUNTIME-PHP-CVE")?.evidence ?? "";
+  const CVE_A = "CVE-2026-127960";
+  const CVE_B = "CVE-2026-129291";
+
+  it.each([
+    ["8.2.5", false, false], ["8.2.6", false, false], ["8.2.7", false, true], ["8.2.27", false, true], ["8.2.28", true, true],
+    ["8.3.17", false, true], ["8.3.18", true, true], ["8.4.4", false, true], ["8.4.5", true, true], ["8.5.0", true, true],
+  ])("an exact pin on %s is told of 127960=%s and 129291=%s", (version, a, b) => {
+    const evidence = told(".php-version", `${version}\n`);
+    expect(evidence).toContain("CVE-2026-129496"); // every pin here is still below its line's fix and told of the rest
+    expect(evidence.includes(CVE_A)).toBe(a);
+    expect(evidence.includes(CVE_B)).toBe(b);
+  });
+
+  it("the calibration pin 8.4.20 is above every start, so its evidence still names both", () => {
+    const evidence = byId(scan(`${FIXTURES}/b28-php-vulnerable-pin`), "RUNTIME-PHP-CVE")!.evidence;
+    expect(evidence).toContain(CVE_A);
+    expect(evidence).toContain(CVE_B);
+  });
+
+  it("a range is judged by what it admits: ^8.2 and ~8.2.5 reach 8.2.28, a range ending below the start does not", () => {
+    const composer = (spec: string): string => told("composer.json", JSON.stringify({ require: { php: spec } }));
+    expect(composer("^8.2")).toContain(CVE_A);
+    expect(composer("~8.2.5")).toContain(CVE_A);
+    const narrow = composer(">=8.2.5 <8.2.10");
+    expect(narrow).toContain(CVE_B); // 8.2.7 is inside the range
+    expect(narrow).not.toContain(CVE_A); // 8.2.28 is not
+  });
+
+  it("records each start in the table, and the table check refuses a start that is not inside its line or below its fix", () => {
+    const rows = Object.fromEntries(RUNTIME_TABLE.php.advisories.filter((a) => a.introducedIn).map((a) => [a.id, a.introducedIn]));
+    expect(rows).toEqual({ [CVE_A]: { "8.2": "8.2.28", "8.3": "8.3.18", "8.4": "8.4.5" }, [CVE_B]: { "8.2": "8.2.7" } });
+    const withStart = (introducedIn: Record<string, string>) => ({ ...RUNTIME_TABLE.php, advisories: RUNTIME_TABLE.php.advisories.map((a) => (a.id === CVE_A ? { ...a, introducedIn } : a)) });
+    expect(() => assertTableTiles("php", withStart({ "8.2": "8.2.28" }))).not.toThrow();
+    expect(() => assertTableTiles("php", withStart({ "8.2": "8.3.1" }))).toThrow(/start 8\.3\.1 is outside 8\.2/);
+    expect(() => assertTableTiles("php", withStart({ "8.2": "8.2.36" }))).toThrow(/not below its fix 8\.2\.36/);
+  });
+});
+
+// GitLab #1955: CVE-2026-106071 is fixed on 26.x by 26.12.1 (the fixing commit is in that release; see the table comment).
+describe("CVE-2026-106071 on the Node.js 26 line (GitLab #1955)", () => {
+  const told = (version: string): string => byId(scanFiles({ ".node-version": `${version}\n` }), "RUNTIME-NODE-CVE")!.evidence;
+  it("a 26.12.0 pin is told of it and a 26.12.1 pin is not", () => {
+    expect(told("26.12.0")).toContain("CVE-2026-106071");
+    expect(told("26.12.1")).not.toContain("CVE-2026-106071");
+  });
+  it("the table row names 26.12.1 for 26.x and the November releases for 22.x and 24.x", () => {
+    expect(RUNTIME_TABLE.node.advisories.find((a) => a.id === "CVE-2026-106071")!.fixedIn).toEqual({ "22": "22.23.5", "24": "24.22.3", "26": "26.12.1" });
+  });
+});
+
 // GitLab #2037: the impact sentence prints on every finding of a runtime, so a count in it that is true of the
 // releases together is false of the CVEs listed for one pin. It states no count at all, and this holds it to that.
 describe("impact text states no count the evidence list could contradict (GitLab #2037)", () => {
