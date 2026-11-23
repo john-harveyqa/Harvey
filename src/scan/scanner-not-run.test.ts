@@ -54,7 +54,7 @@ describe("haltIfScannerDidNotRun", () => {
 // (scoring a pass that never ran). Every CLI that runs the mechanical scan must be classified here;
 // a gate that SCORES must route through the shared helper, and a CLI that merely delivers must say why
 // it does not. An unclassified CLI fails, so adding one forces the question.
-const SCORED_GATES = ["corpus-drift", "validate-calibration", "validate-free-recall", "validate-source-recall"];
+const SCORED_GATES = ["active-exploit-fixture-check", "corpus-drift", "validate-calibration", "validate-free-recall", "validate-source-recall"];
 const OTHER_MECHANICAL_CLIS: Record<string, string> = {
   "dry-run": "refuses the same rows through scannerNotRunRows and throws before publishing an artifact",
   "quick-scan": "delivers the scan to a client; the SEM-00 row is the correct deliverable there",

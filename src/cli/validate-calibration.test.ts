@@ -13,7 +13,7 @@
 // always fails would satisfy it.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -340,4 +340,39 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("validate-calibration exits 1 on a
       rmSync(shimDir, { recursive: true, force: true });
     }
   }, SHIM_RUN_LIMIT_MS + TEST_SLACK_MS);
+});
+
+// GitLab #1906 — targets/active-exploit-app depends on every control twin being FLAGGED by the static tier
+// (only a flagged route is seeded, and only a seeded route is cleared live), and nothing in the light suite
+// runs the scanner. Here the real scan runs over the fixture, held to its ANSWER-KEY.md by
+// src/cli/active-exploit-fixture-check.ts, in this lane because it installs the mechanical binaries.
+// Not skipped when semgrep is absent: the check exits 2 saying so, and this test fails on that.
+// Both directions: the committed fixture is held, and a copy whose command-injection control applies its
+// allowlist inline (the shape harvey-command-injection's validator-guard sanitizer clears, MEASURED
+// 2026-11-10 and again 2026-11-23) is not, naming that control.
+describe("the active-exploit-app fixture is held to real scanner output (GitLab #1906)", () => {
+  const FIXTURE_CLI = join(REPO_ROOT, "src", "cli", "active-exploit-fixture-check.ts");
+  const fixtureCheck = (target?: string) => run(target ? ["--target", target] : [], undefined, { command: ["node_modules/.bin/tsx", FIXTURE_CLI] });
+
+  it("holds the committed fixture, and fails naming the control when a rule would clear it", async () => {
+    const held = await fixtureCheck();
+    expect(held.out, "the scanners must run in this lane; the check does not skip without them").not.toContain("THE SCAN DID NOT RUN");
+    expect(held.code, held.out.slice(-2000)).toBe(0);
+    expect(held.out).toContain("active-exploit-app fixture HELD");
+
+    const copy = mkdtempSync(join(tmpdir(), "harvey-aea-1906-"));
+    try {
+      cpSync(join(REPO_ROOT, "targets", "active-exploit-app"), copy, { recursive: true });
+      const route = join(copy, "app", "api", "run-cmd-safe", "route.js");
+      const source = readFileSync(route, "utf8");
+      expect(source, "the control no longer applies its allowlist through the isHostname helper").toContain("if (!isHostname(host)) return");
+      writeFileSync(route, source.replace("if (!isHostname(host)) return", "if (!HOSTNAME.test(host)) return"));
+      const cleared = await fixtureCheck(copy);
+      expect(cleared.code, cleared.out.slice(-2000)).toBe(1);
+      expect(cleared.out).toContain("control GET /api/run-cmd-safe (app/api/run-cmd-safe/route.js) carries no CWE-78 finding");
+      expect(cleared.out).not.toContain("GET /api/run-cmd (app/api/run-cmd/route.js)");
+    } finally {
+      rmSync(copy, { recursive: true, force: true });
+    }
+  }, 2 * RUN_LIMIT_MS + TEST_SLACK_MS);
 });
