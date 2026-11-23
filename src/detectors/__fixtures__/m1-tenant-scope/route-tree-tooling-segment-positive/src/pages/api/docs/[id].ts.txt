@@ -1,0 +1,13 @@
+// GitLab #2013: a deployed Pages Router endpoint, `/api/docs/[id]`, whose URL segment happens to read
+// as documentation. The route tree serves it by its path, so the `docs/` folder below `pages/api/` is a
+// URL segment, not a docs folder. The delete is filtered by primary key alone: any caller who passes
+// another tenant's document id deletes that tenant's row. Before #2013 the query detectors skipped
+// every file with a `docs/` segment and reported nothing here.
+
+import type { NextApiRequest, NextApiResponse } from "next";
+import { prisma } from "@/lib/prisma";
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  await prisma.doc.delete({ where: { id: req.query.id as string } });
+  return res.status(204).end();
+}

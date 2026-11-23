@@ -81,6 +81,23 @@ export const m1TenantScopeEntries: HeuristicEntry[] = [
     dir: "m1-tenant-scope/non-shipping-path-negative",
     note: "The measured 1031-false-positive class, as a regression guard. Covers both halves: a `.test.ts` suite (which the shared NON_PRODUCT matcher would also have caught) and a `docs/examples/**.js` service (which it would NOT — the reason this detector carries its own broader non-shipping gate).",
   },
+  {
+    module: M1,
+    id: "M1TS-P-ROUTE-TREE-TOOLING-SEGMENT",
+    kind: "positive",
+    cls: "By-id delete with no tenant predicate in a Pages Router endpoint under a docs/ URL segment",
+    taxonomy: "Object-level authorization gap: Prisma query filtered by primary key with no tenant scope",
+    dir: "m1-tenant-scope/route-tree-tooling-segment-positive",
+    note: "GitLab #2013: `src/pages/api/docs/[id].ts` is the served endpoint /api/docs/[id]; a tooling-named folder below a route tree's root is a URL segment (leftOutOfQueryScan, src/scan/shipping-path.ts). MEASURED 2026-11-23: silent before #2013, which skipped every path with a docs/ segment; reported after. Twin: M1TS-N-ROUTE-TREE-IN-EXAMPLE.",
+  },
+  {
+    module: M1,
+    id: "M1TS-N-ROUTE-TREE-IN-EXAMPLE",
+    kind: "negative",
+    cls: "The same by-id delete in an example application's route tree (examples/next-app/pages/api/...)",
+    dir: "m1-tenant-scope/route-tree-in-example-negative",
+    note: "GitLab #2013's other direction: a route tree inside an examples/ folder is an example app, not the product, so it stays out (the GitHub #896 (archived) class). The route-tree rule reads a tooling-named folder only below the tree's root.",
+  },
 
   // --- #911: an APPLICATION built on one of the #896 libraries, not the library itself — the class
   // #896 recorded as unmeasured because no such application was scanned. MEASURED 2026-07-24: before
