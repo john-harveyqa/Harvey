@@ -73,7 +73,8 @@ export async function boundedFetch(
       status: res.status,
       statusText: res.statusText,
       contentType: res.headers.get("content-type"),
-      text: Buffer.concat(chunks).toString("utf8"),
+      // TextDecoder drops a leading BOM as res.text() does; Buffer.toString keeps it, and JSON.parse then refuses it.
+      text: new TextDecoder().decode(Buffer.concat(chunks)),
     };
   } catch (e) {
     if (e instanceof ProbeLimitError) throw e;

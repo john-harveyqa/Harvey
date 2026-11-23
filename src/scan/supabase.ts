@@ -291,9 +291,10 @@ async function queryDriftCatalog(query: (sql: string) => Promise<unknown>, schem
       tables.push(...foundTables as DriftLiveTable[]);
       policies.push(...foundPolicies as DriftLivePolicy[]);
       scope.schemas.push({ schema, status: "queried" });
-    } catch {
+    } catch (e) {
       // Do not echo SQL transport errors: a backend response may contain private connection data.
-      scope.schemas.push({ schema, status: "unassessed", reason: "catalog query failed or returned invalid metadata; retry the read-only catalog checks for this schema" });
+      // A ProbeLimitError is Harvey's own text (seconds or bytes), so it is named (GitLab #1989).
+      scope.schemas.push({ schema, status: "unassessed", reason: e instanceof ProbeLimitError ? `catalog query was cut off: ${e.message}; retry the read-only catalog checks for this schema` : "catalog query failed or returned invalid metadata; retry the read-only catalog checks for this schema" });
       columnScope.schemas.push({ schema, status: "unassessed", reason: "the schema's table catalog query failed, so its columns were not read" });
       continue;
     }
@@ -306,8 +307,8 @@ async function queryDriftCatalog(query: (sql: string) => Promise<unknown>, schem
       }
       columns.push(...found as DriftLiveColumn[]);
       columnScope.schemas.push({ schema, status: "queried" });
-    } catch {
-      columnScope.schemas.push({ schema, status: "unassessed", reason: "column catalog query failed or returned invalid metadata; retry the read-only column read for this schema" });
+    } catch (e) {
+      columnScope.schemas.push({ schema, status: "unassessed", reason: e instanceof ProbeLimitError ? `column catalog query was cut off: ${e.message}; retry the read-only column read for this schema` : "column catalog query failed or returned invalid metadata; retry the read-only column read for this schema" });
     }
   }
   return { tables, policies, columns, scope, columnScope };
@@ -338,6 +339,7 @@ interface SupabaseScanOptions {
   managementApiToken?: string; // falls back to SUPABASE_ACCESS_TOKEN
   fetchImpl?: typeof fetch; // injection point for tests
   probeLimits?: ProbeLimits; // GitLab #1989: deadline and byte cap for the REST and GoTrue probes; tests shorten them
+  managementApiLimits?: ProbeLimits; // GitLab #1989: deadline and byte cap for hosted Management API reads; tests shorten them
   functionsDir?: string; // path to the client repo's supabase/functions directory, if scanning it
   splinterImpl?: (connectionString: string) => AdvisorsResponse; // injection point for tests, defaults to runSplinter
   gotrueProbe?: { authUrl: string; anonKey: string }; // self-hosted GoTrue version/provider probe
@@ -495,8 +497,8 @@ function edgeFunctionTargetRoot(functionsDir: string): string {
     : absolute;
 }
 
-async function managementApiGet<T>(path: string, token: string, fetchImpl: typeof fetch): Promise<T> {
-  const res = await boundedFetch(fetchImpl, `${MANAGEMENT_API}${path}`, { headers: { Authorization: `Bearer ${token}` } }, MANAGEMENT_API_LIMITS);
+async function managementApiGet<T>(path: string, token: string, fetchImpl: typeof fetch, limits: ProbeLimits = MANAGEMENT_API_LIMITS): Promise<T> {
+  const res = await boundedFetch(fetchImpl, `${MANAGEMENT_API}${path}`, { headers: { Authorization: `Bearer ${token}` } }, limits);
   if (!res.ok) throw new Error(`Supabase Management API GET ${path} failed: ${res.status} ${res.statusText}`);
   return parseJsonBody(res.text, `Supabase Management API GET ${path}`) as T;
 }
@@ -508,12 +510,12 @@ async function managementApiGet<T>(path: string, token: string, fetchImpl: typeo
 // vendor's own client sends `read_only` for each of its read tools, and the spec's example for the
 // endpoint is `{ "query": "…", "read_only": true }`. Sending it makes a write-shaped bug in a future
 // query string fail at the API rather than execute against a client's production database.
-async function managementApiQuery<T>(ref: string, sql: string, token: string, fetchImpl: typeof fetch): Promise<T> {
+async function managementApiQuery<T>(ref: string, sql: string, token: string, fetchImpl: typeof fetch, limits: ProbeLimits = MANAGEMENT_API_LIMITS): Promise<T> {
   const res = await boundedFetch(fetchImpl, `${MANAGEMENT_API}/projects/${ref}/database/query`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ query: sql, read_only: true }),
-  }, MANAGEMENT_API_LIMITS);
+  }, limits);
   // The endpoint answers 201, not 200 (captured fixture) — `res.ok` covers both, and
   // supabase.test.ts pins that so a narrowing to `=== 200` fails rather than breaking every scan.
   if (!res.ok) throw new Error(`Supabase Management API SQL query failed: ${res.status} ${res.statusText}`);
@@ -524,53 +526,53 @@ function bucketPolicyCounts(rows: { bucket_id: string; count: number }[]): Recor
   return Object.fromEntries(rows.map((r) => [r.bucket_id, Number(r.count)]));
 }
 
-async function scanHosted(ref: string, token: string, fetchImpl: typeof fetch, migrations: MigrationFile[], driftReason?: string, driftSchemas: string[] = ["public"]): Promise<Finding[]> {
+async function scanHosted(ref: string, token: string, fetchImpl: typeof fetch, migrations: MigrationFile[], driftReason?: string, driftSchemas: string[] = ["public"], limits: ProbeLimits = MANAGEMENT_API_LIMITS): Promise<Finding[]> {
   const findings: Finding[] = [];
 
   // #671 — read the auth config first so its enabled-methods signal (external_email_enabled /
   // external_phone_enabled) can gate the password/OTP-specific advisor lints too: on an OAuth-only
   // project the leaked-password advisor is a not-applicable false positive, not an asserted Medium.
-  const authConfig = await managementApiGet<AuthConfig>(`/projects/${ref}/config/auth`, token, fetchImpl);
+  const authConfig = await managementApiGet<AuthConfig>(`/projects/${ref}/config/auth`, token, fetchImpl, limits);
   const authMethods = deriveAuthMethods(authConfig);
   findings.push(...checkAuthConfig(authConfig, authMethods));
 
-  const advisors = await managementApiGet<AdvisorsResponse>(`/projects/${ref}/advisors/security`, token, fetchImpl);
+  const advisors = await managementApiGet<AdvisorsResponse>(`/projects/${ref}/advisors/security`, token, fetchImpl, limits);
   findings.push(...parseAdvisorFindings(advisors, authMethods));
 
-  const postgrest = await managementApiGet<PostgrestConfig>(`/projects/${ref}/postgrest`, token, fetchImpl);
+  const postgrest = await managementApiGet<PostgrestConfig>(`/projects/${ref}/postgrest`, token, fetchImpl, limits);
   const exposedSchemas = parseExposedSchemas(postgrest);
-  const authorization = await loadEffectiveAuthorization((sql) => managementApiQuery(ref, sql, token, fetchImpl),
+  const authorization = await loadEffectiveAuthorization((sql) => managementApiQuery(ref, sql, token, fetchImpl, limits),
     typeof postgrest?.db_schema === "string" ? exposedSchemas : undefined);
   findings.push(...authorization.findings);
 
-  const tables = await managementApiQuery<TableInfo[]>(ref, TABLES_SQL, token, fetchImpl);
+  const tables = await managementApiQuery<TableInfo[]>(ref, TABLES_SQL, token, fetchImpl, limits);
   findings.push(...checkAutoExposedTables(tables, authorization.tables));
 
-  const extensions = await managementApiQuery<ExtensionInfo[]>(ref, EXTENSIONS_SQL, token, fetchImpl);
+  const extensions = await managementApiQuery<ExtensionInfo[]>(ref, EXTENSIONS_SQL, token, fetchImpl, limits);
   findings.push(...checkDangerousExtensions(extensions));
 
-  const buckets = await managementApiQuery<StorageBucket[]>(ref, BUCKETS_SQL, token, fetchImpl);
-  const policyRows = await managementApiQuery<{ bucket_id: string; count: number }[]>(ref, BUCKET_POLICY_COUNTS_SQL, token, fetchImpl);
+  const buckets = await managementApiQuery<StorageBucket[]>(ref, BUCKETS_SQL, token, fetchImpl, limits);
+  const policyRows = await managementApiQuery<{ bucket_id: string; count: number }[]>(ref, BUCKET_POLICY_COUNTS_SQL, token, fetchImpl, limits);
   findings.push(...checkPublicBucketsWithNoPolicies(buckets, bucketPolicyCounts(policyRows)));
 
-  const realtime = await managementApiQuery<{ rlsEnabled: boolean }[]>(ref, REALTIME_MESSAGES_SQL, token, fetchImpl);
-  const realtimeGrants = await managementApiQuery<unknown[]>(ref, REALTIME_GRANTS_SQL, token, fetchImpl);
+  const realtime = await managementApiQuery<{ rlsEnabled: boolean }[]>(ref, REALTIME_MESSAGES_SQL, token, fetchImpl, limits);
+  const realtimeGrants = await managementApiQuery<unknown[]>(ref, REALTIME_GRANTS_SQL, token, fetchImpl, limits);
   const realtimeInfo: RealtimeMessagesInfo = { exists: realtime.length > 0, rlsEnabled: realtime[0]?.rlsEnabled ?? false, grants: toRealtimeGrants(realtimeGrants) };
   findings.push(...checkRealtimeAuthorization(realtimeInfo));
 
-  const published = await managementApiQuery<PublishedTable[]>(ref, REALTIME_PUBLICATION_SQL, token, fetchImpl);
+  const published = await managementApiQuery<PublishedTable[]>(ref, REALTIME_PUBLICATION_SQL, token, fetchImpl, limits);
   findings.push(...checkRealtimePublicationRls(published));
 
-  const defaultAclGrants = await managementApiQuery<DefaultAclGrant[]>(ref, DEFAULT_ACL_SQL, token, fetchImpl);
+  const defaultAclGrants = await managementApiQuery<DefaultAclGrant[]>(ref, DEFAULT_ACL_SQL, token, fetchImpl, limits);
   findings.push(...checkDefaultPrivilegesToClientRoles(defaultAclGrants));
 
-  const columnGrants = await managementApiQuery<ColumnGrant[]>(ref, COLUMN_GRANTS_SQL, token, fetchImpl);
+  const columnGrants = await managementApiQuery<ColumnGrant[]>(ref, COLUMN_GRANTS_SQL, token, fetchImpl, limits);
   findings.push(...checkColumnGrantsToClientRoles(columnGrants, authorization.tables));
 
-  const cronSchemaExists = await managementApiQuery<{ exists: boolean }[]>(ref, CRON_SCHEMA_EXISTS_SQL, token, fetchImpl);
+  const cronSchemaExists = await managementApiQuery<{ exists: boolean }[]>(ref, CRON_SCHEMA_EXISTS_SQL, token, fetchImpl, limits);
   if (cronSchemaExists[0]?.exists) {
-    const cronJobs = await managementApiQuery<CronJob[]>(ref, CRON_JOBS_SQL, token, fetchImpl);
-    const definerFunctions = await managementApiQuery<{ name: string }[]>(ref, DEFINER_FUNCTION_NAMES_SQL, token, fetchImpl);
+    const cronJobs = await managementApiQuery<CronJob[]>(ref, CRON_JOBS_SQL, token, fetchImpl, limits);
+    const definerFunctions = await managementApiQuery<{ name: string }[]>(ref, DEFINER_FUNCTION_NAMES_SQL, token, fetchImpl, limits);
     findings.push(...checkCronJobs(cronJobs, definerFunctions.map((f) => f.name)));
   }
 
@@ -580,7 +582,7 @@ async function scanHosted(ref: string, token: string, fetchImpl: typeof fetch, m
   // The two drift reads are skipped entirely when there is no migration history to compare against —
   // no point spending two round trips on a client's project to feed a comparison with no expectation.
   // checkMigrationDrift is still called either way: it owns the SB-DRIFT-00 row in both cases.
-  const drift = migrations.length > 0 ? await queryDriftCatalog((sql) => managementApiQuery(ref, sql, token, fetchImpl), driftSchemas) : undefined;
+  const drift = migrations.length > 0 ? await queryDriftCatalog((sql) => managementApiQuery(ref, sql, token, fetchImpl, limits), driftSchemas) : undefined;
   findings.push(...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope));
   findings.push(...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope));
 
@@ -843,7 +845,7 @@ export async function runSupabaseScan(opts: SupabaseScanOptions): Promise<Findin
     if (!opts.projectRef) throw new Error("runSupabaseScan requires projectRef unless local is set");
     const token = opts.managementApiToken ?? process.env.SUPABASE_ACCESS_TOKEN;
     if (!token) throw new Error("Supabase Management API token required (SUPABASE_ACCESS_TOKEN env var or managementApiToken option)");
-    findings = await scanHosted(opts.projectRef, token, opts.fetchImpl ?? fetch, migrations, driftReason, driftSchemas);
+    findings = await scanHosted(opts.projectRef, token, opts.fetchImpl ?? fetch, migrations, driftReason, driftSchemas, opts.managementApiLimits);
   }
 
   if (opts.functionsDir) {

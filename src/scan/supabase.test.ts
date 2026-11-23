@@ -791,6 +791,82 @@ describe("runSupabaseScan", () => {
     expect(html).toContain(esc("HTTP 502, content type text/html, 26 bytes"));
   });
 
+  // GitLab #1989, fix round 2 (321-R1-1): a hosted catalog read that hits the deadline or size cap used
+  // to be absorbed by the catch-alls around the authorization and drift reads, which then reported a
+  // generic failure. The limit is now named in the row each of them already emits. A read with no
+  // coverage row of its own still ends the run with the named error (pinned below).
+  describe("hosted mode — a Management API read that hits its limit is named in the row that read feeds (GitLab #1989)", () => {
+    const CAP = { timeoutMs: 10_000, maxBytes: 1024 };
+    const DEADLINE = { timeoutMs: 500, maxBytes: 1024 * 1024 };
+    type Target = "none" | "authz" | "drift-tables" | "drift-columns" | "tables";
+    let migrationsDir: string;
+    beforeEach(() => {
+      migrationsDir = mkdtempSync(join(tmpdir(), "harvey-hosted-limit-"));
+      writeFileSync(join(migrationsDir, "20260101000000_init.sql"), "create table public.t (id int);\n");
+    });
+    afterEach(() => rmSync(migrationsDir, { recursive: true, force: true }));
+
+    function limitFetch(target: Target, mode: "cap" | "deadline"): typeof fetch {
+      const bad = () => (mode === "cap" ? new Response("[" + "0,".repeat(4096) + "0]", { status: 201 }) : new Promise<Response>(() => undefined));
+      return (async (url: string, init?: RequestInit) => {
+        const q = String(init?.body ?? "");
+        if (init?.method === "POST") {
+          if (target === "authz" && q.includes("harvey-effective-authorization-v1")) return bad();
+          if (q.includes("has_schema_privilege(current_user")) return new Response(JSON.stringify([{ schema: "public", catalogAccessible: true }]), { status: 201 });
+          if (target === "drift-tables" && q.includes("extensionOwned")) return bad();
+          if (target === "drift-columns" && q.includes("attnotnull as")) return bad();
+          if (target === "tables" && q.includes("pg_tables")) return bad();
+          if (q.includes("nspname = 'cron'")) return new Response('[{"exists":false}]', { status: 201 });
+          return new Response("[]", { status: 201 });
+        }
+        if (url.endsWith("/advisors/security")) return new Response('{"lints":[]}');
+        if (url.endsWith("/postgrest")) return new Response('{"db_schema":"public"}');
+        return new Response("{}");
+      }) as unknown as typeof fetch;
+    }
+    const scan = (target: Target, mode: "cap" | "deadline") =>
+      runSupabaseScan({ projectRef: "abc", managementApiToken: "t", fetchImpl: limitFetch(target, mode), migrationsDir, managementApiLimits: mode === "cap" ? CAP : DEADLINE });
+
+    it("names the size cap in SB-AUTHZ-00 when the authorization read passes it", async () => {
+      const row = (await scan("authz", "cap")).find((f) => f.id === "SB-AUTHZ-00")!;
+      expect(row.evidence).toContain("cut off");
+      expect(row.evidence).toContain("1024-byte size cap");
+    });
+
+    it("names the deadline in SB-AUTHZ-00 when the authorization read never answers", async () => {
+      const row = (await scan("authz", "deadline")).find((f) => f.id === "SB-AUTHZ-00")!;
+      expect(row.evidence).toContain("the 0.5 s deadline passed");
+    });
+
+    it("keeps the catalog-visibility text for an authorization read that fails for another reason", async () => {
+      const row = (await scan("none", "cap")).find((f) => f.id === "SB-AUTHZ-00")!;
+      expect(row.evidence).toContain("failed or returned incomplete");
+    });
+
+    it("names the size cap in SB-DRIFT-00 when a schema's table catalog read passes it", async () => {
+      const row = (await scan("drift-tables", "cap")).find((f) => f.id === "SB-DRIFT-00")!;
+      expect(row.evidence).toContain("1024-byte size cap");
+    });
+
+    it("names the size cap in SB-DRIFT-COLUMNS-00 when the column read passes it", async () => {
+      const row = (await scan("drift-columns", "cap")).find((f) => f.id === "SB-DRIFT-COLUMNS-00")!;
+      expect(row.evidence).toContain("1024-byte size cap");
+    });
+
+    // A pin, not a regression test: it passes before and after. A hosted read with no coverage row of
+    // its own ends the run with the named error, which is what the MR description states.
+    it("pin: ends the run naming the limit when the tables read hits the cap", async () => {
+      await expect(scan("tables", "cap")).rejects.toThrow(/size cap/);
+    });
+  });
+
+  // GitLab #1989, fix round 2 (321-R1-2): res.json() decoded a leading BOM away; the bounded read must too.
+  it("reads a BOM-prefixed PGRST106 reply as res.json() did", async () => {
+    const body = "\uFEFF" + JSON.stringify({ code: "PGRST106", hint: "Only the following schemas are exposed: public, graphql_public" });
+    const fetchImpl = vi.fn(async () => new Response(body, { status: 406 })) as unknown as typeof fetch;
+    expect(await probeExposedSchemas("http://127.0.0.1:54321/rest/v1", fetchImpl)).toEqual({ schemas: ["public", "graphql_public"] });
+  });
+
   // GitLab #1989 — a target controls how long it takes to answer and how much it sends. Each case
   // starts a real local HTTP server and goes through the shipping entry point, runSupabaseScan, with
   // the real fetch. The clocks start at the server's first sign of life (the request arriving, or the

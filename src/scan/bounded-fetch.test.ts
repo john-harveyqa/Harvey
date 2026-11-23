@@ -60,6 +60,12 @@ describe("boundedFetch", () => {
     await expect(boundedFetch(fetchImpl, "http://x", {}, limits)).resolves.toMatchObject({ ok: true, status: 201, contentType: "text/plain", text: "hello" });
   });
 
+  it("drops a leading UTF-8 BOM, as res.text() does", async () => {
+    const fetchImpl = (async () => new Response("\uFEFF{\"a\":1}")) as unknown as typeof fetch;
+    const res = await boundedFetch(fetchImpl, "http://x", {}, limits);
+    expect(JSON.parse(res.text)).toEqual({ a: 1 });
+  });
+
   it("throws a deadline ProbeLimitError even when the injected fetch ignores the signal", async () => {
     const fetchImpl = (() => new Promise(() => undefined)) as unknown as typeof fetch;
     const err = await boundedFetch(fetchImpl, "http://x", {}, limits).catch((e: unknown) => e);

@@ -1,5 +1,6 @@
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
+import { ProbeLimitError } from "./bounded-fetch.js";
 
 const COMMANDS = ["SELECT", "INSERT", "UPDATE", "DELETE"] as const;
 const identity = (value: string) => encodeURIComponent(value).replaceAll("-", "%2D");
@@ -212,13 +213,19 @@ export async function loadEffectiveAuthorization(query: (sql: string) => Promise
       fix: "Resolve conditional policy and definer review rows against actual application callers.",
     }));
     return { findings, tables: assessed.map((entry) => entry.table) };
-  } catch {
+  } catch (e) {
+    // GitLab #1989: a deadline or size-cap hit on the bounded read is named; other failures keep the catalog-visibility text.
+    const limit = e instanceof ProbeLimitError;
     return { tables: [], findings: [mechanicalFinding({
       id: "SB-AUTHZ-00", title: "Effective database authorization was not assessed", severity: "Info", category: "Coverage",
       taxonomy: "Coverage — effective database authorization", location: "(database authorization)", precisionTier: "review",
-      evidence: "The read-only catalog query failed or returned incomplete role/grant/policy/owner metadata. Grants and RLS inventory do not establish exposure or isolation on this run.",
+      evidence: limit
+        ? `The read-only catalog query was cut off before it completed: ${(e as ProbeLimitError).message}. Grants and RLS inventory do not establish exposure or isolation on this run.`
+        : "The read-only catalog query failed or returned incomplete role/grant/policy/owner metadata. Grants and RLS inventory do not establish exposure or isolation on this run.",
       impact: "Effective authorization remains an explicit review gap; missing metadata must not become an empty or safe authorization result.",
-      fix: "Re-run with catalog visibility for the authorized database and review schema/table/column privileges, effective roles, RLS and definer owners together.",
+      fix: limit
+        ? "Re-run with a larger deadline or size cap, or a smaller authorized scope, and review schema/table/column privileges, effective roles, RLS and definer owners together."
+        : "Re-run with catalog visibility for the authorized database and review schema/table/column privileges, effective roles, RLS and definer owners together.",
     })] };
   }
 }
