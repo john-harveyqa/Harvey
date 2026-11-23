@@ -612,12 +612,25 @@ const STARTS_A_SERVER = /\bcreateServer\s*\(|\.listen\s*\(/;
 // call such as `api.get("/v1/docs", { params })` or `client.post("/v1/export", body)` passes an object or a
 // value, not a function, and is not a route. No unbounded run precedes a literal, so the match is linear in the
 // text: the round-1 `\b[\w$]*` prefix backtracked quadratically on a long `a$a$...` run.
-const MOUNTS_A_ROUTE = /(?:app|router|server)\s*\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(|\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(\s*["'`]\/[^"'`\s]*["'`](?:\s*,\s*[\w$.]+){0,4}\s*,\s*(?:async\s+)?(?:function\b|\([^()]*\)\s*(?::[^=()]*)?=>|[\w$]+\s*=>)/i;
-// A serverless handler (287-R1-2): an exported `handler` whose first parameter is the platform's event or
-// request (`export const handler = async (event) => ...`, `exports.handler = function (event, context)`).
-// A yargs command module also exports `handler`, taking `argv`; it is a CLI command, not a request entry,
-// and a file that exports `command` is never read as serverless.
-const SERVERLESS_HANDLER = /(?:\bexport\s+(?:async\s+)?function\s+handler\s*\(|\bexport\s+(?:const|let|var)\s+handler\b[^=\n]{0,200}=\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?\(|\b(?:module\s*\.\s*)?exports\s*\.\s*handler\s*=\s*(?:async\s+)?(?:function\s*[\w$]*\s*)?\()\s*(?:event|evt|req|request)\b/;
+// GitLab #2099: a function literal whose first parameter is `err` or `error` is a Node-style client callback
+// (`api.get("/v1/docs", (err, data) => ...)`), not a route handler, so it does not count.
+const MOUNTS_A_ROUTE = /(?:app|router|server)\s*\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(|\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(\s*["'`]\/[^"'`\s]*["'`](?:\s*,\s*[\w$.]+){0,4}\s*,\s*(?:async\s+)?(?:function\s*[\w$]*\s*\((?!\s*(?:err|error)\b)|\((?!\s*(?:err|error)\b)[^()]*\)\s*(?::[^=()]*)?=>|(?!(?:err|error)\b)[\w$]+\s*=>)/i;
+// GitLab #2099 (from !287 287-R2-2): a router is told from an HTTP client by what the file creates, not by how
+// its handler is spelled. In a file that creates a router or an app (`express.Router()`, `Router()`, `new Hono()`,
+// `new Koa()`, `express()`, `Fastify()`) or is a Fastify plugin (a `fastify` parameter, `fastify.register(...)`),
+// a method call with a path literal and any argument after it registers a route: a named handler
+// (`docsPreview.get("/docs/:slug", requireAuth, serveDoc)`) or a route-options object
+// (`fastify.get("/docs/:slug", { schema }, serveDoc)`). An HTTP client file creates none of these. Linear: no
+// nested quantifiers, and no unbounded run precedes a literal.
+const CREATES_A_ROUTER = /\bRouter\s*\(|\bnew\s+(?:Hono|Koa|Elysia)\s*\(|\bexpress\s*\(\s*\)|\bFastify\s*\(|\(\s*fastify\s*[:,)]|\bfastify\s*\.\s*register\s*\(/;
+const PATH_ROUTE_CALL = /\.\s*(?:get|post|put|patch|delete|options|head|all|use|route)\s*\(\s*["'`]\/[^"'`\s]*["'`]\s*,/i;
+// A serverless handler (287-R1-2, GitLab #2099): an exported `handler` that is a function of any parameter shape
+// (`async (event) => ...`, `async ({ pathParameters }) => ...`, `(e) => ...`, `function (event, context)`) or a
+// call that wraps one (`export const handler = middy(base)`). A yargs command module also exports `handler`,
+// taking `argv`; it is a CLI command, not a request entry, so a first parameter named `argv` does not count, and
+// a file that exports `command` is never read as serverless.
+const HANDLER_VALUE = String.raw`(?:(?:async\s+)?(?:function\s*[\w$]*\s*)?\(\s*(?!argv\b)|(?:async\s+)?(?!argv\b)[\w$]+\s*=>|(?!(?:async|function)\b)[\w$][\w$.]*\s*\()`;
+const SERVERLESS_HANDLER = new RegExp(String.raw`\bexport\s+(?:async\s+)?function\s+handler\s*\(\s*(?!argv\b)|\bexport\s+(?:const|let|var)\s+handler\b[^=\n]{0,200}=\s*${HANDLER_VALUE}|\b(?:module\s*\.\s*)?exports\s*\.\s*handler\s*=\s*${HANDLER_VALUE}`);
 const YARGS_COMMAND_MODULE = /\b(?:(?:module\s*\.\s*)?exports\s*\.\s*command\s*=|export\s+(?:const|let|var)\s+command\b)/;
 const BUILD_CONFIG_FILE = /(^|\/)[^/]+\.config\.[cm]?[jt]s$/;
 // Test-runner setup and support files (287-R1-2): test code that the runner loads, never a shipping root.
@@ -641,8 +654,9 @@ const NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX =
   " Reported at Low (GitLab #1715, GitLab #1844): this file is test, seed or dev-tooling code that does not ship in the " +
   "deployed application. The scan found no server start, no route registration and no serverless handler export that it " +
   "recognises in this file, and no shipping module of the scan imports it, so it reads the path as reaching the sink from " +
-  "whoever runs the tool, not from a request. The recognisers are narrow: a route registered with a named-function handler " +
-  "or a route-options object, or a wrapped or destructured serverless handler, is not recognised. The import graph follows " +
+  "whoever runs the tool, not from a request. The recognisers are narrow: a route registered with a named handler on a " +
+  "router or app this file does not create itself (one passed in as a parameter) is not recognised, and a `handler` export " +
+  "whose first parameter is `argv` is read as a command-line command. The import graph follows " +
   "`import` statements only: a `require` call, a dynamic `import()`, a re-export (`export ... from`) or a loader alias the " +
   "scan could not resolve is not seen. If this file takes requests in a shape the scan does not recognise, or a shipping " +
   "module loads it in a way the graph does not follow, treat it at the rule's own severity.";
@@ -650,7 +664,7 @@ const NON_SHIPPING_PATH_TRAVERSAL_GRAPH_SUFFIX =
 /** A file that takes requests by code: under a code-mounted handler tree, registering a route, or exporting a serverless handler. */
 function isCodeMountedEntry(path: string, text: string | undefined): boolean {
   if (isTestPath(path)) return false;
-  return CODE_HANDLER_TREE.test(path) || (text !== undefined && (MOUNTS_A_ROUTE.test(text) || (SERVERLESS_HANDLER.test(text) && !YARGS_COMMAND_MODULE.test(text))));
+  return CODE_HANDLER_TREE.test(path) || (text !== undefined && (MOUNTS_A_ROUTE.test(text) || (CREATES_A_ROUTER.test(text) && PATH_ROUTE_CALL.test(text)) || (SERVERLESS_HANDLER.test(text) && !YARGS_COMMAND_MODULE.test(text))));
 }
 
 /**
