@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readNamesSafe } from "../fs-walk.js";
+import { collectPathAliases } from "../detectors/app-router.js";
 import { conservationLedger } from "../conservation-ledger.js";
 import type { Finding } from "../findings.js";
 import {
@@ -2987,7 +2988,7 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
       return JSON.stringify({ results: [{ check_id: "tmp.harvey-open-redirect", path: join(dir, "use.ts"), start: { line: 2, col: 9 }, end: { line: 2, col: 30 } }] });
     };
     const output = { results: [row(dir, "use.ts", 1), row(dir, "use.ts", 2), { check_id: "src.scan.rules.semgrep.harvey-other", path: join(dir, "use.ts"), start: { line: 1, col: 9 } }] };
-    const pass = runCrossFilePathBuilderPass(dir, output);
+    const pass = runCrossFilePathBuilderPass(dir, output, []);
     const [rule] = (parseYaml(config) as { rules: { id: string; "pattern-sanitizers": unknown[] }[] }).rules;
     expect(rule?.id).toBe("harvey-open-redirect");
     expect(JSON.stringify(rule?.["pattern-sanitizers"])).toContain('"path.to.a(...)"');
@@ -3002,8 +3003,8 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
 
   it("does not run semgrep when the scan reported no open redirect, or none in a file naming a same-origin builder", () => tree({ "paths.ts": BUILDERS, "use.ts": USE, "other.ts": 'import { path } from "./paths";\nexport const go = (v: string) => path.to.b(v);\n' }, (dir) => {
     semgrepMock.handler = () => { throw new Error("semgrep must not run"); };
-    expect(runCrossFilePathBuilderPass(dir, { results: [] })).toEqual({ results: [], scanned: [] });
-    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "other.ts", 2)] })).toEqual({ results: [], scanned: [] });
+    expect(runCrossFilePathBuilderPass(dir, { results: [] }, [])).toEqual({ results: [], scanned: [] });
+    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "other.ts", 2)] }, [])).toEqual({ results: [], scanned: [] });
   }));
 
   it("leaves a builder whose name holds `$` unread, since the generated pattern would read it as a metavariable", () => tree({
@@ -3011,15 +3012,15 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
     "use.ts": 'import { $path } from "./paths";\nexport const go = (v: string) => $path.to.a(v);\n',
   }, (dir) => {
     semgrepMock.handler = () => { throw new Error("semgrep must not run"); };
-    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] })).toEqual({ results: [], scanned: [] });
+    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] }, [])).toEqual({ results: [], scanned: [] });
   }));
 
   it("clears nothing when the re-run fails or errors on the file, so the rows stay reported", () => tree({ "paths.ts": BUILDERS, "use.ts": USE }, (dir) => {
     semgrepMock.handler = () => undefined;
     semgrepMock.outputs.length = 0;
-    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] }).cleared).toEqual([]);
+    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] }, []).cleared).toEqual([]);
     semgrepMock.handler = () => JSON.stringify({ results: [], errors: [{ path: join(dir, "use.ts"), message: "parse" }] });
-    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] }).cleared).toEqual([]);
+    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] }, []).cleared).toEqual([]);
   }));
 
   it("runs files apart when a chain is a same-origin builder in one and something else in the other", () => tree({
@@ -3032,7 +3033,7 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
       runs.push({ files: args.filter((arg) => arg.endsWith(".ts")), config: readFileSync(args[args.indexOf("--config") + 1]!, "utf8") });
       return JSON.stringify({ results: [] });
     };
-    const pass = runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2), row(dir, "local.ts", 2)] });
+    const pass = runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2), row(dir, "local.ts", 2)] }, []);
     // local.ts rebinds `path`, so none of its chains is a sanitizer and it is not re-run at all.
     expect(runs.map((run) => run.files.map((file) => relative(dir, file)))).toEqual([["use.ts"]]);
     expect(pass.cleared?.map((r) => relative(dir, r.path))).toEqual(["use.ts"]);
@@ -3050,7 +3051,7 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
       runs.push(args.filter((arg) => arg.endsWith(".ts")).map((file) => relative(dir, file)));
       return JSON.stringify({ results: [] });
     };
-    runCrossFilePathBuilderPass(dir, { results: [row(dir, "erp/routes/a.ts", 2), row(dir, "erp/routes/b.ts", 2), row(dir, "mes/routes/c.ts", 2)] });
+    runCrossFilePathBuilderPass(dir, { results: [row(dir, "erp/routes/a.ts", 2), row(dir, "erp/routes/b.ts", 2), row(dir, "mes/routes/c.ts", 2)] }, []);
     expect(runs).toEqual([["erp/routes/a.ts", "erp/routes/b.ts"], ["mes/routes/c.ts"]]);
   }));
 
@@ -3067,7 +3068,7 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
       runs.push(args.filter((arg) => arg.endsWith(".ts")).map((file) => relative(dir, file)));
       return JSON.stringify({ results: [] });
     };
-    const pass = runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2), row(dir, "other.ts", 2)] });
+    const pass = runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2), row(dir, "other.ts", 2)] }, []);
     expect(runs).toEqual([["use.ts"]]);
     expect(pass.cleared?.map((r) => relative(dir, r.path))).toEqual(["use.ts"]);
   }));
@@ -3089,7 +3090,7 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
       }, (dir) => {
         semgrepMock.handler = () => { throw new Error("semgrep must not run: every builder returns its argument"); };
         const started = performance.now();
-        expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] })).toEqual({ results: [], scanned: [] });
+        expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "use.ts", 2)] }, [])).toEqual({ results: [], scanned: [] });
         ms = performance.now() - started;
       });
       return ms;
@@ -3100,13 +3101,16 @@ describe("runCrossFilePathBuilderPass (#1746)", () => {
     expect(manyLarge <= 4 * many + 250, shown).toBe(true);
   });
 
-  it("leaves an import unresolved when a file it could name was skipped for its size", () => tree({
+  // GitLab #2086: the alias is placed by the tsconfig's `paths`, at the skipped file, so the twin under lib/ is not read.
+  it("leaves an import unresolved when the file it names was skipped for its size", () => tree({
+    "apps/erp/tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "~/*": ["./app/*"] } } }),
     "apps/erp/app/utils/path.ts": `${BUILDERS}// ${"x".repeat(1_000_001)}\n`,
     "apps/erp/app/lib/utils/path.ts": BUILDERS,
     "apps/erp/app/routes/use.ts": 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.a(v);\n',
   }, (dir) => {
+    const ALIASES = collectPathAliases([{ path: "apps/erp/tsconfig.json", text: readFileSync(join(dir, "apps/erp/tsconfig.json"), "utf8") }]);
     semgrepMock.handler = () => { throw new Error("semgrep must not run"); };
-    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "apps/erp/app/routes/use.ts", 2)] })).toEqual({ results: [], scanned: [] });
+    expect(runCrossFilePathBuilderPass(dir, { results: [row(dir, "apps/erp/app/routes/use.ts", 2)] }, ALIASES)).toEqual({ results: [], scanned: [] });
   }));
 });
 

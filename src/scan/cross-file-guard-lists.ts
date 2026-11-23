@@ -16,6 +16,7 @@
 // is not followed (the rule's own in-file "passed to a function" arm has no cross-file twin here).
 
 import ts from "typescript";
+import { collectPathAliases, resolveImport, type PathAlias } from "../detectors/app-router.js";
 import { parseFresh } from "../detectors/common.js";
 
 export interface GuardListSource {
@@ -55,11 +56,10 @@ function specifierNames(specifier: string, importer: string, exporter: string): 
     const resolved = stripExtension(normalizeSegments(`${dirnameOf(importer)}/${specifier}`));
     return resolved === target || `${resolved}/index` === target;
   }
-  // An alias (`@/lib/types`, `~/lib/types`, a baseUrl-relative path) is not resolvable without the
-  // project's tsconfig, so it counts when its tail names the exporter's path. For the guard-list reader a
-  // bare package name that happens to end the same way is a precision cost only: the rule still has to fire
-  // on the scratch copy. For the builder reader a wrong match clears a finding, so it narrows this match
-  // (PathBuilderResolver.reachable, GitLab #1891).
+  // An alias (`@/lib/types`, `~/lib/types`, a baseUrl-relative path) counts when its tail names the
+  // exporter's path. For the guard-list reader a bare package name that happens to end the same way is a
+  // precision cost only: the rule still has to fire on the scratch copy. The builder reader, where a wrong
+  // match clears a finding, does not use this match at all (PathBuilderResolver.place, GitLab #2086).
   const tail = stripExtension(normalizeSegments(specifier.replace(/^[@~]\//, "")));
   return tail !== "" && (target === tail || target.endsWith(`/${tail}`) || `${tail}/index` === target || target.endsWith(`/${tail}/index`));
 }
@@ -299,11 +299,6 @@ function boundNames(node: ts.Node): Set<string> {
   return names;
 }
 
-// GitLab #1891: for the builder reader a wrong module match CLEARS a finding, so the shared tail match is
-// narrowed here. Only a relative specifier and a `~/` or `@/` alias are resolved; a bare name (`utils/path`,
-// `@scope/pkg`) may be a package outside the scan and is not read.
-const BUILDER_ALIAS = /^[@~]\//;
-
 /** Whether a relative specifier climbs above the scan root, where the module it names is outside the scan. */
 function climbsAboveRoot(importer: string, specifier: string): boolean {
   let depth = 0;
@@ -315,19 +310,6 @@ function climbsAboveRoot(importer: string, specifier: string): boolean {
   return false;
 }
 
-/**
- * Whether `importer` can sit in the project whose alias maps onto `exporter`. The alias names a directory R
- * (the exporter's path with the alias's tail removed: `apps/erp/app` for `~/utils/path`); an importer outside
- * R's parent (`apps/erp`) is in another project, whose own aliased module is not in the scan.
- */
-function aliasReaches(importer: string, specifier: string, exporter: string): boolean {
-  const tail = stripExtension(normalizeSegments(specifier.replace(BUILDER_ALIAS, "")));
-  const target = stripExtension(exporter);
-  const base = [tail, `${tail}/index`].map((name) => target === name ? "" : target.endsWith(`/${name}`) ? target.slice(0, -name.length - 1) : undefined).find((root) => root !== undefined);
-  if (base === undefined) return false;
-  const project = dirnameOf(base);
-  return project === "" || importer.startsWith(`${project}/`);
-}
 
 /** A function-local binding a builder's returns may read: every value written to it, and whether `+=` appends. */
 interface LocalBinding { values: ts.Expression[]; appended: boolean }
@@ -398,7 +380,7 @@ class PathBuilderResolver {
   private readonly modules = new Map<string, ModuleIndex | undefined>();
   private readonly memo = new Map<string, Resolution>();
   private readonly active = new Set<string>();
-  private readonly exporterMemo = new Map<string, ModuleIndex[]>();
+  private readonly placeMemo = new Map<string, string | undefined>();
   private readonly mutationMemo = new Map<string, boolean>();
   private tokenIndex?: Map<string, string[]>;
   private readonly activeLocals = new Set<LocalBinding>();
@@ -406,7 +388,17 @@ class PathBuilderResolver {
   /** Set when the current query ran out of prefix steps (PREFIX_STEP_BUDGET). */
   exhausted = false;
 
-  constructor(private readonly files: ReadonlyMap<string, string>, private readonly skipped: readonly string[] = []) {}
+  private readonly skipped: ReadonlySet<string>;
+  private readonly paths: Set<string>;
+  private readonly aliases: PathAlias[];
+
+  constructor(private readonly files: ReadonlyMap<string, string>, skipped: readonly string[], aliases: readonly PathAlias[]) {
+    this.skipped = new Set(skipped);
+    this.paths = new Set([...files.keys(), ...skipped]);
+    // Next.js's built-in `@/` (collectPathAliases adds it when no configuration declares a path alias) is a
+    // guess; a module this reader reads must be one the target's own configuration names.
+    this.aliases = aliases.filter((alias) => !alias.fallback);
+  }
 
   /** Start a top-level chain query with a fresh step budget. */
   startQuery(): void {
@@ -422,34 +414,34 @@ class PathBuilderResolver {
     return this.modules.get(path);
   }
 
-  /** The modules of the scan an import specifier can name, that export `name` directly. */
-  private exporters(importer: string, specifier: string, name: string): ModuleIndex[] {
-    // Only a relative specifier depends on where the importer sits; an alias or package name is shared.
-    const key = `${specifier.startsWith(".") ? importer : ""}\0${specifier}\0${name}`;
-    const known = this.exporterMemo.get(key);
-    if (known) return known;
-    const out: ModuleIndex[] = [];
-    this.exporterMemo.set(key, out);
-    const declares = new RegExp(`\\bexport\\s+(?:async\\s+)?(?:const|function)\\s+${escapeRegExp(name)}\\b`);
-    for (const [path, text] of this.files) {
-      if (path === importer || !specifierNames(specifier, importer, path) || !declares.test(text)) continue;
-      const index = this.module(path);
-      if (index?.exported.has(name)) out.push(index);
-    }
-    return out;
+  /**
+   * GitLab #2086: the file of the scan an import specifier names, placed by the resolver the rest of the scanner
+   * shares (relative paths, the tsconfig/jsconfig `paths` and `baseUrl` of the importer's own project, workspace
+   * packages). Undefined when it places none: a package outside the scan, an alias no configuration declares, a
+   * relative path above the scan root. The file may be one skipped for its size.
+   */
+  private place(importer: string, specifier: string): string | undefined {
+    const key = `${importer}\0${specifier}`;
+    if (this.placeMemo.has(key)) return this.placeMemo.get(key);
+    // The shared resolver tries another project's alias as a last resort (#1461); here that is the #1891 failure
+    // itself (another app's same-name builder), so only the aliases declared for the importer's own project count.
+    const own = this.aliases.filter((alias) => alias.scope === "" || importer.startsWith(`${alias.scope}/`));
+    const placed = specifier.startsWith(".") && climbsAboveRoot(importer, specifier) ? undefined : resolveImport(importer, specifier, this.paths, own);
+    this.placeMemo.set(key, placed);
+    return placed;
   }
 
   /**
-   * GitLab #1891: the exporters, or none (unresolved) when the module the specifier names may be one the scan
-   * did not read: a bare name, a relative path above the scan root, a file of the scan skipped for its size
-   * that the specifier could name, or an export another file writes through.
+   * GitLab #1891: the module the specifier names when it exports `name` directly, or none (unresolved) when that
+   * module may be one the scan did not read (#2086: one the shared resolver does not place, or a file skipped for
+   * its size), or when another file writes through the export.
    */
   private reachable(importer: string, specifier: string, name: string): ModuleIndex[] {
-    const relative = specifier.startsWith(".");
-    if (relative ? climbsAboveRoot(importer, specifier) : !BUILDER_ALIAS.test(specifier)) return [];
-    if (this.skipped.some((path) => specifierNames(specifier, importer, path))) return [];
-    const out = this.exporters(importer, specifier, name);
-    return out.some((target) => this.mutatedElsewhere(target.path, name)) ? [] : out;
+    const target = this.place(importer, specifier);
+    if (target === undefined || this.skipped.has(target)) return [];
+    const index = this.module(target);
+    if (!index?.exported.has(name)) return [];
+    return this.mutatedElsewhere(target, name) ? [] : [index];
   }
 
   /** Whether a file other than `exporter` imports `name` from it and writes through it. */
@@ -461,13 +453,18 @@ class PathBuilderResolver {
     // through it (a namespace write `ns.name.a = v` spells it too). Round 2 tested `text.includes(name)` on every
     // file for every name, names x repository bytes; round 3 looks the name up in an identifier index built once.
     // The parsed imports below decide, as before.
+    // A write through an import the resolver does not place may be a write through this export, so it counts.
+    const mayName = (path: string, specifier: string): boolean => {
+      const placed = this.place(path, specifier);
+      return placed === undefined || placed === exporter;
+    };
     let verdict = false;
     for (const path of this.filesNaming(name)) {
       if (path === exporter) continue;
       const index = this.module(path);
       if (!index || index.mutated.size === 0) continue;
-      const named = [...index.imports].some(([local, imported]) => imported.name === name && index.mutated.has(local) && specifierNames(imported.specifier, path, exporter));
-      if (named || [...index.namespaces].some(([local, specifier]) => index.mutated.has(local) && specifierNames(specifier, path, exporter))) {
+      const named = [...index.imports].some(([local, imported]) => imported.name === name && index.mutated.has(local) && mayName(path, imported.specifier));
+      if (named || [...index.namespaces].some(([local, specifier]) => index.mutated.has(local) && mayName(path, specifier))) {
         verdict = true;
         break;
       }
@@ -491,13 +488,9 @@ class PathBuilderResolver {
     return this.tokenIndex.get(name) ?? [];
   }
 
-  /** The verdict through an import: every module it can name, with an alias also needing one in the importer's project. */
+  /** The verdict through an import: the module it names, when the scan read it. */
   private imported(mod: ModuleIndex, specifier: string, name: string, members: readonly string[], call: boolean, depth: number): Resolution {
-    const targets = this.reachable(mod.path, specifier, name);
-    const verdicts = targets.map((target) => this.chain(target, name, members, call, depth + 1));
-    const present = targets.filter((_, index) => verdicts[index] !== "absent");
-    if (!specifier.startsWith(".") && present.length > 0 && !present.some((target) => aliasReaches(mod.path, specifier, target.path))) return undefined;
-    return this.candidates(verdicts);
+    return this.candidates(this.reachable(mod.path, specifier, name).map((target) => this.chain(target, name, members, call, depth + 1)));
   }
 
   /** The head class of `root.members...`, called when `call`, as module `mod` sees it. Undefined when unresolved. */
@@ -680,8 +673,14 @@ class PathBuilderResolver {
  * one of them is unresolved. A chain whose reading runs out of its step budget (PREFIX_STEP_BUDGET) is
  * unresolved too, and `onExhausted` is told which.
  */
-export function crossFilePathBuilders(files: readonly GuardListSource[], importers: readonly string[], skipped: readonly string[] = [], onExhausted?: (importer: string, chain: string) => void): Map<string, Map<string, boolean>> {
-  const resolver = new PathBuilderResolver(new Map(files.map((file) => [file.path, file.text])), skipped);
+export function crossFilePathBuilders(
+  files: readonly GuardListSource[],
+  importers: readonly string[],
+  skipped: readonly string[] = [],
+  onExhausted?: (importer: string, chain: string) => void,
+  aliases: readonly PathAlias[] = collectPathAliases([...files]),
+): Map<string, Map<string, boolean>> {
+  const resolver = new PathBuilderResolver(new Map(files.map((file) => [file.path, file.text])), skipped, aliases);
   const out = new Map<string, Map<string, boolean>>();
   for (const importer of importers) {
     const text = files.find((file) => file.path === importer)?.text;

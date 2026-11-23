@@ -200,7 +200,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       const pathBuilderPasses = new Map<string, ReturnType<typeof runCrossFilePathBuilderPass>>();
       const pathBuilderPass = (output: typeof semgrep.result): ReturnType<typeof runCrossFilePathBuilderPass> => {
         const key = JSON.stringify((output.results ?? []).map((result) => [result.check_id, result.path, result.start?.line, result.start?.col]).sort());
-        if (!pathBuilderPasses.has(key)) pathBuilderPasses.set(key, runCrossFilePathBuilderPass(scanDir, output));
+        if (!pathBuilderPasses.has(key)) pathBuilderPasses.set(key, runCrossFilePathBuilderPass(scanDir, output, context.pathAliases));
         return pathBuilderPasses.get(key)!;
       };
       // GitLab #1844: a path-traversal row in a test- or tooling-named file keeps its severity when a shipping

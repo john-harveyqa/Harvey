@@ -180,27 +180,23 @@ describe("crossFilePathBuilders (GitLab #1746)", () => {
     expect(verdict("export const path = { to: { a: (t: string) => t } };", use, "call:methodPath", [method])).toBe(false);
   });
 
-  it("requires every file an alias names to agree, and never reads a chain the file rebinds", () => {
+  // GitLab #2086: an alias is placed by the shared resolver from the importer's own tsconfig, so the module it
+  // names is one file, and same-named files of other projects (carbon's four apps each export a `path`) do not
+  // take part.
+  it("reads the one module the importer's own alias names, and never reads a chain the file rebinds", () => {
+    const tsconfig = { path: "tsconfig.json", text: JSON.stringify({ compilerOptions: { paths: { "~/*": ["./app/*"] } } }) };
     const erp = "export const path = { to: { a: (id: string) => `/x/${id}` } };";
     const use = 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.a(v);\n';
-    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { a: (t: string) => t } };" }])).toBe(false);
-    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { a: (id: string) => `/y/${id}` } };" }])).toBe(true);
-    // A module of the alias that does not export the name, or whose object lacks the key, is not a candidate
-    // (carbon: apps/mes/app/utils/path.ts has no `stockTransfer`); one whose object could hold it is.
-    expect(verdict(erp, use, "call:path.to.a", [{ path: "academy/app/utils/path.ts", text: "export const other = 1;\n" }])).toBe(true);
-    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { b: (t: string) => t } };" }])).toBe(true);
-    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: 'const k = "a";\nexport const path = { to: { [k]: (t: string) => t } };' }])).toBe(false);
-    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "const more = {};\nexport const path = { to: { ...more } };" }])).toBe(false);
-    expect(verdict("export const path = { to: {} };", use, "call:path.to.a")).toBe(false);
-    // A module whose member is a string is not the one a call reaches (carbon: mes `issue: `${x}/issue``),
-    // nor the one a deeper key reaches (mes `onboarding: `${ERP_URL}/onboarding`` against erp `onboarding.company`).
-    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { a: `/m/a` } };" }])).toBe(true);
+    expect(verdict(erp, use, "call:path.to.a", [tsconfig, { path: "mes/app/utils/path.ts", text: "export const path = { to: { a: (t: string) => t } };" }])).toBe(true);
+    expect(verdict(erp, use, "call:path.to.a", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { a: (id: string) => `/y/${id}` } };" }])).toBe(false);
+    expect(verdict("export const path = { to: {} };", use, "call:path.to.a", [tsconfig])).toBe(false);
+    expect(verdict("export const path = { to: { a: `/m/a` } };", use, "call:path.to.a", [tsconfig])).toBe(false);
     const nested = 'const o = "/onboarding";\nexport const path = { to: { onboarding: { company: `${o}/company` } } };';
     const useNested = 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.onboarding.company + v;\n';
-    expect(verdict(nested, useNested, "value:path.to.onboarding.company", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { onboarding: `${base}/onboarding` } };" }])).toBe(true);
-    // ...unless the deeper key is a string method, which a string does have.
+    expect(verdict(nested, useNested, "value:path.to.onboarding.company", [tsconfig])).toBe(true);
     const useLength = 'import { path } from "~/utils/path";\nexport const go = (v: string) => path.to.onboarding.length + v;\n';
-    expect(verdict('export const path = { to: { onboarding: { length: "/x" } } };', useLength, "value:path.to.onboarding.length", [{ path: "mes/app/utils/path.ts", text: "export const path = { to: { onboarding: `${base}/onboarding` } };" }])).toBe(false);
+    expect(verdict('export const path = { to: { onboarding: { length: "/x" } } };', useLength, "value:path.to.onboarding.length", [tsconfig])).toBe(true);
+    expect(verdict('export const path = { to: { onboarding: "/x" } };', useLength, "value:path.to.onboarding.length", [tsconfig])).toBe(false);
     const rebound = 'import { path } from "../utils/path";\nexport function go(v: string) { const path = { to: { a: (t: string) => t } }; return path.to.a(v); }\n';
     expect(verdict(erp, rebound, "call:path.to.a")).toBe(false);
   });
@@ -212,27 +208,52 @@ describe("crossFilePathBuilders (GitLab #1746)", () => {
       crossFilePathBuilders(files, [importer], skipped).get(importer)?.get(chain);
     const use = (specifier: string): string => `import { path } from "${specifier}";\nexport const go = (v: string) => path.to.a(v);\n`;
 
+    const config = (path: string, compilerOptions: Record<string, unknown>): GuardListSource => ({ path, text: JSON.stringify({ compilerOptions }) });
+
     it("does not read a bare module name whose tail matches a file of the scan", () => {
       const files = [{ path: "vendor/redirect-links.ts", text: ERP }, { path: "app/go.ts", text: use("redirect-links") }];
       expect(at(files, "app/go.ts")).toBe(false);
       expect(at([files[0]!, { path: "app/go.ts", text: use("@acme/redirect-links") }], "app/go.ts")).toBe(false);
-      // The same module named through a `~/` alias or a relative path is read.
-      expect(at([files[0]!, { path: "app/go.ts", text: use("~/vendor/redirect-links") }], "app/go.ts")).toBe(true);
+      // The same module named through an alias the project declares, or a relative path, is read.
+      expect(at([files[0]!, config("tsconfig.json", { paths: { "~/*": ["./*"] } }), { path: "app/go.ts", text: use("~/vendor/redirect-links") }], "app/go.ts")).toBe(true);
       expect(at([files[0]!, { path: "app/go.ts", text: use("../vendor/redirect-links") }], "app/go.ts")).toBe(true);
     });
 
-    it("does not read an alias whose only matching module sits in another project", () => {
-      const erp = { path: "apps/erp/app/utils/path.ts", text: ERP };
-      expect(at([erp, { path: "apps/academy/app/routes/go.ts", text: use("~/utils/path") }], "apps/academy/app/routes/go.ts")).toBe(false);
-      expect(at([erp, { path: "apps/erp/app/routes/go.ts", text: use("~/utils/path") }], "apps/erp/app/routes/go.ts")).toBe(true);
-      // An importer at its project's root, beside the aliased directory (`@/` onto `src/`), is in that project.
-      expect(at([{ path: "src/lib/path.ts", text: ERP }, { path: "middleware.ts", text: use("@/lib/path") }], "middleware.ts")).toBe(true);
+    // GitLab #2086's acceptance: a `baseUrl` path and a `paths` alias other than `~/` or `@/` are read.
+    it("reads a builder imported through a tsconfig baseUrl path or a `#`, `$` or `@app/` alias, and not through an alias no configuration declares", () => {
+      const builders = { path: "web/app/utils/path.ts", text: ERP };
+      const importer = "web/app/routes/go.ts";
+      expect(at([builders, config("web/tsconfig.json", { baseUrl: "app" }), { path: importer, text: use("utils/path") }], importer)).toBe(true);
+      for (const [key, specifier] of [["#utils/*", "#utils/path"], ["$lib/*", "$lib/path"], ["@app/*", "@app/path"]] as const) {
+        expect(at([builders, config("web/tsconfig.json", { paths: { [key]: ["./app/utils/*"] } }), { path: importer, text: use(specifier) }], importer), specifier).toBe(true);
+        expect(at([builders, { path: importer, text: use(specifier) }], importer), `${specifier} undeclared`).toBe(false);
+      }
+      // Next.js's built-in `@/` guess is not read: only an alias the project declares is.
+      expect(at([{ path: "lib/path.ts", text: ERP }, { path: "middleware.ts", text: use("@/lib/path") }], "middleware.ts")).toBe(false);
+      expect(at([{ path: "src/lib/path.ts", text: ERP }, config("tsconfig.json", { paths: { "@/*": ["./src/*"] } }), { path: "middleware.ts", text: use("@/lib/path") }], "middleware.ts")).toBe(true);
     });
 
-    it("does not read an import that could name a file skipped for its size", () => {
-      const files = [{ path: "apps/erp/app/utils/path.ts", text: ERP }, { path: "apps/erp/app/routes/go.ts", text: use("~/utils/path") }];
-      expect(at(files, "apps/erp/app/routes/go.ts", "call:path.to.a", ["apps/mes/app/utils/path.ts"])).toBe(false);
-      expect(at(files, "apps/erp/app/routes/go.ts", "call:path.to.a", ["apps/erp/app/utils/other.ts"])).toBe(true);
+    it("does not read an alias whose module in the importer's project is missing or re-exports the builder (GitLab #2094's shapes)", () => {
+      const erp = { path: "apps/erp/app/utils/path.ts", text: ERP };
+      const appsTsconfigs = ["erp", "academy"].map((app) => config(`apps/${app}/tsconfig.json`, { paths: { "~/*": ["./app/*"] } }));
+      expect(at([erp, ...appsTsconfigs, { path: "apps/academy/app/routes/go.ts", text: use("~/utils/path") }], "apps/academy/app/routes/go.ts")).toBe(false);
+      expect(at([erp, ...appsTsconfigs, { path: "apps/erp/app/routes/go.ts", text: use("~/utils/path") }], "apps/erp/app/routes/go.ts")).toBe(true);
+      // An alias mapped to the app root itself (`@/*` to `./*`): a sibling app's builder is not web's module.
+      const rootMapped = ["web", "admin"].map((app) => config(`apps/${app}/tsconfig.json`, { paths: { "@/*": ["./*"] } }));
+      const admin = { path: "apps/admin/lib/path.ts", text: ERP };
+      const web = { path: "apps/web/app/go/route.ts", text: use("@/lib/path") };
+      expect(at([admin, ...rootMapped, web], web.path)).toBe(false);
+      // web's own module re-exports a builder that returns its argument.
+      const barrel = [{ path: "apps/web/lib/path.ts", text: 'export { path } from "./path-impl";\n' }, { path: "apps/web/lib/path-impl.ts", text: "export const path = { to: { a: (t: string) => t } };\n" }];
+      expect(at([admin, ...rootMapped, ...barrel, web], web.path)).toBe(false);
+      expect(at([{ path: "apps/web/lib/path.ts", text: ERP }, admin, ...rootMapped, web], web.path)).toBe(true);
+    });
+
+    it("does not read an import whose file was skipped for its size", () => {
+      const tsconfig = config("apps/erp/tsconfig.json", { paths: { "~/*": ["./app/*"] } });
+      const files = [tsconfig, { path: "apps/erp/app/lib/utils/path.ts", text: ERP }, { path: "apps/erp/app/routes/go.ts", text: use("~/utils/path") }];
+      expect(at(files, "apps/erp/app/routes/go.ts", "call:path.to.a", ["apps/erp/app/utils/path.ts"])).toBe(false);
+      expect(at([...files, { path: "apps/erp/app/utils/path.ts", text: ERP }], "apps/erp/app/routes/go.ts", "call:path.to.a", ["apps/erp/app/utils/other.ts"])).toBe(true);
     });
 
     it("does not read a relative import that climbs above the scan root", () => {
@@ -260,6 +281,14 @@ describe("crossFilePathBuilders (GitLab #1746)", () => {
       // A third file that only reads the builder, or writes through an unrelated object, changes nothing.
       const reader = { path: "app/boot.ts", text: 'import { path } from "./utils/path";\nconst state = { last: "" };\nexport function boot(v: string) { state.last = path.to.a(v); }\n' };
       expect(at([builders, reader, { path: "app/routes/new.ts", text: use("../utils/path") }], "app/routes/new.ts")).toBe(true);
+      // GitLab #2086: a write through an alias the resolver places at the builder, or through an import it does not
+      // place at all, counts; one through an import it places at another file does not.
+      const aliased = { path: "app/boot.ts", text: 'import { path } from "#paths/path";\nexport function boot(t: string) { path.to.a = () => t; }\n' };
+      const tsconfig = config("tsconfig.json", { paths: { "#paths/*": ["./app/utils/*"] } });
+      expect(at([builders, tsconfig, aliased, { path: "app/routes/new.ts", text: use("../utils/path") }], "app/routes/new.ts")).toBe(false);
+      expect(at([builders, aliased, { path: "app/routes/new.ts", text: use("../utils/path") }], "app/routes/new.ts")).toBe(false);
+      const elsewhere = { path: "app/boot.ts", text: 'import { path } from "./other/path";\nexport function boot(t: string) { path.to.a = () => t; }\n' };
+      expect(at([builders, { path: "app/other/path.ts", text: ERP }, elsewhere, { path: "app/routes/new.ts", text: use("../utils/path") }], "app/routes/new.ts")).toBe(true);
     });
   });
 
