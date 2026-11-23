@@ -27,6 +27,7 @@ import { join } from "node:path";
 import { readNamesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
+import type { AdmittedFiles } from "./mechanical-context.js";
 import { CI_PIPELINE_CATEGORY } from "./semgrep.js";
 
 const WORKFLOW_FILE = /\.ya?ml$/i;
@@ -38,17 +39,36 @@ const ANY_PERMISSIONS = /^\s*permissions:/;
 // fragment or a stray, and has no token to scope.
 const JOBS_KEY = /^jobs:/m;
 
-function workflowFiles(dir: string): string[] {
-  const wf = join(dir, ".github", "workflows");
+const WORKFLOW_PATH = /^\.github\/workflows\/([^/]+)$/;
+
+// GitLab #2116: in a mechanical scan the workflows come from the scan context's admitted files, so a
+// workflow whose name the target-path identity contract refuses (and M1-PATH-00 discloses as not
+// assessed) is never opened. A directory is listed only for a direct caller with no scan context.
+function workflowFiles(target: string | AdmittedFiles): string[] {
+  if (typeof target !== "string") {
+    return target.paths
+      .filter((path) => target.admittedFileSize(path) !== undefined)
+      .flatMap((path) => WORKFLOW_PATH.exec(path)?.[1] ?? [])
+      .filter((f) => WORKFLOW_FILE.test(f))
+      .sort();
+  }
+  const wf = join(target, ".github", "workflows");
   if (!existsSync(wf)) return [];
   return readNamesSafe(wf).filter((f) => WORKFLOW_FILE.test(f)).sort();
 }
 
-export function checkWorkflowPermissions(dir: string): Finding[] {
+function readWorkflow(target: string | AdmittedFiles, rel: string): string {
+  if (typeof target === "string") return readFileSync(join(target, rel), "utf8");
+  const text = target.readAdmittedText(rel);
+  if (text === undefined) throw new Error(`${rel}: admitted workflow file could not be read`);
+  return text;
+}
+
+export function checkWorkflowPermissions(target: string | AdmittedFiles): Finding[] {
   const findings: Finding[] = [];
-  for (const name of workflowFiles(dir)) {
+  for (const name of workflowFiles(target)) {
     const rel = `.github/workflows/${name}`;
-    const lines = readFileSync(join(dir, ".github", "workflows", name), "utf8").split("\n");
+    const lines = readWorkflow(target, rel).split("\n");
     const raw = lines.join("\n");
     if (!JOBS_KEY.test(raw)) continue;
 

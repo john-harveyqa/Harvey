@@ -148,6 +148,13 @@ function migrationOrder(path: string): number {
   return root < 0 ? Number.MAX_SAFE_INTEGER : root;
 }
 
+/**
+ * The context's admitted files, for a configuration producer that selects its own surface from them
+ * instead of listing a directory (GitLab #2116): a file the context declined is in neither `paths`
+ * nor readable through `readAdmittedText`, so the producer cannot open it.
+ */
+export type AdmittedFiles = Pick<MechanicalScanContext, "paths" | "readAdmittedText" | "admittedFileSize">;
+
 export class MechanicalScanContext {
   readonly identity: MechanicalContextIdentity;
   readonly sourceFiles: readonly SourceInput[];
@@ -457,6 +464,14 @@ export class MechanicalScanContext {
     } catch {
       return undefined;
     }
+  }
+
+  /** Size in bytes of an admitted regular file; undefined for a directory, a path the context did not admit, or a failed stat. */
+  admittedFileSize(path: string): number | undefined {
+    this.#assertLive();
+    if (!this.#admittedPaths.has(path)) return undefined;
+    const stat = statSafe(join(this.#root, path));
+    return stat?.isFile() ? stat.size : undefined;
   }
 
   recordToolResult(name: string, value: unknown): void {
