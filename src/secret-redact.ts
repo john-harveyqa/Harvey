@@ -477,7 +477,8 @@ function coverOccurrences(text: string, secret: string, covered: Uint8Array, kee
 // at 2^24 entries, so past COVER_BUDGET characters of distinct secrets (about 16,000 header-log values) no automaton is
 // built and the whole text is hidden: failing closed hides more, never less. A caller that redacts many strings with the
 // same secrets (redactJsonStrings over a raw Lighthouse result) reuses the last automaton built.
-const COVER_BUDGET = 1 << 18;
+// 2^18, written out: the environment census models no operator in a module constant.
+const COVER_BUDGET = 262_144;
 const FEW_SECRETS = 8;
 interface CoverAutomaton {
   edges: Map<number, number>;
