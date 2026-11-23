@@ -478,6 +478,7 @@ function coverOccurrences(text: string, secret: string, covered: Uint8Array, kee
 // built and the whole text is hidden: failing closed hides more, never less. A caller that redacts many strings with the
 // same secrets (redactJsonStrings over a raw Lighthouse result) reuses the last automaton built.
 const COVER_BUDGET = 1 << 18;
+const FEW_SECRETS = 8;
 interface CoverAutomaton {
   edges: Map<number, number>;
   fail: Int32Array;
@@ -487,6 +488,13 @@ let lastAutomaton: { key: string; automaton: CoverAutomaton | undefined } | unde
 
 function coverAll(text: string, secrets: readonly string[]): Uint8Array | undefined {
   if (secrets.reduce((sum, secret) => sum + secret.length, 0) > COVER_BUDGET) return text.length > 0 ? new Uint8Array(text.length).fill(1) : undefined;
+  // A few secrets are searched one at a time (each search is linear), which spares building an automaton for every
+  // string of a raw Lighthouse result and for one long configured value (283-S4-2's run against a quarter of itself).
+  if (secrets.length <= FEW_SECRETS) {
+    let covered: Uint8Array | undefined;
+    for (const secret of secrets) if (text.includes(secret)) coverOccurrences(text, secret, (covered ??= new Uint8Array(text.length)));
+    return covered;
+  }
   const key = secrets.join("\u0000");
   if (lastAutomaton?.key !== key) lastAutomaton = { key, automaton: buildCoverAutomaton(secrets) };
   const { edges, fail, best } = lastAutomaton.automaton!;

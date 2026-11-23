@@ -1098,7 +1098,8 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
       let text = "";
       for (let i = 1 + r(40); i > 0; i--) text += alphabet[r(alphabet.length)];
       const secrets: string[] = [];
-      for (let j = r(6); j > 0; j--) {
+      // Half the cases hold more than FEW_SECRETS (8) secrets, so they go through the automaton, not one search each.
+      for (let j = r(6) + (k % 2 === 0 ? 0 : 12); j > 0; j--) {
         if (r(3) === 0) {
           let secret = "";
           for (let i = 1 + r(5); i > 0; i--) secret += alphabet[r(alphabet.length)];
