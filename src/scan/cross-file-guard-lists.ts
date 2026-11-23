@@ -134,14 +134,11 @@ export function crossFileMutatedGuardLists(files: readonly GuardListSource[]): M
 // only when EVERY return has such a head.
 // Not read, so the redirect stays reported: a computed key (`path.to[k]`), an object holding a spread, a
 // getter, a re-export through a barrel file or `export { NAME }`, a default export, `require`, a builder
-// module outside the scan or over the size cap (GitLab #1891: a bare module name, a relative path above
-// the scan root, an import that could name a file skipped for size, and an alias none of whose files sits
-// in the importer's project), an import whose path alias names several files of the scan that disagree (a
-// file whose object lacks the key, or holds a non-callable literal there, is not a candidate: carbon's four
-// apps each export a `path`), a builder or head object some file writes through (GitLab #1891), a chain
-// whose reading runs out of PREFIX_STEP_BUDGET (MR !287, 287-S1-1), and a head that is not literal
-// (`${target}/x`, `/${id}`). Still read although they should not be (GitLab #2094): another app's builder
-// when the alias maps to the app root (`@/*` to `./*`), and when the importer's own module re-exports.
+// module outside the scan or over the size cap (GitLab #1891: a relative path above the scan root, an
+// import that places a file skipped for size; GitLab #2086: an import the shared resolver does not place,
+// with the importer's own project's aliases and no `@/` guess), a builder or head object some file writes
+// through (GitLab #1891), a chain whose reading runs out of PREFIX_STEP_BUDGET (MR !287, 287-S1-1), and a
+// head that is not literal (`${target}/x`, `/${id}`).
 
 /** How a builder's output begins: a path-absolute reference, or a query or fragment of the current page. */
 type HeadClass = "path" | "local";
