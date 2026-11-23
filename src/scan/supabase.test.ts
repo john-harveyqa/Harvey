@@ -1,3 +1,4 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -788,6 +789,168 @@ describe("runSupabaseScan", () => {
     expect(renderFidelityBreaches(doc, html)).toEqual([]);
     expect(html).toContain(esc("its REST probe could not read a schema allow-list (http://127.0.0.1:54321/rest/v1 answered with a response body that is not valid JSON"));
     expect(html).toContain(esc("HTTP 502, content type text/html, 26 bytes"));
+  });
+
+  // GitLab #1989, fix round 2 (321-R1-1): a hosted catalog read that hits the deadline or size cap used
+  // to be absorbed by the catch-alls around the authorization and drift reads, which then reported a
+  // generic failure. The limit is now named in the row each of them already emits. A read with no
+  // coverage row of its own still ends the run with the named error (pinned below).
+  describe("hosted mode — a Management API read that hits its limit is named in the row that read feeds (GitLab #1989)", () => {
+    const CAP = { timeoutMs: 10_000, maxBytes: 1024 };
+    const DEADLINE = { timeoutMs: 500, maxBytes: 1024 * 1024 };
+    type Target = "none" | "authz" | "drift-tables" | "drift-columns" | "tables";
+    let migrationsDir: string;
+    beforeEach(() => {
+      migrationsDir = mkdtempSync(join(tmpdir(), "harvey-hosted-limit-"));
+      writeFileSync(join(migrationsDir, "20260101000000_init.sql"), "create table public.t (id int);\n");
+    });
+    afterEach(() => rmSync(migrationsDir, { recursive: true, force: true }));
+
+    function limitFetch(target: Target, mode: "cap" | "deadline"): typeof fetch {
+      const bad = () => (mode === "cap" ? new Response("[" + "0,".repeat(4096) + "0]", { status: 201 }) : new Promise<Response>(() => undefined));
+      return (async (url: string, init?: RequestInit) => {
+        const q = String(init?.body ?? "");
+        if (init?.method === "POST") {
+          if (target === "authz" && q.includes("harvey-effective-authorization-v1")) return bad();
+          if (q.includes("has_schema_privilege(current_user")) return new Response(JSON.stringify([{ schema: "public", catalogAccessible: true }]), { status: 201 });
+          if (target === "drift-tables" && q.includes("extensionOwned")) return bad();
+          if (target === "drift-columns" && q.includes("attnotnull as")) return bad();
+          if (target === "tables" && q.includes("pg_tables")) return bad();
+          if (q.includes("nspname = 'cron'")) return new Response('[{"exists":false}]', { status: 201 });
+          return new Response("[]", { status: 201 });
+        }
+        if (url.endsWith("/advisors/security")) return new Response('{"lints":[]}');
+        if (url.endsWith("/postgrest")) return new Response('{"db_schema":"public"}');
+        return new Response("{}");
+      }) as unknown as typeof fetch;
+    }
+    const scan = (target: Target, mode: "cap" | "deadline") =>
+      runSupabaseScan({ projectRef: "abc", managementApiToken: "t", fetchImpl: limitFetch(target, mode), migrationsDir, managementApiLimits: mode === "cap" ? CAP : DEADLINE });
+
+    it("names the size cap in SB-AUTHZ-00 when the authorization read passes it", async () => {
+      const row = (await scan("authz", "cap")).find((f) => f.id === "SB-AUTHZ-00")!;
+      expect(row.evidence).toContain("cut off");
+      expect(row.evidence).toContain("1024-byte size cap");
+    });
+
+    it("names the deadline in SB-AUTHZ-00 when the authorization read never answers", async () => {
+      const row = (await scan("authz", "deadline")).find((f) => f.id === "SB-AUTHZ-00")!;
+      expect(row.evidence).toContain("the 0.5 s deadline passed");
+    });
+
+    it("keeps the catalog-visibility text for an authorization read that fails for another reason", async () => {
+      const row = (await scan("none", "cap")).find((f) => f.id === "SB-AUTHZ-00")!;
+      expect(row.evidence).toContain("failed or returned incomplete");
+    });
+
+    it("names the size cap in SB-DRIFT-00 when a schema's table catalog read passes it", async () => {
+      const row = (await scan("drift-tables", "cap")).find((f) => f.id === "SB-DRIFT-00")!;
+      expect(row.evidence).toContain("1024-byte size cap");
+    });
+
+    it("names the size cap in SB-DRIFT-COLUMNS-00 when the column read passes it", async () => {
+      const row = (await scan("drift-columns", "cap")).find((f) => f.id === "SB-DRIFT-COLUMNS-00")!;
+      expect(row.evidence).toContain("1024-byte size cap");
+    });
+
+    // A pin, not a regression test: it passes before and after. A hosted read with no coverage row of
+    // its own ends the run with the named error, which is what the MR description states.
+    it("pin: ends the run naming the limit when the tables read hits the cap", async () => {
+      await expect(scan("tables", "cap")).rejects.toThrow(/size cap/);
+    });
+  });
+
+  // GitLab #1989, fix round 2 (321-R1-2): res.json() decoded a leading BOM away; the bounded read must too.
+  it("reads a BOM-prefixed PGRST106 reply as res.json() did", async () => {
+    const body = "\uFEFF" + JSON.stringify({ code: "PGRST106", hint: "Only the following schemas are exposed: public, graphql_public" });
+    const fetchImpl = vi.fn(async () => new Response(body, { status: 406 })) as unknown as typeof fetch;
+    expect(await probeExposedSchemas("http://127.0.0.1:54321/rest/v1", fetchImpl)).toEqual({ schemas: ["public", "graphql_public"] });
+  });
+
+  // GitLab #1989 — a target controls how long it takes to answer and how much it sends. Each case
+  // starts a real local HTTP server and goes through the shipping entry point, runSupabaseScan, with
+  // the real fetch. The clocks start at the server's first sign of life (the request arriving, or the
+  // first body chunk written), not at spawn, so a slow start under load does not read as the limit.
+  describe("local mode — a target that never answers or never stops is disclosed, not waited on (GitLab #1989)", () => {
+    const LIMITS = { timeoutMs: 1500, maxBytes: 64 * 1024 };
+    const open: Server[] = [];
+    afterEach(async () => {
+      for (const s of open.splice(0)) { s.closeAllConnections(); await new Promise((r) => s.close(r)); }
+    });
+
+    async function serve(onRequest: (req: IncomingMessage, res: ServerResponse, mark: () => void) => void) {
+      let firstSign = 0;
+      const mark = () => { if (firstSign === 0) firstSign = Date.now(); };
+      const server = createServer((req, res) => onRequest(req, res, mark));
+      open.push(server);
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      return { url, sinceFirstSign: () => Date.now() - firstSign };
+    }
+
+    const neverAnswers = (_req: IncomingMessage, _res: ServerResponse, mark: () => void) => mark();
+    const streamsForever = (_req: IncomingMessage, res: ServerResponse, mark: () => void) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      const timer = setInterval(() => { mark(); res.write("x".repeat(16 * 1024)); }, 5);
+      res.on("close", () => clearInterval(timer));
+    };
+
+    it("returns SB-SCOPE-00 naming the deadline when the REST surface accepts the connection and never answers", async () => {
+      const target = await serve(neverAnswers);
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), restUrl: `${target.url}/rest/v1`, probeLimits: LIMITS });
+      const row = findings.find((f) => f.id === "SB-SCOPE-00")!;
+      expect(row.title).toContain("3 Supabase project-config checks");
+      expect(row.evidence).toContain("was not read to the end");
+      expect(row.evidence).toContain("the 1.5 s deadline passed");
+      expect(target.sinceFirstSign()).toBeLessThan(LIMITS.timeoutMs + 3000);
+    });
+
+    it("returns SB-SCOPE-00 naming the size cap when the REST surface streams without end", async () => {
+      const target = await serve(streamsForever);
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), restUrl: `${target.url}/rest/v1`, probeLimits: { timeoutMs: 10_000, maxBytes: LIMITS.maxBytes } });
+      const row = findings.find((f) => f.id === "SB-SCOPE-00")!;
+      expect(row.evidence).toContain("was not read to the end");
+      expect(row.evidence).toContain("size cap");
+      expect(row.evidence).toContain(String(LIMITS.maxBytes));
+      expect(target.sinceFirstSign()).toBeLessThan(5000);
+    });
+
+    it("carries the deadline reason to the rendered report", async () => {
+      const target = await serve(neverAnswers);
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), restUrl: `${target.url}/rest/v1`, probeLimits: LIMITS });
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc("was not read to the end: the 1.5 s deadline passed before the response was complete"));
+    });
+
+    it("returns SB-GOTRUE-00 naming the deadline when the auth server never answers, and renders it", async () => {
+      const target = await serve(neverAnswers);
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), gotrueProbe: { authUrl: `${target.url}/auth/v1`, anonKey: "anon" }, probeLimits: LIMITS });
+      const row = findings.find((f) => f.id === "SB-GOTRUE-00")!;
+      expect(row.category).toBe("Coverage");
+      expect(row.evidence).toContain("the 1.5 s deadline passed");
+      expect(row.evidence).toContain("did not run");
+      expect(target.sinceFirstSign()).toBeLessThan(LIMITS.timeoutMs + 3000);
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc("the 1.5 s deadline passed before the response was complete"));
+    });
+
+    it("returns SB-GOTRUE-00 naming the size cap when the auth server streams without end", async () => {
+      const target = await serve(streamsForever);
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), gotrueProbe: { authUrl: `${target.url}/auth/v1`, anonKey: "anon" }, probeLimits: { timeoutMs: 10_000, maxBytes: LIMITS.maxBytes } });
+      const row = findings.find((f) => f.id === "SB-GOTRUE-00")!;
+      expect(row.evidence).toContain("size cap");
+      expect(target.sinceFirstSign()).toBeLessThan(5000);
+    });
+
+    it("leaves no GoTrue gap row when the auth server answers normally", async () => {
+      const target = await serve((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ version: "v2.190.0", external: {} })); });
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), gotrueProbe: { authUrl: `${target.url}/auth/v1`, anonKey: "anon" }, probeLimits: LIMITS });
+      expect(findings.some((f) => f.id === "SB-GOTRUE-00")).toBe(false);
+    });
   });
 
   // #1264. A lint the parser could not split back into its 10 columns is missing from the advisor
