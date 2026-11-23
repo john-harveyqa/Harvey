@@ -704,4 +704,48 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(row(H(`const doc = "await prisma.user.deleteMany({}); fetch(x)";\n${GUARD}\nres.json({ doc });`))).toBeUndefined();
     expect(row(H(`const n = 1 /* db.delete(x); fetch(y) */;\n${GUARD}\nres.json({ n });`))).toBeUndefined();
   });
+
+  // MR !316 round 1, 316-R1-1 and 316-S1-2: a function value handed to a call is read, never assumed
+  // pure, and a name the handler binds is looked up before the file's top-level functions.
+  it("reports a handler-local write function passed by name to forEach, map or req.on", () => {
+    expect(row(H(`const del = () => db.user.delete({});\nconst { ids } = req.body;\nids.forEach(del);\n${GUARD}\nres.json({});`))?.evidence).toContain("`ids.forEach(…)` runs before it");
+    expect(row(H(`const del = (id) => db.user.delete({ where: { id } });\nreq.body.ids.map(del);\n${GUARD}\nres.json({});`))).toBeDefined();
+    expect(row(H(`const wipe = async () => { await db.user.deleteMany({}); };\nreq.on("end", wipe);\n${GUARD}\nres.json({});`))).toBeDefined();
+  });
+
+  it("reads a handler-local function that shadows a pure top-level function of the same name", () => {
+    const PURE_DEL = "function del(id) { return String(id); }\n";
+    expect(row(PURE_DEL + H(`const del = (id) => db.user.delete({ where: { id } });\ndel(1);\n${GUARD}\nres.json({});`))?.evidence).toContain("`del(…)` runs before it");
+    expect(row(PURE_DEL + H(`const del = (id) => db.user.delete({ where: { id } });\nreq.body.ids.forEach(del);\n${GUARD}\nres.json({});`))).toBeDefined();
+  });
+
+  it("reports a callback the scan cannot read: an imported function, a method reference, an imported mapper, a local arrow calling an import", () => {
+    expect(row(H(`req.body.ids.forEach(resetDatabase);\n${GUARD}\nres.json({});`))?.evidence).toContain("`req.body.ids.forEach(…)` runs before it");
+    expect(row(H(`[1].forEach(resetDatabase);\n${GUARD}\nres.json({});`))).toBeDefined();
+    expect(row(H(`req.body.ids.forEach(db.user.delete);\n${GUARD}\nres.json({});`))).toBeDefined();
+    expect(row(H(`const r = Array.from(req.body.ids, resetDatabase);\n${GUARD}\nres.json({ r });`))).toBeDefined();
+    expect(row(H(`const w = () => resetDatabase();\nreq.body.ids.forEach(w);\n${GUARD}\nres.json({});`))).toBeDefined();
+  });
+
+  it("clears a pure callback passed by name, top-level or handler-local", () => {
+    expect(row(`function fmt(id) { return String(id); }\n` + H(`req.body.ids.forEach(fmt);\n${GUARD}\nres.json({});`))).toBeUndefined();
+    expect(row(H(`const fmt = (id) => String(id);\nreq.body.ids.map(fmt);\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !316 round 1, 316-S1-1: the row names a computed callee without quoting its source.
+  it("names a computed callee without quoting source text into the evidence", () => {
+    for (const [code, secret] of [
+      [`await ky.create({prefixUrl:"https://u:hunter2@h"})("x");`, ["hunter2", "prefixUrl"]],
+      [`await db["sk_live_51HabcdefghijklmnopQRS"]("x");`, ["sk_live_"]],
+      [`await db["plainwordsecret"]("x");`, ["plainwordsecret"]],
+      [`await (await connect("postgres://u:hunter2@h"))("x");`, ["hunter2", "postgres"]],
+    ] as const) {
+      const f = row(H(`${code}\n${GUARD}\nres.json({});`));
+      expect(f, code).toBeDefined();
+      for (const s of secret) expect(f?.evidence, code).not.toContain(s);
+    }
+    expect(row(H(`await ky.create({prefixUrl:"https://u:hunter2@h"})("x");\n${GUARD}\nres.json({});`))?.evidence).toContain("but `ky.create(…)(…)` runs before it");
+    expect(row(H(`await db["plainwordsecret"]("x");\n${GUARD}\nres.json({});`))?.evidence).toContain("but `db[…](…)` runs before it");
+    expect(row(H(`await (await connect("postgres://u:hunter2@h"))("x");\n${GUARD}\nres.json({});`))?.evidence).toContain("but a computed call runs before it");
+  });
 });

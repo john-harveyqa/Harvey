@@ -428,8 +428,17 @@ const WRITE_METHOD = /^(?:insert|update|delete|upsert|rpc|remove|destroy|create|
 const PURE_BUILTIN = new Set(["JSON", "Math", "Number", "String", "Boolean", "Array", "Date", "URL", "URLSearchParams", "Headers", "Response", "NextResponse", "Error", "TypeError", "Map", "Set", "console", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent"]);
 const MAX_HELPER_DEPTH = 4;
 
-/** Names a call may be rooted at and still be shown free of side effects. */
-type PureRoots = ReadonlySet<string>;
+// What a call may be rooted at and still be shown free of side effects (`roots`: the request, the
+// response, and locals read off them), and every name the function being read binds (`locals`): a
+// local function maps to its declaration, any other binding to undefined. A local binding is looked
+// up before the file's top-level functions, so a local `del` that writes is never read as a pure
+// top-level `del` (MR !316, 316-R1-1).
+interface Scope {
+  roots: Set<string>;
+  locals: Map<string, ts.FunctionLikeDeclaration | undefined>;
+}
+
+const childScope = (scope: Scope): Scope => ({ roots: new Set(scope.roots), locals: new Map(scope.locals) });
 
 // What an expression's object chain starts from (`res.status(405).json` -> `res`).
 function chainBase(expr: ts.Expression): ts.Expression {
@@ -438,62 +447,105 @@ function chainBase(expr: ts.Expression): ts.Expression {
   return e;
 }
 
-function chainRoot(expr: ts.Expression): ts.Identifier | undefined {
-  const base = chainBase(expr);
-  return ts.isIdentifier(base) ? base : undefined;
-}
-
 // A literal holds no function of its own, so a method of it (`["GET"].includes(m)`, `"a".split(",")`)
 // does nothing but compute. An array counts only when its elements are literals too: `[db].forEach(f)`
 // hands `f` an imported client.
 const isLiteral = (e: ts.Expression): boolean =>
   ts.isStringLiteral(e) || ts.isNumericLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) || ts.isTemplateExpression(e) || (ts.isArrayLiteralExpression(e) && e.elements.every(isLiteral)) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword;
 
-function callLabel(callee: ts.Expression, sf: ts.SourceFile): string {
-  const root = chainRoot(callee);
-  const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : undefined;
-  if (root !== undefined && name !== undefined && root.text !== name) return `\`${root.text}.${name}(…)\``;
-  if (name !== undefined) return `\`${name}(…)\``;
-  return `\`${callee.getText(sf).slice(0, 40)}(…)\``;
+// The callee as the row names it: identifiers and property names only, with `(…)` for a call and
+// `[…]` for an element access in the chain (`req.body.ids.forEach(…)`, `res.status(…).json(…)`).
+// MR !316, 316-S1-1: no source text is ever quoted, so a callee the chain does not reach to an
+// identifier is "a computed call", whatever it holds.
+function callLabel(callee: ts.Expression): string {
+  const parts: string[] = [];
+  let e: ts.Expression = callee;
+  for (;;) {
+    if (ts.isPropertyAccessExpression(e)) {
+      parts.unshift(`.${e.name.text}`);
+      e = e.expression;
+    } else if (ts.isCallExpression(e)) {
+      parts.unshift("(…)");
+      e = e.expression;
+    } else if (ts.isElementAccessExpression(e)) {
+      parts.unshift("[…]");
+      e = e.expression;
+    } else if (ts.isNonNullExpression(e) || ts.isParenthesizedExpression(e)) {
+      e = e.expression;
+    } else break;
+  }
+  return ts.isIdentifier(e) ? `\`${e.text}${parts.join("")}(…)\`` : "a computed call";
 }
 
 // The first call in `node` (outside nested functions, which run only when called) that the scan has
 // not shown free of side effects, labelled for the row's evidence; undefined when there is none.
-function unprovenCall(file: GuardFile, node: ts.Node, roots: PureRoots, depth: number, seen: Set<ts.Node>): string | undefined {
+function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: number, seen: Set<ts.Node>): string | undefined {
   let found: string | undefined;
-  const isPureRoot = (expr: ts.Expression): boolean => pureBase(file, chainBase(expr), roots);
-  // A function's body runs when the call runs it: a helper this file defines, or a callback handed
-  // to a call (`req.body.ids.forEach((id) => …)`). `params` are its parameters the caller fills
-  // with pure roots.
-  const body = (fn: ts.FunctionLikeDeclaration, params: Set<string>): string | undefined => {
+  const isPureBase = (expr: ts.Expression): boolean => pureBase(file, chainBase(expr), scope);
+  // The function a name calls: the function being read binds it, or the file defines it at top level.
+  const resolve = (name: string): ts.FunctionLikeDeclaration | undefined => (scope.locals.has(name) ? scope.locals.get(name) : file.functions.get(name));
+  // A function's body runs when the call runs it. A function declared inside the one being read sees
+  // its scope (a closure); a top-level function sees only its own parameters. `pure` names the
+  // parameters the caller fills with pure values.
+  const body = (fn: ts.FunctionLikeDeclaration, pure: (p: ts.ParameterDeclaration, i: number) => boolean): string | undefined => {
     if (fn.body === undefined || depth >= MAX_HELPER_DEPTH || seen.has(fn)) return "unread";
+    const inner: Scope = [...file.functions.values()].includes(fn) ? { roots: new Set(), locals: new Map() } : childScope(scope);
+    fn.parameters.forEach((p, i) => {
+      const names = new Set<string>();
+      bindingNames(p.name, names);
+      for (const name of names) {
+        inner.locals.set(name, undefined);
+        if (pure(p, i)) inner.roots.add(name);
+        else inner.roots.delete(name);
+      }
+    });
     seen.add(fn);
-    const why = unprovenStatements(file, ts.isBlock(fn.body) ? fn.body.statements : [fn.body], params, depth + 1, seen);
+    const why = unprovenStatements(file, ts.isBlock(fn.body) ? fn.body.statements : [fn.body], inner, depth + 1, seen);
     seen.delete(fn);
     return why;
   };
-  const callbacks = (args: readonly ts.Expression[]): boolean =>
-    args.every((arg) => {
-      const fn = ts.isArrowFunction(arg) || ts.isFunctionExpression(arg) ? arg : ts.isIdentifier(arg) ? file.functions.get(arg.text) : undefined;
-      if (fn === undefined) return true;
-      const params = new Set<string>(fn === arg ? roots : []);
-      for (const p of fn.parameters) bindingNames(p.name, params);
-      return body(fn, params) === undefined;
-    });
+  // MR !316, 316-R1-1 and 316-S1-2: a value handed to a call may be a function the call runs, so it is
+  // accepted only when the scan can read it: an inline function, or a named function of this file or
+  // of the function being read, whose body checks clean; a value read off a pure root or a literal;
+  // a value that cannot be a function (arithmetic, a comparison, a negation); or an object, array or
+  // conditional built only from these. An imported function, a method reference (`db.user.delete`),
+  // an unknown local or another call's result is not, and the call stays unproven.
+  const safeArg = (arg: ts.Expression): boolean => {
+    const e = ts.isParenthesizedExpression(arg) || ts.isAsExpression(arg) || ts.isNonNullExpression(arg) || ts.isAwaitExpression(arg) ? arg.expression : arg;
+    if (e !== arg) return safeArg(e);
+    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return body(e, () => true) === undefined;
+    if (ts.isIdentifier(e)) {
+      const fn = resolve(e.text);
+      if (fn !== undefined) return body(fn, () => true) === undefined;
+      return isPureBase(e);
+    }
+    if (ts.isSpreadElement(e)) return safeArg(e.expression);
+    if (ts.isArrayLiteralExpression(e)) return e.elements.every((el) => ts.isOmittedExpression(el) || safeArg(el));
+    if (ts.isObjectLiteralExpression(e)) {
+      return e.properties.every((p) => {
+        if (ts.isPropertyAssignment(p)) return safeArg(p.initializer);
+        if (ts.isShorthandPropertyAssignment(p)) return safeArg(p.name);
+        if (ts.isSpreadAssignment(p)) return safeArg(p.expression);
+        if (ts.isMethodDeclaration(p)) return body(p, () => true) === undefined;
+        return false;
+      });
+    }
+    if (ts.isConditionalExpression(e)) return safeArg(e.whenTrue) && safeArg(e.whenFalse);
+    if (ts.isPrefixUnaryExpression(e) || ts.isTypeOfExpression(e) || ts.isVoidExpression(e)) return true;
+    if (ts.isBinaryExpression(e)) {
+      const op = e.operatorToken.kind;
+      return op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken ? safeArg(e.left) && safeArg(e.right) : op !== ts.SyntaxKind.CommaToken && op !== ts.SyntaxKind.EqualsToken;
+    }
+    return isPureBase(e);
+  };
   const check = (callee: ts.Expression, args: readonly ts.Expression[]): string | undefined => {
-    const label = callLabel(callee, file.sf);
-    if (ts.isPropertyAccessExpression(callee)) return !WRITE_METHOD.test(callee.name.text) && isPureRoot(callee) && callbacks(args) ? undefined : label;
+    const label = callLabel(callee);
+    if (ts.isPropertyAccessExpression(callee)) return !WRITE_METHOD.test(callee.name.text) && isPureBase(callee) && args.every(safeArg) ? undefined : label;
     if (!ts.isIdentifier(callee)) return label;
-    if (isPureRoot(callee) && !roots.has(callee.text)) return callbacks(args) ? undefined : label;
-    const fn = file.functions.get(callee.text);
-    if (fn === undefined) return label;
-    // A parameter of the helper is a pure root when the caller hands it a pure root.
-    const params = new Set<string>();
-    fn.parameters.forEach((p, i) => {
-      const arg = args[i];
-      if (ts.isIdentifier(p.name) && arg !== undefined && isPureRoot(arg)) params.add(p.name.text);
-    });
-    return body(fn, params) === undefined && callbacks(args) ? undefined : label;
+    const fn = resolve(callee.text);
+    if (fn === undefined) return !scope.locals.has(callee.text) && isPureBase(callee) && args.every(safeArg) ? undefined : label;
+    // A parameter of the function is a pure value when the caller hands it a pure value.
+    return body(fn, (p, i) => ts.isIdentifier(p.name) && args[i] !== undefined && isPureBase(args[i]!)) === undefined && args.every(safeArg) ? undefined : label;
   };
   const visit = (n: ts.Node) => {
     if (found !== undefined || ts.isFunctionLike(n)) return;
@@ -506,26 +558,44 @@ function unprovenCall(file: GuardFile, node: ts.Node, roots: PureRoots, depth: n
   return found;
 }
 
+// The functions a statement list declares, which are bound before any statement runs.
+function hoist(stmts: readonly ts.Node[], scope: Scope): void {
+  for (const stmt of stmts) if (ts.isFunctionDeclaration(stmt) && stmt.name) scope.locals.set(stmt.name.text, stmt);
+}
+
 // Statement by statement, so a local read off a pure root (`const { id } = req.query`, `const url =
 // new URL(req.url)`) or set to a literal becomes a pure root for the rest. A local bound to anything
-// else (an imported client, an object literal that may hold functions) does not.
-function unprovenStatements(file: GuardFile, stmts: readonly ts.Node[], roots: Set<string>, depth: number, seen: Set<ts.Node>): string | undefined {
+// else (an imported client, an object literal that may hold functions) does not; a local bound to an
+// arrow or function expression is read when it is called or handed to a call.
+function unprovenStatements(file: GuardFile, stmts: readonly ts.Node[], scope: Scope, depth: number, seen: Set<ts.Node>): string | undefined {
+  hoist(stmts, scope);
   for (const stmt of stmts) {
-    const why = unprovenCall(file, stmt, roots, depth, seen);
+    const why = unprovenCall(file, stmt, scope, depth, seen);
     if (why !== undefined) return why;
-    if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) {
-      if (d.initializer !== undefined && pureValue(file, d.initializer, roots)) bindingNames(d.name, roots);
-    }
+    if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) declare(file, d, scope);
   }
   return undefined;
 }
 
-function pureBase(file: GuardFile, base: ts.Expression, roots: PureRoots): boolean {
-  if (isLiteral(base)) return true;
-  return ts.isIdentifier(base) && (roots.has(base.text) || (PURE_BUILTIN.has(base.text) && !file.functions.has(base.text) && !file.imports.has(base.text)));
+function declare(file: GuardFile, d: ts.VariableDeclaration, scope: Scope): void {
+  const names = new Set<string>();
+  bindingNames(d.name, names);
+  const init = d.initializer === undefined ? undefined : unwrap(d.initializer);
+  const fn = init !== undefined && ts.isIdentifier(d.name) && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) ? init : undefined;
+  const pure = d.initializer !== undefined && fn === undefined && pureBase(file, chainBase(d.initializer), scope);
+  for (const name of names) {
+    scope.locals.set(name, fn);
+    if (pure) scope.roots.add(name);
+    else scope.roots.delete(name);
+  }
 }
 
-const pureValue = (file: GuardFile, init: ts.Expression, roots: PureRoots): boolean => pureBase(file, chainBase(init), roots);
+function pureBase(file: GuardFile, base: ts.Expression, scope: Scope): boolean {
+  if (isLiteral(base)) return true;
+  if (!ts.isIdentifier(base)) return false;
+  if (scope.roots.has(base.text)) return true;
+  return PURE_BUILTIN.has(base.text) && !scope.locals.has(base.text) && !file.functions.has(base.text) && !file.imports.has(base.text);
+}
 
 function bindingNames(name: ts.BindingName, into: Set<string>): void {
   if (ts.isIdentifier(name)) into.add(name.text);
@@ -587,10 +657,11 @@ function laterGuard(file: GuardFile, stmts: readonly ts.Statement[], request: st
 }
 
 // Scan a statement list in source order for the guard. `tail` is what follows the list in the
-// handler, which decides whether a swallowing catch is harmless. `roots` are the names a call may be
-// rooted at and still be shown free of side effects; it grows as pure locals are declared.
-function findGuard(file: GuardFile, stmts: readonly ts.Statement[], request: string | undefined, tailEmpty: boolean, roots: Set<string>): GuardSearch {
+// handler, which decides whether a swallowing catch is harmless. `scope` is the handler's: it grows
+// as locals are declared.
+function findGuard(file: GuardFile, stmts: readonly ts.Statement[], request: string | undefined, tailEmpty: boolean, scope: Scope): GuardSearch {
   let problem: string | undefined;
+  hoist(stmts, scope);
   for (let i = 0; i < stmts.length; i++) {
     const stmt = stmts[i]!;
     const candidate = statementGuard(stmt, stmts[i + 1]);
@@ -603,7 +674,7 @@ function findGuard(file: GuardFile, stmts: readonly ts.Statement[], request: str
       const catchBody = stmt.catchClause?.block;
       const after = stmts.slice(i + 1).length === 0 && tailEmpty;
       if (catchBody === undefined || leavesHandler(catchBody) || after) {
-        const inner = findGuard(file, stmt.tryBlock.statements, request, after, roots);
+        const inner = findGuard(file, stmt.tryBlock.statements, request, after, scope);
         if (inner.guarded) return inner;
         problem ??= inner.problem;
         if (inner.stopped) return { guarded: false, problem, stopped: true, unproven: inner.unproven && { call: inner.unproven.call, rest: [...inner.unproven.rest, ...stmts.slice(i + 1)] } };
@@ -611,7 +682,7 @@ function findGuard(file: GuardFile, stmts: readonly ts.Statement[], request: str
     }
     // A call that may write, or an early return that has already done async work, happens before any
     // later guard.
-    const unproven = unprovenStatements(file, [stmt], roots, 0, new Set());
+    const unproven = unprovenStatements(file, [stmt], scope, 0, new Set());
     if (unproven !== undefined) return { guarded: false, problem, stopped: true, unproven: { call: unproven, rest: stmts.slice(i + 1) } };
     if (hasReturn(stmt) && hasAwait(stmt)) return { guarded: false, problem, stopped: true };
   }
@@ -644,9 +715,14 @@ function serviceGuardGap(path: string, content: string, authModule: AuthModuleCh
     const [first, second] = h.fn.parameters;
     const request = first !== undefined && ts.isIdentifier(first.name) ? first.name.text : undefined;
     // Reading the request and answering the caller are not writes; nothing else starts out proven.
-    const roots = new Set<string>();
-    for (const p of [first, second]) if (p !== undefined && ts.isIdentifier(p.name) && !file.imports.has(p.name.text)) roots.add(p.name.text);
-    const result: GuardSearch = h.fn.body !== undefined && ts.isBlock(h.fn.body) ? findGuard(file, h.fn.body.statements, request, true, roots) : { guarded: false, stopped: false };
+    const scope: Scope = { roots: new Set(), locals: new Map() };
+    for (const p of h.fn.parameters) {
+      const names = new Set<string>();
+      bindingNames(p.name, names);
+      for (const name of names) scope.locals.set(name, undefined);
+    }
+    for (const p of [first, second]) if (p !== undefined && ts.isIdentifier(p.name)) scope.roots.add(p.name.text);
+    const result: GuardSearch = h.fn.body !== undefined && ts.isBlock(h.fn.body) ? findGuard(file, h.fn.body.statements, request, true, scope) : { guarded: false, stopped: false };
     if (result.guarded) continue;
     const who = handlers.length > 1 ? `${h.name} ` : "";
     if (result.problem !== undefined) return `${who}${result.problem}`;
