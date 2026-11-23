@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createBoundedLineRedactor, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -444,6 +444,48 @@ describe("credentialSecretsFromUrl", () => {
     const out = JSON.stringify(redactJsonStrings(lhr, secrets));
     expect(out).not.toContain("TOKSECRET");
     expect(out).toContain('"ms":5');
+  });
+});
+
+// GitLab #2127: an audited route's credentials, for the Lighthouse tier (redactConfiguredSecrets over the URL Chrome
+// reports) and the capacity reader (redactSecrets over a verdict subject). Made-up values. Hidden: a credential-shaped
+// segment after a reset, token, invite or verify step, a `user:password@` in the path, a credential-named parameter, a
+// credential-shaped value, and anything the shared patterns hide. Readable: an ordinary query and an ordinary path.
+describe("routeCredentialSecrets (GitLab #2127)", () => {
+  const forms = (route: string): string[] => {
+    const secrets = routeCredentialSecrets(route);
+    return [redactConfiguredSecrets(`http://localhost:3000${route}`, secrets), redactSecrets(`GET ${route} (measure)`, secrets)];
+  };
+
+  it.each([
+    ["/reset/MadeUpPathTok0012", "MadeUpPathTok0012"],
+    ["/verify-email/Zq9verifyTok42/done", "Zq9verifyTok42"],
+    ["/invitations/3f2a9b7c-1d4e-4f5a-9b8c-7d6e5f4a3b2c", "3f2a9b7c-1d4e-4f5a-9b8c-7d6e5f4a3b2c"],
+    ["/u:MadeUpUserPass11@x/orders", "MadeUpUserPass11"],
+    ["/u:ab9@x/orders", "u:ab9@"],
+    ["/hooks/sk_live_51HzQwErTyMadeUp0123456789", "51HzQwErTyMadeUp0123456789"],
+    ["/orders?page=2&token=Zq9t0kenVal", "Zq9t0kenVal"],
+    ["/orders?page=2&x-vercel-protection-bypass=TOKSECRETQ", "TOKSECRETQ"],
+    ["/orders?page=2&sig=ab12", "sig=ab12"],
+    ["/orders?page=2&ref=Zq9x7Kp2Lm4N", "Zq9x7Kp2Lm4N"],
+    ["/orders#access_token=MadeUpFragTok9", "MadeUpFragTok9"],
+  ])("hides the credential in route %s (GitLab #2127)", (route, secret) => {
+    for (const out of forms(route)) expect(out).not.toContain(secret);
+  });
+
+  it.each([
+    "/orders?page=2",
+    "/orders?sort=asc&q=shoes",
+    "/orders?q=running-shoes&from=2024-01-01",
+    "/orders?sort=CreatedAt&dir=desc",
+    "/orders/12345/items",
+    // An id is not a credential unless a reset, token, invite or verify step names it one.
+    "/orders/3f2a9b7c-1d4e-4f5a-9b8c-7d6e5f4a3b2c/items",
+    "/verify/email",
+    "/password-reset/start",
+  ])("keeps ordinary route %s readable (GitLab #2127)", (route) => {
+    expect(routeCredentialSecrets(route)).toEqual([]);
+    for (const out of forms(route)) expect(out).not.toContain("[REDACTED]");
   });
 });
 

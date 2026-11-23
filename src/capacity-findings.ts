@@ -25,7 +25,7 @@ import { CAPACITY_EVIDENCE_SCHEMA, capacityBudgetDirection, type CapacityNotAsse
 import { CapacityAdmissionError, CapacityContractError, admitCapacityContract, parseCapacityContract } from "./capacity-contract.js";
 import { MAX_PASS_AGE_MS, MAX_PASS_FUTURE_SKEW_MS, buildPassArtifact, passLabel, type PassArtifact, type RecordedPass } from "./audit-pass-artifact.js";
 import type { AbsorbedResult, Finding } from "./findings.js";
-import { credentialSecretsFromUrl, redactSecrets } from "./secret-redact.js";
+import { credentialSecretsFromUrl, redactSecrets, routeCredentialSecrets } from "./secret-redact.js";
 import { stripTerminalControls } from "./terminal-text.js";
 
 /** The name the M7 runner looks for in the M7 pass slot. */
@@ -292,13 +292,13 @@ const shown = (value: number): string => (Number.isInteger(value) ? String(value
 const clean = (value: string): string => stripTerminalControls(value).replace(/\s+/g, " ").trim();
 const padded = (index: number): string => String(index + 1).padStart(2, "0");
 
-// 294-S1-1: a route's query is the only place the contract lets a load request carry a credential
-// (`/orders?access_token=...`), and the route is in every verdict subject. Each credential a URL or
-// origin-relative path in the input carries (userinfo, query and fragment values) is collected by
-// value, the way lighthouse-scan collects a route's (GitLab #1470/#1571), and redactSecrets removes
-// those values and its own credential patterns from every text this file puts in a finding.
-const ROUTE_BASE = "http://capacity-route.invalid";
-
+// 294-S1-1: a route is in every verdict subject, and it can carry a credential (`/orders?access_token=...`). Each
+// credential a URL or route in the input carries is collected by value, the way lighthouse-scan collects a route's
+// (GitLab #1470/#1571, #2127), and redactSecrets removes those values and its own credential patterns from every text
+// this file puts in a finding. GitLab #2127: the path and query after any authority are read by routeCredentialSecrets,
+// which hides a token in the path (`/reset/<token>`, `/u:<password>@x/`) and keeps an ordinary query (`?page=2`)
+// readable. An absolute URL whose authority can hold a credential (an @, or a colon that is not a port) is also read
+// whole by credentialSecretsFromUrl, which follows a password past the authority.
 function urlSecrets(value: unknown): string[] {
   const found = new Set<string>();
   const pending: unknown[] = [value];
@@ -306,9 +306,10 @@ function urlSecrets(value: unknown): string[] {
     const next = pending.pop();
     if (typeof next === "string") {
       for (const token of next.split(/\s+/)) {
-        if (!/[?#@]/.test(token)) continue;
-        const url = token.startsWith("/") && !token.startsWith("//") ? `${ROUTE_BASE}${token}` : token;
-        for (const secret of credentialSecretsFromUrl(url)) found.add(secret);
+        const authority = /^(?:[a-z][a-z0-9+.-]*:)?\/\/([^/?#]*)|^[^/?#]*/i.exec(token)!;
+        if (authority[0].length === token.length && !token.includes("@")) continue;
+        if (/@|:(?!\d+$)/.test(authority[1] ?? "")) for (const secret of credentialSecretsFromUrl(token)) found.add(secret);
+        for (const secret of routeCredentialSecrets(token.slice(authority[0].length))) found.add(secret);
       }
     } else if (Array.isArray(next)) {
       for (const entry of next) pending.push(entry);

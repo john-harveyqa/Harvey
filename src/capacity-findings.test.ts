@@ -152,7 +152,8 @@ describe("the capacity evidence reader accepts one schema version and refuses th
     const SIGNATURE = "madeUpSignatureValue4242";
     const dir = copyOfAccepted((document) => ({ ...document, artifacts: [...(document.artifacts as unknown[]).slice(1), { name: `/orders?sig=${SIGNATURE}`, bytes: 1, sha256: "a".repeat(64) }] }));
     const reason = rejection(() => readCapacityEvidenceDirectory(dir));
-    expect(reason).toMatch(/^artifacts names .*\/orders\?\[REDACTED\]/);
+    // GitLab #2127: the credential is hidden by value; the parameter's name stays.
+    expect(reason).toMatch(/^artifacts names .*\/orders\?sig=\[REDACTED\]/);
     const pass = capacityPassFromEvidence(dir, "/audited", new Date());
     expect(pass.measured).toBe(false);
     expect(JSON.stringify(pass.artifact)).not.toContain(SIGNATURE);
@@ -164,6 +165,30 @@ describe("every verdict row and not-assessed record has exactly one place in the
     const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
     return { document, evidenceSha256, ...capacityEvidenceFindings(document, evidenceSha256) };
   };
+
+  // GitLab #2127: the route in a verdict subject reaches the title, location, evidence and scope rows. A credential in
+  // its path is hidden; an ordinary query stays readable, and a credential-named or credential-shaped parameter is
+  // hidden by value. Made-up values; each row fails with the route reading reverted to the URL reading.
+  it.each([
+    ["/reset/MadeUpPathTok0012", "/reset/[REDACTED]", "MadeUpPathTok0012"],
+    ["/invite/Zq9inviteCode77/accept", "/invite/[REDACTED]/accept", "Zq9inviteCode77"],
+    ["/u:MadeUpUserPass11@x/orders", "/[REDACTED]@x/orders", "MadeUpUserPass11"],
+    ["/orders?page=2", "/orders?page=2", undefined],
+    ["/orders?sort=asc&q=shoes", "/orders?sort=asc&q=shoes", undefined],
+    // redactSecrets' own credential-word rule takes the rest of the run after `token=`, so the ordinary pair goes first.
+    ["/orders?page=2&access_token=MadeUpTok123456", "/orders?page=2&access_token=[REDACTED]", "MadeUpTok123456"],
+    ["/orders?sig=ab12&page=2", "/orders?[REDACTED]&page=2", "sig=ab12"],
+    ["/orders?ref=Zq9x7Kp2Lm4N", "/orders?ref=[REDACTED]", "Zq9x7Kp2Lm4N"],
+  ])("shows route %s in every finding as %s (GitLab #2127)", (route, shown, secret) => {
+    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    const routed = { ...document, verdicts: document.verdicts.map((row) => ({ ...row, subject: row.subject.replace("GET /orders", `GET ${route}`) })) };
+    const { findings } = capacityEvidenceFindings(routed, evidenceSha256);
+    const text = JSON.stringify(findings);
+    expect(findings.find((finding) => finding.id === "M7CAP-01")!.title).toBe(`GET ${shown} (measure): database queries per request over the contract's budget`);
+    expect(text).toContain(`GET ${shown} (measure): p50 response time`);
+    if (secret !== undefined) expect(text).not.toContain(secret);
+    expect(text).not.toContain("GET /orders[REDACTED]");
+  });
 
   it("raises the over-budget row with the contract's own number and where the contract states it", () => {
     const { findings } = converted();
