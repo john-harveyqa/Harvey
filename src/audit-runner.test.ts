@@ -25,6 +25,8 @@ import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-wor
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { runStubCheck, stubCheckInterruptedModuleRecord, stubSurvivalFindings, type StubRunReceipt } from "./stub-check.js";
 import { toSarif } from "./sarif.js";
+// @ts-expect-error -- plain .mjs maintenance tool, no type declarations
+import { unresolvableReferences } from "../tools/issue-reference-census.mjs";
 
 // #1137: placeholder meta so a probe outcome can be assembled into a deliverable and its delivery
 // asserted end to end.
@@ -2823,5 +2825,51 @@ describe("every probe child failure is described by childFailure, not by quoting
       else process.env.HARVEY_APP_COOKIE_A = previous;
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// GitLab #1665: the coverage rows the runners write reach the client as module reasons in the assembled
+// document and its HTML. Drive the production runners through several engagement shapes, assemble the
+// document, render it, and read what the client reads: every issue it cites names its host and exists.
+describe("every issue the assembled run-audit document cites names its host (GitLab #1665)", () => {
+  const index = JSON.parse(readFileSync(new URL("./issue-reference-index.json", import.meta.url), "utf8"));
+  const allFlags = { env: { connected: true, dynamic: true, llm: true } };
+  const knipSkipped = {
+    exec: async (_c: string, argv: string[]) => ({
+      ...cleanRun(argv),
+      output: JSON.stringify([{ id: "M4-00" }, { id: "M5-00", title: "M5 dead-code scan (knip) did not run" }]),
+      ...(argv.includes("quality-scan") ? { stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code: skipped (knip failed on every scope — see warnings above)" } : {}),
+    }),
+  };
+  const shapes: [string, Partial<RunContext>][] = [
+    ["no tier flags", {}],
+    ["every tier flag, no evidence", allFlags],
+    ["not a git repository root", { isGitRepoRoot: () => false }],
+    ["a Prisma target", { detectOrm: () => "prisma" }],
+    ["knip ran on no scope", knipSkipped],
+    ["an empty target", { exec: async () => ({ ok: true, output: "[]", stderr: "" }), exists: () => false }],
+  ];
+  const visibleText = (html: string): string => html.replace(/<(style|script)[\s\S]*?<\/\1>/g, " ").replace(/<[^>]*>/g, " ")
+    .replace(/&#39;/g, "'").replace(/&(amp|lt|gt|quot);/g, (_, e: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"' })[e]!);
+
+  it("resolves every reference in the coverage ledger and the rendered report, across engagement shapes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "issue-refs-assembled-"));
+    try {
+      let cited = 0;
+      for (const [shape, over] of shapes) {
+        const context = ctx(over);
+        const result = await runAudit(AUDIT_RUNNERS, context);
+        const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+        const htmlPath = join(dir, `${shape.replace(/\W+/g, "-")}.html`);
+        await renderReport(document, { htmlPath });
+        const delivered = [
+          ...(document.coverage ?? []).flatMap((row) => [row.detail ?? "", row.reason ?? ""]),
+          visibleText(readFileSync(htmlPath, "utf8")),
+        ];
+        cited += delivered.filter((text) => /#\d{2,5}\b/.test(text)).length;
+        expect(delivered.flatMap((text) => unresolvableReferences(text, index) as string[]), shape).toEqual([]);
+      }
+      expect(cited, "the assembled documents cite issues, so this guard has a population").toBeGreaterThan(10);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
