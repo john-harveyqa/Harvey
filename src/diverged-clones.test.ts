@@ -563,6 +563,9 @@ const ${b.name} = () => {
     ["a provider-named value passed to a query filter", { extra: "void db.from('accounts').eq('provider', 'github');" }, { extra: "void db.from('accounts').eq('provider', 'google');" }],
     ["a label that is not the other one with the provider swapped", {}, { label: "continue-as-admin" }],
     ["an attribute that is not on an SVG element", {}, { className: "btn btn-danger w-full" }],
+    // MR !311 round 2 (311-S1-2): a renamed identifier beside the provider swap is not presentation.
+    ["a tenant scope renamed beside the swap: session.tenantId -> session.userId", { extra: "void db.from('accounts').eq('tenant_id', session.tenantId);" }, { extra: "void db.from('accounts').eq('tenant_id', session.userId);" }],
+    ["a role check renamed beside the swap: isAdmin -> isMember", { extra: "if (!session.isAdmin) return null;" }, { extra: "if (!session.isMember) return null;" }],
   ])("still flags %s", (_shape, a, b) => {
     expect(divergedCloneFindings(pair(a, b)).filter((f) => f.taxonomy === M4_DIVERGED_TAXONOMY)).toHaveLength(1);
   });
@@ -1273,14 +1276,14 @@ export async function ${name}(${params}) {
 
 // GitLab #2151: differing literals reached findings.json and the client report word for word, so a
 // hard-coded credential in one copy was printed whole. Every differing token now passes one step
-// (evidenceToken) before any of the three finding shapes prints it. The keys are assembled at run time
+// (evidencePair) before any of the three finding shapes prints it. The keys are assembled at run time
 // so no scanner reads this file as holding one.
 describe("differing literals are redacted before they reach evidence (#2151)", () => {
   const live = ["sk", "live", ""].join("_");
   const STRIPE_A = `${live}51HxQe2Lk3VbN8yTq0wZrPmA7`;
   const STRIPE_B = `${live}51HxQe2Lk3VbN8yTq0wZrPmB9`;
   const STRIPE_SAME_DIGITS = `${live}51HxQe2Lk3VbN8yTq0wZrPmC7`; // STRIPE_A's digit runs: the data-only rule admits it
-  const AWS_A = ["AKIA", "QWERTYUIOPASDFGH"].join(""); // name-shaped: only redactSecrets knows it
+  const AWS_A = ["AKIA", "QWERTYUIOPASDFGH"].join(""); // a vendor format redactSecrets lists
   const AWS_B = ["AKIA", "ZXCVBNMLKJHGFDSA"].join("");
   const HEX_A = "a9f86d081884c7d659a2feaa0c55ad01"; // name-shaped but for its digit runs
   const HEX_B = "b60303ae22b998861bce3b28f33eec1b";
@@ -1305,7 +1308,7 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ["a Bearer key with the same digits, under a header no credential name marks (data-only shape)", '"x-upstream"', `"Bearer ${STRIPE_A}"`, `"Bearer ${STRIPE_SAME_DIGITS}"`, [STRIPE_A, STRIPE_SAME_DIGITS]],
     ["a name-shaped key in a format the redactor lists", '"x-client-ref"', `"${AWS_A}"`, `"${AWS_B}"`, [AWS_A, AWS_B]],
     ["a key with letters and digits in no listed format", '"x-client-ref"', `"${HEX_A}"`, `"${HEX_B}"`, [HEX_A, HEX_B]],
-    ["a letters-only key in no listed format", '"x-client-ref"', `"${MIXED_A}"`, `"${MIXED_B}"`, [MIXED_A, MIXED_B]],
+    ["a mixed-case letters-only key in no listed format", '"x-client-ref"', `"${MIXED_A}"`, `"${MIXED_B}"`, [MIXED_A, MIXED_B]],
     ["a long number (an account or card number)", '"x-account"', "482910375", "739104826", ["482910375", "739104826"]],
     ["a plain-word password under a credential key", "password", '"correcthorsebattery"', '"tr0ubadorandthree"', ["correcthorsebattery", "tr0ubadorandthree"]],
   ];
@@ -1328,6 +1331,73 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
       return [...divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]), ...wholeRepoDivergedCloneFindings([{ path: "lib/billing/charges.ts", source }])].map((f) => f.id.replace(/-\d+$/, ""));
     });
     expect(new Set(ids)).toEqual(new Set(["M4-DIV", "M4-DUPD", "M4-DIVW", "M4-DUPDW"]));
+  });
+
+  // MR !311 round 2 (311-R1-1, 311-S1-1): credentials that per-word shape tests let through, because
+  // the word is name-shaped (single case, no digits) or because its context (`Bearer`, `token:`,
+  // `password`, a credential-named key reached through a call, an element access or a type
+  // annotation) was not beside it. The short values are name-shaped, so each isolates one rule.
+  const K1 = "qmzvhxkplrtwnbcydsfgjaeuoiqmzvhx";
+  const K2 = "pzlkqwmvbtrnxhcyfdsgjaueoipzlkqw";
+  const call = (fn: string, stmt: string) => `
+export async function ${fn}(customerId: string, amount: number): Promise<Charge> {
+  const headers = new Headers();
+  ${stmt}
+  const response = await fetch("https://api.example.com/v1/charges", {
+    method: "POST",
+    headers,
+    body: new URLSearchParams({ customer: customerId, amount: String(amount) }),
+  });
+  if (!response.ok) {
+    throw new Error("charge failed");
+  }
+  return (await response.json()) as Charge;
+}
+`;
+  const statementCases: [string, (v: string) => string, string, string][] = [
+    ["a Bearer key set through an element access", (v) => `client.defaults.headers.common["Authorization"] = "Bearer ${v}";`, K1, K2],
+    ["a Bearer key set through headers.set", (v) => `headers.set("Authorization", "Bearer ${v}");`, K1, K2],
+    ["a single-case key under an unnamed header", (v) => `headers.set("x-client-ref", "${v}");`, K1, K2],
+    ["an upper-case key under an unnamed header", (v) => `headers.set("x-client-ref", "${v}");`, K1.toUpperCase(), K2.toUpperCase()],
+    ["a token: value inside a string", (v) => `log("token: ${v}");`, "abcdefghijklmnopqrst", "zyxwvutsrqponmlkjihg"],
+    ["a typed apiKey", (v) => `const apiKey: string = "${v}";`, "correcthorsebatterystaple", "trombonelighthousepebble"],
+    ["a password word inside a string", (v) => `log("password ${v}");`, "lettersonlypassword", "otherwordsecretval"],
+    ["a short key after Bearer in a message (whole-literal redaction only)", (v) => `log("Bearer ${v}");`, "hunterpass", "otherpass"],
+    ["a short typed apiKey (annotation skipped)", (v) => `const apiKey: string = "${v}";`, "hunterpass", "otherpass"],
+    ["a short value set under a credential-named header", (v) => `headers.set("x-api-key", "${v}");`, "hunterpass", "otherpass"],
+    ["a short value assigned to a credential-named element", (v) => `headers["x-api-key"] = "${v}";`, "hunterpass", "otherpass"],
+    ["a short value paired with a credential-named header in a tuple", (v) => `void new Headers([["x-api-key", "${v}"]]);`, "hunterpass", "otherpass"],
+    ["a key with one random part between separators", (v) => `headers.set("x-client-ref", "${v}");`, "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "aBcDeFgHiJkLm/Q2RSTUV/zYxWvUtSrQpOnMlKjI"],
+    ["a user:password@ part", (v) => `log("${v}");`, "user:hunter@db.internal", "user:other@db.internal"],
+  ];
+
+  it.each(statementCases)("prints no part of %s in any finding", (_label, stmt, a, b) => {
+    const source = call("chargeLive", stmt(a)) + call("chargeBackup", stmt(b));
+    const findings = [
+      ...divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]),
+      ...wholeRepoDivergedCloneFindings([{ path: "lib/billing/charges.ts", source }]),
+    ];
+    expect(findings.length).toBeGreaterThanOrEqual(2);
+    const text = JSON.stringify(findings);
+    for (const secret of [a, b]) for (const part of secret.split(/[/:@.]/).filter((p) => p.length >= 6)) expect(text).not.toContain(part);
+    expect(findings.every((f) => f.evidence.includes(EVIDENCE_PLACEHOLDER))).toBe(true);
+  });
+
+  // 311-R1-2: a name joined by punctuation prints, as base printed it: a dotted column, a route segment
+  // and a hyphenated header are the drift these rows exist to show.
+  it("still prints dotted, route and hyphenated names", () => {
+    const read = (name: string, col: string, seg: string, hdr: string) => `
+export async function ${name}(db: Db, session: Session, id: string) {
+  const res = await fetch(\`/api/${seg}/\${id}\`, { headers: { "${hdr}": session.scope } });
+  const row = await db.from("members").select("*").eq("${col}", session.tenantId).single();
+  if (!row) throw new HttpError("not visible in tenant scope", 404);
+  if (!res.ok) throw new HttpError("upstream failed", 502);
+  return { row, at: Date.now(), body: await res.json() };
+}`;
+    const source = read("readA", "members.tenant_id", "tenants", "x-tenant-id") + read("readB", "members.user_id", "users", "x-user-id");
+    const [finding] = divergedCloneFindings([{ path: "lib/auth/members.ts", source }]);
+    expect(finding!.evidence).toContain('`/api/tenants/${ ↔ `/api/users/${; "x-tenant-id" ↔ "x-user-id"; "members.tenant_id" ↔ "members.user_id"');
+    expect(finding!.evidence).not.toContain(EVIDENCE_PLACEHOLDER);
   });
 
   // The identifier (`tenantId ↔ userId`) and short-number (`500 ↔ 2000`) controls are the

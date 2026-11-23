@@ -458,38 +458,66 @@ interface Divergence {
 // goes to findings.json and the client report without the redaction scanned lines get (a planted
 // `Bearer <key>` string was printed whole). An identifier prints as written. Any other token prints
 // only the words that differ from the other copy's, the shared words before and after them elided as
-// `…`, so a SQL string still names its drift as `"… tenant_id …" ↔ "… owner_id …"`; each differing
-// word prints only when it is a short number or name-shaped (namedWord), anything else as
-// EVIDENCE_PLACEHOLDER. The shape test is the src/scan/evidence-label.ts rule applied per word;
-// redactSecrets is added because a vendor key (`sk_live_…`) is name-shaped, and is not used alone
-// because it knows only the formats it lists, and a password or a random key matches none of them.
+// `…`, so a SQL string still names its drift as `"… tenant_id …" ↔ "… owner_id …"`. Three tests
+// decide what a differing word may print (MR !311 round 2):
+//  - redactSecrets over each side's WHOLE literal: when it hides anything in either, every differing
+//    word is the placeholder. It reads context a lone word has lost (`Bearer`, `token:`, `password`),
+//    which the shared-word elision would otherwise drop before any redactor saw it;
+//  - a literal keyed or assigned by a credential name (credentialValue) is the placeholder whatever
+//    its shape, because a password can be a plain word;
+//  - otherwise each word is split at `./:-,=@?&#` and prints only when every part is a short number
+//    or name-shaped (namedWord), so `members.tenant_id`, `/api/tenants/` and `x-tenant-id` print and
+//    a key with one random part does not; a `user:pass@` part never prints.
+// Residual, on record on GitLab #2151: a short password of name-shaped words under a key no
+// credential name marks (`"qmzv hxkp lrtw nbcy"` passed as `x-client-ref`) prints.
 const SHORT_NUMBER = /^\d{1,6}$|^(?=.{1,6}$)\d+\.\d+$/;
 const TEXT_EDGES = /^(['"`}]?)([\s\S]*?)(['"`]|\$\{)?$/;
+const WORD_SEPARATORS = /([./:\-,=@?&#]+)/;
+const USERINFO = /[^\s:@/]+:[^\s@/]*@/;
 
 // A word that reads as a name, not a credential: identifier-shaped, its digits at most one run of
-// at most three (`oauth2`, `v10`, not `Sup3rS3cret`), and when it is 16 characters or longer, made of
-// segments of at least three characters (`markOutboundThreadStatusProcessed`, not `hJkLmNoPqRsT…`).
+// at most three (`oauth2`, `v10`, not `Sup3rS3cret`), and when it is 16 characters or longer, two or
+// more segments of at least three characters split at `_`, `$` or a camelCase boundary
+// (`markOutboundThreadStatusProcessed`, not `hJkLmNoPqRsT…`, `qmzvhxkplrtwnbcy…` or `QMZVHX…`).
 function namedWord(w: string): boolean {
   if (!WORD.test(w) || w.length > 40) return false;
   const digitRuns = w.match(/\d+/g) ?? [];
   if (digitRuns.length > 1 || (digitRuns[0]?.length ?? 0) > 3) return false;
-  return w.length < 16 || w.split(/[_$]+|(?<=[a-z])(?=[A-Z])/).every((seg) => seg === "" || seg.length >= 3);
+  if (w.length < 16) return true;
+  const segments = w.split(/[_$]+|(?<=[a-z])(?=[A-Z])/).filter(Boolean);
+  return segments.length >= 2 && segments.every((seg) => seg.length >= 3);
 }
 
-// One differing word, punctuation around it kept (`tenant_id,`): printed when its core is a short
-// number or a name-shaped word that redactSecrets leaves alone.
+// One differing word, punctuation around it kept (`tenant_id,`).
 function evidenceWord(w: string): string {
   const [, before = "", core = "", after = ""] = /^([^\p{L}\p{N}_$]*)([\s\S]*?)([^\p{L}\p{N}_$]*)$/u.exec(w) ?? [];
-  return core === "" || SHORT_NUMBER.test(core) || (namedWord(core) && redactSecrets(w) === w) ? w : `${before}${EVIDENCE_PLACEHOLDER}${after}`;
+  if (core === "") return w;
+  const parts = core.split(WORD_SEPARATORS);
+  const printable = !USERINFO.test(core) && parts.every((part, k) => k % 2 === 1 || part === "" || SHORT_NUMBER.test(part) || namedWord(part));
+  return printable ? w : `${before}${EVIDENCE_PLACEHOLDER}${after}`;
 }
 
-// A literal keyed or assigned by a credential name (`password: "…"`, `apiKey = "…"`) prints as the
-// placeholder whatever its shape: a password can be a plain word.
+// A literal keyed or assigned by a credential name prints as the placeholder whatever its shape:
+// `password: "…"`, `apiKey = "…"`, `const apiKey: string = "…"` (the annotation is skipped),
+// `headers.set("Authorization", "…")` or `["Authorization", "…"]`, and `headers["Authorization"] = "…"`.
 const CREDENTIAL_NAME = /pass(?:word|wd)?|pwd|secret|token|api[_-]?key|private[_-]?key|credential|auth/i;
-const credentialValue = (fn: FnTokens, i: number): boolean => (fn.raw[i - 1] === ":" || fn.raw[i - 1] === "=") && CREDENTIAL_NAME.test(fn.raw[i - 2] ?? "");
+function credentialValue(fn: FnTokens, i: number): boolean {
+  const named = (k: number): boolean => k >= 0 && CREDENTIAL_NAME.test(fn.raw[k]!);
+  const before = fn.raw[i - 1];
+  if (before === ":" || before === "=") {
+    let k = i - 2;
+    while (k >= 0 && fn.marks[k]! & TYPE_SYNTAX) k--;
+    if (named(k)) return true;
+    if (before === "=" && fn.raw[k] === "]" && fn.norm[k - 1] === "LIT" && fn.raw[k - 2] === "[") return named(k - 1);
+    return false;
+  }
+  return before === "," && fn.norm[i - 2] === "LIT" && (fn.raw[i - 3] === "(" || fn.raw[i - 3] === "[") && named(i - 2);
+}
 
 function evidencePair(ra: string, rb: string, identifier: boolean): string {
   if (identifier) return `${ra} ↔ ${rb}`;
+  const hidden = redactSecrets(ra) !== ra || redactSecrets(rb) !== rb;
+  const word = (w: string): string => (!hidden ? evidenceWord(w) : w === "" ? w : EVIDENCE_PLACEHOLDER);
   const ea = TEXT_EDGES.exec(ra)!;
   const eb = TEXT_EDGES.exec(rb)!;
   const wa = ea[2]!.split(/\s+/);
@@ -499,7 +527,7 @@ function evidencePair(ra: string, rb: string, identifier: boolean): string {
   let suf = 0;
   while (suf < Math.min(wa.length, wb.length) - pre && wa[wa.length - 1 - suf] === wb[wb.length - 1 - suf]) suf++;
   const side = (edges: RegExpExecArray, words: string[]): string =>
-    `${edges[1]}${[...(pre ? ["…"] : []), ...words.slice(pre, words.length - suf).map(evidenceWord), ...(suf ? ["…"] : [])].join(" ")}${edges[3] ?? ""}`;
+    `${edges[1]}${[...(pre ? ["…"] : []), ...words.slice(pre, words.length - suf).map(word), ...(suf ? ["…"] : [])].join(" ")}${edges[3] ?? ""}`;
   return `${side(ea, wa)} ↔ ${side(eb, wb)}`;
 }
 
@@ -821,6 +849,7 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
   const providerObjA = new Set<number>();
   const providerObjB = new Set<number>();
   const providerIds: [string, string][] = []; // GitLab #1803: each positional provider id swap, A's then B's
+  let renamed = false; // an identifier mapped to a different one, the declaration names aside
   const presentation: [number, number][] = [];
   const gapA: number[] = [];
   const gapB: number[] = [];
@@ -861,8 +890,14 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
       if ((fwd.get(ra) ?? rb) !== rb || (rev.get(rb) ?? ra) !== ra) return false; // inconsistent mapping
       fwd.set(ra, rb);
       rev.set(rb, ra);
+      if (ra !== rb) renamed = true;
     }
   }
+  // MR !311 round 2: a pair explained by a positional provider swap alone is one control per
+  // provider only when nothing else was renamed. A consistent rename is accepted above for the
+  // other paths, but beside a sign-in swap it hid `session.tenantId` -> `session.userId` and
+  // `isAdmin` -> `isMember`, which no presentation rule covers.
+  if (renamed && providerIds.length > 0 && providerObjA.size === 0) return false;
   collectGap(a, shapeA, subA, nextA, a.raw.length, gapA);
   collectGap(b, shapeB, subB, nextB, b.raw.length, gapB);
   if (presentation.length > 0 && !providerPresentation(a, shapeA, b, shapeB, presentation, providerIds)) return false;
