@@ -484,7 +484,7 @@ interface CoverAutomaton {
   fail: Int32Array;
   best: Int32Array;
 }
-let lastAutomaton: { key: string; automaton: CoverAutomaton | undefined } | undefined;
+const lastAutomaton: { key?: string; automaton?: CoverAutomaton } = {};
 
 function coverAll(text: string, secrets: readonly string[]): Uint8Array | undefined {
   if (secrets.reduce((sum, secret) => sum + secret.length, 0) > COVER_BUDGET) return text.length > 0 ? new Uint8Array(text.length).fill(1) : undefined;
@@ -496,8 +496,11 @@ function coverAll(text: string, secrets: readonly string[]): Uint8Array | undefi
     return covered;
   }
   const key = secrets.join("\u0000");
-  if (lastAutomaton?.key !== key) lastAutomaton = { key, automaton: buildCoverAutomaton(secrets) };
-  const { edges, fail, best } = lastAutomaton.automaton!;
+  if (lastAutomaton.key !== key || lastAutomaton.automaton === undefined) {
+    lastAutomaton.automaton = buildCoverAutomaton(secrets);
+    lastAutomaton.key = key;
+  }
+  const { edges, fail, best } = lastAutomaton.automaton;
   const longest = new Int32Array(text.length);
   let any = false;
   for (let i = 0, state = 0; i < text.length; i++) {
