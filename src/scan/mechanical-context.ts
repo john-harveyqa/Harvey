@@ -25,12 +25,14 @@ import {
   unreadClassBearingCandidate,
   SOURCE_FILE,
   STYLESHEET_FILE,
+  type SourceInventoryScope,
 } from "../detectors/load-sources.js";
 import { readRecursiveSafe, statSafe } from "../fs-walk.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
-import { detectTargetFramework, type TargetFramework } from "./framework-detect.js";
+import { productSourceInventory } from "../source-inventory.js";
+import { detectOrm, detectTargetFramework, type TargetFramework, type TargetOrm } from "./framework-detect.js";
 import type { UnassessedAlias } from "./scan-scope.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
 
@@ -146,6 +148,13 @@ function migrationOrder(path: string): number {
   return root < 0 ? Number.MAX_SAFE_INTEGER : root;
 }
 
+/**
+ * The context's admitted files, for a configuration producer that selects its own surface from them
+ * instead of listing a directory (GitLab #2116): a file the context declined is in neither `paths`
+ * nor readable through `readAdmittedText`, so a producer that reads only through this type does not open it.
+ */
+export type AdmittedFiles = Pick<MechanicalScanContext, "paths" | "readAdmittedText" | "admittedFileSize">;
+
 export class MechanicalScanContext {
   readonly identity: MechanicalContextIdentity;
   readonly sourceFiles: readonly SourceInput[];
@@ -183,6 +192,8 @@ export class MechanicalScanContext {
   readonly #parsedPaths = new Set<string>();
   readonly #admittedPaths: ReadonlySet<string>;
   readonly #root: string;
+  readonly #sourceScope: SourceInventoryScope;
+  #orm?: TargetOrm;
   #producer?: { readonly owner: string; readonly rootAdapter: boolean };
   readonly #rootAccesses = new Set<string>();
   readonly #producerScopes: string[] = [];
@@ -237,7 +248,11 @@ export class MechanicalScanContext {
     this.workspace = immutable(collectWorkspaceManifests(root));
     const dependencyTree = resolvedTree(root);
     this.dependencyTree = dependencyTree ? Object.freeze({ source: dependencyTree.source, versions: readonlyMap(dependencyTree.versions), candidates: dependencyTree.candidates && readonlyMap(dependencyTree.candidates), rootVersions: dependencyTree.rootVersions && readonlyMap(dependencyTree.rootVersions) }) : undefined;
-    this.framework = detectTargetFramework(root);
+    // GitLab #2115: the target's own inventory, never one climbed to from its ancestors. A scan copy
+    // has no .git, and productSourceInventoryForTarget would read package.json in every directory
+    // above it up to the filesystem root, which is not the target.
+    this.#sourceScope = Object.freeze({ root, inventory: productSourceInventory(root) });
+    this.framework = detectTargetFramework(root, this.#sourceScope);
     this.pathAliases = immutable(collectPathAliases([...this.loadedSources]));
     const orderedMigrations = inventory
       .filter((file) => SQL_FILE.test(file.path) && migrationOrder(file.path) < Number.MAX_SAFE_INTEGER)
@@ -388,6 +403,12 @@ export class MechanicalScanContext {
     return this.#grantRoot("legacyAdapterRoot");
   }
 
+  /** The target's data layer (framework-detect.ts), read over the target's own inventory like `framework` (GitLab #2115). */
+  get orm(): TargetOrm {
+    this.#assertLive();
+    return this.#orm ??= detectOrm(this.#root, this.#sourceScope);
+  }
+
   /**
    * Run one registered producer. While it runs, the context knows who is asking: a producer that is
    * not a declared legacy root adapter is refused the target root however it asks (the grant method
@@ -443,6 +464,14 @@ export class MechanicalScanContext {
     } catch {
       return undefined;
     }
+  }
+
+  /** Size in bytes of an admitted regular file; undefined for a directory, a path the context did not admit, or a failed stat. */
+  admittedFileSize(path: string): number | undefined {
+    this.#assertLive();
+    if (!this.#admittedPaths.has(path)) return undefined;
+    const stat = statSafe(join(this.#root, path));
+    return stat?.isFile() ? stat.size : undefined;
   }
 
   recordToolResult(name: string, value: unknown): void {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { relative } from "node:path";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 import type { Finding } from "../findings.js";
 import { NON_PRODUCT } from "../detectors/load-sources.js";
 import { discoverAuthGuards } from "./auth-guard-discovery.js";
@@ -161,11 +162,16 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
   const findings: Finding[] = [];
   if (semgrepRegistry) phaseCache = bindSemgrepRegistryInput(semgrepRegistry, phaseCache);
   const owned = semgrepRegistry ? materializeSemgrepRegistryExecution(semgrepRegistry) : undefined;
+  const registryConfigs = owned?.files ?? phaseCache?.materializedInputs?.semgrep;
+  // GitLab #1866: with no snapshot, runSemgrep materialized the packs into a directory it deleted before the
+  // results were annotated, so a registry taint rule could not be re-run for its trace. It now materializes
+  // them into this engine-owned directory, kept until the scan ends.
+  const unpinnedRoot = registryConfigs ? undefined : mkdtempSync(join(tmpdir(), "harvey-semgrep-unpinned-registry-"));
   try {
-    const registryConfigs = owned?.files ?? phaseCache?.materializedInputs?.semgrep;
     const semgrep = phaseCache?.semgrepFamilies && registryConfigs
       ? await runSemgrepPartitioned(scanDir, registryConfigs, phaseCache.semgrepFamilies)
-      : runSemgrep(scanDir, registryConfigs);
+      : runSemgrep(scanDir, registryConfigs, unpinnedRoot);
+    const monolithicConfigs = registryConfigs ?? ("registryFiles" in semgrep ? semgrep.registryFiles : undefined);
     if (semgrepRegistry && semgrep.executionPlan) assertSemgrepRegistryExecution(semgrepRegistry, semgrep.executionPlan);
     if (semgrep.failure) {
       findings.push(semgrepUnavailableFinding(semgrep.failure));
@@ -186,7 +192,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       const resultKey = (result: { check_id: string; path: string; start?: { line?: number; col?: number } }): string => [result.check_id, result.path, result.start?.line, result.start?.col].join("\0");
       const annotate = (results: Parameters<typeof annotateSemgrepResults>[1]): ReturnType<typeof annotateSemgrepResults> => {
         const missing = results.filter((result) => !annotated.has(resultKey(result)));
-        annotateSemgrepResults(scanDir, missing).forEach((result, index) => annotated.set(resultKey(missing[index]!), result));
+        annotateSemgrepResults(scanDir, missing, monolithicConfigs).forEach((result, index) => annotated.set(resultKey(missing[index]!), result));
         return results.map((result) => annotated.get(resultKey(result))!);
       };
       // GitLab #1746: the path-builder pass re-reads only files the scan reported an open redirect in, so it
@@ -228,7 +234,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       ];
       findings.push(...partitionedFindings);
       if (phaseCache?.semgrepFamilies?.mode === "verify") {
-        const monolithic = runSemgrep(scanDir, registryConfigs);
+        const monolithic = runSemgrep(scanDir, monolithicConfigs);
         if (semgrepRegistry && monolithic.executionPlan) assertSemgrepRegistryExecution(semgrepRegistry, monolithic.executionPlan);
         if (monolithic.failure) throw new Error(`Semgrep monolithic parity control did not complete: ${monolithic.failure}`);
         // Family-level timeout assessment is topology-specific one-way telemetry. The strict parity
@@ -257,6 +263,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
     return { findings, diagnostics, ...(executionPlan ? { executionPlan } : {}) };
   } finally {
     owned?.cleanup();
+    if (unpinnedRoot) rmSync(unpinnedRoot, { recursive: true, force: true });
   }
 }
 

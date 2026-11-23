@@ -31,6 +31,11 @@ import { isUsingTrueGated, policyReviewFindings, type LivePolicy, type TenancyMo
 import { reviewFinding } from "../review-tier.js";
 import { mechanicalFinding } from "./common.js";
 import { gateOnAuthMethod, type AuthMethods } from "./supabase-config.js";
+import type { AdmittedFiles } from "./mechanical-context.js";
+
+// What the SQL checks read: a directory they list themselves (a direct caller with no scan context),
+// or a mechanical scan context's admitted files (GitLab #2116).
+type SqlTarget = string | AdmittedFiles;
 
 // #611 — the schema qualifier is OPTIONAL. A no-code Table-Editor export (Lovable/Bolt/v0) emits
 // bare `create table workspaces` — public is the implicit default schema — so requiring the literal
@@ -96,7 +101,23 @@ function stripSqlComments(raw: string): string {
 // #1323 — this is now the ONLY SQL source reader on the M1 static side. It used to be "this M1
 // static-RLS side only", with `readMigrations` below still migrations-only, which read as a scope
 // note and was actually a silent six-check gap.
-function readRlsSqlSources(dir: string): { file: string; raw: string }[] {
+//
+// GitLab #2116 — in a mechanical scan the reader is handed the scan context's admitted files, not a
+// directory to list. Listing supabase/migrations/ itself opened a file whose name the target-path
+// identity contract refuses, while M1-PATH-00 told the client that file was not assessed. The
+// directory form remains for direct callers that hold no scan context.
+const RLS_MIGRATION_SURFACE = /^supabase\/migrations\/[^/]+\.sql$/;
+
+function readRlsSqlSources(target: SqlTarget): { file: string; raw: string }[] {
+  if (typeof target !== "string") {
+    const files = target.paths.filter((path) => RLS_MIGRATION_SURFACE.test(path)).sort();
+    if (target.paths.includes("schema.sql")) files.push("schema.sql");
+    return files.flatMap((file) => {
+      const raw = target.readAdmittedText(file);
+      return raw === undefined ? [] : [{ file, raw }];
+    });
+  }
+  const dir = target;
   const out: { file: string; raw: string }[] = [];
   const migrationsDir = join(dir, "supabase", "migrations");
   if (existsSync(migrationsDir)) {
@@ -109,8 +130,8 @@ function readRlsSqlSources(dir: string): { file: string; raw: string }[] {
   return out;
 }
 
-export function checkMigrationRlsStatic(dir: string): Finding[] {
-  const sources = readRlsSqlSources(dir);
+export function checkMigrationRlsStatic(target: SqlTarget): Finding[] {
+  const sources = readRlsSqlSources(target);
   if (sources.length === 0) return [];
 
   const created = new Map<string, CreatedTable>();
@@ -202,8 +223,8 @@ const BYPASSRLS_ROLE = /(?:create|alter)\s+role\s+([a-z0-9_"]+)([^;]*?)\bbypassr
 const FORCE_RLS = /alter\s+table\s+(?:only\s+)?(?:([a-z0-9_]+)\.)?([a-z0-9_]+)\s+force\s+row\s+level\s+security/gi;
 const CREATE_POLICY_ON = /create\s+policy\s+[a-z0-9_"]+\s+on\s+(?:([a-z0-9_]+)\.)?([a-z0-9_]+)/gi;
 
-export function checkMigrationRlsBypass(dir: string): Finding[] {
-  const sources = readRlsSqlSources(dir);
+export function checkMigrationRlsBypass(target: SqlTarget): Finding[] {
+  const sources = readRlsSqlSources(target);
   if (sources.length === 0) return [];
 
   const findings: Finding[] = [];
@@ -356,13 +377,13 @@ export function checkMigrationRlsBypass(dir: string): Finding[] {
 const RLS_COMMANDS = ["SELECT", "INSERT", "UPDATE", "DELETE"] as const;
 const WRITE_COMMANDS = ["INSERT", "UPDATE", "DELETE"] as const;
 
-export function checkMigrationRlsCommandCoverage(dir: string): Finding[] {
-  const sources = readRlsSqlSources(dir);
+export function checkMigrationRlsCommandCoverage(target: SqlTarget): Finding[] {
+  const sources = readRlsSqlSources(target);
   if (sources.length === 0) return [];
 
   const rlsOn = new Set([...resolveRlsState(sources).entries()].filter(([, t]) => t.on).map(([name]) => name));
   const byTable = new Map<string, { cmds: Map<string, Set<string>>; at: string }>();
-  for (const p of parseLivePolicies(readMigrations(dir)).policies) {
+  for (const p of parseLivePolicies(readMigrations(target)).policies) {
     if (p.schema.toLowerCase() !== "public") continue;
     const table = p.table.toLowerCase();
     if (!rlsOn.has(table)) continue;
@@ -451,8 +472,8 @@ function valueTuples(sql: string, after: number): string[] {
   return tuples;
 }
 
-export function checkMigrationStorageBuckets(dir: string): Finding[] {
-  const sources = readRlsSqlSources(dir);
+export function checkMigrationStorageBuckets(target: SqlTarget): Finding[] {
+  const sources = readRlsSqlSources(target);
   if (sources.length === 0) return [];
 
   const findings: Finding[] = [];
@@ -487,7 +508,7 @@ export function checkMigrationStorageBuckets(dir: string): Finding[] {
     }
   }
 
-  for (const p of parseLivePolicies(readMigrations(dir)).policies) {
+  for (const p of parseLivePolicies(readMigrations(target)).policies) {
     if (p.schema.toLowerCase() !== "storage" || p.table.toLowerCase() !== "objects") continue;
     if (p.cmd !== "SELECT" && p.cmd !== "ALL") continue;
     if (!p.roles.some((r) => ANON_ROLE.test(r))) continue;
@@ -752,8 +773,8 @@ function tableBody(sql: string, table: string): string | null {
 // root schema.sql: policy-semantics 11→0, RLS-initplan 7→0, definer-authz 2→0, definer-anon-grant
 // 1→0, dynamic-SQL-injection 1→0, storage-buckets 3→2 — 23 findings gone, silently, on exactly the
 // no-code export shape the product is positioned to rescue.
-function readMigrations(dir: string): { file: string; sql: string }[] {
-  return readRlsSqlSources(dir).map(({ file, raw }) => ({ file, sql: raw }));
+function readMigrations(target: SqlTarget): { file: string; sql: string }[] {
+  return readRlsSqlSources(target).map(({ file, raw }) => ({ file, sql: raw }));
 }
 
 // Semantic RLS review over committed migration SQL (#220) — the source-tier path to the class the
@@ -765,8 +786,8 @@ function readMigrations(dir: string): { file: string; sql: string }[] {
 // (rls-policy-review.ts) judges it — one semantic rule set, two feeds. Findings stay at review
 // tier: static text can show a policy's shape but never how it behaves against real data, so
 // these surface as free-tier INDICATORS (#227), never graded.
-export function checkMigrationPolicySemantics(dir: string, tenancyOverride?: TenancyOverride): Finding[] {
-  const migrations = readMigrations(dir);
+export function checkMigrationPolicySemantics(target: SqlTarget, tenancyOverride?: TenancyOverride): Finding[] {
+  const migrations = readMigrations(target);
   if (migrations.length === 0) return [];
 
   const allSql = migrations.map((m) => m.sql).join("\n");
@@ -871,8 +892,8 @@ function revokedFromClient(sql: string, name: string): boolean {
 // whether a privileged write runs with no auth.uid()/auth.jwt() anywhere in the body — a textual
 // fact. It clears promote_to_admin_checked (which does check the caller) and flags
 // promote_to_admin (which does not), which is exactly the pair the corpus plants.
-export function checkMigrationDefinerAuthz(dir: string): Finding[] {
-  const migrations = readMigrations(dir);
+export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
+  const migrations = readMigrations(target);
   const findings: Finding[] = [];
 
   for (const { file, sql } of migrations) {
@@ -955,9 +976,9 @@ function unsafeDynamicParam(queryStrings: string[], param: string): boolean {
   });
 }
 
-export function checkMigrationDynamicSqlInjection(dir: string): Finding[] {
+export function checkMigrationDynamicSqlInjection(target: SqlTarget): Finding[] {
   const findings: Finding[] = [];
-  for (const { file, sql } of readMigrations(dir)) {
+  for (const { file, sql } of readMigrations(target)) {
     const clean = sql.replace(/--[^\n]*/g, "");
     for (const m of clean.matchAll(CREATE_FUNCTION)) {
       const schema = m[1] ?? "public";
@@ -1010,9 +1031,9 @@ function grantedToAnon(sql: string, name: string): boolean {
   return grant !== null && /\b(anon|public)\b/i.test(grant[1]!);
 }
 
-export function checkMigrationDefinerAnonGrant(dir: string): Finding[] {
+export function checkMigrationDefinerAnonGrant(target: SqlTarget): Finding[] {
   const findings: Finding[] = [];
-  for (const { file, sql } of readMigrations(dir)) {
+  for (const { file, sql } of readMigrations(target)) {
     for (const fn of parseDefinerFunctions(sql)) {
       if (!grantedToAnon(sql, fn.name)) continue;
       // The write case is the authz pass's job; here we surface the READ/dump case it misses.
@@ -1078,11 +1099,11 @@ function isSelectWrapped(clause: string, index: number): boolean {
   return false;
 }
 
-export function checkMigrationRlsInitplanStatic(dir: string): Finding[] {
+export function checkMigrationRlsInitplanStatic(target: SqlTarget): Finding[] {
   const findings: Finding[] = [];
   // #937 — lint only the policies live at the end of history; a bare-call policy a later migration
   // rewrote (wrapping the call in `(select …)`) is no longer reported from its superseded original.
-  for (const p of parseLivePolicies(readMigrations(dir)).policies) {
+  for (const p of parseLivePolicies(readMigrations(target)).policies) {
     const bare: string[] = [];
     for (const [clauseName, clause] of [["USING", p.qual], ["WITH CHECK", p.withCheck]] as const) {
       if (!clause) continue;
@@ -1288,8 +1309,18 @@ export function inferAuthMethodsFromSource(dir: string): AuthMethods {
 // which of a repo's .sql files is the schema and which is a one-off dump.
 const SQL_SCOPE_EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__|target)$/;
 
-function unreadSqlFiles(dir: string): string[] {
-  const readSurfaces = new Set(readRlsSqlSources(dir).map((s) => s.file));
+function unreadSqlFiles(target: SqlTarget): string[] {
+  const readSurfaces = new Set(readRlsSqlSources(target).map((s) => s.file));
+  if (typeof target !== "string") {
+    return target.paths.filter((path) => {
+      const segments = path.split("/");
+      return segments.at(-1)!.toLowerCase().endsWith(".sql")
+        && !segments.slice(0, -1).some((segment) => SQL_SCOPE_EXCLUDED_DIR.test(segment))
+        && !readSurfaces.has(path)
+        && target.admittedFileSize(path) !== undefined;
+    }).sort();
+  }
+  const dir = target;
   const out: string[] = [];
   const walk = (current: string): void => {
     for (const { name: entry, path: full, isDirectory } of readEntriesSafe(current).entries) {
@@ -1306,8 +1337,14 @@ function unreadSqlFiles(dir: string): string[] {
   return out.sort();
 }
 
-export function checkUnreadSqlSurfaces(dir: string): Finding[] {
-  const unread = unreadSqlFiles(dir);
+export function checkUnreadSqlSurfaces(target: SqlTarget): Finding[] {
+  const unread = unreadSqlFiles(target);
+  const readSql = (file: string): string => {
+    if (typeof target === "string") return readFileSync(join(target, file), "utf8");
+    const text = target.readAdmittedText(file);
+    if (text === undefined) throw new Error(`${file}: admitted SQL file could not be read`);
+    return text;
+  };
   if (unread.length === 0) return [];
 
   const byPlacement = new Map<string, string[]>();
@@ -1316,7 +1353,7 @@ export function checkUnreadSqlSurfaces(dir: string): Finding[] {
     byPlacement.set(placement, [...(byPlacement.get(placement) ?? []), file]);
   }
   const supported = [...(byPlacement.get("supabase-migration") ?? []), ...(byPlacement.get("schema-snapshot") ?? [])];
-  const policyParse = parseLivePolicies(supported.map((file) => ({ file, sql: readFileSync(join(dir, file), "utf8") })));
+  const policyParse = parseLivePolicies(supported.map((file) => ({ file, sql: readSql(file) })));
   const failures = policyParse.unparsed.map((row) => `${row.file}:${row.line} (${row.reason})`);
 
   const NAMED = 8;

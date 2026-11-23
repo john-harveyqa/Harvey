@@ -11,29 +11,22 @@
 // variables:" / "This is how taint reaches the sink:"). The JSON also carries `extra.lines: "requires login"`,
 // and the installed formatter hands field filtering to a login-aware step; whether the trace is one of the
 // fields it drops was not isolated. So the trace is recovered from the text channel: one extra run, over only
-// the files that have a taint-mode Harvey rule result, with only those rules, keyed back to the JSON result by
-// path, rule id and the line the match starts on. A result Semgrep prints no trace for (a registry-pack rule,
-// which this pass does not know, or a rule the re-run does not reproduce) leaves that finding without one;
-// nothing is invented. GitLab #1866 tracks the registry rules and carries the falsifier for "the JSON never
-// carries it" (1 while it does not, 127 when semgrep is absent).
+// the files that have a taint-mode rule result (Harvey's own, or since GitLab #1866 a registry pack's), with
+// only those rules, keyed back to the JSON result by path, rule id and the line the match starts on. A result
+// Semgrep prints no trace for (a rule the re-run does not reproduce) leaves that finding without one; nothing
+// is invented. GitLab #1866 carries the falsifier for "the JSON never carries it" (1 while it does not, 127
+// when semgrep is absent).
 
 import { lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readNamesSafe } from "../fs-walk.js";
-import { redactSecrets } from "../secret-redact.js";
-import { SNIPPET_LINE_LIMIT, TRACE_STEP_LIMIT, TRACE_TEXT_LIMIT, type SourceSnippet, type TaintTrace, type TaintTraceStep } from "../findings.js";
+import { TRACE_STEP_LIMIT, type TaintTrace, type TaintTraceStep } from "../findings.js";
 import { execSemgrep, semgrepCustomRulesDir, type SemgrepResult } from "./semgrep.js";
+import { clip, redactedLines, snippetFor, SOURCE_BYTES, WITHHELD_LINE } from "./source-excerpt.js";
 
-const SNIPPET_CONTEXT = 2;
-const SOURCE_BYTES = 2_000_000;
 const TRACE_FILE_LIMIT = 2_000;
-
-const clip = (text: string): string => {
-  const redacted = redactSecrets(text.replace(/\s+$/, ""));
-  return redacted.length > TRACE_TEXT_LIMIT ? `${redacted.slice(0, TRACE_TEXT_LIMIT - 1)}…` : redacted;
-};
 
 /** The file `result.path` names, only when it is a regular file inside `dir` (a symlink out of the target is never read). */
 function readableTargetFile(dir: string, path: string): string | undefined {
@@ -61,9 +54,6 @@ function isSecretClassResult(result: SemgrepResult): boolean {
   return SECRET_RULE.test(result.check_id) || (Array.isArray(cwe) ? cwe : cwe ? [cwe] : []).some((entry) => SECRET_CWE.test(entry));
 }
 
-/** Shown where an excerpt or trace line carries a credential that another finding reports (GitLab #1708 fix round 2). */
-const WITHHELD_LINE = "[withheld: this line carries a credential reported as its own finding]";
-
 /**
  * Lines a credential-class result flags, by file. A finding of any other rule on the same line quotes the same
  * literal in its excerpt (a hardcoded fallback beside a read of the same variable), so those lines are masked
@@ -82,41 +72,40 @@ function credentialLines(dir: string, results: readonly SemgrepResult[]): Map<st
   return flagged;
 }
 
-/**
- * The file text with secrets redacted, or undefined when redaction changed the line count. Redaction runs on
- * the WHOLE text, because a multi-line pattern (a PEM block, GitLab #1711) is defeated by redacting line by
- * line; a redaction that collapses lines would shift every line number, so such a file gets no excerpt.
- */
-function redactedLines(text: string): string[] | undefined {
-  const lines = text.split("\n");
-  const redacted = redactSecrets(text).split("\n");
-  return redacted.length === lines.length ? redacted : undefined;
-}
-
-function snippetFor(lines: readonly string[], line: number): SourceSnippet | undefined {
-  if (line < 1 || line > lines.length) return undefined;
-  const start = Math.max(1, line - SNIPPET_CONTEXT);
-  const end = Math.min(lines.length, line + SNIPPET_CONTEXT, start + SNIPPET_LINE_LIMIT - 1);
-  return { startLine: start, highlight: line, lines: lines.slice(start - 1, end).map((entry) => clip(entry.replace(/\r$/, ""))) };
-}
-
 interface HarvestedRule { id: string; body: Record<string, unknown> }
 
 let tracedRulesMemo: Map<string, HarvestedRule> | undefined;
+let registryRulesMemo: { key: string; rules: Map<string, HarvestedRule> } | undefined;
 
-/** Harvey's own taint-mode rules, by id, read from the shipped rule files. */
-function taintRules(): Map<string, HarvestedRule> {
-  if (tracedRulesMemo) return tracedRulesMemo;
-  const rules = new Map<string, HarvestedRule>();
-  const dir = semgrepCustomRulesDir();
-  for (const name of readNamesSafe(dir).filter((entry) => entry.endsWith(".yml")).sort()) {
-    const parsed = parseYaml(readFileSync(join(dir, name), "utf8")) as { rules?: Record<string, unknown>[] } | null;
+function harvestTaintRules(files: readonly string[], into: Map<string, HarvestedRule>): void {
+  for (const file of files) {
+    const parsed = parseYaml(readFileSync(file, "utf8")) as { rules?: Record<string, unknown>[] } | null;
     for (const rule of parsed?.rules ?? []) {
-      if (rule.mode === "taint" && typeof rule.id === "string") rules.set(rule.id, { id: rule.id, body: rule });
+      if (rule.mode === "taint" && typeof rule.id === "string" && !into.has(rule.id)) into.set(rule.id, { id: rule.id, body: rule });
     }
   }
-  tracedRulesMemo = rules;
-  return rules;
+}
+
+/**
+ * The taint-mode rules a result can be traced with, by id: Harvey's own (the shipped rule files) and, since
+ * GitLab #1866, those of the registry packs the scan ran (`registryConfigs`, the materialized pack files).
+ * A registry rule's id is the full dotted id Semgrep reports as the result's check_id.
+ */
+function taintRules(registryConfigs: readonly string[]): Map<string, HarvestedRule> {
+  if (!tracedRulesMemo) {
+    const dir = semgrepCustomRulesDir();
+    tracedRulesMemo = new Map();
+    harvestTaintRules(readNamesSafe(dir).filter((entry) => entry.endsWith(".yml")).sort().map((name) => join(dir, name)), tracedRulesMemo);
+  }
+  if (registryConfigs.length === 0) return tracedRulesMemo;
+  // One entry: a scan annotates against one materialized pack set, and a long corpus run must not keep every one.
+  const key = registryConfigs.join("\0");
+  if (registryRulesMemo?.key !== key) {
+    const rules = new Map<string, HarvestedRule>();
+    harvestTaintRules(registryConfigs, rules);
+    registryRulesMemo = { key, rules };
+  }
+  return new Map([...registryRulesMemo.rules, ...tracedRulesMemo]);
 }
 
 function shortRuleId(checkId: string, known: ReadonlyMap<string, HarvestedRule>): string | undefined {
@@ -149,13 +138,26 @@ export function parseDataflowText(output: string): Map<string, ParsedTrace> {
     current = undefined;
   };
   for (const raw of output.replace(ANSI, "").split("\n")) {
-    const rulePrefix = /^ {4}❯❱ (\S+)\s*$/.exec(raw);
+    // The severity glyph varies: `❯❱` for a WARNING rule, `❯❯❱` for an ERROR one (most registry taint rules,
+    // GitLab #1866), which Semgrep prints one column further left.
+    const rulePrefix = /^ {3,5}❯*❱ (\S+)\s*$/.exec(raw);
     if (rulePrefix) {
       flush();
       rule = rulePrefix[1]!;
       section = "match";
       matchLine = undefined;
       current = { intermediates: [] };
+      continue;
+    }
+    // A second match of the same rule in the same file follows a `⋮┆----` row, with no new rule line. Before
+    // GitLab #1866 it was read into the first match's trace: its source replaced the first one's, under the
+    // first match's line.
+    if (/^\s+⋮┆-+\s*$/.test(raw)) {
+      flush();
+      section = "match";
+      matchLine = undefined;
+      current = rule ? { intermediates: [] } : undefined;
+      previousWasNumbered = false;
       continue;
     }
     const pathLine = /^ {4}([^\s❯❰┌│└─].*?)\s*$/.exec(raw);
@@ -223,10 +225,10 @@ function traceRun(dir: string, files: string[], rules: HarvestedRule[]): Map<str
 
 /**
  * Attach `harvey.sourceSnippet` to every result whose file can be read, and `harvey.taintTrace` to every
- * result of a taint-mode Harvey rule whose trace Semgrep prints. Results come back in their input order;
- * the input is not mutated.
+ * result of a taint-mode rule (Harvey's, or a registry pack's in `registryConfigs`) whose trace Semgrep
+ * prints. Results come back in their input order; the input is not mutated.
  */
-export function annotateSemgrepResults(dir: string, results: readonly SemgrepResult[]): SemgrepResult[] {
+export function annotateSemgrepResults(dir: string, results: readonly SemgrepResult[], registryConfigs: readonly string[] = []): SemgrepResult[] {
   const texts = new Map<string, string[] | undefined>();
   const textOf = (path: string): string[] | undefined => {
     if (!texts.has(path)) {
@@ -244,7 +246,7 @@ export function annotateSemgrepResults(dir: string, results: readonly SemgrepRes
     }
     return texts.get(path);
   };
-  const known = taintRules();
+  const known = taintRules(registryConfigs);
   const flagged = credentialLines(dir, results);
   const traceable = results.flatMap((result, index) => {
     const id = shortRuleId(result.check_id, known);

@@ -62,6 +62,16 @@ describe("storage-tenant-scope — silent on the correct forms", () => {
     ).toHaveLength(0);
   });
 
+  it("is silent when the tenant prefix is a parameter named for the tenant", () => {
+    expect(
+      scan(`
+        export async function archive(tenantId: string, key: string) {
+          return supabase.storage.from("private").download(\`\${tenantId}/exports/\${key}\`);
+        }
+      `),
+    ).toHaveLength(0);
+  });
+
   it("is silent on non-shipping paths", () => {
     const text = `
       export async function uploadAttachment(file: File, filename: string) {
@@ -69,5 +79,67 @@ describe("storage-tenant-scope — silent on the correct forms", () => {
       }
     `;
     expect(scan(text, "src/lib/__tests__/attachments.ts")).toHaveLength(0);
+  });
+});
+
+// GitLab #2009: the path used to be judged by a regex over its printed source, so a comment or a
+// request key spelled like a tenant cleared the finding, and the evidence quoted the source.
+describe("storage-tenant-scope — spelling never clears a request-chosen path (GitLab #2009)", () => {
+  const route = (pathExpr: string, extra = "") => `
+    export async function GET(req: Request) {
+      const q = new URL(req.url).searchParams;
+      const p = q.get("p");
+      ${extra}
+      return supabase.storage.from("docs").download(${pathExpr});
+    }
+  `;
+  const scanRoute = (pathExpr: string, extra = "") => scan(route(pathExpr, extra), "app/api/files/route.ts");
+
+  it("reports the request value with a comment inside the path expression", () => {
+    expect(scanRoute(`p + /* auth */ ""`)).toHaveLength(1);
+  });
+
+  it("reports the request value with a comment beside the path expression", () => {
+    expect(scanRoute(`/* session.user.tenantId */ p // org`)).toHaveLength(1);
+  });
+
+  it("keeps a session-scoped path clear when a comment sits inside it", () => {
+    expect(scanRoute("path", "const session = await auth(); const path = `${session.user.tenantId /* x */}/${p}`;")).toHaveLength(0);
+  });
+
+  it("reports a path whose parts are both chosen by the request, one under the key org", () => {
+    expect(scanRoute(`q.get("org") + "/" + q.get("p")`)).toHaveLength(1);
+  });
+
+  it("reports a request value held in a local named for the org", () => {
+    expect(scanRoute("`${org}/${p}`", `const org = q.get("org");`)).toHaveLength(1);
+  });
+
+  it("reports a request body field named for the tenant", () => {
+    const text = `
+      export default async function handler(req, res) {
+        await supabase.storage.from("docs").upload(\`\${req.body.tenantId}/\${req.body.name}\`, req.body.file);
+      }
+    `;
+    expect(scan(text, "pages/api/upload.ts")).toHaveLength(1);
+  });
+
+  it("reports a tenant destructured from the parsed request body", () => {
+    expect(scanRoute("`${tenantId}/${p}`", "const { tenantId } = await req.json();")).toHaveLength(1);
+  });
+
+  it("keeps a session-derived prefix clear in the same route", () => {
+    expect(scanRoute("`${session.user.orgId}/${p}`", "const session = await getServerSession(authOptions);")).toHaveLength(0);
+  });
+
+  it("prints no string literal from the target in the evidence", () => {
+    const out = scanRoute(`p + "?token=sk_live_PLANTEDSECRET123"`);
+    expect(out).toHaveLength(1);
+    expect(JSON.stringify(out[0])).not.toContain("sk_live_PLANTEDSECRET123");
+    expect(out[0]!.evidence).toContain("download([…], …)");
+  });
+
+  it("prints an identifier path by its name", () => {
+    expect(scanRoute("p")[0]!.evidence).toContain("download(p, …)");
   });
 });

@@ -13,6 +13,9 @@ import { createReadinessArtifactsV1, type ReadinessValidationDescriptorV1 } from
 import { closeReadinessExecutionV1, createReadinessFailureReceipt, createReadinessNotAssessedReceipt, createReadinessReceiptContext, type ReadinessExecutionV1 } from "./audit-readiness-receipts.js";
 import { assembleReadinessDelivery, createReadinessDisclosureV1, type ReadinessEvidenceDeliveryV1 } from "./audit-readiness-delivery.js";
 import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
+import { parseGitleaksFindings } from "./scan/secrets.js";
+import { fileFindings, findingMarker } from "./trackers/findings-to-tickets.js";
+import { jscpdToFindings } from "./quality-scan.js";
 
 const finding = (over: Partial<Finding> = {}): Finding => ({
   id: "F-01", title: "t", severity: "Low", confidence: "Confirmed", category: "Security",
@@ -303,6 +306,65 @@ describe("finding identity (#457)", () => {
     const diff = diffAgainstBaseline(prior, current);
     expect(diff.counts).toEqual({ resolved: 0, persistent: 1, new: 0 });
     expect(diff.findings[0]?.baselineStatus).toBe("persistent");
+  });
+
+  // GitLab #1866 fix round 4 (306-R3-1): gitleaks prints a multi-line match as `path:start-end`, so the
+  // range is positional churn too. The pinned shapes keep the normalisation they had before.
+  it("reads a line range as positional churn, and leaves the other colon shapes as they were", () => {
+    expect(normalizeLocation("[source] a/key.pem:4-10")).toBe(normalizeLocation("[source] a/key.pem:4"));
+    expect(normalizeLocation("[git-history] a/key.pem:4-10 (commit abc)")).toBe(normalizeLocation("[git-history] a/key.pem:4 (commit abc)"));
+    expect(normalizeLocation("src/a.ts:12:5")).toBe("src/a.ts");
+    expect(normalizeLocation("http://host:8080/x")).toBe("http:/host/x");
+    expect(normalizeLocation("foo.ts:3-bar")).toBe("foo.ts-bar");
+  });
+
+  it("keeps a gitleaks private-key row persistent, with one tracker marker, when its block moves", () => {
+    const key = (start: number, end: number): Finding => parseGitleaksFindings([{ RuleID: "private-key", Description: "Private Key", File: "app/certs/server.pem", StartLine: start, EndLine: end, Secret: "x", Match: "-----BEGIN RSA PRIVATE KEY-----" }], "source")[0]!;
+    const prior = key(20, 46);
+    const current = key(23, 49);
+    expect([prior.location, current.location]).toEqual(["[source] app/certs/server.pem:20-46", "[source] app/certs/server.pem:23-49"]);
+    expect(findingMarker(current)).toBe(findingMarker(prior));
+    const diff = diffAgainstBaseline([prior], [current]);
+    expect(diff.findings.map((f) => f.baselineStatus)).toEqual(["persistent"]);
+    expect(diff.counts.persistent).toBe(1);
+  });
+
+  // GitLab #1866 fix round 5 (306-R4-1): only a scope-labelled location reads its range as churn. A jscpd
+  // pair prints `a.ts:84-104 ↔ b.ts:85-105`, and its end lines keep two pairs between the same files apart.
+  it("reads a gitleaks range in a path with a space as churn too", () => {
+    expect(normalizeLocation("[source] my dir/k.pem:4-10")).toBe(normalizeLocation("[source] my dir/k.pem:4"));
+  });
+
+  const clonePairs = (): Finding[] => jscpdToFindings({
+    statistics: { total: { percentage: 5, duplicatedLines: 40, lines: 800 } },
+    duplicates: [[84, 104, 85, 105], [6, 23, 5, 22]].map(([s1, e1, s2, e2]) => ({
+      format: "typescript", lines: e1! - s1! + 1, tokens: 120, fragment: `const a${s1} = 1;\nreturn a${s1};`,
+      firstFile: { name: "app/api/global/route.ts", start: s1!, end: e1! }, secondFile: { name: "app/api/tenant/route.ts", start: s2!, end: e2! },
+    })),
+  } as Parameters<typeof jscpdToFindings>[0]);
+
+  it("keeps an M4 clone pair's identity as it was before the gitleaks range rule", () => {
+    const [first, second] = clonePairs();
+    expect(first!.location).toBe("app/api/global/route.ts:84-104 ↔ app/api/tenant/route.ts:85-105");
+    expect(findingIdentity(first!)).toBe("m4 — duplication::app/api/global/route.ts-104 ↔ app/api/tenant/route.ts-105");
+    expect(findingIdentity(second!)).toBe("m4 — duplication::app/api/global/route.ts-23 ↔ app/api/tenant/route.ts-22");
+  });
+
+  it("files two M4 pairs between the same two files as two tickets, none skipped", async () => {
+    const rows = clonePairs();
+    expect(new Set(rows.map((row) => findingMarker(row))).size).toBe(2);
+    const bodies: { id: string; body: string }[] = [];
+    const create = async (input: { description: string }) => {
+      const id = `T-${bodies.length + 1}`;
+      bodies.push({ id, body: input.description });
+      return { id, url: `u/${id}` };
+    };
+    const tracker = {
+      createEpic: create, createStory: create, setLabels: async () => {}, setEstimate: async () => {}, attachBrief: async () => ({ url: "x" }), updateStory: async () => {},
+      findByMarker: async (marker: string) => { const hit = bodies.find((entry) => entry.body.includes(marker)); return hit ? { id: hit.id, url: `u/${hit.id}` } : null; },
+    } as unknown as Parameters<typeof fileFindings>[0];
+    const result = await fileFindings(tracker, rows, { paid: true, grouping: "flat" });
+    expect([result.created.length, result.skipped.length, result.failed.length]).toEqual([2, 0, 0]);
   });
 
   it("does not merge changed evidence on taxonomy and location alone", () => {

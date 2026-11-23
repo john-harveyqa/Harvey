@@ -644,7 +644,9 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
         severity: generatedPrivateKeyFixture || docContext || contextual ? "Low" : high ? "Critical" : "High",
         category: "Secret exposure",
         taxonomy: docContext ? DOC_CONTEXT_CREDENTIAL_TAXONOMY : contextual ? NON_SHIPPING_CREDENTIAL_TAXONOMY : high ? "Committed credential" : "Possible committed credential",
-        location: `[${scope}] ${r.File}${r.StartLine ? `:${r.StartLine}` : ""}${r.Commit ? ` (commit ${r.Commit.slice(0, 12)})` : ""}`,
+        // GitLab #1866 fix round 3 (306-R2-2): a multi-line match (a private-key block) prints its whole span,
+        // so the excerpt credential mask in source-excerpt.ts withholds every line gitleaks flagged.
+        location: `[${scope}] ${r.File}${r.StartLine ? `:${r.StartLine}${r.EndLine && r.EndLine > r.StartLine ? `-${r.EndLine}` : ""}` : ""}${r.Commit ? ` (commit ${r.Commit.slice(0, 12)})` : ""}`,
         evidence: generatedPrivateKeyFixture
           ? `${evidence} Down-ranked from Critical with source-bound provenance: ${generatedPrivateKeyFixture}. This is still reported for review; test paths alone never suppress a credential.`
           : testIdpPrivateKey

@@ -100,6 +100,56 @@ describe("parseDataflowText (GitLab #1708)", () => {
     expect(a.intermediates.map((entry) => entry.line)).toEqual([2, 3]);
   });
 
+  // GitLab #1866: recorded from semgrep 1.173.0 on targets/calibration/lib/lib-guarded-runner.js with the
+  // registry's detect-child-process rule (severity ERROR), trimmed to two of its four matches.
+  const ERROR_RULE_TWO_MATCHES = [
+    "    lib/lib-guarded-runner.js",
+    "   ❯❯❱ javascript.lang.security.detect-child-process.detect-child-process",
+    "          ❰❰ Blocking ❱❱",
+    "          Detected calls to child_process from a function argument `name`.",
+    "",
+    "           12┆ return execSync(`/usr/local/bin/report ${name}`).toString();",
+    "",
+    "",
+    "          Taint comes from:",
+    "",
+    "           10┆ export function runInline(name) {",
+    "",
+    "",
+    "          Taint flows through these intermediate variables:",
+    "",
+    "           10┆ export function runInline(name) {",
+    "",
+    "",
+    "                This is how taint reaches the sink:",
+    "",
+    "           12┆ return execSync(`/usr/local/bin/report ${name}`).toString();",
+    "",
+    "",
+    "            ⋮┆----------------------------------------",
+    "           18┆ return execSync(`/usr/local/bin/report ${name}`).toString();",
+    "",
+    "",
+    "          Taint comes from:",
+    "",
+    "           16┆ export function runHoisted(name) {",
+    "",
+    "",
+    "                This is how taint reaches the sink:",
+    "",
+    "           18┆ return execSync(`/usr/local/bin/report ${name}`).toString();",
+    "",
+  ].join("\n");
+
+  it("reads an ERROR-severity rule line and keeps each match after a separator row as its own trace", () => {
+    const rule = "javascript.lang.security.detect-child-process.detect-child-process";
+    const traces = parseDataflowText(ERROR_RULE_TWO_MATCHES);
+    expect([...traces.keys()].sort()).toEqual([`lib/lib-guarded-runner.js\0${rule}\x0012`, `lib/lib-guarded-runner.js\0${rule}\x0018`]);
+    expect(traces.get(`lib/lib-guarded-runner.js\0${rule}\x0012`)!.source).toEqual([{ line: 10, texts: ["export function runInline(name) {"] }]);
+    expect(traces.get(`lib/lib-guarded-runner.js\0${rule}\x0018`)!.source).toEqual([{ line: 16, texts: ["export function runHoisted(name) {"] }]);
+    expect(traces.get(`lib/lib-guarded-runner.js\0${rule}\x0018`)!.sink).toEqual([{ line: 18, texts: ["return execSync(`/usr/local/bin/report ${name}`).toString();"] }]);
+  });
+
   it("drops a block that has no trace sections, and tolerates ANSI colour codes", () => {
     expect(parseDataflowText(RECORDED).size).toBe(2);
     expect(parseDataflowText(RECORDED.replace(/❯❱/g, "\x1b[31m❯❱\x1b[0m").replace(/Taint comes from:/g, "\x1b[1mTaint comes from:\x1b[0m")).size).toBe(2);
@@ -150,6 +200,43 @@ describe("annotateSemgrepResults (GitLab #1708)", () => {
     expect(one!.harvey).not.toHaveProperty("taintTrace");
   });
 
+  // GitLab #1866: a registry pack's taint rule is traced like a Harvey rule when the scan hands over the
+  // materialized pack files; a pattern rule in the same pack is not re-run.
+  it("traces a registry pack's taint-mode rule from the materialized pack files, keyed by its full id", () => {
+    const registryRule = "javascript.express.security.audit.xss.direct-response-write.direct-response-write";
+    const pack = join(dir, "0-p-javascript.yml");
+    writeFileSync(pack, [
+      "rules:",
+      `- id: ${registryRule}`,
+      "  mode: taint",
+      "  languages: [typescript]",
+      "  severity: WARNING",
+      "  message: m",
+      "  pattern-sources: [{ pattern: req.query.$X }]",
+      "  pattern-sinks: [{ pattern: $DB.query(...) }]",
+      "- id: javascript.lang.security.detect-eval-with-expression.detect-eval-with-expression",
+      "  languages: [typescript]",
+      "  severity: WARNING",
+      "  message: m",
+      "  pattern: eval($X)",
+      "",
+    ].join("\n"));
+    stub.output = RECORDED.replaceAll("harvey-sql-injection", registryRule);
+    const input = [{ check_id: registryRule, path: join(dir, "a.ts"), start: { line: 4, col: 3 } }];
+    const [traced] = annotateSemgrepResults(dir, input, [pack]);
+    expect(stub.calls).toHaveLength(1);
+    expect(traced!.harvey!.taintTrace).toEqual({
+      source: { line: 2, text: "const id = req.query.id;" },
+      intermediates: [{ line: 3, text: "const q = \"select * from t where id=\" + id;" }],
+      sink: { line: 4, text: "return db.query(q);" },
+    });
+    // Without the pack files the rule is unknown: an excerpt, no re-run, no trace.
+    stub.calls.length = 0;
+    const [untraced] = annotateSemgrepResults(dir, input);
+    expect(stub.calls).toHaveLength(0);
+    expect(untraced!.harvey).toEqual({ sourceSnippet: expect.any(Object) });
+  });
+
   it("keeps a finding without a trace, rather than inventing one, when the trace run fails or does not print it", () => {
     stub.failure = true;
     const [failed] = annotateSemgrepResults(dir, [result("harvey-idor-param", "a.ts", 4)]);
@@ -182,9 +269,10 @@ describe("annotateSemgrepResults (GitLab #1708)", () => {
       { check_id: "generic.secrets.security.detected-private-key.detected-private-key", path: join(dir, "key.pem"), start: { line: 1 } },
       { check_id: "src.scan.rules.semgrep.harvey-hardcoded-hmac", path: join(dir, "sign.js"), start: { line: 1 } },
     ]);
-    // A multi-line redaction collapses lines, so the file gets no excerpt rather than shifted line numbers.
-    expect(onHeader!.harvey).toBeUndefined();
-    expect(onBody!.harvey).toBeUndefined();
+    // GitLab #1866: the PEM block is hidden line for line, so the excerpt keeps its line numbers and quotes no key.
+    // Line 1 is also flagged by the private-key rule below, so it is withheld rather than shown redacted.
+    expect(onHeader!.harvey!.sourceSnippet).toEqual({ startLine: 1, highlight: 1, lines: ["[withheld: this line carries a credential reported as its own finding]", "[REDACTED]", "[REDACTED]"] });
+    expect(onBody!.harvey!.sourceSnippet!.lines.every((line) => line.startsWith("[withheld:") || line === "[REDACTED]" || line === "")).toBe(true);
     expect(secretRule!.harvey).toBeUndefined();
     expect(hmac!.harvey).toBeUndefined();
     expect(JSON.stringify([onHeader, onBody, secretRule, hmac])).not.toContain("MIIEvQIBADANBgkq");

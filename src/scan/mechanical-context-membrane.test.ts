@@ -24,6 +24,8 @@ import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechan
 import { MECHANICAL_REGISTRY, validateMechanicalEngineRegistry } from "./mechanical-engine-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
 import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
+import { encodedTargetPath } from "./target-path-identity.js";
+import type { Finding } from "../findings.js";
 
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const MECHANICAL_ORCHESTRATOR_FILE = "src/scan/mechanical.ts";
@@ -63,9 +65,9 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
   });
 
   it("fails when a declared grant has gone, so the list only shrinks with the code", () => {
-    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("checkWorkflowPermissions(context.legacyAdapterRoot())", "checkWorkflowPermissions(String(context.paths.length))"));
+    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("checkUnanalysedLanguages(context.legacyAdapterRoot())", "checkUnanalysedLanguages(String(context.paths.length))"));
     expect(validateContextMembrane(repoRoot, read)).toEqual([
-      "src/scan/mechanical-configuration-registry.ts#workflow-permissions->checkWorkflowPermissions: declared legacy root grant no longer exists; remove its row",
+      "src/scan/mechanical-configuration-registry.ts#language-coverage->checkUnanalysedLanguages: declared legacy root grant no longer exists; remove its row",
     ]);
   });
 
@@ -220,9 +222,9 @@ describe("GitLab #1143: the context refuses the target root to a producer that i
 
   it.each(asks)("hands a declared adapter the root and records who asked: %s", (_name, ask, access) => {
     withContext((context, root) => {
-      expect(JSON.stringify(context.asProducer("workflow-permissions", true, () => ask(context)))).toContain(root);
-      expect(context.rootAccesses()).toEqual([`workflow-permissions|${access}`]);
-      expect(context.producerScopes()).toEqual(["workflow-permissions"]);
+      expect(JSON.stringify(context.asProducer("language-coverage", true, () => ask(context)))).toContain(root);
+      expect(context.rootAccesses()).toEqual([`language-coverage|${access}`]);
+      expect(context.producerScopes()).toEqual(["language-coverage"]);
     });
   });
 
@@ -295,6 +297,8 @@ interface MembraneRun {
   /** Paths each phase tried to open outside the target and outside this repository, present or not. */
   foreign: Record<string, string[]>;
   producers: Record<string, { status: string; findings: number }>;
+  /** What the configuration phase delivered. */
+  configurationFindings: readonly Finding[];
   /** context.rootAccesses() after the configuration, dependency and structural phases. */
   rootAccesses: readonly string[];
   /** The distinct producers those phases ran through context.asProducer. */
@@ -303,7 +307,6 @@ interface MembraneRun {
 
 async function runInProcessPhases(): Promise<MembraneRun> {
   const root = plantTarget();
-  const context = new MechanicalScanContext(root);
   const opened: Record<string, string[]> = {};
   const foreign: Record<string, string[]> = {};
   const producers: MembraneRun["producers"] = {};
@@ -328,6 +331,8 @@ async function runInProcessPhases(): Promise<MembraneRun> {
       if (outside.length > 0) foreign[name] = [...new Set(outside)];
     }
   };
+  // Building the context is part of the scan: it reads the inventory and detects the framework.
+  const context = await phase("context", () => new MechanicalScanContext(root));
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { dependencies?: Record<string, string> };
   const configuration = await phase("configuration", () => runRegisteredConfigurationDetectors({ context }));
   record(configuration.records);
@@ -340,7 +345,7 @@ async function runInProcessPhases(): Promise<MembraneRun> {
   const cve = { ...configuration.findings[0]!, id: "DEP-MEMBRANE-1", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency", location: "package-lock.json", evidence: "GHSA-aaaa-bbbb-cccc in lodash", precisionTier: "review" as const, dependency: "lodash" };
   const normalization = await phase("normalization", () => runRegisteredNormalizationEngines({ findings: [cve], readLockfile: (path) => context.readAdmittedText(path), sources: context.sourceFiles, directDeps: new Set(["lodash"]) }));
   record(normalization.records);
-  return { context, root, opened, foreign, producers, rootAccesses: context.rootAccesses(), producerScopes: [...new Set(context.producerScopes())].sort() };
+  return { context, root, opened, foreign, producers, configurationFindings: configuration.findings, rootAccesses: context.rootAccesses(), producerScopes: [...new Set(context.producerScopes())].sort() };
 }
 
 describe("GitLab #1143: what the in-process producers open, measured on a planted target", () => {
@@ -393,33 +398,42 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
     expect((await measured()).opened.normalization).toEqual(["package-lock.json"]);
   });
 
-  // MEASURED escape 1 (GitLab #2115): the scan copy has no .git, so productSourceInventoryForTarget
-  // (src/source-inventory.ts) climbs from it to the filesystem root looking for a workspace declaration
-  // and reads each ancestor's package.json. The assertion is exact in both directions: a second read
-  // outside the target fails it, and so does the fix, which then deletes this allowance.
-  it("the only reads outside the target are the ancestor package.json probes of one configuration producer", async () => {
-    const { foreign, root } = await measured();
-    expect(Object.keys(foreign)).toEqual(["configuration"]);
-    const ancestors: string[] = [];
-    for (let directory = dirname(root); ; directory = dirname(directory)) {
-      ancestors.push(join(directory, "package.json"));
-      if (dirname(directory) === directory) break;
-    }
-    expect(foreign.configuration).toEqual(ancestors);
+  // GitLab #2115: the planted target has no .git, like a scan copy. productSourceInventoryForTarget
+  // climbs from such a directory to the filesystem root looking for a workspace declaration and reads
+  // each ancestor's package.json; the context's framework and ORM detection used to go through it.
+  // Building the context and running the phases now opens nothing outside the target and this repository.
+  it("opens no file outside the target while the context is built or any in-process phase runs", async () => {
+    const { foreign, opened } = await measured();
+    expect(Object.keys(opened)).toContain("context");
+    expect(foreign).toEqual({});
   });
 
-  // MEASURED escape 2 (GitLab #2116): an adapter that lists a directory itself opens files the
-  // context declined, while M1-PATH-00 tells the client those files were not assessed. Exact in both
-  // directions too: the declined SQL, Python, Vue and Terraform files beside them are not opened.
-  it("every file a producer opens inside the target is one the context admitted, except the measured escapes", async () => {
+  // GitLab #2116: the migration, workflow and infrastructure producers used to list their directories
+  // themselves and opened the declined migration and workflow while M1-PATH-00 told the client those
+  // files were not assessed. They now select from the context's admitted files.
+  it("every file a producer opens inside the target is one the context admitted", async () => {
     const { context, opened } = await measured();
     const admitted = new Set(context.paths);
     const escapes = Object.fromEntries(Object.entries(opened)
       .map(([phase, paths]) => [phase, paths.filter((path) => !admitted.has(path)).sort()] as const)
       .filter(([, paths]) => paths.length > 0));
-    expect(escapes).toEqual({
-      configuration: [`.github/workflows/declined${DECLINED}.yml`, `supabase/migrations/0002_declined${DECLINED}.sql`],
-    });
-    for (const paths of Object.values(escapes)) for (const path of paths) expect(context.unadmittedPaths).toContain(path);
+    expect(escapes).toEqual({});
+  });
+
+  // The client-visible half of GitLab #2116: one report, one answer. Before the fix the declined
+  // migration drew SB-RLS-STATIC-declined_notes and the declined workflow CI-GHA-NO-PERMISSIONS,
+  // each located in a file M1-PATH-00 named as not assessed.
+  it("names the declined migration and workflow in M1-PATH-00 and locates no finding in either", async () => {
+    const { configurationFindings, context } = await measured();
+    const pathRow = configurationFindings.find((finding) => finding.id === "M1-PATH-00");
+    for (const path of [`supabase/migrations/0002_declined${DECLINED}.sql`, `.github/workflows/declined${DECLINED}.yml`]) {
+      expect(context.unadmittedPaths).toContain(path);
+      expect(pathRow?.evidence).toContain(encodedTargetPath(path));
+    }
+    // Every declined file, not only those two: the infrastructure disclosure names an example path.
+    const citing = configurationFindings.filter((finding) => finding.id !== "M1-PATH-00"
+      && context.unadmittedPaths.some((path) => [path, encodedTargetPath(path), "declined_notes"].some((spelling) => `${finding.id} ${finding.location} ${finding.evidence}`.includes(spelling))));
+    expect(citing.map((finding) => `${finding.id} @ ${finding.location}`)).toEqual([]);
+    expect(configurationFindings.map((finding) => finding.id)).toEqual(expect.arrayContaining(["SB-RLS-STATIC-notes", "CI-GHA-WRITE-ALL-ci.yml"]));
   });
 });

@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { relative, sep } from "node:path";
 import { readEntriesSafe, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
+import type { AdmittedFiles } from "./mechanical-context.js";
 
 const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__)$/;
 
@@ -34,13 +35,30 @@ interface InfraHits {
   example: string;
 }
 
-function findInfrastructureFiles(dir: string): Map<string, InfraHits> {
+// GitLab #2116: in a mechanical scan the files come from the scan context's admitted paths, in the
+// same depth-first order the directory walk below visits them, so a file the target-path identity
+// contract refuses (disclosed by M1-PATH-00 as not assessed) is neither opened nor counted here.
+function findInfrastructureFiles(target: string | AdmittedFiles): Map<string, InfraHits> {
   const byClass = new Map<string, InfraHits>();
   const record = (kind: string, path: string): void => {
     const hit = byClass.get(kind);
     if (hit) hit.files += 1;
     else byClass.set(kind, { files: 1, example: path });
   };
+  if (typeof target !== "string") {
+    for (const path of target.paths) {
+      const segments = path.split("/");
+      if (segments.slice(0, -1).some((segment) => EXCLUDED_DIR.test(segment))) continue;
+      const size = target.admittedFileSize(path);
+      if (size === undefined) continue;
+      const entry = segments.at(-1)!;
+      const kind = classify(entry);
+      if (kind) record(kind, path);
+      else if (/\.ya?ml$/i.test(entry) && size <= K8S_MANIFEST_MAX_BYTES && isKubernetesText(target.readAdmittedText(path) ?? "")) record("Kubernetes manifest", path);
+    }
+    return byClass;
+  }
+  const dir = target;
   const walk = (current: string): void => {
     for (const { name: entry, path: full, isDirectory } of readEntriesSafe(current).entries) {
       if (isDirectory) {
@@ -60,15 +78,20 @@ function findInfrastructureFiles(dir: string): Map<string, InfraHits> {
 // A YAML carrying both `apiVersion:` and `kind:` is a Kubernetes object; nothing else in a typical
 // app repo (CI workflows, tool config) has that pair. Large files are skipped — a manifest is small,
 // and a multi-megabyte YAML is a data dump we shouldn't read into memory to classify.
-function isKubernetesManifest(path: string): boolean {
-  const size = statSafe(path)?.size;
-  if (size === undefined || size > 512 * 1024) return false;
-  const text = readFileSync(path, "utf8");
+const K8S_MANIFEST_MAX_BYTES = 512 * 1024;
+
+function isKubernetesText(text: string): boolean {
   return K8S_MANIFEST.test(text) && K8S_KIND.test(text);
 }
 
-export function checkInfrastructureScope(dir: string): Finding[] {
-  const byClass = findInfrastructureFiles(dir);
+function isKubernetesManifest(path: string): boolean {
+  const size = statSafe(path)?.size;
+  if (size === undefined || size > K8S_MANIFEST_MAX_BYTES) return false;
+  return isKubernetesText(readFileSync(path, "utf8"));
+}
+
+export function checkInfrastructureScope(target: string | AdmittedFiles): Finding[] {
+  const byClass = findInfrastructureFiles(target);
   if (byClass.size === 0) return [];
 
   const ranked = [...byClass.entries()].sort((a, b) => b[1].files - a[1].files);

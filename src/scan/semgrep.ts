@@ -1616,12 +1616,17 @@ function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, famil
   };
 }
 
-export function runSemgrep(dir: string, registryConfigs?: readonly string[]): { result: SemgrepOutput; executionPlan?: SemgrepExecutionOutcomeReceipt; pinnedExclusions?: SemgrepPinnedRuleExclusion[]; failure?: string } {
-  const materializedRoot = registryConfigs ? undefined : mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-registry-"));
+/**
+ * `materializeInto` (GitLab #1866): with no `registryConfigs`, fetch the packs into this caller-owned directory,
+ * left in place and named in `registryFiles`, so the caller can still read the rules after the run (the taint
+ * trace re-run needs them). Without it the packs go to a directory removed before this returns.
+ */
+export function runSemgrep(dir: string, registryConfigs?: readonly string[], materializeInto?: string): { result: SemgrepOutput; executionPlan?: SemgrepExecutionOutcomeReceipt; pinnedExclusions?: SemgrepPinnedRuleExclusion[]; registryFiles?: readonly string[]; failure?: string } {
+  const materializedRoot = registryConfigs || materializeInto ? undefined : mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-registry-"));
   const ownedRoot = mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-owned-"));
   try {
     const resolved = registryConfigs ?? (() => {
-      const materialized = materializeRegistryPacks(materializedRoot!, "refresh");
+      const materialized = materializeRegistryPacks(materializeInto ?? materializedRoot!, "refresh");
       if (materialized.failure || !materialized.files) throw new Error(materialized.failure ?? "Semgrep registry materialization returned no files");
       return materialized.files;
     })();
@@ -1681,6 +1686,7 @@ export function runSemgrep(dir: string, registryConfigs?: readonly string[]): { 
     return {
       result: mergeSemgrepFamilyOutputs(records, resolve(dir)),
       pinnedExclusions: exclusions,
+      ...(materializeInto && !registryConfigs ? { registryFiles: resolved } : {}),
       executionPlan: { schema: 10, timeoutPolicy: SEMGREP_TIMEOUT_POLICY, status: executions.every((family) => family.status === "succeeded") ? "succeeded" : "partial", strategy: planned.strategy, ownershipSha256: planned.ownershipSha256, families: executions } as SemgrepExecutionOutcomeReceipt,
     };
   } catch (error) {
