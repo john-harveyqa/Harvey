@@ -17,7 +17,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { parseFresh, type SourceInput } from "../detectors/common.js";
 
-export const MAX_WALK_DEPTH = 1000;
+const MAX_WALK_DEPTH = 1000;
 
 export interface UnwalkableSource extends SourceInput {
   reason: string;

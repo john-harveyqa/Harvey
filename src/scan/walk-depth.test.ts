@@ -13,7 +13,7 @@ import { conservationLedger } from "../conservation-ledger.js";
 import type { ReportMeta } from "../findings.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
-import { detectUnwalkableSourceFindings, MAX_WALK_DEPTH, unwalkableReason } from "./walk-depth.js";
+import { detectUnwalkableSourceFindings, unwalkableReason } from "./walk-depth.js";
 
 // A file past TypeScript's own parser limit (nested blocks), and one TypeScript parses at any length but
 // whose tree is as deep as it is long (a concatenation). Both took the registry down before #2020.
@@ -56,7 +56,7 @@ const reportMeta: ReportMeta = {
 describe("unwalkableReason (GitLab #2020)", () => {
   it("names each shape and leaves ordinary code alone", () => {
     expect(unwalkableReason({ path: "a.ts", text: NESTED })).toContain("parser");
-    expect(unwalkableReason({ path: "b.ts", text: CONCAT })).toContain(`more than ${MAX_WALK_DEPTH} levels`);
+    expect(unwalkableReason({ path: "b.ts", text: CONCAT })).toContain("more than 1000 levels deep");
     expect(unwalkableReason({ path: "c.ts", text: ROUTE })).toBeUndefined();
     expect(unwalkableReason({ path: "d.ts", text: `export const t = ${Array.from({ length: 900 }, () => "1").join(" + ")};\n` })).toBeUndefined();
   });
