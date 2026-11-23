@@ -1560,8 +1560,9 @@ rules:
       against an application-owned pattern before revalidating.
       SCOPE OF THIS CHECK: it reads a request query parameter (searchParams.get), or a JSON or form body, that
       reaches the call inside one handler function, and stays silent when that function calls an
-      authentication, token, secret or validation helper, reads a header or a cookie, or reads process.env.
-      A check that lives in middleware or in a function that wraps the handler is not seen, and neither is a
+      authentication, token, secret or validation helper (a plain call or a member call such as
+      `supabase.auth.getUser` or `crypto.timingSafeEqual`), reads a header or a cookie, or reads process.env,
+      directly or through a secret bound from process.env at module scope before the handler. A check that lives in middleware or in a function that wraps the handler is not seen, and neither is a
       target that reaches the call through another module, so confirm none applies before treating the
       endpoint as open.
     paths:
@@ -1596,7 +1597,7 @@ rules:
                         async ($A, ...) => { ... <... $CHECK(...) ...>; ... }
                 - metavariable-regex:
                     metavariable: $CHECK
-                    regex: (?i)^(auth|getServerSession|getSession|getToken|currentUser|requireUser|requireAuth|requireAdmin|authorize\w*|verify\w*|validate\w*|isValid\w*|isAuthori[sz]ed\w*|assert\w*|check\w*|timingSafeEqual|jwtVerify|cookies|headers)$
+                    regex: (?i)^(?:.*\.)?(auth|getServerSession|getSession|getUser|getClaims|getToken|currentUser|requireUser|requireAuth|requireAdmin|authorize\w*|verify\w*|validate\w*|isValid\w*|isAuthori[sz]ed\w*|assert\w*|check\w*|timingSafeEqual|jwtVerify|cookies|headers)$
           - pattern-not-inside:
               patterns:
                 - pattern-either:
@@ -1619,6 +1620,10 @@ rules:
                         ($A, ...) => { ... <... $RX.test(...) ...>; ... }
                     - pattern: |
                         async ($A, ...) => { ... <... $RX.test(...) ...>; ... }
+          # A secret bound once at module scope from process.env, read by a handler declared after it.
+          - pattern-not-inside: |
+              const $S = <... process.env.$V ...>;
+              ...
           - pattern-not-inside:
               patterns:
                 - pattern-either:

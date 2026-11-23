@@ -777,13 +777,13 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
   });
 
   // GitLab #1767: `-` is a word boundary, so the earlier `\b`-only backup/dump/database pattern reported every
-  // `public/backup-*` name, a handbook page included. Both directions are pinned: the dumps still fire, the prose does not.
-  it("reads a backup, dump or database name as a dump only when it is bare or carries an archive or data extension", () => {
+  // `public/backup-*` name, a handbook page included. Both directions are pinned: every bare name fires whatever its extension, the document and media names do not.
+  it("reads a bare backup, dump or database name as a dump with any extension, and stays silent only on a hyphenated document or media name", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-public-names-"));
     try {
       mkdirSync(join(dir, "public"), { recursive: true });
-      const fires = ["backup", "dump", "database", "db_dump", "backup.tar.gz", "backup-2026-11-22.zip", "dump.rdb", "database.csv", "db-dump.gz", "Backup.TGZ"];
-      const silent = ["backup-policy.txt", "backup-instructions.txt", "backup-policy.pdf", "database-notes.md", "dump-truck.png", "database.json", "backups.html"];
+      const fires = ["backup", "dump", "database", "db_dump", "backup.tar.gz", "backup-2026-11-22.zip", "dump.rdb", "database.csv", "db-dump.gz", "Backup.TGZ", "database.json", "database.yml", "database.php", "backup.wpress", "backup.sql.gpg", "backup.tar.lz4", "db_dump.json", "backup.tsv"];
+      const silent = ["backup-policy.txt", "backup-instructions.txt", "backup-policy.pdf", "database-notes.md", "dump-truck.png", "backups.html", "backup-policy.html", "database-diagram.svg"];
       for (const name of [...fires, ...silent]) writeFileSync(join(dir, "public", name), "x");
       expect(checkPublicDirSensitive(dir).map((f) => f.location.replace(/^public\//, "")).sort()).toEqual([...fires].sort());
     } finally {

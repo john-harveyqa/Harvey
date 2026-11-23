@@ -4,7 +4,7 @@
   "producer": "src/cli/dry-run.ts",
   "source": {
     "target": "targets/calibration",
-    "targetTree": "ffd5da6215e65411ddcc10b840750fec33a8f98d",
+    "targetTree": "ea0a38aa8a3fdbd3e2012835226d03729aab9a38",
     "semgrepRegistry": {
       "schema": 1,
       "identity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647",
@@ -108,16 +108,16 @@
   },
   "artifacts": {
     "findings.json": {
-      "sha256": "df8704c647b3630543275ebad9465b6cfbcee8054f075caeaabea05bc4a3040b"
+      "sha256": "8598ad3bdcb531fa084e93f925cceec13164c7c588eeaed0cba5fd603fbc7a54"
     },
     "pii-data-map.json": {
       "sha256": "b70d4fb05a6682f10f1aed009b04e647cd276b1325abcfa8cb169b87ffee6e88"
     },
     "scorecard.json": {
-      "sha256": "4ce6f50f12446c3c99b86cc33bbbb64b827e711e611095d609528c82078281d3"
+      "sha256": "c6adfb056bb80f4dd159cee67f2e68fa5f8ee2a279188a1f4d924c83dbb6282f"
     },
     "findings-report.json": {
-      "sha256": "dbb3ce609e940541677884a1dd60ead8b05c47846f59ff54062b55d2d6d41f2f"
+      "sha256": "cf6ff66f53b7a0abd1cf9316500d16c4303a6dece99a890f2175bba6413c6c0b"
     }
   },
   "transformations": {
