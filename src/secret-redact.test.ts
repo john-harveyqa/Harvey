@@ -1117,6 +1117,14 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(differing).toBe(0);
   });
 
+  // Review 317-R3-1 and 317-S3-1 (round 3): the last automaton was keyed by the secrets joined with NUL, so a list ending
+  // in "S\0T" and one ending in "S", "T" shared a key, and the second call ran on the first list's automaton.
+  it("rebuilds the cover for a list that joins to the same text as the last one (review 317-R3-1)", () => {
+    const pad = Array.from({ length: 8 }, (_, i) => `PadSecretValue${i}`);
+    redactConfiguredSecrets("first call", [...pad, "Kx7RealSekrit1\u0000Zq9wX7vB3nM5"]);
+    expect(redactConfiguredSecrets("db Kx7RealSekrit1 and Zq9wX7vB3nM5", [...pad, "Kx7RealSekrit1", "Zq9wX7vB3nM5"])).toBe("db [REDACTED] and [REDACTED]");
+  });
+
   // 283-S1-2: the bounded line redactor's held-label check read a `secret_secret_...` line again from every `secret`.
   it.each([
     ["secret_ repeated, then a label separator", (n: number) => `${fill("secret_", n)}:\n`],
