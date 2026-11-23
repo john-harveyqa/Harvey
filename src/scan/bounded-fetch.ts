@@ -23,7 +23,7 @@ export class ProbeLimitError extends Error {
   }
 }
 
-export interface BoundedResponse {
+interface BoundedResponse {
   ok: boolean;
   status: number;
   statusText: string;
