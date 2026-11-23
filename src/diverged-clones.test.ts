@@ -515,6 +515,66 @@ export const ${name} = async (returnTo: string) => {
   });
 });
 
+// GitLab #1803: the positional form, next-auth `signIn('github', { callbackUrl })`. boxyhq's
+// components/auth/GithubButton.tsx and GoogleButton.tsx @ abc9b686 are this button, byte-identical but
+// for the provider id, the icon's `data-icon`, `viewBox` and path, and the label key.
+describe("divergedCloneFindings — positional OAuth provider parameterisation (#1803)", () => {
+  interface Button { name?: string; provider?: string; icon?: string; viewBox?: string; path?: string; label?: string; className?: string; extra?: string }
+  const GITHUB: Required<Button> = { name: "GithubButton", provider: "github", icon: "github", viewBox: "0 0 496 512", path: "M165.9 397.4c0 2-2.3 3.6-5.2 3.6z", label: "continue-with-github", className: "btn btn-outline w-full", extra: "" };
+  const GOOGLE: Required<Button> = { name: "GoogleButton", provider: "google", icon: "google", viewBox: "0 0 488 512", path: "M488 261.8C488 403.3 391.1 504 248 504z", label: "continue-with-google", className: "btn btn-outline w-full", extra: "" };
+  const button = (b: Required<Button>): string => `
+const ${b.name} = () => {
+  const { t } = useTranslation('common');
+  const { invitation } = useInvitation();
+  const callbackUrl = invitation ? \`/invitations/\${invitation.token}\` : env.redirectIfAuthenticated;
+  ${b.extra}
+  return (
+    <Button
+      className="${b.className}"
+      onClick={() => {
+        signIn('${b.provider}', {
+          callbackUrl,
+        });
+      }}
+      size="md"
+    >
+      <svg className="mr-2 -ml-1 h-4 w-4" aria-hidden="true" data-icon="${b.icon}" role="img" viewBox="${b.viewBox}">
+        <path fill="currentColor" d="${b.path}"></path>
+      </svg>
+      {t('${b.label}')}
+    </Button>
+  );
+};
+`;
+  const pair = (a: Button, b: Button): SecurityPathFile[] => [
+    { path: "components/auth/GithubButton.tsx", source: button({ ...GITHUB, ...a }) },
+    { path: "components/auth/GoogleButton.tsx", source: button({ ...GOOGLE, ...b }) },
+  ];
+
+  it("does not flag one sign-in button per identity provider (boxyhq GithubButton/GoogleButton)", () => {
+    expect(divergedCloneFindings(pair({}, {}))).toEqual([]);
+  });
+
+  it.each<[string, Button, Button]>([
+    ["a provider swapped for a local strategy: signIn('github') -> signIn('credentials')", {}, { provider: "credentials", icon: "credentials", label: "continue-with-credentials" }],
+    ["the icon and label alone, with no provider swap", {}, { provider: "github" }],
+    ["an icon swapped beside a swapped call, with no provider swap", { provider: "github", extra: "analytics.githubShown();" }, { provider: "github", label: "continue-with-github", extra: "analytics.googleShown();" }],
+    ["a provider-named value in a comparison", { extra: "const linked = invitation?.provider === 'github';" }, { extra: "const linked = invitation?.provider === 'google';" }],
+    ["a provider-named value passed to a query filter", { extra: "void db.from('accounts').eq('provider', 'github');" }, { extra: "void db.from('accounts').eq('provider', 'google');" }],
+    ["a label that is not the other one with the provider swapped", {}, { label: "continue-as-admin" }],
+    ["an attribute that is not on an SVG element", {}, { className: "btn btn-danger w-full" }],
+  ])("still flags %s", (_shape, a, b) => {
+    expect(divergedCloneFindings(pair(a, b)).filter((f) => f.taxonomy === M4_DIVERGED_TAXONOMY)).toHaveLength(1);
+  });
+
+  it("still flags the planted tenant, same-file and widened-tenant positives", () => {
+    for (const names of [["auth/require-tenant-api.ts", "auth/require-tenant-admin.ts"], ["auth/workspace-guard.ts"], ["stores/customer.store.ts", "stores/order.store.ts"]]) {
+      const files = names.map((n) => ({ path: `dup/${n}`, source: readFileSync(join(fixtureDir, "..", n), "utf8") }));
+      expect(divergedCloneFindings(files).filter((f) => f.taxonomy === M4_DIVERGED_TAXONOMY)).toHaveLength(1);
+    }
+  });
+});
+
 // #1443: a bare scanner reads every `}` as a block close, including one that closes a `${` — the parser
 // asks it to re-scan. Without that, everything after the first substitution up to the next backtick
 // was ONE literal token, so the scoping code in it was compared as a string, or not at all.

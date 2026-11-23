@@ -115,6 +115,13 @@ const NESTED_BODY = 2;
 // GitLab #1802: a JSX text child (`<p>We've sent you a link</p>`), one literal token. It is text the
 // component renders, so the data-only rule reads it as a text unit the way it reads a string.
 const JSX_TEXT = 4;
+// GitLab #1803: the string value of an attribute on an intrinsic SVG element (`viewBox`, `d`,
+// `data-icon` on `<svg>`/`<path>`): drawing data, which no check reads.
+const SVG_ATTRIBUTE = 8;
+const SVG_ELEMENTS = new Set([
+  "svg", "path", "g", "circle", "ellipse", "rect", "line", "polyline", "polygon", "defs", "use", "symbol",
+  "clipPath", "mask", "linearGradient", "radialGradient", "stop", "title",
+]);
 
 function isTsxPath(path: string): boolean {
   return path.endsWith(".tsx") || path.endsWith(".jsx");
@@ -215,6 +222,10 @@ function tokenMarks(node: ts.Node, sf: ts.SourceFile): Uint8Array {
     if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && n.typeArguments?.length) angle(n.typeArguments);
     if (ts.isFunctionLike(n) && n.typeParameters?.length) angle(n.typeParameters);
     if (n !== node && ts.isFunctionLike(n) && "body" in n && n.body) mark(n.body.getStart(sf), n.body.getEnd(), NESTED_BODY);
+    if (ts.isJsxAttribute(n) && n.initializer && ts.isStringLiteral(n.initializer)) {
+      const tag = (n.parent.parent as ts.JsxOpeningLikeElement).tagName;
+      if (ts.isIdentifier(tag) && SVG_ELEMENTS.has(tag.text)) mark(n.initializer.getStart(sf), n.initializer.getEnd(), SVG_ATTRIBUTE);
+    }
     ts.forEachChild(n, visit);
   };
   visit(node);
@@ -617,6 +628,12 @@ function providerObject(fn: FnTokens, shape: CallShape, i: number): number {
   return open >= 0 && fn.raw[open] === "{" ? open : -1;
 }
 
+// GitLab #1803: the literal at i is an OAuth provider id passed as the first argument of a sign-in
+// call: next-auth `signIn('github', { callbackUrl })`, passport `authenticate('google')`.
+const POSITIONAL_PROVIDER_CALLEES = new Set(["signIn", "authenticate"]);
+const positionalProvider = (fn: FnTokens, i: number): boolean =>
+  fn.norm[i] === "LIT" && fn.raw[i - 1] === "(" && POSITIONAL_PROVIDER_CALLEES.has(fn.raw[i - 2]!) && isOAuthProviderId(stripQuotes(fn.raw[i]!));
+
 // True when token i sits inside `open` (an open-bracket index) at any depth.
 function within(shape: CallShape, i: number, open: number): boolean {
   for (let k = shape.enclosing[i]!; k >= 0; k = shape.enclosing[k]!) if (k === open) return true;
@@ -803,6 +820,8 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
   const literalMap = new Map<string, string>();
   const providerObjA = new Set<number>();
   const providerObjB = new Set<number>();
+  const providerIds: [string, string][] = []; // GitLab #1803: each positional provider id swap, A's then B's
+  const presentation: [number, number][] = [];
   const gapA: number[] = [];
   const gapB: number[] = [];
   let nextA = 0;
@@ -821,12 +840,19 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
     if (inSubstitutedArgs(a, shapeA, subA, i) || inSubstitutedArgs(b, shapeB, subB, j)) continue;
     if (a.norm[i] === "LIT") {
       if (ra === rb) continue;
+      if ((literalMap.get(ra) ?? rb) !== rb) return false; // one literal mapped to two
       const objA = providerObject(a, shapeA, i);
       const objB = providerObject(b, shapeB, j);
-      if (objA < 0 || objB < 0 || (literalMap.get(ra) ?? rb) !== rb) return false; // literal drift
-      literalMap.set(ra, rb);
-      providerObjA.add(objA);
-      providerObjB.add(objB);
+      if (objA >= 0 && objB >= 0) {
+        literalMap.set(ra, rb);
+        providerObjA.add(objA);
+        providerObjB.add(objB);
+      } else if (positionalProvider(a, i) && positionalProvider(b, j)) {
+        literalMap.set(ra, rb);
+        providerIds.push([stripQuotes(ra), stripQuotes(rb)]);
+      } else {
+        presentation.push([i, j]); // literal drift, unless a positional provider swap explains it below
+      }
     } else if (a.norm[i] === "ID") {
       // The declaration names are the pair's identity, not a reference — kept out of the mapping so
       // ghostfolio's `verifyAuthentication` method calling `webAuthService.verifyAuthentication`
@@ -839,6 +865,7 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
   }
   collectGap(a, shapeA, subA, nextA, a.raw.length, gapA);
   collectGap(b, shapeB, subB, nextB, b.raw.length, gapB);
+  if (presentation.length > 0 && !providerPresentation(a, shapeA, b, shapeB, presentation, providerIds)) return false;
 
   if (gapA.length > 0 || gapB.length > 0) {
     // Only #1402's one added provider option may remain: one side, contiguous, one property, inside
@@ -850,6 +877,26 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
     if (!isOneProperty(fn, gap)) return false;
   }
   return subA.size > 0 || literalMap.size > 0;
+}
+
+// GitLab #1803: a pair that swaps a positional provider id (`signIn('github')` -> `signIn('google')`)
+// is one sign-in control per identity provider when every other differing literal is that provider's
+// presentation: an SVG attribute value (the provider's icon) or a text naming the provider where the
+// other copy names its own (`t('continue-with-github')` -> `t('continue-with-google')`, `data-icon`).
+// Nothing in a check position qualifies: a provider-named filter value (`.eq('provider', 'github')`)
+// stays drift. Without the swap, none of this is explained: an icon or label difference alone stays
+// compared, and a provider swapped for a local strategy (`signIn('credentials')`) is no swap.
+function providerPresentation(a: FnTokens, shapeA: CallShape, b: FnTokens, shapeB: CallShape, literals: [number, number][], providerIds: [string, string][]): boolean {
+  if (providerIds.length === 0) return false;
+  const calleesA = new Map([...shapeA.callParen].map(([callee, paren]) => [paren, callee]));
+  const calleesB = new Map([...shapeB.callParen].map(([callee, paren]) => [paren, callee]));
+  return literals.every(([i, j]) => {
+    if (a.marks[i]! & b.marks[j]! & SVG_ATTRIBUTE) return true;
+    const textA = stripQuotes(a.raw[i]!);
+    const textB = stripQuotes(b.raw[j]!);
+    const namesProvider = providerIds.some(([idA, idB]) => textA.includes(idA) && textA.split(idA).join(idB) === textB);
+    return namesProvider && !inCheckPosition(a, shapeA, calleesA, { from: i, to: i + 1 }) && !inCheckPosition(b, shapeB, calleesB, { from: j, to: j + 1 });
+  });
 }
 
 // #1804 (operator ruling 2026-11-10): copies whose code structure is identical and whose only
