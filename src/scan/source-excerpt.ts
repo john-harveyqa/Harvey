@@ -22,7 +22,7 @@ export const WITHHELD_LINE = "[withheld: this line carries a credential reported
 
 /** One line of evidence text: trailing space trimmed, secrets redacted, bounded. */
 export function clip(text: string): string {
-  const redacted = redactSecrets(text.replace(/\s+$/, ""));
+  const redacted = redactSecrets(text.trimEnd());
   return redacted.length > TRACE_TEXT_LIMIT ? `${redacted.slice(0, TRACE_TEXT_LIMIT - 1)}…` : redacted;
 }
 

@@ -160,10 +160,10 @@ export function parseDataflowText(output: string): Map<string, ParsedTrace> {
       previousWasNumbered = false;
       continue;
     }
-    const pathLine = /^ {4}([^\s❯❰┌│└─].*?)\s*$/.exec(raw);
+    const pathLine = /^ {4}([^\s❯❰┌│└─][\s\S]*)$/.exec(raw);
     if (pathLine) {
       flush();
-      path = pathLine[1]!;
+      path = pathLine[1]!.trimEnd();
       rule = undefined;
       continue;
     }
