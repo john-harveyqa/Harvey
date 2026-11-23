@@ -46,6 +46,7 @@ const AUDITED: Record<string, string> = {
   "src/scan/scan-scope.ts|policyObservation#1": "the same child's refusal record, written by Harvey's own observer; invalid JSON throws SourceCopyError (verified source policy observer failed without a complete refusal)",
   "src/scan/semgrep-family-cache.ts|executeSemgrepFamily#1": "re-read of the artifact Harvey just wrote",
   "src/scan/semgrep-family-cache.ts|inspectSemgrepFamilySeed#1": "Harvey's own semgrep family cache artifact, validated by parseArtifact",
+  "src/scan/supabase.ts|parseJsonBody#1": "the body of a Supabase Management API reply (hosted scan) or of the target's GoTrue /health and /settings (self-hosted probe), not a repository file; it is the parse res.json() did before GitLab #1989 made the body read bounded, and a non-JSON body throws a named error that ends the run with that message (the probe's deadline and size-cap hits are the ones disclosed, as SB-GOTRUE-00 / SB-SCOPE-00)",
   "src/scan/supabase-drift.ts|checkMigrationDrift#1": "a key Harvey itself serialized with JSON.stringify",
   "src/scan/supabase-drift.ts|checkMigrationDrift#2": "a key Harvey itself serialized with JSON.stringify",
   "src/scan/supabase-drift.ts|readDriftPassEvidence#1": "Harvey's own pass-evidence artifact directory, not target input",

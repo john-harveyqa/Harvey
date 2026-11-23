@@ -62,6 +62,7 @@ import { readEntriesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { parseAdvisorFindings, type AdvisorsResponse } from "./supabase-advisors.js";
 import { runSplinter } from "./supabase-splinter.js";
+import { boundedFetch, MANAGEMENT_API_LIMITS, PROBE_LIMITS, ProbeLimitError, type ProbeLimits } from "./bounded-fetch.js";
 import { loadEffectiveAuthorization } from "./supabase-authorization.js";
 import {
   checkMigrationDrift,
@@ -336,6 +337,7 @@ interface SupabaseScanOptions {
   connectionString?: string; // local-mode override, opened read-only like the default (GitLab #1798); otherwise the standard supabase start connection
   managementApiToken?: string; // falls back to SUPABASE_ACCESS_TOKEN
   fetchImpl?: typeof fetch; // injection point for tests
+  probeLimits?: ProbeLimits; // GitLab #1989: deadline and byte cap for the REST and GoTrue probes; tests shorten them
   functionsDir?: string; // path to the client repo's supabase/functions directory, if scanning it
   splinterImpl?: (connectionString: string) => AdvisorsResponse; // injection point for tests, defaults to runSplinter
   gotrueProbe?: { authUrl: string; anonKey: string }; // self-hosted GoTrue version/provider probe
@@ -383,14 +385,17 @@ function responseFacts(status: number, contentType: string | null, body: string)
   return `HTTP ${status}, ${type}, ${Buffer.byteLength(body, "utf8")} bytes`;
 }
 
-export async function probeExposedSchemas(restUrl: string, fetchImpl: typeof fetch = fetch): Promise<{ schemas: string[] } | { unavailable: string }> {
+export async function probeExposedSchemas(restUrl: string, fetchImpl: typeof fetch = fetch, limits: ProbeLimits = PROBE_LIMITS): Promise<{ schemas: string[] } | { unavailable: string }> {
   let body: string;
   let facts: string;
   try {
-    const res = await fetchImpl(`${restUrl.replace(/\/$/, "")}/${REST_PROBE_SCHEMA}_table`, { headers: { "Accept-Profile": REST_PROBE_SCHEMA } });
-    body = await res.text();
-    facts = responseFacts(res.status, res.headers.get("content-type"), body);
+    const res = await boundedFetch(fetchImpl, `${restUrl.replace(/\/$/, "")}/${REST_PROBE_SCHEMA}_table`, { headers: { "Accept-Profile": REST_PROBE_SCHEMA } }, limits);
+    body = res.text;
+    facts = responseFacts(res.status, res.contentType, body);
   } catch (e) {
+    // GitLab #1989: a limit hit names which limit, so the report does not call a slow or oversized
+    // REST surface "absent".
+    if (e instanceof ProbeLimitError) return { unavailable: `the REST surface at ${restUrl} was not read to the end: ${e.message}` };
     return { unavailable: `no REST surface at ${restUrl} (${e instanceof Error ? e.message : String(e)})` };
   }
   let parsed: unknown;
@@ -414,18 +419,57 @@ export function hasPgGraphql(extensions: ExtensionInfo[]): boolean {
   return extensions.some((e) => e.name === "pg_graphql" && Boolean(e.installed_version));
 }
 
-async function probeGotrue(authUrl: string, anonKey: string, fetchImpl: typeof fetch): Promise<GotrueInfo> {
+async function probeGotrue(authUrl: string, anonKey: string, fetchImpl: typeof fetch, limits: ProbeLimits): Promise<GotrueInfo | { unavailable: string }> {
   const base = authUrl.replace(/\/$/, "");
   const headers = { apikey: anonKey };
-  const health = (await managementFetchJson(`${base}/health`, headers, fetchImpl)) as { version?: string };
-  const settings = (await managementFetchJson(`${base}/settings`, headers, fetchImpl)) as { external?: Record<string, boolean> };
-  return { version: health.version ?? null, appleEnabled: settings.external?.apple, azureEnabled: settings.external?.azure };
+  try {
+    const health = (await managementFetchJson(`${base}/health`, headers, fetchImpl, limits)) as { version?: string };
+    const settings = (await managementFetchJson(`${base}/settings`, headers, fetchImpl, limits)) as { external?: Record<string, boolean> };
+    return { version: health.version ?? null, appleEnabled: settings.external?.apple, azureEnabled: settings.external?.azure };
+  } catch (e) {
+    if (e instanceof ProbeLimitError) return { unavailable: `the GoTrue probe at ${authUrl} was not read to the end: ${e.message}` };
+    throw e;
+  }
 }
 
-async function managementFetchJson(url: string, headers: Record<string, string>, fetchImpl: typeof fetch): Promise<unknown> {
-  const res = await fetchImpl(url, { headers });
+// GitLab #1989 — the row a GoTrue probe that hit its deadline or size cap leaves, so the missing
+// version check reads as "not asked" rather than as a clean result.
+function gotruePartialFinding(why: string): Finding[] {
+  return [
+    {
+      id: "SB-GOTRUE-00",
+      title: "Self-hosted GoTrue version check this scan could not complete",
+      severity: "Info",
+      confidence: "N/A",
+      category: "Coverage",
+      taxonomy: "Coverage — GoTrue version probe did not complete",
+      location: "(gotrue probe)",
+      status: "Open",
+      evidence: `The scan asked the target's GoTrue (Supabase Auth) server for its version and enabled providers, and ${why}. The two version-based GoTrue checks (OIDC issuer bypass, GHSA-v36f-qvww-8w8m; X-Forwarded-Host email-link poisoning, GHSA-3529-5m8x-rpv3) therefore did not run.`,
+      impact: "The absence of a GoTrue version finding in this report means that question was never answered, not that the version is safe. Counted and named here so the gap cannot be read as a clean result.",
+      fix: "Re-run the probe against a reachable, responsive auth URL (`--gotrue-url <url> --gotrue-anon-key <key>`), or read the running version directly from `GET <auth url>/health`.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    },
+  ];
+}
+
+// res.json() threw on a body that was not JSON; the parse is explicit now that the body is read bounded,
+// and it keeps a named error rather than a bare SyntaxError.
+function parseJsonBody(text: string, what: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`${what} returned a body that is not valid JSON`);
+  }
+}
+
+async function managementFetchJson(url: string, headers: Record<string, string>, fetchImpl: typeof fetch, limits: ProbeLimits): Promise<unknown> {
+  const res = await boundedFetch(fetchImpl, url, { headers }, limits);
   if (!res.ok) throw new Error(`GET ${url} failed: ${res.status} ${res.statusText}`);
-  return res.json();
+  return parseJsonBody(res.text, `GET ${url}`);
 }
 
 function readEdgeFunctionSources(functionsDir: string, targetRoot: string): EdgeFunctionSource[] {
@@ -452,9 +496,9 @@ function edgeFunctionTargetRoot(functionsDir: string): string {
 }
 
 async function managementApiGet<T>(path: string, token: string, fetchImpl: typeof fetch): Promise<T> {
-  const res = await fetchImpl(`${MANAGEMENT_API}${path}`, { headers: { Authorization: `Bearer ${token}` } });
+  const res = await boundedFetch(fetchImpl, `${MANAGEMENT_API}${path}`, { headers: { Authorization: `Bearer ${token}` } }, MANAGEMENT_API_LIMITS);
   if (!res.ok) throw new Error(`Supabase Management API GET ${path} failed: ${res.status} ${res.statusText}`);
-  return (await res.json()) as T;
+  return parseJsonBody(res.text, `Supabase Management API GET ${path}`) as T;
 }
 
 // #1265: `read_only: true` is sent on EVERY call, and its absence was a real defect rather than a
@@ -465,15 +509,15 @@ async function managementApiGet<T>(path: string, token: string, fetchImpl: typeo
 // endpoint is `{ "query": "…", "read_only": true }`. Sending it makes a write-shaped bug in a future
 // query string fail at the API rather than execute against a client's production database.
 async function managementApiQuery<T>(ref: string, sql: string, token: string, fetchImpl: typeof fetch): Promise<T> {
-  const res = await fetchImpl(`${MANAGEMENT_API}/projects/${ref}/database/query`, {
+  const res = await boundedFetch(fetchImpl, `${MANAGEMENT_API}/projects/${ref}/database/query`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ query: sql, read_only: true }),
-  });
+  }, MANAGEMENT_API_LIMITS);
   // The endpoint answers 201, not 200 (captured fixture) — `res.ok` covers both, and
   // supabase.test.ts pins that so a narrowing to `=== 200` fails rather than breaking every scan.
   if (!res.ok) throw new Error(`Supabase Management API SQL query failed: ${res.status} ${res.statusText}`);
-  return (await res.json()) as T;
+  return parseJsonBody(res.text, "Supabase Management API SQL query") as T;
 }
 
 function bucketPolicyCounts(rows: { bucket_id: string; count: number }[]): Record<string, number> {
@@ -709,6 +753,7 @@ async function scanLocal(
   restUrl?: string,
   fetchImpl: typeof fetch = fetch,
   driftSchemas: string[] = ["public"],
+  probeLimits: ProbeLimits = PROBE_LIMITS,
 ): Promise<Finding[]> {
   // GitLab #1798 — one read-only string for every connection this scan opens: the postgres.js session
   // and the Splinter psql child below.
@@ -743,7 +788,7 @@ async function scanLocal(
 
     // #1494 — only attempted when a restUrl was supplied; a caller (or a unit test) that doesn't
     // pass one keeps the pre-#1494 behaviour with no network call.
-    const restProbe = restUrl ? await probeExposedSchemas(restUrl, fetchImpl) : undefined;
+    const restProbe = restUrl ? await probeExposedSchemas(restUrl, fetchImpl, probeLimits) : undefined;
     const restScopeFindings =
       restProbe && "schemas" in restProbe
         ? [...checkExposedSchemas(restProbe.schemas), ...checkGraphqlIntrospection(hasPgGraphql(extensions), restProbe.schemas)]
@@ -793,7 +838,7 @@ export async function runSupabaseScan(opts: SupabaseScanOptions): Promise<Findin
 
   let findings: Finding[];
   if (opts.local) {
-    findings = await scanLocal(opts, opts.splinterImpl, migrations, driftReason, opts.restUrl, opts.fetchImpl ?? fetch, driftSchemas);
+    findings = await scanLocal(opts, opts.splinterImpl, migrations, driftReason, opts.restUrl, opts.fetchImpl ?? fetch, driftSchemas, opts.probeLimits);
   } else {
     if (!opts.projectRef) throw new Error("runSupabaseScan requires projectRef unless local is set");
     const token = opts.managementApiToken ?? process.env.SUPABASE_ACCESS_TOKEN;
@@ -814,7 +859,8 @@ export async function runSupabaseScan(opts: SupabaseScanOptions): Promise<Findin
   }
 
   if (opts.gotrueProbe) {
-    findings.push(...checkGotrueVersion(await probeGotrue(opts.gotrueProbe.authUrl, opts.gotrueProbe.anonKey, opts.fetchImpl ?? fetch)));
+    const gotrue = await probeGotrue(opts.gotrueProbe.authUrl, opts.gotrueProbe.anonKey, opts.fetchImpl ?? fetch, opts.probeLimits ?? PROBE_LIMITS);
+    findings.push(...("unavailable" in gotrue ? gotruePartialFinding(gotrue.unavailable) : checkGotrueVersion(gotrue)));
   }
 
   return findings;

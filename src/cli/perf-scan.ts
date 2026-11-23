@@ -18,6 +18,7 @@
 
 import "./sync-stdio.js";
 import { writeFileSync } from "node:fs";
+import { boundedFetch, MANAGEMENT_API_LIMITS } from "../scan/bounded-fetch.js";
 import type { Finding } from "../findings.js";
 import { parseAdvisorFindings, type AdvisorReport } from "../perf-scan.js";
 
@@ -38,13 +39,13 @@ if (!token) {
 }
 
 async function fetchPerformanceAdvisors(ref: string, accessToken: string): Promise<AdvisorReport> {
-  const res = await fetch(`https://api.supabase.com/v1/projects/${ref}/advisors/performance`, {
+  const res = await boundedFetch(fetch, `https://api.supabase.com/v1/projects/${ref}/advisors/performance`, {
     headers: { Authorization: `Bearer ${accessToken}` },
-  });
+  }, MANAGEMENT_API_LIMITS);
   if (!res.ok) {
-    throw new Error(`Supabase advisors API returned ${res.status}: ${await res.text()}`);
+    throw new Error(`Supabase advisors API returned ${res.status}: ${res.text.slice(0, 500)}`);
   }
-  return (await res.json()) as AdvisorReport;
+  return JSON.parse(res.text) as AdvisorReport;
 }
 
 const report = await fetchPerformanceAdvisors(projectRef, token);

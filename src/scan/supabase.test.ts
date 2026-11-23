@@ -1,3 +1,4 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -788,6 +789,92 @@ describe("runSupabaseScan", () => {
     expect(renderFidelityBreaches(doc, html)).toEqual([]);
     expect(html).toContain(esc("its REST probe could not read a schema allow-list (http://127.0.0.1:54321/rest/v1 answered with a response body that is not valid JSON"));
     expect(html).toContain(esc("HTTP 502, content type text/html, 26 bytes"));
+  });
+
+  // GitLab #1989 — a target controls how long it takes to answer and how much it sends. Each case
+  // starts a real local HTTP server and goes through the shipping entry point, runSupabaseScan, with
+  // the real fetch. The clocks start at the server's first sign of life (the request arriving, or the
+  // first body chunk written), not at spawn, so a slow start under load does not read as the limit.
+  describe("local mode — a target that never answers or never stops is disclosed, not waited on (GitLab #1989)", () => {
+    const LIMITS = { timeoutMs: 1500, maxBytes: 64 * 1024 };
+    const open: Server[] = [];
+    afterEach(async () => {
+      for (const s of open.splice(0)) { s.closeAllConnections(); await new Promise((r) => s.close(r)); }
+    });
+
+    async function serve(onRequest: (req: IncomingMessage, res: ServerResponse, mark: () => void) => void) {
+      let firstSign = 0;
+      const mark = () => { if (firstSign === 0) firstSign = Date.now(); };
+      const server = createServer((req, res) => onRequest(req, res, mark));
+      open.push(server);
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+      return { url, sinceFirstSign: () => Date.now() - firstSign };
+    }
+
+    const neverAnswers = (_req: IncomingMessage, _res: ServerResponse, mark: () => void) => mark();
+    const streamsForever = (_req: IncomingMessage, res: ServerResponse, mark: () => void) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      const timer = setInterval(() => { mark(); res.write("x".repeat(16 * 1024)); }, 5);
+      res.on("close", () => clearInterval(timer));
+    };
+
+    it("returns SB-SCOPE-00 naming the deadline when the REST surface accepts the connection and never answers", async () => {
+      const target = await serve(neverAnswers);
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), restUrl: `${target.url}/rest/v1`, probeLimits: LIMITS });
+      const row = findings.find((f) => f.id === "SB-SCOPE-00")!;
+      expect(row.title).toContain("3 Supabase project-config checks");
+      expect(row.evidence).toContain("was not read to the end");
+      expect(row.evidence).toContain("the 1.5 s deadline passed");
+      expect(target.sinceFirstSign()).toBeLessThan(LIMITS.timeoutMs + 3000);
+    }, 15_000);
+
+    it("returns SB-SCOPE-00 naming the size cap when the REST surface streams without end", async () => {
+      const target = await serve(streamsForever);
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), restUrl: `${target.url}/rest/v1`, probeLimits: { timeoutMs: 10_000, maxBytes: LIMITS.maxBytes } });
+      const row = findings.find((f) => f.id === "SB-SCOPE-00")!;
+      expect(row.evidence).toContain("was not read to the end");
+      expect(row.evidence).toContain("size cap");
+      expect(row.evidence).toContain(String(LIMITS.maxBytes));
+      expect(target.sinceFirstSign()).toBeLessThan(5000);
+    }, 15_000);
+
+    it("carries the deadline reason to the rendered report", async () => {
+      const target = await serve(neverAnswers);
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), restUrl: `${target.url}/rest/v1`, probeLimits: LIMITS });
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc("was not read to the end: the 1.5 s deadline passed before the response was complete"));
+    }, 15_000);
+
+    it("returns SB-GOTRUE-00 naming the deadline when the auth server never answers, and renders it", async () => {
+      const target = await serve(neverAnswers);
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), gotrueProbe: { authUrl: `${target.url}/auth/v1`, anonKey: "anon" }, probeLimits: LIMITS });
+      const row = findings.find((f) => f.id === "SB-GOTRUE-00")!;
+      expect(row.category).toBe("Coverage");
+      expect(row.evidence).toContain("the 1.5 s deadline passed");
+      expect(row.evidence).toContain("did not run");
+      expect(target.sinceFirstSign()).toBeLessThan(LIMITS.timeoutMs + 3000);
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc("the 1.5 s deadline passed before the response was complete"));
+    }, 15_000);
+
+    it("returns SB-GOTRUE-00 naming the size cap when the auth server streams without end", async () => {
+      const target = await serve(streamsForever);
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), gotrueProbe: { authUrl: `${target.url}/auth/v1`, anonKey: "anon" }, probeLimits: { timeoutMs: 10_000, maxBytes: LIMITS.maxBytes } });
+      const row = findings.find((f) => f.id === "SB-GOTRUE-00")!;
+      expect(row.evidence).toContain("size cap");
+      expect(target.sinceFirstSign()).toBeLessThan(5000);
+    }, 15_000);
+
+    it("leaves no GoTrue gap row when the auth server answers normally", async () => {
+      const target = await serve((_req, res) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify({ version: "v2.190.0", external: {} })); });
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), gotrueProbe: { authUrl: `${target.url}/auth/v1`, anonKey: "anon" }, probeLimits: LIMITS });
+      expect(findings.some((f) => f.id === "SB-GOTRUE-00")).toBe(false);
+    });
   });
 
   // #1264. A lint the parser could not split back into its 10 columns is missing from the advisor
