@@ -734,8 +734,10 @@ function embeddedTemplates(path: string, text: string, parsed: { source: ts.Sour
     };
     // The commands an argv array is passed with: each call it is the second argument of, directly or through a const.
     const commandsOf = (array: ts.ArrayLiteralExpression): ts.Expression[] => {
-      const parent = array.parent;
-      if (ts.isCallExpression(parent) && parent.arguments[1] === array) return parent.arguments[0] ? [parent.arguments[0]] : [];
+      let held: ts.Node = array;
+      let parent = array.parent;
+      while (ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent) || ts.isTypeAssertionExpression(parent) || ts.isNonNullExpression(parent) || ts.isSatisfiesExpression(parent)) { held = parent; parent = parent.parent; }
+      if (ts.isCallExpression(parent) && parent.arguments[1] === held) return parent.arguments[0] ? [parent.arguments[0]] : [];
       if (!ts.isVariableDeclaration(parent) || !ts.isIdentifier(parent.name)) return [];
       const symbol = checker.getSymbolAtLocation(parent.name);
       const commands: ts.Expression[] = [];
@@ -808,19 +810,24 @@ function embeddedTemplates(path: string, text: string, parsed: { source: ts.Sour
       }
       return undefined;
     };
+    // How node reads the options before the eval flag at index, or undefined when no node-like command or element runs it.
+    const evalRead = (array: ts.ArrayLiteralExpression, index: number): NodeArgvRead | undefined => {
+      const element = array.elements[index];
+      const flag = element && ts.isStringLiteralLike(element) ? element.text : undefined;
+      if (!flag || (!EVAL_FLAGS.has(flag) && !/^--(?:eval|print)=/.test(flag))) return undefined;
+      let start = -1;
+      for (let k = index - 1; k >= 0; k--) if (nodeLike(array.elements[k] as ts.Expression)) { start = k + 1; break; }
+      if (start < 0 && commandsOf(array).some(nodeLike)) start = 0;
+      return start < 0 ? undefined : nodeArgv(array.elements.slice(start, index));
+    };
+    const evalSink = (read: NodeArgvRead | undefined): read is NodeArgvRead => read !== undefined && read.kind !== "script" && read.kind !== "dash";
     const walk = (node: ts.Node): void => {
       if (ts.isArrayLiteralExpression(node)) {
         node.elements.forEach((element, index) => {
           const flag = ts.isStringLiteralLike(element) ? element.text : undefined;
           const joined = flag && /^--(?:eval|print)=/.test(flag) ? flag.slice(flag.indexOf("=") + 1) : undefined;
-          if (!flag || (!EVAL_FLAGS.has(flag) && joined === undefined)) return;
-          // node's own options run from the last node-like element, or from the start under a node-like command.
-          let start = -1;
-          for (let k = index - 1; k >= 0; k--) if (nodeLike(node.elements[k] as ts.Expression)) { start = k + 1; break; }
-          if (start < 0 && commandsOf(node).some(nodeLike)) start = 0;
-          if (start < 0) return;
-          const read = nodeArgv(node.elements.slice(start, index));
-          if (read.kind === "script" || read.kind === "dash") return;
+          const read = evalRead(node, index);
+          if (!evalSink(read)) return;
           addSink(element, "node-eval", joined === undefined ? node.elements[index + 1] : undefined, joined, read.kind === "ambiguous" ? read.element : undefined);
         });
       }
@@ -832,7 +839,7 @@ function embeddedTemplates(path: string, text: string, parsed: { source: ts.Sour
         // element in it that it does not resolve, may be either, so it is a sink with an unresolved program (312-R1-1).
         const read: NodeArgvRead = second === undefined || ts.isObjectLiteralExpression(second) ? { kind: "options" } : argv === undefined ? { kind: "ambiguous", element: second } : nodeArgv(argv.elements);
         // An ambiguous argv that holds an eval flag is already an unresolved node-eval sink; one disclosure is enough.
-        const evalFlag = argv?.elements.some((element) => ts.isStringLiteralLike(element) && (EVAL_FLAGS.has(element.text) || /^--(?:eval|print)=/.test(element.text))) ?? false;
+        const evalFlag = argv?.elements.some((_element, index) => evalSink(evalRead(argv, index))) ?? false;
         if (read.kind === "options" || read.kind === "dash" || (read.kind === "ambiguous" && !evalFlag)) {
           const input = optionsArgument?.properties.find((property): property is ts.PropertyAssignment => ts.isPropertyAssignment(property) && propertyName(property.name) === "input");
           addSink(node, "node-stdin", input?.initializer, undefined, read.kind === "ambiguous" ? read.element : undefined);
@@ -1738,6 +1745,24 @@ describe("embedded launcher templates (GitLab #1360)", () => {
   it("keeps the stdin sink when an eval flag follows - as an argument of the stdin program", () => {
     const found = discoverSources({ "src/x.ts": `${COMPUTED_SPLIT}\nimport { spawnSync } from "node:child_process"; spawnSync(process.execPath, ["-", "-e"], { input: P });` });
     expect(found.sinks.map((sink) => sink.kind)).toEqual(["node-stdin"]);
+  });
+
+  // GitLab #2167 (312-R3-1, 312-S3-1): an argv wrapped in parentheses, `as`, `as const` or `satisfies`, and a node-like
+  // element before a script or `-`, each still give exactly one unresolved sink.
+  const IMPORT_SPAWN = 'import { spawnSync } from "node:child_process";';
+  it.each([
+    ["a node-like parameter, a script and -e, reading stdin", `${IMPORT_SPAWN} export function run(nodeFlag) { spawnSync(process.execPath, [nodeFlag, "x.mjs", "-e"], { input: P }); }`],
+    ["a node-like parameter, - and -e, reading stdin", `${IMPORT_SPAWN} export function run(nodeFlag) { spawnSync(process.execPath, [nodeFlag, "-", "-e"], { input: P }); }`],
+    ["an argv cast with as", `${IMPORT_SPAWN} spawnSync(process.execPath, [X, "-e", P] as string[]);`],
+    ["a parenthesised argv, reading stdin", `${IMPORT_SPAWN} spawnSync(process.execPath, ([X, "-", "-e"]), { input: P });`],
+    ["an argv const checked with satisfies", `${IMPORT_SPAWN} const ARGV = [X, "-e", P] satisfies string[]; spawnSync(process.execPath, ARGV);`],
+    ["a node literal after - before a script, reading stdin", `${IMPORT_SPAWN} spawnSync(process.execPath, [X, "-", "node", "x", "-e"], { input: P });`],
+    ["an as const argv const with an unlisted option", `${IMPORT_SPAWN} const ARGV = ["--test-reporter", "spec", "-e", P] as const; spawnSync(process.execPath, ARGV);`],
+    ["an as const argv", `${IMPORT_SPAWN} spawnSync(process.execPath, ["-e", P] as const);`],
+  ])("reads %s as one unresolved sink (GitLab #2167)", (_label, text) => {
+    const found = discoverSources({ "src/x.ts": `${COMPUTED_SPLIT}\n${text}` });
+    expect(found.sinks).toHaveLength(1);
+    expect(found.errors.filter((error) => error.includes("Unresolved program"))).toHaveLength(1);
   });
 
   // 312-R2-3: two sinks with one key need a review that covers both.
