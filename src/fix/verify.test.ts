@@ -277,6 +277,15 @@ describe("runCommand evidence holds no credential the shared redactor hides (Git
     expect((await emit(ORDINARY_LOG)).outputTail).toBe(ORDINARY_LOG);
   });
 
+  // Found en route: the client's command inherits Harvey's environment, so it can print an engagement cookie or an
+  // environment URL's password, which match no pattern. Only redaction by value hides them.
+  it("keeps a credential value of Harvey's own environment out of the outputTail", async () => {
+    vi.stubEnv("HARVEY_APP_COOKIE_A", "base64-Zq9plainCookieBodyTenantA");
+    vi.stubEnv("DATABASE_URL", "postgres://svc:Zq9EnvOnlyPw123@db.internal:5432/app");
+    const run = await emit("cookie base64-Zq9plainCookieBodyTenantA\nauth failed for Zq9EnvOnlyPw123\n");
+    expect(run.outputTail).toBe("cookie [REDACTED]\nauth failed for [REDACTED]\n");
+  });
+
   // Criterion 2, the ratchet: a second credential pattern list under src/fix/ fails here. Each needle is a piece of a
   // credential rule's source text (the shared redactor's or the retired private list's).
   it("finds no credential pattern list under src/fix/ outside the shared redactor", () => {

@@ -6,7 +6,7 @@
 
 import { spawn } from "node:child_process";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
-import { redactSecrets } from "../secret-redact.js";
+import { environmentCredentialValues, redactSecrets } from "../secret-redact.js";
 import type { RegistrySnapshotFailureKind, SemgrepOutput } from "../scan/semgrep.js";
 
 export interface CommandRun {
@@ -72,9 +72,11 @@ export interface VerificationEvidence {
 // was a second, private pattern list that missed most shapes the shared redactor hides (non-http userinfo, Stripe,
 // Slack, PEM and PGP blocks, passwd/pwd). The shared one already holds every rule the private list had (the http
 // userinfo and query rules, the GitHub, OpenAI-style, AWS and JWT tokens, the credential words), so nothing is kept
-// here; src/fix/verify.test.ts fails if a credential pattern list reappears under src/fix/.
+// here; src/fix/verify.test.ts fails if a credential pattern list reappears under src/fix/. The client's command
+// inherits this process's environment, so it can print an engagement cookie or a database password that matches no
+// pattern: those values are hidden too, as a probe child's output is (src/audit-runners.ts, GitLab #1848).
 export function scrubSecrets(text: string): string {
-  return redactSecrets(text);
+  return redactSecrets(text, environmentCredentialValues(process.env));
 }
 
 function tail(text: string, lines: number): string {
