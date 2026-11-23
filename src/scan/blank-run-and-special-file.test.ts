@@ -15,7 +15,6 @@ import { clip } from "./source-excerpt.js";
 
 const BLANKS = 400_000;
 const BOUND_MS = 5_000;
-const RUN_TIMEOUT_MS = 240_000;
 
 function timed<T>(run: () => T): { value: T; ms: number } {
   const started = performance.now();
@@ -28,7 +27,7 @@ describe("trailing-blank trims are linear (GitLab #2129)", () => {
     const { value, ms } = timed(() => finalStageCommands(`FROM node\nCMD ["node"]${" ".repeat(BLANKS)}x\n`));
     expect(value.cmd?.keyword).toBe("CMD");
     expect(ms).toBeLessThan(BOUND_MS);
-  }, RUN_TIMEOUT_MS);
+  });
 
   it("finalStageCommands still joins a continuation whose backslash is followed by blanks and honours a trimmed escape directive", () => {
     expect(finalStageCommands("FROM node\nCMD node \\   \t\n  server.js\n").cmd?.args).toBe("node   server.js");
@@ -40,13 +39,13 @@ describe("trailing-blank trims are linear (GitLab #2129)", () => {
     expect(value.endsWith("…")).toBe(true);
     expect(ms).toBeLessThan(BOUND_MS);
     expect(clip("keep   \t ")).toBe("keep");
-  }, RUN_TIMEOUT_MS);
+  });
 
   it("parseDataflowText reads a path line with a long blank run linearly and trims its end", () => {
     const text = `    src/a.ts${" ".repeat(BLANKS)}x\n    src/b.ts   \n`;
     const { ms } = timed(() => parseDataflowText(text));
     expect(ms).toBeLessThan(BOUND_MS);
-  }, RUN_TIMEOUT_MS);
+  });
 });
 
 describe("MechanicalScanContext refuses what is not a regular file in the target (GitLab #2129)", () => {
