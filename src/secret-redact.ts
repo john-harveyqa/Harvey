@@ -28,8 +28,10 @@ const MAIN_SECRET_PATTERNS: readonly RegExp[] = [
   /xox[abprs]-[A-Za-z0-9-]{10,}/g,
   /xapp-[A-Za-z0-9-]{10,}/g,
   /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  // GitLab #1711: a PEM private-key block, through its END line or, for a truncated one, the text's end.
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
+  // GitLab #1711: a PEM private-key block, through its END line or, for a truncated one, the text's end. GitLab #2149:
+  // a PGP private key's label ends in `PRIVATE KEY BLOCK`, and the END line must carry the BEGIN line's own label, so
+  // a block cut short by another block's END runs on to the text's end.
+  /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g,
 ];
 const SECRET_PATTERNS: readonly RegExp[] = [VENDOR_KEY, SENDGRID_KEY, ...MAIN_SECRET_PATTERNS];
 

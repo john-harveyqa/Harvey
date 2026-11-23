@@ -182,7 +182,8 @@ describe("whole-file withholding is kept to credentials the scan could not place
 });
 
 // GitLab #1866 fix round 3 (306-R2-2, 306-S2-1): gitleaks reports a private-key block from BEGIN to END; the
-// mask covers that whole span. A PGP block is the case the secret redaction leaves in place (GitLab #2149).
+// mask covers that whole span. GitLab #2149: the secret redaction now hides a PGP block too, so the body is hidden
+// twice over, and a file no secret scanner flagged keeps it out of the excerpt by the redaction alone.
 describe("the mask covers a multi-line gitleaks match", () => {
   const ci = ".github/workflows/ci.yml";
   const pgp = ["name: ci", "on: push", "jobs:", "  x:", "    env:", "      KEY: |", "        -----BEGIN PGP PRIVATE KEY BLOCK-----", "", "        lQOYBF0SECRETBODYLINEONEabcdefghijklmnopqrstuvwxyz", "        SECRETBODYLINETWOabcdefghijklmnopqrstuvwxyzABCDEF", "        SECRETBODYLINETHREEabcdefghijklmnopqrstuvwxyzABCD", "        =SECR", "        -----END PGP PRIVATE KEY BLOCK-----", "    steps: []"].join("\n");
@@ -190,15 +191,33 @@ describe("the mask covers a multi-line gitleaks match", () => {
   const key = parseGitleaksFindings([{ RuleID: "private-key", Description: "Private Key", File: ci, StartLine: 7, EndLine: 13, Secret: "x", Match: "-----BEGIN PGP PRIVATE KEY BLOCK-----" }], "source")[0]!;
   const inside = row("CI-x", `${ci}:10`, { category: "CI/CD pipeline hygiene", taxonomy: "CI config" });
 
-  it("prints the span in the location, and the redaction alone leaves the body", () => {
+  it("prints the span in the location, and the redaction alone hides the body (GitLab #2149)", () => {
     expect(key.location).toBe(`[source] ${ci}:7-13`);
-    expect(redactSecrets(pgp)).toContain("SECRETBODYLINETWO");
+    expect(redactSecrets(pgp)).not.toMatch(/SECRETBODYLINE|lQOYBF0|=SECR/);
   });
 
   it("withholds every body line in the key row's excerpt and a neighbour's inside the block", () => {
     const out = attachSourceExcerpts([key, inside], read, "/scan");
     expect(out.every((finding) => finding.sourceSnippet !== undefined)).toBe(true);
     expect(JSON.stringify(out)).not.toMatch(/SECRETBODYLINE|lQOYBF0|=SECR/);
+  });
+
+  // GitLab #2149 criterion 2: with no secret scanner's row to mask it, a neighbour's excerpt in findings.json,
+  // the delivered HTML report and the SARIF hold no line of the PGP body: the redaction blanks the block line for
+  // line, and the file keeps its excerpt.
+  it("keeps a PGP body that no scanner reported out of the excerpt, the report and the SARIF", () => {
+    const findings = attachSourceExcerpts([inside], read, "/scan");
+    expect(findings[0]!.sourceSnippet!.lines).toEqual(["[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]", "[REDACTED]"]);
+    const meta = {
+      client: "Excerpt fixture", subtitle: "Client report", date: "2026-11-23", commit: "abc1234", auditor: "Harvey",
+      confidential: true, overallHealth: 0, tenantIsolation: "Not assessed", authModel: "Not assessed", headline: "Excerpts",
+      scope: "controlled fixture", methodology: "producer through report assembly", outOfScope: "No live target",
+    };
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, findings, meta, [], {});
+    expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
+    const html = buildHtml(document);
+    expect(html).toContain("excerpt read at scan time");
+    for (const text of [JSON.stringify(findings), html, JSON.stringify(toSarif(document.findings, { coverage: [] }, {}))]) expect(text).not.toMatch(/SECRETBODYLINE|lQOYBF0|=SECR/);
   });
 });
 

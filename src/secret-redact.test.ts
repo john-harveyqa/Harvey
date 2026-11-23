@@ -831,11 +831,25 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
       "mailto:ops@example.com",
       "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQ\n-----END PUBLIC KEY-----",
       "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgI\n-----END CERTIFICATE-----",
+      // GitLab #2149 criterion 3: a PGP public key is published on purpose and stays readable.
+      "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQENBF0MadeUpPublicBody0123\n=Ab12\n-----END PGP PUBLIC KEY BLOCK-----",
     ];
     for (const text of keep) {
       expect(redactSecrets(text), text).toBe(text);
       expect(redactAdjacentHexTokens(text), text).toBe(text);
     }
+  });
+
+  // GitLab #2149: a PGP private key's label ends in `PRIVATE KEY BLOCK`, which the PEM rule read as no private key.
+  // The END line must carry the BEGIN line's label: a block whose END names another label runs to the text's end.
+  // Made-up key bodies.
+  it.each([
+    ["a PGP private key block", "key:\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBF0MadeUpPrivateBody0123\n=Ab12\n-----END PGP PRIVATE KEY BLOCK-----\nafter", "key:\n[REDACTED]\nafter"],
+    ["an indented PGP private key block", "      KEY: |\n        -----BEGIN PGP PRIVATE KEY BLOCK-----\n        lQOYBF0MadeUpPrivateBody0123\n        -----END PGP PRIVATE KEY BLOCK-----", "      KEY: |\n        [REDACTED]"],
+    ["a PGP private key cut short", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF0MadeUpPrivateBody0123", "[REDACTED]"],
+    ["a private key whose END names another label", "-----BEGIN RSA PRIVATE KEY-----\nMIIEMadeUpBodyOne\n-----END PRIVATE KEY-----\nMIIEMadeUpBodyTwo", "[REDACTED]"],
+  ])("hides %s (GitLab #2149)", (_label, text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
   });
 });
 
