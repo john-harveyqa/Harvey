@@ -35,6 +35,7 @@ import { productSourceInventory } from "../source-inventory.js";
 import { detectOrm, detectTargetFramework, type TargetFramework, type TargetOrm } from "./framework-detect.js";
 import type { UnassessedAlias } from "./scan-scope.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
+import { unwalkableReason, type UnwalkableSource } from "./walk-depth.js";
 
 const WALK_SOURCE = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 const SQL_FILE = /\.sql$/;
@@ -224,6 +225,8 @@ export class MechanicalScanContext {
   /** Paths the scan scope could not read and so did not copy, named by M1-UNREAD-00 (#1800). */
   readonly unreadablePaths: readonly string[];
   readonly pathAliases: ReturnType<typeof collectPathAliases>;
+  /** JS/TS files too deeply nested for the in-process tree walks: in no source view, named by MECH-DEEP-NESTING-00 (GitLab #2020). */
+  readonly unwalkableSources: readonly UnwalkableSource[];
 
   readonly #metrics: MutableMetrics;
   readonly #toolResults = new Map<string, unknown>();
@@ -270,14 +273,24 @@ export class MechanicalScanContext {
       inventory.push(frozenSource(path, readFileSync(join(root, path), "utf8")));
     }
     Object.freeze(inventory);
-    this.sourceFiles = Object.freeze(inventory.filter((file) => WALK_SOURCE.test(basename(file.path)) && !inBuildTree(file.path)));
-    this.envSourceFiles = Object.freeze(inventory.filter((file) => SOURCE_FILE.test(basename(file.path)) && !inBuildTree(file.path)));
-    this.loadedSources = Object.freeze(inventory.filter((file) => {
+    // GitLab #2020: a file whose tree the parser or a detector's recursive walk would overflow on is
+    // taken out of every source view here, so no detector, the import graph or fix-verify parses it,
+    // and none counts it as examined. Files no source view reads (build output) are not parsed for it.
+    const unwalkable = inventory.flatMap((file): UnwalkableSource[] => {
+      if (!SOURCE_FILE.test(basename(file.path)) || (inBuildTree(file.path) && hasExcludedSegment(file.path))) return [];
+      const reason = unwalkableReason(file);
+      return reason === undefined ? [] : [Object.freeze({ path: file.path, text: file.text, reason })];
+    });
+    this.unwalkableSources = Object.freeze(unwalkable);
+    const walkable = unwalkable.length === 0 ? inventory : inventory.filter((file) => !unwalkable.some((entry) => entry.path === file.path));
+    this.sourceFiles = Object.freeze(walkable.filter((file) => WALK_SOURCE.test(basename(file.path)) && !inBuildTree(file.path)));
+    this.envSourceFiles = Object.freeze(walkable.filter((file) => SOURCE_FILE.test(basename(file.path)) && !inBuildTree(file.path)));
+    this.loadedSources = Object.freeze(walkable.filter((file) => {
       const name = basename(file.path);
       if (hasExcludedSegment(file.path) || (!SOURCE_FILE.test(name) && !CONFIG_FILE.test(name))) return false;
       return CONFIG_FILE.test(name) || !isGeneratedSource(name, file.text);
     }));
-    this.identifiedSourceFiles = Object.freeze(inventory.filter((file) => {
+    this.identifiedSourceFiles = Object.freeze(walkable.filter((file) => {
       const name = basename(file.path);
       if (hasExcludedSegment(file.path) || !IDENTIFIED_SOURCE_FILE.test(name)) return false;
       return !SOURCE_FILE.test(name) || !isGeneratedSource(name, file.text);
@@ -288,7 +301,7 @@ export class MechanicalScanContext {
     this.unreadClassBearingFiles = Object.freeze(unreadClassBearing);
     const rootManifest = inventory.find((file) => file.path === "package.json");
     this.sourceAndRootManifest = Object.freeze(rootManifest ? [...this.sourceFiles, rootManifest] : [...this.sourceFiles]);
-    this.serviceRoleSources = Object.freeze(inventory.filter((file) => WALK_SOURCE.test(basename(file.path)) || /^(tsconfig|jsconfig)\.json$/.test(basename(file.path))));
+    this.serviceRoleSources = Object.freeze(walkable.filter((file) => WALK_SOURCE.test(basename(file.path)) || /^(tsconfig|jsconfig)\.json$/.test(basename(file.path))));
     this.workspace = immutable(collectWorkspaceManifests(root));
     const dependencyTree = resolvedTree(root);
     this.dependencyTree = dependencyTree ? Object.freeze({ source: dependencyTree.source, versions: readonlyMap(dependencyTree.versions), candidates: dependencyTree.candidates && readonlyMap(dependencyTree.candidates), rootVersions: dependencyTree.rootVersions && readonlyMap(dependencyTree.rootVersions) }) : undefined;

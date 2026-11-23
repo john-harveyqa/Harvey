@@ -58,6 +58,7 @@ import { detectStaleQuotaReadFindings } from "./stale-quota-read.js";
 import { detectStorageTenantScopeFindings } from "./storage-tenant-scope.js";
 import { detectTenantGucScopeFindings } from "./tenant-guc-scope.js";
 import { detectWebhookSignatureFindings } from "./webhook-signature.js";
+import { detectUnwalkableSourceFindings, UNWALKABLE_SOURCE_TAXONOMY } from "./walk-depth.js";
 import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FOLDERS_WITH_FIXTURES, QUERY_SCAN_PATH_RULE } from "./shipping-path.js";
 import type { SourceInput } from "../detectors/common.js";
 
@@ -226,6 +227,14 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
     positiveFixture: registryEvidence("src/scan/path-scope.test.ts", "path-scope-disclosure: zero-population paths emit their counted disclosure controls."),
     benignTwin: registryEvidence("src/scan/path-scope.test.ts", "path-scope-disclosure: non-zero populations suppress the disclosure twin."),
     invoke: (context) => pathScopeNotAssessedRows(context.loadedSources, context),
+  }),
+  detector({
+    id: "unwalkable-source-disclosure", order: 285, module: "M1", implementation: { file: "src/scan/walk-depth.ts", exportName: "detectUnwalkableSourceFindings" }, findingIds: ["MECH-DEEP-NESTING-*"], taxonomies: [UNWALKABLE_SOURCE_TAXONOMY],
+    populationClass: "disclosure-only",
+    // GitLab #2020: the files the inventory left out of every source view because their trees are too
+    // deep to walk; this producer read only their depth, which is the unit it reports on.
+    applicableFiles: { description: "JavaScript/TypeScript inventory files whose syntax tree is too deep for the in-process walks (MechanicalScanContext.unwalkableSources)", select: (context) => context.unwalkableSources },
+    invoke: (context) => detectUnwalkableSourceFindings(context.unwalkableSources),
   }),
   detector({ id: "secret-rotation", order: 290, module: "M1", implementation: { file: "src/scan/secret-rotation.ts", exportName: "detectSecretRotationFindings" }, findingIds: ["SECRET-rotation-pair-*"], taxonomies: ["Static secret verified with no rotation-pair acceptance window"], invoke: (_context, selected) => detectSecretRotationFindings([...selected]) }),
   detector({

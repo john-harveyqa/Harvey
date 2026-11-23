@@ -112,6 +112,7 @@ const M1_SCOPE_NOTES = {
 
 export const M1_WITHHELD_SCOPE: Readonly<Record<string, keyof typeof M1_SCOPE_NOTES>> = {
   "path-scope-disclosure": "disclosure",
+  "unwalkable-source-disclosure": "disclosure",
 };
 
 function m1WithheldReason(producerId: string): string {

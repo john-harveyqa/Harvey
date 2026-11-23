@@ -368,7 +368,10 @@ describe("ssr-sanitizer under the shared parse cache (GitLab #2003, 269-R1-1)", 
     for (const [name, text] of Object.entries(files)) writeFileSync(join(root, "src", name), text);
     const context = new MechanicalScanContext(root);
     try {
-      return context.withAstCache(() => detectSsrSanitizerFindings(context.sourceFiles.filter((f) => f.path.startsWith("src/")).map((f) => ({ path: f.path, text: f.text }))));
+      // GitLab #2020: the scan inventory now leaves such a file out of every source view before any
+      // detector runs (src/scan/walk-depth.ts), so the files go to the detector directly, under the
+      // context's parse cache, to keep the detector's own guard for direct callers under test.
+      return context.withAstCache(() => detectSsrSanitizerFindings(Object.entries(files).map(([name, text]) => ({ path: `src/${name}`, text }))));
     } finally {
       context.dispose();
     }
