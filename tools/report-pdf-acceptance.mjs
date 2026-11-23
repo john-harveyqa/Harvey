@@ -1,12 +1,12 @@
 // Browser/PDF acceptance runs in CI's bounded build step; fast HTML controls stay in Vitest.
-/* global document, getComputedStyle, location, window */
+/* global addEventListener, document, getComputedStyle, location, performance, window, XMLHttpRequest */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import http from "node:http";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
-import { clearTimeout, setTimeout } from "node:timers";
+import { clearInterval, clearTimeout, setInterval, setTimeout } from "node:timers";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
 import { chromium } from "playwright";
 import { loadTs } from "../report-template/load-ts.mjs";
