@@ -152,10 +152,14 @@ function hostScopedSecret(host: string, piece: string): string {
 
 // A host as compared: the WHATWG hostname (lowercase, punycode) without a trailing dot, every loopback
 // name as one (`localhost`, `127.0.0.1` and `[::1]` reach the same server), and no port: the same
-// hostname on another port is not provably another host.
+// hostname on another port is not provably another host. GitLab #2134: the unspecified addresses
+// (`0.0.0.0`, `[::]`) reach this machine too, and an IPv4-mapped loopback (`[::ffff:127.0.0.1]`, which
+// WHATWG writes `[::ffff:7f00:1]`) is 127.0.0.1.
 function hostKey(hostname: string): string {
   const name = hostname.toLowerCase().replace(/\.$/, "");
-  return name === "localhost" || name.endsWith(".localhost") || /^127\.\d+\.\d+\.\d+$/.test(name) || name === "[::1]" ? "localhost" : name;
+  const loopback = name === "localhost" || name.endsWith(".localhost") || /^127\.\d+\.\d+\.\d+$/.test(name) || name === "[::1]";
+  const local = name === "0.0.0.0" || name === "[::]" || name === "[::ffff:0:0]" || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(name);
+  return loopback || local ? "localhost" : name;
 }
 
 // The hosts a short piece of a spilled password stays hidden on: the one WHATWG (and Chrome) reads
@@ -387,6 +391,7 @@ function coverOccurrences(text: string, secret: string, covered: Uint8Array, kee
 // A URL ends where a URL Chrome reports never holds a character raw: whitespace, " < > and `. An
 // apostrophe does not end one (WHATWG leaves ' raw in a path: `http://u/'2?X`).
 const URL_AUTHORITY_END = /[/\\?#\s"'<>`]/;
+const USERINFO_END = /[/\\?#\s"<>`]/;
 const URL_END = /[\s"<>`]/;
 
 // What may stand right before a protocol-relative `//host`: never a path or word character.
@@ -406,6 +411,7 @@ function provableHostKey(authority: string): string | undefined {
 
 interface AbsoluteAddress {
   start: number;
+  authorityEnd: number;
   end: number;
   host: string | undefined;
   nested: boolean;
@@ -440,6 +446,14 @@ function absoluteAddresses(text: string): AbsoluteAddress[] {
     }
     let authorityEnd = authorityStart;
     while (authorityEnd < text.length && !URL_AUTHORITY_END.test(text[authorityEnd]!)) authorityEnd++;
+    // GitLab #2134: WHATWG reads `http://x'@localhost/` as user `x'` on localhost, so an apostrophe ends the authority
+    // only when no @ follows it in the authority. The run read here stops at the next / or \, where any later
+    // address must start, so no character is read twice.
+    if (text[authorityEnd] === "'") {
+      let userinfoEnd = authorityEnd;
+      while (userinfoEnd < text.length && !USERINFO_END.test(text[userinfoEnd]!)) userinfoEnd++;
+      if (text.slice(authorityEnd, userinfoEnd).includes("@")) authorityEnd = userinfoEnd;
+    }
     const nested = start < urlEnd;
     if (!nested) {
       urlEnd = authorityEnd;
@@ -447,11 +461,19 @@ function absoluteAddresses(text: string): AbsoluteAddress[] {
     }
     const previous = found[found.length - 1];
     if (previous && previous.end > start) previous.end = start;
-    found.push({ start, end: urlEnd, host: provableHostKey(text.slice(authorityStart, authorityEnd)), nested });
+    found.push({ start, authorityEnd, end: urlEnd, host: provableHostKey(text.slice(authorityStart, authorityEnd)), nested });
     i = Math.max(i, authorityEnd - 1);
+  }
+  // GitLab #2134: a same-site address nested in another site's link escapes the reading above when it is written
+  // without `//` (`next=http:\\localhost\a?…`, `next=http:/localhost/a?…`) or as a rooted path (`next=/b?…`), so an
+  // address whose own text after its authority holds a scheme followed by / or \, or a / or \ right after = ? & or #,
+  // is not provably on another host. Each address's own text is read once (addresses do not overlap).
+  for (const address of found) {
+    if (address.host !== undefined && NESTED_REFERENCE.test(text.slice(address.authorityEnd, address.end))) address.host = undefined;
   }
   return found;
 }
+const NESTED_REFERENCE = /(?<![A-Za-z0-9+.-])[0-9+.-]*[A-Za-z][A-Za-z0-9+.-]*:[/\\]|[=?&#][/\\]/;
 
 // Covers every occurrence of each host-scoped piece, except one that lies wholly inside absolute
 // addresses whose host is provably none of its scope's hosts (spillScope; `*` in a scope exempts

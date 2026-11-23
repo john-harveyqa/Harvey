@@ -143,6 +143,33 @@ describe("short spilled password pieces (GitLab #1779)", () => {
     expect(redactConfiguredSecrets(text, secretsOf(base))).toBe(expected);
   });
 
+  // GitLab #2134 (round-3 security review of !297): forms that name the audited host, or may, inside an address the rule
+  // read as another site's. Each is hidden, as before GitLab #1779; each fails with its part of the fix removed.
+  it.each([
+    ["a nested address with backslashes", "https://cdn.example/x?next=http:\\\\localhost\\a?Pw4Xy9Q"],
+    ["a nested address with one slash", "https://cdn.example/x?next=http:/localhost/a?Pw4Xy9Q"],
+    ["a nested address after a digit", "https://cdn.example/x?next=1http://localhost/a?Pw4Xy9Q"],
+    ["a nested address after a dash", "https://cdn.example/x?next=-http://localhost/a?Pw4Xy9Q"],
+    ["a rooted path in another site's query", "https://cdn.example/x?next=/b?Pw4Xy9Q"],
+    ["a JSON-escaped nested address", `"https:\\/\\/cdn.example\\/x?next=http:\\/\\/localhost\\/a?Pw4Xy9Q"`],
+    ["an apostrophe in the user before the audited host", "http://x'@localhost/a?Pw4Xy9Q"],
+    ["an IPv4-mapped loopback", "http://[::ffff:127.0.0.1]/a?Pw4Xy9Q"],
+    ["the unspecified IPv4 address", "http://0.0.0.0/a?Pw4Xy9Q"],
+    ["the unspecified IPv6 address", "http://[::]:3000/a?Pw4Xy9Q"],
+  ])("hides a short piece in %s (GitLab #2134)", (_name, text) => {
+    expect(redactConfiguredSecrets(text, secretsOf("http://localhost:/a?Pw4Xy9Q#z@app.example"))).not.toContain("?Pw4Xy9Q");
+  });
+
+  // The edges of those rules: another site's address keeps the piece when its apostrophe has no @ after it, and when its
+  // query holds a colon or a slash that starts no scheme and no rooted path.
+  it.each([
+    "'https://cdn.example/lib.js?Pw4Xy9Q'",
+    "https://cdn.example/x?at=12:30&p=a/b&Pw4Xy9Q",
+    "https://cdn.example/x/y?Pw4Xy9Q",
+  ])("keeps the piece in another site's address: %s (GitLab #2134)", (text) => {
+    expect(redactConfiguredSecrets(text, secretsOf("http://localhost:/a?Pw4Xy9Q#z@app.example"))).toBe(text);
+  });
+
   // The other side of the inverted rule: an absolute address whose host is provably another host keeps the piece,
   // after lowercasing, a trailing dot, the port and Unicode/punycode are normalised away; the same host in any of
   // those spellings does not, nor does a loopback alias or the host typed after the @.
@@ -826,6 +853,11 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     ["absolute other-host addresses", (n: number) => () => redactConfiguredSecrets(fill(" https://cdn.example/?t", n), spilledPieces)],
     ["other-host addresses nested in one run", (n: number) => () => redactConfiguredSecrets(fill("https://c.example/?t=", n), spilledPieces)],
     ["protocol-relative addresses in one run", (n: number) => () => redactConfiguredSecrets(fill("=//c.example/?t", n), spilledPieces)],
+    // GitLab #2134: an apostrophe after every authority, with and without an @ after it, and a scheme in every query.
+    ["an apostrophe after every authority", (n: number) => () => redactConfiguredSecrets(fill(" http://c.example'x?t", n), spilledPieces)],
+    ["an apostrophe and an @ after every authority", (n: number) => () => redactConfiguredSecrets(fill(" http://x'@c.example/?t", n), spilledPieces)],
+    ["a long apostrophe run with no @", (n: number) => () => redactConfiguredSecrets(`http://c.example'${fill("a", n)}?t`, spilledPieces)],
+    ["a nested scheme in every query", (n: number) => () => redactConfiguredSecrets(fill("https://c.example/?x=a:/?t", n), spilledPieces)],
   ])("grows linearly on an overlapping run: %s (283-S4-2)", (_label, make) => {
     const sizes = [80_000, 320_000, 1_000_000];
     const times: number[] = [];
