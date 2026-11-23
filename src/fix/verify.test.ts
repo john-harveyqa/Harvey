@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readNamesSafe } from "../fs-walk.js";
 import { SecretInArgvError } from "../secret-argv.js";
 import { buildVerificationEvidence, extractCiRunSteps, runBaseline } from "./verify-harness.js";
 import { computeGreen, detectorHalfClean, discoverVerifyCommands, observedClientCommandConcurrency, runCommand, scrubSecrets, type CommandRun, type DetectorRun } from "./verify.js";
@@ -291,8 +293,9 @@ describe("runCommand evidence holds no credential the shared redactor hides (Git
   it("finds no credential pattern list under src/fix/ outside the shared redactor", () => {
     const fixDir = new URL("./", import.meta.url);
     const needles = ["gh[pousr]_", "github_pat_", "AKIA[", "eyJ[", "xox[", "sk_live", "PRIVATE KEY", "(bearer|token"];
-    const offenders = readdirSync(fixDir).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+    const offenders = readNamesSafe(fileURLToPath(fixDir)).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
       .flatMap((name) => needles.filter((needle) => readFileSync(new URL(name, fixDir), "utf8").includes(needle)).map((needle) => `${name}: ${needle}`));
+    expect(readNamesSafe(fileURLToPath(fixDir))).toContain("verify.ts");
     expect(offenders).toEqual([]);
   });
 });

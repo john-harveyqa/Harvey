@@ -236,8 +236,9 @@ describe("capacity budget verdicts reach the rendered report through the M7 row 
 
     // Real load against the fixture through the credential-bearing routes; GET /orders goes over its query budget.
     const measured = await deliverEvidence(await capacityRun({ ordersQueries: 5 }, tokened));
-    expect(measured.html).toContain("GET /orders?[REDACTED] (measure): database queries per request over the contract's budget");
-    expect(measured.html).toContain("GET /fast?[REDACTED] (measure): p95 response time, observed");
+    // GitLab #2127: each credential is hidden by value and the parameter's name stays readable.
+    expect(measured.html).toContain("GET /orders?api_key=[REDACTED] (measure): database queries per request over the contract's budget");
+    expect(measured.html).toContain("GET /fast?access_token=[REDACTED] (measure): p95 response time, observed");
     expect(measured.m7).toContain("Capacity budgets WERE measured");
     expect(measured.document.conservation?.ok).toBe(true);
     expect(leaks(measured)).toEqual([]);
@@ -257,8 +258,8 @@ describe("capacity budget verdicts reach the rendered report through the M7 row 
       expect(leaks(refused)).toEqual([]);
       reasons.push(card(refused, "M7CAP-00"));
     }
-    expect(reasons[0]).toContain("so no request was sent: contract.routes[2]: duplicates route GET /orders?[REDACTED]");
-    expect(reasons[1]).toContain("so no request was sent: contract.routes[2]: duplicates route GET /fast?[REDACTED]");
+    expect(reasons[0]).toContain("so no request was sent: contract.routes[2]: duplicates route GET /orders?api_key=[REDACTED]");
+    expect(reasons[1]).toContain("so no request was sent: contract.routes[2]: duplicates route GET /fast?access_token=[REDACTED]");
     expect(reasons[2]).toContain("so no request was sent: contract.target.origin: must be the canonical origin http://127.0.0.1:4100 with no credentials");
   });
 
