@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, directoryEntryLimit, retainDisposableTarget, type DisposableTarget, verifyRunRoot } from "./disposable-target.js";
+import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, retainDisposableTarget, type DisposableTarget, verifyRunRoot } from "./disposable-target.js";
 import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "./fs-walk.js";
 import { runGuardCommand } from "./guard-mutation-process.js";
 import { raceOnListing } from "./directory-race-test-support.js";
@@ -822,12 +822,6 @@ describe("per-directory bound at each production boundary (#1441)", () => {
     for (let i = 0; i < WIDE; i++) await writeFile(join(source, ".git", `junk${i}`), "");
     await expect(captureSourceSentinel(source, { maxDirectoryEntries: BOUND })).rejects.toMatchObject({ code: "source-limit" });
     expect((await captureSourceSentinel(source)).git).toMatchObject({ status: "present" });
-  });
-
-  it("exposes the bound a target was created with so enumerating callers can honour it (#1442)", async () => {
-    const { source, scratch } = await fixture();
-    expect(directoryEntryLimit(await bounded(source, scratch))).toBe(BOUND);
-    expect(directoryEntryLimit(await ready(source, scratch))).toBe(DIRECTORY_ENTRY_LIMIT);
   });
 
   it("held-entry revalidation stops reading one name past the admitted population (3c, assertEntries)", async () => {

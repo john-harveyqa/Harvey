@@ -480,7 +480,7 @@ const recordedPassNote = (artifact: PassArtifact, now: number): [string, Finding
   const findings = fresh.flatMap((p) => p.findings ?? []);
   const one = fresh.length === 1;
   return [
-    `${one ? "A recorded" : "Recorded"} ${fresh.map(passLabel).join(", ")} contributed ${findings.length} finding(s) to this row; ${one ? "it covers" : "they cover"} one tier of this module, so ${one ? "it is" : "they are"} not by ${one ? "itself" : "themselves"} evidence the module ran in full (#1042)${stale.length ? `. Also recorded but REJECTED, and therefore not collected: ${stale.map((pass) => rejectedPassLabel(pass, now)).join(", ")}` : ""}`,
+    `${one ? "A recorded" : "Recorded"} ${fresh.map(passLabel).join(", ")} contributed ${findings.length} finding(s) to this row; ${one ? "it covers" : "they cover"} one tier of this module, so ${one ? "it is" : "they are"} not by ${one ? "itself" : "themselves"} evidence the module ran in full (GitLab #602)${stale.length ? `. Also recorded but REJECTED, and therefore not collected: ${stale.map((pass) => rejectedPassLabel(pass, now)).join(", ")}` : ""}`,
     findings,
   ];
 };
@@ -752,7 +752,7 @@ const rankedFiles = (output: string): number | undefined => {
 const connectedTierNotApplicable = (orm: TargetOrm): string | undefined =>
   orm === "supabase" || orm === "unknown"
     ? undefined
-    : `this target's data layer is ${ORM_LABELS[orm]} with no Supabase project, so there is no PostgREST/RLS surface to connect to — N/A by architecture, disclosed as the M1-ARCH-${orm.toUpperCase()} row (#757/#869/#901)`;
+    : `this target's data layer is ${ORM_LABELS[orm]} with no Supabase project, so there is no PostgREST/RLS surface to connect to — N/A by architecture, disclosed as the M1-ARCH-${orm.toUpperCase()} row (GitLab #419, GitLab #492, GitLab #519)`;
 
 const M1_PASS_TIERS: { pass: string; label: string; notApplicable?: (orm: TargetOrm) => string | undefined }[] = [
   { pass: "semantic", label: "semantic (LLM `/vuln-scan` → `/triage`)" },
@@ -778,10 +778,10 @@ function m1TierScope(orm: TargetOrm): { applicable: typeof M1_PASS_TIERS; naNote
 const gitHistoryGapNote = (ctx: RunContext): string => {
   const refusal = ctx.gitRefusal?.(ctx.targetDir);
   if (refusal !== undefined) {
-    return ` Coverage note: the git-history secret scan (TruffleHog) did not run — git refused to read this target's repository (${refusal}), so committed-secret history was not assessed and the scan scope may include untracked files (SEC-TH-GH-00, #1663).`;
+    return ` Coverage note: the git-history secret scan (TruffleHog) did not run — git refused to read this target's repository (${refusal}), so committed-secret history was not assessed and the scan scope may include untracked files (SEC-TH-GH-00, GitLab #1663).`;
   }
   if (!ctx.isGitRepoRoot || ctx.isGitRepoRoot(ctx.targetDir)) return "";
-  return " Coverage note: the git-history secret scan (TruffleHog) did not run — this target is not a git repository root (archive/subdirectory delivery), so committed-secret history was not assessed (SEC-TH-GH-00, #528/#537).";
+  return " Coverage note: the git-history secret scan (TruffleHog) did not run — this target is not a git repository root (archive/subdirectory delivery), so committed-secret history was not assessed (SEC-TH-GH-00, GitLab #294, GitLab #299).";
 };
 
 // #1040: the mechanical tier's own findings — semgrep `harvey-*` rules, gitleaks/trufflehog
@@ -863,15 +863,15 @@ const m1: ModuleRunner = {
       const focusNote = !semantic
         ? ""
         : semantic.hotspotFocus
-          ? " [hotspot-focused: M3 → M1 (#502)]"
-          : " [WARNING: no M3 hotspot focus — the semantic pass was NOT hotspot-prioritized; run M3 first and feed `pnpm scan-focus` into /vuln-scan (#502)]";
+          ? " [hotspot-focused: M3 → M1 (GitLab #276)]"
+          : " [WARNING: no M3 hotspot focus — the semantic pass was NOT hotspot-prioritized; run M3 first and feed `pnpm scan-focus` into /vuln-scan (GitLab #276)]";
       // #1522: the un-run tiers are named on EVERY combination, not only when nothing was recorded.
       // Recording one tier used to take the whole disclosure with it, so the row read fully examined
       // while two of M1's three out-of-orchestrator tiers had never run — a clean bill of health
       // bought by diligence (#345's shape). A tier with no fresh artifact keeps M1 partial.
       const missing = tierScope.applicable.filter((t) => !recorded.some((p) => p.pass === t.pass));
       const reason = missing.length
-        ? `${missing.length} of M1's ${tierScope.applicable.length} applicable out-of-orchestrator tiers has no artifact proving it ran on this engagement: ${missing.map((t) => t.label).join("; ")}. Recorded here: ${recorded.map((p) => p.pass).join(", ")}. Absence of an un-run tier's findings is not-collected, not clean (#420) — record one with \`pnpm record-pass --module M1 --pass <tier> --target <dir> --out <artifacts-dir>\` (#311/#416/#1522).${gitHistoryGapNote(ctx)}`
+        ? `${missing.length} of M1's ${tierScope.applicable.length} applicable out-of-orchestrator tiers has no artifact proving it ran on this engagement: ${missing.map((t) => t.label).join("; ")}. Recorded here: ${recorded.map((p) => p.pass).join(", ")}. Absence of an un-run tier's findings is not-collected, not clean (GitLab #251) — record one with \`pnpm record-pass --module M1 --pass <tier> --target <dir> --out <artifacts-dir>\` (GitLab #173, GitLab #250, GitLab #908).${gitHistoryGapNote(ctx)}`
         : undefined;
       return { kind: "examined", detail: `${ran.detail}${focusNote}${tierScope.naNote}`, unitsExamined: filesMeasured, scope: "application source files", findings, ...(reason ? { reason } : {}) };
     }
@@ -883,10 +883,10 @@ const m1: ModuleRunner = {
       findings: mechanical,
       reason:
         withRejectedPass(
-          `mechanical tier only — none of M1's applicable out-of-orchestrator tiers (${tierScope.applicable.map((t) => t.label).join("; ")}) left an artifact proving it ran, so the orchestrator will not assert \`ran\` from the tier flags (#311; artifact path #416). The MECHANICAL tier's findings ARE collected into this deliverable (#1040); what is missing is those tiers' output, so absence of THOSE is not-collected, not clean (#420)`,
+          `mechanical tier only — none of M1's applicable out-of-orchestrator tiers (${tierScope.applicable.map((t) => t.label).join("; ")}) left an artifact proving it ran, so the orchestrator will not assert \`ran\` from the tier flags (GitLab #173; artifact path GitLab #250). The MECHANICAL tier's findings ARE collected into this deliverable (GitLab #600); what is missing is those tiers' output, so absence of THOSE is not-collected, not clean (GitLab #251)`,
           pass.reason,
         ) +
-        (outPath ? "" : " This run captured no findings (coverage-only, no --findings-out/--sarif-out), so the mechanical tier's findings are not collected here either — absence is not-collected, not clean (#420).") +
+        (outPath ? "" : " This run captured no findings (coverage-only, no --findings-out/--sarif-out), so the mechanical tier's findings are not collected here either — absence is not-collected, not clean (GitLab #251).") +
         gitHistoryGapNote(ctx),
     };
   },
@@ -968,8 +968,8 @@ const m2: ModuleRunner = {
       return { kind: "not-assessed", reason: `${withRejectedPass(recorded.record.reason, rejectedPass)}${superseded}`, provenance: recorded.record.provenance, falsifier: recorded.record.falsifier };
     }
     const base = ctx.env.dynamic
-      ? "no local supabase stack confirmed — --dynamic asserts a stack exists but the orchestrator cannot reach or verify one; run `tools/harvey-tsx src/cli/pentest.ts` directly against a stood-up two-tenant stack (docs/runbooks/m2-pentest-ops.md). A flag is not a reachable stack (#356; artifact path #416). No M2 findings are collected into this deliverable — they come from that live pen-test run, so absence here is not-collected, not clean (#420)"
-      : "no local supabase stack in scope — M2 probes a running two-tenant stack (see CLAUDE.md's module table). No M2 findings are collected into this deliverable — they come from a live pen-test run (#420)";
+      ? "no local supabase stack confirmed — --dynamic asserts a stack exists but the orchestrator cannot reach or verify one; run `tools/harvey-tsx src/cli/pentest.ts` directly against a stood-up two-tenant stack (docs/runbooks/m2-pentest-ops.md). A flag is not a reachable stack (GitLab #209; artifact path GitLab #250). No M2 findings are collected into this deliverable — they come from that live pen-test run, so absence here is not-collected, not clean (GitLab #251)"
+      : "no local supabase stack in scope — M2 probes a running two-tenant stack (see CLAUDE.md's module table). No M2 findings are collected into this deliverable — they come from a live pen-test run (GitLab #251)";
     return {
       kind: "not-assessed",
       reason: withRejectedPass(base, rejectedPass),
@@ -1082,7 +1082,7 @@ const m3: ModuleRunner = {
     const base = !ok
       ? `vitals plugin unavailable or hotspot-scan ${childFailure(output, receipt)}`
       : ranked === 0
-        ? `hotspot-scan ranked 0 files under ${ctx.targetDir} — a ranking over nothing is not an M3 pass (#1109): ${trimOut(output)}`
+        ? `hotspot-scan ranked 0 files under ${ctx.targetDir} — a ranking over nothing is not an M3 pass (GitLab #648): ${trimOut(output)}`
         : `hotspot-scan produced no M3 table — vitals report empty or unrecognized: ${trimOut(output)}`;
     return { kind: "not-assessed", reason: withRejectedPass(base, pass.reason), provenance: "MEASURED", falsifier: command };
   },
@@ -1131,7 +1131,7 @@ const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
     const sourceGap = (findings.find((finding) => finding.id === "M4-99") as { evidence?: unknown } | undefined)?.evidence;
     return {
       kind: "not-assessed",
-      reason: `quality-scan exited 0 but reported no jscpd line total (${lines === 0 ? "0 lines compared — nothing to duplicate-check" : 'no "M4 duplication: …%(d/t lines)" line on stderr'}) under ${ctx.targetDir} — an exit code alone is not evidence duplication was measured (#350/#1109)`
+      reason: `quality-scan exited 0 but reported no jscpd line total (${lines === 0 ? "0 lines compared — nothing to duplicate-check" : 'no "M4 duplication: …%(d/t lines)" line on stderr'}) under ${ctx.targetDir} — an exit code alone is not evidence duplication was measured (GitLab #203, GitLab #648)`
         + (typeof sourceGap === "string" && sourceGap.trim() ? ` Source coverage disclosure: ${sourceGap}` : ""),
       provenance: "MEASURED",
       falsifier: `${command} 2>&1 >/dev/null | grep -E "^M4 duplication: [0-9.]+% \\([0-9]+/[1-9][0-9]* lines\\)"`,
@@ -1140,7 +1140,7 @@ const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const own = ownRows(findings, "M4");
   const scanned = { unitsExamined: lines, scope: "source lines compared by jscpd" } as const;
   if (findings.some((f) => (f as { id?: string }).id === "M4-99")) {
-    return { kind: "examined", detail: command, ...scanned, reason: "jscpd did not complete on every workspace — quality-scan emitted the M4-99 disclosure finding, so duplication coverage is incomplete for this pass (#505)", findings: own };
+    return { kind: "examined", detail: command, ...scanned, reason: "jscpd did not complete on every workspace — quality-scan emitted the M4-99 disclosure finding, so duplication coverage is incomplete for this pass (GitLab #279)", findings: own };
   }
   return { kind: "examined", detail: command, ...scanned, findings: own };
 };
@@ -1237,13 +1237,13 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
     return withSourceTier(emitted("M5-00")
       ? {
           kind: "not-assessed",
-          reason: "knip did not run on any scope — quality-scan emitted the M5-00 disclosure finding, so no dead code was analysed this pass (M4 duplication still ran) (#223/#350/#1137)",
+          reason: "knip did not run on any scope — quality-scan emitted the M5-00 disclosure finding, so no dead code was analysed this pass (M4 duplication still ran) (GitLab #113, GitLab #203, GitLab #657)",
           provenance: "MEASURED",
           falsifier: scopeFalsifier,
         }
       : {
           kind: "not-assessed",
-          reason: `quality-scan exited 0 and emitted no M5-00, but reported no knip scope count on stderr — an exit code alone is not evidence dead code was analysed (#350/#1109): ${trimOut(stderr ?? "")}`,
+          reason: `quality-scan exited 0 and emitted no M5-00, but reported no knip scope count on stderr — an exit code alone is not evidence dead code was analysed (GitLab #203, GitLab #648): ${trimOut(stderr ?? "")}`,
           provenance: "MEASURED",
           falsifier: scopeFalsifier,
         });
@@ -1253,14 +1253,14 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   if (emitted("M5-00")) {
     // Partial: knip ran on `scopes` workspace(s) but failed on others. The completed findings AND the
     // M5-00 disclosure row (both in `own`) reach the deliverable; the reason names the gap (#505/#1137).
-    return withSourceTier({ kind: "examined", detail: command, ...analysed, reason: "knip did not complete on every scope — quality-scan emitted the M5-00 disclosure finding, so dead-code coverage is incomplete for this pass (the scopes that did complete are reported) (#505/#1137)" });
+    return withSourceTier({ kind: "examined", detail: command, ...analysed, reason: "knip did not complete on every scope — quality-scan emitted the M5-00 disclosure finding, so dead-code coverage is incomplete for this pass (the scopes that did complete are reported) (GitLab #279, GitLab #657)" });
   }
   if (emitted("M5-98")) {
     return withSourceTier({
       kind: "examined",
       detail: command,
       ...analysed,
-      reason: "reduced (no-dependencies) tier — knip could not load the target's own config, so it re-ran with all plugins disabled and Harvey-inferred entry points (M5-98, #810). Dead code IS reported; the file-level findings are review-tier, not confirmed. Install the target's dependencies and re-run for confirmed file findings (#1035)",
+      reason: "reduced (no-dependencies) tier — knip could not load the target's own config, so it re-ran with all plugins disabled and Harvey-inferred entry points (M5-98, GitLab #449). Dead code IS reported; the file-level findings are review-tier, not confirmed. Install the target's dependencies and re-run for confirmed file findings (GitLab #599)",
     });
   }
   if (!depsInstalled) {
@@ -1268,7 +1268,7 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
       kind: "examined",
       detail: command,
       ...analysed,
-      reason: "target has no node_modules — knip completed from source alone against a Harvey-inferred entry graph (#696), so its file-level dead code is review-tier, not confirmed. Run `npm install` in the target and re-run for confirmed file findings (#1035)",
+      reason: "target has no node_modules — knip completed from source alone against a Harvey-inferred entry graph (GitLab #383), so its file-level dead code is review-tier, not confirmed. Run `npm install` in the target and re-run for confirmed file findings (GitLab #599)",
     });
   }
   return withSourceTier({ kind: "examined", detail: command, ...analysed });
@@ -1326,13 +1326,13 @@ const m6: ModuleRunner = {
           detail: indicatorCommand,
           unitsExamined: indicatorScanned,
           scope: "product source files",
-          reason: withRejectedPass(["free indicator layer ran (M6 — Indicator: … taxonomy, #267); paid LLM tier not in scope, so no triage verdict was recorded — the paid M6 triage decides which indicators are genuine reinventions and names the replacement (#397)", indicatorGap].filter(Boolean).join(" "), pass.reason),
+          reason: withRejectedPass(["free indicator layer ran (M6 — Indicator: … taxonomy, GitLab #148); paid LLM tier not in scope, so no triage verdict was recorded — the paid M6 triage decides which indicators are genuine reinventions and names the replacement (GitLab #242)", indicatorGap].filter(Boolean).join(" "), pass.reason),
           findings: indicatorFindings,
         };
       }
       return {
         kind: "not-assessed",
-        reason: withRejectedPass(["paid LLM tier not in scope, and detect-static could not confirm the free indicator layer ran either (scanned 0 JavaScript/TypeScript product files or failed) — M6's packet needs a reviewer to produce a verdict (#267). No unexamined language population receives clean coverage credit (#420)", indicatorGap].filter(Boolean).join(" "), pass.reason),
+        reason: withRejectedPass(["paid LLM tier not in scope, and detect-static could not confirm the free indicator layer ran either (scanned 0 JavaScript/TypeScript product files or failed) — M6's packet needs a reviewer to produce a verdict (GitLab #148). No unexamined language population receives clean coverage credit (GitLab #251)", indicatorGap].filter(Boolean).join(" "), pass.reason),
         provenance: "MEASURED",
         falsifier: `${indicatorCommand} — a non-zero product-source count on that line makes the indicator half of this reason false`,
       };
@@ -1352,7 +1352,7 @@ const m6: ModuleRunner = {
             detail: indicatorCommand,
             unitsExamined: indicatorScanned,
             scope: "product source files",
-            reason: withRejectedPass(`simplify-scan sub-step blocked (${why}); the free indicator layer still ran, so its findings are kept rather than dropped (#683)`, pass.reason),
+            reason: withRejectedPass(`simplify-scan sub-step blocked (${why}); the free indicator layer still ran, so its findings are kept rather than dropped (GitLab #380)`, pass.reason),
             findings: indicatorFindings,
           }
         : { kind: "not-assessed", reason: `simplify-scan blocked and the free indicator layer could not scan either — ${why}`, provenance: "MEASURED", falsifier: `${command} && ${indicatorCommand}` };
@@ -1365,7 +1365,7 @@ const m6: ModuleRunner = {
       detail: command,
       unitsExamined: indicatorScanned ?? 1,
       scope: indicatorScanned ? "product source files" : "review packet (the free indicator layer reported no product-source count on this run)",
-      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (#351; artifact path #416). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (#420)", pass.reason),
+      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)", pass.reason),
       findings: indicatorFindings,
     };
   },
@@ -1379,7 +1379,7 @@ const m6: ModuleRunner = {
 // advisors-success can never read as a bare `ran` (a composite claim reading as complete — the exact
 // shape the coverage guard exists to catch). Run `pnpm lighthouse-scan` separately for the CWV tier.
 const M7_LIGHTHOUSE_NOT_RUN =
-  "Lighthouse/CWV tier not run: the orchestrator does not invoke the local build+serve+Chrome Lighthouse pass (opt-in per #487; end-to-end validation #488) — run `pnpm lighthouse-scan` separately. Core Web Vitals were not measured this pass (#527)";
+  "Lighthouse/CWV tier not run: the orchestrator does not invoke the local build+serve+Chrome Lighthouse pass (opt-in; end-to-end validation GitLab #274) — run `pnpm lighthouse-scan` separately. Core Web Vitals were not measured this pass (GitLab #293)";
 
 // M7 is two layers: code-tier detectors on source (#170) plus the DB advisors. Without creds it
 // loses a layer — partial, not a skip. #350: detect-static exits 0 over an empty dir, so the probe
@@ -1439,10 +1439,10 @@ const m7: ModuleRunner = {
     const unmeasuredLh = lighthouse.filter(isUnmeasuredPass);
     const cwv = [
       measuredLh.length
-        ? `Core Web Vitals WERE measured — recorded ${measuredLh.map(passLabel).join(", ")} supplied ${measuredLh.flatMap((p) => p.findings ?? []).length} finding(s), merged into this deliverable (#1042)`
+        ? `Core Web Vitals WERE measured — recorded ${measuredLh.map(passLabel).join(", ")} supplied ${measuredLh.flatMap((p) => p.findings ?? []).length} finding(s), merged into this deliverable (GitLab #602)`
         : undefined,
       unmeasuredLh.length
-        ? `Core Web Vitals were NOT measured — recorded ${unmeasuredLh.map(passLabel).join(", ")} reports the Lighthouse tier could not run (M7L-00 disclosure merged into this deliverable, #274)`
+        ? `Core Web Vitals were NOT measured — recorded ${unmeasuredLh.map(passLabel).join(", ")} reports the Lighthouse tier could not run (M7L-00 disclosure merged into this deliverable, GitLab #274)`
         : undefined,
     ]
       .filter(Boolean)
@@ -1469,7 +1469,7 @@ const m7: ModuleRunner = {
     if (!ok) return withCwv({ kind: "not-assessed", reason: `pnpm detect-static ${childFailure(output, receipt)}`, provenance: "MEASURED", falsifier: codeCommand });
     const scanned = productFilesScanned(output);
     if (!scanned) {
-      return withCwv({ kind: "not-assessed", reason: `detect-static scanned 0 product source files under ${ctx.targetDir} — no code tier to run (empty or non-source target) (#350/#1065)`, provenance: "MEASURED", falsifier: codeCommand });
+      return withCwv({ kind: "not-assessed", reason: `detect-static scanned 0 product source files under ${ctx.targetDir} — no code tier to run (empty or non-source target) (GitLab #203, GitLab #619)`, provenance: "MEASURED", falsifier: codeCommand });
     }
     const codeFindings = perfCodeFindings(readCaptured(ctx, codeOutPath));
     // The code tier runs ONCE, at target root — so its findings ride on exactly one row. Below, that
@@ -1485,7 +1485,7 @@ const m7: ModuleRunner = {
     // project; without a ref threaded through run-audit there is nothing to call, so this stays
     // partial with that reason instead of shelling out to a usage error.
     const refs = supabaseRefs(ctx);
-    if (!refs.length) return withCode(withCwv(codeTier({ reason: "connected tier flagged but no Supabase project ref was given (run-audit --supabase <ref>) — perf-scan needs a project ref to reach the advisors API (#434)" })));
+    if (!refs.length) return withCode(withCwv(codeTier({ reason: "connected tier flagged but no Supabase project ref was given (run-audit --supabase <ref>) — perf-scan needs a project ref to reach the advisors API (GitLab #258)" })));
     // #506: the advisor tier is per-DB — run it once per enumerated Supabase project so a monorepo's
     // second DB is a distinct row, never silently omitted. The code tier ran once (above) and is
     // noted in each row's detail. Instances are tagged only when there's more than one project, so a
@@ -1505,9 +1505,9 @@ const m7: ModuleRunner = {
       // what ran instead of asserting a tier did not. The advisor findings flow in either way.
       const detail = `pnpm detect-static (code) + pnpm perf-scan ${ref} (advisors)`;
       const reason = measuredLh.length
-        ? "code + DB advisor tiers ran; the Lighthouse/CWV tier came from a recorded pass (#527/#1042)"
+        ? "code + DB advisor tiers ran; the Lighthouse/CWV tier came from a recorded pass (GitLab #293, GitLab #602)"
         : unmeasuredLh.length
-          ? "code + DB advisor tiers ran; a recorded Lighthouse pass reports the CWV tier could not run, so Core Web Vitals were not measured (#274)"
+          ? "code + DB advisor tiers ran; a recorded Lighthouse pass reports the CWV tier could not run, so Core Web Vitals were not measured (GitLab #274)"
           : M7_LIGHTHOUSE_NOT_RUN;
       return fold(codeTier({ detail, reason, findings: readCaptured(ctx, advisorsOut), ...instance }));
     });
@@ -1645,7 +1645,7 @@ const m8: ModuleRunner = {
             detail: `${staticCmd} (test-intent tier)`,
             unitsExamined: staticScanned,
             scope: TEST_INTENT_SCOPE,
-            reason: `mutation tier blocked (${why}); the source-only test-intent tier still ran, so its findings are kept rather than dropped (#682)`,
+            reason: `mutation tier blocked (${why}); the source-only test-intent tier still ran, so its findings are kept rather than dropped (GitLab #379)`,
             findings: staticFindings,
           }
         : { kind: "not-assessed", reason: `mutation tier blocked and the test-intent tier could not scan either — ${why}${staticGap ? ` (${staticGap})` : ""}`, provenance: "MEASURED", falsifier: `${staticCmd} && ${command}` };
@@ -1675,7 +1675,7 @@ const m8: ModuleRunner = {
     if (!measured) {
       return done({
         kind: "not-assessed",
-        reason: `mutation-scan returned a ${verdict.kind} verdict but neither tier reported a unit count — the test-intent tier scanned no files and the artifact carries no mutant total, so there is nothing to say M8 examined (#1109): ${verdict.kind === "partial" ? verdict.note : trimOut(output)}${staticGap ? ` ${staticGap}` : ""}`,
+        reason: `mutation-scan returned a ${verdict.kind} verdict but neither tier reported a unit count — the test-intent tier scanned no files and the artifact carries no mutant total, so there is nothing to say M8 examined (GitLab #648): ${verdict.kind === "partial" ? verdict.note : trimOut(output)}${staticGap ? ` ${staticGap}` : ""}`,
         findings,
         provenance: "MEASURED",
         falsifier: `${staticCmd} && ${command}`,
@@ -1743,7 +1743,7 @@ const m9Run = async (ctx: RunContext): Promise<ProbeResult> => {
     return { kind: "not-assessed", reason: `could not read detect-static output to confirm files were scanned: ${trimOut(output)}`, provenance: "MEASURED", falsifier: `${command} — the reason holds only while stdout carries no "loaded N source files (M product source)" line` };
   }
   if (scanned === 0) {
-    return { kind: "not-assessed", reason: `detect-static scanned 0 product source files under ${ctx.targetDir} — nothing to analyze (empty or non-source target) (#350/#1065)`, provenance: "MEASURED", falsifier: command };
+    return { kind: "not-assessed", reason: `detect-static scanned 0 product source files under ${ctx.targetDir} — nothing to analyze (empty or non-source target) (GitLab #203, GitLab #619)`, provenance: "MEASURED", falsifier: command };
   }
   return { kind: "examined", detail: command, findings: outsideNestedApps(ctx, m9CollectorFindings(readCaptured(ctx, outPath))), unitsExamined: scanned, scope: "product source files" };
 };
@@ -1786,7 +1786,7 @@ const readDataMap = (ctx: RunContext, path: string | undefined): { dataMap: Data
 };
 
 const M10_NOT_COLLECTED =
-  "this run captured no findings (coverage-only, no --findings-out/--sarif-out), so no M10 findings are collected into this deliverable — absence here is not-collected, not clean (#436/#420)";
+  "this run captured no findings (coverage-only, no --findings-out/--sarif-out), so no M10 findings are collected into this deliverable — absence here is not-collected, not clean (GitLab #260, GitLab #251)";
 
 // #529: pii-classify --schema accepts ANY directory of *.sql or a single .sql file, so M10's
 // schema tier is not limited to supabase/migrations. Probe the conventional schema locations in
@@ -1814,7 +1814,7 @@ const notClassified = (ctx: RunContext, output: string, columns: number | undefi
   kind: "not-assessed",
   reason:
     columns === 0
-      ? `pii-classify classified 0 columns under ${ctx.targetDir} — no schema columns to assess (#1065/#1109): ${trimOut(output)}`
+      ? `pii-classify classified 0 columns under ${ctx.targetDir} — no schema columns to assess (GitLab #619, GitLab #648): ${trimOut(output)}`
       : `could not read pii-classify's output to confirm columns were classified (no "Scanned N columns" line): ${trimOut(output)}`,
   provenance: "MEASURED",
   falsifier: `${command} — a non-zero "Scanned N columns" line makes this reason false`,
@@ -1843,7 +1843,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
     const probed = [...candidates, ...(discovered?.probed ?? [])];
     return {
       kind: "not-assessed",
-      reason: `no live DB and no schema found — nothing to classify. Probed: ${probed.join(", ")}. pii-classify --schema accepts a migrations dir (supabase/prisma/drizzle) or a schema.sql file (#529)`,
+      reason: `no live DB and no schema found — nothing to classify. Probed: ${probed.join(", ")}. pii-classify --schema accepts a migrations dir (supabase/prisma/drizzle) or a schema.sql file (GitLab #295)`,
       provenance: "MEASURED",
       falsifier: `pnpm pii-classify --schema <path> — point it at this target's schema (run-audit --schema ${instanceName ? `${instanceName}=` : ""}<path>) and the reason is false`,
       ...instance,
@@ -1924,7 +1924,7 @@ const m10: ModuleRunner = {
         if (!dbUrl) {
           return {
             kind: "not-assessed",
-            reason: `no per-DB connection URL for ${ref} — set SUPABASE_DB_URL_<ref> (or SUPABASE_DB_URL for the first project) to live-classify it; see run-audit --help (#520). Recorded, not silently omitted.`,
+            reason: `no per-DB connection URL for ${ref} — set SUPABASE_DB_URL_<ref> (or SUPABASE_DB_URL for the first project) to live-classify it; see run-audit --help (GitLab #291). Recorded, not silently omitted.`,
             provenance: "MEASURED",
             falsifier: `SUPABASE_DB_URL_${refSlug(ref)}=<url> pnpm pii-classify — with the URL set the project is live-classified`,
             instance: ref,
@@ -1958,7 +1958,7 @@ export const AUDIT_RUNNERS: ModuleRunner[] = [m1, m2, m3, foldRecordedPass(m4), 
   const declared = [...TYPED_PROBES].sort();
   if (marked.join() !== declared.join()) {
     throw new Error(
-      `The typed-probe migration ledger disagrees with the registry: TYPED_PROBES declares [${declared.join(", ")}] but the runners marked typed are [${marked.join(", ")}] (#1096). Move the module in both places, or a wrapper has dropped the flag.`,
+      `The typed-probe migration ledger disagrees with the registry: TYPED_PROBES declares [${declared.join(", ")}] but the runners marked typed are [${marked.join(", ")}] (GitLab #641). Move the module in both places, or a wrapper has dropped the flag.`,
     );
   }
 }

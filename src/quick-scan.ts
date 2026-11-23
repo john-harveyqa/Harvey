@@ -42,6 +42,9 @@ export interface DiagnosisFinding {
   // #874: for a dependency-CVE row, why it sits where it does in the list. Never gated — the
   // ordering is worthless to a reader who cannot see what it is based on.
   reachability?: DependencyReachability;
+  // GitLab #1835: the finding's own evidence, which carries the sentence saying why an informational row
+  // was not graded. Set on informational rows only; it is already redacted (#308).
+  evidence?: string;
 }
 
 // One M6 "looks hand-rolled" indicator class, rolled up for presentation (#267 Phase 2).
@@ -426,7 +429,7 @@ export function buildQuickScanReport(findings: Finding[], opts: {
     countsBySeverity: countBySeverity(graded),
     categories: categorize(graded),
     findings: graded.map((f) => toDiagnosis(f, unlocked)),
-    informational: informational.map((f) => toDiagnosis(f, unlocked)),
+    informational: informational.map((f) => ({ ...toDiagnosis(f, unlocked), evidence: f.evidence })),
     dependencyRollups,
     indicators: indicators.map((f) => toDiagnosis(f, unlocked)),
     handrolled,

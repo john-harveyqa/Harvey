@@ -822,7 +822,7 @@ export function buildHtml(data, validationContext = {}) {
     <table class="action"><tr><th>#</th><th>Action</th><th>Why</th><th>BFTB</th><th>Owner</th></tr>
     ${action.length ? action.map((x, i) => `<tr><td>${i + 1}</td><td class="b">${findingLink(x, x.fix)}</td><td>${esc(x.title)} — ${esc(x.severity)}</td><td class="b" style="color:${bftbColor(x._bftb)}">${x._bftb}</td><td>${x.category === "Security" ? "Operator" : "Eng"}</td></tr>`).join("")
       : '<tr><td colspan="5">No critical/high security findings and nothing above BFTB 75.</td></tr>'}
-    ${actionWithheld ? `<tr><td colspan="5"><b>+ ${actionWithheld} more qualifying action(s) beyond this table's ${action.length}-row cap</b> — every one appears in the Findings section and in the machine-readable findings.json (#935: a capped table always states what it capped).</td></tr>` : ""}
+    ${actionWithheld ? `<tr><td colspan="5"><b>+ ${actionWithheld} more qualifying action(s) beyond this table's ${action.length}-row cap</b> — every one appears in the Findings section and in the machine-readable findings.json (GitLab #547: a capped table always states what it capped).</td></tr>` : ""}
     </table>
     ${["Critical", "High"].every((s) => sevCount(s) === 0) ? '<div style="margin-top:8px;font-size:11.5px">No Critical/High M1 defects independently confirmed in this population. Pending review and assessment gaps remain separate.</div>' : ""}
   </div>
@@ -845,7 +845,7 @@ export function buildHtml(data, validationContext = {}) {
     ${journeyCoverageSection(data.journeyCoverage, data.coverage)}
     ${data.auditEvidence ? evidenceSection(data.auditEvidence) : ""}
     <h2>Findings</h2>
-    ${rolledUp.length ? `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">High-volume shapes are rolled up (#935): ${rolledUp.length} shape(s) totalling ${rolledUp.reduce((s, g) => s + g.count, 0)} findings render as grouped blocks — representatives and linked members in full, the remaining members disclosed by count with every location listed. Nothing is omitted from the underlying findings.json.</div>` : ""}
+    ${rolledUp.length ? `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">High-volume shapes are rolled up (GitLab #547): ${rolledUp.length} shape(s) totalling ${rolledUp.reduce((s, g) => s + g.count, 0)} findings render as grouped blocks — representatives and linked members in full, the remaining members disclosed by count with every location listed. Nothing is omitted from the underlying findings.json.</div>` : ""}
     ${findingItems.map((item) => (item.kind === "group" ? groupCard(item) : findingCard(item.finding))).join("")}
     ${separated}
     ${data.fixHandoff ? fixSection(data.fixHandoff, byId) : ""}

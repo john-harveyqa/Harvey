@@ -296,8 +296,8 @@ describe("§0 Limitations & liability (#1048)", () => {
     const html = legalTermsSection(doc());
     expect(html).toContain(DRAFT_NOTICE);
     expect(html).toContain("DO NOT DELIVER THIS REPORT AS-IS");
-    expect(html).toContain("#11"); // the entity + engagement-terms work
-    expect(html).toContain("#743"); // trust pages / legal review
+    expect(html).toContain("GitLab #12"); // the entity + engagement-terms work (GitHub #11 before the move)
+    expect(html).toContain("GitLab #411"); // trust pages / legal review (GitHub #743 before the move)
     expect(draftTermsBadge(doc())).toContain(DRAFT_NOTICE);
   });
 

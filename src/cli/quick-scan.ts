@@ -470,9 +470,10 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
     lines.push("  ── Informational — not graded ─────────────");
     lines.push(...wrap(
       "Facts we verified but won't grade you on: dependency findings that are not a per-package advisory (a runtime version, a coverage note), " +
-        "licence terms, credential-shaped strings in docs/example deployment files (near-certainly placeholders), and confirm-intent configuration " +
-        "— wildcard CORS with no credentials signal (correct for public endpoints) or a wildcard postMessage (a leak only if the data is sensitive). " +
-        "Reason stated per finding. The deep scan triages each one.",
+        "licence terms, credential-shaped strings in docs/example deployment files (near-certainly placeholders), credentials in test files, " +
+        "dev or deploy tooling, seed code or on lines marked as a placeholder (confirm whether real: a key that was ever used there still needs rotating), " +
+        "and confirm-intent configuration — wildcard CORS with no credentials signal (correct for public endpoints) or a wildcard postMessage (a leak only if the data is sensitive). " +
+        "The reason each row is not graded is printed under it. The deep scan triages each one.",
       "  ",
     ));
     lines.push("");
@@ -483,6 +484,7 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
       lines.push(`    [${f.category === "Dependency CVE" ? f.severity : "Info"}] ${f.title}`);
       lines.push(`      ${f.location}`);
       if (f.reachability) lines.push(...wrap(`Reachability (${f.reachability.status}): ${f.reachability.justification}`, "      "));
+      if (f.evidence) lines.push(...wrap(`Why not graded: ${f.evidence}`, "      "));
       lines.push("");
     }
   }

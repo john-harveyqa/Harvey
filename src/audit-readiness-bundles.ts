@@ -6,8 +6,8 @@ import { type ReadinessPlanV1 } from "./audit-readiness.js";
 import { type ReadinessPlanBindingV1 } from "./audit-readiness-authority.js";
 import { parseReadinessArtifactsV1, type ReadinessValidationDescriptorV1 } from "./audit-readiness-artifacts.js";
 import { readinessStageConfigurationSha256, type ReadinessReceiptContext, type StageReceiptV1 } from "./audit-readiness-receipts.js";
-import { directoryEntryLimit, verifyRunRoot, type DisposableTarget } from "./disposable-target.js";
-import { readNamesBounded } from "./fs-walk.js";
+import { verifyRunRoot, type DisposableTarget } from "./disposable-target.js";
+import { DIRECTORY_ENTRY_LIMIT, readNamesBounded } from "./fs-walk.js";
 import type { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { claimMechanicalSourceBinding, type OwnedMechanicalScanSession } from "./scan/mechanical-session.js";
 import {
@@ -187,6 +187,17 @@ function selectionExpectations(plan: ReadinessPlanV1, binding: ReadinessPlanBind
   };
 }
 
+// GitLab #1841: one sentence per bound, so a client can tell which declared limit stopped capture. The
+// numeric values are the `limits` of the same artifact (READINESS_BUNDLE_LIMITS), validated beside it.
+type ResourceLimit = keyof typeof READINESS_BUNDLE_LIMITS;
+const RESOURCE_LIMIT_REASONS: Record<ResourceLimit, string> = {
+  maxEntries: "Output capture exceeded the traversal entry limit (maxEntries; every file, directory and each name of one directory's listing counts against it); no partial capture is credited.",
+  maxFiles: "Output capture exceeded the captured file count limit (maxFiles); no partial capture is credited.",
+  maxDepth: "Output capture exceeded the directory depth limit (maxDepth); no partial capture is credited.",
+  maxFileBytes: "Output capture met a file larger than the single-file byte limit (maxFileBytes); no partial capture is credited.",
+  maxTotalBytes: "Output capture exceeded the total byte limit across captured files (maxTotalBytes); no partial capture is credited.",
+};
+const RESOURCE_LIMIT_FALSIFIER = "Narrow the selected client outputs or reduce their size within the declared bounded capture policy.";
 const GAP_DETAILS: Record<GapCode, readonly [string, string]> = {
   "output-selection-unresolved": ["No reviewed client-output roots were selected for this requested workspace.", "Select canonical client-output roots and bind them to the exact reviewed production build."],
   "build-stage-unavailable": ["No supported production build stage was selected for this requested workspace.", "Declare and authorize a supported production build and select its client-output roots."],
@@ -196,19 +207,26 @@ const GAP_DETAILS: Record<GapCode, readonly [string, string]> = {
   "output-missing": ["The passed build did not create this selected client-output root.", "Make the selected production build emit this reviewed client-output root and rerun it."],
   "output-empty": ["This selected client-output root contained no files; no bundle-file examination is claimed.", "Produce nonempty client assets in the selected output root and rerun the build and scan."],
   "capture-confinement-failed": ["Output capture refused a replaced, linked, escaping or special filesystem entry.", "Produce only confined regular files with one link beneath unchanged selected output directories."],
-  "capture-resource-limit": ["Output capture exceeded a declared entry, per-directory enumeration, depth, file or byte limit; no partial capture is credited.", "Narrow the selected client outputs or reduce their size within the declared bounded capture policy."],
+  "capture-resource-limit": [RESOURCE_LIMIT_REASONS.maxEntries, RESOURCE_LIMIT_FALSIFIER],
   "capture-read-failed": ["Output capture could not retain a complete stable byte snapshot; no partial capture is credited.", "Rerun with stable readable client-output files throughout the bounded capture window."],
   "workspace-outside-mechanical-scope": ["This requested readiness workspace has no admitted manifest in the exact shared mechanical context; its bundle outputs were not captured or examined.", "Admit the workspace manifest through the reviewed original source scope, then create a new bound mechanical session and repeat the build and capture."],
 };
-function gap(reference: { workspaceId: string; targetRelativeOutputRoot: string | null }, buildStageId: string | null, reasonCode: GapCode): BundleGap {
-  const [reason, falsifier] = GAP_DETAILS[reasonCode];
+/** The bound a parsed resource-limit gap names, recovered from its reason; anything else regenerates as the default and fails equality. */
+function resourceLimitOf(item: BundleGap): ResourceLimit | undefined {
+  return item.reasonCode === "capture-resource-limit" ? (Object.keys(RESOURCE_LIMIT_REASONS) as ResourceLimit[]).find((key) => RESOURCE_LIMIT_REASONS[key] === item.reason) : undefined;
+}
+function gap(reference: { workspaceId: string; targetRelativeOutputRoot: string | null }, buildStageId: string | null, reasonCode: GapCode, limit: ResourceLimit = "maxEntries"): BundleGap {
+  const [defaultReason, falsifier] = GAP_DETAILS[reasonCode];
+  const reason = reasonCode === "capture-resource-limit" ? RESOURCE_LIMIT_REASONS[limit] : defaultReason;
   const provenance = reasonCode === "workspace-outside-mechanical-scope"
     ? ["exact shared mechanical context workspace manifest census", "reviewed readiness output selection"]
     : ["authorized readiness build output capture"];
   return { ...reference, buildStageId, reasonCode, reason, provenance, falsifier };
 }
 
-class CaptureError extends Error { constructor(readonly code: GapCode) { super("Built-bundle capture was withheld."); } }
+class CaptureError extends Error {
+  constructor(readonly code: GapCode, readonly limit?: ResourceLimit) { super("Built-bundle capture was withheld."); }
+}
 function same(a: Stats, b: Stats): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.nlink === b.nlink;
 }
@@ -260,7 +278,8 @@ async function snapshot(target: DisposableTarget, stageId: string, requested: re
   let maximumDepth = 0;
   let totalBytes = 0;
   const visit = async (rel: string, depth: number, reference: WorkspaceReference): Promise<number> => {
-    if (++entries > limits.maxEntries || depth > limits.maxDepth) throw new CaptureError("capture-resource-limit");
+    if (++entries > limits.maxEntries) throw new CaptureError("capture-resource-limit", "maxEntries");
+    if (depth > limits.maxDepth) throw new CaptureError("capture-resource-limit", "maxDepth");
     maximumDepth = Math.max(maximumDepth, depth);
     const existing = files.get(rel);
     if (existing) { if (!existing.workspaceReferences.some((item) => referenceKey(item) === referenceKey(reference))) existing.workspaceReferences.push(reference); return 1; }
@@ -275,7 +294,10 @@ async function snapshot(target: DisposableTarget, stageId: string, requested: re
       let count = 0;
       // Every child costs one traversal entry, so a directory wider than maxEntries can never be
       // captured: clamping the enumeration bound to it changes no outcome, only when the refusal lands.
-      for (const name of readNamesBounded(absolute, Math.min(directoryEntryLimit(target), limits.maxEntries), () => new CaptureError("capture-resource-limit")).sort(compare)) {
+      // The bound is Math.min(DIRECTORY_ENTRY_LIMIT, limits.maxEntries): the production run path creates its
+      // target with the default per-directory limit (GitLab #1841), so the selection's maxEntries is the
+      // only bound that can fire here, and a wider directory is reported as that bound.
+      for (const name of readNamesBounded(absolute, Math.min(DIRECTORY_ENTRY_LIMIT, limits.maxEntries), () => new CaptureError("capture-resource-limit", "maxEntries")).sort(compare)) {
         path(name);
         count += await visit(`${rel}/${name}`, depth + 1, reference);
       }
@@ -285,7 +307,9 @@ async function snapshot(target: DisposableTarget, stageId: string, requested: re
     if (!info.isFile() || info.nlink !== 1 || !within(target.targetRoot, await realpath(absolute))) throw new CaptureError("capture-confinement-failed");
     const physicalIdentity = `${info.dev}:${info.ino}`;
     if (physicalFiles.has(physicalIdentity)) throw new CaptureError("capture-confinement-failed");
-    if (files.size >= limits.maxFiles || info.size > limits.maxFileBytes || totalBytes + info.size > limits.maxTotalBytes) throw new CaptureError("capture-resource-limit");
+    if (files.size >= limits.maxFiles) throw new CaptureError("capture-resource-limit", "maxFiles");
+    if (info.size > limits.maxFileBytes) throw new CaptureError("capture-resource-limit", "maxFileBytes");
+    if (totalBytes + info.size > limits.maxTotalBytes) throw new CaptureError("capture-resource-limit", "maxTotalBytes");
     const bytes = Buffer.alloc(info.size);
     const file = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
@@ -496,7 +520,8 @@ export async function createReadinessBuiltBundleSession(options: {
       try { captured = await snapshot(target, receipt.stageId, prepared.available, selection.limits); }
       catch (error) {
         const code = error instanceof CaptureError ? error.code : "capture-read-failed";
-        gaps.push(...prepared.available.map((reference) => gap(reference, receipt.stageId, code)));
+        const limit = error instanceof CaptureError ? error.limit : undefined;
+        gaps.push(...prepared.available.map((reference) => gap(reference, receipt.stageId, code, limit)));
         return;
       }
       gaps.push(...captured.gaps);
@@ -681,7 +706,7 @@ export function parseReadinessBuiltBundleAssessmentV1(input: {
     const item = parsed as unknown as BundleGap;
     const key = gapKey(item);
     const selected = required.get(key);
-    if (!selected || !Object.hasOwn(GAP_DETAILS, item.reasonCode) || !equal(item, gap({ workspaceId: item.workspaceId, targetRelativeOutputRoot: item.targetRelativeOutputRoot }, item.buildStageId, item.reasonCode))) invalid("gap identity/reason");
+    if (!selected || !Object.hasOwn(GAP_DETAILS, item.reasonCode) || !equal(item, gap({ workspaceId: item.workspaceId, targetRelativeOutputRoot: item.targetRelativeOutputRoot }, item.buildStageId, item.reasonCode, resourceLimitOf(item)))) invalid("gap identity/reason");
     if (selected.status === "not-assessed" ? item.reasonCode !== selected.reasonCode && item.reasonCode !== "workspace-outside-mechanical-scope"
       : ["output-selection-unresolved", "build-stage-unavailable"].includes(item.reasonCode)) invalid("gap declaration mismatch");
     if (selected.status === "selected" && item.reasonCode !== "workspace-outside-mechanical-scope") {

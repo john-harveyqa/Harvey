@@ -39,7 +39,8 @@ const require = createRequire(import.meta.url);
 const ts = require("typescript");
 
 const CUTOVER = Date.parse("2026-10-11T06:09:36Z");
-const REF = /#(\d{2,5})\b/g;
+// A `#` right after `&` is an HTML numeric character reference (`&#39;`), not an issue number.
+const REF = /(?<!&)#(\d{2,5})\b/g;
 const DEFAULT_ARCHIVE = join(homedir(), ".codex/issue-backups/gitlab.com/harvieux-enterprises-group/Harvey");
 const DELIVERED = ["dry-run/findings.json", "dry-run/findings-report.json", "dry-run/scorecard.json", "dry-run/pii-data-map.json"];
 
@@ -61,7 +62,7 @@ export function referenceForm(text, at) {
 // GitLab #1664: one resolver for every guard that reads issue references out of client-facing text, so
 // each of them sees the same forms. Longest forms first so a URL's own `/issues/636` or a `GitLab #N`
 // is one mention, not two.
-const MENTION = /https?:\/\/[^\s)>\]"'`]+|(?<![\w!])!(\d+)\b|#(\d+)\b|\bissues?\s+(\d+)\b/gi;
+const MENTION = /https?:\/\/[^\s)>\]"'`]+|(?<![\w!])!(\d+)\b|(?<!&)#(\d+)\b|\bissues?\s+(\d+)\b/gi;
 
 function urlMention(raw) {
   let url;

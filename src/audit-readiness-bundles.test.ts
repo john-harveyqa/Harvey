@@ -358,23 +358,22 @@ describe("private owned projection admission for bundle capture", () => {
 });
 
 describe("capture enumeration bound without a container (#1602)", () => {
-  // #1442 criterion 3 / #1602: the selection bound (READINESS_BUNDLE_LIMITS.maxEntries, 10000) is far above the
-  // target's own per-directory bound here, so only directoryEntryLimit(target) can stop this listing early. A
-  // directory that is already wider than that bound never gets that far: the run-root verification at the top of
-  // snapshot() lists the whole tree under the same bound and refuses first. The capture's own listing is therefore
-  // reached only by a directory that grew after that verification, which raceOnListing reproduces (verifyRunRoot lists
-  // each directory twice, a walk and a revalidation, so the capture's own listing is the third). The production
+  // #1442 criterion 3 / #1602 / GitLab #1841: the production run path creates its target with the default
+  // per-directory limit, so the capture's listing bound is Math.min(DIRECTORY_ENTRY_LIMIT, selection maxEntries) and
+  // the selection's maxEntries is the only bound that can stop it early. A directory already wider than that never
+  // gets that far: the run-root verification at the top of snapshot() lists the tree under the target's (default)
+  // bound and refuses only past 100000 names. The capture's own listing is therefore the one that stops at the bound
+  // here, reached by a directory that grew after that verification, which raceOnListing reproduces (verifyRunRoot
+  // lists each directory twice, a walk and a revalidation, so the capture's own listing is the third). The production
   // seam is driven directly (a real disposable target, a hand-built eligible build receipt) because the
   // Docker-contained build is not needed to exercise the capture's own enumeration.
-  it("stops capture at the target's own per-directory bound when it is smaller than the selection's maxEntries", async () => {
-    const BOUND = 20;
-    const WIDE = 60;
+  const driveCapture = async (limit: "maxEntries" | "maxFiles" | "maxDepth" | "maxFileBytes" | "maxTotalBytes", value: number, files: readonly string[], grow = 0) => {
     const state = await fixture();
     const entry = state.selection.entries[0]!;
     if (entry.status !== "selected") throw new Error("fixture selection must be selected");
     entry.outputRoots = ["fresh"];
-    expect(state.selection.limits.maxEntries).toBeGreaterThan(WIDE);
-    const created = await createDisposableTarget(state.source, { tempParent: state.root, limits: { maxDirectoryEntries: BOUND } });
+    state.selection.limits[limit] = value;
+    const created = await createDisposableTarget(state.source, { tempParent: state.root });
     if (created.status !== "ready") throw new Error(JSON.stringify(created));
     const target = created.target;
     const evidence = createReadinessReceiptContext(state.plan, { approvedEnvNames: [], environment: {} });
@@ -382,12 +381,15 @@ describe("capture enumeration bound without a container (#1602)", () => {
     const session = await createReadinessBuiltBundleSession({ ...state, evidence, scan });
     await session.beforeBuild(target, state.build.id);
     await mkdir(join(target.targetRoot, "fresh"), { recursive: true });
-    for (let i = 0; i < BOUND; i++) await writeFile(join(target.targetRoot, "fresh", `w${i}.js`), "x");
+    for (const name of files) {
+      await mkdir(join(target.targetRoot, "fresh", name, ".."), { recursive: true });
+      await writeFile(join(target.targetRoot, "fresh", name), "xx");
+    }
     const receipt = {
       stageId: state.build.id, kind: "build", status: "passed",
       execution: { kind: "process", process: { succeeded: true, containment: { kind: "docker-pid-namespace", namespace: "terminated", targetWork: "begun", metadata: "verified", cleanup: "removed", terminalObservation: { running: false, pid: 0 } } } },
     } as unknown as Parameters<typeof session.afterBuild>[1];
-    const race = raceOnListing(join(target.targetRoot, "fresh"), 3, WIDE - BOUND);
+    const race = grow > 0 ? raceOnListing(join(target.targetRoot, "fresh"), 3, grow) : undefined;
     await session.afterBuild(target, receipt, true);
     const readiness = discloseReadinessSetupFailure(state.plan, state.binding);
     // Without a container no real passed-build execution artifact exists, so the parsed pair the session reads back
@@ -401,16 +403,37 @@ describe("capture enumeration bound without a container (#1602)", () => {
     try { result = session.finish({ descriptorJson: readiness.descriptorJson, executionJson: readiness.json }); }
     finally { artifactPair = null; }
     expect(result.status).toBe("ready");
-    if (result.status !== "ready") return;
+    if (result.status !== "ready") throw new Error("finish must be ready");
     expect(result.assessment.captures).toEqual([]);
     expect(result.assessment.gaps).toEqual([expect.objectContaining({ targetRelativeOutputRoot: "fresh", reasonCode: "capture-resource-limit" })]);
     expect(result.assessment.summary).toMatchObject({ examinedFiles: 0, capturedFiles: 0 });
     expect(scan).not.toHaveBeenCalled();
-    // The client-visible disclosure carries the per-directory wording, not only the code.
-    expect(result.json).toContain("per-directory enumeration");
-    // The capture listing (the third) stopped at BOUND + 1 reads; without the target's bound it would read all WIDE names.
-    expect(race.injected()).toBe(true);
-    expect(race.listings).toEqual([BOUND + 1, BOUND + 1, BOUND + 1]);
+    return { result, race };
+  };
+
+  it("stops capture at the selection's maxEntries, naming that bound in the client-visible reason", async () => {
+    const BOUND = 20;
+    const WIDE = 60;
+    const { result, race } = await driveCapture("maxEntries", BOUND, Array.from({ length: BOUND }, (_, i) => `w${i}.js`), WIDE - BOUND);
+    // The client-visible disclosure names the bound that fired, not only the code (GitLab #1841).
+    expect(result.assessment.gaps[0]!.reason).toContain("traversal entry limit (maxEntries");
+    expect(result.json).toContain("traversal entry limit (maxEntries");
+    // The capture listing (the third) stopped at BOUND + 1 reads; without the clamp it would read all WIDE names.
+    expect(race!.injected()).toBe(true);
+    expect(race!.listings).toEqual([BOUND + 1, BOUND + 1, BOUND + 1]);
+  });
+
+  it.each([
+    ["maxFiles", 1, ["a.js", "b.js"]],
+    ["maxFileBytes", 1, ["a.js"]],
+    ["maxTotalBytes", 3, ["a.js", "b.js"]],
+    ["maxDepth", 1, ["d1/d2/a.js"]],
+  ] as const)("a %s stop names that bound and no other in the client-visible reason (GitLab #1841)", async (limit, value, files) => {
+    const { result } = await driveCapture(limit, value, files);
+    const reason = result.assessment.gaps[0]!.reason;
+    expect(reason).toContain(`(${limit}`);
+    for (const other of ["maxEntries", "maxFiles", "maxDepth", "maxFileBytes", "maxTotalBytes"].filter((name) => name !== limit)) expect(reason).not.toContain(`(${other}`);
+    expect(result.json).toContain(reason);
   });
 });
 
@@ -558,6 +581,11 @@ describe.skipIf(!containment)("physical passed build to private bundle capture",
     const result = await state.run();
     expect(result.execution.stages.find((stage) => stage.stageId === state.build.id)).toMatchObject({ status: "passed" });
     expect(parsed(result).assessment).toMatchObject({ captures: [], gaps: [{ reasonCode: "capture-resource-limit" }], summary: { examinedFiles: 0 } });
+    // GitLab #1841: the client-visible reason names the bound that fired, one distinct sentence per bound.
+    const reasons = parsed(result).assessment.gaps.map((item) => item.reason);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toContain(`(${limit}`);
+    for (const other of ["maxEntries", "maxFiles", "maxDepth", "maxFileBytes", "maxTotalBytes"].filter((name) => name !== limit)) expect(reasons[0]).not.toContain(`(${other}`);
   });
 
   // The capture enumeration of the output root is bounded by the traversal limit (#1441). The refusal alone
