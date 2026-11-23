@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { basename, join, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
   buildImportGraphFromSources,
@@ -155,6 +155,42 @@ function migrationOrder(path: string): number {
  */
 export type AdmittedFiles = Pick<MechanicalScanContext, "paths" | "readAdmittedText" | "admittedFileSize">;
 
+/**
+ * Entries a detector must never open on the target as given (GitLab #2129): a FIFO or device (an open
+ * would block), and a symbolic link, to a file or a directory, that resolves outside the root. The
+ * scan scope's copy already omits both, so on a scan this finds nothing; on an uncopied directory it keeps
+ * the shared reader safe by construction instead of by call order. Each is returned so the context
+ * discloses it through M1-ALIAS-00 rather than dropping it silently.
+ */
+function refusedUnreadable(root: string, present: readonly string[]): UnassessedAlias[] {
+  const refused: UnassessedAlias[] = [];
+  let rootReal: string | undefined;
+  for (const path of present) {
+    let stat;
+    try {
+      stat = lstatSync(join(root, path));
+    } catch {
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      let real: string;
+      let target;
+      try {
+        rootReal ??= realpathSync(root);
+        real = realpathSync(join(root, path));
+        target = lstatSync(real);
+      } catch {
+        continue;
+      }
+      if (real !== rootReal && !real.startsWith(`${rootReal}${sep}`)) refused.push({ path, reason: "symbolic link resolves outside the scanned tree" });
+      else if (!target.isFile() && !target.isDirectory()) refused.push({ path, reason: "symbolic link to something that is not a regular file", kind: "special-file" });
+    } else if (!stat.isFile() && !stat.isDirectory()) {
+      refused.push({ path, reason: "not a regular file (a FIFO, socket or device)", kind: "special-file" });
+    }
+  }
+  return refused;
+}
+
 export class MechanicalScanContext {
   readonly identity: MechanicalContextIdentity;
   readonly sourceFiles: readonly SourceInput[];
@@ -204,11 +240,13 @@ export class MechanicalScanContext {
     const present = readRecursiveSafe(root);
     // Admission enforces the same identity contract phase evidence validates (GitLab #1373). A
     // refused path is declined here, never read by a detector, and disclosed by path-identity-coverage.
-    const paths = present.filter((path) => !targetPathIdentityProblem(path));
+    const refused = refusedUnreadable(root, present);
+    const refusedPrefixes = refused.map((entry) => `${entry.path}/`);
+    const paths = present.filter((path) => !targetPathIdentityProblem(path) && !refused.some((entry) => entry.path === path) && !refusedPrefixes.some((prefix) => path.startsWith(prefix)));
     this.paths = Object.freeze([...paths]);
     this.#admittedPaths = new Set(paths);
     this.unadmittedPaths = Object.freeze(present.filter((path) => targetPathIdentityProblem(path) && statSafe(join(root, path))?.isFile()));
-    this.unassessedAliases = Object.freeze((options.unassessedAliases ?? []).map((alias) => Object.freeze({ ...alias })));
+    this.unassessedAliases = Object.freeze([...(options.unassessedAliases ?? []), ...refused].map((alias) => Object.freeze({ ...alias })));
     const inventory: SourceInput[] = [];
     const identityInputs: SourceInput[] = [];
     const unreadClassBearing: string[] = [];

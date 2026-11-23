@@ -53,6 +53,8 @@ interface ScanScope {
 export interface UnassessedAlias {
   path: string;
   reason: string;
+  /** Set when the entry is a file the audit would not open (a FIFO, a device), so its row does not call it a link (GitLab #2129). */
+  kind?: "special-file";
 }
 
 // "Not a repository" is an answer. Any other git failure is a refusal: the scan still completes,

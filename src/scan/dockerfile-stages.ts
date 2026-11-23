@@ -33,7 +33,14 @@ interface FinalStageCommands {
   entrypoint?: DockerInstruction;
 }
 
-const DIRECTIVE = /^#[ \t]*([A-Za-z][A-Za-z0-9]*)[ \t]*=[ \t]*(.+?)[ \t]*$/;
+const DIRECTIVE = /^#[ \t]*([A-Za-z][A-Za-z0-9]*)[ \t]*=[ \t]*(.+)$/;
+
+/** `text` without trailing spaces and tabs. A scan from the end: a regex such as `/[ \t]+$/` is quadratic on a long blank run (GitLab #2129). */
+function trimTrailingBlanks(text: string): string {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end--;
+  return end === text.length ? text : text.slice(0, end);
+}
 const HEREDOC_INSTRUCTIONS = new Set(["RUN", "COPY", "ADD"]);
 // BuildKit reads a heredoc from a whole shell word that starts `<<` (an optional fd number first), so
 // `cat<<EOF` is not one; `<<<` is a here-string.
@@ -52,7 +59,8 @@ function instructions(text: string): DockerInstruction[] {
     if (directives) {
       const directive = DIRECTIVE.exec(first);
       if (directive) {
-        if (directive[1]!.toLowerCase() === "escape" && (directive[2] === "\\" || directive[2] === "`")) escape = directive[2];
+        const value = trimTrailingBlanks(directive[2]!);
+        if (directive[1]!.toLowerCase() === "escape" && (value === "\\" || value === "`")) escape = value;
         i++;
         continue;
       }
@@ -66,7 +74,7 @@ function instructions(text: string): DockerInstruction[] {
     const parts: string[] = [];
     let current = first;
     for (;;) {
-      const body = current.replace(/[ \t]+$/, "");
+      const body = trimTrailingBlanks(current);
       if (!body.endsWith(escape)) {
         parts.push(current);
         break;
