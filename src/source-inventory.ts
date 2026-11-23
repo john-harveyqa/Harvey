@@ -966,7 +966,11 @@ function inventoryForScope(
   return inventoryFrom(entries, gaps, [...new Set([...rootInventory.compilerInputs, ...local.compilerInputs])]);
 }
 
-/** Find an explicitly declared workspace root and retain its inventory when scanning one member. */
+/**
+ * Find an explicitly declared workspace root and retain its inventory when scanning one member.
+ * Without a `.git` in the scope this reads package.json in every ancestor up to the filesystem
+ * root, so a mechanical scan copy uses productSourceInventory instead (GitLab #2115).
+ */
 export function productSourceInventoryForTarget(scope: string): ProductSourceInventory {
   return inventoryForTarget(scope, new Map());
 }

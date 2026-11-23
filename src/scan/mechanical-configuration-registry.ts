@@ -1,6 +1,6 @@
 import type { Finding } from "../findings.js";
 import { checkWorkflowPermissions } from "./gha-permissions.js";
-import { detectOrm, type TargetOrm } from "./framework-detect.js";
+import type { TargetOrm } from "./framework-detect.js";
 import { checkInfrastructureScope } from "./infra-scope.js";
 import { checkUnanalysedLanguages } from "./language-coverage.js";
 import { architectureFindings } from "./mechanical-architecture.js";
@@ -139,7 +139,7 @@ export const CONFIGURATION_DETECTORS: readonly MechanicalEngineDefinition<Config
 ]);
 
 export function runRegisteredConfigurationDetectors(input: Omit<ConfigurationInput, "orm">): { findings: Finding[]; records: MechanicalProducerRecord[] } {
-  const full = { ...input, orm: detectOrm(input.context.legacyAdapterRoot()) };
+  const full = { ...input, orm: input.context.orm };
   const findings: Finding[] = [];
   const records: MechanicalProducerRecord[] = [];
   for (const detector of CONFIGURATION_DETECTORS) {

@@ -56,7 +56,6 @@ export const LEGACY_ROOT_GRANTS: readonly LegacyRootGrant[] = Object.freeze([
   configuration("infrastructure-scope", "checkInfrastructureScope"),
   configuration("workflow-permissions", "checkWorkflowPermissions"),
   configuration("runtime-interpreter-version", "checkRuntimeVersions"),
-  configuration("fn:runRegisteredConfigurationDetectors", "detectOrm"),
 ]);
 
 /** The producers the context hands the root to while they run; every other producer is refused. */
