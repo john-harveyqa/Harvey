@@ -5,7 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import http from "node:http";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { resolve, join } from "node:path";
 import { clearInterval, clearTimeout, setInterval, setTimeout } from "node:timers";
 import { fileURLToPath, pathToFileURL, URL } from "node:url";
@@ -14,6 +14,9 @@ import { loadTs } from "../report-template/load-ts.mjs";
 import { assertFindingNavigation } from "../report-template/navigation.mjs";
 
 const { GroupCpuMeter, createCpuBoundJudge } = await loadTs("../src/process-group-cpu.ts", import.meta.url);
+const { readNamesVolatile } = await loadTs("../src/fs-walk.ts", import.meta.url);
+// Linux's own ceiling on pid values (PID_MAX_LIMIT), so the /proc listing is bounded by a real limit.
+const PID_MAX_LIMIT = 4_194_304;
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = resolve(process.argv[2] ?? join(root, "tmp/report-pdf-acceptance"));
@@ -102,7 +105,7 @@ function execText(command, args) {
 async function rendererMainThreadCpu(pgid) {
   const members = new Map();
   if (process.platform === "linux") {
-    for (const pid of await readdir("/proc")) {
+    for (const pid of readNamesVolatile("/proc", PID_MAX_LIMIT, () => new Error("/proc lists more entries than Linux allows pids"))) {
       if (!/^\d+$/.test(pid)) continue;
       const gone = (error) => { if (error.code === "ENOENT" || error.code === "ESRCH") return null; throw error; };
       const stat = await readFile(`/proc/${pid}/task/${pid}/stat`, "utf8").catch(gone);
