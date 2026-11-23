@@ -189,6 +189,10 @@ describe("every verdict row and not-assessed record has exactly one place in the
     ["/orders?dXNlcjpaOXdYN3ZCM25NNQ==", "/orders?[REDACTED]", "dXNlcjpaOXdYN3ZCM25NNQ"],
     ["/orders?page=2&Zq9wX7vB3nM5kL2p=", "/orders?page=2&[REDACTED]", "Zq9wX7vB3nM5kL2p"],
     ["/orders?t=12345678901234567890", "/orders?[REDACTED]", "12345678901234567890"],
+    // Review 317-R2-1 (round 2): one-word credential names printed with round 2's stem rule.
+    ["/verify?smscode=482913", "/verify?[REDACTED]", "smscode=482913"],
+    ["/orders?onetimepassword=hunter", "/orders?[REDACTED]", "onetimepassword=hunter"],
+    ["/orders?userpin=1234", "/orders?[REDACTED]", "userpin=1234"],
   ])("shows route %s in every finding as %s (GitLab #2127)", (route, shown, secret) => {
     const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
     const routed = { ...document, verdicts: document.verdicts.map((row) => ({ ...row, subject: row.subject.replace("GET /orders", `GET ${route}`) })) };

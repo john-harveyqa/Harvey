@@ -259,10 +259,11 @@ export function credentialSecretsFromUrl(url: string): string[] {
 // so `/orders?page=2` printed as `/orders[REDACTED]`, which a client reads as "a secret was here", and it reads no path,
 // so `/reset/<token>` printed whole. Review 317-R1-1/317-S1-1 (round 1): a deny-list of credential names let
 // `passcode=48213977`, `otpCode=…`, `%70assword=…` and a token in the name position (`?dXNlcjpaOXdYN3ZCM25NNQ==`) print, so
-// the query reading fails closed. A query or fragment pair stays readable only when its percent-decoded name is letters
-// joined by - _ . (one letter only for `q`), no word of it (split at - _ . and camelCase) starts with a credential stem,
-// and its decoded value is empty, plain lowercase words, at most 10 digits, or an ISO date (`page=2`, `sort=asc`,
-// `q=running-shoes`, `from=2024-01-01`, `ref=482913`). Every other pair is hidden, as typed, decoded and re-encoded, and
+// the query reading fails closed. Review 317-R2-1/317-S2-1 (round 2): a stem list still let one-word names print
+// (`clientsecret`, `smscode`, `userpin`, `csrftoken`, and `tk`, `otc`, `cvv`, which no stem names), so a pair stays readable
+// only when its percent-decoded name is exactly one of PLAIN_PARAMETER_NAMES and its decoded value is empty, plain
+// lowercase words, at most 10 digits, or an ISO date (`page=2`, `sort=asc`, `q=running-shoes`, `from=2024-01-01`,
+// `ref=482913`). Every other pair is hidden, as typed, decoded and re-encoded, and
 // its value of 8 or more characters bare. 317-R1-2: the route is read as typed and in WHATWG's normal form (a tab, LF or
 // CR removed), the URL Chrome reports. In the path, a segment is hidden when the segment before it names a reset, token,
 // invite or verify step and it is credential-shaped, or when the shared redactor's own rules would hide it, and a
@@ -298,7 +299,6 @@ function addRouteSecrets(values: Set<string>, route: string): void {
   }
 }
 const CREDENTIAL_STEP = /(?:^|[-_.])(?:reset|forgot|recover|recovery|tokens?|invites?|invitations?|verify|verification|confirm|confirmation|activate|activation|magic|unsubscribe|share|secrets?|keys?|sessions?)(?:$|[-_.])/i;
-const CREDENTIAL_STEM = /^(?:pass|pw|pwd|secret|token|key|auth|code|otp|totp|mfa|pin|sig|session|sid|nonce|hmac|hash|ticket|cred|jwt|bearer|bypass|phrase|private|salt|seed|state|reset|magic|invite|cookie|verifier|challenge|assertion|saml|access|api)/;
 
 function decodedQueryText(raw: string): string {
   try {
@@ -308,10 +308,11 @@ function decodedQueryText(raw: string): string {
   }
 }
 
+// The parameter names a route may show: paging, sorting, search, language, dates, a reference or id, and campaign tags.
+const PLAIN_PARAMETER_NAMES: ReadonlySet<string> = new Set(["page", "sort", "dir", "q", "lang", "from", "to", "limit", "offset", "ref", "id", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"]);
+
 function plainParameterName(raw: string): boolean {
-  const name = decodedQueryText(raw);
-  if (!/^[A-Za-z]+(?:[-_.][A-Za-z]+)*$/.test(name) || (name.length === 1 && name !== "q")) return false;
-  return !name.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().split(/[-_. ]+/).some((word) => CREDENTIAL_STEM.test(word));
+  return PLAIN_PARAMETER_NAMES.has(decodedQueryText(raw));
 }
 
 function plainParameterValue(raw: string): boolean {
@@ -418,17 +419,22 @@ export function spilledBaseSecrets(base: string): string[] {
 // becomes one [REDACTED]. Replacing one secret at a time, longest first, let a long secret consume
 // part of an overlapping shorter one (`/S#9` and `9@h/x` in `http://u:/S#9@h/x`), which then no
 // longer matched and survived (GitLab #1629).
+// Review 317-R2-2/317-S2-2 (round 2): one search per secret made the after-passes quadratic (a log of distinct
+// `authorization: Bearer = <token>` lines, or a PGP block of distinct body runs, each adds a secret: 5 s at 100 KB where
+// main took 16 ms). The unscoped secrets are now found in one pass (coverAll).
 export function redactConfiguredSecrets(text: string, configuredSecrets: readonly string[]): string {
   let covered: Uint8Array | undefined;
   const scoped = new Map<string, Set<string>>();
+  const plain: string[] = [];
   for (const secret of new Set(configuredSecrets)) {
     if (secret.startsWith(HOST_SCOPED)) {
       const split = secret.indexOf("\u0000", HOST_SCOPED.length);
       const host = secret.slice(HOST_SCOPED.length, split);
       if (!scoped.has(host)) scoped.set(host, new Set());
       scoped.get(host)!.add(secret.slice(split + 1));
-    } else if (secret && text.includes(secret)) coverOccurrences(text, secret, (covered ??= new Uint8Array(text.length)));
+    } else if (secret) plain.push(secret);
   }
+  if (plain.length > 0) covered = coverAll(text, plain);
   if (scoped.size > 0) coverOutsideOtherHosts(text, scoped, () => (covered ??= new Uint8Array(text.length)));
   if (!covered) return text;
   let out = "";
@@ -463,6 +469,81 @@ function coverOccurrences(text: string, secret: string, covered: Uint8Array, kee
     }
     k = border[k - 1]!;
   }
+}
+
+// Every occurrence of every secret in one pass (Aho-Corasick), in time linear in the text plus the secrets' total
+// length: at each character the longest secret ending there is found, and since matches do not start in order the union
+// is taken right to left. The automaton's edges live in a Map of about 300 bytes per secret character, and V8 caps a Map
+// at 2^24 entries, so past COVER_BUDGET characters of distinct secrets (about 16,000 header-log values) no automaton is
+// built and the whole text is hidden: failing closed hides more, never less. A caller that redacts many strings with the
+// same secrets (redactJsonStrings over a raw Lighthouse result) reuses the last automaton built.
+const COVER_BUDGET = 1 << 18;
+interface CoverAutomaton {
+  edges: Map<number, number>;
+  fail: Int32Array;
+  best: Int32Array;
+}
+let lastAutomaton: { key: string; automaton: CoverAutomaton | undefined } | undefined;
+
+function coverAll(text: string, secrets: readonly string[]): Uint8Array | undefined {
+  if (secrets.reduce((sum, secret) => sum + secret.length, 0) > COVER_BUDGET) return text.length > 0 ? new Uint8Array(text.length).fill(1) : undefined;
+  const key = secrets.join("\u0000");
+  if (lastAutomaton?.key !== key) lastAutomaton = { key, automaton: buildCoverAutomaton(secrets) };
+  const { edges, fail, best } = lastAutomaton.automaton!;
+  const longest = new Int32Array(text.length);
+  let any = false;
+  for (let i = 0, state = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    while (state !== 0 && !edges.has(state * 0x10000 + c)) state = fail[state]!;
+    state = edges.get(state * 0x10000 + c) ?? 0;
+    longest[i] = best[state]!;
+    if (longest[i]! > 0) any = true;
+  }
+  if (!any) return undefined;
+  const covered = new Uint8Array(text.length);
+  for (let i = text.length - 1, from = Infinity; i >= 0; i--) {
+    if (longest[i]! > 0) from = Math.min(from, i + 1 - longest[i]!);
+    if (from <= i) covered[i] = 1;
+  }
+  return covered;
+}
+
+function buildCoverAutomaton(secrets: readonly string[]): CoverAutomaton {
+  const edges = new Map<number, number>();
+  const parent = [0];
+  const code = [0];
+  const depth = [0];
+  const longestAt = [0];
+  for (const secret of secrets) {
+    let node = 0;
+    for (let i = 0; i < secret.length; i++) {
+      const edge = node * 0x10000 + secret.charCodeAt(i);
+      let next = edges.get(edge);
+      if (next === undefined) {
+        next = depth.length;
+        parent.push(node);
+        code.push(secret.charCodeAt(i));
+        depth.push(i + 1);
+        longestAt.push(0);
+        edges.set(edge, next);
+      }
+      node = next;
+    }
+    longestAt[node] = secret.length;
+  }
+  // Nodes are numbered as they are created, so a parent always precedes its child; breadth-first order by depth gives
+  // every node its parent's failure link first.
+  const order = Array.from(depth.keys()).sort((a, b) => depth[a]! - depth[b]!);
+  const fail = new Int32Array(depth.length);
+  const best = Int32Array.from(longestAt);
+  for (const node of order) {
+    if (depth[node]! <= 1) continue;
+    let f = fail[parent[node]!]!;
+    while (f !== 0 && !edges.has(f * 0x10000 + code[node]!)) f = fail[f]!;
+    fail[node] = edges.get(f * 0x10000 + code[node]!) ?? 0;
+    if (best[node] === 0) best[node] = best[fail[node]!]!;
+  }
+  return { edges, fail, best };
 }
 
 // A URL ends where a URL Chrome reports never holds a character raw: whitespace, " < > and `. An

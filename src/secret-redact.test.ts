@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { scrubSecrets } from "./fix/verify.js";
 import { createBoundedLineRedactor, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
@@ -520,6 +521,19 @@ describe("routeCredentialSecrets (GitLab #2127)", () => {
     for (const out of forms(route)) expect(out).not.toContain(secret);
   });
 
+  // Review 317-R2-1 and 317-S2-1 (round 2): credential names written as one word, and names no stem list names, printed
+  // with round 2's stem rule; only the allowlisted names may show a plain value. Made-up values, three seams each.
+  it.each([
+    "/a?clientsecret=4829130000", "/a?CLIENTSECRET=4829130000", "/a?usertoken=12345678", "/a?refreshtoken=abcdefghijk", "/a?idtoken=4829130000",
+    "/a?csrftoken=8329104821", "/a?xapikey=3829104821", "/signup?newpassword=sunshine", "/a?onetimepassword=hunter", "/a?ONETIMEPASSWORD=48291377",
+    "/a?userpwd=48291377", "/a?usersession=1234567890", "/verify?smscode=482913", "/a?onetimecode=48291377", "/a?emailcode=482913",
+    "/a?securitycode=482913", "/a?verifycode=482913", "/a?verification=482913", "/a?confirmation=482913", "/a?smsotp=482913",
+    "/a?twofactor=482913", "/a?oauthcode=482913", "/a?userpin=1234", "/a?tk=48291377", "/a?otc=482913", "/a?cvv=123", "/a?ssn=123456789",
+  ])("hides the credential in route %j that round 2 printed (review 317-R2-1)", (route) => {
+    const value = route.slice(route.indexOf("=") + 1);
+    for (const out of forms(route)) expect(out).not.toContain(`=${value}`);
+  });
+
   // The narrowing GitLab #2127 asks for, pinned: under a name that names no credential, a plain word or a number of at
   // most 10 digits prints where main hid it.
   it("prints ?ref=482913, the narrowing #2127 states (GitLab #2127)", () => {
@@ -533,6 +547,9 @@ describe("routeCredentialSecrets (GitLab #2127)", () => {
     "/orders?sort=asc&dir=desc",
     "/p?id=12345",
     "/x?lang=en&utm_source=newsletter",
+    "/a?limit=20&offset=40",
+    "/a?to=2024-02-01",
+    "/a?utm_campaign=spring-sale",
     "/orders/12345/items",
     // An id is not a credential unless a reset, token, invite or verify step names it one.
     "/orders/3f2a9b7c-1d4e-4f5a-9b8c-7d6e5f4a3b2c/items",
@@ -1004,6 +1021,99 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     }
     const growth = Math.log(times[2]! / times[0]!) / Math.log(sizes[2]! / sizes[0]!);
     expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 80,000, 320,000 and 1,000,000 characters`).toBeLessThan(1.5);
+  });
+
+  // Review 317-R2-2 and 317-S2-2 (round 2): the after-passes add one secret per distinct value, and one search per secret
+  // made them quadratic (5 s at 100,000 characters where main took 16 ms). Distinct made-up hex values, through
+  // redactSecrets and the fix pipeline's scrubSecrets, at 100,000 and 1,000,000 characters. Past the cover budget the
+  // larger inputs fail closed, which is part of the shape measured.
+  const distinctHex = (n: number, line: (hex: (length: number) => string) => string): string => {
+    let seed = 0x317;
+    const hex = (length: number): string => {
+      let out = "";
+      while (out.length < length) {
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        out += (seed >>> 4).toString(16);
+      }
+      return out.slice(0, length);
+    };
+    let text = "";
+    while (text.length < n) text += line(hex);
+    return text.slice(0, n);
+  };
+  it.each([
+    ["authorization: Basic: lines", (n: number) => distinctHex(n, (hex) => `authorization: Basic: ${hex(16)}\n`)],
+    ["authorization: Bearer = lines", (n: number) => distinctHex(n, (hex) => `authorization: Bearer = ${hex(20)}\n`)],
+    ["a PGP block of distinct body runs", (n: number) => `-----BEGIN PGP PRIVATE KEY BLOCK-----\n${distinctHex(n, (hex) => `${hex(9)} `)}\n-----END PGP PRIVATE KEY BLOCK-----\n`],
+  ])("grows linearly on distinct after-pass values: %s (review 317-R2-2)", (_label, make) => {
+    for (const redact of [redactSecrets, scrubSecrets]) {
+      // A size that already takes two seconds ends the row, so a quadratic cover fails here instead of holding the worker
+      // for minutes at 1,000,000 characters.
+      const times: number[] = [];
+      for (const n of [100_000, 1_000_000]) {
+        const text = make(n);
+        const started = performance.now();
+        redact(text);
+        times.push(Math.max(performance.now() - started, 0.05));
+        expect(times.at(-1)!, `${n} characters took ${times.at(-1)!.toFixed(0)} ms`).toBeLessThan(n === 100_000 ? 2_000 : 20_000);
+      }
+      const growth = Math.log(times[1]! / times[0]!) / Math.log(10);
+      expect(growth, `${times.map((t) => t.toFixed(1)).join(" ms, ")} ms at 100,000 and 1,000,000 characters`).toBeLessThan(1.5);
+    }
+  });
+
+  // The cover's budget: past 1 << 18 characters of distinct secrets no automaton is built and the whole text is hidden.
+  it("hides the whole text when the distinct secrets pass the cover budget (review 317-R2-2)", () => {
+    const secrets = Array.from({ length: 30_000 }, (_, i) => `Zq9secret${String(i).padStart(6, "0")}`);
+    expect(redactConfiguredSecrets("ordinary text Zq9secret000001 more", secrets)).toBe("[REDACTED]");
+    expect(redactConfiguredSecrets("ordinary text Zq9secret000001 more", secrets.slice(0, 1_000))).toBe("ordinary text [REDACTED] more");
+  });
+
+  // Under the budget the one-pass cover hides exactly what one search per secret hid: a seeded differential over random
+  // texts and secret sets on a small alphabet, against a reference that marks every occurrence of every secret.
+  it("covers exactly what a search per secret covers, under the budget (review 317-R2-2)", () => {
+    let seed = 0x2172;
+    const r = (n: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return (seed >>> 8) % n;
+    };
+    const alphabet = "ab[RED]\n= ";
+    const reference = (text: string, secrets: readonly string[]): string => {
+      const covered = new Uint8Array(text.length);
+      for (const secret of new Set(secrets)) {
+        if (!secret) continue;
+        for (let at = text.indexOf(secret); at >= 0; at = text.indexOf(secret, at + 1)) covered.fill(1, at, at + secret.length);
+      }
+      if (!covered.includes(1)) return text;
+      let out = "";
+      for (let i = 0, j = 0; i < text.length; i = j) {
+        while (j < text.length && covered[j] === covered[i]) j++;
+        out += covered[i] ? "[REDACTED]" : text.slice(i, j);
+      }
+      return out;
+    };
+    let differing = 0;
+    let hidden = 0;
+    for (let k = 0; k < 100_000; k++) {
+      let text = "";
+      for (let i = 1 + r(40); i > 0; i--) text += alphabet[r(alphabet.length)];
+      const secrets: string[] = [];
+      for (let j = r(6); j > 0; j--) {
+        if (r(3) === 0) {
+          let secret = "";
+          for (let i = 1 + r(5); i > 0; i--) secret += alphabet[r(alphabet.length)];
+          secrets.push(secret);
+        } else {
+          const a = r(text.length);
+          secrets.push(text.slice(a, a + 1 + r(Math.min(8, text.length - a))));
+        }
+      }
+      const expected = reference(text, secrets);
+      if (expected !== text) hidden++;
+      if (redactConfiguredSecrets(text, secrets) !== expected) differing++;
+    }
+    expect(hidden).toBeGreaterThan(50_000);
+    expect(differing).toBe(0);
   });
 
   // 283-S1-2: the bounded line redactor's held-label check read a `secret_secret_...` line again from every `secret`.

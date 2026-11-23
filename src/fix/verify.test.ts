@@ -298,6 +298,20 @@ describe("runCommand evidence holds no credential the shared redactor hides (Git
     expect(run.outputTail).toContain("ok 34 some test passed");
   });
 
+  // Review 317-R2-2 (round 2): every distinct `authorization: Bearer = <token>` line adds a secret to the after-pass, and
+  // one search per secret took seconds on a log like this. Made-up tokens; the redaction itself is timed, not the child.
+  it("scrubs 2,000 distinct Bearer lines in linear time and shows none of the tokens (review 317-R2-2)", async () => {
+    const tokens = Array.from({ length: 2_000 }, (_, i) => `Zq9${i.toString(36).padStart(4, "0")}MadeUpBearerTok`);
+    const log = tokens.map((token) => `authorization: Bearer = ${token}`).join("\n");
+    const started = performance.now();
+    const scrubbed = scrubSecrets(log);
+    const took = performance.now() - started;
+    expect(tokens.filter((token) => scrubbed.includes(token))).toEqual([]);
+    expect(took, `${took.toFixed(0)} ms`).toBeLessThan(1_000);
+    const run = await emit(log);
+    expect(tokens.filter((token) => run.outputTail.includes(token))).toEqual([]);
+  });
+
   // Review 317-R1-5, 317-S1-2 and 317-S1-3 (round 1): shapes the retired scrubber hid and round 1's shared redactor
   // showed in the evidence. Made-up values, through a real child's outputTail.
   it.each([
