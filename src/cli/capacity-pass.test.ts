@@ -128,8 +128,8 @@ describe("capacity-pass records what a capacity run established as the M7 pass",
       return ["--target", target, "--artifacts-dir", artifactsDir, "--evidence", evidence];
     });
     expect(accepted.code).toBe(0);
-    // GitLab #2127: the credential is hidden by value; the parameter's name stays readable.
-    expect(passFile(accepted)).toContain("GET /orders?access_token=[REDACTED] (measure)");
+    // GitLab #2127 (review 317-S1-1): a credential-named pair is hidden whole, its name with it.
+    expect(passFile(accepted)).toContain("GET /orders?[REDACTED] (measure)");
 
     const refused = await record(({ artifactsDir, target, dir }) => {
       const contract = capacityFixtureContract("https://staging.example.test");
@@ -137,7 +137,7 @@ describe("capacity-pass records what a capacity run established as the M7 pass",
       return ["--target", target, "--artifacts-dir", artifactsDir, "--refused-contract", join(dir, "contract.json")];
     });
     expect(refused.code).toBe(1);
-    expect(refused.stderr).toContain("duplicates route GET /orders?access_token=[REDACTED]");
+    expect(refused.stderr).toContain("duplicates route GET /orders?[REDACTED]");
 
     for (const run of [accepted, refused]) {
       expect([run.stdout, run.stderr, passFile(run)].filter((text) => text.includes(TOKEN))).toEqual([]);

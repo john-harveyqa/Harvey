@@ -187,7 +187,9 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
       const combined = timedOut
         ? `${captured}\n[harvey] stopped waiting after ${timeoutMs}ms — command exceeded the client-check timeout`
         : captured;
-      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail: scrubSecrets(tail(combined, 50)) });
+      // Review 317-R1-4: scrubbed before the 50-line cut, so a private-key block whose BEGIN line falls above the cut is
+      // still read as one; cut first, its body lines printed.
+      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail: tail(scrubSecrets(combined), 50) });
     };
     child.on("error", (err) => {
       capture(err.message);

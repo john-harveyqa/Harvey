@@ -214,6 +214,19 @@ describe("lighthouse-scan: a retried route keeps every attempt's LHR (#1467)", (
     expect(readFileSync(join(lhrDir, manifest.lhrs[2]!.file), "utf8")).toContain("http://localhost:1/slow?page=2&sort=asc");
   });
 
+  // Review 317-R1-2 and 317-S1-1 (round 1): a route with a tab Chrome removes, a credential name the round-1 word list
+  // missed, and a token in the name position each reached the LHRs, their file names, the manifest and the findings.
+  it("keeps round 1's leaking route credentials out of every output (review 317-R1-2, 317-S1-1)", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const out = await run(
+      [CLI, "--url", "http://localhost:1", "--route", "/x?access_token=Ab12\tCd34Ef56", "--route", "/v?otpCode=48213977", "--route", "/cb?dXNlcjpaOXdYN3ZCM25NNQ==", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_SLOW, FAKE_SLOW, FAKE_SLOW], { HARVEY_LIGHTHOUSE_FAKE_ECHO_URL: "1" }),
+    );
+    const all = everyOutput(out);
+    for (const secret of ["Cd34Ef56", "48213977", "dXNlcjpaOXdYN3ZCM25NNQ"]) expect(all).not.toContain(secret);
+    expect(manifestOf(lhrDir).lhrs).toHaveLength(3);
+  });
+
   // GitLab #1571: main()'s catch prints the failure reason. With the credentialed URL in the reason,
   // that line must still carry no secret.
   it("retried route that then fails: the coverage-disclosure line, the manifest and M7L-00 carry no credential", async () => {

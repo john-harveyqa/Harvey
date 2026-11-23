@@ -288,6 +288,56 @@ describe("runCommand evidence holds no credential the shared redactor hides (Git
     expect(run.outputTail).toBe("cookie [REDACTED]\nauth failed for [REDACTED]\n");
   });
 
+  // Review 317-R1-4 (round 1): the output was cut to 50 lines before it was scrubbed, so a key block whose BEGIN line
+  // fell above the cut showed its body lines. Made-up body.
+  it("hides a private-key block whose BEGIN line falls above the 50-line cut (review 317-R1-4)", async () => {
+    const body = Array.from({ length: 26 }, (_, i) => `MIIEMadeUpPemBodyLine${String(i).padStart(2, "0")}abcdefghijklmnopqrstuvwxyz0123`);
+    const log = ["test start", "-----BEGIN RSA PRIVATE KEY-----", ...body, "-----END RSA PRIVATE KEY-----", ...Array.from({ length: 35 }, (_, i) => `ok ${i} some test passed`)].join("\n");
+    const run = await emit(log);
+    expect(run.outputTail).not.toContain("MIIEMadeUpPemBody");
+    expect(run.outputTail).toContain("ok 34 some test passed");
+  });
+
+  // Review 317-R1-5, 317-S1-2 and 317-S1-3 (round 1): shapes the retired scrubber hid and round 1's shared redactor
+  // showed in the evidence. Made-up values, through a real child's outputTail.
+  it.each([
+    ["authorization: Bearer = Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+    ["token: abc\\npassword Kx7RealSekrit1", "Kx7RealSekrit1"],
+    ["token='abc,client_secret'Zq9wX7vB3nM5'", "Zq9wX7vB3nM5"],
+    ["token Zq9tokenvalue,db_password' Zq9wX7vB3nM5", "Zq9wX7vB3nM5"],
+    ["token: abc=access_token'Zq9wX7vB3nM5'", "Zq9wX7vB3nM5"],
+    ["secret: -----BEGIN PGP PRIVATE KEY BLOCK-----\\nabc\\n-----END PGP PRIVATE KEY BLOCK-----\\npassword Kx7RealSekrit1", "Kx7RealSekrit1"],
+  ])("keeps %s out of a real child's outputTail (review 317, round 1)", async (line, secret) => {
+    expect((await emit(`${line}\n`)).outputTail).not.toContain(secret);
+  });
+
+  // Against the retired scrubber, on credential-shaped canaries only (it also hid ordinary flags such as
+  // `--require-config=required`): no 4-character window of a canary it hid shows in scrubSecrets' output.
+  it("shows no part of a credential the retired scrubber hid (review 317, round 1)", () => {
+    const retired = (text: string): string => {
+      let out = text.replace(/(https?:\/\/)[^\s/@]+@/gi, "$1[REDACTED]@").replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, "$1?[REDACTED]");
+      for (const re of [/gh[pousr]_[A-Za-z0-9]{16,}/g, /github_pat_[A-Za-z0-9_]{20,}/g, /sk-[A-Za-z0-9]{16,}/g, /AKIA[0-9A-Z]{16}/g, /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g]) out = out.replace(re, "[REDACTED]");
+      return out.replace(/(bearer|token|api[_-]?key|password|secret)(["'\s:=]+)([A-Za-z0-9._\-/+]{8,})/gi, "$1$2[REDACTED]");
+    };
+    const canaries = ["Kx7RealSekrit1", "Zq9wX7vB3nM5kL2p", "Hu9ter2hu8ter"];
+    const leads = ["", "token: abc", "token='abc,", "token Zq9tokenvalue,", "secret: x\\n", "api_key=v1&", "passwd x,", "https://h?x=a@b,", "authorization: Bearer"];
+    const words = ["password", "db_password", "client_secret", "access_token", "token", "api_key", "secret", "Bearer"];
+    const seps = [" ", "' ", "'", ": ", "=", " = ", '"', "\\n"];
+    const windows = (value: string): string[] => Array.from({ length: value.length - 3 }, (_, i) => value.slice(i, i + 4));
+    const leaked: string[] = [];
+    let retiredHid = 0;
+    for (const lead of leads) for (const glue of ["", "\\n", ",", " ", "_"]) for (const word of words) for (const sep of seps) for (const canary of canaries) {
+      const text = `${lead}${glue}${word}${sep}${canary}'`;
+      const old = retired(text);
+      if (old.includes(canary)) continue;
+      retiredHid++;
+      const now = scrubSecrets(text);
+      if (windows(canary).some((piece) => now.includes(piece) && !old.includes(piece))) leaked.push(`${JSON.stringify(text)} -> ${JSON.stringify(now)}`);
+    }
+    expect(retiredHid).toBeGreaterThan(3_000);
+    expect(leaked.length, leaked.slice(0, 10).join("\n")).toBe(0);
+  });
+
   // Criterion 2, the ratchet: a second credential pattern list under src/fix/ fails here. Each needle is a piece of a
   // credential rule's source text (the shared redactor's or the retired private list's).
   it("finds no credential pattern list under src/fix/ outside the shared redactor", () => {
