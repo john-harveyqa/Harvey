@@ -35,7 +35,7 @@ import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";
+import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
 import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
 
 const impl = (
@@ -368,6 +368,10 @@ export function setDeclaredCredentials(values: readonly string[]): void {
 type ExcerptContext = Pick<RunContext, "targetDir">;
 const redactChildText = (output: string): string => redactSecrets(stripTerminalControls(output), [...declaredCredentials, ...environmentCredentialValues(process.env)]);
 const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(redactChildText(output), limit, ctx.targetDir);
+
+// GitLab #2082: a not-assessed record a run wrote before its reason was redacted (or by a writer that did not redact
+// it) quotes its child's output as it was, so the row it becomes is redacted again, the same way, here.
+const recordedReason = (ctx: ExcerptContext, reason: string): string => relativizeRunPaths(redactChildText(reason), ctx.targetDir);
 
 // GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read
 // "exited non-zero", so a child the probe itself stopped — at the output cap, or a deadline — was
@@ -968,7 +972,7 @@ const m2: ModuleRunner = {
     // app did not build) records WHY; that measured reason, not the generic wording, is the row.
     if (recorded.fresh) {
       const superseded = supersededPass ? ` [A fresh M2 pass recorded ${supersededPass.generatedAt} was NOT used: this not-assessed record, generated ${recorded.record.generatedAt}, is newer, so the earlier pass does not describe the current run.]` : "";
-      return { kind: "not-assessed", reason: `${withRejectedPass(recorded.record.reason, rejectedPass)}${superseded}`, provenance: recorded.record.provenance, falsifier: recorded.record.falsifier };
+      return { kind: "not-assessed", reason: `${withRejectedPass(recordedReason(ctx, recorded.record.reason), rejectedPass)}${superseded}`, provenance: recorded.record.provenance, falsifier: recorded.record.falsifier };
     }
     const base = ctx.env.dynamic
       ? "no local supabase stack confirmed — --dynamic asserts a stack exists but the orchestrator cannot reach or verify one; run `tools/harvey-tsx src/cli/pentest.ts` directly against a stood-up two-tenant stack (docs/runbooks/m2-pentest-ops.md). A flag is not a reachable stack (GitLab #209; artifact path GitLab #250). No M2 findings are collected into this deliverable — they come from that live pen-test run, so absence here is not-collected, not clean (GitLab #251)"

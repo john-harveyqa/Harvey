@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
 import { assertRegistryComplete, formatFailures, formatIdCollisions, type ModuleRunner, type ProbeOutcome, type RunContext } from "./audit-runner.js";
-import { discoverSchemaFiles } from "./dynamic-validate.js";
+import { buildProvisioningPlan, discoverSchemaFiles, runDynamicValidation } from "./dynamic-validate.js";
 import { runPrismaDynamicValidation } from "./prisma-dynamic.js";
 import { type Finding, type ReportMeta, validateFindings } from "./findings.js";
 import { conservationLedger } from "./conservation-ledger.js";
@@ -1954,6 +1954,78 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       expect(html).toContain("cross-tenant isolation through the app");
       expect(html).toContain("NOT ASSESSED on this engagement, not clean");
     } finally { rmSync(target, { recursive: true, force: true }); }
+  });
+
+  // GitLab #2082: the pen-test's explore child runs with the stand-up's engagement sessions in its environment, and its
+  // failing output was quoted unredacted into M2.not-assessed.json and the client's M2 row. A cookie matches no pattern,
+  // so only the stand-up's own values hide it. Made-up values; the stand-up hands them over as credentialEnvironment.
+  it("carries a failing Supabase stand-up's reason to the rendered M2 row with the stand-up's credentials hidden (GitLab #2082)", async () => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-2082-target-"));
+    const artifacts = join(target, "artifacts");
+    const cookieA = "sb-127-auth-token=base64-Zq9FakeSessionCookieTenantA";
+    const cookieB = "base64-Zq9FakeSessionCookieTenantB";
+    const jwtA = "Zq9FakeAppSessionTokenTenantA";
+    try {
+      const layout = { migrationDirs: [join(target, "supabase", "migrations")], schemaFiles: [], scripts: { dev: "next dev", build: "next build" }, externalSeamDeps: [] };
+      const explore = [
+        "pentest.ts explore failed: GET /rest/v1/documents as tenant A returned 401 (connection reset by peer)",
+        "retrying with the session base64-Zq9FakeSessionCookieTenantA",
+        `cookie header: ${cookieA}; tenant B ${cookieB}`,
+        `bearer for the app: ${jwtA} and a key ghp_Zq9FakeGithubTokenValue0123456789`,
+      ].join("\n");
+      const result = runDynamicValidation({
+        targetDir: target,
+        layout,
+        plan: buildProvisioningPlan(layout, "create table documents (id uuid primary key, tenant_id uuid not null);", target),
+        artifactsDir: artifacts,
+        now: () => new Date().toISOString(),
+        runner: {
+          standUpDb: () => ({ ok: true, output: "stood up 1/1 scoped table(s)" }),
+          runApp: () => ({ ok: true, output: "app booted" }),
+          pentest: () => ({ ok: false, findings: [], output: explore }),
+          credentialEnvironment: () => ({ HARVEY_APP_COOKIE_A: cookieA, HARVEY_APP_COOKIE_B: cookieB, HARVEY_APP_JWT_A: jwtA, PATH: "/usr/bin" }),
+        },
+      });
+      expect(result.artifactPath).toBeNull();
+      const record = JSON.parse(readFileSync(result.notAssessedPath!, "utf8")) as { reason: string };
+      const context = ctx({
+        targetDir: target,
+        artifactsDir: artifacts,
+        now: Date.now(),
+        exists: (p) => (p.startsWith(artifacts) ? existsSync(p) : true),
+        readArtifact: (p) => (existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : undefined),
+      });
+      const audit = await runAudit(AUDIT_RUNNERS, context);
+      const m2 = audit.recorded.find((r) => r.module === "M2");
+      expect(m2?.status).toBe("requires-live-run");
+      const htmlPath = join(target, "report.html");
+      await renderReport(assembleEngagementDocument(audit.recorded, context.env, audit.findings, m5137Meta), { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      for (const text of [record.reason, m2?.reason ?? "", html]) {
+        for (const secret of ["Zq9FakeSessionCookieTenantA", "Zq9FakeSessionCookieTenantB", jwtA, "ghp_Zq9FakeGithubTokenValue0123456789"]) expect(text).not.toContain(secret);
+      }
+      // The failing command and its non-secret error text stay; the wording does not change.
+      for (const text of [record.reason, m2?.reason ?? "", html]) {
+        expect(text).toContain("pen-test failed against the local stack: pentest.ts explore failed: GET /rest/v1/documents as tenant A returned 401 (connection reset by peer)");
+        expect(text).toContain("NOT ASSESSED on this engagement, not clean");
+      }
+      expect(m2?.reason).toContain("retrying with the session [REDACTED]");
+    } finally { rmSync(target, { recursive: true, force: true }); }
+  });
+
+  // GitLab #2082 criterion 3: a record an older run wrote unredacted is redacted again where the row reads it.
+  it("redacts a not-assessed record an older run wrote unredacted, where the M2 row reads it (GitLab #2082)", async () => {
+    const previous = process.env.HARVEY_APP_COOKIE_A;
+    process.env.HARVEY_APP_COOKIE_A = "base64-Zq9OlderRunCookieValue";
+    try {
+      const reason = "M2 dynamic validation (Supabase path) produced no probe evidence on this target: pen-test failed against the local stack: pentest.ts explore failed: session base64-Zq9OlderRunCookieValue rejected at /target/src/app.ts, key ghp_Zq9FakeGithubTokenValue0123456789. Nothing was probed";
+      const context = ctx({ artifactsDir: "/artifacts", now: NOW, readArtifact: (p: string) => (p.endsWith("M2.not-assessed.json") ? { module: "M2", target: "/target", generatedAt: iso(DAY), reason, provenance: "MEASURED", falsifier: "re-run" } : undefined) });
+      const m2 = await status(AUDIT_RUNNERS, context, "M2");
+      expect(m2?.reason).toContain("pentest.ts explore failed: session [REDACTED] rejected at <target>/src/app.ts, key [REDACTED]. Nothing was probed");
+    } finally {
+      if (previous === undefined) delete process.env.HARVEY_APP_COOKIE_A;
+      else process.env.HARVEY_APP_COOKIE_A = previous;
+    }
   });
 
   it("lets a fresh M2 pass outrank a not-assessed record, and ignores a stale or foreign record (#1583)", async () => {

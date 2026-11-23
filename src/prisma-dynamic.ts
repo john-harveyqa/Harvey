@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readNamesSafe } from "./fs-walk.js";
 import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
-import { recordM2NotAssessed, type Coverage, type DynamicValidationResult, type StandUpResult } from "./dynamic-validate.js";
+import { recordM2NotAssessed, redactChildOutput, standUpCredentials, type Coverage, type DynamicValidationResult, type StandUpResult, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { buildScopeLedger, prismaIdentityRows, prismaPathRows, type ScopeRow } from "./pentest/scope-ledger.js";
@@ -182,6 +182,7 @@ export interface PrismaStandUpRunner {
   standUpDb: () => StandUpResult; // docker Postgres + prisma migrate + seed two tenants
   runApp: (targetDir: string) => { ok: boolean; output: string; refused?: boolean }; // build + boot; DATABASE_URL → the local Postgres; refused: GitLab #1908
   pentest: (coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; scopeRows?: ScopeRow[] }; // app-route probes (RLS matrix N/A); scopeRows: GitLab #1786
+  credentialEnvironment?: StandUpRunner["credentialEnvironment"]; // GitLab #2082: as the Supabase runner's
 }
 
 // A Prisma schema that won't reproduce on a fresh Postgres is a real M2 finding (the app is not
@@ -215,7 +216,7 @@ function prismaMigrateFinding(targetDir: string, output: string): Finding {
 export function runPrismaDynamicValidation(opts: Parameters<typeof prismaOutcome>[0]): DynamicValidationResult {
   const result = prismaOutcome(opts);
   if (result.artifactPath) return result;
-  return { ...result, notAssessedPath: recordM2NotAssessed({ artifactsDir: opts.artifactsDir, targetDir: opts.targetDir, now: opts.now, path: "Prisma", reason: result.reason }) };
+  return { ...result, notAssessedPath: recordM2NotAssessed({ artifactsDir: opts.artifactsDir, targetDir: opts.targetDir, now: opts.now, path: "Prisma", reason: result.reason, credentialValues: standUpCredentials(opts.runner) }) };
 }
 
 function prismaOutcome(opts: {
@@ -236,7 +237,7 @@ function prismaOutcome(opts: {
   const db = runner.standUpDb();
   if (!db.ok) {
     if (db.migrationApplyFailed) {
-      const finding = prismaMigrateFinding(targetDir, db.output);
+      const finding = prismaMigrateFinding(targetDir, redactChildOutput(db.output, standUpCredentials(runner)));
       const artifact = buildPassArtifact({
         module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
         summary: "Prisma schema did not apply cleanly to a fresh Postgres — recorded as an M2 finding",

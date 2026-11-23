@@ -254,6 +254,19 @@ describe("runPrismaDynamicValidation", () => {
     expect(record.reason).toContain("authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA) — did NOT run");
   });
 
+  // GitLab #2082 criterion 7: the Prisma path's reason and its migrate finding are redacted by the stand-up's own values.
+  it("hides the Prisma stand-up's credentials in its not-assessed record and its migrate finding (GitLab #2082)", () => {
+    const cookie = "base64-Zq9FakePrismaSessionCookie";
+    const credentialEnvironment = () => ({ HARVEY_APP_COOKIE_A: cookie });
+    const said = `request with ${cookie} failed: connection refused`;
+    const booted = run(fakeRunner({ credentialEnvironment, runApp: () => ({ ok: false, output: `next build failed: ${said}` }) }));
+    const record = JSON.parse(readFileSync(booted.notAssessedPath!, "utf8")) as { reason: string };
+    expect(record.reason).toContain("the app failed to boot (next build failed: request with [REDACTED] failed: connection refused)");
+    const migrated = run(fakeRunner({ credentialEnvironment, standUpDb: () => okDb({ ok: false, migrationApplyFailed: true, output: `P3009 ${said}` }) }));
+    for (const text of [record.reason, JSON.stringify(migrated.findings)]) expect(text).not.toContain("Zq9FakePrismaSessionCookie");
+    expect(JSON.stringify(migrated.findings)).toContain("P3009 request with [REDACTED] failed");
+  });
+
   it("schema-apply failure ⇒ M2-PRISMA-MIGRATE finding AND an artifact (a real M2 finding, not a skip)", () => {
     const r = run(fakeRunner({ standUpDb: () => okDb({ ok: false, migrationApplyFailed: true, output: "P3009 migrate failed" }) }));
     expect(r.findings.map((f) => f.id)).toContain("M2-PRISMA-MIGRATE");
