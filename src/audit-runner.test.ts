@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
 import { assertRegistryComplete, formatFailures, formatIdCollisions, type ModuleRunner, type ProbeOutcome, type RunContext } from "./audit-runner.js";
@@ -2842,6 +2843,57 @@ describe("every probe child failure is described by childFailure, not by quoting
       if (previous === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = previous;
     }
+  });
+
+  // GitLab #2155: detect-static's stack for an unreadable file (MEASURED by the !309 security review, 309-S2-1) named the
+  // audited target, the run's scratch copy under the temp directory and Harvey's own checkout. A real child prints it;
+  // the M9 row (200-character excerpt) and the M7 advisors row (1,500) are read from report.html, in two runs whose
+  // scratch copies have different mkdtemp names.
+  it("a failing child's EACCES stack reaches report.html with no absolute path, the same in two runs (GitLab #2155)", async () => {
+    const harvey = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+    const stack = (scratch: string): string => [
+      "node:fs:3177", "  binding.copyFile(", "          ^", "",
+      `Error: EACCES: permission denied, copyfile '/target/src/locked.ts' -> '${scratch}/src/locked.ts'`,
+      "    at copyFileSync (node:fs:3177:11)",
+      `    at skipUnreadable (${harvey}/src/source-copy.ts:50:7)`,
+      `    at resolveScanScope (${harvey}/src/scan/scan-scope.ts:102:5)`,
+      "    at ModuleJob.run (node:internal/modules/esm/module_job:439:25) {",
+      "  errno: -13,", "  code: 'EACCES',", "  syscall: 'copyfile',", "  path: '/target/src/locked.ts',", `  dest: '${scratch}/src/locked.ts'`, "}", "", "Node.js v24.19.0",
+    ].join("\n");
+    const absolute = /(?:^|[\s'"(=])\/[A-Za-z]/;
+    // M7 reads detect-static before the advisors, so each tool fails in a run of its own.
+    const audited = async (scratch: string, tool: string) => {
+      const script = `process.stderr.write(${JSON.stringify(stack(scratch))}); process.exit(1);`;
+      const context = ctx({ env: { connected: true, dynamic: false, llm: false }, supabaseRefs: ["proj-main"], ...failing(script, tool) });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const dir = mkdtempSync(join(tmpdir(), "eacces-stack-"));
+      try {
+        const htmlPath = join(dir, "report.html");
+        await renderReport(assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta), { htmlPath });
+        return { recorded: result.recorded, html: readFileSync(htmlPath, "utf8") };
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    };
+    const rows = async (scratch: string): Promise<{ m9: string; m7: string; html: string }> => {
+      const staticRun = await audited(scratch, "detect-static");
+      const advisorsRun = await audited(scratch, "perf-scan");
+      return {
+        m9: staticRun.recorded.find((r) => r.module === "M9")?.reason ?? "",
+        m7: advisorsRun.recorded.find((r) => r.module === "M7" && /advisors failed/.test(r.reason ?? ""))?.reason ?? "",
+        html: staticRun.html + advisorsRun.html,
+      };
+    };
+    const first = await rows(join(tmpdir(), "harvey-scan-scope-kMWDBG"));
+    const second = await rows(join(tmpdir(), "harvey-scan-scope-w3308I"));
+    expect(first.m9).toContain("exited non-zero (exit code 1)");
+    expect(first.m9).toContain("path: '<target>/src/locked.ts', | dest: '<tmp>/harvey-scan-scope-*/src/locked.ts'");
+    expect(first.m7).toContain("Error: EACCES: permission denied, copyfile '<target>/src/locked.ts' -> '<tmp>/harvey-scan-scope-*/src/locked.ts'");
+    expect(first.m7).toContain("at resolveScanScope (<harvey>/src/scan/scan-scope.ts:102:5)");
+    // The excerpt: what follows the failure phrase, up to any [MEASURED ...] the row appends. The command the row names
+    // before it (`pnpm detect-static /target`) is the operator's re-run instruction, not the child's output.
+    const excerpt = (reason: string): string => reason.slice(reason.indexOf("(exit code 1): ") + "(exit code 1): ".length).split(" [MEASURED")[0]!;
+    for (const reason of [first.m9, first.m7]) expect(excerpt(reason)).not.toMatch(absolute);
+    expect([second.m9, second.m7]).toEqual([first.m9, first.m7]);
+    for (const leaked of [tmpdir(), "harvey-scan-scope-kMWDBG", "harvey-scan-scope-w3308I", harvey, "/target/src"]) expect(first.html + second.html).not.toContain(leaked);
   });
 });
 

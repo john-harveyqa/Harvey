@@ -363,8 +363,11 @@ export function setDeclaredCredentials(values: readonly string[]): void {
 
 // A child's output is quoted into a client-rendered row, so the excerpt is also pattern-redacted (GitLab #1699),
 // and redacted by value for every credential the process holds: a child inherits the environment, so it can echo
-// an engagement cookie that matches no pattern (GitLab #1848).
-const trimOut = (output: string, limit?: number): string => childOutputExcerpt(redactSecrets(stripTerminalControls(output), [...declaredCredentials, ...environmentCredentialValues(process.env)]), limit);
+// an engagement cookie that matches no pattern (GitLab #1848). GitLab #2155: the run's target root is written
+// `<target>`, and a temp scratch path stably, so the same failure reads the same on every run.
+type ExcerptContext = Pick<RunContext, "targetDir">;
+const redactChildText = (output: string): string => redactSecrets(stripTerminalControls(output), [...declaredCredentials, ...environmentCredentialValues(process.env)]);
+const trimOut = (ctx: ExcerptContext, output: string, limit?: number): string => childOutputExcerpt(redactChildText(output), limit, ctx.targetDir);
 
 // GitLab #1634: HOW a child failed, read off its execution receipt. Every failure used to read
 // "exited non-zero", so a child the probe itself stopped — at the output cap, or a deadline — was
@@ -402,9 +405,9 @@ const m10CauseLine = (output: string): string | undefined => /^M10-CAUSE: ([A-Za
 
 /** `<phrase>: <excerpt>`. An output-limited child's output is a prefix of a run that never finished,
  *  so it is not quoted. */
-const childFailure = (output: string, receipt: CommandExecutionReceipt | undefined, cause?: string, excerptLimit?: number): string => {
+const childFailure = (ctx: ExcerptContext, output: string, receipt: CommandExecutionReceipt | undefined, cause?: string, excerptLimit?: number): string => {
   const phrase = cause ? `${failurePhrase(receipt)} (cause: ${cause})` : failurePhrase(receipt);
-  const excerpt = receipt?.outcome.state === "output-limit-exceeded" ? "" : trimOut(output, excerptLimit);
+  const excerpt = receipt?.outcome.state === "output-limit-exceeded" ? "" : trimOut(ctx, output, excerptLimit);
   return excerpt ? `${phrase}: ${excerpt}` : phrase;
 };
 
@@ -415,8 +418,8 @@ const ADVISOR_EXCERPT_LIMIT = 1500;
 /** GitLab #1699: why a detect-static sub-tier has no population receipt. A child that failed (stopped at
  *  the output cap, timed out, exited non-zero) is named by how it failed; only a child that exited 0
  *  and printed no receipt is "did not produce a receipt". Both go through childFailure/trimOut. */
-const noReceiptReason = (tier: string, run: { ok: boolean; output: string; receipt?: CommandExecutionReceipt }): string =>
-  run.ok ? `${tier} did not produce a population receipt: ${trimOut(run.output)}` : `${tier}: pnpm detect-static ${childFailure(run.output, run.receipt)}`;
+const noReceiptReason = (ctx: ExcerptContext, tier: string, run: { ok: boolean; output: string; receipt?: CommandExecutionReceipt }): string =>
+  run.ok ? `${tier} did not produce a population receipt: ${trimOut(ctx, run.output)}` : `${tier}: pnpm detect-static ${childFailure(ctx, run.output, run.receipt)}`;
 
 // ---- #1042: the CONSUME side for the six modules record-pass accepts but no probe ever read ----
 //
@@ -825,7 +828,7 @@ const m1: ModuleRunner = {
     } finally {
       if (!ctx.captureDir) rmSync(reportDir, { recursive: true, force: true });
     }
-    if (!run.ok) return { kind: "not-assessed", reason: `pnpm quick-scan ${childFailure(run.output, run.receipt)}`, provenance: "MEASURED", falsifier: command };
+    if (!run.ok) return { kind: "not-assessed", reason: `pnpm quick-scan ${childFailure(ctx, run.output, run.receipt)}`, provenance: "MEASURED", falsifier: command };
     const mechanical = [
       ...briefProvenanceFinding(ctx.targetDir),
       ...readCaptured(ctx, outPath).filter((f) => !["M5 — ", "M6 — ", "M8 — "].some((prefix) => f.taxonomy.startsWith(prefix)) && f.id !== "M1-SFC-00"),
@@ -1080,10 +1083,10 @@ const m3: ModuleRunner = {
     }
     if (pass.fresh) return fromPass(pass.artifact);
     const base = !ok
-      ? `vitals plugin unavailable or hotspot-scan ${childFailure(output, receipt)}`
+      ? `vitals plugin unavailable or hotspot-scan ${childFailure(ctx, output, receipt)}`
       : ranked === 0
-        ? `hotspot-scan ranked 0 files under ${ctx.targetDir} — a ranking over nothing is not an M3 pass (GitLab #648): ${trimOut(output)}`
-        : `hotspot-scan produced no M3 table — vitals report empty or unrecognized: ${trimOut(output)}`;
+        ? `hotspot-scan ranked 0 files under ${ctx.targetDir} — a ranking over nothing is not an M3 pass (GitLab #648): ${trimOut(ctx, output)}`
+        : `hotspot-scan produced no M3 table — vitals report empty or unrecognized: ${trimOut(ctx, output)}`;
     return { kind: "not-assessed", reason: withRejectedPass(base, pass.reason), provenance: "MEASURED", falsifier: command };
   },
 };
@@ -1123,9 +1126,9 @@ const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M4");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
   const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
-  if (!ok) return { kind: "not-assessed", reason: `${command} ${childFailure(output, receipt)}`, provenance: "MEASURED", falsifier: command };
+  if (!ok) return { kind: "not-assessed", reason: `${command} ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: command };
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);
-  if (!findings) return { kind: "not-assessed", reason: `could not read quality-scan output to confirm jscpd ran: ${trimOut(output)}`, provenance: "MEASURED", falsifier: command };
+  if (!findings) return { kind: "not-assessed", reason: `could not read quality-scan output to confirm jscpd ran: ${trimOut(ctx, output)}`, provenance: "MEASURED", falsifier: command };
   const lines = linesCompared(stderr);
   if (!lines) {
     const sourceGap = (findings.find((finding) => finding.id === "M4-99") as { evidence?: unknown } | undefined)?.evidence;
@@ -1186,7 +1189,7 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const sourceExamined = staticReceipt?.populations.reduce((sum, row) => sum + row.examined.count, 0) ?? 0;
   const hardcodedSourceGap = staticFindings.find((finding) => finding.id === M5_HARDCODED_SOURCE_COVERAGE_ID);
   const sourceGap = [
-    staticReceipt ? populationGap(staticReceipt) : noReceiptReason("M5 source tier", staticRun),
+    staticReceipt ? populationGap(staticReceipt) : noReceiptReason(ctx, "M5 source tier", staticRun),
     hardcodedSourceGap ? `Hardcoded-deployment source coverage: ${hardcodedSourceGap.evidence}` : undefined,
   ].filter((value): value is string => !!value).join(" ") || undefined;
   const withSourceTier = (base: ProbeResult): ProbeResult => {
@@ -1222,11 +1225,11 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M5");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
   const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
-  if (!ok) return withSourceTier({ kind: "not-assessed", reason: `${command} ${childFailure(output, receipt)}`, provenance: "MEASURED", falsifier: command });
+  if (!ok) return withSourceTier({ kind: "not-assessed", reason: `${command} ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: command });
   // The verdict array is read from the captured --out file when capturing (quality-scan writes a
   // bare Finding[] there and stays silent on stdout), else parsed from stdout (#312/#419).
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);
-  if (!findings) return withSourceTier({ kind: "not-assessed", reason: `could not read quality-scan output to confirm knip ran: ${trimOut(output)}`, provenance: "MEASURED", falsifier: command });
+  if (!findings) return withSourceTier({ kind: "not-assessed", reason: `could not read quality-scan output to confirm knip ran: ${trimOut(ctx, output)}`, provenance: "MEASURED", falsifier: command });
   const emitted = (id: string): boolean => findings.some((f) => (f as { id?: string }).id === id);
   const scopeFalsifier = `${command} 2>&1 >/dev/null | grep -E "^M5 dead code across [1-9][0-9]* scope\\(s\\)"`;
   const scopes = scopesAnalysed(stderr);
@@ -1243,7 +1246,7 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
         }
       : {
           kind: "not-assessed",
-          reason: `quality-scan exited 0 and emitted no M5-00, but reported no knip scope count on stderr — an exit code alone is not evidence dead code was analysed (GitLab #203, GitLab #648): ${trimOut(stderr ?? "")}`,
+          reason: `quality-scan exited 0 and emitted no M5-00, but reported no knip scope count on stderr — an exit code alone is not evidence dead code was analysed (GitLab #203, GitLab #648): ${trimOut(ctx, stderr ?? "")}`,
           provenance: "MEASURED",
           falsifier: scopeFalsifier,
         });
@@ -1316,7 +1319,7 @@ const m6: ModuleRunner = {
     const indicatorRun = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(indicatorOutPath ? ["--out", indicatorOutPath] : [])]);
     const indicatorScanned = indicatorRun.ok ? productFilesScanned(indicatorRun.output) : undefined;
     const indicatorReceipt = indicatorRun.ok ? parseSourcePopulationReceipt(indicatorRun.output, "M6") : undefined;
-    const indicatorGap = indicatorReceipt ? populationGap(indicatorReceipt) : indicatorRun.ok ? undefined : noReceiptReason("M6 indicator tier", indicatorRun);
+    const indicatorGap = indicatorReceipt ? populationGap(indicatorReceipt) : indicatorRun.ok ? undefined : noReceiptReason(ctx, "M6 indicator tier", indicatorRun);
     const indicatorFindings = indicatorScanned ? handrolledFindings(readCaptured(ctx, indicatorOutPath)) : [];
 
     if (!ctx.env.llm) {
@@ -1344,7 +1347,7 @@ const m6: ModuleRunner = {
     // tier scanned, record partial WITH its findings and flag the blocked sub-step; only when it too
     // could not scan is this a not-run.
     if (!ok) {
-      const why = `${command} ${childFailure(output, receipt)}`;
+      const why = `${command} ${childFailure(ctx, output, receipt)}`;
       return indicatorScanned
         ? {
             kind: "examined",
@@ -1466,7 +1469,7 @@ const m7: ModuleRunner = {
     const codeOutPath = captureOut(ctx, "M7");
     const codeCommand = `pnpm detect-static ${ctx.targetDir}`;
     const { ok, output, receipt } = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(codeOutPath ? ["--out", codeOutPath] : [])]);
-    if (!ok) return withCwv({ kind: "not-assessed", reason: `pnpm detect-static ${childFailure(output, receipt)}`, provenance: "MEASURED", falsifier: codeCommand });
+    if (!ok) return withCwv({ kind: "not-assessed", reason: `pnpm detect-static ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: codeCommand });
     const scanned = productFilesScanned(output);
     if (!scanned) {
       return withCwv({ kind: "not-assessed", reason: `detect-static scanned 0 product source files under ${ctx.targetDir} — no code tier to run (empty or non-source target) (GitLab #203, GitLab #619)`, provenance: "MEASURED", falsifier: codeCommand });
@@ -1499,7 +1502,7 @@ const m7: ModuleRunner = {
       const advisorsOut = ctx.captureDir ? join(ctx.captureDir, `M7-${refSlug(ref)}.json`) : undefined;
       const advisors = await ctx.exec("pnpm", ["perf-scan", ref, ...(advisorsOut ? ["--out", advisorsOut] : [])]);
       const fold = (outcome: ProbeResult): ProbeResult => (i === 0 ? withCode(withCwv(outcome)) : outcome);
-      if (!advisors.ok) return fold(codeTier({ reason: `advisors failed for ${ref}: pnpm perf-scan ${childFailure(advisors.output, advisors.receipt, undefined, ADVISOR_EXCERPT_LIMIT)} [TRIED; falsifier: rerun pnpm perf-scan ${ref} with the required project permissions]`, ...instance }));
+      if (!advisors.ok) return fold(codeTier({ reason: `advisors failed for ${ref}: pnpm perf-scan ${childFailure(ctx, advisors.output, advisors.receipt, undefined, ADVISOR_EXCERPT_LIMIT)} [TRIED; falsifier: rerun pnpm perf-scan ${ref} with the required project permissions]`, ...instance }));
       // #527: code + advisors both ran; without a recorded Lighthouse pass the CWV tier did not, so
       // this is `partial` with that reason, never a bare `ran`. With one (#1042), the reason names
       // what ran instead of asserting a tier did not. The advisor findings flow in either way.
@@ -1574,7 +1577,7 @@ const journeyTier = async (ctx: RunContext, testIntent: Finding[] | undefined): 
     const run = await ctx.exec("pnpm", argv);
     const artifact = run.ok ? readM1Report(ctx, outPath) : undefined;
     const problems = run.ok ? validateJourneyCoverageV1(artifact) : [];
-    if (!run.ok) coverage = journeyCoverageNotAssessed("journey-grader-failed", `The journey grader ${childFailure(run.output, run.receipt)}`, "MEASURED", command);
+    if (!run.ok) coverage = journeyCoverageNotAssessed("journey-grader-failed", `The journey grader ${childFailure(ctx, run.output, run.receipt)}`, "MEASURED", command);
     else if (problems.length > 0 || (artifact as JourneyCoverageV1).state !== "graded") coverage = journeyCoverageNotAssessed("journey-grade-unreadable", `The journey grader exited 0 and left no valid grade to read: ${problems.slice(0, 3).join("; ") || "the record it wrote is not a grade"}`, "MEASURED", command);
     else coverage = artifact as JourneyGradeV1;
   } finally {
@@ -1620,7 +1623,7 @@ const m8: ModuleRunner = {
     const staticScanned = staticRun.ok ? (identifiedSourceFilesScanned(staticRun.output) ?? filesScanned(staticRun.output)) : undefined;
     const staticFindings = staticScanned ? testIntentFindings(readCaptured(ctx, staticOutPath)) : [];
     // #1699: a test-intent tier that was stopped or failed is named by how, in whichever row follows.
-    const staticGap = staticRun.ok ? undefined : noReceiptReason("M8 test-intent tier", staticRun);
+    const staticGap = staticRun.ok ? undefined : noReceiptReason(ctx, "M8 test-intent tier", staticRun);
     const withStaticGap = (reason: string | undefined): string | undefined => [reason, staticGap].filter(Boolean).join(" ") || undefined;
     // Only a capturing run has the test-intent findings in hand to link (readCaptured reads nothing otherwise).
     const journey = await journeyTier(ctx, staticScanned && ctx.captureDir && ctx.readFindings ? staticFindings : undefined);
@@ -1650,10 +1653,10 @@ const m8: ModuleRunner = {
           }
         : { kind: "not-assessed", reason: `mutation tier blocked and the test-intent tier could not scan either — ${why}${staticGap ? ` (${staticGap})` : ""}`, provenance: "MEASURED", falsifier: `${staticCmd} && ${command}` };
     const { ok, output, receipt } = await ctx.exec("pnpm", ["mutation-scan", ctx.targetDir, ...installArg, ...(outPath ? ["--out", outPath] : [])]);
-    if (!ok) return done(mutationBlocked(`${command} ${childFailure(output, receipt)}`));
+    if (!ok) return done(mutationBlocked(`${command} ${childFailure(ctx, output, receipt)}`));
     const artifact = readArtifact(ctx, outPath);
     const verdict = mutationVerdict(artifact ?? output);
-    if (verdict.kind === "unknown") return done(mutationBlocked(`mutation-scan produced no recognizable verdict: ${trimOut(output)}`));
+    if (verdict.kind === "unknown") return done(mutationBlocked(`mutation-scan produced no recognizable verdict: ${trimOut(ctx, output)}`));
     // #1045: the per-module §3b measurement rides out on its own channel — findings carry the
     // survivor narratives, but the Module/Line-cov/Mutation-score/Surviving table lives only in
     // this artifact, and before this it was computed and then dropped by the orchestrator. A
@@ -1675,7 +1678,7 @@ const m8: ModuleRunner = {
     if (!measured) {
       return done({
         kind: "not-assessed",
-        reason: `mutation-scan returned a ${verdict.kind} verdict but neither tier reported a unit count — the test-intent tier scanned no files and the artifact carries no mutant total, so there is nothing to say M8 examined (GitLab #648): ${verdict.kind === "partial" ? verdict.note : trimOut(output)}${staticGap ? ` ${staticGap}` : ""}`,
+        reason: `mutation-scan returned a ${verdict.kind} verdict but neither tier reported a unit count — the test-intent tier scanned no files and the artifact carries no mutant total, so there is nothing to say M8 examined (GitLab #648): ${verdict.kind === "partial" ? verdict.note : trimOut(ctx, output)}${staticGap ? ` ${staticGap}` : ""}`,
         findings,
         provenance: "MEASURED",
         falsifier: `${staticCmd} && ${command}`,
@@ -1737,10 +1740,10 @@ const m9Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M9");
   const command = `pnpm detect-static ${ctx.targetDir}`;
   const { ok, output, receipt } = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
-  if (!ok) return { kind: "not-assessed", reason: `${command} ${childFailure(output, receipt)}`, provenance: "MEASURED", falsifier: command };
+  if (!ok) return { kind: "not-assessed", reason: `${command} ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: command };
   const scanned = productFilesScanned(output);
   if (scanned === undefined) {
-    return { kind: "not-assessed", reason: `could not read detect-static output to confirm files were scanned: ${trimOut(output)}`, provenance: "MEASURED", falsifier: `${command} — the reason holds only while stdout carries no "loaded N source files (M product source)" line` };
+    return { kind: "not-assessed", reason: `could not read detect-static output to confirm files were scanned: ${trimOut(ctx, output)}`, provenance: "MEASURED", falsifier: `${command} — the reason holds only while stdout carries no "loaded N source files (M product source)" line` };
   }
   if (scanned === 0) {
     return { kind: "not-assessed", reason: `detect-static scanned 0 product source files under ${ctx.targetDir} — nothing to analyze (empty or non-source target) (GitLab #203, GitLab #619)`, provenance: "MEASURED", falsifier: command };
@@ -1814,8 +1817,8 @@ const notClassified = (ctx: RunContext, output: string, columns: number | undefi
   kind: "not-assessed",
   reason:
     columns === 0
-      ? `pii-classify classified 0 columns under ${ctx.targetDir} — no schema columns to assess (GitLab #619, GitLab #648): ${trimOut(output)}`
-      : `could not read pii-classify's output to confirm columns were classified (no "Scanned N columns" line): ${trimOut(output)}`,
+      ? `pii-classify classified 0 columns under ${ctx.targetDir} — no schema columns to assess (GitLab #619, GitLab #648): ${trimOut(ctx, output)}`
+      : `could not read pii-classify's output to confirm columns were classified (no "Scanned N columns" line): ${trimOut(ctx, output)}`,
   provenance: "MEASURED",
   falsifier: `${command} — a non-zero "Scanned N columns" line makes this reason false`,
   ...instance,
@@ -1858,7 +1861,7 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   const mapPath = dataMapOut(ctx, instanceName);
   const { ok, output, receipt } = await ctx.exec("pnpm", ["pii-classify", "--schema", ...schemas, ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])]);
   const command = `pnpm pii-classify --schema ${schemas.join(" ")}`;
-  if (!ok) return { kind: "not-assessed", reason: `pnpm pii-classify --schema ${childFailure(output, receipt, m10CauseLine(output))}`, provenance: "MEASURED", falsifier: command, ...instance };
+  if (!ok) return { kind: "not-assessed", reason: `pnpm pii-classify --schema ${childFailure(ctx, output, receipt, m10CauseLine(output))}`, provenance: "MEASURED", falsifier: command, ...instance };
   const columns = columnsClassified(output);
   if (!columns) return notClassified(ctx, output, columns, command, instance);
   const dataMap = readDataMap(ctx, mapPath);
@@ -1889,7 +1892,7 @@ const m10Live = async (ctx: RunContext, instanceName?: string, dbUrl?: string): 
   const scopeEvidence = captured.find((f) => f.id === "M10-PROT-00")?.evidence ?? output.split("\n").find((line) => line.startsWith("M10 scope:"));
   if (!columns) return {
     kind: "not-assessed",
-    reason: `M10 classified no confirmed columns${ok ? "" : ` and pii-classify ${failurePhrase(receipt)}`}; no clean result is inferred. ${scopeEvidence ?? (receipt?.outcome.state === "output-limit-exceeded" ? "" : trimOut(output))}`.trimEnd(),
+    reason: `M10 classified no confirmed columns${ok ? "" : ` and pii-classify ${failurePhrase(receipt)}`}; no clean result is inferred. ${scopeEvidence ?? (receipt?.outcome.state === "output-limit-exceeded" ? "" : trimOut(ctx, output))}`.trimEnd(),
     provenance: "MEASURED", falsifier: "pnpm pii-classify --schemas <authorized schemas> with readable catalog metadata and a non-zero column census", ...instance,
     findings: captured,
   };

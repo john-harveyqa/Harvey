@@ -1,5 +1,8 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { childOutputExcerpt } from "./terminal-text.js";
+import { childOutputExcerpt, relativizeRunPaths } from "./terminal-text.js";
 
 // GitLab #1723: the run-audit "emits readiness from the same app inventory" control compares the M3 reason of two
 // separate real runs. Their capture directories are different mkdtemp names and only the retaining run numbers its
@@ -32,5 +35,68 @@ describe("childOutputExcerpt: run-unique capture paths", () => {
     expect(childOutputExcerpt("see /repo/src/harvey-audit-readiness.ts and /repo/harvey-audit-fixture/file")).toBe(
       "see /repo/src/harvey-audit-readiness.ts and /repo/harvey-audit-fixture/file",
     );
+  });
+});
+
+// GitLab #2155: detect-static's stack for an unreadable file (MEASURED by the !309 security review, 309-S2-1, Node
+// v24.19.0), with the run's own paths put back in: the target, a scan-scope scratch copy under the temp directory and
+// Harvey's own checkout in the frames.
+const HARVEY = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+const eaccesStack = (target: string, scratch: string): string => [
+  "node:fs:3177",
+  "  binding.copyFile(",
+  "          ^",
+  "",
+  `Error: EACCES: permission denied, copyfile '${target}/src/locked.ts' -> '${scratch}/src/locked.ts'`,
+  "    at copyFileSync (node:fs:3177:11)",
+  `    at <anonymous> (${HARVEY}/src/source-copy.ts:71:38)`,
+  `    at skipUnreadable (${HARVEY}/src/source-copy.ts:50:7)`,
+  `    at resolveScanScope (${HARVEY}/src/scan/scan-scope.ts:102:5)`,
+  `    at <anonymous> (${HARVEY}/src/cli/static-detect.ts:70:30)`,
+  "    at ModuleJob.run (node:internal/modules/esm/module_job:439:25) {",
+  "  errno: -13,",
+  "  code: 'EACCES',",
+  "  syscall: 'copyfile',",
+  `  path: '${target}/src/locked.ts',`,
+  `  dest: '${scratch}/src/locked.ts'`,
+  "}",
+  "",
+  "Node.js v24.19.0",
+].join("\n");
+// An absolute path anywhere: a / then a letter, after the start, a space, a quote or a bracket.
+const ABSOLUTE_PATH = /(?:^|[\s'"(=])\/[A-Za-z]/;
+
+describe("childOutputExcerpt: target, Harvey and temp scratch paths (GitLab #2155)", () => {
+  const TARGET = "/Users/operator/clients/acme-app";
+  it.each([
+    ["the os.tmpdir() form", join(tmpdir(), "harvey-scan-scope-kMWDBG")],
+    ["the /private form a resolved path prints", `/private${join(tmpdir(), "harvey-scan-scope-Q1w2E3")}`.replace(/^\/private\/private\//, "/private/")],
+    ["/tmp", "/tmp/harvey-scan-scope-a1B2c3"],
+    ["a probe child's socket-safe temp directory", "/tmp/hv-501/harvey-scan-scope-Zz9Yy8"],
+  ])("leaves no absolute path in an EACCES stack whose scratch copy is under %s, and keeps what failed", (_label, scratch) => {
+    const excerpt = childOutputExcerpt(eaccesStack(TARGET, scratch), 4_000, TARGET);
+    expect(excerpt).not.toMatch(ABSOLUTE_PATH);
+    expect(excerpt).toContain("Error: EACCES: permission denied, copyfile '<target>/src/locked.ts' -> '<tmp>/harvey-scan-scope-*/src/locked.ts'");
+    expect(excerpt).toContain("at resolveScanScope (<harvey>/src/scan/scan-scope.ts:102:5)");
+  });
+
+  it("reads the same failure identically in two runs, at the default length too", () => {
+    for (const limit of [200, 4_000]) {
+      const first = childOutputExcerpt(eaccesStack(TARGET, join(tmpdir(), "harvey-scan-scope-kMWDBG")), limit, TARGET);
+      const second = childOutputExcerpt(eaccesStack(TARGET, join(tmpdir(), "harvey-scan-scope-w3308I")), limit, TARGET);
+      expect(second).toBe(first);
+    }
+    expect(childOutputExcerpt(eaccesStack(TARGET, join(tmpdir(), "harvey-scan-scope-kMWDBG")), 200, TARGET)).toContain("dest: '<tmp>/harvey-scan-scope-*/src/locked.ts'");
+  });
+
+  it("writes a target given under /tmp or /var in both of its forms", () => {
+    expect(relativizeRunPaths("open /private/var/t/app/a.ts and /var/t/app/b.ts", "/var/t/app")).toBe("open <target>/a.ts and <target>/b.ts");
+    expect(relativizeRunPaths("open /tmp/app/a.ts and /private/tmp/app/b.ts", "/private/tmp/app")).toBe("open <target>/a.ts and <target>/b.ts");
+  });
+
+  it("leaves a sibling of the target, a path inside another path and a temp path that is not Harvey's alone", () => {
+    for (const text of [`see ${TARGET}-static/src/a.ts`, `see /mirror${TARGET}/src/a.ts`, `see ${join(tmpdir(), "other-tool-abc123")}/x`, "see /repo/src/harvey-audit-readiness.ts"]) {
+      expect(relativizeRunPaths(text, TARGET)).toBe(text);
+    }
   });
 });
