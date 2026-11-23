@@ -63,7 +63,7 @@ function templateText(node: ts.TemplateExpression): string {
   return node.head.text + node.templateSpans.map((span) => `\${}${span.literal.text}`).join("");
 }
 
-export function scanPsqlSpawns(path: string, text: string): PsqlScan {
+function scanPsqlSpawns(path: string, text: string): PsqlScan {
   const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const spawns: string[] = [];
   const errors: string[] = [];
