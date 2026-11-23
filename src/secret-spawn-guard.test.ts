@@ -126,8 +126,12 @@ function sourceFingerprint(path: string, text: string, parsed?: { source: ts.Sou
   const key = `${path}\0${sha256(text)}`;
   let fingerprint = fingerprints.get(key);
   if (fingerprint === undefined) {
+    // The printer keeps a literal's source spelling ('a' vs "a", 0x10 vs 16) only for a node with a
+    // parent pointer, and parsedSource's program.getTypeChecker() call is what binds those pointers.
+    // Parse without it and the printer normalises literals: 306 of 395 entry anchors would move
+    // (GitLab #1899), so keep the checker call or set parent nodes some other way.
     const { source, syntaxErrors } = parsed ?? parsedSource(path, text);
-    fingerprint = syntaxErrors.length > 0 ? sha256(text) : sha256(ts.createPrinter({ removeComments: true }).printFile(source));
+    fingerprint =syntaxErrors.length > 0 ? sha256(text) : sha256(ts.createPrinter({ removeComments: true }).printFile(source));
     fingerprints.set(key, fingerprint);
   }
   return fingerprint;
@@ -606,7 +610,7 @@ function validatePolicy(census: SpawnCensus, policy: unknown, readSource: (path:
   };
   // A row's fingerprints are only comparable under the function that made them (GitLab #1895).
   const fingerprintVersion = (row: Record<string, unknown>, at: string): void => {
-    if (row.fingerprintVersion !== FINGERPRINT_VERSION) errors.push(`${at}.fingerprintVersion: expected ${FINGERPRINT_VERSION}, found ${JSON.stringify(row.fingerprintVersion)}; re-derive this row's fingerprints with the version ${FINGERPRINT_VERSION} function`);
+    if (row.fingerprintVersion !== FINGERPRINT_VERSION) errors.push(`${at}.fingerprintVersion: expected ${FINGERPRINT_VERSION}, found ${JSON.stringify(row.fingerprintVersion)}; re-derive this row's fingerprints with the version ${FINGERPRINT_VERSION} function (sourceFingerprint in src/secret-spawn-guard.test.ts): this row's "stale source fingerprint" errors and its "reviewedSourceSha256: does not match discovered source" error print the version ${FINGERPRINT_VERSION} values to re-stamp from`);
   };
   function anchor(value: unknown, at: string): { path: string; text: string } | undefined {
     if (!record(value) || !sourcePath(value.path) || typeof value.sourceSha256 !== "string" || !/^[a-f0-9]{64}$/.test(value.sourceSha256)) { errors.push(`${at}: expected repository path and SHA-256 source anchor`); return; }
@@ -1073,6 +1077,12 @@ describe("spawn policy fingerprint version 2 (GitLab #1895)", () => {
     expect(check(urlReviewed, { ...urlReviewed, "src/argv-builder.ts": urlInput.replace("//x", "//y") }).join("\n")).toContain("stale source fingerprint for src/argv-builder.ts");
   });
 
+  it("keeps a literal's source spelling, which depends on parsedSource binding parent pointers (GitLab #1899)", () => {
+    const fingerprint = (text: string): string => sourceFingerprint("src/literal.ts", text);
+    expect(fingerprint("const a = 'x';")).not.toBe(fingerprint('const a = "x";'));
+    expect(fingerprint("const b = 0x10;")).not.toBe(fingerprint("const b = 16;"));
+  });
+
   it("binds the shebang, a non-source anchor and a source the parser rejects by every byte", () => {
     expect(sourceFingerprint("src/bin.mjs", "#!/usr/bin/env node\nrun();")).not.toBe(sourceFingerprint("src/bin.mjs", "#!/usr/bin/env -S node --inspect\nrun();"));
     expect(sourceFingerprint("src/args.sql", "select 1; -- a")).not.toBe(sourceFingerprint("src/args.sql", "select 1; -- b"));
@@ -1084,7 +1094,9 @@ describe("spawn policy fingerprint version 2 (GitLab #1895)", () => {
     const read = (path: string): string => reviewed[path as keyof typeof reviewed];
     for (const version of [undefined, 1]) {
       (policy.entries[0] as unknown as Record<string, unknown>).fingerprintVersion = version;
-      expect(validatePolicy(census, policy, read).join("\n")).toContain(`entries[0].fingerprintVersion: expected 2, found ${JSON.stringify(version)}`);
+      const message = validatePolicy(census, policy, read).join("\n");
+      expect(message).toContain(`entries[0].fingerprintVersion: expected 2, found ${JSON.stringify(version)}`);
+      expect(message).toContain("(sourceFingerprint in src/secret-spawn-guard.test.ts): this row's \"stale source fingerprint\" errors");
     }
   });
 });
