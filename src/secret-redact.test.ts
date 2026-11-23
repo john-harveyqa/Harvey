@@ -574,6 +574,39 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(redactSecrets(text)).not.toContain(secret);
   });
 
+  // GitLab #2090: a hidden value that runs to a quote or a newline held the next credential word, whose own value printed.
+  // The issue's shapes and the two from its comments (made up), through redactSecrets and the bounded line redactor; the
+  // last row puts the swallowed label at a line's end and its value on the next line.
+  it.each([
+    ["passwd x,token='abc,password='Hunter2hunter'", "Hunter2hunter"],
+    ["token='abc,password='Hunter2hunter'", "Hunter2hunter"],
+    ["passwd x,api_key='v1,token='Zq9wX7vB3nM5kL2p'", "Zq9wX7vB3nM5kL2p"],
+    ["token Zq9tokenvalue,password: Kx7RealPass1", "Kx7RealPass1"],
+    ['secret_name "token Zq9tokenvalue,password: Kx7RealPass1"', "Kx7RealPass1"],
+    ['secrets "x" token Zq9abcdefgh-secret: Kx7RealSecret1', "Kx7RealSecret1"],
+    ["token Zq9tokenvalue,password:\nKx7RealPass1\nnext line", "Kx7RealPass1"],
+    // A key glued to a password makes main's value carried by its text; the inside value is carried the same way.
+    ["sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token='Hu9ter2hu8ter'", "Hu9ter2hu8ter"],
+    // From the differential fuzz: the redaction before #2090 shows `TOKEN` at the line's end and the line redactor held it,
+    // which hid the next line's last value; read alone, that line shows it.
+    ["apikey: Zq9abcdefgh\",secret_name = sk_live_Mn4Bv8Cx2Zq7Lk9a;secret_key='Zq9tokenvalue_GITHUB_TOKEN\nhttps://h?x=a@b\",pwd\": \"a1/b2/c3/Kd4! tail", "a1/b2/c3/Kd4!"],
+  ])("hides the value of a credential word inside a hidden value: %s (GitLab #2090)", (text, secret) => {
+    let lines = "";
+    const redactor = createBoundedLineRedactor({ write: (chunk) => { lines += chunk; } });
+    redactor.write(text);
+    redactor.end();
+    expect(redactSecrets(text)).not.toContain(secret);
+    expect(lines).not.toContain(secret);
+  });
+
+  // The control from the issue, and ordinary text after a hidden value, come out as before.
+  it.each([
+    ["token Zq9tokenvalue\npassword: Kx7RealPass1", "token [REDACTED]\npassword: [REDACTED]"],
+    ["token Zq9tokenvalue,next: ordinary words", "token [REDACTED] ordinary words"],
+  ])("leaves the rest of a line readable after a hidden value: %s (GitLab #2090)", (text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
   // A word inside a hidden value (`$RENOVATE_TOKEN`) takes nothing after the value; a single pass that read hidden values
   // again blanked this flag (measured in .gitlab-ci.yml:306 during round 2).
   it("keeps the flag after a hidden token value readable (283-R1-1)", () => {
@@ -750,6 +783,10 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     ["distinct values glued to a URL", (n: number) => Array.from({ length: Math.ceil(n / 30) }, (_, k) => `https://h?x=a@b,token Zq9v${k.toString(36)}x `).join("").slice(0, n)],
     ["distinct values glued to a vendor key", (n: number) => Array.from({ length: Math.ceil(n / 40) }, (_, k) => `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9v${k.toString(36)}x" `).join("").slice(0, n)],
     ["distinct values behind a token:port URL", (n: number) => Array.from({ length: Math.ceil(n / 40) }, (_, k) => `https://token:1?x@h,client_secret Zq9v${k.toString(36)}x `).join("").slice(0, n)],
+    // GitLab #2090: the passes that read inside hidden values, on the plain and the fail-closed paths.
+    ["a glued assignment inside every hidden value", (n: number) => fill("token='abc,password='", n)],
+    ["a label inside every hidden value", (n: number) => fill("token Zq9tokenvalue,password: ", n)],
+    ["distinct inside values on the fail-closed path", (n: number) => Array.from({ length: Math.ceil(n / 60) }, (_, k) => `https://h?x=a@b,token ab,password='Zq9v${k.toString(36)}x' `).join("").slice(0, n)],
   ])("grows linearly on a hostile %s input (GitLab #1848)", (_label, make) => {
     const sizes = [2_000, 20_000, 80_000];
     const times = sizes.map((n) => Math.max(steadiest(make(n)), 0.05));
@@ -803,6 +840,8 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     // An end-anchored pattern matches at the first secret when the run ends the line; these make every secret fail.
     ["secret_ repeated, then a separator and more text", (n: number) => `${fill("secret_", n)}:x\n`],
     ["secreta repeated, then a space and more text", (n: number) => `${fill("secreta", n)} x\n`],
+    // GitLab #2090: a label hidden inside a value at the end of every line, read again on the next.
+    ["a hidden label ending every line", (n: number) => `${fill("token Zq9tokenvalue,password:\n", n)}\n`],
   ])("the line redactor grows linearly on a hostile %s line (283-S1-2)", (_label, make) => {
     const sizes = [2_000, 20_000, 60_000];
     const once = (text: string): number => {

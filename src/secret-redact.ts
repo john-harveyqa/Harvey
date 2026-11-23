@@ -543,11 +543,17 @@ function rewriteBeforeCredentialWords(text: string, userinfo: (scheme: string, r
 }
 
 export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
+  return redactSecretsWith(text, configuredSecrets, true);
+}
+
+// `readInside: false` is redactSecrets without the GitLab #2090 passes, for the line redactor to see which label the
+// redaction before them would have held.
+function redactSecretsWith(text: string, configuredSecrets: readonly string[], readInside: boolean): string {
   const configured = redactConfiguredSecrets(text, configuredSecrets);
   // 283-R3-1: main's rules, as main applied them: every userinfo region hidden whole (URL_USERINFO reads main's regions)
   // and main's token patterns only. Main's credential pass reads this text too, for the values main hid.
   const asMain = rewriteBeforeCredentialWords(configured, (scheme) => `${scheme}[REDACTED]@`, MAIN_SECRET_PATTERNS);
-  return redactCredentialWords(rewriteBeforeCredentialWords(configured, redactUserinfo, SECRET_PATTERNS), asMain);
+  return redactCredentialWords(rewriteBeforeCredentialWords(configured, redactUserinfo, SECRET_PATTERNS), asMain, readInside);
 }
 
 // Whether a credential word's value is hidden. `before` is the character in front of the word, `first` the value's
@@ -582,7 +588,15 @@ function credentialValueHidden(key: string, sep: string, before: string, first: 
 // `secrets password=...`) printed. The pattern only looks ahead for eight value characters; a value is read to its end
 // only when it is hidden or its shape decides, every value starting inside one run of non-space text shares that run's
 // end, read once, and the scan only moves forward, so it stays linear. Returns the hidden value ranges.
-function credentialValueRanges(text: string, words: string): [number, number][] {
+//
+// GitLab #2090: with `readInside`, the scan resumes at a hidden value's START, so a credential word inside that value is
+// read. Resuming at its end skipped `password` in `token='abc,password='<secret>` (the token's value runs to the quote),
+// and the password's own value, after that quote, printed. A word inside a hidden value is read only as an assignment
+// (its separators hold `=` or `:`) or as a word of its own (no letter, digit, `_` or `$` before it), so the variable in
+// `--token="$RENOVATE_TOKEN" --require-config=required` takes nothing after it. A value that starts inside a hidden
+// value ends where that value ends (both run to the same space or quote), so it adds no range. Resuming elsewhere also
+// changes which later words a pass matches, so this mode is an extra pass in the union, never a replacement.
+function credentialValueRanges(text: string, words: string, readInside = false): [number, number][] {
   // 283-S1-2: the separator and value are optional, so a credential word with neither still matches, its whole run is
   // consumed and the scan resumes after it: `secret_secret_...` started a failed match at every `secret` and read the
   // rest of the run each time (MEASURED: 1.0 s for 80,000 characters).
@@ -599,13 +613,18 @@ function credentialValueRanges(text: string, words: string): [number, number][] 
     return run.end;
   };
   const ranges: [number, number][] = [];
+  let hiddenEnd = 0;
   for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
     const key = match[1]!;
     const sep = match[3];
     const start = match.index + match[0].length;
-    if (sep !== undefined && credentialValueHidden(key, sep, text[match.index - 1] ?? "", text[start]!, () => text.slice(start, valueEnd(start)))) {
-      ranges.push([start, valueEnd(start)]);
-      pattern.lastIndex = valueEnd(start);
+    const read = sep !== undefined && (match.index >= hiddenEnd || /[=:]/.test(sep) || !/[A-Za-z0-9_$]/.test(text[match.index - 1] ?? ""));
+    if (read && credentialValueHidden(key, sep, text[match.index - 1] ?? "", text[start]!, () => text.slice(start, valueEnd(start)))) {
+      if (start >= hiddenEnd) {
+        hiddenEnd = valueEnd(start);
+        ranges.push([start, hiddenEnd]);
+      }
+      pattern.lastIndex = readInside ? start : hiddenEnd;
     } else {
       pattern.lastIndex = match.index + key.length;
     }
@@ -636,10 +655,16 @@ function mainCredentialRanges(text: string): [number, number][] {
 // Three passes, and the union of what they hide: main's own pass, so nothing main hid prints; the words main read giving
 // back what they decline, which hides an assignment after a declined word (`secrets password=...`); and every word, for
 // the words this change adds (`passwd`, `pwd`). One pass with every word let a new word's hidden value swallow a word main
-// read in it (`passwd=password: <secret>`), and reading a hidden value again blanked ordinary text after one
-// (`--token="$RENOVATE_TOKEN" --require-config=required`).
+// read in it (`passwd=password: <secret>`), and reading every word in a hidden value again blanked ordinary text after
+// one (`--token="$RENOVATE_TOKEN" --require-config=required`; insideRanges says which inner words GitLab #2090 reads).
 const credentialRanges = (text: string): [number, number][] =>
   [...mainCredentialRanges(text), ...credentialValueRanges(text, CREDENTIAL_WORD_MAIN), ...credentialValueRanges(text, CREDENTIAL_WORD)];
+
+// GitLab #2090: both word lists again, reading inside hidden values. They are kept out of credentialRanges, whose
+// ranges decide below whether a value main hid is carried or the input fails closed: a value these passes hid could
+// change that decision, and the other path can show text the first one hid.
+const insideRanges = (text: string): [number, number][] =>
+  [...credentialValueRanges(text, CREDENTIAL_WORD_MAIN, true), ...credentialValueRanges(text, CREDENTIAL_WORD, true)];
 
 // 283-R3-1: this change's URL, query and vendor-key rules run first and can remove a credential word glued to what they
 // rewrite (`https://h?x=a@b,token <secret>`: the released host keeps the `?` and the query rule takes `,token`;
@@ -648,8 +673,10 @@ const credentialRanges = (text: string): [number, number][] =>
 // `text` did not find is hidden wherever it is still in the output. A range of `asMain` does not index `text`, so the
 // value is carried by its text, piece by piece around any `[REDACTED]` main's rules left inside it, or the input fails
 // closed (below).
-function redactCredentialWords(text: string, asMain: string): string {
+function redactCredentialWords(text: string, asMain: string, readInside: boolean): string {
   const ranges = credentialRanges(text);
+  const inside = readInside ? insideRanges(text) : [];
+  const withInside = (redacted: string): string => carryInsideValues(redacted, text, ranges, inside);
   const out = hideRanges(text, ranges);
   // A value main hid more times than these passes did, counting each place once (the passes overlap).
   const found = new Map<string, number>();
@@ -664,23 +691,44 @@ function redactCredentialWords(text: string, asMain: string): string {
     return left <= 0;
   })
     .flatMap((value) => value.split("[REDACTED]")).filter(Boolean);
-  if (lost.length === 0) return out;
+  if (lost.length === 0) return hideRanges(text, [...ranges, ...inside]);
   // 283-R4-1, 283-S4-1, 283-R5-1, 283-S5-1: a piece still in the output whole is carried by its text, at most
   // CARRIED_BY_TEXT of them (searching once per piece grows with their number). A piece of any length not in the output
   // whole fails the input closed: this change's rules hid part of it, and what they left can be a single character
   // (`glpat-<token>:Zq`, `Hu!sk_live_<key>!n!`, `ab,pwd=<value>`). So does passing the bound. Failing closed is main's
   // own hiding, by position, with this change's vendor and credential-word rules over it.
   const pieces = [...new Set(lost)];
-  if (pieces.length > CARRIED_BY_TEXT) return failClosed(asMain, mainRanges);
-  if (pieces.some((piece) => !out.includes(piece))) return failClosed(asMain, mainRanges);
+  if (pieces.length > CARRIED_BY_TEXT) return withInside(failClosed(asMain, mainRanges));
+  if (pieces.some((piece) => !out.includes(piece))) return withInside(failClosed(asMain, mainRanges));
   // 283-R4-2: a piece main's own output still shows somewhere (`https://` and `github.com/acme/repo.git` after a token
   // variable holding a user-only URL; `required` in a later error line) is ordinary text there, so carrying it by its
   // text would blank that text too. The input fails closed instead, which hides only the place main hid.
   const mainOutput = hideRanges(asMain, mainRanges);
-  if (pieces.some((piece) => mainOutput.includes(piece))) return failClosed(asMain, mainRanges);
-  return redactConfiguredSecrets(out, pieces);
+  if (pieces.some((piece) => mainOutput.includes(piece))) return withInside(failClosed(asMain, mainRanges));
+  return withInside(redactConfiguredSecrets(out, pieces));
 }
 const CARRIED_BY_TEXT = 64;
+
+// GitLab #2090: on the carried and fail-closed paths the output no longer indexes `text`, so a value only the inside
+// passes hide is carried by its text: each one the other passes left at least partly shown, at most CARRIED_BY_TEXT of
+// them (past that, the rest print as on main). Every value is 8 or more characters, the length the credential words
+// need, and this only adds hiding, so the output still hides everything its path hid.
+function carryInsideValues(redacted: string, text: string, ranges: readonly [number, number][], inside: readonly [number, number][]): string {
+  if (inside.length === 0) return redacted;
+  const depth = new Int32Array(text.length + 1);
+  for (const [start, end] of ranges) {
+    depth[start] = depth[start]! + 1;
+    depth[end] = depth[end]! - 1;
+  }
+  // shownBefore[i]: how many of the first i characters no range of `ranges` covers.
+  const shownBefore = new Int32Array(text.length + 1);
+  for (let i = 0, open = 0; i < text.length; i++) {
+    open += depth[i]!;
+    shownBefore[i + 1] = shownBefore[i]! + (open > 0 ? 0 : 1);
+  }
+  const values = [...new Set(inside.filter(([start, end]) => shownBefore[end]! > shownBefore[start]!).map(([start, end]) => text.slice(start, end)))];
+  return values.length === 0 ? redacted : redactConfiguredSecrets(redacted, values.slice(0, CARRIED_BY_TEXT));
+}
 
 function hideRanges(text: string, ranges: readonly [number, number][]): string {
   let out = "";
@@ -746,6 +794,14 @@ export function createBoundedLineRedactor(options: {
   let pendingBlankLines = 0;
   let pendingContinuations = "";
   let suppressedBlankLines = false;
+  // GitLab #2090: a line can end in a credential label that redaction hid inside an earlier value
+  // (`token Zq9tokenvalue,password:` hides `Zq9tokenvalue,password:` whole), so the redacted line shows no label to hold,
+  // and the next line's value printed. Where the redaction without the #2090 passes still shows the label, that label is
+  // held as it was before them, so the next line reads exactly as it did, and it is cut from the front of that output (it
+  // was hidden once). Otherwise the next line that holds more than separators is read alone, as before, and its first
+  // value is hidden whatever its shape.
+  let labelHidden = false;
+  let hideNextValue = false;
 
   const emit = (value: string): void => {
     options.write(value);
@@ -755,18 +811,24 @@ export function createBoundedLineRedactor(options: {
     emit(`[diagnostic line exceeded ${maxLineChars} characters; content suppressed]\n`);
   };
   const pendingPrefix = (): string => pendingSecretLabel + pendingContinuations;
+  const redactPending = (text: string): string => {
+    const redacted = redactSecrets(text);
+    return labelHidden && redacted.startsWith(pendingSecretLabel) ? redacted.slice(pendingSecretLabel.length) : redacted;
+  };
   const clearPending = (): void => {
     pendingSecretLabel = "";
     pendingBlankLines = 0;
     pendingContinuations = "";
     suppressedBlankLines = false;
+    labelHidden = false;
   };
   const emitSuppressedBlankLines = (): void => {
     if (suppressedBlankLines) emit("[diagnostic blank continuation exceeded 8 lines; extra blank lines suppressed]\n");
   };
   const flushPending = (): void => {
+    hideNextValue = false;
     if (!pendingSecretLabel) return;
-    emit(redactSecrets(pendingPrefix()));
+    emit(redactPending(pendingPrefix()));
     emitSuppressedBlankLines();
     clearPending();
   };
@@ -780,9 +842,16 @@ export function createBoundedLineRedactor(options: {
       }
       return;
     }
+    if (hideNextValue && /^["'\s:=]*$/.test(line)) {
+      emit(line);
+      return;
+    }
     // Use the same credential grammar as artifact redaction. Only its unfinished prefix
     // crosses line boundaries; the next line may contain ordinary diagnostic context.
-    const safe = redactSecrets(pendingPrefix() + line);
+    const raw = pendingPrefix() + line;
+    // Redaction adds no space or quote, so the redacted line's first run holds whatever is left of the raw line's first.
+    const safe = hideNextValue ? redactSecrets(raw).replace(/^(["'\s:=]*)[^\s"']+/, "$1[REDACTED]") : redactPending(raw);
+    hideNextValue = false;
     const suppressed = suppressedBlankLines;
     clearPending();
     const unfinished = unfinishedCredentialLabel(safe);
@@ -791,6 +860,16 @@ export function createBoundedLineRedactor(options: {
       pendingSecretLabel = safe.slice(unfinished);
     } else {
       emit(safe);
+      if (unfinishedCredentialLabel(raw) >= 0) {
+        const before = redactSecretsWith(raw, [], false);
+        const label = unfinishedCredentialLabel(before);
+        if (label >= 0) {
+          pendingSecretLabel = before.slice(label);
+          labelHidden = true;
+        } else {
+          hideNextValue = true;
+        }
+      }
     }
     if (suppressed) emit("[diagnostic blank continuation exceeded retained bounds; extra continuation lines suppressed]\n");
   };
