@@ -152,23 +152,45 @@ function stealFocusOnFirstLink() {
   });
 }
 
+// Blocks the page's renderer in a synchronous request and waits until `arrived` says the silent server
+// saw it. The request's own failure (refused, reset, renderer crash) is a named error, not a wait with no
+// exit, and a deadline turns a request that neither arrives nor fails into a named failure too.
+async function holdRendererOnRequest(page, url, arrived, deadlineMs = 60_000) {
+  const held = page.evaluate((target) => { const request = new XMLHttpRequest(); request.open("GET", target, false); request.send(); }, url);
+  const failed = held.then(
+    () => { throw new Error("stuck-renderer control: the synchronous request returned before reaching the silent server"); },
+    (cause) => { throw new Error(`stuck-renderer control: the request never reached the silent server: ${cause?.message}`); },
+  );
+  failed.catch(() => {});
+  held.catch(() => {});
+  let timer;
+  const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`stuck-renderer control: no request reached the silent server within ${deadlineMs} ms`)), deadlineMs); });
+  try { await Promise.race([arrived, failed, deadline]); } finally { clearTimeout(timer); }
+}
+
 // Controls for boundedByBrowserCpu. A renderer blocked in a synchronous request to a server that never
 // answers uses no CPU: both browser calls must fail on it. A renderer blocked in a busy loop is just as
 // unresponsive to page turns but keeps using CPU, so the same bound must let it finish.
 async function cpuBoundControls() {
   const sockets = new Set();
-  const silent = http.createServer((request) => { sockets.add(request.socket); });
+  let arrive;
+  const arrived = new Promise((done) => { arrive = done; });
+  const silent = http.createServer((request) => { sockets.add(request.socket); arrive(); });
   await new Promise((done) => silent.listen(0, "127.0.0.1", done));
   const url = `http://127.0.0.1:${silent.address().port}/hold`;
   const stuck = await launchMetered();
   try {
     const page = await stuck.browser.newPage();
     await page.setContent("<body>stuck</body>");
-    const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-    page.evaluate((target) => { const request = new XMLHttpRequest(); request.open("GET", target, false); request.send(); }, url).catch(() => {});
-    while (sockets.size === 0) await sleep(50);
+    await holdRendererOnRequest(page, url, arrived);
     const evaluated = await boundedByBrowserCpu("stuck evaluate", stuck.pgid, page.evaluate(() => 1), { stallMs: 3_000 }).then(() => null, (error) => error);
     assert.match(String(evaluated?.message), /stuck evaluate: cpu-stall: process group made no CPU progress/, "A stuck evaluate must fail the gate");
+    // A request that fails before reaching the server must fail fast with the named error, not hang.
+    const refusedPort = await new Promise((done) => { const probe = http.createServer(); probe.listen(0, "127.0.0.1", () => { const port = probe.address().port; probe.close(() => done(port)); }); });
+    const refusing = await stuck.browser.newPage();
+    await refusing.setContent("<body>refused</body>");
+    const refused = await holdRendererOnRequest(refusing, `http://127.0.0.1:${refusedPort}/hold`, new Promise(() => {}), 20_000).then(() => null, (error) => error);
+    assert.match(String(refused?.message), /the request never reached the silent server/, "A refused request must fail the control with a named error");
     const printed = await boundedByBrowserCpu("stuck page.pdf", stuck.pgid, page.pdf({ format: "A4" }), { stallMs: 3_000 }).then(() => null, (error) => error);
     assert.match(String(printed?.message), /stuck page\.pdf: cpu-stall: process group made no CPU progress/, "A stuck page.pdf must fail the gate");
   } finally {
