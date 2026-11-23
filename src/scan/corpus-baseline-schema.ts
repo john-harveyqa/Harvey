@@ -285,7 +285,7 @@ export function loadCorpusBaselines(registry: readonly RegistryEntry[], options:
       }
       // M10 is scored only from a schema the registry points at (corpus-drift's `if (target.schemaPath)`),
       // so without one a measured count would be a baseline no run ever scores.
-      if (module === "M10" && target.schemaPath === undefined && entry.kind !== "not-assessed") {
+      if (module === "M10" && target.schemaPath === undefined && entry?.kind !== "not-assessed") {
         bad("modules.M10: carries a baseline, but the registry names no schemaPath for this target, so no run would score it");
       }
     }
