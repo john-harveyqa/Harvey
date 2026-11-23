@@ -9,7 +9,9 @@
 // credential results, so a secret that only another producer reported could be quoted in a Semgrep excerpt.
 
 import { SNIPPET_LINE_LIMIT, TRACE_TEXT_LIMIT, type Finding, type SourceSnippet, type TaintTraceStep } from "../findings.js";
+import { isAbsolute, relative, sep } from "node:path";
 import { redactSecrets } from "../secret-redact.js";
+import { relativizeScanScope } from "./scan-scope.js";
 
 const SNIPPET_CONTEXT = 2;
 /** A file larger than this, or one holding a NUL byte, gets no excerpt. */
@@ -24,7 +26,9 @@ export function clip(text: string): string {
   return redacted.length > TRACE_TEXT_LIMIT ? `${redacted.slice(0, TRACE_TEXT_LIMIT - 1)}…` : redacted;
 }
 
-const PEM_BLOCK = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g;
+// The END label must be the BEGIN label (306-S1-2): a block cut short by a foreign END is left to the
+// whole-text redaction, whose collapse keeps the file's excerpt withheld.
+const PEM_BLOCK = /-----BEGIN ([A-Z0-9 ]+)-----[\s\S]*?-----END \1-----/g;
 
 /**
  * The file text with secrets redacted, or undefined when redaction changed the line count. Redaction runs on
@@ -57,30 +61,74 @@ function isCredentialFinding(finding: Finding): boolean {
   return cwe.some((entry) => CREDENTIAL_CWE.test(entry)) || CREDENTIAL_WORDS.test(finding.category) || CREDENTIAL_WORDS.test(finding.taxonomy);
 }
 
-const LOCATED = /^(.+):(\d+)(?:-(\d+))?$/;
+/** Where a finding points, as far as an excerpt is concerned. */
+type Located =
+  /** A line range of a file in the scanned tree, scan-relative. */
+  | { kind: "line"; path: string; first: number; last: number }
+  /** A file in the scanned tree whose line is not stated (TruffleHog prints `?`, gitleaks may omit it). */
+  | { kind: "file"; path: string }
+  /** Not a line of the current tree: a git-history commit or a built bundle. */
+  | { kind: "elsewhere" }
+  /** A file the scan root does not place: an absolute path outside it. */
+  | { kind: "unresolved"; path: string };
 
-function locate(location: string): { path: string; first: number; last: number } | undefined {
-  const match = LOCATED.exec(location);
-  if (!match || match[1]!.startsWith("(")) return undefined;
+const SCOPE_LABEL = /^\[([a-z-]+)\] /;
+const HISTORY_SUFFIX = / \(commit [^)]*\)$/;
+const LINE_SUFFIX = /^(.+?):(\d+|\?)(?:-(\d+))?$/;
+const BARE_PATH = /^[^\s()]+$/;
+
+/**
+ * GitLab #1866 fix round 2 (306-R1-1, 306-S1-1): the one reader of a finding location for excerpts and for
+ * the credential mask. It knows the producers' display shapes: a secret scanner's leading `[<scope>] `
+ * (src/scan/secrets.ts: `source`, `git-history`, `bundle`), a history row's trailing ` (commit …)`, a
+ * TruffleHog Filesystem path printed as the tool gave it (absolute, or under the scan-scope scratch
+ * directory) and an unknown line (`:?`). Undefined for a location that names no file (`(repo-wide)`).
+ */
+function locateFinding(location: string, root: string | undefined): Located | undefined {
+  let rest = location;
+  const scope = SCOPE_LABEL.exec(rest);
+  if (scope) rest = rest.slice(scope[0].length);
+  if (HISTORY_SUFFIX.test(rest) || (scope && scope[1] !== "source")) return { kind: "elsewhere" };
+  const match = LINE_SUFFIX.exec(rest);
+  const rawPath = match ? match[1]! : BARE_PATH.test(rest) ? rest : undefined;
+  if (rawPath === undefined || rawPath.startsWith("(")) return undefined;
+  let path = relativizeScanScope(rawPath).replace(/^\.\//, "");
+  if (isAbsolute(path)) {
+    const inside = root === undefined ? undefined : relative(root, path);
+    if (inside === undefined || inside === "" || inside.startsWith("..") || isAbsolute(inside)) return { kind: "unresolved", path };
+    path = inside.split(sep).join("/");
+  }
+  if (!match || match[2] === "?") return { kind: "file", path };
   const first = Number(match[2]);
   const last = match[3] === undefined ? first : Math.max(first, Number(match[3]));
-  return first >= 1 ? { path: match[1]!, first, last } : undefined;
+  return first >= 1 ? { kind: "line", path, first, last } : { kind: "file", path };
 }
 
 /**
  * Every mechanical finding located at `path:line` carries a redacted, bounded excerpt read from the scan copy
  * through `read` (the scan context's admitted text, so a declined or unreadable file yields none), and no
  * excerpt or trace quotes a line a credential-class finding flags. Order and every other field are unchanged.
+ *
+ * Fail closed: a credential finding whose file is named but whose line is not, or whose file is not placed
+ * as an admitted path of `root`, withholds every excerpt and trace line of that file (matched by path suffix
+ * when the path is not scan-relative), rather than being skipped.
  */
-export function attachSourceExcerpts(findings: readonly Finding[], read: (path: string) => string | undefined): Finding[] {
+export function attachSourceExcerpts(findings: readonly Finding[], read: (path: string) => string | undefined, root?: string): Finding[] {
   const credentialLines = new Map<string, Set<number>>();
+  const withheldPaths = new Set<string>();
   for (const finding of findings) {
-    const at = isCredentialFinding(finding) ? locate(finding.location) : undefined;
-    if (!at) continue;
+    if (!isCredentialFinding(finding)) continue;
+    const at = locateFinding(finding.location, root);
+    if (!at || at.kind === "elsewhere") continue;
+    if (at.kind !== "line" || read(at.path) === undefined) {
+      withheldPaths.add(at.path);
+      continue;
+    }
     const lines = credentialLines.get(at.path) ?? new Set<number>();
     for (let line = at.first; line <= at.last; line += 1) lines.add(line);
     credentialLines.set(at.path, lines);
   }
+  const fullyWithheld = (path: string): boolean => [...withheldPaths].some((named) => named === path || named.endsWith(`/${path}`) || path.endsWith(`/${named}`));
   const texts = new Map<string, string[] | undefined>();
   const linesOf = (path: string): string[] | undefined => {
     if (!texts.has(path)) {
@@ -90,16 +138,21 @@ export function attachSourceExcerpts(findings: readonly Finding[], read: (path: 
     return texts.get(path);
   };
   return findings.map((finding) => {
-    const at = locate(finding.location);
-    if (!at) return finding;
+    const at = locateFinding(finding.location, root);
+    if (!at || at.kind === "elsewhere") return finding;
+    const withheld = fullyWithheld(at.path);
     const masked = credentialLines.get(at.path);
-    const lines = finding.sourceSnippet ? undefined : linesOf(at.path);
-    const snippet = finding.sourceSnippet ?? (lines ? snippetFor(lines, at.first) : undefined);
+    const hidden = (line: number): boolean => withheld || masked?.has(line) === true;
+    const lines = finding.sourceSnippet || withheld || at.kind !== "line" ? undefined : linesOf(at.path);
+    const snippet = withheld ? undefined : finding.sourceSnippet ?? (lines && at.kind === "line" ? snippetFor(lines, at.first) : undefined);
     const sourceSnippet = snippet && masked ? { ...snippet, lines: snippet.lines.map((entry, i) => masked.has(snippet.startLine + i) ? WITHHELD_LINE : entry) } : snippet;
-    const hide = (step: TaintTraceStep): TaintTraceStep => (masked?.has(step.line) ? { line: step.line, text: WITHHELD_LINE } : step);
+    const hide = (step: TaintTraceStep): TaintTraceStep => (hidden(step.line) ? { line: step.line, text: WITHHELD_LINE } : step);
     const trace = finding.taintTrace;
-    const taintTrace = trace && masked ? { source: hide(trace.source), intermediates: trace.intermediates.map(hide), sink: hide(trace.sink) } : trace;
+    const taintTrace = trace && (masked || withheld) ? { source: hide(trace.source), intermediates: trace.intermediates.map(hide), sink: hide(trace.sink) } : trace;
     if (JSON.stringify([sourceSnippet, taintTrace]) === JSON.stringify([finding.sourceSnippet, finding.taintTrace])) return finding;
-    return { ...finding, ...(sourceSnippet ? { sourceSnippet } : {}), ...(taintTrace ? { taintTrace } : {}) };
+    const next: Finding = { ...finding, ...(taintTrace ? { taintTrace } : {}) };
+    if (sourceSnippet) next.sourceSnippet = sourceSnippet;
+    else delete next.sourceSnippet;
+    return next;
   });
 }

@@ -408,7 +408,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     return {
       // GitLab #1866: every finding located at a line carries a redacted excerpt read from the scan copy, and
       // one credential mask built from every producer's credential findings covers every excerpt and trace.
-      findings: attachSourceExcerpts(normalized.findings, (path) => context.readAdmittedText(path)),
+      findings: attachSourceExcerpts(normalized.findings, (path) => context.readAdmittedText(path), scanDir),
       phases,
       detectors: detectorRecords,
       context: context.metrics(),
