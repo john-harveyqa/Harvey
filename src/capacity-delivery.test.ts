@@ -236,8 +236,9 @@ describe("capacity budget verdicts reach the rendered report through the M7 row 
 
     // Real load against the fixture through the credential-bearing routes; GET /orders goes over its query budget.
     const measured = await deliverEvidence(await capacityRun({ ordersQueries: 5 }, tokened));
-    expect(measured.html).toContain("GET /orders?[REDACTED] (measure): database queries per request over the contract's budget");
-    expect(measured.html).toContain("GET /fast?[REDACTED] (measure): p95 response time, observed");
+    // GitLab #2127 (review 317-S1-1): a credential-named pair is hidden whole, its name with it.
+    expect(measured.html).toMatch(/GET \/orders\?\[REDACTED\][^ ]* \(measure\): database queries per request over the contract's budget/);
+    expect(measured.html).toMatch(/GET \/fast\?\[REDACTED\][^ ]* \(measure\): p95 response time, observed/);
     expect(measured.m7).toContain("Capacity budgets WERE measured");
     expect(measured.document.conservation?.ok).toBe(true);
     expect(leaks(measured)).toEqual([]);

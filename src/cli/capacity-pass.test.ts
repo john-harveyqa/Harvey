@@ -128,6 +128,7 @@ describe("capacity-pass records what a capacity run established as the M7 pass",
       return ["--target", target, "--artifacts-dir", artifactsDir, "--evidence", evidence];
     });
     expect(accepted.code).toBe(0);
+    // GitLab #2127 (review 317-S1-1): a credential-named pair is hidden whole, its name with it.
     expect(passFile(accepted)).toContain("GET /orders?[REDACTED] (measure)");
 
     const refused = await record(({ artifactsDir, target, dir }) => {

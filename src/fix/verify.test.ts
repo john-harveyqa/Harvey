@@ -3,6 +3,8 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readNamesSafe } from "../fs-walk.js";
 import { SecretInArgvError } from "../secret-argv.js";
 import { buildVerificationEvidence, extractCiRunSteps, runBaseline } from "./verify-harness.js";
 import { computeGreen, detectorHalfClean, discoverVerifyCommands, observedClientCommandConcurrency, runCommand, scrubSecrets, type CommandRun, type DetectorRun } from "./verify.js";
@@ -208,6 +210,157 @@ describe("scrubSecrets", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// GitLab #2083: the client's own verify output is stored as evidence (`<finding>.fix-ingest.json` and
+// fix-execution.json serialize CommandRun.outputTail as runCommand returns it). The private pattern list this file
+// had missed the shapes below; scrubSecrets is now the shared redactor. Every value is made up.
+describe("runCommand evidence holds no credential the shared redactor hides (GitLab #2083)", () => {
+  const SHAPES: [string, string, string][] = [
+    ["a postgres URL with a password", "connect postgres://app:Zq9pgPassw0rd@db.internal:5432/orders refused", "Zq9pgPassw0rd"],
+    ["a Stripe live key", "stripe: invalid key sk_live_51HzQwErTyMadeUp0123456789", "51HzQwErTyMadeUp0123456789"],
+    ["a Slack bot token", "slack webhook xoxb-123456789012-MadeUpSlackTok", "MadeUpSlackTok"],
+    ["a PEM private key block", "fixture key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEMadeUpPemBody0123\n-----END RSA PRIVATE KEY-----", "MIIEMadeUpPemBody0123"],
+    ["a passwd assignment", "mysql login passwd: Hunt3rMadeUp9", "Hunt3rMadeUp9"],
+    ["a pwd assignment", "env MYSQL_PWD=Hunt3rMadeUp7 set", "Hunt3rMadeUp7"],
+  ];
+  // A failing run of an ordinary test suite: every line must come back byte for byte.
+  const ORDINARY_LOG = [
+    " FAIL  src/cart.test.ts > cart > totals the order",
+    "AssertionError: expected 41.99 to be 42.99 // Object.is equality",
+    "",
+    "- Expected",
+    "+ Received",
+    "",
+    "- 42.99",
+    "+ 41.99",
+    "",
+    " ❯ src/cart.test.ts:18:27",
+    "     17|     const cart = createCart([{ sku: \"A1\", price: 20.99 }, { sku: \"B2\", price: 21 }]);",
+    "     18|     expect(cart.total()).toBe(42.99);",
+    "  ✓ auth > refreshes an expired token (12ms)",
+    "  × login > rejects a wrong password (8ms)",
+    "  ✓ settings > shows the api key form (4ms)",
+    "GET http://localhost:3000/api/orders 500 (Internal Server Error)",
+    " Test Files  1 failed | 3 passed (4)",
+    "      Tests  2 failed | 27 passed (29)",
+    "   Duration  1.84s",
+    "ELIFECYCLE  Command failed with exit code 1.",
+  ].join("\n");
+
+  const emit = async (text: string): Promise<CommandRun> => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-2083-"));
+    try {
+      writeFileSync(join(dir, "emit.cjs"), `process.stdout.write(${JSON.stringify(text)});\n`);
+      return await runCommand(`${node} emit.cjs`, dir);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it.each(SHAPES)("keeps %s out of a real child's outputTail", async (_label, line, secret) => {
+    const run = await emit(`${ORDINARY_LOG}\n${line}\n`);
+    expect(run.outputTail).not.toContain(secret);
+    expect(run.outputTail).toContain("[REDACTED]");
+    expect(run.outputTail.startsWith(`${ORDINARY_LOG}\n`)).toBe(true);
+  });
+
+  it("still masks http(s) userinfo and the query, and keeps the 50-line tail", async () => {
+    const lines = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`);
+    lines[55] = "fetch https://alice:MadeUpPass1@registry.example/pkg?auth=MadeUpQuery2 failed";
+    const run = await emit(lines.join("\n"));
+    expect(run.outputTail.split("\n")).toHaveLength(50);
+    expect(run.outputTail.split("\n")[0]).toBe("line 11");
+    expect(run.outputTail).toContain("fetch https://[REDACTED]@registry.example/pkg?[REDACTED] failed");
+  });
+
+  it("leaves an ordinary failing-test log readable byte for byte", async () => {
+    expect((await emit(ORDINARY_LOG)).outputTail).toBe(ORDINARY_LOG);
+  });
+
+  // Found en route: the client's command inherits Harvey's environment, so it can print an engagement cookie or an
+  // environment URL's password, which match no pattern. Only redaction by value hides them.
+  it("keeps a credential value of Harvey's own environment out of the outputTail", async () => {
+    vi.stubEnv("HARVEY_APP_COOKIE_A", "base64-Zq9plainCookieBodyTenantA");
+    vi.stubEnv("DATABASE_URL", "postgres://svc:Zq9EnvOnlyPw123@db.internal:5432/app");
+    const run = await emit("cookie base64-Zq9plainCookieBodyTenantA\nauth failed for Zq9EnvOnlyPw123\n");
+    expect(run.outputTail).toBe("cookie [REDACTED]\nauth failed for [REDACTED]\n");
+  });
+
+  // Review 317-R1-4 (round 1): the output was cut to 50 lines before it was scrubbed, so a key block whose BEGIN line
+  // fell above the cut showed its body lines. Made-up body.
+  it("hides a private-key block whose BEGIN line falls above the 50-line cut (review 317-R1-4)", async () => {
+    const body = Array.from({ length: 26 }, (_, i) => `MIIEMadeUpPemBodyLine${String(i).padStart(2, "0")}abcdefghijklmnopqrstuvwxyz0123`);
+    const log = ["test start", "-----BEGIN RSA PRIVATE KEY-----", ...body, "-----END RSA PRIVATE KEY-----", ...Array.from({ length: 35 }, (_, i) => `ok ${i} some test passed`)].join("\n");
+    const run = await emit(log);
+    expect(run.outputTail).not.toContain("MIIEMadeUpPemBody");
+    expect(run.outputTail).toContain("ok 34 some test passed");
+  });
+
+  // Review 317-R2-2 (round 2): every distinct `authorization: Bearer = <token>` line adds a secret to the after-pass, and
+  // one search per secret took seconds on a log like this. Made-up tokens; the redaction itself is timed, not the child.
+  it("scrubs 2,000 distinct Bearer lines in linear time and shows none of the tokens (review 317-R2-2)", async () => {
+    const tokens = Array.from({ length: 2_000 }, (_, i) => `Zq9${i.toString(36).padStart(4, "0")}MadeUpBearerTok`);
+    const log = tokens.map((token) => `authorization: Bearer = ${token}`).join("\n");
+    const started = performance.now();
+    const scrubbed = scrubSecrets(log);
+    const took = performance.now() - started;
+    expect(tokens.filter((token) => scrubbed.includes(token))).toEqual([]);
+    expect(took, `${took.toFixed(0)} ms`).toBeLessThan(1_000);
+    const run = await emit(log);
+    expect(tokens.filter((token) => run.outputTail.includes(token))).toEqual([]);
+  });
+
+  // Review 317-R1-5, 317-S1-2 and 317-S1-3 (round 1): shapes the retired scrubber hid and round 1's shared redactor
+  // showed in the evidence. Made-up values, through a real child's outputTail.
+  it.each([
+    ["authorization: Bearer = Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+    ["token: abc\\npassword Kx7RealSekrit1", "Kx7RealSekrit1"],
+    ["token='abc,client_secret'Zq9wX7vB3nM5'", "Zq9wX7vB3nM5"],
+    ["token Zq9tokenvalue,db_password' Zq9wX7vB3nM5", "Zq9wX7vB3nM5"],
+    ["token: abc=access_token'Zq9wX7vB3nM5'", "Zq9wX7vB3nM5"],
+    ["secret: -----BEGIN PGP PRIVATE KEY BLOCK-----\\nabc\\n-----END PGP PRIVATE KEY BLOCK-----\\npassword Kx7RealSekrit1", "Kx7RealSekrit1"],
+  ])("keeps %s out of a real child's outputTail (review 317, round 1)", async (line, secret) => {
+    expect((await emit(`${line}\n`)).outputTail).not.toContain(secret);
+  });
+
+  // Against the retired scrubber, on credential-shaped canaries only (it also hid ordinary flags such as
+  // `--require-config=required`): no 4-character window of a canary it hid shows in scrubSecrets' output.
+  it("shows no part of a credential the retired scrubber hid (review 317, round 1)", () => {
+    const retired = (text: string): string => {
+      let out = text.replace(/(https?:\/\/)[^\s/@]+@/gi, "$1[REDACTED]@").replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, "$1?[REDACTED]");
+      for (const re of [/gh[pousr]_[A-Za-z0-9]{16,}/g, /github_pat_[A-Za-z0-9_]{20,}/g, /sk-[A-Za-z0-9]{16,}/g, /AKIA[0-9A-Z]{16}/g, /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g]) out = out.replace(re, "[REDACTED]");
+      return out.replace(/(bearer|token|api[_-]?key|password|secret)(["'\s:=]+)([A-Za-z0-9._\-/+]{8,})/gi, "$1$2[REDACTED]");
+    };
+    const canaries = ["Kx7RealSekrit1", "Zq9wX7vB3nM5kL2p", "Hu9ter2hu8ter"];
+    const leads = ["", "token: abc", "token='abc,", "token Zq9tokenvalue,", "secret: x\\n", "api_key=v1&", "passwd x,", "https://h?x=a@b,", "authorization: Bearer"];
+    const words = ["password", "db_password", "client_secret", "access_token", "token", "api_key", "secret", "Bearer"];
+    const seps = [" ", "' ", "'", ": ", "=", " = ", '"', "\\n"];
+    const windows = (value: string): string[] => Array.from({ length: value.length - 3 }, (_, i) => value.slice(i, i + 4));
+    const leaked: string[] = [];
+    let retiredHid = 0;
+    for (const lead of leads) for (const glue of ["", "\\n", ",", " ", "_"]) for (const word of words) for (const sep of seps) for (const canary of canaries) {
+      const text = `${lead}${glue}${word}${sep}${canary}'`;
+      const old = retired(text);
+      if (old.includes(canary)) continue;
+      retiredHid++;
+      const now = scrubSecrets(text);
+      if (windows(canary).some((piece) => now.includes(piece) && !old.includes(piece))) leaked.push(`${JSON.stringify(text)} -> ${JSON.stringify(now)}`);
+    }
+    expect(retiredHid).toBeGreaterThan(3_000);
+    expect(leaked.length, leaked.slice(0, 10).join("\n")).toBe(0);
+  });
+
+  // Criterion 2, the ratchet: a second credential pattern list under src/fix/ fails here. Each needle is a piece of a
+  // credential rule's source text (the shared redactor's or the retired private list's).
+  it("finds no credential pattern list under src/fix/ outside the shared redactor", () => {
+    const fixDir = new URL("./", import.meta.url);
+    const needles = ["gh[pousr]_", "github_pat_", "AKIA[", "eyJ[", "xox[", "sk_live", "PRIVATE KEY", "(bearer|token"];
+    const offenders = readNamesSafe(fileURLToPath(fixDir)).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+      .flatMap((name) => needles.filter((needle) => readFileSync(new URL(name, fixDir), "utf8").includes(needle)).map((needle) => `${name}: ${needle}`));
+    expect(readNamesSafe(fileURLToPath(fixDir))).toContain("verify.ts");
+    expect(offenders).toEqual([]);
   });
 });
 

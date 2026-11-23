@@ -71,8 +71,19 @@ export function describeBoundaryFailure(
   const raw = error instanceof Error ? error.message : String(error);
   // Code and message are redacted as one string: a connection string split across them is still one.
   // If redaction consumed the join, the two pieces are no longer separable and the code is not shown.
-  const joined = redact(`${typeof rawCode === "string" ? rawCode : ""}${FIELD_JOIN}${raw}`).split(FIELD_JOIN);
-  const [codeText, messageText] = joined.length === 2 ? joined as [string, string] : ["", joined.join("")];
+  const rawCodeText = typeof rawCode === "string" ? rawCode : "";
+  const joined = redact(`${rawCodeText}${FIELD_JOIN}${raw}`).split(FIELD_JOIN);
+  let [codeText, messageText] = joined.length === 2 ? joined as [string, string] : ["", joined.join("")];
+  // GitLab #2080: a token split across the two fields (`ghp_` in the code, the rest in the message) is whole in
+  // neither, and every token pattern stops at the join. The run of non-space text that ends the code and the one that
+  // starts the message are redacted as one string; if that hides anything the two runs apart do not, a credential
+  // spans the join and both runs are hidden.
+  const codeRun = /\S*$/.exec(rawCodeText)![0];
+  const messageRun = /^\S*/.exec(raw)![0];
+  if (joined.length === 2 && codeRun && messageRun && redact(`${codeRun}${messageRun}`) !== `${redact(codeRun)}${redact(messageRun)}`) {
+    codeText = codeText.replace(/\S*$/, "[REDACTED]");
+    messageText = messageText.replace(/^\S*/, "[REDACTED]");
+  }
   const clean = (text: string): string => text.replace(UNFINISHED_USERINFO, "$1[REDACTED]").replace(/\s+/g, " ").trim();
   const code = typeof rawCode === "string" && clean(codeText) ? ` [${clean(codeText)}]` : "";
   const message = clean(messageText);

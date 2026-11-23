@@ -66,7 +66,7 @@ import { lighthouseRunErrorReason, lighthouseScopeDisclosureFinding, lighthouseU
 import { tryChromeCandidates, type ChromeCandidate } from "../lighthouse-chrome-candidates.js";
 import { buildLhrProvenance, lhrFileName, redactUrl, redactUrlsInText, type SavedLhr } from "../lighthouse-provenance.js";
 import { detectTargetFramework } from "../scan/framework-detect.js";
-import { credentialSecretsFromUrl, redactConfiguredSecrets, redactJsonStrings, spilledBaseSecrets } from "../secret-redact.js";
+import { credentialSecretsFromUrl, redactConfiguredSecrets, redactJsonStrings, routeCredentialSecrets, spilledBaseSecrets } from "../secret-redact.js";
 
 // Value-flags consume the next token; --route repeats. Anything left over is the target dir.
 const VALUE_FLAGS = new Set(["--url", "--out", "--port", "--route", "--lhr-dir"]);
@@ -99,10 +99,14 @@ if (routes.length === 0) routes.push("/");
 // repeat the --url's userinfo on every resource URL (MEASURED 2026-10-30, Lighthouse 13.4.0), and the
 // TTFB opportunity copied that URL into the client-facing findings. The redactUrl calls at each
 // message and redactUrlsInText on free text stay as independent layers in front of this one.
+// GitLab #2127: a route's own credentials come from routeCredentialSecrets, which reads its path and keeps a query
+// parameter that is not credential-shaped (`?page=2`) readable; the base is joined to each route's path only, so the
+// base's own credentials are still read in the context of every audited URL.
 const spilledBase = baseUrl ? spilledBaseSecrets(baseUrl) : [];
 const urlSecrets = [
   ...new Set([
-    ...[baseUrl, ...routes.map((r) => `${(baseUrl ?? `http://localhost:${port}`).replace(/\/$/, "")}${r.startsWith("/") ? r : `/${r}`}`)].flatMap((u) => (u ? credentialSecretsFromUrl(u) : [])),
+    ...[baseUrl, ...routes.map((r) => `${(baseUrl ?? `http://localhost:${port}`).replace(/\/$/, "")}${(r.startsWith("/") ? r : `/${r}`).replace(/[?#].*$/s, "")}`)].flatMap((u) => (u ? credentialSecretsFromUrl(u) : [])),
+    ...routes.flatMap(routeCredentialSecrets),
     ...spilledBase,
   ]),
 ];

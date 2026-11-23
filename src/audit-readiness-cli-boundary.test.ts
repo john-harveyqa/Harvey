@@ -114,6 +114,34 @@ describe("run-audit exception boundary diagnosis (GitLab #1711)", () => {
     expect(multi.split("\n")).toHaveLength(1);
   });
 
+  // GitLab #2080: a provider token split between `code` and the message is whole in neither half. Made-up tokens, each
+  // split at several points; no 4-character piece of the part after the provider prefix may print.
+  const TOKENS: [string, string][] = [
+    ["GitHub", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"],
+    ["Stripe", "sk_live_51HzQwErTyMadeUp0123456789"],
+    ["GitLab", "glpat-Ab12Cd34Ef56Gh78Ij90"],
+    ["JWT", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36"],
+  ];
+  const SPLITS = [1, 3, 4, 8, 12, 20, 30];
+  it.each(TOKENS.flatMap(([vendor, token]) => SPLITS.filter((at) => at < token.length).map((at) => [vendor, at, token] as const)))(
+    "hides a %s token split across code and message after %i characters (GitLab #2080)",
+    (_vendor, at, token) => {
+      const line = describeBoundaryFailure(Object.assign(new Error(`${token.slice(at)} rejected by the remote`), { code: token.slice(0, at) }), "modules", [], {});
+      const body = token.replace(/^(?:ghp_|sk_live_|glpat-|eyJ)/, "");
+      const pieces = Array.from({ length: body.length - 3 }, (_, i) => body.slice(i, i + 4));
+      expect(pieces.filter((piece) => line.includes(piece)), line).toEqual([]);
+      expect(line).toContain("[REDACTED] rejected by the remote");
+    },
+  );
+
+  it.each([
+    ["ECONNRESET", "read ECONNRESET", "AUDIT FAIL — Error [ECONNRESET] during modules: read ECONNRESET"],
+    ["ENOENT", "ENOENT: no such file or directory, open '/tmp/x.json'", "AUDIT FAIL — Error [ENOENT] during modules: ENOENT: no such file or directory, open '/tmp/x.json'"],
+    ["ERR_INVALID_URL", "Invalid URL", "AUDIT FAIL — Error [ERR_INVALID_URL] during modules: Invalid URL"],
+  ])("still shows an ordinary code %s beside its message (GitLab #2080)", (code, message, expected) => {
+    expect(describeBoundaryFailure(Object.assign(new Error(message), { code }), "modules", [], {})).toBe(expected);
+  });
+
   it.each([
     ["Authorization Basic", "Authorization: Basic dXNlcjpodW50ZXIycHc=", "dXNlcjpodW50ZXIycHc="],
     ["aws_secret_access_key", "aws_secret_access_key=wJalrXUtnFEMI/K7MDENG", "wJalrXUtnFEMI"],

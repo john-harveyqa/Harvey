@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createBoundedLineRedactor, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { scrubSecrets } from "./fix/verify.js";
+import { createBoundedLineRedactor, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -143,6 +144,43 @@ describe("short spilled password pieces (GitLab #1779)", () => {
     expect(redactConfiguredSecrets(text, secretsOf(base))).toBe(expected);
   });
 
+  // GitLab #2134 (round-3 security review of !297): forms that name the audited host, or may, inside an address the rule
+  // read as another site's. Each is hidden, as before GitLab #1779; each fails with its part of the fix removed.
+  it.each([
+    ["a nested address with backslashes", "https://cdn.example/x?next=http:\\\\localhost\\a?Pw4Xy9Q"],
+    ["a nested address with one slash", "https://cdn.example/x?next=http:/localhost/a?Pw4Xy9Q"],
+    ["a nested address after a digit", "https://cdn.example/x?next=1http://localhost/a?Pw4Xy9Q"],
+    ["a nested address after a dash", "https://cdn.example/x?next=-http://localhost/a?Pw4Xy9Q"],
+    ["a rooted path in another site's query", "https://cdn.example/x?next=/b?Pw4Xy9Q"],
+    ["a JSON-escaped nested address", `"https:\\/\\/cdn.example\\/x?next=http:\\/\\/localhost\\/a?Pw4Xy9Q"`],
+    ["an apostrophe in the user before the audited host", "http://x'@localhost/a?Pw4Xy9Q"],
+    ["an IPv4-mapped loopback", "http://[::ffff:127.0.0.1]/a?Pw4Xy9Q"],
+    ["the unspecified IPv4 address", "http://0.0.0.0/a?Pw4Xy9Q"],
+    ["the unspecified IPv6 address", "http://[::]:3000/a?Pw4Xy9Q"],
+  ])("hides a short piece in %s (GitLab #2134)", (_name, text) => {
+    expect(redactConfiguredSecrets(text, secretsOf("http://localhost:/a?Pw4Xy9Q#z@app.example"))).not.toContain("?Pw4Xy9Q");
+  });
+
+  // Review 317-S1-4 (round 1): round 1 read only the host after the @, which moved these addresses off the audited host,
+  // and the piece printed where main hid it. The reading that stops at the apostrophe counts too.
+  it.each([
+    "http://localhost'@cdn.example/a?Pw4Xy9Q",
+    "http://app.example'@cdn.example/a?Pw4Xy9Q",
+    "see http://localhost'x@cdn.example/?Pw4Xy9Q now",
+  ])("hides a short piece when either reading of an apostrophe authority is the audited host: %s (review 317-S1-4)", (text) => {
+    expect(redactConfiguredSecrets(text, secretsOf("http://localhost:/a?Pw4Xy9Q#z@app.example"))).not.toContain("?Pw4Xy9Q");
+  });
+
+  // The edges of those rules: another site's address keeps the piece when its apostrophe has no @ after it, and when its
+  // query holds a colon or a slash that starts no scheme and no rooted path.
+  it.each([
+    "'https://cdn.example/lib.js?Pw4Xy9Q'",
+    "https://cdn.example/x?at=12:30&p=a/b&Pw4Xy9Q",
+    "https://cdn.example/x/y?Pw4Xy9Q",
+  ])("keeps the piece in another site's address: %s (GitLab #2134)", (text) => {
+    expect(redactConfiguredSecrets(text, secretsOf("http://localhost:/a?Pw4Xy9Q#z@app.example"))).toBe(text);
+  });
+
   // The other side of the inverted rule: an absolute address whose host is provably another host keeps the piece,
   // after lowercasing, a trailing dot, the port and Unicode/punycode are normalised away; the same host in any of
   // those spellings does not, nor does a loopback alias or the host typed after the @.
@@ -179,10 +217,23 @@ describe("short spilled password pieces (GitLab #1779)", () => {
 
   // The value layer also holds environment credentials (environmentCredentialValues). A database driver connects to the
   // host typed after the @, not the one WHATWG reads, and its log names that host: the piece stays hidden there.
-  it("hides a short piece of an environment URL's spilled password in a log naming the typed host", () => {
+  // GitLab #2133: a child holding the variable can name any host (a replica, a mirror), so an environment value's
+  // piece is hidden on every host, as before GitLab #1779. The rows are the places the redactor before #1779 (blob
+  // d60e0a1e) hid `?Xy7` and `#q` and #1779's host scoping showed them; each fails with the scoping restored.
+  it.each([
+    "connect postgres://admin@db.example:5432/app?Xy7 failed",
+    "replica postgres://replica.other.example:5432/app?Xy7 failed",
+    "redis://cache.other.example/0?Xy7",
+    "ftp://mirror.other.example/p#q",
+    "cdn https://cdn.other.example/x?Xy7=1",
+  ])("hides a short piece of an environment URL's spilled password on any host: %s (GitLab #2133)", (text) => {
     const values = environmentCredentialValues({ DATABASE_URL: "postgres://admin:/p?Xy7#q@db.example:5432/app" });
-    expect(redactSecrets("connect postgres://admin@db.example:5432/app?Xy7 failed", values)).not.toContain("?Xy7");
-    expect(redactConfiguredSecrets("cdn https://cdn.other.example/x?Xy7=1", values)).toBe("cdn https://cdn.other.example/x?Xy7=1");
+    for (const out of [redactSecrets(text, values), redactConfiguredSecrets(text, values)]) expect(out).not.toMatch(/\?Xy7|#q/);
+  });
+
+  // The Lighthouse value list keeps #1779's scoping: the --url's pieces still leave another host's address readable.
+  it("keeps the --url's short piece readable on another host (GitLab #2133)", () => {
+    expect(redactConfiguredSecrets("cdn https://cdn.other.example/x?Xy7=1", secretsOf("postgres://admin:/p?Xy7#q@db.example:5432/app"))).toBe("cdn https://cdn.other.example/x?Xy7=1");
   });
 
   // Review 297-S1-2: a password whose query part is `?` alone; Chrome requests `http://localhost//&??`.
@@ -407,6 +458,109 @@ describe("credentialSecretsFromUrl", () => {
   });
 });
 
+// GitLab #2127: an audited route's credentials, for the Lighthouse tier (redactConfiguredSecrets over the URL Chrome
+// reports) and the capacity reader (redactSecrets over a verdict subject). Made-up values. Hidden: a credential-shaped
+// segment after a reset, token, invite or verify step, a `user:password@` in the path, a credential-named parameter, a
+// credential-shaped value, and anything the shared patterns hide. Readable: an ordinary query and an ordinary path.
+describe("routeCredentialSecrets (GitLab #2127)", () => {
+  // The route as typed after the base, as Chrome reports it (WHATWG's href), and as a capacity verdict subject.
+  const forms = (route: string): string[] => {
+    const secrets = routeCredentialSecrets(route);
+    return [
+      redactConfiguredSecrets(`http://localhost:3000${route}`, secrets),
+      redactConfiguredSecrets(new URL(`http://localhost:3000${route}`).href, secrets),
+      redactSecrets(`GET ${route} (measure)`, secrets),
+    ];
+  };
+
+  it.each([
+    ["/reset/MadeUpPathTok0012", "MadeUpPathTok0012"],
+    ["/verify-email/Zq9verifyTok42/done", "Zq9verifyTok42"],
+    ["/invitations/3f2a9b7c-1d4e-4f5a-9b8c-7d6e5f4a3b2c", "3f2a9b7c-1d4e-4f5a-9b8c-7d6e5f4a3b2c"],
+    ["/u:MadeUpUserPass11@x/orders", "MadeUpUserPass11"],
+    ["/u:ab9@x/orders", "u:ab9@"],
+    ["/hooks/sk_live_51HzQwErTyMadeUp0123456789", "51HzQwErTyMadeUp0123456789"],
+    ["/orders?page=2&token=Zq9t0kenVal", "Zq9t0kenVal"],
+    ["/orders?page=2&x-vercel-protection-bypass=TOKSECRETQ", "TOKSECRETQ"],
+    ["/orders?page=2&sig=ab12", "sig=ab12"],
+    ["/orders?page=2&ref=Zq9x7Kp2Lm4N", "Zq9x7Kp2Lm4N"],
+    ["/orders#access_token=MadeUpFragTok9", "MadeUpFragTok9"],
+  ])("hides the credential in route %s (GitLab #2127)", (route, secret) => {
+    for (const out of forms(route)) expect(out).not.toContain(secret);
+  });
+
+  // Review 317-R1-1, 317-S1-1 and 317-R1-2 (round 1): every route the reviews and the confirm pass found printing on
+  // the Lighthouse and capacity seams, where main hid each (a credential name the word list missed, a camelCase or
+  // percent-encoded name, a token in the name position, a long number, a one-letter name, a tab Chrome removes).
+  it.each([
+    ["/login?passphrase=correct-horse-battery-staple", "correct-horse-battery-staple"],
+    ["/verify?passcode=48213977", "48213977"],
+    ["/a?pw=Tr0ub4!", "Tr0ub4!"],
+    ["/mfa?totp=482913", "482913"],
+    ["/x?privatekey=abcdefghijklmnop", "abcdefghijklmnop"],
+    ["/x?accesskey=Ab3$xYz", "Ab3$xYz"],
+    ["/v?otpCode=48213977", "48213977"],
+    ["/v?verificationCode=482139", "482139"],
+    ["/v?authCode=48213977", "48213977"],
+    ["/r?resetCode=839201746523", "839201746523"],
+    ["/p?pinCode=4829", "4829"],
+    ["/m?mfa=482139", "482139"],
+    ["/t?ticket=839201746523", "839201746523"],
+    ["/login?%70assword=hunter2", "hunter2"],
+    ["/cb?dXNlcjpaOXdYN3ZCM25NNQ==", "dXNlcjpaOXdYN3ZCM25NNQ"],
+    ["/cb#Zq9wX7vB3nM5kL2pQ==", "Zq9wX7vB3nM5kL2pQ"],
+    ["/dl?page=2&Zq9wX7vB3nM5kL2p=", "Zq9wX7vB3nM5kL2p"],
+    ["/t?t=12345678901234567890", "12345678901234567890"],
+    // The same long number under a plain name, and a bare token with no `=` at all.
+    ["/t?ref=12345678901234567890", "12345678901234567890"],
+    ["/cb?Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+    ["/x?c=482913", "482913"],
+    ["/x?state=abc", "state=abc"],
+    ["/x?access_token=Ab12\tCd34Ef56", "Cd34Ef56"],
+  ])("hides the credential in route %j that round 1 printed (review 317-S1-1)", (route, secret) => {
+    for (const out of forms(route)) expect(out).not.toContain(secret);
+  });
+
+  // Review 317-R2-1 and 317-S2-1 (round 2): credential names written as one word, and names no stem list names, printed
+  // with round 2's stem rule; only the allowlisted names may show a plain value. Made-up values, three seams each.
+  it.each([
+    "/a?clientsecret=4829130000", "/a?CLIENTSECRET=4829130000", "/a?usertoken=12345678", "/a?refreshtoken=abcdefghijk", "/a?idtoken=4829130000",
+    "/a?csrftoken=8329104821", "/a?xapikey=3829104821", "/signup?newpassword=sunshine", "/a?onetimepassword=hunter", "/a?ONETIMEPASSWORD=48291377",
+    "/a?userpwd=48291377", "/a?usersession=1234567890", "/verify?smscode=482913", "/a?onetimecode=48291377", "/a?emailcode=482913",
+    "/a?securitycode=482913", "/a?verifycode=482913", "/a?verification=482913", "/a?confirmation=482913", "/a?smsotp=482913",
+    "/a?twofactor=482913", "/a?oauthcode=482913", "/a?userpin=1234", "/a?tk=48291377", "/a?otc=482913", "/a?cvv=123", "/a?ssn=123456789",
+  ])("hides the credential in route %j that round 2 printed (review 317-R2-1)", (route) => {
+    const value = route.slice(route.indexOf("=") + 1);
+    for (const out of forms(route)) expect(out).not.toContain(`=${value}`);
+  });
+
+  // The narrowing GitLab #2127 asks for, pinned: under a name that names no credential, a plain word or a number of at
+  // most 10 digits prints where main hid it.
+  it("prints ?ref=482913, the narrowing #2127 states (GitLab #2127)", () => {
+    expect(forms("/orders?ref=482913")).toEqual(["http://localhost:3000/orders?ref=482913", "http://localhost:3000/orders?ref=482913", "GET /orders?ref=482913 (measure)"]);
+  });
+
+  it.each([
+    "/orders?page=2",
+    "/orders?sort=asc&q=shoes",
+    "/orders?q=running-shoes&from=2024-01-01",
+    "/orders?sort=asc&dir=desc",
+    "/p?id=12345",
+    "/x?lang=en&utm_source=newsletter",
+    "/a?limit=20&offset=40",
+    "/a?to=2024-02-01",
+    "/a?utm_campaign=spring-sale",
+    "/orders/12345/items",
+    // An id is not a credential unless a reset, token, invite or verify step names it one.
+    "/orders/3f2a9b7c-1d4e-4f5a-9b8c-7d6e5f4a3b2c/items",
+    "/verify/email",
+    "/password-reset/start",
+  ])("keeps ordinary route %s readable (GitLab #2127)", (route) => {
+    expect(routeCredentialSecrets(route)).toEqual([]);
+    for (const out of forms(route)) expect(out).not.toContain("[REDACTED]");
+  });
+});
+
 // GitLab #1853: the userinfo rule read too much as userinfo. Each row fails with its guard removed.
 describe("redactSecrets: URL userinfo (GitLab #1853)", () => {
   it.each([
@@ -571,6 +725,65 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     ["secret-scanning, then a token", "secret-scanning token=Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
     ["a hidden passwd value that is itself a credential label", "passwd=password: Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
   ])("redacts the assignment after %s (283-R1-1)", (_label, text, secret) => {
+    expect(redactSecrets(text)).not.toContain(secret);
+  });
+
+  // GitLab #2090: a hidden value that runs to a quote or a newline held the next credential word, whose own value printed.
+  // The issue's shapes and the two from its comments (made up), through redactSecrets and the bounded line redactor; the
+  // last row puts the swallowed label at a line's end and its value on the next line.
+  it.each([
+    ["passwd x,token='abc,password='Hunter2hunter'", "Hunter2hunter"],
+    ["token='abc,password='Hunter2hunter'", "Hunter2hunter"],
+    ["passwd x,api_key='v1,token='Zq9wX7vB3nM5kL2p'", "Zq9wX7vB3nM5kL2p"],
+    ["token Zq9tokenvalue,password: Kx7RealPass1", "Kx7RealPass1"],
+    ['secret_name "token Zq9tokenvalue,password: Kx7RealPass1"', "Kx7RealPass1"],
+    ['secrets "x" token Zq9abcdefgh-secret: Kx7RealSecret1', "Kx7RealSecret1"],
+    ["token Zq9tokenvalue,password:\nKx7RealPass1\nnext line", "Kx7RealPass1"],
+    // A key glued to a password makes main's value carried by its text; the inside value is carried the same way.
+    ["sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token='Hu9ter2hu8ter'", "Hu9ter2hu8ter"],
+    // From the differential fuzz: the redaction before #2090 shows `TOKEN` at the line's end and the line redactor held it,
+    // which hid the next line's last value; read alone, that line shows it.
+    ["apikey: Zq9abcdefgh\",secret_name = sk_live_Mn4Bv8Cx2Zq7Lk9a;secret_key='Zq9tokenvalue_GITHUB_TOKEN\nhttps://h?x=a@b\",pwd\": \"a1/b2/c3/Kd4! tail", "a1/b2/c3/Kd4!"],
+  ])("hides the value of a credential word inside a hidden value: %s (GitLab #2090)", (text, secret) => {
+    let lines = "";
+    const redactor = createBoundedLineRedactor({ write: (chunk) => { lines += chunk; } });
+    redactor.write(text);
+    redactor.end();
+    expect(redactSecrets(text)).not.toContain(secret);
+    expect(lines).not.toContain(secret);
+  });
+
+  // The control from the issue, and ordinary text after a hidden value, come out as before.
+  it.each([
+    ["token Zq9tokenvalue\npassword: Kx7RealPass1", "token [REDACTED]\npassword: [REDACTED]"],
+    ["token Zq9tokenvalue,next: ordinary words", "token [REDACTED] ordinary words"],
+  ])("leaves the rest of a line readable after a hidden value: %s (GitLab #2090)", (text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  // Review 317-S1-2 (round 1): an inner word glued after a letter, digit or `_` (a JSON-escaped `\n`, a snake_case name)
+  // with no `=` or `:` was not read, and its value printed; the fix pipeline's retired scrubber hid each. Made-up values,
+  // through redactSecrets and the line redactor.
+  it.each([
+    ["token: abc\\npassword Kx7RealSekrit1", "Kx7RealSekrit1"],
+    ["token='abc,client_secret'Zq9wX7vB3nM5'", "Zq9wX7vB3nM5"],
+    ["token Zq9tokenvalue,db_password' Zq9wX7vB3nM5", "Zq9wX7vB3nM5"],
+    ["token: abc=access_token'Zq9wX7vB3nM5'", "Zq9wX7vB3nM5"],
+  ])("hides the value of a glued inner word: %s (review 317-S1-2)", (text, secret) => {
+    let lines = "";
+    const redactor = createBoundedLineRedactor({ write: (chunk) => { lines += chunk; } });
+    redactor.write(text);
+    redactor.end();
+    expect(redactSecrets(text)).not.toContain(secret);
+    expect(lines).not.toContain(secret);
+  });
+
+  // Review 317-R1-5 (round 1): main's Authorization rule takes the `=` after the scheme as the credential. Made-up values.
+  it.each([
+    ["authorization: Bearer = Zq9wX7vB3nM5kL2p", "Zq9wX7vB3nM5kL2p"],
+    ["Authorization: Basic : dXNlcjpodW50ZXIycHc=", "dXNlcjpodW50ZXIycHc="],
+    ['headers {"Authorization":"Bearer=Zq9wX7vB3nM5kL2p"}', "Zq9wX7vB3nM5kL2p"],
+  ])("hides the credential after `=` or `:` behind an Authorization scheme: %s (review 317-R1-5)", (text, secret) => {
     expect(redactSecrets(text)).not.toContain(secret);
   });
 
@@ -750,6 +963,16 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     ["distinct values glued to a URL", (n: number) => Array.from({ length: Math.ceil(n / 30) }, (_, k) => `https://h?x=a@b,token Zq9v${k.toString(36)}x `).join("").slice(0, n)],
     ["distinct values glued to a vendor key", (n: number) => Array.from({ length: Math.ceil(n / 40) }, (_, k) => `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9v${k.toString(36)}x" `).join("").slice(0, n)],
     ["distinct values behind a token:port URL", (n: number) => Array.from({ length: Math.ceil(n / 40) }, (_, k) => `https://token:1?x@h,client_secret Zq9v${k.toString(36)}x `).join("").slice(0, n)],
+    // GitLab #2090: the passes that read inside hidden values, on the plain and the fail-closed paths.
+    ["a glued assignment inside every hidden value", (n: number) => fill("token='abc,password='", n)],
+    ["a label inside every hidden value", (n: number) => fill("token Zq9tokenvalue,password: ", n)],
+    ["distinct inside values on the fail-closed path", (n: number) => Array.from({ length: Math.ceil(n / 60) }, (_, k) => `https://h?x=a@b,token ab,password='Zq9v${k.toString(36)}x' `).join("").slice(0, n)],
+    // Review 317 (round 1): the passes round 2 adds after main's.
+    ["a PGP BEGIN line at every start", (n: number) => fill("-----BEGIN PGP PRIVATE KEY BLOCK-----", n)],
+    ["a private-key block with a long body", (n: number) => `-----BEGIN RSA PRIVATE KEY-----\n${fill("MIIEabcdefgh ", n)}\n-----END RSA PRIVATE KEY-----`],
+    ["an Authorization scheme at every start", (n: number) => fill("authorization: Bearer token ", n)],
+    ["a glued inner word in every hidden value", (n: number) => fill("token='abc_password'", n)],
+    ["a variable-glued inner word in one run", (n: number) => `token=${fill("$X_TOKEN_password", n)}`],
   ])("grows linearly on a hostile %s input (GitLab #1848)", (_label, make) => {
     const sizes = [2_000, 20_000, 80_000];
     const times = sizes.map((n) => Math.max(steadiest(make(n)), 0.05));
@@ -776,6 +999,11 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     ["absolute other-host addresses", (n: number) => () => redactConfiguredSecrets(fill(" https://cdn.example/?t", n), spilledPieces)],
     ["other-host addresses nested in one run", (n: number) => () => redactConfiguredSecrets(fill("https://c.example/?t=", n), spilledPieces)],
     ["protocol-relative addresses in one run", (n: number) => () => redactConfiguredSecrets(fill("=//c.example/?t", n), spilledPieces)],
+    // GitLab #2134: an apostrophe after every authority, with and without an @ after it, and a scheme in every query.
+    ["an apostrophe after every authority", (n: number) => () => redactConfiguredSecrets(fill(" http://c.example'x?t", n), spilledPieces)],
+    ["an apostrophe and an @ after every authority", (n: number) => () => redactConfiguredSecrets(fill(" http://x'@c.example/?t", n), spilledPieces)],
+    ["a long apostrophe run with no @", (n: number) => () => redactConfiguredSecrets(`http://c.example'${fill("a", n)}?t`, spilledPieces)],
+    ["a nested scheme in every query", (n: number) => () => redactConfiguredSecrets(fill("https://c.example/?x=a:/?t", n), spilledPieces)],
   ])("grows linearly on an overlapping run: %s (283-S4-2)", (_label, make) => {
     const sizes = [80_000, 320_000, 1_000_000];
     const times: number[] = [];
@@ -795,6 +1023,108 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 80,000, 320,000 and 1,000,000 characters`).toBeLessThan(1.5);
   });
 
+  // Review 317-R2-2 and 317-S2-2 (round 2): the after-passes add one secret per distinct value, and one search per secret
+  // made them quadratic (5 s at 100,000 characters where main took 16 ms). Distinct made-up hex values, through
+  // redactSecrets and the fix pipeline's scrubSecrets, at 100,000 and 1,000,000 characters. Past the cover budget the
+  // larger inputs fail closed, which is part of the shape measured.
+  const distinctHex = (n: number, line: (hex: (length: number) => string) => string): string => {
+    let seed = 0x317;
+    const hex = (length: number): string => {
+      let out = "";
+      while (out.length < length) {
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        out += (seed >>> 4).toString(16);
+      }
+      return out.slice(0, length);
+    };
+    let text = "";
+    while (text.length < n) text += line(hex);
+    return text.slice(0, n);
+  };
+  it.each([
+    ["authorization: Basic: lines", (n: number) => distinctHex(n, (hex) => `authorization: Basic: ${hex(16)}\n`)],
+    ["authorization: Bearer = lines", (n: number) => distinctHex(n, (hex) => `authorization: Bearer = ${hex(20)}\n`)],
+    ["a PGP block of distinct body runs", (n: number) => `-----BEGIN PGP PRIVATE KEY BLOCK-----\n${distinctHex(n, (hex) => `${hex(9)} `)}\n-----END PGP PRIVATE KEY BLOCK-----\n`],
+  ])("grows linearly on distinct after-pass values: %s (review 317-R2-2)", (_label, make) => {
+    for (const redact of [redactSecrets, scrubSecrets]) {
+      // A size that already takes two seconds ends the row, so a quadratic cover fails here instead of holding the worker
+      // for minutes at 1,000,000 characters.
+      const times: number[] = [];
+      for (const n of [100_000, 1_000_000]) {
+        const text = make(n);
+        const started = performance.now();
+        redact(text);
+        times.push(Math.max(performance.now() - started, 0.05));
+        expect(times.at(-1)!, `${n} characters took ${times.at(-1)!.toFixed(0)} ms`).toBeLessThan(n === 100_000 ? 2_000 : 20_000);
+      }
+      const growth = Math.log(times[1]! / times[0]!) / Math.log(10);
+      expect(growth, `${times.map((t) => t.toFixed(1)).join(" ms, ")} ms at 100,000 and 1,000,000 characters`).toBeLessThan(1.5);
+    }
+  });
+
+  // The cover's budget: past 1 << 18 characters of distinct secrets no automaton is built and the whole text is hidden.
+  it("hides the whole text when the distinct secrets pass the cover budget (review 317-R2-2)", () => {
+    const secrets = Array.from({ length: 30_000 }, (_, i) => `Zq9secret${String(i).padStart(6, "0")}`);
+    expect(redactConfiguredSecrets("ordinary text Zq9secret000001 more", secrets)).toBe("[REDACTED]");
+    expect(redactConfiguredSecrets("ordinary text Zq9secret000001 more", secrets.slice(0, 1_000))).toBe("ordinary text [REDACTED] more");
+  });
+
+  // Under the budget the one-pass cover hides exactly what one search per secret hid: a seeded differential over random
+  // texts and secret sets on a small alphabet, against a reference that marks every occurrence of every secret.
+  it("covers exactly what a search per secret covers, under the budget (review 317-R2-2)", () => {
+    let seed = 0x2172;
+    const r = (n: number): number => {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      return (seed >>> 8) % n;
+    };
+    const alphabet = "ab[RED]\n= ";
+    const reference = (text: string, secrets: readonly string[]): string => {
+      const covered = new Uint8Array(text.length);
+      for (const secret of new Set(secrets)) {
+        if (!secret) continue;
+        for (let at = text.indexOf(secret); at >= 0; at = text.indexOf(secret, at + 1)) covered.fill(1, at, at + secret.length);
+      }
+      if (!covered.includes(1)) return text;
+      let out = "";
+      for (let i = 0, j = 0; i < text.length; i = j) {
+        while (j < text.length && covered[j] === covered[i]) j++;
+        out += covered[i] ? "[REDACTED]" : text.slice(i, j);
+      }
+      return out;
+    };
+    let differing = 0;
+    let hidden = 0;
+    for (let k = 0; k < 100_000; k++) {
+      let text = "";
+      for (let i = 1 + r(40); i > 0; i--) text += alphabet[r(alphabet.length)];
+      const secrets: string[] = [];
+      // Half the cases hold more than FEW_SECRETS (8) secrets, so they go through the automaton, not one search each.
+      for (let j = r(6) + (k % 2 === 0 ? 0 : 12); j > 0; j--) {
+        if (r(3) === 0) {
+          let secret = "";
+          for (let i = 1 + r(5); i > 0; i--) secret += alphabet[r(alphabet.length)];
+          secrets.push(secret);
+        } else {
+          const a = r(text.length);
+          secrets.push(text.slice(a, a + 1 + r(Math.min(8, text.length - a))));
+        }
+      }
+      const expected = reference(text, secrets);
+      if (expected !== text) hidden++;
+      if (redactConfiguredSecrets(text, secrets) !== expected) differing++;
+    }
+    expect(hidden).toBeGreaterThan(50_000);
+    expect(differing).toBe(0);
+  });
+
+  // Review 317-R3-1 and 317-S3-1 (round 3): the last automaton was keyed by the secrets joined with NUL, so a list ending
+  // in "S\0T" and one ending in "S", "T" shared a key, and the second call ran on the first list's automaton.
+  it("rebuilds the cover for a list that joins to the same text as the last one (review 317-R3-1)", () => {
+    const pad = Array.from({ length: 8 }, (_, i) => `PadSecretValue${i}`);
+    redactConfiguredSecrets("first call", [...pad, "Kx7RealSekrit1\u0000Zq9wX7vB3nM5"]);
+    expect(redactConfiguredSecrets("db Kx7RealSekrit1 and Zq9wX7vB3nM5", [...pad, "Kx7RealSekrit1", "Zq9wX7vB3nM5"])).toBe("db [REDACTED] and [REDACTED]");
+  });
+
   // 283-S1-2: the bounded line redactor's held-label check read a `secret_secret_...` line again from every `secret`.
   it.each([
     ["secret_ repeated, then a label separator", (n: number) => `${fill("secret_", n)}:\n`],
@@ -803,6 +1133,8 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
     // An end-anchored pattern matches at the first secret when the run ends the line; these make every secret fail.
     ["secret_ repeated, then a separator and more text", (n: number) => `${fill("secret_", n)}:x\n`],
     ["secreta repeated, then a space and more text", (n: number) => `${fill("secreta", n)} x\n`],
+    // GitLab #2090: a label hidden inside a value at the end of every line, read again on the next.
+    ["a hidden label ending every line", (n: number) => `${fill("token Zq9tokenvalue,password:\n", n)}\n`],
   ])("the line redactor grows linearly on a hostile %s line (283-S1-2)", (_label, make) => {
     const sizes = [2_000, 20_000, 60_000];
     const once = (text: string): number => {
@@ -831,11 +1163,46 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
       "mailto:ops@example.com",
       "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQ\n-----END PUBLIC KEY-----",
       "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgI\n-----END CERTIFICATE-----",
+      // GitLab #2149 criterion 3: a PGP public key is published on purpose and stays readable.
+      "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQENBF0MadeUpPublicBody0123\n=Ab12\n-----END PGP PUBLIC KEY BLOCK-----",
     ];
     for (const text of keep) {
       expect(redactSecrets(text), text).toBe(text);
       expect(redactAdjacentHexTokens(text), text).toBe(text);
     }
+  });
+
+  // GitLab #2149: a PGP private key's label ends in `PRIVATE KEY BLOCK`, which the PEM rule read as no private key.
+  // The END line must carry the BEGIN line's label: a block whose END names another label runs to the text's end.
+  // Made-up key bodies.
+  it.each([
+    ["a PGP private key block", "key:\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBF0MadeUpPrivateBody0123\n=Ab12\n-----END PGP PRIVATE KEY BLOCK-----\nafter", "key:\n[REDACTED]\nafter"],
+    ["an indented PGP private key block", "      KEY: |\n        -----BEGIN PGP PRIVATE KEY BLOCK-----\n        lQOYBF0MadeUpPrivateBody0123\n        -----END PGP PRIVATE KEY BLOCK-----", "      KEY: |\n        [REDACTED]"],
+    ["a PGP private key cut short", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF0MadeUpPrivateBody0123", "[REDACTED]"],
+    // Main's rule ends this block at the foreign END; the label-matched reading hides the rest of the text by value.
+    ["a private key whose END names another label", "-----BEGIN RSA PRIVATE KEY-----\nMIIEMadeUpBodyOne\n-----END PRIVATE KEY-----\nMIIEMadeUpBodyTwo", "[REDACTED]\n[REDACTED]"],
+  ])("hides %s (GitLab #2149)", (_label, text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  // Review 317-R1-3 and 317-S1-3 (round 1): round 1 changed main's own PEM rule, so a PGP block hidden whole joined the
+  // text around it and a credential word's value, or the text after a nested BEGIN, printed where main hid it. Main's
+  // rule is main's again and blocks are hidden by value afterwards. Made-up values, through redactSecrets and the line
+  // redactor (fix evidence goes through redactSecrets, src/fix/verify.test.ts).
+  it.each([
+    ["a credential word after an escaped PGP block", "secret: -----BEGIN PGP PRIVATE KEY BLOCK-----\\nabc\\n-----END PGP PRIVATE KEY BLOCK-----\\npassword Kx7RealSekrit1", "Kx7RealSekrit1"],
+    ["a token after an escaped PGP block", "secret: -----BEGIN PGP PRIVATE KEY BLOCK-----\\nabc\\n-----END PGP PRIVATE KEY BLOCK-----\\ntoken Kx7RealSekrit1", "Kx7RealSekrit1"],
+    // A multi-line block: the line redactor reads each line alone and shows the second line on main too (GitLab #2176),
+    // so this row holds redactSecrets only.
+    ["text after a nested RSA BEGIN inside a PGP block", "-----BEGIN PGP PRIVATE KEY BLOCK----------BEGIN RSA PRIVATE KEY-----secret--\n-----END PGP PRIVATE KEY BLOCK-----Hu9ter2hu8ter", "Hu9ter2hu8ter"],
+  ])("hides %s, as main did (review 317-S1-3)", (_label, text, secret) => {
+    expect(redactSecrets(text)).not.toContain(secret);
+    if (text.includes("\n")) return;
+    let lines = "";
+    const redactor = createBoundedLineRedactor({ write: (chunk) => { lines += chunk; } });
+    redactor.write(text);
+    redactor.end();
+    expect(lines).not.toContain(secret);
   });
 });
 

@@ -152,6 +152,7 @@ describe("the capacity evidence reader accepts one schema version and refuses th
     const SIGNATURE = "madeUpSignatureValue4242";
     const dir = copyOfAccepted((document) => ({ ...document, artifacts: [...(document.artifacts as unknown[]).slice(1), { name: `/orders?sig=${SIGNATURE}`, bytes: 1, sha256: "a".repeat(64) }] }));
     const reason = rejection(() => readCapacityEvidenceDirectory(dir));
+    // GitLab #2127: a credential-named pair is hidden whole.
     expect(reason).toMatch(/^artifacts names .*\/orders\?\[REDACTED\]/);
     const pass = capacityPassFromEvidence(dir, "/audited", new Date());
     expect(pass.measured).toBe(false);
@@ -164,6 +165,44 @@ describe("every verdict row and not-assessed record has exactly one place in the
     const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
     return { document, evidenceSha256, ...capacityEvidenceFindings(document, evidenceSha256) };
   };
+
+  // GitLab #2127: the route in a verdict subject reaches the title, location, evidence and scope rows. A credential in
+  // its path is hidden; an ordinary query stays readable, and every other pair is hidden whole (review 317-R1-1/S1-1,
+  // round 1). Made-up values; each row fails with the route reading reverted to the URL reading or to round 1's.
+  it.each([
+    ["/reset/MadeUpPathTok0012", "/reset/[REDACTED]", "MadeUpPathTok0012"],
+    ["/invite/Zq9inviteCode77/accept", "/invite/[REDACTED]/accept", "Zq9inviteCode77"],
+    ["/u:MadeUpUserPass11@x/orders", "/[REDACTED]@x/orders", "MadeUpUserPass11"],
+    ["/orders?page=2", "/orders?page=2", undefined],
+    ["/orders?sort=asc&q=shoes", "/orders?sort=asc&q=shoes", undefined],
+    // The narrowing #2127 asks for: a plain number under a name that names no credential prints.
+    ["/orders?ref=482913", "/orders?ref=482913", undefined],
+    ["/orders?page=2&access_token=MadeUpTok123456", "/orders?page=2&[REDACTED]", "MadeUpTok123456"],
+    ["/orders?sig=ab12&page=2", "/orders?[REDACTED]&page=2", "sig=ab12"],
+    ["/orders?ref=Zq9x7Kp2Lm4N", "/orders?[REDACTED]", "Zq9x7Kp2Lm4N"],
+    // Review 317-R1-1/317-S1-1 (round 1): each printed at round 1, and main hid each.
+    ["/orders?passphrase=correct-horse-battery-staple", "/orders?[REDACTED]", "correct-horse-battery-staple"],
+    ["/orders?passcode=48213977", "/orders?[REDACTED]", "48213977"],
+    ["/orders?otpCode=48213977", "/orders?[REDACTED]", "48213977"],
+    ["/orders?pw=Tr0ub4!", "/orders?[REDACTED]", "Tr0ub4!"],
+    ["/orders?%70assword=hunter2", "/orders?[REDACTED]", "hunter2"],
+    ["/orders?dXNlcjpaOXdYN3ZCM25NNQ==", "/orders?[REDACTED]", "dXNlcjpaOXdYN3ZCM25NNQ"],
+    ["/orders?page=2&Zq9wX7vB3nM5kL2p=", "/orders?page=2&[REDACTED]", "Zq9wX7vB3nM5kL2p"],
+    ["/orders?t=12345678901234567890", "/orders?[REDACTED]", "12345678901234567890"],
+    // Review 317-R2-1 (round 2): one-word credential names printed with round 2's stem rule.
+    ["/verify?smscode=482913", "/verify?[REDACTED]", "smscode=482913"],
+    ["/orders?onetimepassword=hunter", "/orders?[REDACTED]", "onetimepassword=hunter"],
+    ["/orders?userpin=1234", "/orders?[REDACTED]", "userpin=1234"],
+  ])("shows route %s in every finding as %s (GitLab #2127)", (route, shown, secret) => {
+    const { document, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    const routed = { ...document, verdicts: document.verdicts.map((row) => ({ ...row, subject: row.subject.replace("GET /orders", `GET ${route}`) })) };
+    const { findings } = capacityEvidenceFindings(routed, evidenceSha256);
+    const text = JSON.stringify(findings);
+    expect(findings.find((finding) => finding.id === "M7CAP-01")!.title).toBe(`GET ${shown} (measure): database queries per request over the contract's budget`);
+    expect(text).toContain(`GET ${shown} (measure): p50 response time`);
+    if (secret !== undefined) expect(text).not.toContain(secret);
+    expect(text).not.toContain("GET /orders[REDACTED]");
+  });
 
   it("raises the over-budget row with the contract's own number and where the contract states it", () => {
     const { findings } = converted();

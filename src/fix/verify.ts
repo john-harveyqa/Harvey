@@ -6,6 +6,7 @@
 
 import { spawn } from "node:child_process";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
+import { environmentCredentialValues, redactSecrets } from "../secret-redact.js";
 import type { RegistrySnapshotFailureKind, SemgrepOutput } from "../scan/semgrep.js";
 
 export interface CommandRun {
@@ -67,22 +68,15 @@ export interface VerificationEvidence {
   attempts: number;
 }
 
-// Redact anything that looks like a credential before output goes into evidence
-// or a PR body. Conservative on purpose: over-redacting a log line is harmless.
-const SECRET_PATTERNS: readonly RegExp[] = [
-  /gh[pousr]_[A-Za-z0-9]{16,}/g,
-  /github_pat_[A-Za-z0-9_]{20,}/g,
-  /sk-[A-Za-z0-9]{16,}/g,
-  /AKIA[0-9A-Z]{16}/g,
-  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, // JWTs
-];
-
+// Redact anything that looks like a credential before output goes into evidence or a PR body. GitLab #2083: this
+// was a second, private pattern list that missed most shapes the shared redactor hides (non-http userinfo, Stripe,
+// Slack, PEM and PGP blocks, passwd/pwd). The shared one already holds every rule the private list had (the http
+// userinfo and query rules, the GitHub, OpenAI-style, AWS and JWT tokens, the credential words), so nothing is kept
+// here; src/fix/verify.test.ts fails if a credential pattern list reappears under src/fix/. The client's command
+// inherits this process's environment, so it can print an engagement cookie or a database password that matches no
+// pattern: those values are hidden too, as a probe child's output is (src/audit-runners.ts, GitLab #1848).
 export function scrubSecrets(text: string): string {
-  let out = text
-    .replace(/(https?:\/\/)[^\s/@]+@/gi, "$1[REDACTED]@")
-    .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/gi, "$1?[REDACTED]");
-  for (const re of SECRET_PATTERNS) out = out.replace(re, "[REDACTED]");
-  return out.replace(/(bearer|token|api[_-]?key|password|secret)(["'\s:=]+)([A-Za-z0-9._\-/+]{8,})/gi, "$1$2[REDACTED]");
+  return redactSecrets(text, environmentCredentialValues(process.env));
 }
 
 function tail(text: string, lines: number): string {
@@ -193,7 +187,9 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
       const combined = timedOut
         ? `${captured}\n[harvey] stopped waiting after ${timeoutMs}ms — command exceeded the client-check timeout`
         : captured;
-      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail: scrubSecrets(tail(combined, 50)) });
+      // Review 317-R1-4: scrubbed before the 50-line cut, so a private-key block whose BEGIN line falls above the cut is
+      // still read as one; cut first, its body lines printed.
+      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail: tail(scrubSecrets(combined), 50) });
     };
     child.on("error", (err) => {
       capture(err.message);

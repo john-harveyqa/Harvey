@@ -194,6 +194,39 @@ describe("lighthouse-scan: a retried route keeps every attempt's LHR (#1467)", (
     expect(findingsText).not.toContain("base URL given for this Lighthouse pass");
   });
 
+  // GitLab #2127: a credential in a route's path reached every output whole, and an ordinary query was blanked whole
+  // (`/slow[REDACTED]`). Made-up values; the slow-server fixture's TTFB evidence quotes each audited URL.
+  it("hides a route's path credential and keeps its ordinary query readable in every output (GitLab #2127)", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const out = await run(
+      [CLI, "--url", "http://localhost:1", "--route", "/reset/MadeUpPathTok0012", "--route", "/u:MadeUpUserPass11@x/slow", "--route", "/slow?page=2&sort=asc", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_SLOW, FAKE_SLOW, FAKE_SLOW], { HARVEY_LIGHTHOUSE_FAKE_ECHO_URL: "1" }),
+    );
+    const all = everyOutput(out);
+    expect(all).not.toContain("MadeUpPathTok0012");
+    expect(all).not.toContain("MadeUpUserPass11");
+    expect(all).not.toContain("/slow[REDACTED]");
+    const evidence = (JSON.parse(readFileSync(join(workDir, "findings.json"), "utf8")) as { evidence: string }[]).map((f) => f.evidence).join("\n");
+    expect(evidence).toContain("http://localhost:1/reset/[REDACTED]");
+    expect(evidence).toContain("/slow?page=2&sort=asc (4.5s observed");
+    const manifest = manifestOf(lhrDir);
+    expect(manifest.lhrs.map((l) => l.route)).toEqual(["/reset/[REDACTED]", "/[REDACTED]@x/slow", "/slow?page=2&sort=asc"]);
+    expect(readFileSync(join(lhrDir, manifest.lhrs[2]!.file), "utf8")).toContain("http://localhost:1/slow?page=2&sort=asc");
+  });
+
+  // Review 317-R1-2 and 317-S1-1 (round 1): a route with a tab Chrome removes, a credential name the round-1 word list
+  // missed, and a token in the name position each reached the LHRs, their file names, the manifest and the findings.
+  it("keeps round 1's leaking route credentials out of every output (review 317-R1-2, 317-S1-1)", async () => {
+    const lhrDir = join(workDir, "lhr");
+    const out = await run(
+      [CLI, "--url", "http://localhost:1", "--route", "/x?access_token=Ab12\tCd34Ef56", "--route", "/v?otpCode=48213977", "--route", "/cb?dXNlcjpaOXdYN3ZCM25NNQ==", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_SLOW, FAKE_SLOW, FAKE_SLOW], { HARVEY_LIGHTHOUSE_FAKE_ECHO_URL: "1" }),
+    );
+    const all = everyOutput(out);
+    for (const secret of ["Cd34Ef56", "48213977", "dXNlcjpaOXdYN3ZCM25NNQ"]) expect(all).not.toContain(secret);
+    expect(manifestOf(lhrDir).lhrs).toHaveLength(3);
+  });
+
   // GitLab #1571: main()'s catch prints the failure reason. With the credentialed URL in the reason,
   // that line must still carry no secret.
   it("retried route that then fails: the coverage-disclosure line, the manifest and M7L-00 carry no credential", async () => {
