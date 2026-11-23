@@ -839,7 +839,10 @@ function embeddedTemplates(path: string, text: string, parsed: { source: ts.Sour
         // element in it that it does not resolve, may be either, so it is a sink with an unresolved program (312-R1-1).
         const read: NodeArgvRead = second === undefined || ts.isObjectLiteralExpression(second) ? { kind: "options" } : argv === undefined ? { kind: "ambiguous", element: second } : nodeArgv(argv.elements);
         // An ambiguous argv that holds an eval flag is already an unresolved node-eval sink; one disclosure is enough.
-        const evalFlag = argv?.elements.some((_element, index) => evalSink(evalRead(argv, index))) ?? false;
+        const evalFlag = read.kind === "ambiguous" && (argv?.elements.some((_element, index) => {
+          const evalAt = evalRead(argv, index);
+          return evalAt?.kind === "ambiguous" && evalAt.element === read.element;
+        }) ?? false);
         if (read.kind === "options" || read.kind === "dash" || (read.kind === "ambiguous" && !evalFlag)) {
           const input = optionsArgument?.properties.find((property): property is ts.PropertyAssignment => ts.isPropertyAssignment(property) && propertyName(property.name) === "input");
           addSink(node, "node-stdin", input?.initializer, undefined, read.kind === "ambiguous" ? read.element : undefined);
@@ -1763,6 +1766,32 @@ describe("embedded launcher templates (GitLab #1360)", () => {
     const found = discoverSources({ "src/x.ts": `${COMPUTED_SPLIT}\n${text}` });
     expect(found.sinks).toHaveLength(1);
     expect(found.errors.filter((error) => error.includes("Unresolved program"))).toHaveLength(1);
+  });
+
+  // GitLab #2167 note (round 5): an outer unresolved element before a node-like element keeps its own node-stdin sink;
+  // the eval sink recorded for the inner node does not stand in for it.
+  it.each([
+    ["an unresolved element before a node literal", `${IMPORT_SPAWN} spawnSync(process.execPath, [X, "node", "-e", "1"], { input: P });`, ["node-eval", "node-stdin"], "X"],
+    ["an unresolved element before process.execPath", `${IMPORT_SPAWN} spawnSync(process.execPath, [X, process.execPath, "-e", "1"], { input: P });`, ["node-eval", "node-stdin"], "X"],
+    ["an as const argv with --eval=", `${IMPORT_SPAWN} const ARGV = [X, "node", "--eval=1"] as const; spawnSync(process.execPath, ARGV, { input: P });`, ["node-eval", "node-stdin"], "X"],
+    ["an unresolved element before a node literal, no input", `${IMPORT_SPAWN} spawnSync(process.execPath, [X, "node", "-e", "1"]);`, ["node-eval", "node-stdin"], "X"],
+    ["two unresolved elements around a node literal", `${IMPORT_SPAWN} spawnSync(process.execPath, [X, "node", Y, "-e", "1"], { input: P });`, ["node-eval", "node-stdin"], "X"],
+    ["a node-like parameter before -e, reading stdin", `${IMPORT_SPAWN} export function run(nodeFlag) { spawnSync(process.execPath, [nodeFlag, "-e", P], { input: P }); }`, ["node-eval", "node-stdin"], "nodeFlag"],
+  ] as const)("keeps the outer node-stdin sink for %s (GitLab #2167)", (_label, text, kinds, element) => {
+    const found = discoverSources({ "src/x.ts": `${COMPUTED_SPLIT}\n${text}` });
+    expect(found.sinks.map((sink) => sink.kind).sort()).toEqual([...kinds]);
+    expect(found.errors.some((error) => error.includes("Unresolved program at a node-stdin sink") && error.includes(`the argv element ${element} is not resolved`))).toBe(true);
+  });
+
+  // The controls for the change above: an argv whose ambiguity the node-eval sink already discloses gives one sink.
+  it.each([
+    ["an unresolved element before -e, reading stdin", `${IMPORT_SPAWN} spawnSync(process.execPath, [X, "-e", P], { input: P });`],
+    ["an unresolved element before -e, no input", `${IMPORT_SPAWN} spawnSync(process.execPath, [X, "-e", P]);`],
+    ["the same argv held in a const", `${IMPORT_SPAWN} const ARGV = [X, "-e", P]; spawnSync(process.execPath, ARGV, { input: P });`],
+    ["an unlisted option and its value, reading stdin", `${IMPORT_SPAWN} spawnSync(process.execPath, ["--test-reporter", "spec", "-e", P], { input: P });`],
+    ["an unlisted option before an unresolved element", `${IMPORT_SPAWN} spawnSync(process.execPath, ["--foo", X, "-e", P], { input: P });`],
+  ])("still reads %s as one sink (GitLab #2167)", (_label, text) => {
+    expect(discoverSources({ "src/x.ts": `${COMPUTED_SPLIT}\n${text}` }).sinks).toHaveLength(1);
   });
 
   // 312-R2-3: two sinks with one key need a review that covers both.
