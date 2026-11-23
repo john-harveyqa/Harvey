@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
+import { chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -48,6 +48,20 @@ afterEach(() => {
 });
 
 describe("filtered source copies", () => {
+  // GitLab #1800. A process that can read mode-000 files (root) cannot reproduce the error.
+  it.skipIf(process.getuid?.() === 0)("skips an unreadable file only for a caller that reports it, and still fails loud for one that does not", () => {
+    const root = temp(), dest = temp(), other = temp();
+    writeFileSync(join(root, "ok.ts"), "ok");
+    writeFileSync(join(root, "locked.sql"), "secret");
+    chmodSync(join(root, "locked.sql"), 0);
+    const seen: string[] = [];
+    copyFilteredSourceTree(root, dest, () => true, undefined, (path) => seen.push(path));
+    expect(seen).toEqual(["locked.sql"]);
+    expect(readFileSync(join(dest, "ok.ts"), "utf8")).toBe("ok");
+    expect(existsSync(join(dest, "locked.sql"))).toBe(false);
+    expect(() => copyFilteredSourceTree(root, other, () => true)).toThrow(/EACCES/);
+  });
+
   it.each([false, true])("rebases internal directory and file aliases without exposing excluded files (absolute %s)", (absolute) => {
     const root = temp(), dest = temp();
     mkdirSync(join(root, "src"));
