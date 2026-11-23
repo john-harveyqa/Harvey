@@ -13,6 +13,8 @@ import { createReadinessArtifactsV1, type ReadinessValidationDescriptorV1 } from
 import { closeReadinessExecutionV1, createReadinessFailureReceipt, createReadinessNotAssessedReceipt, createReadinessReceiptContext, type ReadinessExecutionV1 } from "./audit-readiness-receipts.js";
 import { assembleReadinessDelivery, createReadinessDisclosureV1, type ReadinessEvidenceDeliveryV1 } from "./audit-readiness-delivery.js";
 import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
+import { parseGitleaksFindings } from "./scan/secrets.js";
+import { findingMarker } from "./trackers/findings-to-tickets.js";
 
 const finding = (over: Partial<Finding> = {}): Finding => ({
   id: "F-01", title: "t", severity: "Low", confidence: "Confirmed", category: "Security",
@@ -303,6 +305,27 @@ describe("finding identity (#457)", () => {
     const diff = diffAgainstBaseline(prior, current);
     expect(diff.counts).toEqual({ resolved: 0, persistent: 1, new: 0 });
     expect(diff.findings[0]?.baselineStatus).toBe("persistent");
+  });
+
+  // GitLab #1866 fix round 4 (306-R3-1): gitleaks prints a multi-line match as `path:start-end`, so the
+  // range is positional churn too. The pinned shapes keep the normalisation they had before.
+  it("reads a line range as positional churn, and leaves the other colon shapes as they were", () => {
+    expect(normalizeLocation("[source] a/key.pem:4-10")).toBe(normalizeLocation("[source] a/key.pem:4"));
+    expect(normalizeLocation("[git-history] a/key.pem:4-10 (commit abc)")).toBe(normalizeLocation("[git-history] a/key.pem:4 (commit abc)"));
+    expect(normalizeLocation("src/a.ts:12:5")).toBe("src/a.ts");
+    expect(normalizeLocation("http://host:8080/x")).toBe("http:/host/x");
+    expect(normalizeLocation("foo.ts:3-bar")).toBe("foo.ts-bar");
+  });
+
+  it("keeps a gitleaks private-key row persistent, with one tracker marker, when its block moves", () => {
+    const key = (start: number, end: number): Finding => parseGitleaksFindings([{ RuleID: "private-key", Description: "Private Key", File: "app/certs/server.pem", StartLine: start, EndLine: end, Secret: "x", Match: "-----BEGIN RSA PRIVATE KEY-----" }], "source")[0]!;
+    const prior = key(20, 46);
+    const current = key(23, 49);
+    expect([prior.location, current.location]).toEqual(["[source] app/certs/server.pem:20-46", "[source] app/certs/server.pem:23-49"]);
+    expect(findingMarker(current)).toBe(findingMarker(prior));
+    const diff = diffAgainstBaseline([prior], [current]);
+    expect(diff.findings.map((f) => f.baselineStatus)).toEqual(["persistent"]);
+    expect(diff.counts.persistent).toBe(1);
   });
 
   it("does not merge changed evidence on taxonomy and location alone", () => {

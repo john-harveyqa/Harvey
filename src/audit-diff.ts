@@ -224,7 +224,9 @@ export interface FindingIdentityOptions {
 function withoutLinePosition(location: string): string {
   return location
     .replace(/#l\d+(?:-l?\d+)?/gi, "") // GitHub blob anchors: #L42, #L42-L48
-    .replace(/:\d+(?::\d+)?/g, "") // path:line or path:line:col
+    // path:line, path:line:col, or a range path:start-end (gitleaks prints a multi-line match's span since
+    // GitLab #1866, 306-R3-1); a key that moves or grows keeps one identity.
+    .replace(/:\d+(?::\d+)?(?:-\d+(?::\d+)?)?/g, "")
     .replace(/\(?\blines?\s+\d+(?:\s*[-–]\s*\d+)?\)?/gi, "") // "(line 42)", "lines 10-20"
     .replace(/\s+/g, " ")
     .trim();
