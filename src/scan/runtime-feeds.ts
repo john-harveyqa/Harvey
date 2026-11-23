@@ -17,14 +17,17 @@
 //     the `.nvmrc lts/<codename>` reader would not resolve.
 // endoflife.date is not used: both vendors publish the support dates themselves.
 //
+// Compared separately (GitLab #2036): each id in PENDING_ADVISORIES, a CVE a release names whose record was not published when
+// the table was read, is asked of cveawg.mitre.org, and a published record is drift, because its row is now missing.
+//
 // NOT compared, stated so this check's silence is not read as coverage: the CVE ids and the lines
-// each one affects. No current machine-readable primary feed carries them — MEASURED 2026-10-22,
+// each one affects, for every CVE that is not pending. No current machine-readable primary feed carries them — MEASURED 2026-10-22,
 // nodejs/security-wg vuln/core/index.json lists 194 entries ending at CVE-2026-58045 (the July
 // release) and none of the ten October 2026 CVEs, and php.net's release JSON names no CVE ids.
 // A newer security release still fails the check, so the table's CVE list is re-read whenever its
 // fixed versions are.
 
-import { NODE_LTS_CODENAMES, RUNTIME_TABLE, RUNTIME_TABLE_AS_OF, cmp, parseVersion, type Runtime, type RuntimeTable } from "./runtime-version.js";
+import { NODE_LTS_CODENAMES, PENDING_ADVISORIES, RUNTIME_TABLE, RUNTIME_TABLE_AS_OF, cmp, parseVersion, type PendingAdvisory, type Runtime, type RuntimeTable } from "./runtime-version.js";
 
 /**
  * The staleness window, moved here from src/scan/runtime-version.test.ts when the gate left
@@ -35,6 +38,13 @@ import { NODE_LTS_CODENAMES, RUNTIME_TABLE, RUNTIME_TABLE_AS_OF, cmp, parseVersi
  * and is at or past the next Node.js window.
  */
 export const MAX_TABLE_AGE_DAYS = 60;
+
+/**
+ * How long a CVE may stay pending before a person looks at it (GitLab #2036). 90 days: ASSUMED from the 41-85 days
+ * between Node.js security releases measured for the window above, so an id still unpublished after a full cycle is
+ * unusual; the figure is a prompt to look, not a finding about the id.
+ */
+export const MAX_PENDING_DAYS = 90;
 
 /** The part of a runtime table the feeds can contradict. */
 export type FeedTable = Pick<RuntimeTable, "label" | "ceiling" | "supported" | "eol">;
@@ -124,13 +134,13 @@ function compare(c: Comparison): Drift[] {
       .filter((r) => r.security && within(r.version, line.floor, line.ceiling))
       .reduce<Release | undefined>((best, r) => (!best || cmp(r.version, best.version) > 0 ? r : best), undefined);
     if (!newest) {
-      // A line that has just launched has no security release yet, so no true `fixed` exists beyond its first release
-      // (GitLab #2032). That, and only that, is accepted: the line's newest release is its first (.0) one and is the
-      // table's `fixed`. A .1 with no security tag, or a table fix that is not the first release, still drifts.
-      const latest = c.releases
-        .filter((r) => within(r.version, line.floor, line.ceiling))
-        .reduce<Release | undefined>((best, r) => (!best || cmp(r.version, best.version) > 0 ? r : best), undefined);
-      const firstReleaseOnly = latest !== undefined && latest.version[2] === 0 && cmp(latest.version, parseVersion(line.fixed)) === 0;
+      // A line with no security release has no true `fixed` beyond its own first release (GitLab #2032, #2041): the
+      // table then carries the line's `floor`, and assertTableTiles() allows that only while no advisory names the line.
+      // That is accepted however many later releases the line has shipped, because none of them fixed a flaw. Tested
+      // against the line's floor, not "patch is 0": every Node.js minor is X.Y.0, so a `fixed` of 28.1.0 is a later
+      // release the table has no security row for, and still drifts. A line the feed lists no release for also drifts.
+      const released = c.releases.some((r) => within(r.version, line.floor, line.ceiling));
+      const firstReleaseOnly = released && cmp(parseVersion(line.fixed), parseVersion(line.floor)) === 0;
       if (!firstReleaseOnly) add(line.line, "the feed lists no security release on this line", `fixed ${line.fixed}`, "none", c.releaseSource);
     } else if (cmp(newest.version, parseVersion(line.fixed)) !== 0) {
       add(line.line, cmp(newest.version, parseVersion(line.fixed)) > 0 ? "a newer security release than the table records" : "the table records a fix the feed does not list as a security release", `fixed ${line.fixed}`, `newest security release ${show(newest.version)} (${newest.date})`, c.releaseSource);
@@ -269,8 +279,58 @@ export async function checkRuntimeFeeds(fetchJson: FetchJson, options: FeedCheck
   return { drift, unverifiable: unverifiable.sort(), checked: checked.sort() };
 }
 
+/** What the CVE registry answered for one record URL; a throw is "no answer". */
+export type FetchCveRecord = (url: string) => Promise<{ status: number; body?: unknown }>;
+
+interface PendingReport {
+  readonly drift: readonly Drift[];
+  /** Pending ids the registry did not answer for in a readable shape: neither published nor unpublished is known. */
+  readonly notChecked: readonly string[];
+  /** Pending ids the registry answered "no such record" for. */
+  readonly stillUnpublished: readonly string[];
+}
+
+const cveRecordUrl = (id: string): string => `https://cveawg.mitre.org/api/cve/${id}`;
+
+/** Asks the registry about each pending id: a published record, or one pending past MAX_PENDING_DAYS, is drift; a silent registry is not checked. */
+export async function checkPendingAdvisories(fetchRecord: FetchCveRecord, options: { today: string; pending?: readonly PendingAdvisory[] }): Promise<PendingReport> {
+  const drift: Drift[] = [];
+  const notChecked: string[] = [];
+  const stillUnpublished: string[] = [];
+  for (const p of options.pending ?? PENDING_ADVISORIES) {
+    const url = cveRecordUrl(p.id);
+    const label = RUNTIME_TABLE[p.runtime].label;
+    const named = `pending since ${p.readUnpublishedOn}, named in the ${label} ${p.release} notes`;
+    let answer: Awaited<ReturnType<FetchCveRecord>>;
+    try {
+      answer = await fetchRecord(url);
+    } catch (error) {
+      notChecked.push(`${p.id}: ${error instanceof Error ? error.message : String(error)} (${url})`);
+      continue;
+    }
+    if (answer.status === 404) {
+      stillUnpublished.push(p.id);
+      const age = Math.floor((Date.parse(`${options.today}T00:00:00Z`) - Date.parse(`${p.readUnpublishedOn}T00:00:00Z`)) / DAY_MS);
+      if (Number.isNaN(age)) notChecked.push(`${p.id}: cannot compute how long it has been pending: read ${p.readUnpublishedOn}, today ${options.today}`);
+      else if (age > MAX_PENDING_DAYS) drift.push({ runtime: label, line: p.id, problem: `still unpublished after ${age} days (limit ${MAX_PENDING_DAYS}); a person should look at whether it will ever publish, then keep or remove the pending entry`, table: named, feed: "registry answers 404", source: url });
+      continue;
+    }
+    const meta = answer.status === 200 && record(answer.body) && record(answer.body.cveMetadata) ? answer.body.cveMetadata : undefined;
+    const state = typeof meta?.state === "string" ? meta.state : undefined;
+    if (state === "PUBLISHED") {
+      const published = typeof meta?.datePublished === "string" ? ` ${meta.datePublished.slice(0, 10)}` : "";
+      drift.push({ runtime: label, line: p.id, problem: `the record is now published: add its row to the ${label} advisories (affected lines and severity from the record) and remove it from PENDING_ADVISORIES`, table: named, feed: `record published${published}`, source: url });
+    } else if (state === "REJECTED") {
+      drift.push({ runtime: label, line: p.id, problem: "the record is REJECTED: remove it from PENDING_ADVISORIES", table: named, feed: "record rejected", source: url });
+    } else {
+      notChecked.push(`${p.id}: registry answered ${answer.status === 200 ? "200 with no cveMetadata.state" : `HTTP ${answer.status}`} (${url})`);
+    }
+  }
+  return { drift, notChecked: notChecked.sort(), stillUnpublished };
+}
+
 /** Exit status for a run: 1 when the table is stale or drifts, else 127 when anything could not be verified, else 0. */
-export function feedExitCode(ageProblem: string | undefined, report: FeedReport): 0 | 1 | 127 {
-  if (ageProblem || report.drift.length) return 1;
-  return report.unverifiable.length ? 127 : 0;
+export function feedExitCode(ageProblem: string | undefined, report: FeedReport, pending?: PendingReport): 0 | 1 | 127 {
+  if (ageProblem || report.drift.length || pending?.drift.length) return 1;
+  return report.unverifiable.length || pending?.notChecked.length ? 127 : 0;
 }

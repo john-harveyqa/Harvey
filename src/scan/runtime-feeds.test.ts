@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { MAX_TABLE_AGE_DAYS, checkRuntimeFeeds, feedExitCode, tableAgeProblem, type FeedReport, type FeedTable } from "./runtime-feeds.js";
-import type { Runtime } from "./runtime-version.js";
+import { MAX_PENDING_DAYS, MAX_TABLE_AGE_DAYS, checkPendingAdvisories, checkRuntimeFeeds, feedExitCode, tableAgeProblem, type FeedReport, type FeedTable, type FetchCveRecord } from "./runtime-feeds.js";
+import { PENDING_ADVISORIES, type PendingAdvisory, type Runtime } from "./runtime-version.js";
 
 // Real feed responses recorded 2026-10-22, trimmed to 2026 releases (node-dist-index.json,
 // php-releases-8.json) or kept whole (node-schedule.json, php-branches.json), from the four URLs
@@ -149,10 +149,17 @@ describe("runtime table vs release feeds (#1503 part 3)", () => {
       expect(feedExitCode(undefined, report)).toBe(0);
     });
 
-    it("still drifts when the feed carries 8.6.0 and 8.6.1, neither tagged security", async () => {
+    // GitLab #2041: later releases that fixed no flaw do not make the line's first release stale.
+    it("is accepted when the feed carries 8.6.0 and 8.6.1, neither tagged security, and the table's fixed is 8.6.0", async () => {
       const { feeds, table } = withLine86();
       (feeds[PHP_RELEASES] as Record<string, unknown>)["8.6.1"] = { version: "8.6.1", date: "3 Dec 2026", tags: [] };
-      expect(lines(await check(feeds, { table }))).toEqual(["PHP 8.6: the feed lists no security release on this line | fixed 8.6.0 | none"]);
+      expect(lines(await check(feeds, { table }))).toEqual([]);
+    });
+
+    it("still drifts when a later release on the line is tagged security and the table carries only the first", async () => {
+      const { feeds, table } = withLine86();
+      (feeds[PHP_RELEASES] as Record<string, unknown>)["8.6.1"] = { version: "8.6.1", date: "3 Dec 2026", tags: ["security"] };
+      expect(lines(await check(feeds, { table }))).toEqual(["PHP 8.6: a newer security release than the table records | fixed 8.6.0 | newest security release 8.6.1 (2026-12-03)"]);
     });
 
     it("still drifts when the table's fixed is not the line's first release", async () => {
@@ -166,6 +173,39 @@ describe("runtime table vs release feeds (#1503 part 3)", () => {
       (feeds[PHP_RELEASES] as Record<string, unknown>)["8.6.1"] = { version: "8.6.1", date: "3 Dec 2026", tags: [] };
       table.php.supported = table.php.supported.map((l) => (l.line === "8.6" ? { ...l, fixed: "8.6.1" } : l));
       expect(lines(await check(feeds, { table }))).toEqual(["PHP 8.6: the feed lists no security release on this line | fixed 8.6.1 | none"]);
+    });
+
+    // GitLab #2041: every Node.js minor is X.Y.0, so "patch is 0" does not separate a line's first release from its first minor.
+    describe("a Node.js line with no security release yet", () => {
+      const NODE_INDEX = "https://nodejs.org/dist/index.json";
+      const withLine28 = (...versions: string[]): { feeds: Feeds; table: Record<Runtime, FeedTable> } => {
+        const feeds = snapshot();
+        (feeds[SCHEDULE] as Record<string, unknown>).v28 = { start: "2026-10-01", end: "2030-04-30" };
+        (feeds[NODE_INDEX] as unknown[]).unshift(...versions.map((version) => ({ version: `v${version}`, date: "2026-10-01", security: false })));
+        const table = structuredClone(TABLE_2026_10_22);
+        table.node = { ...table.node, ceiling: "29.0.0", supported: [...table.node.supported, { line: "28", floor: "28.0.0", ceiling: "29.0.0", fixed: "28.0.0", supportEnds: "2030-04-30" }] };
+        return { feeds, table };
+      };
+      const setFixed = (table: Record<Runtime, FeedTable>, fixed: string): void => {
+        table.node.supported = table.node.supported.map((l) => (l.line === "28" ? { ...l, fixed } : l));
+      };
+
+      it("is accepted after its first non-security minor while the table's fixed is the line's first release", async () => {
+        const { feeds, table } = withLine28("28.1.0", "28.0.0");
+        expect(lines(await check(feeds, { table }))).toEqual([]);
+      });
+
+      it("does not read a fixed of 28.1.0 as current just because 28.1.0 ends in .0", async () => {
+        const { feeds, table } = withLine28("28.1.0", "28.0.0");
+        setFixed(table, "28.1.0");
+        expect(lines(await check(feeds, { table }))).toEqual(["Node.js 28: the feed lists no security release on this line | fixed 28.1.0 | none"]);
+      });
+
+      it("still drifts when a security release on the line is not in the table", async () => {
+        const { feeds, table } = withLine28("28.1.0", "28.0.0");
+        (feeds[NODE_INDEX] as unknown[]).unshift({ version: "v28.1.1", date: "2026-11-01", security: true });
+        expect(lines(await check(feeds, { table }))).toEqual(["Node.js 28: a newer security release than the table records | fixed 28.0.0 | newest security release 28.1.1 (2026-11-01)"]);
+      });
     });
 
     it("does not rescue a stale row on a line that has security releases", async () => {
@@ -284,3 +324,60 @@ describe("runtime table age (#1498 window, #1503 ruling (c))", () => {
     expect(feedExitCode("stale", { ...clean, unverifiable: ["x: down"] })).toBe(1);
   });
 });
+
+// GitLab #2036: a CVE a release names whose record was unpublished when the table was read.
+describe("pending CVE records", () => {
+  const pending: PendingAdvisory = { id: "CVE-2026-00001", runtime: "php", release: "8.5.13", readUnpublishedOn: "2026-11-19" };
+  const run = (fetchRecord: FetchCveRecord, today = "2026-11-23") => checkPendingAdvisories(fetchRecord, { today, pending: [pending] });
+  const published = (state: string): FetchCveRecord => async () => ({ status: 200, body: { cveMetadata: { state, datePublished: "2026-11-30T10:00:00.000Z" } } });
+
+  it("the shipped table lists CVE-2026-48841 as its first pending entry", () => {
+    expect(PENDING_ADVISORIES[0]).toEqual({ id: "CVE-2026-48841", runtime: "php", release: "8.5.13", readUnpublishedOn: "2026-11-19" });
+  });
+
+  it("a record the registry does not have is still unpublished: no drift, no unchecked row", async () => {
+    const report = await run(async () => ({ status: 404 }));
+    expect(report).toEqual({ drift: [], notChecked: [], stillUnpublished: [pending.id] });
+    expect(feedExitCode(undefined, { drift: [], unverifiable: [], checked: [] }, report)).toBe(0);
+  });
+
+  it("a published record is drift naming the id and the row to add", async () => {
+    const report = await run(published("PUBLISHED"));
+    expect(report.drift).toHaveLength(1);
+    expect(report.drift[0]).toMatchObject({ runtime: "PHP", line: pending.id, feed: "record published 2026-11-30", source: "https://cveawg.mitre.org/api/cve/CVE-2026-00001" });
+    expect(report.drift[0]!.problem).toContain("add its row to the PHP advisories");
+    expect(report.stillUnpublished).toEqual([]);
+    expect(feedExitCode(undefined, { drift: [], unverifiable: [], checked: [] }, report)).toBe(1);
+  });
+
+  it("a rejected record is drift too: its pending entry is to be removed", async () => {
+    const report = await run(published("REJECTED"));
+    expect(report.drift[0]!.problem).toContain("REJECTED");
+  });
+
+  it("a registry that does not answer, or answers in another shape, is not checked and never read as unpublished", async () => {
+    for (const fetchRecord of [
+      async () => { throw new Error("fetch failed"); },
+      async () => ({ status: 503 }),
+      async () => ({ status: 200 }),
+      async () => ({ status: 200, body: { unrelated: true } }),
+    ] as FetchCveRecord[]) {
+      const report = await run(fetchRecord);
+      expect(report.notChecked).toHaveLength(1);
+      expect(report.notChecked[0]).toContain(pending.id);
+      expect(report.stillUnpublished).toEqual([]);
+      expect(report.drift).toEqual([]);
+      expect(feedExitCode(undefined, { drift: [], unverifiable: [], checked: [] }, report)).toBe(127);
+    }
+  });
+
+  it("an id still unpublished after the age limit is reported, and one on the limit is not", async () => {
+    const day = (n: number): string => new Date(Date.parse("2026-11-19T00:00:00Z") + n * 86_400_000).toISOString().slice(0, 10);
+    expect((await run(async () => ({ status: 404 }), day(MAX_PENDING_DAYS))).drift).toEqual([]);
+    const old = await run(async () => ({ status: 404 }), day(MAX_PENDING_DAYS + 1));
+    expect(old.drift).toHaveLength(1);
+    expect(old.drift[0]!.problem).toContain(`still unpublished after ${MAX_PENDING_DAYS + 1} days`);
+    expect(old.stillUnpublished).toEqual([pending.id]);
+  });
+});
+

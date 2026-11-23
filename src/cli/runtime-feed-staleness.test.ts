@@ -2,12 +2,13 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { RUNTIME_TABLE, RUNTIME_TABLE_AS_OF } from "../scan/runtime-version.js";
+import { PENDING_ADVISORIES, RUNTIME_TABLE, RUNTIME_TABLE_AS_OF } from "../scan/runtime-version.js";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const CLI = join(ROOT, "src/cli/runtime-feed-staleness.ts");
 const FETCH = join(ROOT, "src/__fixtures__/runtime-feed-staleness/fetch.mjs");
 const FEED_COUNT = 3 + new Set(RUNTIME_TABLE.php.supported.map((line) => line.floor.split(".")[0])).size;
+const PENDING = PENDING_ADVISORIES[0]!;
 
 async function runCli(scenario: string, today = RUNTIME_TABLE_AS_OF): Promise<{ code: number | null; output: string }> {
   const child = spawn(process.execPath, ["--import", "tsx", "--import", FETCH, CLI], {
@@ -32,8 +33,9 @@ const plusDays = (date: string, days: number): string => new Date(Date.parse(`${
 describe("shipping runtime-feed-staleness CLI (#1503)", () => {
   it("exits 0 when every feed agrees with the table and the table is inside its window", async () => {
     const result = await runCli("current");
-    expect(result.output).toContain(`OFFLINE_FETCH_REQUESTS=${FEED_COUNT}`);
-    expect(result.output).toContain(`Runtime table current against ${FEED_COUNT} feed(s).`);
+    expect(result.output).toContain(`OFFLINE_FETCH_REQUESTS=${FEED_COUNT + PENDING_ADVISORIES.length}`);
+    expect(result.output).toContain(`Runtime table current against ${FEED_COUNT} feed(s) and ${PENDING_ADVISORIES.length} pending CVE id(s).`);
+    expect(result.output).toContain(`ok     ${PENDING.id}: no record yet`);
     expect(result.code, result.output).toBe(0);
   });
 
@@ -65,3 +67,32 @@ describe("shipping runtime-feed-staleness CLI (#1503)", () => {
     expect(stale.code, stale.output).toBe(1);
   });
 });
+
+// GitLab #2036: a CVE the release notes name but the registry has not published, asked of the registry on every run.
+describe("pending CVE records in the shipping CLI (GitLab #2036)", () => {
+  it("exits 1 naming the id and the row to add when the registry now publishes the record", async () => {
+    const result = await runCli("pending_published");
+    expect(result.output).toContain(`DRIFT  PHP ${PENDING.id}: the record is now published: add its row to the PHP advisories`);
+    expect(result.output).toContain("feed: record published 2026-11-30");
+    expect(result.code, result.output).toBe(1);
+  });
+
+  it("exits 127 and says not checked when the registry does not answer, never reading that as still unpublished", async () => {
+    for (const scenario of ["pending_unreachable", "pending_unavailable"]) {
+      const result = await runCli(scenario);
+      expect(result.output, scenario).toContain(`NOT CHECKED  ${PENDING.id}:`);
+      expect(result.output, scenario).not.toContain(`ok     ${PENDING.id}`);
+      expect(result.code, result.output).toBe(127);
+    }
+  });
+
+  it("exits 1 once an id has been pending longer than 90 days, and not on the 90th day", async () => {
+    const last = await runCli("current", plusDays(PENDING.readUnpublishedOn, 90));
+    expect(last.output).not.toContain("still unpublished after");
+    const old = await runCli("current", plusDays(PENDING.readUnpublishedOn, 91));
+    expect(old.output).toContain(`DRIFT  PHP ${PENDING.id}: still unpublished after 91 days (limit 90)`);
+    // The 91-day date also leaves the table past its own window; the pending row is the subject here.
+    expect(old.code, old.output).toBe(1);
+  });
+});
+
