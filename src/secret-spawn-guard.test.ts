@@ -785,6 +785,7 @@ function embeddedTemplates(path: string, text: string, parsed: { source: ts.Sour
       const memberName = ts.isIdentifier(node) && ts.isPropertyAccessExpression(node.parent) && node.parent.name === node;
       const reference = !ts.isIdentifier(node) || (node.text !== "eval" && node.text !== "Function") ? undefined
         : memberName ? (globalMember(node.parent as ts.PropertyAccessExpression, node.text) ? node.parent as ts.Expression : undefined)
+        : ts.isShorthandPropertyAssignment(node.parent) ? (checker.getShorthandAssignmentValueSymbol(node.parent)?.declarations?.length ? undefined : node)
         : unbound(node, node.text) ? node : undefined;
       if (reference) {
         const parent = reference.parent;
@@ -1690,6 +1691,7 @@ describe("embedded launcher templates (GitLab #1360)", () => {
   it.each([
     ["eval through an alias", "const run = eval; run(P);", "eval is referenced other than by a direct call"],
     ["the Function constructor through an alias", "const F = Function; new F(P);", "Function is referenced other than by a direct call"],
+    ["eval captured in an object shorthand", "const tools = { eval }; tools.eval(P);", "eval is referenced other than by a direct call"],
     ["the vm module passed on", 'import * as vm from "node:vm"; use(vm);', "the vm module value escapes a direct member call"],
     ["Worker options the census cannot read", 'import { Worker } from "node:worker_threads"; new Worker(P, options);', "Unresolved program at a worker-eval sink (no program argument)"],
     ["a node child whose stdin program is written elsewhere", 'import { spawn } from "node:child_process"; spawn(process.execPath, []).stdin.end(P);', "Unresolved program at a node-stdin sink (no program argument)"],
