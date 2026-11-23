@@ -295,7 +295,10 @@
         "src/scan/rule-corpus-pairing.test.ts",
         "src/scan/semgrep-pin.ts",
         "src/process-group-signal.ts",
-        "src/cli/cpu-bound-child-test-support.ts"
+        "src/cli/cpu-bound-child-test-support.ts",
+        "src/cli/active-exploit-fixture-check.ts",
+        "src/pentest/active-exploit-fixture-check.ts",
+        "targets/active-exploit-app/"
       ]
     },
     {
