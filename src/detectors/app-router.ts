@@ -932,7 +932,7 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node): boolean {
       const [i, j] = [p.statements.indexOf(statement), p.statements.indexOf(holder)];
       if (i < j || (i === j && a.getEnd() <= e.getStart())) return true;
     }
-    // A try block whose failure cannot fall through to what follows: carry on from the `try`.
+    // A try block whose failure does not fall through to what follows: carry on from the `try`.
     const t = p.parent;
     if (!(ts.isTryStatement(t) && t.tryBlock === p && (t.catchClause === undefined || t.catchClause.block.statements.some((s) => ts.isReturnStatement(s) || ts.isThrowStatement(s))))) return false;
   }

@@ -411,7 +411,7 @@ ${names.flatMap((x) => names.filter((y) => y !== x).map((y) => `  ${x} = ${y};`)
 
 // GitLab #1845: a procedure named like a membership gate used to clear its tenant-row read by that
 // name. A bare alias of one with no middleware reports (saying so); a chain whose middleware checks
-// membership of the key clears; everything else reports with "membership check not verified".
+// membership of the key clears; everything else reports with procedureNote's reason.
 describe("prisma-tenant-scope — a procedure named like a membership gate (GitLab #1845)", () => {
   const TRPC = `import { initTRPC } from "@trpc/server";\nconst t = initTRPC.context<any>().create();\nexport const publicProcedure = t.procedure;\n`;
   const router = (imports: string, local = "") => `${imports}\n${local}\nexport const r = protectedProjectProcedure.input(schema).mutation(({ input }) => prisma.project.delete({ where: { id: input.projectId } }));\n`;

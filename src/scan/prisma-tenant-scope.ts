@@ -922,7 +922,7 @@ export function prismaModelCall(node: ts.CallExpression): { model: string; verb:
 // middleware (`const protectedProjectProcedure = publicProcedure`, where `publicProcedure =
 // t.procedure` and `t = initTRPC.…create()`) reports, saying so. A chain whose `.use(…)` middleware
 // checks membership of the resolver's key (membershipKeys, above) clears. Every other outcome
-// reports with the reason "cleared by procedure name only; membership check not verified": a
+// reports, its evidence saying the name alone would have cleared it (procedureNote): a
 // middleware that checks something else or is not read, any step other than PLAIN_STEP or `.use`, an
 // import the shared resolver does not place (a package outside the scan), an ambient `declare`, a
 // `let`, a cycle, a chain longer than MAX_ALIAS_HOPS. Imports resolve by the module their specifier
@@ -943,9 +943,9 @@ const MAX_ALIAS_HOPS = 8;
 
 // GitLab #1845 criterion 1, the rest of the refusal: a procedure named like a membership gate clears
 // its row only when the walk below finds, in its definition, a middleware that CHECKS membership of
-// the key the resolver reads. Everything else this check cannot show (a `.use(…)` whose middleware
+// the key the resolver reads. Everything else this check does not show (a `.use(…)` whose middleware
 // does something else or is not read, an import it does not place, a `let`, a cycle) reports, with
-// the reason "cleared by procedure name only; membership check not verified" in the row's evidence.
+// procedureNote's reason in the row's evidence.
 //
 // A middleware checks membership of `projectId` when its function has an `if` whose then-branch
 // throws (outside nested functions) and whose condition, following the function's own `const`
