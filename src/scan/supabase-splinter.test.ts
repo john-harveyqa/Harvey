@@ -370,10 +370,10 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
 
   // 326-R1-1: exit 0 is not proof the session check ran. A psql that skipped stdin runs splinter.sql
   // alone and exits 0 with plausible lint rows and no confirmation.
-  it("a completed run (exit 0) with lint rows but no confirmation line from the session check is refused as session-unconfirmed, with no lints", () => {
+  it("a completed run (exit 0) with lint rows but no confirmation line from the session check is refused as session-unproven, with no lints", () => {
     vi.mocked(execFileSync).mockReturnValueOnce(FIXTURE_RAW);
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
-    expect(response.failureCause).toBe("session-unconfirmed");
+    expect(response.failureCause).toBe("session-unproven");
     expect(response.failure).toContain("without the session check's confirmation for this run");
     expect(response.lints).toEqual([]);
   });
@@ -385,7 +385,7 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
   ] as const)("a confirmation line that %s is refused", (_label, opts) => {
     psqlConfirming(`${["rls_disabled_in_public", "RLS Disabled in Public", "ERROR", "EXTERNAL", "{SECURITY}", "d", "x", "r", "{}", "k"].join("\u001f")}\n`, opts);
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
-    expect(response.failureCause).toBe("session-unconfirmed");
+    expect(response.failureCause).toBe("session-unproven");
     expect(response.lints).toEqual([]);
   });
 });

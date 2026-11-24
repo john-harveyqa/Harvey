@@ -1063,8 +1063,32 @@ describe("runSupabaseScan", () => {
       expect(html).toContain(esc("Cause class: the Advisor pass refused to run (MEASURED on this pass"));
       expect(html).toContain(esc("Falsifier: on a re-run the Advisor session confirms read-only on the same server, database and role, and this row is absent."));
       expect(html).not.toContain(esc("Cause class: the audit operator's environment, not your database"));
+      expect(html).toContain(esc("The Advisor lint query never ran."));
       expect(row.fix).not.toMatch(/retry/);
       expect(row.fix).toContain("PGHOSTADDR");
+    });
+
+    // MR !326 (326-R2-1): an exit-0 run without the check's confirmation DID run the lint query, and its
+    // cause is on the operator's machine, so it must not borrow the refusal's "never ran" or its
+    // client-side advice.
+    it("a Splinter run whose session check is not shown to have run reaches the rendered report as an operator-side gap, without the refusal's claims or advice", async () => {
+      const failure = "the Advisor pass refused its result because the PostgreSQL client exited 0 without the session check's confirmation for this run before the lint rows, so the check is not shown to have run";
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [], failure, failureCause: "session-unproven" }) });
+      const row = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")!;
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc(failure));
+      expect(html).toContain(esc("The Splinter lint query ran, but its result was refused"));
+      expect(html).toContain(esc("the Advisor lint query ran, but the session check's confirmation for this run was not seen before the lint results"));
+      expect(html).toContain(esc("No action is needed from you."));
+      expect(html).toContain(esc("Falsifier: a re-run with a PostgreSQL command-line client of version 9.6 or later prints the confirmation, and this row is absent."));
+      expect(html).not.toContain(esc("never ran"));
+      expect(html).not.toContain(esc("failed to run to completion"));
+      expect(html).not.toContain("PGHOSTADDR");
+      expect(row.fix).toContain("No action is needed from you.");
+      expect(row.fix).not.toContain("PGHOSTADDR");
+      expect(row.fix).not.toMatch(/retry/);
     });
 
     it("stays silent when the Splinter pass completed, so the row means something when it appears", async () => {

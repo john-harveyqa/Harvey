@@ -732,10 +732,17 @@ const SESSION_UNCONFIRMED_EVIDENCE =
   " Cause class: the Advisor pass refused to run (MEASURED on this pass: the session it opened through the PostgreSQL command-line client, checked before any lint query was sent, was not the read-only session on the server, database and role the rest of this scan verified, for the reason stated above). The Advisor lint query never ran. " +
   "What produces this: a setting that client reads and the scan's own database driver does not (a `PGHOSTADDR` or `PGSERVICE` variable or a service file on the audit operator's machine), a connection string the two read differently, a connection pooler that drops the read-only setting, or a login hook on the database server that turns the read-only setting off. " +
   "Falsifier: on a re-run the Advisor session confirms read-only on the same server, database and role, and this row is absent.";
+// MR !326 (326-R2-1): on this path the lint query DID run; what is missing is the session check's proof
+// that it ran first, so the text says that and puts the cause on the operator's machine.
+const SESSION_UNPROVEN_EVIDENCE =
+  " Cause class: the audit operator's environment, not your database. The PostgreSQL command-line client exited normally and the Advisor lint query ran, but the session check's confirmation for this run was not seen before the lint results, so the session is not shown to be the verified read-only one; the results were discarded and none are reported. " +
+  "What produces this: on the audit operator's machine, a PostgreSQL command-line client older than 9.6 (which keeps only the last of several script files and so skips the check), a wrapper around the client, or a changed command line. No action is needed from you. " +
+  "Falsifier: a re-run with a PostgreSQL command-line client of version 9.6 or later prints the confirmation, and this row is absent.";
 
 function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failureCause"]): Finding[] {
   const operatorSide = cause === "operator-environment";
   const unconfirmed = cause === "session-unconfirmed";
+  const unproven = cause === "session-unproven";
   return [
     {
       id: "SB-SPLINTER-FAIL-00",
@@ -747,18 +754,22 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
       location: "(splinter.sql)",
       status: "Open",
       evidence:
-        `The Splinter lint query failed to run to completion: ${reason}. No Supabase Advisor security/performance lint was assessed on this pass — the empty result is a disclosed coverage gap, not a finding of zero advisories.` +
+        `${unproven ? "The Splinter lint query ran, but its result was refused" : "The Splinter lint query failed to run to completion"}: ${reason}. No Supabase Advisor security/performance lint was assessed on this pass — the empty result is a disclosed coverage gap, not a finding of zero advisories.` +
         (operatorSide
           ? " Cause class: the audit operator's environment, not your database (MEASURED on this pass: starting `psql` failed with ENOENT or EACCES, so the query never reached your system). No action is needed from you: the operator installs a PostgreSQL client and re-runs the scan, and until then the Advisor lints are not assessed. Falsifier: `command -v psql` exits 0 on the operator machine and this row is absent from the re-run."
           : unconfirmed
             ? SESSION_UNCONFIRMED_EVIDENCE
-            : ""),
+            : unproven
+              ? SESSION_UNPROVEN_EVIDENCE
+              : ""),
       impact: "Every rls_disabled_in_public, security_definer_view and other Advisor-sourced finding this pass would normally report is absent from this deliverable, and that absence is not evidence the underlying objects are clean.",
       fix: operatorSide
         ? "No action is needed from you. This is a gap in the audit operator's environment: the operator installs a PostgreSQL client (`psql`) and re-runs the connected scan, then confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
         : unconfirmed
           ? "Connect the scan to the database port directly, with a plain `postgresql://user@host:port/database` connection string and no `PGHOSTADDR` or `PGSERVICE` variable set, check that no login hook on the database turns `default_transaction_read_only` off, then re-run the connected scan and confirm the SB-SPLINTER-FAIL-00 row is gone."
-          : "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
+          : unproven
+            ? "No action is needed from you. This is a gap in the audit operator's environment: the operator runs the connected scan with a PostgreSQL command-line client of version 9.6 or later, unwrapped, and confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
+            : "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
       value: 1,
       ease: 3,
       safety: 5,

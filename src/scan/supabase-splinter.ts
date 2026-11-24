@@ -179,9 +179,13 @@ export function psqlPreflightWarning(pathEnv: string | undefined = process.env.P
 // So the child confirms its own session first, in the same psql process: read-only, on the server,
 // database and role the scan verified. A mismatch raises before splinter.sql is read, and ON_ERROR_STOP
 // turns it into exit 3, classified below.
-// The check pins search_path to pg_catalog for the whole Advisor session, not only its own transaction
-// (the SET is inside the check's transaction, so it persists once that commits and reverts if the check
-// raises). splinter.sql's own `set local search_path = ''` does nothing outside a transaction (GitLab
+// The check pins search_path to pg_catalog at session level, not only for its own transaction (the SET
+// is inside the check's transaction, so it persists once that commits and reverts if the check raises).
+// The pin lasts until something in the session resets it, and something can: a hook the Advisor
+// statements reach without a search_path lookup, such as an RLS policy on a client table splinter.sql
+// reads, can reset it (GitLab #2208). So the pin is defence in depth against a shadowed function or
+// operator, not a guarantee for the whole session; the single read-only transaction in #2208 is the
+// class fix. splinter.sql's own `set local search_path = ''` does nothing outside a transaction (GitLab
 // #2206), so with the pin scoped to the check alone a function or operator in the target's schemas
 // answered in place of pg_catalog's in every lint: MEASURED 2026-11-23 on PostgreSQL 17 (review 326-R1-2),
 // a public.= reached through a role's search_path lifted the read-only default in one Advisor
@@ -267,7 +271,7 @@ export function runSplinter(connectionString: string, session: SplinterSession):
       maxBuffer: 1024 * 1024 * 64,
     });
     if (!confirmedBeforeLints(out, `${SESSION_CONFIRMED} ${nonce}`)) {
-      return { lints: [], failure: "the Advisor pass refused its result because the PostgreSQL client exited 0 without the session check's confirmation for this run before the lint rows, so the check is not shown to have run", failureCause: "session-unconfirmed" };
+      return { lints: [], failure: "the Advisor pass refused its result because the PostgreSQL client exited 0 without the session check's confirmation for this run before the lint rows, so the check is not shown to have run", failureCause: "session-unproven" };
     }
     return parseSplinterOutput(out);
   } catch (err) {
