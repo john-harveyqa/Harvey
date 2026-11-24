@@ -2,12 +2,13 @@
 // segments read as test or tooling code (`src/pages/api/docs/[id].ts`), and said nothing about it.
 // The rule now lives in one place (leftOutOfQueryScan, ./shipping-path.ts); every detector applies it
 // and its examined-unit scope states it.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterAll, describe, expect, it } from "vitest";
+import { readEntriesSafe } from "../fs-walk.js";
 import { detectAuditLogTenantFindings } from "./audit-log-tenant.js";
 import { detectClientSuppliedTenantFindings } from "./client-supplied-tenant.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
@@ -156,7 +157,8 @@ describe("the route-tree rule has one home (GitLab #2013 criterion 2)", () => {
 
   it("finds no bypass in src/scan or src/detectors", () => {
     const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
-    const problems = ["src/scan", "src/detectors"].flatMap((dir) => readdirSync(join(repoRoot, dir))
+    const problems = ["src/scan", "src/detectors"].flatMap((dir) => readEntriesSafe(join(repoRoot, dir)).entries
+      .filter((entry) => !entry.isDirectory).map((entry) => entry.name)
       .filter((name) => /\.ts$/.test(name) && !name.endsWith(".test.ts") && name !== "shipping-path.ts")
       .flatMap((name) => pathRuleBypasses(`${dir}/${name}`, readFileSync(join(repoRoot, dir, name), "utf8"))));
     expect(problems).toEqual([]);

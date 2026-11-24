@@ -27,7 +27,7 @@ function isStackOverflow(error: unknown): boolean {
   return error instanceof RangeError && /call stack/i.test(error.message);
 }
 
-// The deepest level below `root`, stopping as soon as it passes `cap`. Iterative, so it cannot overflow.
+// The deepest level below `root`, stopping as soon as it passes `cap`. Iterative: its own depth is one loop.
 function treeDepthPast(root: ts.Node, cap: number): number {
   const stack: Array<[ts.Node, number]> = [[root, 0]];
   let deepest = 0;
@@ -42,7 +42,7 @@ function treeDepthPast(root: ts.Node, cap: number): number {
   return deepest;
 }
 
-/** Why Harvey's in-process tree walks cannot read this file, or undefined when they can. */
+/** Why Harvey's in-process tree walks would overflow on this file, or undefined when they read it safely. */
 export function unwalkableReason(file: SourceInput): string | undefined {
   let sourceFile: ts.SourceFile;
   try {
