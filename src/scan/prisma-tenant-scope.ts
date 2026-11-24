@@ -1126,12 +1126,28 @@ function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
       const [l, r] = [inputKey(e.whenTrue, depth + 1), inputKey(e.whenFalse, depth + 1)];
       return l !== undefined && l === r ? l : undefined;
     }
+    // GitLab #2213 (327-R3-1): `input.projectId.trim()` is still the request's key.
+    if (ts.isCallExpression(e) && e.arguments.length === 0 && ts.isPropertyAccessExpression(e.expression) && STRING_NORMALISER.test(e.expression.name.text)) return inputKey(e.expression.expression, depth + 1);
     if (ts.isPropertyAccessExpression(e)) return isInput(e.expression) ? e.name.text : undefined;
     if (!ts.isIdentifier(e) || shadowed(e)) return undefined;
     const b = inits.get(e.text);
     if (!b) return undefined;
     if (b.prop !== undefined) return isInput(b.init) ? b.prop : undefined;
     return inputKey(b.init, depth + 1);
+  };
+  // The procedure's input object itself (not a member of it): `input`, `opts.input`, `rawInput`, or
+  // `await opts.getRawInput()`, directly or through a const.
+  const isInputRoot = (e0: ts.Expression, depth = 0): boolean => {
+    const e = unwrap(e0);
+    if (depth > 6) return false;
+    if (ts.isPropertyAccessExpression(e)) return INPUT_NAME.test(e.name.text) && isOwnParam(e.expression);
+    if (ts.isCallExpression(e)) return ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "getRawInput" && isOwnParam(e.expression.expression);
+    if (!ts.isIdentifier(e) || shadowed(e)) return false;
+    const b = inits.get(e.text);
+    if (b === undefined) return INPUT_NAME.test(e.text) && params.has(e.text);
+    if (b === null) return false;
+    if (b.prop !== undefined) return INPUT_NAME.test(b.prop) && isOwnParam(b.init);
+    return isInputRoot(b.init, depth + 1);
   };
   // The input keys at the operand positions of a read: each call argument (and the values of an
   // object literal passed to it, directly or through a const), and each side of an equality.
@@ -1147,8 +1163,14 @@ function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
       }
       if (!ts.isObjectLiteralExpression(a) || depth > 4) return;
       for (const p of a.properties) {
-        if (ts.isPropertyAssignment(p)) arg(p.initializer, depth + 1);
+        // GitLab #2213 (327-R3-1): a Prisma `AND` array scopes the lookup like a plain where, so its
+        // elements are read; an `OR` or `NOT` array does not, and is not.
+        const and = ts.isPropertyAssignment(p) && propertyKeyName(p) === "AND" && ts.isArrayLiteralExpression(unwrap(p.initializer));
+        if (and) for (const el of (unwrap((p as ts.PropertyAssignment).initializer) as ts.ArrayLiteralExpression).elements) arg(el, depth + 1);
+        else if (ts.isPropertyAssignment(p)) arg(p.initializer, depth + 1);
         else if (ts.isShorthandPropertyAssignment(p)) arg(p.name, depth + 1);
+        // `{ ...input, userId }`: every key of the request's input reaches the lookup.
+        else if (ts.isSpreadAssignment(p) && isInputRoot(p.expression)) found.push(ANY_INPUT_KEY);
       }
     };
     const visit = (x: ts.Node): void => {
@@ -1293,6 +1315,11 @@ function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
   visitIfs(body);
   return [...keys];
 }
+// GitLab #2213: a no-argument call on the key that keeps it the same string, and the key a spread of
+// the whole input stands for (it carries every key the request sent).
+const STRING_NORMALISER = /^(?:trim|toString|toLowerCase|toUpperCase)$/;
+const ANY_INPUT_KEY = "*";
+const checksKey = (keys: readonly string[], key: string): boolean => keys.includes(key) || keys.includes(ANY_INPUT_KEY);
 const EQUALITY_OPS = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
 
 // `chain`: a procedure built from `base` (undefined: the tRPC instance's own `.procedure`) with
@@ -1527,10 +1554,10 @@ class ProcedureResolver {
       if (def.kind === "alias") return this.#local(path, def.target, hops + 1, walk);
       if (def.kind === "trpc-init") return "trpc-init";
       if (def.kind === "procedure") return this.#local(path, def.base, hops + 1, walk) === "trpc-init" ? "bare" : "unknown";
-      if (def.kind === "middleware") return def.keys.includes(walk.key) ? "mw-verifies" : "mw-other";
+      if (def.kind === "middleware") return checksKey(def.keys, walk.key) ? "mw-verifies" : "mw-other";
       if (def.kind === "chain") {
         for (const use of def.uses) {
-          if ("keys" in use ? use.keys.includes(walk.key) : this.#local(path, use.name, hops + 1, walk) === "mw-verifies") return "verified";
+          if ("keys" in use ? checksKey(use.keys, walk.key) : this.#local(path, use.name, hops + 1, walk) === "mw-verifies") return "verified";
         }
         return def.base !== undefined && this.#local(path, def.base, hops + 1, walk) === "verified" ? "verified" : "unknown";
       }
@@ -1655,7 +1682,7 @@ function detectFile(path: string, sf: ts.SourceFile, counters: { steps: number; 
                 precisionTier: "review",
               });
             if (own === "no") candidates.push({ finding: finding() });
-            else if (own !== "session" && !own.uses.some((u) => "keys" in u && u.keys.includes(own.key))) {
+            else if (own !== "session" && !own.uses.some((u) => "keys" in u && checksKey(u.keys, own.key))) {
               const uses = own.uses.flatMap((u) => ("name" in u ? [u.name] : []));
               candidates.push({ finding: finding(), procedure: { path, name: own.procedure.text, key: own.key, entity: own.entity, uses, local: !analysis.declaredAtTopLevel(own.procedure), other: own.other } });
             }

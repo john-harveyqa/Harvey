@@ -509,6 +509,13 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "a callback parameter named input": `async ({ ctx, next }) => { if (!ctx.session.user.projects.some((input) => input.projectId === ctx.session.activeProjectId)) ${T3}; ${E3}`,
       "a re-assigned let": `${P3} let projectId = input.projectId; projectId = ctx.session.activeProjectId; if (!ctx.session.user.projects.includes(projectId)) ${T3}; ${E3}`,
       "another object's .input": `${P3} const job = ctx.session.user.lastJob; if (!ctx.session.user.projects.includes(job.input.projectId)) ${T3}; ${E3}`,
+      // Fix round 4 (GitLab #2213, 327-R3-1): an OR array does not scope the lookup to the key.
+      "the key only in an OR array": `${P3} const m = await ctx.prisma.member.findFirst({ where: { OR: [{ projectId: input.projectId }, { userId: ctx.session.user.id }] } }); if (!m) ${T3}; ${E3}`,
+      "a spread of the input only in an OR array": `${P3} const m = await ctx.prisma.member.findFirst({ where: { OR: [{ ...input }, { userId: ctx.session.user.id }] } }); if (!m) ${T3}; ${E3}`,
+      "a trimmed key only in an OR array": `${P3} const m = await ctx.prisma.member.findFirst({ where: { OR: [{ projectId: input.projectId.trim() }, { userId: ctx.session.user.id }] } }); if (!m) ${T3}; ${E3}`,
+      "a session key wrapped in .trim()": `${P3} if (!ctx.session.user.projects.includes(ctx.session.activeProjectId.trim())) ${T3}; ${E3}`,
+      "a spread of a member of the input": `${P3} const m = await ctx.prisma.member.findFirst({ where: { ...input.filters, userId: ctx.session.user.id } }); if (!m) ${T3}; ${E3}`,
+      "a spread of the session's own object": `${P3} const m = await ctx.prisma.member.findFirst({ where: { ...ctx.session.scope, userId: ctx.session.user.id } }); if (!m) ${T3}; ${E3}`,
     };
     for (const [name, mw] of Object.entries(rows)) expect.soft(unverified(procedureWith(mw)), name).toBe(1);
     // The organization form of the auth-context key (Clerk's active organization), on the org procedure.
@@ -531,6 +538,21 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "indexOf < 0": `${P3} if (ctx.session.user.projectIds.indexOf(input.projectId) < 0) ${T3}; ${E3}`,
       "every(!==)": `${P3} if (ctx.session.user.projects.every((p) => p.id !== input.projectId)) ${T3}; ${E3}`,
       "includes(...) !== true": `${P3} if (ctx.session.user.projectIds.includes(input.projectId) !== true) ${T3}; ${E3}`,
+    };
+    for (const [name, mw] of Object.entries(rows)) expect.soft(scan(procedureWith(mw)), name).toBe(0);
+  });
+
+  // Fix round 4 (GitLab #2213, 327-R3-1): the key nested in an AND array, carried by a spread of the
+  // whole input, or normalised with a no-argument string call.
+  it("clears a membership lookup with the key in an AND array, through ...input, or normalised (fix round 4)", () => {
+    const procedureWith = (mw: string) => ({ "src/server/trpc.ts": `${TRPC}const mw = t.middleware(${mw});\nexport const protectedProjectProcedure = t.procedure.use(mw);\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) });
+    const rows: Record<string, string> = {
+      "an AND array": `${P3} const m = await ctx.prisma.member.findFirst({ where: { AND: [{ projectId: input.projectId }, { userId: ctx.session.user.id }] } }); if (!m) ${T3}; ${E3}`,
+      "an AND array through a const where": `${P3} const where = { AND: [{ projectId: input.projectId }, { userId: ctx.session.user.id }] }; const m = await ctx.prisma.member.findFirst({ where }); if (!m) ${T3}; ${E3}`,
+      "a spread of the input": `${P3} const m = await ctx.prisma.member.findFirst({ where: { ...input, userId: ctx.session.user.id } }); if (!m) ${T3}; ${E3}`,
+      "a spread of opts.input": `async (opts) => { const m = await opts.ctx.prisma.member.findFirst({ where: { ...opts.input, userId: opts.ctx.session.user.id } }); if (!m) ${T3}; return opts.next(); }`,
+      "input.projectId.trim()": `${P3} if (!ctx.session.user.projectIds.includes(input.projectId.trim())) ${T3}; ${E3}`,
+      "input.projectId.toLowerCase()": `${P3} if (!ctx.session.user.projectIds.includes(input.projectId.toLowerCase())) ${T3}; ${E3}`,
     };
     for (const [name, mw] of Object.entries(rows)) expect.soft(scan(procedureWith(mw)), name).toBe(0);
   });
