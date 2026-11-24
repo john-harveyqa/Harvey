@@ -907,6 +907,56 @@ function mentionsAny(expr: ts.Node, names: ReadonlySet<string>): string | undefi
   return hit;
 }
 
+// GitLab #1964: whether the call `a` runs before `e` on every path that reaches `e`, read from the
+// syntax of `fn`. `a` must sit, with nothing conditional between them, in a statement S that is a
+// direct child of a block enclosing `e`, and S must come before the statement of that block holding
+// `e` (or be that statement, with `a` ending before `e` starts). Conditional means an if/else branch
+// (an if's condition always runs), a `?:` branch, the right side of `&&`/`||`/`??`, a loop body, a
+// catch or finally clause, a switch case, or a nested function. A `try` block counts as straight
+// line for what follows the `try` when the try has no catch (a throw propagates) or its catch ends in
+// a top-level `return` or `throw`.
+function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node): boolean {
+  let child: ts.Node = a;
+  for (let p = a.parent; p && p !== fn.parent; child = p, p = p.parent) {
+    if (ts.isFunctionLike(p) && p !== fn) return false;
+    if (ts.isIfStatement(p) && child !== p.expression) return false;
+    if (ts.isConditionalExpression(p) && child !== p.condition) return false;
+    if (ts.isBinaryExpression(p) && child === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(p.operatorToken.kind)) return false;
+    if ((ts.isForStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && child === p.statement) return false;
+    if (ts.isCatchClause(p) || ts.isCaseClause(p) || ts.isDefaultClause(p)) return false;
+    if (ts.isTryStatement(p) && child !== p.tryBlock) return false;
+    if (!(ts.isBlock(p) || ts.isSourceFile(p))) continue;
+    const statement = child as ts.Statement;
+    const holder = enclosingChildOf(e, p);
+    if (holder !== undefined) {
+      const [i, j] = [p.statements.indexOf(statement), p.statements.indexOf(holder)];
+      if (i < j || (i === j && a.getEnd() <= e.getStart())) return true;
+    }
+    // A try block whose failure cannot fall through to what follows: carry on from the `try`.
+    const t = p.parent;
+    if (!(ts.isTryStatement(t) && t.tryBlock === p && (t.catchClause === undefined || t.catchClause.block.statements.some((s) => ts.isReturnStatement(s) || ts.isThrowStatement(s))))) return false;
+  }
+  return false;
+}
+
+// The calls in `fn` whose callee AUTH_PATTERN names (`requireUser()`, `supabase.auth.getUser()`,
+// `auth()`): the callee's text with `()`, so an argument that mentions a session name does not count.
+function authCallSites(sf: ts.SourceFile, fn: ts.Node): ts.CallExpression[] {
+  const out: ts.CallExpression[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isCallExpression(n) && AUTH_PATTERN.test(`${stripLiteralsAndComments(sf, n.expression)}()`)) out.push(n);
+    ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return out;
+}
+
+// The statement of `block` that holds `n`, or undefined when `block` does not enclose `n`.
+function enclosingChildOf(n: ts.Node, block: ts.Block | ts.SourceFile): ts.Statement | undefined {
+  for (let c: ts.Node = n; c.parent; c = c.parent) if (c.parent === block) return c as ts.Statement;
+  return undefined;
+}
+
 function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId: NextId, mutationsFor: (path: string, sf: ts.SourceFile) => ServerMutation[], noun: string, aliases: PathAlias[]): Finding[] {
   const findings: Finding[] = [];
   const gates = new GateResolver(sources, aliases);
@@ -915,7 +965,13 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
     if (purgers.size === 0) continue;
     for (const action of mutationsFor(path, sf)) {
       const text = stripLiteralsAndComments(sf, action.node);
-      if (AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node)) continue;
+      const anyCheck = AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node) !== undefined;
+      // GitLab #1964: a check counts only where it runs before the purge. Each auth call in the
+      // action (AUTH_PATTERN on its callee) and each call gateIn accepts as a gate is a check site.
+      // An AUTH_PATTERN mention that is no call (a value passed along) has no position to order, so
+      // it keeps the earlier answer: silent.
+      const checks = anyCheck ? [...authCallSites(sf, action.node), ...gates.gateSites(AUTH_PATTERN, path, action.node)] : [];
+      if (anyCheck && checks.length === 0) continue;
       if (isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) continue;
       const params = collectParamRootNames(action.node);
       const clientNames = new Set([...params, ...collectDerivedClientNames(action.node, params)]);
@@ -924,17 +980,25 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
         const arg = site.node.arguments[0];
         const from = purge && arg ? mentionsAny(arg, clientNames) : undefined;
         if (!purge || !from) continue;
+        if (checks.some((c) => runsBefore(c, site.node, action.node))) continue;
+        const late = checks.find((c) => c.getStart() >= site.node.getEnd());
+        const checkName = (c: ts.CallExpression) => (ts.isPropertyAccessExpression(c.expression) ? c.expression.name.text : ts.isIdentifier(c.expression) ? c.expression.text : "a call");
+        const order = checks.length === 0 ? undefined : late ? `The check runs after the purge: \`${checkName(late)}\` is called after \`${purge}\`, so the purge has already run for any caller by the time the check can deny.` : `The check runs after the purge or only on some paths: \`${checkName(checks[0]!)}\` sits in a branch, loop or callback that does not run before every \`${purge}\` call.`;
         // Identifiers only in the evidence: the argument's source text can hold a literal, and no
         // redaction runs on this path (redactSecrets leaves sk_live_ and whsec_ shapes, GitLab #1848).
         findings.push(
           makeFinding(nextId, {
-            title: `${noun} \`${action.name}\` purges a cache ${purge === "revalidatePath" ? "path" : "tag"} the client supplies, with no caller check`,
+            title: order
+              ? `${noun} \`${action.name}\` purges a cache ${purge === "revalidatePath" ? "path" : "tag"} the client supplies before its caller check runs`
+              : `${noun} \`${action.name}\` purges a cache ${purge === "revalidatePath" ? "path" : "tag"} the client supplies, with no caller check`,
             severity: "Medium",
             confidence: "Likely",
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, site.node),
-            evidence: `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. No session/authority check was found in its body, or in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`,
+            evidence: order
+              ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. ${order} (GitLab #1964.)`
+              : `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. No session/authority check was found in its body, or in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`,
             impact: `${noun}s are public POST endpoints. Anyone can call this one with any ${purge === "revalidatePath" ? "path" : "tag"} and force the cached data behind it to be recomputed, repeatedly: a cache-wipe and load-amplification lever, and a way to defeat stale-while-revalidate protections.`,
             fix: "Authenticate and authorize the caller first (`await requireUser()`), and derive the purge target from an authorized object or validate it against a constrained, application-owned set of paths and tags.",
             value: 4,
@@ -1846,6 +1910,21 @@ export class GateResolver {
     // must consume what it returns. A logger that reads the session, and a boolean nobody looks
     // at, are not gates.
     return this.firstCallee(path, fn, (sf, node, site, caller) => test(sf, node) && (canDeny(node) || resultIsConsumed(site.node, caller)), depth, seen);
+  }
+
+  // GitLab #1964: every call site in `fn` that gateIn would accept as the gate, each judged on its
+  // own (gateIn stops at the first), so the caller can ask WHERE the check runs. Additive: gateIn
+  // and gateWhere are unchanged for their other callers.
+  gateSites(pattern: RegExp, path: string, fn: ts.Node): ts.CallExpression[] {
+    const test = (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node) => pattern.test(stripLiteralsAndComments(sf, node)) && (canDeny(node) || resultIsConsumed(site.node, caller));
+    const out: ts.CallExpression[] = [];
+    for (const site of calledSites(fn)) {
+      const hit = this.resolve(path, site);
+      if (!hit || hit.node === fn) continue;
+      const sf = this.sources.get(hit.path);
+      if (sf && (test(sf, hit.node, site, fn) || this.firstCallee(hit.path, hit.node, test, GATE_DEPTH - 1, new Set([`${path}#${site.qualifier ?? ""}#${site.name}`])))) out.push(site.node);
+    }
+    return out;
   }
 
   // #1461: the first resolvable callee that can stop its caller. `canDeny` (#1439) already means

@@ -76,6 +76,61 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       expect(hits[0]?.evidence, body).toMatch(/`revalidate(Path|Tag)` with a target built from its own parameter `[pt]`/);
     }
   });
+
+  // GitLab #1964: a check counts only where it runs before the purge on every path.
+  describe("the caller check must run before the purge (GitLab #1964)", () => {
+    const LATE = "before its caller check runs";
+    it("reports the issue's probe, an auth call after the purge, at review tier, saying the check runs after it", () => {
+      const hits = titled(action(`export async function late(tag: string) {\n  revalidateTag(tag);\n  await requireUser();\n}`), PURGE);
+      expect(hits).toHaveLength(1);
+      expect(hits[0]).toMatchObject({ taxonomy: AUTHZ, precisionTier: "review", location: "app/actions.ts:4" });
+      expect(hits[0]?.title).toContain(LATE);
+      expect(hits[0]?.evidence).toContain("The check runs after the purge: `requireUser` is called after `revalidateTag`");
+    });
+
+    it("reports a check that runs only in a branch, a loop or a callback the purge does not pass through", () => {
+      const shapes: Record<string, string> = {
+        "an if branch": `export async function a(tag: string, admin: boolean) {\n  if (admin) await requireUser();\n  revalidateTag(tag);\n}`,
+        "an else branch": `export async function b(tag: string, admin: boolean) {\n  if (admin) {} else { await requireUser(); }\n  revalidateTag(tag);\n}`,
+        "a short-circuit": `export async function c(tag: string, admin: boolean) {\n  admin && (await requireUser());\n  revalidateTag(tag);\n}`,
+        "a loop body": `export async function d(tags: string[]) {\n  for (const t of tags) await requireUser();\n  revalidateTag(tags[0]);\n}`,
+        "a callback": `export async function e(tag: string) {\n  setTimeout(async () => { await requireUser(); });\n  revalidateTag(tag);\n}`,
+        "an expression-bodied callback": `export async function e2(tag: string) {\n  setTimeout(() => requireUser());\n  revalidateTag(tag);\n}`,
+        "a catch clause": `export async function f(tag: string) {\n  try { load(); } catch { await requireUser(); }\n  revalidateTag(tag);\n}`,
+        "a try whose catch swallows the denial": `export async function g(tag: string) {\n  try { await requireUser(); } catch (e) { console.warn(e); }\n  revalidateTag(tag);\n}`,
+        "a helper that can deny, called after": `export async function h(tag: string) {\n  revalidateTag(tag);\n  await assertCaller();\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`,
+      };
+      for (const [name, body] of Object.entries(shapes)) {
+        const hits = titled(action(body), PURGE);
+        expect(hits, name).toHaveLength(1);
+        expect(hits[0]?.title, name).toContain(LATE);
+      }
+      expect(titled(action(shapes["an if branch"]!), PURGE)[0]?.evidence).toContain("sits in a branch, loop or callback that does not run before every `revalidateTag` call");
+    });
+
+    it("stays silent when the check dominates the purge: first, through a denying helper, in a try/finally, behind an early return or a guarding if", () => {
+      const safe: Record<string, string> = {
+        "the auth call first": `export async function a(tag: string) {\n  await requireUser();\n  revalidateTag(tag);\n}`,
+        "a helper that can deny, called first": `export async function b(tag: string) {\n  await assertCaller();\n  revalidateTag(tag);\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`,
+        "try/finally": `export async function c(tag: string) {\n  try {\n    await requireUser();\n    revalidateTag(tag);\n  } finally {\n    log();\n  }\n}`,
+        "a try whose catch returns": `export async function d(tag: string) {\n  try { await requireUser(); } catch { return; }\n  revalidateTag(tag);\n}`,
+        "an early return on the session": `export async function e(tag: string) {\n  const session = await auth();\n  if (!session) return;\n  revalidateTag(tag);\n}`,
+        "the check in the if's condition": `export async function f(tag: string) {\n  if (!(await getServerSession())) throw new Error("no");\n  revalidateTag(tag);\n}`,
+        "the purge inside a later branch": `export async function g(tag: string, x: boolean) {\n  await requireUser();\n  if (x) { revalidateTag(tag); }\n}`,
+        "both in the same branch": `export async function h(tag: string, x: boolean) {\n  if (x) {\n    await requireUser();\n    revalidateTag(tag);\n  }\n}`,
+      };
+      for (const [name, body] of Object.entries(safe)) expect(titled(action(body), PURGE), name).toEqual([]);
+    });
+  });
+});
+
+// GitLab #1964 criterion 1: the mutation check's answer is any-position (MEASURED at the change; the
+// ordering is not applied to it here, see the MR).
+describe("#1964 criterion 1: the data-write authorization check clears on an auth call anywhere in the action", () => {
+  it("does not report a write followed by the auth call (pinned as measured)", () => {
+    const findings = run([src("app/actions.ts", `"use server";\nexport async function w(id: string) {\n  await db.from("posts").delete().eq("id", id);\n  await requireUser();\n}\n`)]);
+    expect(findings.filter((f) => f.taxonomy === AUTHZ && f.title.includes("mutates data"))).toEqual([]);
+  });
 });
 
 describe("#1884 raw cookie or bearer credential as a cache key", () => {
