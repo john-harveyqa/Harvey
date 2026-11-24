@@ -1,6 +1,26 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-11-24 13:30 CST (19:30Z): the 2026-11-22 to 2026-11-24 issue sweep is WRAPPED UP; this block supersedes every sweep status line below
+
+The operator said "Don't start any new batches / Finish what's in progress and then wrap the session" on 2026-11-24. Everything in progress was finished; no agent is running and no sweep merge request is open except the one carrying this file and the digests.
+
+- **The record:** `sweeps/2026-11-24-round-1.json` (77 closed, 71 filed, 61 batches, 6 instruction updates; window from 2026-11-22T23:40Z). The working ledger is archived byte for byte at `~/.codex/issue-backups/gitlab.com/harvieux-enterprises-group/Harvey/sweep-ledgers/2026-11-24-issue-sweep-ledger-wrap-up.json` (sha256 `a108a9fb…`, the digest's `source`), with briefs, verdicts and close notes in `2026-11-24-working-files/` beside it. This merge request also carries `sweeps/2026-11-22-round-3.json`, the previous sweep's digest from !305, which never merged; !305 is closed as superseded.
+- **Counts, MEASURED from GitLab at 19:20Z:** 77 issues closed and 71 filed in the window (65 of the 71 still open). Batches: 22 merged, 39 parked and never started (the operator's hold above). The closed list was rebuilt from GitLab and cross-checked: every closed number appears in the ledger.
+- **Last merges:** !330 (the six operator-approved instruction-file texts plus GitLab #2143 criterion 1), then !327 (GitLab #1845, #1964, #1965, #1968, #1972, #2213). `origin/main` = 5844ba36c1d94baeba0afa54d1846e6b2c806a49; push pipeline 3110227105 passed.
+- **Escapes, MEASURED 19:10Z** (`escape-rate.ts --since 2026-11-22T23:40:00Z`): `main` red 0.0 hours over 86 push pipelines, 25 merges, 37 bug issues (5 traced to a merged change: 2 a defect review should have caught, 1 the acceptance check, 2 nothing; 18 not from a merged change; 14 untraced). Ten issue descriptions carried `Introduced-by: none (reason)`, which the counter reads as malformed; each was rewritten to a bare `Introduced-by: none` plus a `Trace note:` line.
+- **`review-replay.ts --escapes` exits 1 on `main`, on purpose.** GitLab #1790 (from !308) and #2143 (from !302) are traced escapes that the tooling skipped because neither carried the `bug` label. Both are now labelled, so `--escapes` names them, and GitLab #2215 owns the two replay cases and the rule for unlabelled traces. Logs: `~/.cache/claude-raw-logs/Harvey/2026-11-24-wrapup-escape-rate-r2.log` and `2026-11-24-wrapup-escapes-r3.log`.
+- **Waiting on the operator:** the 39 parked batches (re-triage at the next sweep); GitLab #2209 (connected-tier read-only security), filed and deliberately not started.
+- **Left alone, not this sweep's:** branches `feature/sweep-2219-mutation-population`, `feature/sweep-1600-drill-1` and `-2`, `feature/sweep-1119-corpus-baseline-data`, `feature/sweep-1723-heavy-cli-green`, `feature/sweep-1815-worktree-install`, `feature/sweep-1845-tenant-scope-precision`, `docs/sweep-instruction-updates-2026-11-22`.
+
+**Resume checklist for the next session or sweep:**
+
+1. Read `main`'s latest push pipeline and its `light:verify` job: `glab api "projects/:id/pipelines?ref=main&source=push&per_page=1"`, then that pipeline's jobs.
+2. Read every pipeline schedule's last run (`glab api projects/:id/pipeline_schedules/<id>`).
+3. From a tree at `origin/main`, run `tools/harvey-tsx src/cli/escape-rate.ts --days 7` and `tools/harvey-tsx src/cli/review-replay.ts --escapes`. Expect exit 1 naming #1790 and #2143 until GitLab #2215 merges.
+4. Read the `awaiting-decision` list for rulings before planning.
+5. After a reboot, start the two CI machines (`colima start gitlab-ci && colima start gitlab-light`).
+
 ## 2026-11-20 23:15 CST (05:15Z on 2026-11-21): the issue sweep is RESUMED; this block supersedes the "WRAPPED UP" block below where they differ
 
 The operator said "resume sweep" at about 04:57Z and, asked what that covers, chose "Lift the hold, all" at 05:02Z.
