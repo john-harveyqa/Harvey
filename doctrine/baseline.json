@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "a7f9cfa7fa550b906fd59e71da13857a0bcf498b2937b1a55e7702a041984809",
-    "entryId": "DD-0144",
-    "at": "2026-11-22"
+    "sha": "b38474495164d8d6c8f7c32a603d7050bfeab1d36998d1fb49a57addb5e6c8d7",
+    "entryId": "DD-0155",
+    "at": "2026-11-23"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "d883d65505a75aaaad0efe2c4b731a436b56bede4126e94076ef6dbf56ecf762",
@@ -50,9 +50,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "749fa7a5096eec7c813fedda3d20fba1af13a30fb91a4a87f49754ca68f8a800",
-    "entryId": "DD-0106",
-    "at": "2026-11-10"
+    "sha": "a8fea9df808891fc7aabe58a8280bbc6131793548e8654a0c8a11696bbbc4122",
+    "entryId": "DD-0156",
+    "at": "2026-11-23"
   },
   "docs/runbooks/full-engagement-run.md": {
     "sha": "4e212f2b549e5e2908198d4f21cd292d03ecf3439cf8eb60f67c1e06fc304728",
@@ -75,19 +75,24 @@
     "at": "2026-11-06"
   },
   "docs/runbooks/pr-self-review.md": {
-    "sha": "e5cea81e431c9f5d0705524b8e32109746ac2e361a8917a2461760e58c3a83a7",
-    "entryId": "DD-0118",
-    "at": "2026-11-16"
+    "sha": "551b827ea276d1e5b825f2eea0753f2c615c460ef66145a312c105cbfd0eb5eb",
+    "entryId": "DD-0157",
+    "at": "2026-11-23"
   },
   "docs/runbooks/README.md": {
-    "sha": "93e91bcbde48bceffa50f2e70d16d64a138526e236c479075c812a6504c025ee",
-    "entryId": "DD-0119",
-    "at": "2026-11-16"
+    "sha": "f7c638f4e64e00d809aeee6fa1ff0dd78e748c27183cc28f1abcfbd040743e69",
+    "entryId": "DD-0158",
+    "at": "2026-11-23"
   },
   "docs/runbooks/slop-detection.md": {
     "sha": "b3e69a264050871afcec855e47c40c12bb812eb9e9df792657722a52fc4a7627",
     "entryId": "DD-0020",
     "at": "2026-10-18"
+  },
+  "docs/runbooks/sweep-supervisor-checks.md": {
+    "sha": "608a0f9dd4e9d09770423b30e31e53195922daec32932fd06e0e63f89bab0108",
+    "entryId": "DD-0159",
+    "at": "2026-11-23"
   },
   "MEMORY-INDEX-ARCHIVE.md": {
     "sha": "79a5f0f58712891d9d551e0b419874380602c2571c099d59dd201cd33261e5cc",

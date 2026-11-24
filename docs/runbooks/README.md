@@ -23,6 +23,7 @@ These runbooks describe Harvey's own engagement and repository operations:
 - `m2-pentest-ops.md` — operational guide for the M2 probe kit (`src/pentest/`, `src/cli/pentest.ts`).
 - `dry-run-calibration.md` — the 2026-07-08 dry-run report against `targets/calibration` (#34).
 - `pr-self-review.md` — the merge request self-review checklist for changes to this repository (rewritten for Harvey on 2026-11-16, GitLab #1925).
+- `sweep-supervisor-checks.md` — what the supervisor runs at sweep start (pipeline schedules, defect escapes, review-replay cases) and before each merge (risk tier, reviews, operator sign-off, the review gate).
 - `false-decline-audit.md` — how to audit this repo for false declines (#1548): the populations with the
   commands that measure them, the zero-population finding for PR reviews, why a naive vocabulary grep
   over-counts, and the unaudited remainder.

@@ -42,9 +42,6 @@ export const CLAIM_BASELINE: Record<string, string[]> = {
   "briefs/scan-extras.txt": [
     "`_CURRENT`/`_PREVIOUS` acceptance cannot be rotated without an outage. Flag both:",
   ],
-  "CLAUDE.md": [
-    "Launch Harvey CLIs with `tools/harvey-tsx src/cli/<name>.ts …` whenever the environment carries secrets (engagement credentials, `HARVEY_*` tokens). Before any Node process starts, it refuses (exit 78) unsafe NODE_DEBUG/NODE_DEBUG_NATIVE, any NODE_OPTIONS flag outside its deny-by-default allowlist (GitLab #1460), and any first argument that is not a script path (tsx's `watch` included), and it runs the CLI with core dumps off (`ulimit -c 0`, soft and hard). In the root workspace, `pnpm exec` and `pnpm <script>` are also refused (exit 78) by the root `.pnpmfile.mjs` (GitLab #1459) for the same settings and for pnpm's own `nodeOptions` setting from every source pnpm reads (GitLab #1572), but that guard runs inside pnpm's own Node process, so NODE_OPTIONS has already acted on pnpm. Still unguarded, so use `tools/harvey-tsx`: `epic-builder-web/` (#1477), `npm run`, `npx` and `npm exec`, and `pnpm --ignore-pnpmfile` and the other ways to skip the pnpmfile. Every CLI that imports `./sync-stdio.js` also refuses at its first import, on the same environment rules and on the same flags passed on the Node command line (`process.execArgv`); that stops Harvey's own first spawn but cannot retract what a launcher already printed.",
-  ],
   "docs/audit-report-skeleton.md": [
     "it cannot go stale when a tier is added or dropped.",
     "- **Safety** — 5 = additive, no logic change (can't break anything); 3 = touches shared code; 1 = central refactor, wide blast radius.",

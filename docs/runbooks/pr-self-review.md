@@ -28,6 +28,15 @@ git diff origin/main...HEAD      # read the whole diff once, against the list be
 - [ ] Comments say why, not what; no single-call helpers, rethrow-only try/catch, or TODOs without an issue.
 - [ ] The merge request's Risk and How to revert sections are filled in.
 
+## Rebasing over the spawn policy
+
+`src/secret-spawn-policy.json` is AUDITED, not generated. Taking either side of a rebase conflict in it is wrong in both directions: `--theirs` reinstates stale fingerprints for files the branch never touched, and `--ours` drops real re-stamps.
+
+- Take `main`'s version as the base and re-derive only the rows whose input files the branch actually changed.
+- Re-derivation keys on the FULL call key including its occurrence suffix. `path|symbol|primitive` is NOT unique: a single file can hold two calls sharing symbol and primitive, and the environment census does not catch a row silently re-pointed from one occurrence to the other.
+- Fingerprints are version 2 (`"fingerprintVersion": 2` on every row, GitLab #1895). A source anchor binds the SHA-256 of its TypeScript-printed source with comments removed (`sourceFingerprint` in `src/secret-spawn-guard.test.ts`), so a comment-only edit re-stamps nothing.
+- Re-stamp from the value the guard's stale-fingerprint error prints, never from `sha256sum` of the file. Only non-source anchors such as `.sql` still bind raw bytes.
+
 ## When the pipeline or a reviewer catches something this list did not
 
 Add the check here. This file is approval-gated, so propose the exact wording to the operator first.
