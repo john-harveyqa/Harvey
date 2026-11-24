@@ -151,9 +151,12 @@ interface ScreenedSources {
   unwalkable: UnwalkableSource[];
 }
 
-// GitLab !324 324-R1-1: every JS/TS file the loader keeps is screened (walk-depth-screen.ts) before any
-// caller sees it, so the M5-M9 detectors, the quick-scan scorecard and the fix gate never walk a tree
-// that overflows the stack. The left-out files come back beside the population for the disclosure row.
+// GitLab !324 324-R1-1, 324-R2-1: every file the loader keeps that a TypeScript parse reads (JS/TS sources and
+// CONFIG_FILE entries, JSON ones included: app-router parses every loaded source, and the path-alias reader
+// parses tsconfig/jsconfig) is screened (walk-depth-screen.ts) before any caller sees it, so the M5-M9
+// detectors, the quick-scan scorecard and the fix gate never walk a tree that overflows the stack. The
+// left-out files come back beside the population for the disclosure row. The generated-file rule is
+// separate and still applies to JS/TS sources only.
 function loadTree(root: string, include: (entry: string) => boolean, scope?: SourceInventoryScope): ScreenedSources {
   const files: SourceInput[] = [];
   const unwalkable: UnwalkableSource[] = [];
@@ -169,8 +172,9 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
       } else if (include(entry)) {
         if (inventory.excludedDirectoryFor(path)) continue;
         const text = readFileSync(full, "utf8");
-        if (SOURCE_FILE.test(entry) && !CONFIG_FILE.test(entry)) {
-          if (isGeneratedSource(entry, text)) continue;
+        const parsed = SOURCE_FILE.test(entry) || CONFIG_FILE.test(entry) || sourceLanguage(entry) === "javascript/typescript";
+        if (SOURCE_FILE.test(entry) && !CONFIG_FILE.test(entry) && isGeneratedSource(entry, text)) continue;
+        if (parsed) {
           const reason = unwalkableReason({ path, text });
           if (reason !== undefined) {
             unwalkable.push({ path, text, reason });

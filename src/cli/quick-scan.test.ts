@@ -513,15 +513,21 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("Semgrep excerpts never quote the 
 // unscreened. Both the mechanical run and the scorecard now leave it out and name it.
 describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan completes beside a deeply nested multi-line file (#2020, 324-R1-1)", () => {
   const route = `import { prisma } from "@/lib/db";\nexport async function GET(_req: Request, { params }: { params: { id: string } }) {\n  return Response.json(await prisma.task.findUnique({ where: { id: params.id } }));\n}\n`;
-  const shapes = {
-    "a 3000-term sum, one term per line": `export const total =\n${Array.from({ length: 3000 }, () => "  1").join(" +\n")};\n`,
-    "2500 nested blocks, one per line": `export function deep() {\n${Array.from({ length: 2500 }, () => "{").join("\n")}\nreturn 1;\n${Array.from({ length: 2500 }, () => "}").join("\n")}\n}\n`,
-  };
-  for (const [shape, text] of Object.entries(shapes)) {
-    it(`${shape}: exits 0 with the route finding and MECH-DEEP-NESTING-00, and the scorecard names the file`, async () => {
+  const sum = Array.from({ length: 3000 }, () => "  1").join(" +\n");
+  // [path, text, does the scan context list it]: the context screens JS/TS inventory files (a JS config
+  // included) but not a JSON config, so for .babelrc only the scorecard's scope names the file (324-R2-1).
+  const rows: Array<[string, string, string, boolean]> = [
+    ["a 3000-term sum, one term per line", "src/lib/concat.ts", `export const total =\n${sum};\n`, true],
+    ["2500 nested blocks, one per line", "src/lib/concat.ts", `export function deep() {\n${Array.from({ length: 2500 }, () => "{").join("\n")}\nreturn 1;\n${Array.from({ length: 2500 }, () => "}").join("\n")}\n}\n`, true],
+    ["a 3000-term sum in next.config.js", "next.config.js", `module.exports = { env: { T: String(${sum}) } };\n`, true],
+    ["a 3000-term sum in babel.config.js", "babel.config.js", `module.exports = { env: { T: String(${sum}) } };\n`, true],
+    ["a 3000-deep JSON array in .babelrc", ".babelrc", `{"x":${"[".repeat(3000)}${"]".repeat(3000)}}\n`, false],
+  ];
+  for (const [shape, deep, text, contextLists] of rows) {
+    it(`${shape}: exits 0 with the route finding, the deep-nesting row, and the scorecard naming the file`, async () => {
       const target = mkdtempSync(join(tmpdir(), "harvey-quick-deep-"));
       dirs.push(target);
-      for (const [path, body] of Object.entries({ "app/api/tasks/[id]/route.ts": route, "lib/db.ts": "export const prisma: any = {};\n", "src/lib/concat.ts": text, "package.json": "{\"name\":\"deep\"}\n" })) {
+      for (const [path, body] of Object.entries({ "app/api/tasks/[id]/route.ts": route, "lib/db.ts": "export const prisma: any = {};\n", [deep]: text, "package.json": "{\"name\":\"deep\"}\n" })) {
         mkdirSync(dirname(join(target, path)), { recursive: true });
         writeFileSync(join(target, path), body);
       }
@@ -531,10 +537,10 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan completes beside a dee
       const jsonOut = join(outDir, "report.json");
       await run([CLI, "--dir", target, "--findings-out", findingsOut, "--out", jsonOut, "--json"]);
       const findings = JSON.parse(readFileSync(findingsOut, "utf8")) as { id: string; location: string }[];
-      expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-00")?.location).toBe("src/lib/concat.ts");
+      if (contextLists) expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-00")?.location).toBe(deep);
       expect(findings.some((f) => f.id.startsWith("AUTH-prisma-tenant-scope-") && f.location.startsWith("app/api/tasks/[id]/route.ts:"))).toBe(true);
       const report = JSON.parse(readFileSync(jsonOut, "utf8")) as { scorecard: { dimensions: { module: string; scope: string }[] } };
-      for (const module of ["M5", "M7", "M9"]) expect(report.scorecard.dimensions.find((d) => d.module === module)?.scope, module).toContain("src/lib/concat.ts");
+      for (const module of ["M5", "M7", "M9"]) expect(report.scorecard.dimensions.find((d) => d.module === module)?.scope, module).toContain(deep);
     }, QUICK_SCAN_TEST_TIMEOUT_MS);
   }
 });

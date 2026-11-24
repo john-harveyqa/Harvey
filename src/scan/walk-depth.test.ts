@@ -13,7 +13,10 @@ import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { conservationLedger } from "../conservation-ledger.js";
+import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { loadSources, loadSourcesScreened } from "../detectors/load-sources.js";
+import { detectPerfCodeFindings } from "../detectors/perf-code.js";
+import { detectSlopFindings } from "../detectors/slop.js";
 import { ProducerReplay } from "../fix/detector-rerun.js";
 import { buildHealthScorecard } from "../health-scorecard.js";
 import type { ReportMeta } from "../findings.js";
@@ -160,18 +163,49 @@ describe("the source loader screens its population (324-R1-1, path B)", () => {
     });
   }
 
-  it("detect-static runs its detector set over such a target and writes the disclosure row", async () => {
-    const root = target({ "app/api/tasks/[id]/route.ts": ROUTE, "src/lib/concat.ts": MULTI_LINE_SUM, "package.json": "{\"name\":\"deep\"}\n" });
-    const out = join(root, "..", `${root.split("/").pop()}-static.json`);
-    roots.push(out);
-    await promisify(execFile)(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src", "cli", "static-detect.ts"), root, "--out", out], {
-      cwd: REPO_ROOT,
-      timeout: 30_000,
-      maxBuffer: 4 * 1024 * 1024,
+  // GitLab !324 324-R2-1: CONFIG_FILE entries are parsed too (app-router parses every loaded source; the
+  // path-alias reader parses jsconfig/tsconfig), so a deep JS config and a deep JSON config are screened like
+  // any source. A deep package.json or tsconfig.json fails earlier, outside the loader (GitLab #2205).
+  const DEEP_JSON = `{"x":${"[".repeat(3000)}${"]".repeat(3000)}}\n`;
+  const CONFIG_ROWS: Record<string, string> = {
+    "next.config.js": `module.exports = { env: { T: String(${MULTI_LINE_SUM.replace("export const total =\n", "").replace(/;\n$/, "")}) } };\n`,
+    "next.config.mjs": `export default { env: { T: String(${MULTI_LINE_SUM.replace("export const total =\n", "").replace(/;\n$/, "")}) } };\n`,
+    "next.config.ts": `export default { env: { T: String(${MULTI_LINE_SUM.replace("export const total =\n", "").replace(/;\n$/, "")}) } };\n`,
+    "babel.config.js": `module.exports = { env: { T: String(${MULTI_LINE_SUM.replace("export const total =\n", "").replace(/;\n$/, "")}) } };\n`,
+    "babel.config.cjs": `module.exports = { env: { T: String(${MULTI_LINE_SUM.replace("export const total =\n", "").replace(/;\n$/, "")}) } };\n`,
+    ".babelrc": DEEP_JSON,
+    "babel.config.json": DEEP_JSON,
+    "jsconfig.json": DEEP_JSON,
+  };
+  for (const [name, text] of Object.entries(CONFIG_ROWS)) {
+    it(`a deep ${name} is screened: left out, reported, and the M5/M7/M9 walks and scorecard complete (324-R2-1)`, () => {
+      const root = target({ "app/api/tasks/[id]/route.ts": ROUTE, [name]: text, "package.json": "{\"name\":\"deep\"}\n" });
+      const { sources, unwalkable } = loadSourcesScreened(root);
+      expect(unwalkable.map((file) => file.path)).toEqual([name]);
+      expect(sources.map((file) => file.path)).not.toContain(name);
+      expect(sources.map((file) => file.path)).toContain("app/api/tasks/[id]/route.ts");
+      expect(() => detectPerfCodeFindings(sources, "next")).not.toThrow();
+      expect(() => detectAppRouterFindings(sources, "next")).not.toThrow();
+      expect(() => detectSlopFindings(sources)).not.toThrow();
+      const scorecard = buildHealthScorecard({ m1: { grade: "B", score: 80, gradedCount: 0, indicatorCount: 0 }, sources, kloc: 1, handrolledClasses: 0, handrolledTotal: 0, unwalkableSources: unwalkable });
+      for (const module of ["M5", "M7", "M9"]) expect(scorecard.dimensions.find((d) => d.module === module)?.scope, module).toContain(name);
     });
-    const findings = JSON.parse(readFileSync(out, "utf8")) as { id: string; location: string; evidence: string }[];
-    expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-STATIC-00")).toMatchObject({ location: "src/lib/concat.ts", evidence: expect.stringContaining("M7, M8 and M9") });
-  });
+  }
+
+  for (const [deep, text] of [["src/lib/concat.ts", MULTI_LINE_SUM], ["next.config.js", CONFIG_ROWS["next.config.js"]!]] as const) {
+    it(`detect-static runs its detector set over such a target and writes the disclosure row (${deep})`, async () => {
+      const root = target({ "app/api/tasks/[id]/route.ts": ROUTE, [deep]: text, "package.json": "{\"name\":\"deep\"}\n" });
+      const out = join(root, "..", `${root.split("/").pop()}-static.json`);
+      roots.push(out);
+      await promisify(execFile)(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src", "cli", "static-detect.ts"), root, "--out", out], {
+        cwd: REPO_ROOT,
+        timeout: 30_000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      const findings = JSON.parse(readFileSync(out, "utf8")) as { id: string; location: string; evidence: string }[];
+      expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-STATIC-00")).toMatchObject({ location: deep, evidence: expect.stringContaining("M7, M8 and M9") });
+    });
+  }
 });
 
 describe("the stack-overflow backstop at the per-detector boundary (324-R1-1, step 4)", () => {
