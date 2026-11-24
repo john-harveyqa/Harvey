@@ -206,6 +206,35 @@ describe("the source loader screens its population (324-R1-1, path B)", () => {
       expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-STATIC-00")).toMatchObject({ location: deep, evidence: expect.stringContaining("M7, M8 and M9") });
     });
   }
+
+  // GitLab !324 324-R3-1: the polyglot inventory (loadSourceInventory) is case-insensitive and reaches files the
+  // JS/TS loader does not. Its screen leaves a deep one out, and detect-static now names it in the same row:
+  // (a) an upper-case extension, which the inventory alone reads, so without the row the M5 unused-CSS check
+  // reports `.hero` unused with nothing saying the file referencing it was not read; (b) a `.mjsx` test file,
+  // which the M8 vacuous-assertion check parses from the inventory and would overflow on unscreened.
+  const sumOf = (terms: number): string => Array.from({ length: terms }, () => "  1").join(" +\n");
+  const INVENTORY_ROWS: Array<[string, Record<string, string>]> = [
+    ["src/Hero.TSX", {
+      "src/styles/app.css": ".hero { color: red; }\n.used { color: blue; }\n",
+      "src/main.tsx": "export const Main = () => <div className=\"used\" />;\n",
+      "src/Hero.TSX": `export const Hero = () => <div className="hero">{String(${sumOf(3000)})}</div>;\n`,
+    }],
+    ["src/a.test.mjsx", { "src/a.test.mjsx": `import { expect, it } from "vitest";\nit("adds", () => { expect(${sumOf(8000)}).toBe(8000); });\n` }],
+  ];
+  for (const [deep, files] of INVENTORY_ROWS) {
+    it(`detect-static names a deep ${deep} that only the polyglot inventory reads (324-R3-1)`, async () => {
+      const root = target({ ...files, "package.json": "{\"name\":\"deep\"}\n" });
+      const out = join(root, "..", `${root.split("/").pop()}-static.json`);
+      roots.push(out);
+      await promisify(execFile)(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src", "cli", "static-detect.ts"), root, "--out", out], {
+        cwd: REPO_ROOT,
+        timeout: 30_000,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      const findings = JSON.parse(readFileSync(out, "utf8")) as { id: string; location: string; evidence: string }[];
+      expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-STATIC-00")?.evidence).toContain(deep);
+    });
+  }
 });
 
 describe("the stack-overflow backstop at the per-detector boundary (324-R1-1, step 4)", () => {

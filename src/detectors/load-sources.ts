@@ -208,9 +208,19 @@ export function inWalkOrder<T extends { path: string }>(files: readonly T[]): T[
   return keyed.map(({ file }) => file);
 }
 
-/** Exact source-language population for consumers that make polyglot coverage claims. */
-export function loadSourceInventory(root: string, scope?: SourceInventoryScope): SourceInput[] {
-  return loadTree(root, (entry) => IDENTIFIED_SOURCE_FILE.test(entry), scope).sources;
+/**
+ * Exact source-language population for consumers that make polyglot coverage claims, with the files it
+ * left out as too deeply nested (GitLab !324 324-R3-1). Its case-insensitive population reaches files
+ * loadSources does not (Hero.TSX, a.test.mjsx), so a caller that discloses reports both lists
+ * (unwalkableUnion).
+ */
+export function loadSourceInventory(root: string, scope?: SourceInventoryScope): ScreenedSources {
+  return loadTree(root, (entry) => IDENTIFIED_SOURCE_FILE.test(entry), scope);
+}
+
+/** The left-out files of several screened loads, one entry per path. */
+export function unwalkableUnion(...lists: readonly (readonly UnwalkableSource[])[]): UnwalkableSource[] {
+  return [...new Map(lists.flat().map((file) => [file.path, file] as const)).values()];
 }
 
 /** loadSources plus the files it left out as too deeply nested, for callers that disclose them. */

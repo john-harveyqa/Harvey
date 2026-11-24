@@ -27,7 +27,7 @@ import { scanAssetWeight } from "../detectors/asset-weight.js";
 import { parseBundleAnalyzerStats, parseBundleStats, parseViteBundleStats } from "../detectors/bundle-stats.js";
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { detectHookDepFindings } from "../detectors/hook-deps.js";
-import { CONFIG_FILE, isTestSourcePath, loadMarkupFiles, loadSourceInventory, loadSourcesScreened, loadStyleSheets, loadUnreadClassBearingPaths, NON_PRODUCT } from "../detectors/load-sources.js";
+import { CONFIG_FILE, isTestSourcePath, loadMarkupFiles, loadSourceInventory, loadSourcesScreened, loadStyleSheets, loadUnreadClassBearingPaths, NON_PRODUCT, unwalkableUnion } from "../detectors/load-sources.js";
 import { detectUnwalkableSourceFindings } from "../scan/walk-depth.js";
 import { PATH_SCOPE_CLASS_GROUPS, pathScopeNotAssessedRows } from "../scan/path-scope.js";
 import { detectM1ExceptionFlowFindings, detectM5ExceptionFlowFindings } from "../detectors/m5-exception-flow.js";
@@ -76,7 +76,7 @@ try {
   // GitLab !324 324-R1-1: a file too deeply nested for the tree walks is left out of the population and
   // named in its own coverage row below, so no M5-M9 detector here counts it as examined.
   const { sources: allSources, unwalkable } = loadSourcesScreened(scanDir, sourceScope);
-  const identifiedSources = loadSourceInventory(scanDir, sourceScope);
+  const { sources: identifiedSources, unwalkable: inventoryUnwalkable } = loadSourceInventory(scanDir, sourceScope);
   const productSourceInventory = identifiedSources.filter((file) => !isTestSourcePath(file.path));
   // #1184: the M5 unused-CSS pass reads a third surface — stylesheets, plus markup/SFC files as
   // reference text — that no other static detector loads. Same scratch inventory, same scope.
@@ -161,7 +161,7 @@ try {
     ...detectTestIntentFindings(allSources), // M8 free tier (#372) — needs the test files too
     ...detectVitestIntentFindings(allSources), // M8 vitest-specific (#629) — runner-gated
     ...detectM8VacuousAssertionFindings(identifiedSources),
-    ...detectUnwalkableSourceFindings(unwalkable, "MECH-DEEP-NESTING-STATIC-00"),
+    ...detectUnwalkableSourceFindings(unwalkableUnion(unwalkable, inventoryUnwalkable), "MECH-DEEP-NESTING-STATIC-00"),
     // This entry point invokes the src/detectors owners above, but not the scan-only M1 owners.
     ...pathScopeNotAssessedRows(allSources, { framework, identifiedSourceFiles: identifiedSources, styleSheetFiles: styleSheets },
       PATH_SCOPE_CLASS_GROUPS.filter((group) => group.ownerFile.startsWith("src/detectors/")).flatMap((group) => group.classes)),
