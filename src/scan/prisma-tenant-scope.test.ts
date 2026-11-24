@@ -13,6 +13,32 @@ export async function deleteTask(id: string) {
 
 const file = (text: string, path = "src/db/task-repo.ts") => [{ path, text }];
 
+// GitLab #1845: tRPC procedures whose middleware checks membership, in Langfuse's shape
+// (web/src/server/api/trpc.ts @ 0ca8994: a `.find` over the session's projects, then a throw).
+const MEMBER_TRPC = `import { initTRPC, TRPCError } from "@trpc/server";
+const t = initTRPC.context<any>().create();
+export const publicProcedure = t.procedure;
+const enforceProjectMember = t.middleware(async (opts) => {
+  const { ctx, next } = opts;
+  if (!ctx.session || !ctx.session.user) throw new TRPCError({ code: "UNAUTHORIZED" });
+  const parsed = schema.safeParse(await opts.getRawInput());
+  const projectId = parsed.data.projectId;
+  const sessionProject = ctx.session.user.organizations.flatMap((org) => org.projects).find((project) => project.id === projectId);
+  if (!sessionProject) {
+    if (ctx.session.user.admin === true) return next({ ctx });
+    throw new TRPCError({ code: "UNAUTHORIZED" });
+  }
+  return next({ ctx });
+});
+async function enforceOrgMember({ ctx, input, next }) {
+  const membership = await ctx.prisma.organizationMembership.findFirst({ where: { orgId: input.orgId, userId: ctx.session.user.id } });
+  if (!membership) throw new TRPCError({ code: "FORBIDDEN" });
+  return next();
+}
+export const protectedProjectProcedure = t.procedure.use(enforceProjectMember);
+export const protectedOrganizationProcedure = publicProcedure.use(t.middleware(enforceOrgMember));
+`;
+
 describe("prisma-tenant-scope (#760 — Prisma query filtered by primary key alone, no tenant scope)", () => {
   it("flags the unscoped delete at review tier, naming the model and verb", () => {
     const findings = detectPrismaTenantScopeFindings(file(positive));
@@ -165,9 +191,15 @@ describe("prisma-tenant-scope (#760 — Prisma query filtered by primary key alo
     // proven to be the caller's. A request-supplied own key is the canonical cross-tenant IDOR.
     it("clears the tenant row selected by its own key only when the key is session-derived or gated by its procedure", () => {
       const gated = (procedure: string, call: string) => `export const r = ${procedure}.input(schema).query(async ({ ctx, input }) => ${call});`;
+      // GitLab #1845: a procedure clears by its definition's membership middleware, not by its name.
+      const withTrpc = (text: string) => [...file(`import { protectedProjectProcedure, protectedOrganizationProcedure } from "../server/trpc";\n${text}`), { path: "src/server/trpc.ts", text: MEMBER_TRPC }];
       for (const text of [
         gated("protectedProjectProcedure", "ctx.prisma.project.findUnique({ where: { id: input.projectId } })"),
         gated("protectedOrganizationProcedure", "ctx.prisma.organization.update({ where: { id: input.orgId }, data: {} })"),
+      ]) {
+        expect(detectPrismaTenantScopeFindings(withTrpc(text)), text).toHaveLength(0);
+      }
+      for (const text of [
         "export const f = (ctx) => ctx.prisma.organization.delete({ where: { id: ctx.session.orgId } });",
         "export async function f() { const session = await getServerSession(authOptions); return prisma.organization.findFirst({ where: { id: session.user.organizationId } }); }",
       ]) {
@@ -377,32 +409,85 @@ ${names.flatMap((x) => names.filter((y) => y !== x).map((y) => `  ${x} = ${y};`)
   });
 });
 
-// GitLab #1845: a procedure named like a membership gate clears its tenant-row read by that name.
-// The refusal: a procedure that is a bare alias of one with no middleware reports. Everything this
-// check does not follow keeps main's answer.
-describe("prisma-tenant-scope — a bare alias of an unprotected procedure (GitLab #1845)", () => {
+// GitLab #1845: a procedure named like a membership gate used to clear its tenant-row read by that
+// name. A bare alias of one with no middleware reports (saying so); a chain whose middleware checks
+// membership of the key clears; everything else reports with "membership check not verified".
+describe("prisma-tenant-scope — a procedure named like a membership gate (GitLab #1845)", () => {
   const TRPC = `import { initTRPC } from "@trpc/server";\nconst t = initTRPC.context<any>().create();\nexport const publicProcedure = t.procedure;\n`;
   const router = (imports: string, local = "") => `${imports}\n${local}\nexport const r = protectedProjectProcedure.input(schema).mutation(({ input }) => prisma.project.delete({ where: { id: input.projectId } }));\n`;
-  const scan = (files: Record<string, string>) => detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text }))).length;
+  const run = (files: Record<string, string>) => detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text })));
+  const scan = (files: Record<string, string>) => run(files).length;
+  const BARE = "is an alias of one with no middleware";
+  const UNVERIFIED = "Cleared by procedure name only; membership check not verified";
+  const bare = (files: Record<string, string>) => run(files).filter((f) => f.evidence.includes(BARE)).length;
+  const unverified = (files: Record<string, string>) => run(files).filter((f) => f.evidence.includes(UNVERIFIED)).length;
 
-  it("reports the verifier's probe: a same-file alias of publicProcedure", () => {
-    expect(scan({ "src/server/trpc.ts": TRPC, "src/server/routers/docs.ts": router(`import { publicProcedure } from "../trpc";`, "const protectedProjectProcedure = publicProcedure;") })).toBe(1);
+  it("reports the verifier's probe: a same-file alias of publicProcedure, saying it has no middleware", () => {
+    const files = { "src/server/trpc.ts": TRPC, "src/server/routers/docs.ts": router(`import { publicProcedure } from "../trpc";`, "const protectedProjectProcedure = publicProcedure;") };
+    expect(scan(files)).toBe(1);
+    expect(bare(files)).toBe(1);
+    expect(run(files)[0]?.evidence).toContain("The `input.projectId` key is cleared by the name of the tRPC procedure `protectedProjectProcedure` only");
   });
 
-  it("keeps the clearing for real middleware, an ambient declaration, a package import and an alias cycle", () => {
+  it("reports, with the reason, a middleware not shown to check membership, an ambient declaration, a package import and an alias cycle", () => {
     const withUse = `${TRPC}export const protectedProjectProcedure = t.procedure.use(isMember);\n`;
-    expect(scan({ "src/server/trpc.ts": withUse, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) })).toBe(0);
-    expect(scan({ "src/server/routers/docs.ts": router("", "declare const protectedProjectProcedure: any;") })).toBe(0);
-    expect(scan({ "src/other/trpc.ts": `${TRPC}export const protectedProjectProcedure = publicProcedure;\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "@acme/trpc";`) })).toBe(0);
-    expect(scan({ "src/server/trpc.ts": `${TRPC}export const a = b;\nexport const b = a;\nexport const protectedProjectProcedure = a;\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) })).toBe(0);
+    const cases: Record<string, Record<string, string>> = {
+      "a middleware the check does not read": { "src/server/trpc.ts": withUse, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) },
+      "an ambient declaration": { "src/server/routers/docs.ts": router("", "declare const protectedProjectProcedure: any;") },
+      "a package import": { "src/other/trpc.ts": `${TRPC}export const protectedProjectProcedure = publicProcedure;\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "@acme/trpc";`) },
+      "an alias cycle": { "src/server/trpc.ts": `${TRPC}export const a = b;\nexport const b = a;\nexport const protectedProjectProcedure = a;\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) },
+      "a name nothing declares": { "src/server/routers/docs.ts": router("") },
+      "a parameter": { "src/server/routers/docs.ts": `export const make = (protectedProjectProcedure) => protectedProjectProcedure.input(schema).mutation(({ input }) => prisma.project.delete({ where: { id: input.projectId } }));\n` },
+    };
+    for (const [name, files] of Object.entries(cases)) {
+      expect(scan(files), name).toBe(1);
+      expect(unverified(files), name).toBe(1);
+    }
+    expect(run(cases["an ambient declaration"]!)[0]?.evidence).toContain("the tRPC procedure `protectedProjectProcedure` is named like a project membership gate, but this check did not find in its definition or at this call a middleware that compares `projectId` with the signed-in caller's session");
+  });
+
+  // Criterion 2 of GitLab #1845: the locally aliased probe (above), and the same name over middleware
+  // that only reads a session, checks another key, or denies without throwing.
+  it("reports a middleware that checks only a session, another key, or does not throw; clears one that checks this key", () => {
+    const procedureWith = (mw: string, chain = "t.procedure.use(mw)") => ({ "src/server/trpc.ts": `${TRPC}const mw = t.middleware(${mw});\nexport const protectedProjectProcedure = ${chain};\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) });
+    const notMembership: Record<string, string> = {
+      "session presence only": `async ({ ctx, next }) => { if (!ctx.session) throw new Error("no"); return next(); }`,
+      "another key": `async ({ ctx, input, next }) => { if (!ctx.session.user.orgs.includes(input.orgId)) throw new Error("no"); return next(); }`,
+      "a comparison that returns instead of throwing": `async ({ ctx, input, next }) => { if (!ctx.session.user.projects.includes(input.projectId)) return next(); return next(); }`,
+      "the key compared with request data, not the caller": `async ({ ctx, input, next }) => { if (input.projectId !== ctx.headers.projectId) throw new Error("no"); return next(); }`,
+      "a throw inside a nested callback only": `async ({ ctx, input, next }) => { if (ctx.session.user.projects.includes(input.projectId)) { setTimeout(() => { throw new Error("x"); }); } return next(); }`,
+    };
+    for (const [name, mw] of Object.entries(notMembership)) expect(unverified(procedureWith(mw)), name).toBe(1);
+    const membership: Record<string, string> = {
+      "an includes over the session's projects": `async ({ ctx, input, next }) => { if (!ctx.session.user.projects.includes(input.projectId)) throw new Error("no"); return next(); }`,
+      "a membership query keyed by both, through opts.ctx": `async (opts) => { const m = await db.member.findFirst({ where: { projectId: opts.input.projectId, userId: opts.ctx.session.user.id } }); if (!m) throw new Error("no"); return opts.next(); }`,
+      "a destructured session": `async ({ ctx, input, next }) => { const { session } = ctx; const ok = session.projects.some((p) => p.id === input.projectId); if (!ok) { throw new Error("no"); } return next(); }`,
+    };
+    for (const [name, mw] of Object.entries(membership)) expect(scan(procedureWith(mw)), name).toBe(0);
+    const member = membership["an includes over the session's projects"]!;
+    expect(scan(procedureWith(member, "publicProcedure.use(mw).use(other)")), "a chain on an alias, second use unread").toBe(0);
+    expect(scan(procedureWith(member, "publicProcedure.use(other)")), "the membership middleware not on the chain").toBe(1);
+    const inline = { "src/server/trpc.ts": `${TRPC}export const protectedProjectProcedure = publicProcedure.use(async ({ ctx, input, next }) => { if (!ctx.session.user.projects.includes(input.projectId)) throw new Error("no"); return next(); });\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) };
+    expect(scan(inline), "an inline middleware").toBe(0);
+    const callSite = { "src/server/trpc.ts": `${TRPC}export const protectedProjectProcedure = publicProcedure;\nexport const isMember = t.middleware(${member});\n`, "src/server/routers/docs.ts": `import { protectedProjectProcedure, isMember } from "../trpc";\nexport const r = protectedProjectProcedure.use(isMember).input(schema).mutation(({ input }) => prisma.project.delete({ where: { id: input.projectId } }));\n` };
+    expect(scan(callSite), "a membership middleware at the call site").toBe(0);
+    expect(scan({ ...callSite, "src/server/trpc.ts": `${TRPC}export const protectedProjectProcedure = publicProcedure;\nexport const isMember = t.middleware(${notMembership["session presence only"]});\n` }), "a session-only middleware at the call site").toBe(1);
+  });
+
+  it("clears Langfuse's shape, and the organization procedure through a function declaration", () => {
+    const routerFile = (procedure: string, call: string) => `import { ${procedure} } from "../trpc";\nexport const r = ${procedure}.input(schema).mutation(({ ctx, input }) => ${call});\n`;
+    expect(scan({ "src/server/trpc.ts": MEMBER_TRPC, "src/server/routers/p.ts": routerFile("protectedProjectProcedure", "ctx.prisma.project.delete({ where: { id: input.projectId } })") })).toBe(0);
+    expect(scan({ "src/server/trpc.ts": MEMBER_TRPC, "src/server/routers/o.ts": routerFile("protectedOrganizationProcedure", "ctx.prisma.organization.delete({ where: { id: input.orgId } })") })).toBe(0);
+    // The project middleware does not check an organization key.
+    expect(scan({ "src/server/trpc.ts": MEMBER_TRPC.replace("protectedOrganizationProcedure = publicProcedure.use(t.middleware(enforceOrgMember))", "protectedOrganizationProcedure = t.procedure.use(enforceProjectMember)"), "src/server/routers/o.ts": routerFile("protectedOrganizationProcedure", "ctx.prisma.organization.delete({ where: { id: input.orgId } })") })).toBe(1);
   });
 
   // 257-S1-2: a visited set and a hop bound; no exception escapes the detector.
   it("ends on a cross-file re-export cycle and on a deep alias chain without throwing", () => {
     const cyclic = { "src/server/a.ts": `export { protectedProjectProcedure } from "./b";\n`, "src/server/b.ts": `export { protectedProjectProcedure } from "./a";\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../a";`) };
-    expect(scan(cyclic)).toBe(0);
+    expect(unverified(cyclic)).toBe(1);
     const deep = `${TRPC}export const a0 = publicProcedure;\n${Array.from({ length: 1000 }, (_, i) => `export const a${i + 1} = a${i};`).join("\n")}\nexport const protectedProjectProcedure = a1000;\n`;
-    expect(scan({ "src/server/trpc.ts": deep, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) })).toBe(0);
+    expect(unverified({ "src/server/trpc.ts": deep, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) })).toBe(1);
   });
 
   // 274-S1-1: one resolution walks each (module, name, hops) re-export key once. MEASURED at the fix:
@@ -412,7 +497,7 @@ describe("prisma-tenant-scope — a bare alias of an unprotected procedure (GitL
   it("walks mutual and duplicated `export *` lines in polynomial steps", () => {
     const steps = (files: Record<string, string>) => {
       const counters = { steps: 0, parses: {} as Record<string, number> };
-      expect(detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text })), { counters })).toHaveLength(0);
+      expect(detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text })), { counters })).toHaveLength(1);
       return counters.steps;
     };
     for (const k of [3, 5, 7]) {
@@ -434,7 +519,7 @@ describe("prisma-tenant-scope — a bare alias of an unprotected procedure (GitL
     const routers = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`src/server/routers/r${i}.ts`, router(`import { protectedProjectProcedure } from "../b0";`)]));
     const counters = { steps: 0, parses: {} as Record<string, number> };
     const files = { "src/server/trpc.ts": TRPC, ...barrels, ...routers };
-    expect(detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text })), { counters })).toHaveLength(0);
+    expect(detectPrismaTenantScopeFindings(Object.entries(files).map(([path, text]) => ({ path, text })), { counters })).toHaveLength(100);
     expect(counters.steps).toBeLessThanOrEqual(100_000);
   });
 
@@ -458,7 +543,7 @@ describe("prisma-tenant-scope — a bare alias of an unprotected procedure (GitL
       "src/server/routers/c-near.ts": router(`import { protectedProjectProcedure } from "../c0";`),
       "src/server/routers/d-far.ts": router(`import { protectedProjectProcedure as p0 } from "../c0";`, "const p1 = p0;\nconst protectedProjectProcedure = p1;"),
     };
-    const reported = (names: string[]) => new Set(detectPrismaTenantScopeFindings([...Object.entries(shared), ...names.map((n) => [n, routers[n]!] as const)].map(([path, text]) => ({ path, text }))).map((f) => f.location.split(":")[0]));
+    const reported = (names: string[]) => new Set(detectPrismaTenantScopeFindings([...Object.entries(shared), ...names.map((n) => [n, routers[n]!] as const)].map(([path, text]) => ({ path, text }))).filter((f) => f.evidence.includes(BARE)).map((f) => f.location.split(":")[0]));
     const alone = Object.keys(routers).filter((n) => reported([n]).has(n));
     expect(alone).toEqual(["src/server/routers/a-bare.ts", "src/server/routers/c-near.ts"]);
     for (const order of [Object.keys(routers), Object.keys(routers).reverse()]) expect([...reported(order)].sort()).toEqual(alone);
@@ -479,8 +564,9 @@ describe("prisma-tenant-scope — a bare alias of an unprotected procedure (GitL
       "src/server/t2.ts": `export { publicProcedure as protectedProjectProcedure } from "./trpc";\n`,
       "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../m0";`),
     });
-    expect(scan(files(`export * from "./a";\nexport * from "./b";\nexport * from "./t2";\n`))).toBe(0);
-    expect(scan(files(`export * from "./a";\nexport * from "./t2";\n`))).toBe(1);
+    expect(bare(files(`export * from "./a";\nexport * from "./b";\nexport * from "./t2";\n`))).toBe(0);
+    expect(unverified(files(`export * from "./a";\nexport * from "./b";\nexport * from "./t2";\n`))).toBe(1);
+    expect(bare(files(`export * from "./a";\nexport * from "./t2";\n`))).toBe(1);
   });
 
   // 257-S2-2 / 257-S1-3: every file is parsed at most once per run, through the shared parse cache,
