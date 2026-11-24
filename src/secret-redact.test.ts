@@ -713,6 +713,37 @@ describe("redactSecrets: URL userinfo (GitLab #1853)", () => {
     expect(redactSecrets(text)).toBe(expected);
   });
 
+  // GitLab #2112, operator ruling 2026-11-23: the password is hidden; the host stays readable unless the text reads the
+  // same as a password holding an @, in which case the host stays hidden. Measured on main cedbaf2a3 before any edit:
+  // main already does this, so these rows pin it and no production line changed.
+  it.each([
+    ["a password, then a path, then a query @: the host is readable", "https://u:Pw9xq7zz@host.example/path?ref=a@b.com", "https://[REDACTED]@host.example/path?[REDACTED]"],
+    ["a password, then a port and a path, then a query @: the host is readable", "https://u:Pw9xq7zz@host.example:8443/x?ref=a@b.com", "https://[REDACTED]@host.example:8443/x?[REDACTED]"],
+    ["a password, then a query with no @: the host is readable", "https://u:Pw9xq7zz@host.example?ref=a", "https://[REDACTED]@host.example?[REDACTED]"],
+    ["a password with no @, ? or #: the host is readable", "postgres://app:Pw9xq7zz@db.local:5432/app", "postgres://[REDACTED]@db.local:5432/app"],
+    ["no password, a query @ after a plain host: the host is readable", "https://example.com/p?ref=user@example.com", "https://example.com/p?[REDACTED]"],
+    // The ambiguous shape: `Zq9@my.secret.ab?ref=a` can be the password, so neither it nor the name before the @ prints.
+    ["a password holding @, a dotted name and ?: the host stays hidden", "redis://u:Zq9@my.secret.ab?ref=a@b.com@host.example", "redis://[REDACTED]@host.example"],
+    ["a password, then a localhost query @: the host stays hidden", "https://u:Pw9xq7zz@localhost?ref=a@b.com", "https://[REDACTED]@b.com"],
+    ["a password, then an IPv4 query @: the host stays hidden", "https://u:Pw9xq7zz@10.0.0.5?ref=a@b.com", "https://[REDACTED]@b.com"],
+    // Criterion 2: a password holding ?, # and @ in each order.
+    ["a password holding ? then #", "redis://u:Zq9pw?x#y@host.example/db", "redis://[REDACTED]@host.example/db"],
+    ["a password holding # then ?", "redis://u:Zq9pw#y?z@host.example/db", "redis://[REDACTED]@host.example/db"],
+    ["a password holding an @", "redis://u:Zq9p@w@host.example/db", "redis://[REDACTED]@host.example/db"],
+  ])("GitLab #2112: %s", (_label, text, expected) => {
+    expect(redactSecrets(text)).toBe(expected);
+  });
+
+  it.each([
+    ["https://u:Pw9xq7zz@host.example?ref=a@b.com", ["Pw9xq7zz", "ref=a"]],
+    ["redis://u:Zq9@my.secret.ab?ref=a@b.com@host.example", ["Zq9", "my.secret", "ref=a"]],
+    ["redis://u:Zq9pw?x#y@host.example/db", ["Zq9pw", "x#y"]],
+    ["redis://u:Zq9p@w@host.example/db", ["Zq9p", "w@"]],
+  ])("GitLab #2112: no password text prints for %s", (text, pieces) => {
+    const out = redactSecrets(text);
+    for (const piece of pieces) expect(out).not.toContain(piece);
+  });
+
   // Main read a long run of scheme characters again from every later letter: 3.5 s for 80,000 letters on main
   // f89ca6ef1. Across 2,000 to 80,000 characters the time may grow at most as the 1.5th power of the input.
   const fill = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
