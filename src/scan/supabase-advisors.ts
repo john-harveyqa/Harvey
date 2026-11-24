@@ -39,7 +39,9 @@ export interface AdvisorsResponse {
   // GitLab #1610 — who owns the fix for `failure`. "operator-environment" is a missing client
   // binary (ENOENT): the audit operator's machine, not the client's database, so the client
   // deliverable must not tell the client to retry. Absent = a run that reached or lost the target.
-  failureCause?: "operator-environment";
+  // GitLab #1997: "session-unconfirmed" is the psql child refusing before any lint query ran, because
+  // its own session was not read-only or not the server, database and role the scan verified.
+  failureCause?: "operator-environment" | "session-unconfirmed";
 }
 
 // Severity for the lints the issue calls out by name, curated from the product's blast-radius

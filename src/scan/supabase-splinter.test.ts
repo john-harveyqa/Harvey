@@ -16,6 +16,8 @@ vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
 // also proves the parser's noise-filtering, not just its happy-path row parsing.
 const FIXTURE_PATH = fileURLToPath(new URL("./fixtures/splinter-out.txt", import.meta.url));
 const FIXTURE_RAW = readFileSync(FIXTURE_PATH, "utf8");
+// What the scan's own session read back, as openReadOnlySession hands it to the child (GitLab #1997).
+const SESSION = { serverStarted: "2026-11-23T20:58:25.658000", database: "postgres", role: "supabase_read_only_user" };
 
 describe("parseSplinterPipeText", () => {
   it("discards psql's WARNING/SET/DO command-tag noise and parses only the 10-column data rows", () => {
@@ -161,13 +163,13 @@ describe("runSplinter argv (#1297)", () => {
   ])("uses password transport at the shipping exec binding (#1778): %s", (input, clean, password) => {
     vi.stubEnv("PGPASSWORD", "dummy-inherited-pg");
     vi.mocked(execFileSync).mockClear().mockReturnValue("");
-    expect(runSplinter(input).failure).toBeUndefined();
+    expect(runSplinter(input, SESSION).failure).toBeUndefined();
     const [file, argv, options] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
     expect(file).toBe("psql");
     expect(argv[0]).toBe(clean);
     expect(options.env.PGPASSWORD).toBe(password);
     expect(argv[argv.indexOf("-v") + 1]).toBe("ON_ERROR_STOP=1");
-    expect(argv[argv.indexOf("-f") + 1]).toMatch(/splinter\.sql$/);
+    expect(argv[argv.lastIndexOf("-f") + 1]).toMatch(/splinter\.sql$/);
     expect(process.env.PGPASSWORD).toBe("dummy-inherited-pg");
   });
 
@@ -186,14 +188,14 @@ describe("runSplinter argv (#1297)", () => {
     "host=db\\\u2020password=dummy-canary",
   ])("refuses malformed or still-exposed overridden credentials before exec (#1778): %s", (input) => {
     vi.mocked(execFileSync).mockClear();
-    expect(() => runSplinter(input)).toThrow(SecretInArgvError);
-    expect(() => runSplinter(input)).not.toThrow(/dummy-canary/);
+    expect(() => runSplinter(input, SESSION)).toThrow(SecretInArgvError);
+    expect(() => runSplinter(input, SESSION)).not.toThrow(/dummy-canary/);
     expect(execFileSync).not.toHaveBeenCalled();
   });
 
   it("keeps the client's database password out of argv and hands it to libpq via PGPASSWORD", () => {
     vi.mocked(execFileSync).mockReturnValue("");
-    runSplinter("postgresql://postgres:not-a-real-db-password@db.abcxyz.supabase.co:5432/postgres");
+    runSplinter("postgresql://postgres:not-a-real-db-password@db.abcxyz.supabase.co:5432/postgres", SESSION);
 
     const [file, argv, opts] = vi.mocked(execFileSync).mock.calls.at(-1) as [string, string[], { env: NodeJS.ProcessEnv }];
     expect(file).toBe("psql");
@@ -208,7 +210,7 @@ describe("runSplinter argv (#1297)", () => {
   it.each([["with a password", "postgresql://postgres:not-a-real-db-password@db/postgres"], ["without one", "postgresql://postgres@db/postgres"]])("passes -X and drops PSQLRC from the child's environment, %s", (_label, input) => {
     vi.stubEnv("PSQLRC", "/operator/home/.psqlrc");
     vi.mocked(execFileSync).mockClear().mockReturnValue("");
-    runSplinter(input);
+    runSplinter(input, SESSION);
     const [, argv, opts] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
     expect(argv).toContain("-X");
     expect(opts.env).not.toHaveProperty("PSQLRC");
@@ -220,7 +222,7 @@ describe("runSplinter argv (#1297)", () => {
   // being unparseable on every real local scan.
   it("asks psql for the unit separator, not the pipe", () => {
     vi.mocked(execFileSync).mockReturnValue("");
-    runSplinter("postgresql://postgres@localhost:54322/postgres");
+    runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
 
     const [, argv] = vi.mocked(execFileSync).mock.calls.at(-1) as [string, string[]];
     expect(argv[argv.indexOf("-F") + 1]).toBe("\u001f");
@@ -231,21 +233,42 @@ describe("runSplinter argv (#1297)", () => {
   // same failure exits 0.
   it("sets ON_ERROR_STOP=1 so a query error in splinter.sql cannot exit 0", () => {
     vi.mocked(execFileSync).mockReturnValue("");
-    runSplinter("postgresql://postgres@localhost:54322/postgres");
+    runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
 
     const [, argv] = vi.mocked(execFileSync).mock.calls.at(-1) as [string, string[]];
     expect(argv[argv.indexOf("-v") + 1]).toBe("ON_ERROR_STOP=1");
+  });
+
+  // GitLab #1997: the child confirms its own session before splinter.sql, in the same psql process. The
+  // check itself runs on a real server in supabase-local-read-only.pg.test.ts; this pins that it is
+  // sent, first, with the scan's verified session as its expectation.
+  it("runs the session check from stdin before splinter.sql, expecting the session the scan verified", () => {
+    vi.mocked(execFileSync).mockClear().mockReturnValue("");
+    runSplinter("postgresql://postgres:not-a-real-db-password@localhost:54322/postgres", SESSION);
+
+    const [, argv, opts] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], { input?: string }];
+    const files = argv.flatMap((arg, i) => (arg === "-f" ? [argv[i + 1]] : []));
+    expect(files).toHaveLength(2);
+    expect(files[0]).toBe("-");
+    expect(files[1]).toMatch(/splinter\.sql$/);
+    const vars = argv.flatMap((arg, i) => (arg === "-v" ? [argv[i + 1]] : []));
+    expect(vars).toEqual(expect.arrayContaining([`harvey_server_started=${SESSION.serverStarted}`, `harvey_database=${SESSION.database}`, `harvey_role=${SESSION.role}`]));
+    for (const arg of argv) expect(arg).not.toContain("not-a-real-db-password");
+    expect(opts.input).toContain("current_setting('transaction_read_only') <> 'on'");
+    expect(opts.input).toContain("pg_postmaster_start_time()");
+    expect(opts.input).toContain("raise exception 'HARVEY-SPLINTER-SESSION-UNCONFIRMED");
   });
 });
 
 // #1755 — the #1664/#1752 classification (execSemgrep/runOsvScanner) applied to psql: a run that
 // did not complete must never be parsed as the advisor set, however plausible its caught stdout
 // looks. Each thrown shape mirrors what execFileSync actually raises for that failure mode.
-function execError(over: { status?: number | null; signal?: string | null; stdout?: string; code?: string }): Error {
-  const err = new Error("Command failed: psql") as Error & { status: number | null; signal: string | null; stdout: string | undefined; code?: string };
+function execError(over: { status?: number | null; signal?: string | null; stdout?: string; stderr?: string; code?: string }): Error {
+  const err = new Error("Command failed: psql") as Error & { status: number | null; signal: string | null; stdout: string | undefined; stderr: string | undefined; code?: string };
   err.status = over.status ?? null;
   err.signal = over.signal ?? null;
   err.stdout = over.stdout;
+  err.stderr = over.stderr;
   if (over.code) err.code = over.code;
   return err;
 }
@@ -255,7 +278,7 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     vi.mocked(execFileSync).mockImplementationOnce(() => {
       throw execError({ status: 3, stdout: "SET\nDO\n" });
     });
-    const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
     expect(response.failure).toBeDefined();
     expect(response.failure).toContain("exited with code 3");
     expect(response.lints).toEqual([]);
@@ -265,7 +288,7 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     vi.mocked(execFileSync).mockImplementationOnce(() => {
       throw execError({ signal: "SIGTERM" });
     });
-    const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
     expect(response.failure).toContain("killed by signal SIGTERM");
     expect(response.failureCause).toBeUndefined();
     expect(response.lints).toEqual([]);
@@ -275,7 +298,7 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     vi.mocked(execFileSync).mockImplementationOnce(() => {
       throw execError({ code: "ENOENT" });
     });
-    const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
     expect(response.failure).toBe("psql not found on PATH");
     expect(response.failureCause).toBe("operator-environment");
   });
@@ -284,14 +307,38 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     vi.mocked(execFileSync).mockImplementationOnce(() => {
       throw execError({ code: "EACCES" });
     });
-    const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
     expect(response.failure).toBe("psql found on PATH but not executable");
     expect(response.failureCause).toBe("operator-environment");
   });
 
+  // GitLab #1997: the session check's refusal is its own cause, carrying what the child's session read.
+  it("a session check refusal (exit 3 naming the check) is a session-unconfirmed failure with the check's reason", () => {
+    vi.mocked(execFileSync).mockImplementationOnce(() => {
+      throw execError({
+        status: 3,
+        stdout: "BEGIN\nSET\n",
+        stderr: "psql:<stdin>:6: ERROR:  HARVEY-SPLINTER-SESSION-UNCONFIRMED: the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)\nCONTEXT:  PL/pgSQL function inline_code_block line 22 at RAISE\n",
+      });
+    });
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    expect(response.failureCause).toBe("session-unconfirmed");
+    expect(response.failure).toBe("the Advisor pass refused to run because its own psql session did not match the read-only session the scan verified: the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)");
+    expect(response.lints).toEqual([]);
+  });
+
+  it("an exit 3 from splinter.sql itself keeps the generic cause", () => {
+    vi.mocked(execFileSync).mockImplementationOnce(() => {
+      throw execError({ status: 3, stderr: "psql:/x/splinter.sql:12: ERROR:  relation \"pg_foo\" does not exist\n" });
+    });
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    expect(response.failureCause).toBeUndefined();
+    expect(response.failure).toContain("exited with code 3");
+  });
+
   it("a completed run (exit 0) still parses and reports no failure", () => {
     vi.mocked(execFileSync).mockReturnValueOnce(FIXTURE_RAW);
-    const response = runSplinter("postgresql://postgres@localhost:54322/postgres");
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
     expect(response.failure).toBeUndefined();
     expect(response.lints.length).toBeGreaterThan(0);
   });

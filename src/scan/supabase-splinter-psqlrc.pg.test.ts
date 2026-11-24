@@ -14,7 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { splitPgPassword } from "../secret-argv.js";
-import { runSplinter } from "./supabase-splinter.js";
+import { readOnlyLocalConnection } from "./supabase.js";
+import { runSplinter, SERVER_STARTED_SQL, type SplinterSession } from "./supabase-splinter.js";
 
 const { seen } = vi.hoisted(() => ({ seen: { stdout: "" } }));
 vi.mock("node:child_process", async (importOriginal) => {
@@ -35,7 +36,10 @@ const MARKER = "HARVEY_PSQLRC_MARKER_1991";
 describe.runIf(url !== undefined && url !== "")("the Advisor pass ignores the operator's psql startup files on a real server (GitLab #1991)", () => {
   // Created in beforeAll, not while the suite is collected: vitest collects a skipped runIf suite but runs none of
   // its hooks, so files made at collection would be left behind on every run without a database (312-R1-3).
-  let scratch = "", emptyHome = "", rcHome = "", homeShell = "", envShell = "", psqlrc = "";
+  let scratch = "", emptyHome = "", rcHome = "", homeShell = "", envShell = "", psqlrc = "", connection = "";
+  // GitLab #1997: the child confirms its session is the read-only one the scan verified, so it is handed
+  // the scan's read-only string and that session's server, database and role, read here the same way.
+  let session: SplinterSession;
   const startupFile = (shellMarker: string): string => `\\pset format wrapped\nselect '${MARKER}' as marker;\n\\! touch ${shellMarker}\n`;
   beforeAll(() => {
     scratch = mkdtempSync(join(tmpdir(), "harvey-psqlrc-1991-"));
@@ -48,13 +52,20 @@ describe.runIf(url !== undefined && url !== "")("the Advisor pass ignores the op
     writeFileSync(join(rcHome, ".psqlrc"), startupFile(homeShell));
     psqlrc = join(scratch, "psqlrc");
     writeFileSync(psqlrc, startupFile(envShell));
+    connection = readOnlyLocalConnection(url!);
+    const { conninfo, password } = splitPgPassword(connection);
+    const [serverStarted, database, role] = execFileSync("psql", [conninfo, "-X", "-tA", "-F", "\t", "-c", `select ${SERVER_STARTED_SQL}, current_database(), current_user`], {
+      encoding: "utf8",
+      env: { ...process.env, ...(password !== undefined ? { PGPASSWORD: password } : {}) },
+    }).trim().split("\t");
+    session = { serverStarted: serverStarted!, database: database!, role: role! };
   });
 
   const advisorPass = (env: { HOME: string; PSQLRC?: string }) => {
     vi.stubEnv("HOME", env.HOME);
     vi.stubEnv("PSQLRC", env.PSQLRC);
     seen.stdout = "";
-    const result = runSplinter(url!);
+    const result = runSplinter(connection, session);
     return { result, stdout: seen.stdout };
   };
 

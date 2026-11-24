@@ -3,7 +3,8 @@
 // responses use, so src/scan/supabase-advisors.ts#parseAdvisorFindings can turn either source
 // into Findings with one shared severity/precision mapping.
 //
-// Invocation: `psql <connectionString> -t -A -F <sep> -f splinter.sql`. `-t` (tuples only) drops
+// Invocation: `psql <connectionString> -t -A -F <sep> -f - -f splinter.sql`, the first file being a
+// session check read from stdin (GitLab #1997, see runSplinter). `-t` (tuples only) drops
 // column headers/row-count footers; `-A -F <sep>` gives one delimited row per lint, matching
 // the query's 10-column output (name, title, level, facing, categories, description, detail,
 // remediation, metadata, cache_key). psql still echoes non-SELECT command tags (SET, DO) and can
@@ -167,29 +168,87 @@ export function psqlPreflightWarning(pathEnv: string | undefined = process.env.P
 // file ever changes shape. `psql`'s own documented meaning: 0 = success, 1 = fatal error of its
 // own (bad option, failed to connect), 2 = connection to the server went bad mid-session, 3 = a script
 // error under ON_ERROR_STOP. None of 1/2/3, nor a signal, is treated as complete.
-export function runSplinter(connectionString: string): AdvisorsResponse {
+//
+// GitLab #1997 — the scan's postgres.js session reads back that it is read-only (src/scan/supabase.ts
+// openReadOnlySession), but this child is a second client, and libpq does not resolve the same string
+// the same way. MEASURED 2026-11-23 (psql 18.4, postgres.js 3.4.9, two PostgreSQL 17 servers): with
+// PGHOSTADDR or PGSERVICE in the environment, or a `#` before the userinfo's `@`, postgres.js read
+// back a read-only session on one server while psql opened its session on the other; a login event
+// trigger there turned the read-only setting off, and a CREATE TABLE from that psql session succeeded.
+// So the child confirms its own session first, in the same psql process: read-only, on the server,
+// database and role the scan verified. A mismatch raises before splinter.sql is read, and ON_ERROR_STOP
+// turns it into exit 3, classified below. The search_path is pinned for the check so a function or
+// operator in the target's schemas cannot answer for pg_catalog's.
+export interface SplinterSession {
+  serverStarted: string; // SERVER_STARTED_SQL as the scan's own session read it
+  database: string;
+  role: string;
+}
+
+// When the server process started, as UTC text: it tells two servers apart and reads the same in both
+// clients whatever their TimeZone or DateStyle. Shared with the scan's read-back so the two cannot drift.
+export const SERVER_STARTED_SQL = `pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
+const SESSION_UNCONFIRMED = "HARVEY-SPLINTER-SESSION-UNCONFIRMED";
+const SESSION_GUARD_SQL = `begin;
+set local search_path = pg_catalog;
+set local harvey.expected_server_started = :'harvey_server_started';
+set local harvey.expected_database = :'harvey_database';
+set local harvey.expected_role = :'harvey_role';
+do $harvey_guard$
+declare
+  problems text[] := '{}';
+  started text := ${SERVER_STARTED_SQL};
+begin
+  if current_setting('default_transaction_read_only') <> 'on' or current_setting('transaction_read_only') <> 'on' then
+    problems := problems || format('the session is not read-only (default_transaction_read_only is %s, transaction_read_only is %s)', current_setting('default_transaction_read_only'), current_setting('transaction_read_only'));
+  end if;
+  if started <> current_setting('harvey.expected_server_started') then
+    problems := problems || format('it reached a different server (one started at %s UTC; the server the scan verified started at %s UTC)', started, current_setting('harvey.expected_server_started'));
+  end if;
+  if current_database() <> current_setting('harvey.expected_database') then
+    problems := problems || format('it opened database %s, not %s', current_database(), current_setting('harvey.expected_database'));
+  end if;
+  if current_user <> current_setting('harvey.expected_role') then
+    problems := problems || format('it signed in as %s, not %s', current_user, current_setting('harvey.expected_role'));
+  end if;
+  if cardinality(problems) > 0 then
+    raise exception '${SESSION_UNCONFIRMED}: %', array_to_string(problems, '; ');
+  end if;
+end
+$harvey_guard$;
+commit;
+`;
+
+export function runSplinter(connectionString: string, session: SplinterSession): AdvisorsResponse {
   // #1297 — the connection string is the CLIENT's, so its password is a real credential of the
   // database being audited. libpq reads it from PGPASSWORD, keeping it out of the world-readable argv.
   const { conninfo, password, extractedPasswords = [] } = splitPgPassword(connectionString);
   // GitLab #1991: -X skips the operator's ~/.psqlrc and the system psqlrc, which would otherwise run
   // inside the session opened to the client's database (a `\pset` reshapes the output parsed below,
   // a statement or `\!` runs). PSQLRC is dropped too, so no inherited setting names a startup file.
-  const argv = [conninfo, "-X", "-v", "ON_ERROR_STOP=1", "-t", "-A", "-F", FIELD_SEP, "-f", SPLINTER_SQL_PATH];
+  // GitLab #1997: `-f -` runs SESSION_GUARD_SQL from stdin first, in the same session as splinter.sql.
+  const expected = ["-v", `harvey_server_started=${session.serverStarted}`, "-v", `harvey_database=${session.database}`, "-v", `harvey_role=${session.role}`];
+  const argv = [conninfo, "-X", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
   assertNoSecretInArgv("runSplinter", argv, extractedPasswords);
   const env = { ...process.env };
   delete env.PSQLRC;
   try {
     const out = execFileSync("psql", argv, {
       encoding: "utf8",
+      input: SESSION_GUARD_SQL,
       env: password !== undefined ? { ...env, PGPASSWORD: password } : env,
       maxBuffer: 1024 * 1024 * 64,
     });
     return parseSplinterOutput(out);
   } catch (err) {
-    const e = err as { code?: string; status?: number | null; signal?: string | null };
+    const e = err as { code?: string; status?: number | null; signal?: string | null; stderr?: unknown };
     if (e.code === "ENOENT") return { lints: [], failure: "psql not found on PATH", failureCause: "operator-environment" };
     // A psql that is on PATH but not executable is the same operator-machine class (GitLab #1610).
     if (e.code === "EACCES") return { lints: [], failure: "psql found on PATH but not executable", failureCause: "operator-environment" };
+    const unconfirmed = e.status === 3 && typeof e.stderr === "string" ? new RegExp(`${SESSION_UNCONFIRMED}: ([^\\n]*)`).exec(e.stderr)?.[1] : undefined;
+    if (unconfirmed !== undefined) {
+      return { lints: [], failure: `the Advisor pass refused to run because its own psql session did not match the read-only session the scan verified: ${unconfirmed}`, failureCause: "session-unconfirmed" };
+    }
     const how = e.signal ? `killed by signal ${e.signal}` : `exited with code ${e.status ?? "unknown"}`;
     // Never parse the caught stdout as the advisor set — under ON_ERROR_STOP a non-zero exit means
     // the lint query did not run to completion, and #1755's own measurement shows a fully-failed
