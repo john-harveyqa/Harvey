@@ -1,0 +1,3 @@
+Site backup guide
+
+How to restore the site from a nightly backup. It is a handbook page, not a backup.

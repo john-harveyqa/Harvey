@@ -939,16 +939,48 @@ export function checkMissingCsp(dir: string): Finding[] {
 // world-readable — a config/secret leak a Semgrep AST rule can't express (it's a filesystem-presence
 // fact, not a code pattern). Fires `high`: the file is unambiguously sensitive AND unambiguously
 // web-served. Benign assets (favicon, fonts, images, robots.txt, manifests) don't match.
+// A file with one of these extensions is a credential or database file whatever its name.
+const SECRET_FILE_EXTENSIONS = ["sql", "pem", "key", "bak", "sqlite", "sqlite3", "db", "p12", "pfx", "keystore", "kdbx"];
+// The archive, export, encryption and configuration extensions a backup, dump or database file carries.
+// With SECRET_FILE_EXTENSIONS it is the one list of dump extensions: an extension in either, before a
+// document or media one (`backup-2026.pgdump.txt`, `database-prod.env.txt`), keeps the name a dump. GitLab
+// #2159: the list GitLab #1767 kept beside the exemption was a second, narrower copy, so a hyphenated name
+// with an inner `pgdump`, `gpg`, `env` or `php` extension went silent.
+const DUMP_EXTENSIONS = [
+  "dump", "dmp", "pgdump", "psql", "mongo", "archive", "hprof", "jpa",
+  "tar", "tgz", "gz", "gzip", "bz2", "xz", "zst", "lz4", "zip", "7z", "rar", "wpress", "gpg", "enc",
+  "sqlitedb", "bson", "rdb", "mdb", "accdb", "dat", "bin", "parquet", "xlsx",
+  "csv", "tsv", "ndjson", "json", "jsonl", "yml", "yaml", "xml", "env", "php", "ini", "conf",
+];
+const DOCUMENT_OR_MEDIA_EXTENSIONS = ["txt", "md", "markdown", "pdf", "html", "htm", "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "css", "doc", "docx", "rtf"];
+const DUMP_EXTENSION_SET = new Set([...SECRET_FILE_EXTENSIONS, ...DUMP_EXTENSIONS]);
+const DOCUMENT_OR_MEDIA_SET = new Set(DOCUMENT_OR_MEDIA_EXTENSIONS);
+
+// GitLab #2159: the stem is a token anywhere in the name, bounded by the start, the end, `-`, `_`, `.` or a
+// digit, plural included (`backup_2026.tar.gz`, `site-backup.tar.gz`, `db_backup.zip`, `backups.zip`).
+// The earlier `^stem\b` form needed the stem first and a regex word boundary after it, and `_` and digits
+// are word characters, so a timestamped or prefixed archive drew no finding.
+const BACKUP_STEM_TOKEN = /(?:^|[-_.\d])(?:backups?|dumps?|databases?|db[-_]?dumps?)(?=$|[-_.\d])/i;
+const BARE_BACKUP_STEM = /^(?:backup|dump|database|db[-_]?dump)$/i;
+
+// A backup/dump/database name fires with ANY extension, as it did before GitLab #1767 (`database.json`,
+// `backup.wpress` and `backup.sql.gpg` are dumps), and an unknown extension fails closed (reported). It stays
+// silent only when the part before the first `.` is more than the bare singular stem (`backup-policy.pdf`,
+// `database-notes.md`, `dump-truck.png`, `backups.html`, `site-backup-guide.txt`) AND the final extension is
+// a document or media type AND no extension before it is a dump extension (`backup-2026-11-22.sql.txt` and
+// `backup-2026.tar.gz.txt` are dumps). A bare stem (`backup.html`) fires whatever its extension.
+function isBackupOrDumpName(base: string): boolean {
+  if (!BACKUP_STEM_TOKEN.test(base)) return false;
+  const [stem = "", ...extensions] = base.toLowerCase().split(".");
+  const last = extensions.at(-1);
+  if (BARE_BACKUP_STEM.test(stem) || last === undefined || !DOCUMENT_OR_MEDIA_SET.has(last)) return true;
+  return extensions.slice(0, -1).some((extension) => DUMP_EXTENSION_SET.has(extension));
+}
+
 const PUBLIC_SENSITIVE = [
   /^\.env(\.|$)/i, // .env, .env.local, .env.production, ...
-  /\.(sql|pem|key|bak|sqlite|sqlite3|db|p12|pfx|keystore|kdbx)$/i,
-  // A backup/dump/database name fires with ANY extension, as it did before GitLab #1767 (`database.json`,
-  // `backup.wpress` and `backup.sql.gpg` are dumps). It stays silent only when the stem is followed by `-`
-  // and the final extension is a document or media type: `-` is a word boundary, so the earlier `\b`-only
-  // form reported `backup-policy.pdf`, `database-notes.md` and `dump-truck.png`. Any other extension, and an
-  // unknown one, fails closed (reported). A dump extension before the document one (`backup-2026-11-22.sql.txt`,
-  // `backup-2026.tar.gz.txt`) is still a dump and fires.
-  /^(?:backup|dump|database|db[-_]?dump)\b(?![-_](?!.*\.(?:sql|bak|dump|dmp|tar|t?gz|bz2|xz|zst|zip|7z|rar|sqlite3?|db|bson|rdb|csv|tsv|ndjson|jsonl?|ya?ml|xml|mdb|accdb|dat|bin)\.).*\.(?:txt|md|markdown|pdf|html?|png|jpe?g|gif|webp|svg|ico|css|docx?|rtf)$)/i,
+  new RegExp(`\\.(?:${SECRET_FILE_EXTENSIONS.join("|")})$`, "i"),
+  { test: isBackupOrDumpName },
   /^id_(rsa|ed25519|ecdsa|dsa)$/i,
   /\.(env|secrets?)\.(json|ya?ml)$/i,
 ];
