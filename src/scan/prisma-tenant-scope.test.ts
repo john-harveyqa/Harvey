@@ -474,6 +474,25 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
     expect(scan({ ...callSite, "src/server/trpc.ts": `${TRPC}export const protectedProjectProcedure = publicProcedure;\nexport const isMember = t.middleware(${notMembership["session presence only"]});\n` }), "a session-only middleware at the call site").toBe(1);
   });
 
+  // Fix round 2 (327-R1-1, 327-S1-2): a key counts only when it is read from the procedure's input,
+  // and only when the throw sits on the non-member side of the read.
+  it("reports a key the request did not send, a deny-list, and a read that throws for members (fix round 2)", () => {
+    const procedureWith = (mw: string) => ({ "src/server/trpc.ts": `${TRPC}const mw = t.middleware(${mw});\nexport const protectedProjectProcedure = t.procedure.use(mw);\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) });
+    const rows: Record<string, string> = {
+      "a key read off the session": `async ({ ctx, next }) => { if (ctx.session.user.projectId == null) throw new Error("x"); return next(); }`,
+      "a typeof check of the session's key": `async ({ ctx, next }) => { if (typeof ctx.session.user.projectId !== "string") throw new Error("x"); return next(); }`,
+      "the auth context's own key": `async ({ ctx, next }) => { if (ctx.auth.projectId === null) throw new Error("x"); return next(); }`,
+      "a key destructured from the auth context": `async ({ ctx, next }) => { const { projectId } = ctx.auth; if (projectId === undefined) throw new Error("x"); return next(); }`,
+      "the caller's active project, not the request's": `async ({ ctx, next }) => { const projectId = ctx.session.activeProjectId; if (!ctx.session.user.projects.some((p) => p.id === projectId)) throw new Error("x"); return next(); }`,
+      "a deny-list that throws on a match": `async ({ ctx, input, next }) => { if (ctx.session.user.blockedProjectIds.includes(input.projectId)) throw new Error("x"); return next(); }`,
+      "a membership read that throws for members": `async ({ ctx, input, next }) => { if (ctx.session.user.projects.some((p) => p.id === input.projectId)) throw new Error("x"); return next(); }`,
+    };
+    for (const [name, mw] of Object.entries(rows)) expect.soft(unverified(procedureWith(mw)), name).toBe(1);
+    // The organization form of the auth-context key (Clerk's active organization), on the org procedure.
+    const orgOnAuth = { "src/server/trpc.ts": `${TRPC}const mw = t.middleware(async ({ ctx, next }) => { if (ctx.auth.orgId === null) throw new Error("x"); return next(); });\nexport const protectedOrganizationProcedure = t.procedure.use(mw);\n`, "src/server/routers/o.ts": `import { protectedOrganizationProcedure } from "../trpc";\nexport const r = protectedOrganizationProcedure.input(schema).query(({ input }) => prisma.organization.findUnique({ where: { id: input.orgId } }));\n` };
+    expect.soft(unverified(orgOnAuth), "the organization procedure over ctx.auth.orgId").toBe(1);
+  });
+
   it("clears Langfuse's shape, and the organization procedure through a function declaration", () => {
     const routerFile = (procedure: string, call: string) => `import { ${procedure} } from "../trpc";\nexport const r = ${procedure}.input(schema).mutation(({ ctx, input }) => ${call});\n`;
     expect(scan({ "src/server/trpc.ts": MEMBER_TRPC, "src/server/routers/p.ts": routerFile("protectedProjectProcedure", "ctx.prisma.project.delete({ where: { id: input.projectId } })") })).toBe(0);

@@ -992,7 +992,18 @@ function insideNestedFunction(n: ts.Node, fn: ts.Node): boolean {
   return false;
 }
 
-// The `*Id` / `*_id` names a middleware function checks against the signed-in caller before it throws.
+// The request-input keys a middleware function checks against the signed-in caller before it throws
+// (GitLab #1845 fix round 2, 327-R1-1, 327-S1-2). A key counts only when
+// (a) it is READ FROM THE PROCEDURE'S INPUT: `input.<k>`, `opts.input.<k>`, a destructured `{ <k> }`
+//     of the input, or a member of a value parsed from it (`schema.safeParse(await opts.getRawInput())`
+//     then `parsed.data.<k>`, Langfuse's shape), followed through the function's own bindings; a
+//     key-like name on the caller's own session (`ctx.session.user.projectId`, `ctx.auth.orgId`, an
+//     active-project local) is not the request's key and never counts; and
+// (b) the then-branch throws on the NON-MEMBER side: from the membership read (a call, or an
+//     equality, that reads both the caller and the key) up to the `if` condition the negations are
+//     odd (`!x`, `!==`/`!=`, a comparison with `null`/`undefined`/`false` each flip once). A deny-list
+//     (`if (blocked.includes(input.projectId)) throw`) or a read that throws for members checks no
+//     membership.
 function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
   const body = fn.body;
   if (!body) return [];
@@ -1027,31 +1038,101 @@ function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
     const b = inits.get(n.text);
     return b != null && b.prop !== undefined && IDENTITY_MEMBER.test(b.prop) && isCtx(b.init);
   };
-  // Every node reachable from `n`, following identifiers to their bindings (bounded).
-  const reach = (n: ts.Node, each: (x: ts.Node) => void, depth = 0, seen = new Set<string>()): void => {
-    const visit = (x: ts.Node): void => {
-      each(x);
-      if (ts.isIdentifier(x) && depth < 4 && !seen.has(x.text) && !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x)) {
+  // The procedure's request input, or a value parsed from it.
+  const isInput = (e0: ts.Expression, depth = 0): boolean => {
+    const e = unwrap(e0);
+    if (depth > 6) return false;
+    if (ts.isPropertyAccessExpression(e)) return e.name.text === "input" || e.name.text === "rawInput" || isInput(e.expression, depth + 1);
+    if (ts.isCallExpression(e)) {
+      const name = ts.isPropertyAccessExpression(e.expression) ? e.expression.name.text : ts.isIdentifier(e.expression) ? e.expression.text : "";
+      if (name === "getRawInput") return true;
+      return /^(?:parse|safeParse|parseAsync|safeParseAsync)$/.test(name) && e.arguments.some((a) => isInput(a, depth + 1));
+    }
+    if (!ts.isIdentifier(e)) return false;
+    const b = inits.get(e.text);
+    if (b === undefined) return e.text === "input" || e.text === "rawInput";
+    if (b === null) return false;
+    if (b.prop !== undefined && (b.prop === "input" || b.prop === "rawInput") && isParam(b.init)) return true;
+    return isInput(b.init, depth + 1);
+  };
+  // `const { input } = opts`: the destructured object is a parameter of the function, not a binding.
+  const isParam = (e0: ts.Expression): boolean => {
+    const e = unwrap(e0);
+    return ts.isIdentifier(e) && inits.get(e.text) === undefined;
+  };
+  // The input key `e` reads, or undefined.
+  const inputKey = (e0: ts.Expression, depth = 0): string | undefined => {
+    const e = unwrap(e0);
+    if (depth > 6) return undefined;
+    if (ts.isPropertyAccessExpression(e)) return isInput(e.expression) ? e.name.text : undefined;
+    if (!ts.isIdentifier(e)) return undefined;
+    const b = inits.get(e.text);
+    if (!b) return undefined;
+    if (b.prop !== undefined) return isInput(b.init) ? b.prop : undefined;
+    return inputKey(b.init, depth + 1);
+  };
+  // What a membership read reads: the caller, and the input keys.
+  const reads = (c: ts.Node): { identity: boolean; keys: string[] } => {
+    let identity = false;
+    const found: string[] = [];
+    const seen = new Set<string>();
+    const visit = (x: ts.Node, depth: number): void => {
+      if (isIdentity(x)) identity = true;
+      const nameSlot = ts.isPropertyAccessExpression(x.parent) && x.parent.name === x;
+      if ((ts.isPropertyAccessExpression(x) || ts.isIdentifier(x)) && !nameSlot) {
+        const k = inputKey(x as ts.Expression);
+        if (k !== undefined) found.push(k);
+      }
+      if (ts.isIdentifier(x) && !nameSlot && depth < 4 && !seen.has(x.text)) {
         const b = inits.get(x.text);
         if (b) {
           seen.add(x.text);
-          reach(b.init, each, depth + 1, seen);
+          visit(b.init, depth + 1);
         }
       }
-      ts.forEachChild(x, visit);
+      ts.forEachChild(x, (y) => visit(y, depth));
     };
-    visit(n);
+    visit(c, 0);
+    return { identity, keys: found };
+  };
+  const NULLISH = (e0: ts.Expression): boolean => {
+    const e = unwrap(e0);
+    return e.kind === ts.SyntaxKind.NullKeyword || e.kind === ts.SyntaxKind.FalseKeyword || (ts.isIdentifier(e) && e.text === "undefined");
   };
   const keys = new Set<string>();
-  const checkNode = (c: ts.Node): void => {
-    if (!(ts.isCallExpression(c) || (ts.isBinaryExpression(c) && EQUALITY_OPS.has(c.operatorToken.kind)))) return;
-    let identity = false;
-    const named: string[] = [];
-    reach(c, (x) => {
-      if (isIdentity(x)) identity = true;
-      if (ts.isIdentifier(x) && /(?:[a-z]Id|_id)$/.test(x.text)) named.push(x.text);
-    });
-    if (identity) for (const k of named) keys.add(k);
+  // Walk an `if` condition, counting negations (`neg` true: odd), to each membership read.
+  const scan = (e0: ts.Expression, neg: boolean, depth: number, seen: Set<string>): void => {
+    if (depth > 6) return;
+    const e = unwrap(e0);
+    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) return scan(e.operand, !neg, depth + 1, seen);
+    if (ts.isBinaryExpression(e)) {
+      const op = e.operatorToken.kind;
+      if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) {
+        scan(e.left, neg, depth + 1, seen);
+        scan(e.right, neg, depth + 1, seen);
+        return;
+      }
+      if (!EQUALITY_OPS.has(op)) return;
+      const negating = op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken;
+      // `x == null`, `x === undefined`, `x === false`: true when the read came back empty.
+      if (NULLISH(e.right) || NULLISH(e.left)) return scan(NULLISH(e.right) ? e.left : e.right, negating ? neg : !neg, depth + 1, seen);
+      const r = reads(e);
+      if (r.identity && (negating ? !neg : neg)) for (const k of r.keys) keys.add(k);
+      return;
+    }
+    if (ts.isPropertyAccessExpression(e)) return scan(e.expression, neg, depth + 1, seen);
+    if (ts.isIdentifier(e)) {
+      const b = inits.get(e.text);
+      if (b && !seen.has(e.text)) {
+        seen.add(e.text);
+        scan(b.init, neg, depth + 1, seen);
+      }
+      return;
+    }
+    if (ts.isCallExpression(e)) {
+      const r = reads(e);
+      if (r.identity && neg) for (const k of r.keys) keys.add(k);
+    }
   };
   const visitIfs = (n: ts.Node): void => {
     if (ts.isIfStatement(n) && !insideNestedFunction(n, fn)) {
@@ -1062,7 +1143,7 @@ function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
         else ts.forEachChild(x, findThrow);
       };
       findThrow(n.thenStatement);
-      if (throws) reach(n.expression, checkNode);
+      if (throws) scan(n.expression, false, 0, new Set());
     }
     ts.forEachChild(n, visitIfs);
   };
