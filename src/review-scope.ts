@@ -17,6 +17,7 @@ type SecurityMatch = { path: string; reason: string };
 const GUARD_PATHS: ReadonlyMap<string, string> = new Map([
   ["tools/harvey-tsx", "the guarded launcher: environment and NODE_OPTIONS refusal, core dumps off"],
   [".pnpmfile.mjs", "the pnpm-side launch guard (GitLab #1459, #1572)"],
+  ["src/symlinked-modules-guard.ts", "the pnpm-side launch guard's refusal of a node_modules symlinked into another checkout (GitLab #1815, #2143)"],
   ["src/cli/sync-stdio.ts", "every exiting CLI's first import: unsafe NODE_DEBUG/NODE_OPTIONS/execArgv refusal"],
   ["src/launch-diagnostics.ts", "the unsafe Node option and diagnostic rules sync-stdio and the launchers apply"],
   ["src/secret-redact.ts", "the redaction rules every client-facing excerpt passes through"],

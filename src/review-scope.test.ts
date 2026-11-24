@@ -630,6 +630,17 @@ describe("operator sign-off (GitLab #1929, option 2)", () => {
     expect(result.reviews).toContain("operator");
   });
 
+  // GitLab #2143: .pnpmfile.mjs imports this file and calls it before pnpm does anything, so a change to
+  // it alone is a launch-guard change, through the CLI as well as the function.
+  it("rates a change to src/symlinked-modules-guard.ts alone High, with the security review and the operator's sign-off", () => {
+    const path = "src/symlinked-modules-guard.ts";
+    const want = { tier: "high", reviews: ["defect", "security", "acceptance", "operator"], operatorSignoff: "required", operatorSignoffReasons: [{ path, reason: `a launch or redaction guard: ${securityGuardPaths().get(path)}` }] };
+    expect(tierOf(diffOf(path, "-  return null;", "+  return undefined;"))).toMatchObject(want);
+    const run = cli(diffOf(path, "-  return null;", "+  return undefined;"));
+    expect(run.status, run.stderr).toBe(0);
+    expect(JSON.parse(run.stdout)).toMatchObject(want);
+  });
+
   it.each([
     ["a spawn-policy change", rewritten],
     ["a spawn-policy input", rewritten + diffOf(CALL_SITE, "+const total = a + b;")],
@@ -714,7 +725,7 @@ describe("the review gate and history, through the CLI (GitLab #1921)", () => {
   };
   // What the tier rule reads: CLAUDE.md, the spawn policy, the guards and the renderer.
   git("init", "-q", "-b", "main");
-  for (const path of ["CLAUDE.md", "src/secret-spawn-policy.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)]) put(path, read(path));
+  for (const path of ["CLAUDE.md", "src/secret-spawn-policy.json", "src/cli/sync-stdio.ts", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)]) put(path, read(path));
   git("add", ".");
   git("commit", "-qm", "base");
   const base = git("rev-parse", "HEAD");
@@ -947,7 +958,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
     return r.stdout.trim();
   };
-  const data = ["CLAUDE.md", "src/secret-spawn-policy.json", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "package.json", ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)];
+  const data = ["CLAUDE.md", "src/secret-spawn-policy.json", "src/launch-diagnostics.ts", "src/secret-redact.ts", "src/secret-argv.ts", "src/symlinked-modules-guard.ts", "package.json", ...readNamesSafe(join(ROOT, "report-template")).filter((n) => n.endsWith(".mjs")).map((n) => `report-template/${n}`)];
   const populate = (repo: string): void => {
     for (const path of new Set([...closure, ...data])) {
       mkdirSync(dirname(join(repo, path)), { recursive: true });

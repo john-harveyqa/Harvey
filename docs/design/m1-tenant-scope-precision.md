@@ -95,7 +95,7 @@ not address it. Re-measured here. Every number below was produced by a run in th
 Same three MIT clones, same pins, fetched with `src/scan/corpus-clone.ts`'s `cloneAtPin` and
 verified at HEAD. Tool: `pnpm quick-scan --dir <clone> --findings-out <f> --json`. Findings bucketed
 by class prefix (`SEC-PG-IDOR-*`, `AUTH-bola-body-owner-*`, `AUTH-job-tenant-scope-*`) and by path
-against the same `NON_SHIPPING_PATH`/`NON_SHIPPING_FILE` matchers `prisma-tenant-scope.ts` exports.
+against the same `NON_SHIPPING_PATH`/`NON_SHIPPING_FILE` matchers, then exported by `prisma-tenant-scope.ts` (now private to `src/scan/shipping-path.ts`; since GitLab #2013 the query detectors filter through its `leftOutOfQueryScan`).
 
 ## Result — and the population, which is the more important half
 
