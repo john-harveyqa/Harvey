@@ -930,13 +930,45 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node): boolean {
     const holder = enclosingChildOf(e, p);
     if (holder !== undefined) {
       const [i, j] = [p.statements.indexOf(statement), p.statements.indexOf(holder)];
-      if (i < j || (i === j && a.getEnd() <= e.getStart())) return true;
+      if (i < j || (i === j && a.getEnd() <= e.getStart() && purgeOnCheckedPath(a, e, holder))) return true;
     }
     // A try block whose failure does not fall through to what follows: carry on from the `try`.
     const t = p.parent;
     if (!(ts.isTryStatement(t) && t.tryBlock === p && (t.catchClause === undefined || t.catchClause.block.statements.some((s) => ts.isReturnStatement(s) || ts.isThrowStatement(s))))) return false;
   }
   return false;
+}
+
+// GitLab #1964 fix round 2 (327-R1-2, 327-S1-1): when the check `a` and the purge `e` share a
+// statement, the purge must also sit on a path that only runs once the check has run and let the
+// caller through. Walking up from `e` to that statement, a branch that does not itself contain `a`
+// does not qualify when it is a catch or finally clause, an else branch, a `?:` arm, the right side
+// of `&&`/`||`/`??`, a loop body, a switch case or a nested function (`.then(() => purge)` too). The
+// exception is the then-branch, the true arm or the `&&` right side whose condition is the check
+// call itself (`if (await getServerSession()) { purge }`), un-negated.
+function purgeOnCheckedPath(a: ts.Node, e: ts.Node, holder: ts.Node): boolean {
+  const contains = (outer: ts.Node, inner: ts.Node) => inner.pos >= outer.pos && inner.end <= outer.end;
+  const isCheck = (cond: ts.Expression) => {
+    let c: ts.Expression = cond;
+    while (ts.isParenthesizedExpression(c) || ts.isAwaitExpression(c)) c = c.expression;
+    return c === a;
+  };
+  let child: ts.Node = e;
+  for (let p = e.parent; p; child = p, p = p.parent) {
+    if (!contains(child, a)) {
+      if (ts.isFunctionLike(p) || ts.isCatchClause(p) || ts.isCaseClause(p) || ts.isDefaultClause(p)) return false;
+      if (ts.isTryStatement(p) && child === p.finallyBlock) return false;
+      if (ts.isIfStatement(p) && child !== p.expression && !(child === p.thenStatement && isCheck(p.expression))) return false;
+      if (ts.isConditionalExpression(p) && child !== p.condition && !(child === p.whenTrue && isCheck(p.condition))) return false;
+      if (ts.isBinaryExpression(p) && child === p.right) {
+        const op = p.operatorToken.kind;
+        if ((op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) || (op === ts.SyntaxKind.AmpersandAmpersandToken && !isCheck(p.left))) return false;
+      }
+      if ((ts.isForStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && child === p.statement) return false;
+    }
+    if (p === holder) break;
+  }
+  return true;
 }
 
 // The calls in `fn` whose callee AUTH_PATTERN names (`requireUser()`, `supabase.auth.getUser()`,

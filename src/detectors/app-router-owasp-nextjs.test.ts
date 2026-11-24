@@ -121,6 +121,38 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       };
       for (const [name, body] of Object.entries(safe)) expect(titled(action(body), PURGE), name).toEqual([]);
     });
+
+    // Fix round 2 (327-R1-2, 327-S1-1): the check and the purge in ONE statement. The purge's own
+    // path from that statement decides, not source order.
+    it("reports a purge in the same statement as the check but off its passing path (fix round 2)", () => {
+      const shapes: Record<string, string> = {
+        "a purge in finally": `export async function a(tag: string) {\n  try { await requireUser(); } finally { revalidateTag(tag); }\n}`,
+        "a purge in catch": `export async function b(tag: string) {\n  try { await requireUser(); } catch (e) { revalidateTag(tag); throw e; }\n}`,
+        "a purge in a catch that returns": `export async function c(tag: string) {\n  try { await requireUser(); } catch { revalidateTag(tag); return; }\n}`,
+        "a purge in the else of the check": `export async function d(tag: string) {\n  if (await getServerSession()) { load(); } else { revalidateTag(tag); }\n}`,
+        "a purge after ||": `export async function e(tag: string) {\n  (await getServerSession()) || revalidateTag(tag);\n}`,
+        "a purge after ??": `export async function f(tag: string) {\n  (await getServerSession()) ?? revalidateTag(tag);\n}`,
+        "a purge in the false arm": `export async function g(tag: string) {\n  (await getServerSession()) ? load() : revalidateTag(tag);\n}`,
+        "a purge under a negated check": `export async function h(tag: string) {\n  if (!(await getServerSession())) { revalidateTag(tag); }\n}`,
+        // Conservative, disclosed in MR !327: a callback is a nested function, not followed even when
+        // it runs only after the check resolves.
+        "a purge in a .then callback of the check": `export async function i(tag: string) {\n  await requireUser().then(() => revalidateTag(tag));\n}`,
+      };
+      for (const [name, body] of Object.entries(shapes)) {
+        const hits = titled(action(body), PURGE);
+        expect.soft(hits.length, name).toBe(1);
+        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+      }
+    });
+
+    it("stays silent when the purge runs only on the check's passing side in the same statement (fix round 2)", () => {
+      const safe: Record<string, string> = {
+        "the then-branch of the check": `export async function a(tag: string) {\n  if (await getServerSession()) { revalidateTag(tag); }\n}`,
+        "the right side of && after the check": `export async function b(tag: string) {\n  (await getServerSession()) && revalidateTag(tag);\n}`,
+        "the true arm of the check": `export async function c(tag: string) {\n  (await getServerSession()) ? revalidateTag(tag) : load();\n}`,
+      };
+      for (const [name, body] of Object.entries(safe)) expect.soft(titled(action(body), PURGE), name).toEqual([]);
+    });
   });
 });
 
