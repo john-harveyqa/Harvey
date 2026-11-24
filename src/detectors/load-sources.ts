@@ -146,7 +146,7 @@ export interface SourceInventoryScope {
 }
 
 /** A loaded population and the JS/TS files left out of it because their trees are too deep to walk. */
-export interface ScreenedSources {
+interface ScreenedSources {
   sources: SourceInput[];
   unwalkable: UnwalkableSource[];
 }
