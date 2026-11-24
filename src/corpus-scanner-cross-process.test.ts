@@ -503,7 +503,13 @@ export default () => {
           return rel === "" || ![".git", "node_modules", ".harvey-corpus-phase-cache"].some((excluded) => rel === excluded || rel.startsWith(`${excluded}/`));
         },
       });
-      symlinkSync(join(process.cwd(), "node_modules"), join(destination, "node_modules"), "dir");
+      // GitLab #2172: the root .pnpmfile.mjs refuses (exit 78) any checkout whose node_modules IS a symlink
+      // out of the checkout (#1815), and detect-static and mutation-detect-only run through pnpm. A real
+      // directory of per-entry links keeps the shared install without being one, so these checkouts reach
+      // pnpm as an ordinary checkout does.
+      const modules = join(destination, "node_modules");
+      mkdirSync(modules);
+      for (const entry of readNamesSafe(join(process.cwd(), "node_modules"))) symlinkSync(join(process.cwd(), "node_modules", entry), join(modules, entry));
     };
     copyCheckout(checkoutA);
     copyCheckout(checkoutB);
@@ -647,6 +653,16 @@ console.log("CORPUS_SCANNER_PROCESS=" + JSON.stringify({ statuses, findingCounts
     const dynamicClosure = await run(checkoutB, targetB, { HOME: alternateHome });
     expect(dynamicClosure.statuses).toEqual({ "detect-static": "hit", "quality-scan": "hit", "mutation-detect-only": "fresh" });
     expect(dynamicClosure.events).toContainEqual(expect.stringContaining("implementation closure is non-cacheable"));
+
+    // GitLab #2172: a checkout whose node_modules symlinks out (the shape every one of these checkouts had
+    // until #1815 refused it) must lose its detect-static cache loudly, naming the refusal, not silently.
+    writeFileSync(join(checkoutB, "src", "detectors", "app-router.ts"), `${readFileSync(join(checkoutB, "src", "detectors", "app-router.ts"), "utf8")}\n// symlinked node_modules control\n`);
+    rmSync(join(checkoutB, "node_modules"), { recursive: true });
+    symlinkSync(join(process.cwd(), "node_modules"), join(checkoutB, "node_modules"), "dir");
+    const symlinkedModules = await run(checkoutB, targetB, { HOME: alternateHome });
+    expect(symlinkedModules.statuses["detect-static"]).toBe("non-cacheable");
+    expect(symlinkedModules.findingCounts["detect-static"]).toBe(0);
+    expect(symlinkedModules.events).toContainEqual(expect.stringContaining("CACHE BYPASS detect-static: pnpm exited with code 78"));
   }, 60_000);
 
   it("keeps a Vite provider inside a brace-declared npm workspace fresh when its config reads unkeyed state", async () => {
