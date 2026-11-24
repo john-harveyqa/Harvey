@@ -1053,7 +1053,7 @@ describe("runSupabaseScan", () => {
     // GitLab #1997: the child refusing on its own session check is neither the operator's missing psql
     // nor a transient failure, so it carries its own cause class, provenance and falsifier to the client.
     it("a Splinter session check refusal reaches the rendered report with its cause class and falsifier, not the retry advice", async () => {
-      const failure = "the Advisor pass refused to run because its own psql session did not match the read-only session the scan verified: the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)";
+      const failure = "the Advisor pass refused to run because its own database session did not match the read-only session the scan verified: the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)";
       const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [], failure, failureCause: "session-unconfirmed" }) });
       const row = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")!;
       const doc = { meta: RENDER_META, findings } as FindingsDocument;

@@ -188,7 +188,7 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
       }
     });
 
-    // A role whose sessions cannot be made read-only: a login event trigger, as the target's own database
+    // A role whose sessions the server does not keep read-only: a login event trigger, as the target's own database
     // could carry, turns the setting off after the `options` startup parameter set it, for this role's
     // sessions from `liftFor` only. With `shadow`, the role's search_path also puts public ahead of
     // pg_catalog and public.current_setting answers 'on' to everything, as a target's schema could.

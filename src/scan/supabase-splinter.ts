@@ -178,7 +178,7 @@ export function psqlPreflightWarning(pathEnv: string | undefined = process.env.P
 // So the child confirms its own session first, in the same psql process: read-only, on the server,
 // database and role the scan verified. A mismatch raises before splinter.sql is read, and ON_ERROR_STOP
 // turns it into exit 3, classified below. The search_path is pinned for the check so a function or
-// operator in the target's schemas cannot answer for pg_catalog's.
+// operator in the target's schemas does not answer in place of pg_catalog's.
 export interface SplinterSession {
   serverStarted: string; // SERVER_STARTED_SQL as the scan's own session read it
   database: string;
@@ -186,7 +186,7 @@ export interface SplinterSession {
 }
 
 // When the server process started, as UTC text: it tells two servers apart and reads the same in both
-// clients whatever their TimeZone or DateStyle. Shared with the scan's read-back so the two cannot drift.
+// clients whatever their TimeZone or DateStyle. Shared with the scan's read-back so the two stay identical.
 export const SERVER_STARTED_SQL = `pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
 const SESSION_UNCONFIRMED = "HARVEY-SPLINTER-SESSION-UNCONFIRMED";
 const SESSION_GUARD_SQL = `begin;
@@ -247,7 +247,7 @@ export function runSplinter(connectionString: string, session: SplinterSession):
     if (e.code === "EACCES") return { lints: [], failure: "psql found on PATH but not executable", failureCause: "operator-environment" };
     const unconfirmed = e.status === 3 && typeof e.stderr === "string" ? new RegExp(`${SESSION_UNCONFIRMED}: ([^\\n]*)`).exec(e.stderr)?.[1] : undefined;
     if (unconfirmed !== undefined) {
-      return { lints: [], failure: `the Advisor pass refused to run because its own psql session did not match the read-only session the scan verified: ${unconfirmed}`, failureCause: "session-unconfirmed" };
+      return { lints: [], failure: `the Advisor pass refused to run because its own database session did not match the read-only session the scan verified: ${unconfirmed}`, failureCause: "session-unconfirmed" };
     }
     const how = e.signal ? `killed by signal ${e.signal}` : `exited with code ${e.status ?? "unknown"}`;
     // Never parse the caught stdout as the advisor set — under ON_ERROR_STOP a non-zero exit means

@@ -323,7 +323,7 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     });
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
     expect(response.failureCause).toBe("session-unconfirmed");
-    expect(response.failure).toBe("the Advisor pass refused to run because its own psql session did not match the read-only session the scan verified: the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)");
+    expect(response.failure).toBe("the Advisor pass refused to run because its own database session did not match the read-only session the scan verified: the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)");
     expect(response.lints).toEqual([]);
   });
 

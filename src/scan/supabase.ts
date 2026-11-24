@@ -729,8 +729,8 @@ function unparsedSplinterFinding(unparsedRows: number): Finding[] {
 // what it measured, what produces it and what shows it gone, in the evidence: an N/A row renders its
 // title and evidence only, never its fix.
 const SESSION_UNCONFIRMED_EVIDENCE =
-  " Cause class: the Advisor pass refused to run (MEASURED on this pass: the `psql` session it opened, checked before any lint query was sent, was not the read-only session on the server, database and role the rest of this scan verified, for the reason stated above). The Advisor lint query never ran. " +
-  "What produces this: a setting `psql` reads and the scan's own database driver does not (a `PGHOSTADDR` or `PGSERVICE` variable or a service file on the audit operator's machine), a connection string the two read differently, a connection pooler that drops the read-only setting, or a login hook on the database server that turns the read-only setting off. " +
+  " Cause class: the Advisor pass refused to run (MEASURED on this pass: the session it opened through the PostgreSQL command-line client, checked before any lint query was sent, was not the read-only session on the server, database and role the rest of this scan verified, for the reason stated above). The Advisor lint query never ran. " +
+  "What produces this: a setting that client reads and the scan's own database driver does not (a `PGHOSTADDR` or `PGSERVICE` variable or a service file on the audit operator's machine), a connection string the two read differently, a connection pooler that drops the read-only setting, or a login hook on the database server that turns the read-only setting off. " +
   "Falsifier: on a re-run the Advisor session confirms read-only on the same server, database and role, and this row is absent.";
 
 function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failureCause"]): Finding[] {
