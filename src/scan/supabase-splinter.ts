@@ -33,6 +33,7 @@
 // toolchain (src/scan/semgrep.ts, src/scan/secrets.ts, src/scan/mechanical.ts).
 
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { accessSync, constants } from "node:fs";
 import { statSafe } from "../fs-walk.js";
 import { delimiter, join } from "node:path";
@@ -177,8 +178,19 @@ export function psqlPreflightWarning(pathEnv: string | undefined = process.env.P
 // trigger there turned the read-only setting off, and a CREATE TABLE from that psql session succeeded.
 // So the child confirms its own session first, in the same psql process: read-only, on the server,
 // database and role the scan verified. A mismatch raises before splinter.sql is read, and ON_ERROR_STOP
-// turns it into exit 3, classified below. The search_path is pinned for the check so a function or
-// operator in the target's schemas does not answer in place of pg_catalog's.
+// turns it into exit 3, classified below.
+// The check pins search_path to pg_catalog for the whole Advisor session, not only its own transaction
+// (the SET is inside the check's transaction, so it persists once that commits and reverts if the check
+// raises). splinter.sql's own `set local search_path = ''` does nothing outside a transaction (GitLab
+// #2206), so with the pin scoped to the check alone a function or operator in the target's schemas
+// answered in place of pg_catalog's in every lint: MEASURED 2026-11-23 on PostgreSQL 17 (review 326-R1-2),
+// a public.= reached through a role's search_path lifted the read-only default in one Advisor
+// statement and wrote into a client table in the next.
+// The check also proves it ran (326-R1-1): it prints `HARVEY-SPLINTER-SESSION-CONFIRMED <nonce>`, the
+// nonce fresh per run and carried in stdin only, and an exit-0 run is accepted only when that exact line
+// precedes the first lint row. A psql that skipped stdin (one older than 9.6 keeps only the last -f),
+// a wrapper, or a changed argv runs splinter.sql unchecked and does not print it, and nothing in the
+// target database knows the nonce.
 export interface SplinterSession {
   serverStarted: string; // SERVER_STARTED_SQL as the scan's own session read it
   database: string;
@@ -189,8 +201,9 @@ export interface SplinterSession {
 // clients whatever their TimeZone or DateStyle. Shared with the scan's read-back so the two stay identical.
 export const SERVER_STARTED_SQL = `pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
 const SESSION_UNCONFIRMED = "HARVEY-SPLINTER-SESSION-UNCONFIRMED";
-const SESSION_GUARD_SQL = `begin;
-set local search_path = pg_catalog;
+const SESSION_CONFIRMED = "HARVEY-SPLINTER-SESSION-CONFIRMED";
+const sessionGuardSql = (nonce: string): string => `begin;
+set search_path = pg_catalog;
 set local harvey.expected_server_started = :'harvey_server_started';
 set local harvey.expected_database = :'harvey_database';
 set local harvey.expected_role = :'harvey_role';
@@ -216,8 +229,20 @@ begin
   end if;
 end
 $harvey_guard$;
+select '${SESSION_CONFIRMED} ${nonce}';
 commit;
 `;
+
+// True when `out` carries the check's confirmation line for this run before any line the parser reads as
+// a lint row, counted or not.
+function confirmedBeforeLints(out: string, confirmation: string): boolean {
+  for (const line of out.split("\n")) {
+    if (line === confirmation) return true;
+    const { rows, unparsedRows } = parseSplinterPipeText(line);
+    if (rows.length > 0 || unparsedRows > 0) return false;
+  }
+  return false;
+}
 
 export function runSplinter(connectionString: string, session: SplinterSession): AdvisorsResponse {
   // #1297 — the connection string is the CLIENT's, so its password is a real credential of the
@@ -226,7 +251,9 @@ export function runSplinter(connectionString: string, session: SplinterSession):
   // GitLab #1991: -X skips the operator's ~/.psqlrc and the system psqlrc, which would otherwise run
   // inside the session opened to the client's database (a `\pset` reshapes the output parsed below,
   // a statement or `\!` runs). PSQLRC is dropped too, so no inherited setting names a startup file.
-  // GitLab #1997: `-f -` runs SESSION_GUARD_SQL from stdin first, in the same session as splinter.sql.
+  // GitLab #1997: `-f -` runs the session check from stdin first, in the same session as splinter.sql.
+  // Its nonce is hex from randomUUID and goes to stdin only, never to argv.
+  const nonce = randomUUID().replaceAll("-", "");
   const expected = ["-v", `harvey_server_started=${session.serverStarted}`, "-v", `harvey_database=${session.database}`, "-v", `harvey_role=${session.role}`];
   const argv = [conninfo, "-X", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
   assertNoSecretInArgv("runSplinter", argv, extractedPasswords);
@@ -235,10 +262,13 @@ export function runSplinter(connectionString: string, session: SplinterSession):
   try {
     const out = execFileSync("psql", argv, {
       encoding: "utf8",
-      input: SESSION_GUARD_SQL,
+      input: sessionGuardSql(nonce),
       env: password !== undefined ? { ...env, PGPASSWORD: password } : env,
       maxBuffer: 1024 * 1024 * 64,
     });
+    if (!confirmedBeforeLints(out, `${SESSION_CONFIRMED} ${nonce}`)) {
+      return { lints: [], failure: "the Advisor pass refused its result because the PostgreSQL client exited 0 without the session check's confirmation for this run before the lint rows, so the check is not shown to have run", failureCause: "session-unconfirmed" };
+    }
     return parseSplinterOutput(out);
   } catch (err) {
     const e = err as { code?: string; status?: number | null; signal?: string | null; stderr?: unknown };

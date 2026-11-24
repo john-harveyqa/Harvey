@@ -18,6 +18,17 @@ const FIXTURE_PATH = fileURLToPath(new URL("./fixtures/splinter-out.txt", import
 const FIXTURE_RAW = readFileSync(FIXTURE_PATH, "utf8");
 // What the scan's own session read back, as openReadOnlySession hands it to the child (GitLab #1997).
 const SESSION = { serverStarted: "2026-11-23T20:58:25.658000", database: "postgres", role: "supabase_read_only_user" };
+// 326-R1-1: an exit-0 run counts only when the session check printed this run's confirmation line. This
+// stands in for psql: it prints the line the stdin script asks for (BEGIN/SET/DO/COMMIT tags around it,
+// as psql does), then `body`. `confirmation` replaces the line, `after` moves it below the body.
+const CONFIRMATION = /select '(HARVEY-SPLINTER-SESSION-CONFIRMED [0-9a-f]+)';/;
+const confirmationIn = (input: unknown): string => CONFIRMATION.exec(String(input))?.[1] ?? "(no confirmation requested)";
+function psqlConfirming(body = "", opts: { confirmation?: (line: string) => string; after?: boolean } = {}): void {
+  vi.mocked(execFileSync).mockImplementation(((_file: string, _argv: string[], options: { input?: string }) => {
+    const line = (opts.confirmation ?? ((l: string) => l))(confirmationIn(options.input));
+    return opts.after ? `BEGIN\nSET\nDO\n${body}\n${line}\nCOMMIT\n` : `BEGIN\nSET\nDO\n${line}\nCOMMIT\n${body}`;
+  }) as unknown as typeof execFileSync);
+}
 
 describe("parseSplinterPipeText", () => {
   it("discards psql's WARNING/SET/DO command-tag noise and parses only the 10-column data rows", () => {
@@ -162,7 +173,8 @@ describe("runSplinter argv (#1297)", () => {
     [`postgresql://db/main?password=${syntheticUriPassword}`, "postgresql://db/main", syntheticUriPassword],
   ])("uses password transport at the shipping exec binding (#1778): %s", (input, clean, password) => {
     vi.stubEnv("PGPASSWORD", "dummy-inherited-pg");
-    vi.mocked(execFileSync).mockClear().mockReturnValue("");
+    vi.mocked(execFileSync).mockClear();
+    psqlConfirming();
     expect(runSplinter(input, SESSION).failure).toBeUndefined();
     const [file, argv, options] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
     expect(file).toBe("psql");
@@ -257,6 +269,19 @@ describe("runSplinter argv (#1297)", () => {
     expect(opts.input).toContain("current_setting('transaction_read_only') <> 'on'");
     expect(opts.input).toContain("pg_postmaster_start_time()");
     expect(opts.input).toContain("raise exception 'HARVEY-SPLINTER-SESSION-UNCONFIRMED");
+    // 326-R1-1: a confirmation line with a fresh nonce, carried in stdin and in no argv element.
+    runSplinter("postgresql://postgres:not-a-real-db-password@localhost:54322/postgres", SESSION);
+    const [, secondArgv, second] = vi.mocked(execFileSync).mock.calls[1] as [string, string[], { input?: string }];
+    const [firstLine, secondLine] = [confirmationIn(opts.input), confirmationIn(second.input)];
+    expect(firstLine).toMatch(/^HARVEY-SPLINTER-SESSION-CONFIRMED [0-9a-f]{32}$/);
+    expect(secondLine).toMatch(/^HARVEY-SPLINTER-SESSION-CONFIRMED [0-9a-f]{32}$/);
+    expect(secondLine).not.toBe(firstLine);
+    for (const [args, line] of [[argv, firstLine], [secondArgv, secondLine]] as const) {
+      for (const arg of args) expect(arg).not.toContain(line.split(" ")[1]);
+    }
+    // 326-R1-2: the pin holds for the whole Advisor session, not only the check's transaction.
+    expect(opts.input).toMatch(/^set search_path = pg_catalog;$/m);
+    expect(opts.input).not.toContain("set local search_path");
   });
 });
 
@@ -337,10 +362,31 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
   });
 
   it("a completed run (exit 0) still parses and reports no failure", () => {
-    vi.mocked(execFileSync).mockReturnValueOnce(FIXTURE_RAW);
+    psqlConfirming(FIXTURE_RAW);
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
     expect(response.failure).toBeUndefined();
     expect(response.lints.length).toBeGreaterThan(0);
+  });
+
+  // 326-R1-1: exit 0 is not proof the session check ran. A psql that skipped stdin runs splinter.sql
+  // alone and exits 0 with plausible lint rows and no confirmation.
+  it("a completed run (exit 0) with lint rows but no confirmation line from the session check is refused as session-unconfirmed, with no lints", () => {
+    vi.mocked(execFileSync).mockReturnValueOnce(FIXTURE_RAW);
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    expect(response.failureCause).toBe("session-unconfirmed");
+    expect(response.failure).toContain("without the session check's confirmation for this run");
+    expect(response.lints).toEqual([]);
+  });
+
+  it.each([
+    ["carries another run's nonce", { confirmation: (): string => "HARVEY-SPLINTER-SESSION-CONFIRMED 0123456789abcdef0123456789abcdef" }],
+    ["carries no nonce", { confirmation: (): string => "HARVEY-SPLINTER-SESSION-CONFIRMED" }],
+    ["follows the first lint row", { after: true }],
+  ] as const)("a confirmation line that %s is refused", (_label, opts) => {
+    psqlConfirming(`${["rls_disabled_in_public", "RLS Disabled in Public", "ERROR", "EXTERNAL", "{SECURITY}", "d", "x", "r", "{}", "k"].join("\u001f")}\n`, opts);
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    expect(response.failureCause).toBe("session-unconfirmed");
+    expect(response.lints).toEqual([]);
   });
 });
 

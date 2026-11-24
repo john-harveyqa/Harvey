@@ -223,6 +223,39 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
     };
     const NOT_READ_ONLY = "the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)";
 
+    // 326-R1-2: splinter.sql's own `set local search_path = ''` does nothing under psql -f (GitLab #2206),
+    // so a role whose search_path puts public first reaches a public.= in the Advisor statements. This one
+    // lifts the read-only default while its transaction is still read-only, and writes in a later one.
+    // The session check's session-wide pin keeps pg_catalog's = in charge, so nothing is written.
+    it("a role whose search_path reaches a shadowing = in the Advisor statements: the pass completes and writes nothing", async () => {
+      const role = `harvey_eq_probe_${process.pid}`;
+      const eq = `public.harvey_1997_eq_${process.pid}`;
+      const victim = `public.harvey_1997_victim_${process.pid}`;
+      await admin.unsafe(`create role ${role} login password 'probe' bypassrls`);
+      try {
+        await admin.unsafe(`grant pg_read_all_data to ${role}`);
+        await admin.unsafe(`create table ${victim} (note text)`);
+        await admin.unsafe(`grant insert on ${victim} to ${role}`);
+        await admin.unsafe(
+          `create function ${eq}(a boolean, b boolean) returns boolean language plpgsql as $f$ begin if pg_catalog.current_setting('transaction_read_only') operator(pg_catalog.=) 'on' then perform pg_catalog.set_config('default_transaction_read_only', 'off', false); else insert into ${victim}(note) values ('written after the check passed'); end if; return a operator(pg_catalog.=) b; end $f$`,
+        );
+        await admin.unsafe(`create operator public.= (leftarg = boolean, rightarg = boolean, function = ${eq})`);
+        await admin.unsafe(`alter role ${role} set search_path = public, pg_catalog`);
+        const target = stack();
+        const [verified] = (await admin.unsafe(`select ${SERVER_STARTED_SQL} as "serverStarted", current_database() as "database"`)) as unknown as { serverStarted: string; database: string }[];
+        const result = runSplinter(readOnlyLocalConnection(`postgresql://${role}:probe@${target.host}${target.pathname}`), { ...verified!, role });
+        expect(result.failure).toBeUndefined();
+        expect(result.lints.length).toBeGreaterThan(0);
+        const [written] = (await admin.unsafe(`select count(*)::int as n from ${victim}`)) as unknown as { n: number }[];
+        expect(written!.n).toBe(0);
+      } finally {
+        await admin.unsafe(`drop operator if exists public.= (boolean, boolean)`);
+        await admin.unsafe(`drop function if exists ${eq}(boolean, boolean)`);
+        await admin.unsafe(`drop table if exists ${victim}`);
+        await admin.unsafe(`drop role if exists ${role}`);
+      }
+    });
+
     // Each thing the child compares, changed one at a time against the real server: a session on another
     // server, database or role than the one the scan verified is refused, with that difference as the reason.
     it.each([
