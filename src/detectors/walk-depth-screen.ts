@@ -16,11 +16,23 @@
 // correction measured `warm` failing at 6000 levels called directly and 4000 inside a detector).
 
 import ts from "typescript";
-import { parseFresh, type SourceInput } from "./common.js";
+
+// Shaped like SourceInput (./common.ts) but declared here: this module imports nothing of ./common.ts, whose
+// module-level parse-cache state the environment census refuses to model on the source loader's import
+// path (src/environment-dependency-census-source.ts reads the calibration corpus through ./load-sources.ts).
+interface ScreenedFile {
+  path: string;
+  text: string;
+}
+
+// #1065: plain .js/.mjs/.cjs parse as TSX, not TS; ./common.ts's parseFresh uses this same rule.
+export function isTsxPath(path: string): boolean {
+  return /\.([jt]sx|[cm]?js)$/.test(path);
+}
 
 export const MAX_WALK_DEPTH = 1000;
 
-export interface UnwalkableSource extends SourceInput {
+export interface UnwalkableSource extends ScreenedFile {
   reason: string;
 }
 
@@ -44,10 +56,11 @@ function treeDepthPast(root: ts.Node, cap: number): number {
 }
 
 /** Why Harvey's in-process tree walks would overflow on this file, or undefined when they read it safely. */
-export function unwalkableReason(file: SourceInput): string | undefined {
+export function unwalkableReason(file: ScreenedFile): string | undefined {
   let sourceFile: ts.SourceFile;
   try {
-    sourceFile = parseFresh(file.path, file.text);
+    // The parse the detectors use (parseFresh), without parent pointers: a depth walk does not need them.
+    sourceFile = ts.createSourceFile(file.path, file.text, ts.ScriptTarget.Latest, false, isTsxPath(file.path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   } catch (error) {
     if (isStackOverflow(error)) return "TypeScript's parser overflowed the call stack on its nesting";
     throw error;

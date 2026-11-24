@@ -4,6 +4,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import ts from "typescript";
+import { isTsxPath } from "./walk-depth-screen.js";
 
 export interface SourceInput {
   /** Repo-relative path, e.g. "app/dashboard/page.tsx". Used for import resolution and location. */
@@ -17,10 +18,8 @@ export type NextId = () => string;
 // Next (targets/vuln-seam-app's app/page.js is exactly that), and under ScriptKind.TS every `<div>`
 // parses as a type assertion and the tree is garbage. The reverse risk does not exist: `<T>expr`
 // type assertions aren't valid JavaScript, so nothing in a .js file needs the TS reading.
-// .ts/.mts/.cts keep it, because there `<T>expr` IS a type assertion.
-function isTsxPath(path: string): boolean {
-  return /\.([jt]sx|[cm]?js)$/.test(path);
-}
+// .ts/.mts/.cts keep it, because there `<T>expr` IS a type assertion. The rule (isTsxPath) lives in
+// ./walk-depth-screen.ts so the depth screen parses exactly as the detectors do (GitLab #2020).
 
 export interface SourceParseCache {
   parse(path: string, text: string, create: () => ts.SourceFile): ts.SourceFile;
