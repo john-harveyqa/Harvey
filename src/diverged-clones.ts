@@ -52,8 +52,10 @@ import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from ".
 import type { Finding } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
 import { mechanicalFinding } from "./scan/common.js";
+import { EVIDENCE_PLACEHOLDER } from "./scan/evidence-label.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./scan/guard-vocabulary.js";
 import { TENANT_KEY_RE, TENANT_SCOPE_COLUMN } from "./scan/scope-vocabulary.js";
+import { redactSecrets } from "./secret-redact.js";
 
 export const M4_DIVERGED_TAXONOMY = "M4 — Diverged security-path clone";
 // #809: the opt-in whole-repo extension's taxonomy — deliberately distinct from the taxonomy
@@ -80,6 +82,7 @@ const MIN_LENGTH_RATIO = 0.8;
 // `["ab","c"]` never compare equal. It used to sit inline as a raw U+001F byte, invisible in every
 // editor and diff; naming it keeps #474's guarantee legible.
 const TOKEN_SEP = "\u001f";
+const WORD = /^[\p{L}_$#][\p{L}\p{N}_$]*$/u;
 
 interface FnTokens {
   path: string;
@@ -109,6 +112,16 @@ const TYPE_SYNTAX = 1;
 // #1400: the body of a function nested inside the compared one — a callback's statements are
 // logic in their own right, never "an argument of a different call".
 const NESTED_BODY = 2;
+// GitLab #1802: a JSX text child (`<p>We've sent you a link</p>`), one literal token. It is text the
+// component renders, so the data-only rule reads it as a text unit the way it reads a string.
+const JSX_TEXT = 4;
+// GitLab #1803: the string value of an attribute on an intrinsic SVG element (`viewBox`, `d`,
+// `data-icon` on `<svg>`/`<path>`): drawing data, which no check reads.
+const SVG_ATTRIBUTE = 8;
+const SVG_ELEMENTS = new Set([
+  "svg", "path", "g", "circle", "ellipse", "rect", "line", "polyline", "polygon", "defs", "use", "symbol",
+  "clipPath", "mask", "linearGradient", "radialGradient", "stop", "title",
+]);
 
 function isTsxPath(path: string): boolean {
   return path.endsWith(".tsx") || path.endsWith(".jsx");
@@ -123,9 +136,18 @@ const LITERAL_KINDS = new Set<ts.SyntaxKind>([
   ts.SyntaxKind.NumericLiteral,
   ts.SyntaxKind.BigIntLiteral,
   ts.SyntaxKind.RegularExpressionLiteral,
+  ts.SyntaxKind.JsxText,
 ]);
 
-function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[]; starts: number[] } {
+/** GitLab #1802: where the parser re-scans, in compared-text positions: the start of each regular
+ *  expression literal, and the full start (the end of the token before it) of each JSX text child
+ *  that holds more than whitespace. */
+interface ReScans {
+  regex: Set<number>;
+  jsxText: Set<number>;
+}
+
+function tokenize(text: string, tsx: boolean, reScans: ReScans): { norm: string[]; raw: string[]; starts: number[]; jsxText: Set<number> } {
   const scanner = ts.createScanner(
     ts.ScriptTarget.Latest,
     /* skipTrivia */ true,
@@ -135,12 +157,22 @@ function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[]; 
   const norm: string[] = [];
   const raw: string[] = [];
   const starts: number[] = [];
+  const jsxText = new Set<number>();
   // #1443: a bare scanner reads every `}` as a block close, including one that closes a template `${`; the parser
   // tells it to re-scan. Without that, the rest of the template and every token up to the next
   // backtick came back as ONE literal, so the code in it was compared as a string. `true` marks an
   // open substitution, `false` an ordinary brace.
   const braces: boolean[] = [];
   for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    // GitLab #1802: the two other re-scans the parser asks for. Without them `/["']/g` read as `/`, `[`
+    // and a string running to the end of the line, and `<p>We've sent…</p>` opened a string at the
+    // apostrophe; a backtick in either swallowed every token up to the next backtick (#1443's
+    // defect), and a brace in a regex inside a template substitution desynced the stack below.
+    if ((kind === ts.SyntaxKind.SlashToken || kind === ts.SyntaxKind.SlashEqualsToken) && reScans.regex.has(scanner.getTokenStart())) {
+      kind = scanner.reScanSlashToken();
+    } else if (reScans.jsxText.has(scanner.getTokenFullStart())) {
+      kind = scanner.reScanJsxToken();
+    }
     if (kind === ts.SyntaxKind.OpenBraceToken) braces.push(false);
     else if (kind === ts.SyntaxKind.TemplateHead) braces.push(true);
     else if (kind === ts.SyntaxKind.CloseBraceToken && braces.pop()) {
@@ -150,10 +182,15 @@ function tokenize(text: string, tsx: boolean): { norm: string[]; raw: string[]; 
     if (kind === ts.SyntaxKind.Identifier || kind === ts.SyntaxKind.PrivateIdentifier) norm.push("ID");
     else if (LITERAL_KINDS.has(kind)) norm.push("LIT");
     else norm.push(String(kind));
-    raw.push(scanner.getTokenText());
+    if (kind === ts.SyntaxKind.JsxText) {
+      jsxText.add(raw.length);
+      raw.push(scanner.getTokenText().trim().replace(/\s+/g, " ")); // its line breaks and indentation are layout
+    } else {
+      raw.push(scanner.getTokenText());
+    }
     starts.push(scanner.getTokenStart());
   }
-  return { norm, raw, starts };
+  return { norm, raw, starts, jsxText };
 }
 
 // #1400: per-source-position TYPE_SYNTAX / NESTED_BODY bits over `node`'s full span (index 0 is
@@ -185,6 +222,10 @@ function tokenMarks(node: ts.Node, sf: ts.SourceFile): Uint8Array {
     if ((ts.isCallExpression(n) || ts.isNewExpression(n)) && n.typeArguments?.length) angle(n.typeArguments);
     if (ts.isFunctionLike(n) && n.typeParameters?.length) angle(n.typeParameters);
     if (n !== node && ts.isFunctionLike(n) && "body" in n && n.body) mark(n.body.getStart(sf), n.body.getEnd(), NESTED_BODY);
+    if (ts.isJsxAttribute(n) && n.initializer && ts.isStringLiteral(n.initializer)) {
+      const tag = (n.parent.parent as ts.JsxOpeningLikeElement).tagName;
+      if (ts.isIdentifier(tag) && SVG_ELEMENTS.has(tag.text)) mark(n.initializer.getStart(sf), n.initializer.getEnd(), SVG_ATTRIBUTE);
+    }
     ts.forEachChild(n, visit);
   };
   visit(node);
@@ -276,11 +317,15 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
   // vs `anonymous/charge` AuthGuard('anonymous') still diverges.
   // `bodyAt` is where the verbatim source slice starts inside the compared text, and `bodyFrom`
   // where that slice starts in the file — so a body token's file position is recoverable (#1400).
-  const comparedText = (node: ts.Node): { text: string; bodyAt: number; bodyFrom: number } => {
+  // `toCompared` maps a file position to the compared text, for each part copied verbatim (GitLab #1802).
+  const comparedText = (node: ts.Node): { text: string; bodyAt: number; bodyFrom: number; toCompared: (filePos: number) => number | undefined } => {
     const decorators = ts.canHaveDecorators(node) ? ts.getDecorators(node) ?? [] : [];
-    if (decorators.length === 0) return { text: node.getText(sf), bodyAt: 0, bodyFrom: node.getStart(sf) };
+    if (decorators.length === 0) {
+      const from = node.getStart(sf);
+      return { text: node.getText(sf), bodyAt: 0, bodyFrom: from, toCompared: (filePos) => filePos - from };
+    }
     const routeSegments = new Set<string>();
-    const kept: string[] = [];
+    const kept: ts.Decorator[] = [];
     for (const d of decorators) {
       const name = decoratorName(d);
       if (name && ROUTING_DECORATORS.has(name)) {
@@ -291,14 +336,41 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
         }
         continue;
       }
-      kept.push(d.getText(sf));
+      kept.push(d);
     }
     const providerLiteral = /\bAuthGuard\(\s*(['"`])([^'"`]+)\1\s*\)/g;
-    const keptText = kept
-      .map((t) => t.replace(providerLiteral, (whole, _q: string, strategy: string) => (THIRD_PARTY_IDP_STRATEGIES.has(strategy) && routeSegments.has(strategy) ? "AuthGuard('<route-provider>')" : whole)))
-      .join("\n");
+    const verbatim: [from: number, end: number, at: number][] = [];
+    let keptText = "";
+    for (const d of kept) {
+      const original = d.getText(sf);
+      const t = original.replace(providerLiteral, (whole, _q: string, strategy: string) => (THIRD_PARTY_IDP_STRATEGIES.has(strategy) && routeSegments.has(strategy) ? "AuthGuard('<route-provider>')" : whole));
+      if (keptText) keptText += "\n";
+      if (t === original) verbatim.push([d.getStart(sf), d.getEnd(), keptText.length]);
+      keptText += t;
+    }
     const bodyFrom = decorators[decorators.length - 1]!.getEnd();
-    return { text: `${keptText}\n${sf.text.slice(bodyFrom, node.getEnd())}`, bodyAt: keptText.length + 1, bodyFrom };
+    const bodyAt = keptText.length + 1;
+    const toCompared = (filePos: number): number | undefined => {
+      if (filePos >= bodyFrom) return filePos - bodyFrom + bodyAt;
+      const part = verbatim.find(([from, end]) => filePos >= from && filePos < end);
+      return part && filePos - part[0] + part[2];
+    };
+    return { text: `${keptText}\n${sf.text.slice(bodyFrom, node.getEnd())}`, bodyAt, bodyFrom, toCompared };
+  };
+  // GitLab #1802: the parser's re-scan positions inside `node`, read from the parsed source file.
+  const reScansOf = (node: ts.Node, toCompared: (filePos: number) => number | undefined): ReScans => {
+    const reScans: ReScans = { regex: new Set(), jsxText: new Set() };
+    const add = (set: Set<number>, filePos: number): void => {
+      const at = toCompared(filePos);
+      if (at !== undefined) set.add(at);
+    };
+    const visit = (n: ts.Node): void => {
+      if (n.kind === ts.SyntaxKind.RegularExpressionLiteral) add(reScans.regex, n.getStart(sf));
+      else if (ts.isJsxText(n) && n.text.trim() !== "") add(reScans.jsxText, n.pos);
+      ts.forEachChild(n, visit);
+    };
+    visit(node);
+    return reScans;
   };
   // #1773: `cookies: { get, set, remove }` is the @supabase/ssr adapter contract (mvp-boilerplate
   // and subscription-payments utils/supabase/middleware.ts). `set` and `remove` are the same
@@ -311,13 +383,14 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
 
   const record = (name: string, node: ts.Node): void => {
     const compared = comparedText(node);
-    const { norm, raw, starts } = tokenize(compared.text, tsx);
+    const { norm, raw, starts, jsxText } = tokenize(compared.text, tsx, reScansOf(node, compared.toCompared));
     if (norm.length < MIN_FN_TOKENS) return;
     const sourceMarks = tokenMarks(node, sf);
     const marks = new Uint8Array(norm.length);
     for (let i = 0; i < starts.length; i++) {
+      if (jsxText.has(i)) marks[i] = JSX_TEXT;
       if (starts[i]! < compared.bodyAt) continue; // kept decorator text is compared as-is, never marked
-      marks[i] = sourceMarks[starts[i]! - compared.bodyAt + compared.bodyFrom - node.pos] ?? 0;
+      marks[i]! |= sourceMarks[starts[i]! - compared.bodyAt + compared.bodyFrom - node.pos] ?? 0;
     }
     const at = (filePos: number): number => filePos - compared.bodyFrom + compared.bodyAt;
     const parameters = (node as ts.SignatureDeclaration).parameters;
@@ -381,6 +454,147 @@ interface Divergence {
   dataOnly?: boolean;
 }
 
+// GitLab #2151: the one step every differing token passes through before it reaches evidence, which
+// goes to findings.json and the client report without the redaction scanned lines get (a planted
+// `Bearer <key>` string was printed whole). An identifier prints as written. Any other token prints
+// only the words that differ from the other copy's, the shared words before and after them elided as
+// `…`, so a SQL string still names its drift as `"… tenant_id …" ↔ "… owner_id …"`. A differing word
+// prints only when all of these hold, and as EVIDENCE_PLACEHOLDER otherwise (MR !311 round 3):
+//  - redactSecrets hides nothing in either side's WHOLE literal. It reads context a lone word has
+//    lost (`Bearer`, `token:`, `password`), which the shared-word elision would otherwise drop;
+//  - the literal is not keyed or assigned by a credential name (credentialValue): a password can be
+//    a plain word;
+//  - the word is a short number, or it has a name grammar (an identifier, a dotted name, a `/` route
+//    or a hyphenated name; `:` `@` `=` `?` `&` `#` `,` inside it are refused) and EVERY segment of it
+//    is a known name (knownNames). This fails closed. Rounds 1 and 2 tested a word's shape, and no
+//    shape tells `qmzv-hxkp` from `user-role`, so each shape rule let the next grouping through.
+// Residuals, on record on GitLab #2151: a credential spelled entirely from known names under a key
+// no credential name marks (an unkeyed `"admin"`); a number of six digits or fewer (a PIN); and a
+// credential key outside CREDENTIAL_SEGMENTS (`x-signature`, `cookie`), whose value is still blanked
+// unless it is made of known names.
+const SHORT_NUMBER = /^\d{1,6}$|^(?=.{1,6}$)\d+\.\d+$/;
+const TEXT_EDGES = /^(['"`}]?)([\s\S]*?)(['"`]|\$\{)?$/;
+const NAME_GRAMMAR = /^[\p{L}_$][\p{L}\p{N}_$]*(?:[./-]+[\p{L}_$][\p{L}\p{N}_$]*)*$/u;
+
+// The names a differing word may be built from, besides the pair's own identifiers and the words of
+// the literals both copies share. Kept small on purpose: a word outside it prints as the placeholder,
+// which costs a reader some text, never a secret.
+const NAME_SEED = new Set([
+  // Scope and tenancy: the drift these rows exist to show (`tenant_id` -> `owner_id`).
+  "id", "uuid", "user", "member", "tenant", "org", "organization", "owner", "account", "team", "company",
+  "workspace", "project", "group", "admin", "role", "scope", "session",
+  // Roles, permissions and ownership columns a check compares (`editor` -> `viewer`, `created_by`).
+  "editor", "viewer", "manager", "staff", "moderator", "guest", "superadmin", "superuser", "maintainer",
+  "contributor", "collaborator", "reviewer", "operator", "support", "billing", "readonly", "only",
+  "permission", "created", "creator", "author", "assignee", "customer", "profile", "merchant",
+  // Auth strategies and access levels a check compares (`jwt` -> `anonymous`, #1068).
+  "anonymous", "anon", "authenticated", "public", "private", "internal", "service", "jwt", "oauth",
+  "auth", "bearer", "read", "write",
+  // SQL and filter words a query string differs in around a scope column.
+  "select", "insert", "update", "delete", "from", "where", "and", "or", "not", "null", "is", "in", "on",
+  "to", "by", "at", "of", "for", "with",
+  // HTTP and route words around a differing route or header, and the request methods (`PUT` ->
+  // `PATCH` is a behaviour drift to show; `delete` is above).
+  "api", "v", "x", "app", "email", "name", "type", "status", "value", "content", "accept", "origin",
+  "host", "path", "query", "body", "header", "request", "response", "client", "server", "get", "post",
+  "put", "patch",
+]);
+
+// A word's segments, lowercased: split at punctuation, camelCase and acronym boundaries and at the
+// edges of digit runs (`members.tenant_id` -> members, tenant, id; `XMLHttp2` -> xml, http, 2).
+function segmentsOf(w: string): string[] {
+  return w
+    .split(/[^\p{L}\p{N}]+|(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})|(?<=\P{N})(?=\p{N})|(?<=\p{N})(?=\P{N})/u)
+    .filter(Boolean)
+    .map((seg) => seg.toLowerCase());
+}
+
+// The known names of a pair: NAME_SEED, every identifier segment of either copy, and the name-shaped
+// words (sharedNameWord) of a literal both copies share at the same position. A shared literal in a
+// credential slot, or one redactSecrets touches, adds nothing: a copy carries its secret on both
+// sides, so "shared" alone would make a key known wherever one copy reuses it (MR !311 round 4).
+function knownNames(a: FnTokens, b: FnTokens): Set<string> {
+  const known = new Set(NAME_SEED);
+  for (const fn of [a, b]) for (let i = 0; i < fn.raw.length; i++) if (fn.norm[i] === "ID") for (const seg of segmentsOf(fn.raw[i]!)) known.add(seg);
+  for (let i = 0; i < a.raw.length; i++) {
+    const t = a.raw[i]!;
+    if (a.norm[i] !== "LIT" || t !== b.raw[i] || redactSecrets(t) !== t || credentialValue(a, i) || credentialValue(b, i)) continue;
+    for (const word of t.split(/\s+/).map((w) => w.replace(/^[^\p{L}\p{N}_$]+|[^\p{L}\p{N}_$]+$/gu, ""))) {
+      if (sharedNameWord(word)) for (const seg of segmentsOf(word)) if (!/^\d/.test(seg)) known.add(seg);
+    }
+  }
+  return known;
+}
+
+// A shared literal word that may become a known name: one identifier-shaped word (so a hyphen- or
+// dot-grouped key is refused) of at most 15 characters, at most one run of at most three digits, and
+// no repeated lower-to-upper alternation (`hJkLmN…`, which segmentsOf would cut into two-letter names).
+function sharedNameWord(w: string): boolean {
+  if (!WORD.test(w) || w.length > 15) return false;
+  const runs = w.match(/\d+/g) ?? [];
+  return runs.length <= 1 && (runs[0]?.length ?? 0) <= 3 && !/\p{Ll}\p{Lu}.*\p{Ll}\p{Lu}.*\p{Ll}\p{Lu}/u.test(w);
+}
+
+const knownSegment = (known: Set<string>, seg: string): boolean => /^\d{1,3}$/.test(seg) || known.has(seg) || (seg.endsWith("s") && known.has(seg.slice(0, -1)));
+
+// One differing word, punctuation around it kept (`tenant_id,`).
+function evidenceWord(w: string, known: Set<string>): string {
+  const [, before = "", core = "", after = ""] = /^([^\p{L}\p{N}_$]*)([\s\S]*?)([^\p{L}\p{N}_$]*)$/u.exec(w) ?? [];
+  if (core === "" || SHORT_NUMBER.test(core)) return w;
+  const segments = segmentsOf(core);
+  const printable = NAME_GRAMMAR.test(core) && segments.filter((seg) => /^\d/.test(seg)).length <= 1 && segments.every((seg) => knownSegment(known, seg));
+  return printable ? w : `${before}${EVIDENCE_PLACEHOLDER}${after}`;
+}
+
+// A credential name, matched by whole segment so `x-api-key`, `Authorization`, `auth_token`, `apiKey`
+// and `accessToken` mark a credential and `authenticated`, `author`, `author_id` and `bypass_rls`
+// (a role or a column, whose value is the drift to show) do not.
+const CREDENTIAL_SEGMENTS = new Set([
+  "password", "passwd", "pwd", "pass", "passphrase", "secret", "secrets", "token", "tokens", "credential",
+  "credentials", "auth", "authorization", "bearer", "apikey", "privatekey", "passcode", "passcodes", "passkey", "passkeys",
+]);
+// A run-together credential name (`rootpwd`, `dbpass`, `accesstokens`); a word that only ends in `pass`
+// (`bypass_rls`, `compass`) is not one.
+const CREDENTIAL_SUFFIX = /(?:password|passwd|pwd|passcode|passkey|secret|token|apikey)s?$|(?<!by|com|sur|tres|over|under)pass$/;
+const KEY_QUALIFIERS = new Set(["api", "private", "secret", "access", "signing", "client"]);
+function credentialName(text: string): boolean {
+  const segments = segmentsOf(text);
+  return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg));
+}
+
+// A literal keyed or assigned by a credential name prints as the placeholder whatever its shape:
+// `password: "…"`, `apiKey = "…"`, `const apiKey: string = "…"` (the annotation is skipped),
+// `headers.set("Authorization", "…")` or `["Authorization", "…"]`, and `headers["Authorization"] = "…"`.
+function credentialValue(fn: FnTokens, i: number): boolean {
+  const named = (k: number): boolean => k >= 0 && credentialName(fn.raw[k]!);
+  const before = fn.raw[i - 1];
+  if (before === ":" || before === "=") {
+    let k = i - 2;
+    while (k >= 0 && fn.marks[k]! & TYPE_SYNTAX) k--;
+    if (named(k)) return true;
+    if (before === "=" && fn.raw[k] === "]" && fn.norm[k - 1] === "LIT" && fn.raw[k - 2] === "[") return named(k - 1);
+    return false;
+  }
+  return before === "," && fn.norm[i - 2] === "LIT" && (fn.raw[i - 3] === "(" || fn.raw[i - 3] === "[") && named(i - 2);
+}
+
+function evidencePair(ra: string, rb: string, identifier: boolean, known: () => Set<string>): string {
+  if (identifier) return `${ra} ↔ ${rb}`;
+  const hidden = redactSecrets(ra) !== ra || redactSecrets(rb) !== rb;
+  const word = (w: string): string => (!hidden ? evidenceWord(w, known()) : w === "" ? w : EVIDENCE_PLACEHOLDER);
+  const ea = TEXT_EDGES.exec(ra)!;
+  const eb = TEXT_EDGES.exec(rb)!;
+  const wa = ea[2]!.split(/\s+/);
+  const wb = eb[2]!.split(/\s+/);
+  let pre = 0;
+  while (pre < Math.min(wa.length, wb.length) && wa[pre] === wb[pre]) pre++;
+  let suf = 0;
+  while (suf < Math.min(wa.length, wb.length) - pre && wa[wa.length - 1 - suf] === wb[wb.length - 1 - suf]) suf++;
+  const side = (edges: RegExpExecArray, words: string[]): string =>
+    `${edges[1]}${[...(pre ? ["…"] : []), ...words.slice(pre, words.length - suf).map(word), ...(suf ? ["…"] : [])].join(" ")}${edges[3] ?? ""}`;
+  return `${side(ea, wa)} ↔ ${side(eb, wb)}`;
+}
+
 // Norm-identical pair: same structure, only identifier/literal values can differ. Returns the
 // diverging positions, or null when the pair is a CONSISTENT rename (Type-2) — identifiers map
 // bijectively and every literal matches — which is faithful duplication, not drift.
@@ -388,16 +602,19 @@ function alignedDivergence(a: FnTokens, b: FnTokens): string[] | null {
   const fwd = new Map<string, string>();
   const rev = new Map<string, string>();
   const diffs: string[] = [];
+  let names: Set<string> | undefined;
+  const known = (): Set<string> => (names ??= knownNames(a, b));
   for (let i = 0; i < a.norm.length; i++) {
     const ra = a.raw[i]!;
     const rb = b.raw[i]!;
     if (a.norm[i] === "LIT") {
-      if (ra !== rb) diffs.push(`${ra} ↔ ${rb}`);
+      if (ra === rb) continue;
+      diffs.push(credentialValue(a, i) || credentialValue(b, i) ? `${EVIDENCE_PLACEHOLDER} ↔ ${EVIDENCE_PLACEHOLDER}` : evidencePair(ra, rb, false, known));
     } else if (a.norm[i] === "ID") {
       const mappedTo = fwd.get(ra);
       const mappedFrom = rev.get(rb);
       if ((mappedTo !== undefined && mappedTo !== rb) || (mappedFrom !== undefined && mappedFrom !== ra)) {
-        diffs.push(`${ra} ↔ ${rb}`);
+        diffs.push(evidencePair(ra, rb, true, known));
       } else {
         fwd.set(ra, rb);
         rev.set(rb, ra);
@@ -434,8 +651,6 @@ function lcsAlignment(a: string[], b: string[]): [number, number][] {
   }
   return pairs.reverse();
 }
-
-const WORD = /^[\p{L}_$#][\p{L}\p{N}_$]*$/u;
 
 // Bracket nesting of one function's tokens: `enclosing[i]` is the innermost open bracket around
 // token i (-1 at top level) and `callParen` maps a callee token to the `(` it opens. A template
@@ -506,6 +721,12 @@ function providerObject(fn: FnTokens, shape: CallShape, i: number): number {
   const open = shape.enclosing[i]!;
   return open >= 0 && fn.raw[open] === "{" ? open : -1;
 }
+
+// GitLab #1803: the literal at i is an OAuth provider id passed as the first argument of a sign-in
+// call: next-auth `signIn('github', { callbackUrl })`, passport `authenticate('google')`.
+const POSITIONAL_PROVIDER_CALLEES = new Set(["signIn", "authenticate"]);
+const positionalProvider = (fn: FnTokens, i: number): boolean =>
+  fn.norm[i] === "LIT" && fn.raw[i - 1] === "(" && POSITIONAL_PROVIDER_CALLEES.has(fn.raw[i - 2]!) && isOAuthProviderId(stripQuotes(fn.raw[i]!));
 
 // True when token i sits inside `open` (an open-bracket index) at any depth.
 function within(shape: CallShape, i: number, open: number): boolean {
@@ -693,6 +914,9 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
   const literalMap = new Map<string, string>();
   const providerObjA = new Set<number>();
   const providerObjB = new Set<number>();
+  const providerIds: [string, string][] = []; // GitLab #1803: each positional provider id swap, A's then B's
+  let renamed = false; // an identifier mapped to a different one, the declaration names aside
+  const presentation: [number, number][] = [];
   const gapA: number[] = [];
   const gapB: number[] = [];
   let nextA = 0;
@@ -711,12 +935,19 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
     if (inSubstitutedArgs(a, shapeA, subA, i) || inSubstitutedArgs(b, shapeB, subB, j)) continue;
     if (a.norm[i] === "LIT") {
       if (ra === rb) continue;
+      if ((literalMap.get(ra) ?? rb) !== rb) return false; // one literal mapped to two
       const objA = providerObject(a, shapeA, i);
       const objB = providerObject(b, shapeB, j);
-      if (objA < 0 || objB < 0 || (literalMap.get(ra) ?? rb) !== rb) return false; // literal drift
-      literalMap.set(ra, rb);
-      providerObjA.add(objA);
-      providerObjB.add(objB);
+      if (objA >= 0 && objB >= 0) {
+        literalMap.set(ra, rb);
+        providerObjA.add(objA);
+        providerObjB.add(objB);
+      } else if (positionalProvider(a, i) && positionalProvider(b, j)) {
+        literalMap.set(ra, rb);
+        providerIds.push([stripQuotes(ra), stripQuotes(rb)]);
+      } else {
+        presentation.push([i, j]); // literal drift, unless a positional provider swap explains it below
+      }
     } else if (a.norm[i] === "ID") {
       // The declaration names are the pair's identity, not a reference — kept out of the mapping so
       // ghostfolio's `verifyAuthentication` method calling `webAuthService.verifyAuthentication`
@@ -725,10 +956,17 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
       if ((fwd.get(ra) ?? rb) !== rb || (rev.get(rb) ?? ra) !== ra) return false; // inconsistent mapping
       fwd.set(ra, rb);
       rev.set(rb, ra);
+      if (ra !== rb) renamed = true;
     }
   }
+  // MR !311 round 2: a pair explained by a positional provider swap alone is one control per
+  // provider only when nothing else was renamed. A consistent rename is accepted above for the
+  // other paths, but beside a sign-in swap it hid `session.tenantId` -> `session.userId` and
+  // `isAdmin` -> `isMember`, which no presentation rule covers.
+  if (renamed && providerIds.length > 0 && providerObjA.size === 0) return false;
   collectGap(a, shapeA, subA, nextA, a.raw.length, gapA);
   collectGap(b, shapeB, subB, nextB, b.raw.length, gapB);
+  if (presentation.length > 0 && !providerPresentation(a, shapeA, b, shapeB, presentation, providerIds)) return false;
 
   if (gapA.length > 0 || gapB.length > 0) {
     // Only #1402's one added provider option may remain: one side, contiguous, one property, inside
@@ -740,6 +978,26 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
     if (!isOneProperty(fn, gap)) return false;
   }
   return subA.size > 0 || literalMap.size > 0;
+}
+
+// GitLab #1803: a pair that swaps a positional provider id (`signIn('github')` -> `signIn('google')`)
+// is one sign-in control per identity provider when every other differing literal is that provider's
+// presentation: an SVG attribute value (the provider's icon) or a text naming the provider where the
+// other copy names its own (`t('continue-with-github')` -> `t('continue-with-google')`, `data-icon`).
+// Nothing in a check position qualifies: a provider-named filter value (`.eq('provider', 'github')`)
+// stays drift. Without the swap, none of this is explained: an icon or label difference alone stays
+// compared, and a provider swapped for a local strategy (`signIn('credentials')`) is no swap.
+function providerPresentation(a: FnTokens, shapeA: CallShape, b: FnTokens, shapeB: CallShape, literals: [number, number][], providerIds: [string, string][]): boolean {
+  if (providerIds.length === 0) return false;
+  const calleesA = new Map([...shapeA.callParen].map(([callee, paren]) => [paren, callee]));
+  const calleesB = new Map([...shapeB.callParen].map(([callee, paren]) => [paren, callee]));
+  return literals.every(([i, j]) => {
+    if (a.marks[i]! & b.marks[j]! & SVG_ATTRIBUTE) return true;
+    const textA = stripQuotes(a.raw[i]!);
+    const textB = stripQuotes(b.raw[j]!);
+    const namesProvider = providerIds.some(([idA, idB]) => textA.includes(idA) && textA.split(idA).join(idB) === textB);
+    return namesProvider && !inCheckPosition(a, shapeA, calleesA, { from: i, to: i + 1 }) && !inCheckPosition(b, shapeB, calleesB, { from: j, to: j + 1 });
+  });
 }
 
 // #1804 (operator ruling 2026-11-10): copies whose code structure is identical and whose only
@@ -800,7 +1058,7 @@ const WORD_TEXT = /^[A-Za-z][\w-]*$/;
 const isTemplateHead = (t: string): boolean => t.length > 2 && t.startsWith("`") && t.endsWith("${");
 const isTemplateTail = (t: string): boolean => t.startsWith("}") && t.endsWith("`");
 
-// The function's units: a whole template literal or a string literal is one TEXT unit, every other
+// The function's units: a whole template literal, a string literal or a JSX text child is one TEXT unit, every other
 // token its own unit keyed by its structure class. Type syntax is erased.
 function textUnits(fn: FnTokens): { kind: string; unit: TextUnit }[] {
   const out: { kind: string; unit: TextUnit }[] = [];
@@ -818,7 +1076,8 @@ function textUnits(fn: FnTokens): { kind: string; unit: TextUnit }[] {
       out.push({ kind: "TEXT", unit: { from: i, to: j } });
       i = j - 1;
     } else {
-      out.push({ kind: fn.norm[i] === "LIT" && /^['"`]/.test(t) ? "TEXT" : fn.norm[i]!, unit: { from: i, to: i + 1 } });
+      const text = fn.norm[i] === "LIT" && (/^['"`]/.test(t) || (fn.marks[i]! & JSX_TEXT) !== 0);
+      out.push({ kind: text ? "TEXT" : fn.norm[i]!, unit: { from: i, to: i + 1 } });
     }
   }
   return out;
@@ -830,6 +1089,10 @@ function textOf(fn: FnTokens, u: TextUnit): string {
   for (let i = u.from; i < u.to; i++) {
     if (fn.norm[i] !== "LIT") continue;
     const t = fn.raw[i]!;
+    if (fn.marks[i]! & JSX_TEXT) {
+      text += t; // JSX text has no quotes to strip
+      continue;
+    }
     const open = t.endsWith("${");
     text += t.slice(1, open ? -2 : -1) + (open ? "{}" : "");
   }
@@ -850,7 +1113,9 @@ const isBoundRef = (fn: FnTokens, shape: CallShape, i: number): boolean => fn.lo
 function inCheckPosition(fn: FnTokens, shape: CallShape, callees: Map<number, number>, u: TextUnit): boolean {
   const keyed = (k: number): boolean => fn.raw[k - 1] === ":" && (QUERY_SCOPE_KEYS.has(fn.raw[k - 2]!) || isScopeName(fn.raw[k - 2]!));
   const before = fn.raw[u.from - 1]!;
-  if (keyed(u.from) || COMPARISON.has(before) || COMPARISON.has(fn.raw[u.to] ?? "") || before === "case") return true;
+  // The `>` or `<` beside JSX text is a tag bracket, not a comparison (GitLab #1802).
+  const comparand = !(fn.marks[u.from]! & JSX_TEXT) && (COMPARISON.has(before) || COMPARISON.has(fn.raw[u.to] ?? ""));
+  if (keyed(u.from) || comparand || before === "case") return true;
   for (let k = shape.enclosing[u.from]!; k >= 0; k = shape.enclosing[k]!) {
     const callee = callees.get(k);
     if (callee !== undefined && isCheckCallee(fn.raw[callee]!)) return true;
@@ -1064,6 +1329,14 @@ function compare(a: FnTokens, b: FnTokens): Divergence | null {
 }
 
 const MAX_DIFFS_SHOWN = 4;
+
+// The differing tokens a finding prints, each already passed through evidencePair (GitLab #2151).
+function shownDiffs(diffs: string[]): string {
+  const shown = `${diffs.slice(0, MAX_DIFFS_SHOWN).join("; ")}${diffs.length > MAX_DIFFS_SHOWN ? "; …" : ""}`;
+  const placeholder = shown.includes(EVIDENCE_PLACEHOLDER) ? `, and a word that could hold a credential as ${EVIDENCE_PLACEHOLDER}` : "";
+  return placeholder || /… | …/.test(shown) ? `${shown} (in a differing text only the differing words are shown${placeholder})` : shown;
+}
+
 const MAX_MEMBERS_SHOWN = 5;
 
 // #1095: two-member titles. Since same-file pairs are now compared, printing the path on both
@@ -1115,7 +1388,7 @@ function familyFinding(fam: Family, i: number): Finding {
   const aligned = fam.divergences.filter((d) => d.diffs);
   const best = aligned[0] ?? [...fam.divergences].sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))[0]!;
   const pairEvidence = best.diffs
-    ? `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are structurally IDENTICAL but disagree at ${best.diffs.length} token position(s): ${best.diffs.slice(0, MAX_DIFFS_SHOWN).join("; ")}${best.diffs.length > MAX_DIFFS_SHOWN ? "; …" : ""}`
+    ? `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are structurally IDENTICAL but disagree at ${best.diffs.length} token position(s): ${shownDiffs(best.diffs)}`
     : `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are ${Math.round((best.similarity ?? 0) * 100)}% token-identical after normalization — a copy-pasted check with statement(s) added, removed, or reordered`;
   const memberList = members.slice(0, MAX_MEMBERS_SHOWN).map(loc).join(" ↔ ");
   const overflow = members.length > MAX_MEMBERS_SHOWN ? ` (+${members.length - MAX_MEMBERS_SHOWN} more)` : "";
@@ -1182,7 +1455,7 @@ function duplicateFamilyFinding(fam: Family, i: number, idPrefix: string, securi
   const securityPath = securityPass && members.some((f) => touchesSecurityPath(f.path));
   const severity = securityPath ? elevateForSecurityPath(severityForClone(lines)) : severityForClone(lines);
   const best = fam.divergences.find((d) => d.diffs) ?? fam.divergences[0]!;
-  const shown = best.diffs ? `: ${best.diffs.slice(0, MAX_DIFFS_SHOWN).join("; ")}${best.diffs.length > MAX_DIFFS_SHOWN ? "; …" : ""}` : "";
+  const shown = best.diffs ? `: ${shownDiffs(best.diffs)}` : "";
   const overflow = members.length > MAX_MEMBERS_SHOWN ? ` (+${members.length - MAX_MEMBERS_SHOWN} more)` : "";
   return mechanicalFinding({
     id: `${idPrefix}-${String(i + 1).padStart(2, "0")}`,
@@ -1194,7 +1467,7 @@ function duplicateFamilyFinding(fam: Family, i: number, idPrefix: string, securi
     category: "Maintainability",
     taxonomy: "M4 — Duplication",
     location: members.slice(0, MAX_MEMBERS_SHOWN).map(loc).join(" ↔ ") + overflow,
-    evidence: `${members.length} copies of one function (up to ${lines} lines each) have identical code structure and differ only in data${shown}. The detector verified that their token structure is identical with type syntax erased, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits, and that no differing route is the other copy's route with a substituted part that scoped it removed. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.`,
+    evidence: `${members.length} copies of one function (up to ${lines} lines each) differ only in data${shown}. The detector verified that their token structure is identical with type syntax erased, apart from template literals whose \${…} substitutions differ in number or shape and at most one extra parameter on one side that is read only inside such a template, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits, and that no differing route is the other copy's route with a substituted part that scoped it removed. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.`,
     impact: `${members.length} copies of the same logic: a fix in one copy is a fix missed in the others.`,
     fix: "Extract one function that takes the differing text, route or entity name as a parameter, and call it from each site.",
     precisionTier: "high",
@@ -1212,7 +1485,7 @@ function wideFamilyFinding(fam: Family, i: number): Finding {
   const aligned = fam.divergences.filter((d) => d.diffs);
   const best = aligned[0] ?? [...fam.divergences].sort((a, b) => (b.similarity ?? 0) - (a.similarity ?? 0))[0]!;
   const pairEvidence = best.diffs
-    ? `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are structurally IDENTICAL but disagree at ${best.diffs.length} token position(s): ${best.diffs.slice(0, MAX_DIFFS_SHOWN).join("; ")}${best.diffs.length > MAX_DIFFS_SHOWN ? "; …" : ""}`
+    ? `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are structurally IDENTICAL but disagree at ${best.diffs.length} token position(s): ${shownDiffs(best.diffs)}`
     : `${best.a.name} (${best.a.path}) and ${best.b.name} (${best.b.path}) are ${Math.round((best.similarity ?? 0) * 100)}% token-identical after normalization — a copy-pasted block with statement(s) added, removed, or reordered`;
   const memberList = members.slice(0, MAX_MEMBERS_SHOWN).map(loc).join(" ↔ ");
   const overflow = members.length > MAX_MEMBERS_SHOWN ? ` (+${members.length - MAX_MEMBERS_SHOWN} more)` : "";
