@@ -57,7 +57,16 @@ export const b19PrismaTenantScopeEntries: CorpusEntry[] = [
     cls: "the tenant row itself selected by its own key, where the key is proven to be the caller's",
     location: "src/db/tenant-row-repo.ts",
     match: ["prisma-tenant-scope"],
-    note: "GitLab #1714 (fix round): prisma.project.findUnique({ where: { id: input.projectId } }) inside a protectedProjectProcedure resolver, and prisma.organization.update({ where: { id: ctx.session.orgId } }). tenantRowByOwnKey() in src/scan/prisma-tenant-scope.ts clears an own-key tenant-row lookup only when the key is session-derived or the input of a procedure that gates that entity's membership (the Langfuse tRPC shape). Twin of P-PRISMA-TENANT-ROW-REQUEST.",
+    note: "GitLab #1714 (fix round): prisma.project.findUnique({ where: { id: input.projectId } }) inside a protectedProjectProcedure resolver, and prisma.organization.update({ where: { id: ctx.session.orgId } }). tenantRowByOwnKey() in src/scan/prisma-tenant-scope.ts clears an own-key tenant-row lookup only when the key is session-derived or the input of a procedure that gates that entity's membership (the Langfuse tRPC shape). GitLab #1845: the procedure is defined in the file over a middleware that finds the projectId among the session's projects and throws when it is absent; the procedure used to be an ambient `declare`, which cleared by its name alone and now reports. Twin of P-PRISMA-TENANT-ROW-REQUEST and P-PRISMA-TENANT-ROW-UNVERIFIED-PROCEDURE.",
+  },
+  {
+    id: "P-PRISMA-TENANT-ROW-UNVERIFIED-PROCEDURE",
+    kind: "positive",
+    cls: "the tenant row selected by the input key of a procedure named like a membership gate whose middleware checks no membership",
+    location: "src/db/tenant-row-unverified-procedure.ts",
+    match: ["membership check not verified"],
+    expectedTier: "review",
+    note: "GitLab #1845: `protectedProjectProcedure = t.procedure.use(isAuthed)`, where isAuthed only throws when there is no session, then prisma.project.findUnique({ where: { id: input.projectId } }). Any signed-in caller reads any project's row. main cleared it by the procedure's name; the procedure is now followed to its middleware, which compares no projectId with the caller, so the row reports with the reason 'Cleared by procedure name only; membership check not verified'. Twin of N-PRISMA-TENANT-ROW.",
   },
   {
     id: "P-PRISMA-TENANT-ROW-REQUEST",

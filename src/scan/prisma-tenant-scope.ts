@@ -777,35 +777,43 @@ const PROCEDURE_ENTITY: Record<string, RegExp> = { project: /Project/, org: /Org
 const PLAIN_STEP = /^(input|output|meta)$/;
 
 // The resolver of `<procedure>.input(...).query(({ input }) => ...)` encloses `node`, and the
-// procedure's name says it gates membership of `entity` (`protectedProjectProcedure`). `plain` is
-// false when the chain at the call site has any step other than PLAIN_STEP (a `.use(...)` there is
-// middleware of its own).
-function procedureGate(node: ts.Node, entity: string): { procedure: ts.Identifier; plain: boolean } | undefined {
+// procedure's name says it gates membership of `entity` (`protectedProjectProcedure`). `uses` are the
+// `.use(…)` steps of the chain at the call site (middleware of its own); `other` is true when that
+// chain has any other step outside PLAIN_STEP.
+interface ProcedureGate {
+  procedure: ts.Identifier;
+  uses: Use[];
+  other: boolean;
+}
+function procedureGate(node: ts.Node, entity: string): ProcedureGate | undefined {
   for (let n: ts.Node | undefined = node.parent; n && !ts.isSourceFile(n); n = n.parent) {
     if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || !/^(query|mutation|subscription)$/.test(n.expression.name.text)) continue;
     let receiver: ts.Expression = n.expression.expression;
-    let plain = true;
+    const uses: Use[] = [];
+    let other = false;
     while (ts.isCallExpression(receiver) || ts.isPropertyAccessExpression(receiver)) {
       if (ts.isCallExpression(receiver)) {
         const callee = receiver.expression;
         if (ts.isPropertyAccessExpression(callee)) {
-          if (!PLAIN_STEP.test(callee.name.text)) plain = false;
+          const use = callee.name.text === "use" ? useOf(receiver.arguments[0]) : undefined;
+          if (use) uses.push(use);
+          else if (!PLAIN_STEP.test(callee.name.text)) other = true;
           receiver = callee.expression;
         } else {
-          plain = false;
+          other = true;
           receiver = callee;
         }
       } else {
-        plain = false;
+        other = true;
         receiver = receiver.expression;
       }
     }
-    if (ts.isIdentifier(receiver) && /^protected\w*Procedure$/.test(receiver.text) && (PROCEDURE_ENTITY[entity]?.test(receiver.text) ?? false)) return { procedure: receiver, plain };
+    if (ts.isIdentifier(receiver) && /^protected\w*Procedure$/.test(receiver.text) && (PROCEDURE_ENTITY[entity]?.test(receiver.text) ?? false)) return { procedure: receiver, uses, other };
   }
   return undefined;
 }
 
-type OwnKey = "no" | "session" | { procedure: ts.Identifier; plain: boolean };
+type OwnKey = "no" | "session" | (ProcedureGate & { key: string; entity: string });
 
 function tenantRowByOwnKey(model: string, id: ts.Expression, call: ts.Node, analysis: FileAnalysis): OwnKey {
   const entity = TENANT_ENTITY[model.toLowerCase().replace(/s$/, "")];
@@ -814,7 +822,8 @@ function tenantRowByOwnKey(model: string, id: ts.Expression, call: ts.Node, anal
   if (sessionDerived(id, analysis)) return "session";
   const { root, members } = accessChain(id);
   if (!(ts.isIdentifier(root) && root.text === "input" && members.length === 1)) return "no";
-  return procedureGate(call, entity) ?? "no";
+  const gate = procedureGate(call, entity);
+  return gate ? { ...gate, key: members[0]!, entity } : "no";
 }
 const READ_VERBS = new Set(["findUnique", "findUniqueOrThrow", "findFirst", "findFirstOrThrow"]);
 
@@ -908,16 +917,17 @@ export function prismaModelCall(node: ts.CallExpression): { model: string; verb:
 }
 
 // ------------------------------------------------------------------------------------------------
-// GitLab #1845: a procedure whose name says it gates membership clears the row above only by that
-// name. The refusal: follow the name to its definition, and when the definition is a bare alias of
-// a procedure with no middleware (`const protectedProjectProcedure = publicProcedure`, where
-// `publicProcedure = t.procedure` and `t = initTRPC.…create()`), the row reports. Every other
-// outcome keeps the clearing: a definition with any `.use(…)`, any step other than PLAIN_STEP, an
+// GitLab #1845: a procedure whose name says it gates membership used to clear the row above by that
+// name alone. Now the name is followed to its definition. A bare alias of a procedure with no
+// middleware (`const protectedProjectProcedure = publicProcedure`, where `publicProcedure =
+// t.procedure` and `t = initTRPC.…create()`) reports, saying so. A chain whose `.use(…)` middleware
+// checks membership of the resolver's key (membershipKeys, above) clears. Every other outcome
+// reports, its evidence saying the name alone would have cleared it (procedureNote): a
+// middleware that checks something else or is not read, any step other than PLAIN_STEP or `.use`, an
 // import the shared resolver does not place (a package outside the scan), an ambient `declare`, a
-// `let`, a cycle, a chain longer than MAX_ALIAS_HOPS. "Could not resolve" is never read as "no
-// middleware". Imports resolve by the module their specifier names (relative, tsconfig `paths`,
-// workspace packages; ../detectors/app-router.ts#resolveImport), never by the imported name alone.
-// Whether a middleware that exists really rejects a non-member is not judged (GitLab #1845).
+// `let`, a cycle, a chain longer than MAX_ALIAS_HOPS. Imports resolve by the module their specifier
+// names (relative, tsconfig `paths`, workspace packages; ../detectors/app-router.ts#resolveImport),
+// never by the imported name alone.
 //
 // Cost: each module's top-level declarations are summarised once, from the parse the detector
 // already made (or, for a file it does not report on, one parse through the shared cache); no
@@ -931,7 +941,396 @@ export function prismaModelCall(node: ts.CallExpression): { model: string; verb:
 
 const MAX_ALIAS_HOPS = 8;
 
-type ConstDef = { kind: "alias"; target: string } | { kind: "procedure"; base: string } | { kind: "trpc-init" } | { kind: "other" };
+// GitLab #1845 criterion 1, the rest of the refusal: a procedure named like a membership gate clears
+// its row only when the walk below finds, in its definition, a middleware that CHECKS membership of
+// the key the resolver reads. Everything else this check does not show (a `.use(…)` whose middleware
+// does something else or is not read, an import it does not place, a `let`, a cycle) reports, with
+// procedureNote's reason in the row's evidence.
+//
+// A middleware checks membership of `projectId` when its function has an `if` whose then-branch
+// throws (outside nested functions) and whose condition, following the function's own `const`
+// bindings, holds a comparison (`===`, `!==`, `==`, `!=`) or a call that reads BOTH the signed-in
+// caller (`ctx.session…`, `ctx.user…`, `ctx.auth…`, through `opts.ctx` or a destructured `ctx`) and
+// a value named `projectId`. Langfuse's `enforceUserIsAuthedAndProjectMember` is the shape: `if
+// (!sessionProject) { …; throw }` where `sessionProject = ctx.session.user.organizations…find((p) =>
+// p.id === projectId)`. So is a membership query keyed by both (`prisma.membership.findFirst({ where:
+// { projectId, userId: ctx.session.user.id } })` then `if (!m) throw`). A call that is handed both
+// values is counted as the comparison: what that callee does with them is not read. A middleware
+// that only checks a session exists (`if (!ctx.session) throw`) checks no membership.
+type Use = { name: string } | { keys: string[] };
+const IDENTITY_MEMBER = /^(?:session|user|auth|userId|currentUser)$/;
+
+// The function a middleware value runs: an inline function, or `<x>.middleware(fn)` (tRPC v10/v11)
+// or `<factory>().create(fn)` (`experimental_standaloneMiddleware`).
+function middlewareFunction(e0: ts.Expression): ts.ArrowFunction | ts.FunctionExpression | undefined {
+  const e = unwrap(e0);
+  if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return e;
+  if (!ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression) || !/^(middleware|create)$/.test(e.expression.name.text) || e.arguments.length !== 1) return undefined;
+  const f = unwrap(e.arguments[0]!);
+  return ts.isArrowFunction(f) || ts.isFunctionExpression(f) ? f : undefined;
+}
+
+function useOf(arg: ts.Expression | undefined): Use | undefined {
+  if (!arg) return undefined;
+  const a = unwrap(arg);
+  if (ts.isIdentifier(a)) return { name: a.text };
+  const named = middlewareOfName(a);
+  if (named) return { name: named };
+  const fn = middlewareFunction(a);
+  return fn ? { keys: membershipKeys(fn) } : undefined;
+}
+
+// `t.middleware(enforce)`: the function `enforce` names is the middleware.
+function middlewareOfName(e: ts.Expression): string | undefined {
+  if (!ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression) || e.expression.name.text !== "middleware" || e.arguments.length !== 1) return undefined;
+  const arg = unwrap(e.arguments[0]!);
+  return ts.isIdentifier(arg) ? arg.text : undefined;
+}
+
+function insideNestedFunction(n: ts.Node, fn: ts.Node): boolean {
+  for (let p = n.parent; p && p !== fn; p = p.parent) if (ts.isFunctionLike(p)) return true;
+  return false;
+}
+
+// The request-input keys a middleware function checks against the signed-in caller before it throws
+// (GitLab #1845, fix rounds 2 and 3: 327-R1-1, 327-S1-2, 327-R2-1, 327-S2-1, 327-R2-2).
+// A key counts only when BOTH hold:
+// (a) INPUT: the operand the read compares with the caller, or hands to its lookup, EVALUATES to the
+//     key of the procedure's own input (inputKey): `input.<k>` or `opts.input.<k>` on the middleware's
+//     own parameter, a destructured `{ <k> }` of it, or a member of a value parsed from it
+//     (`schema.safeParse(await opts.getRawInput())` then `parsed.data.<k>`, Langfuse's shape). Only
+//     operand positions are read: a call's arguments (and the values of an object literal passed to
+//     it, through a `const`), and each side of an equality, a predicate's included. `a ?? b`, `a || b`
+//     and `c ? a : b` give a key only when both branches give the same one (Prisma reads
+//     `{ projectId: undefined }` as no filter). A nested function's own `input` parameter, an object's
+//     `.input` that is not the middleware's parameter, and a name ever re-assigned are not followed.
+// (b) POLARITY: the `if` condition is true exactly for NON-members (presence -1). presence reads the
+//     read's kind (a truthy read such as includes, some, find, findFirst, count, filter(...).length, a
+//     helper given both values; or an index read: indexOf, findIndex, whose miss is -1), the literal it
+//     is compared with (null, undefined, false, 0, true, -1), relational operators, and a predicate's
+//     own `===`/`!==` folded with its quantifier (some/find/findIndex/filter with `===` is a membership
+//     read; every with `!==` is a non-membership read; any other pairing is not a membership read).
+function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
+  const body = fn.body;
+  if (!body) return [];
+  // The function's single-declaration bindings: name -> initializer, or the object a `{ name }`
+  // pattern destructures it from. A name bound twice, or ever assigned to, is not followed (null).
+  const inits = new Map<string, { init: ts.Expression; prop?: string } | null>();
+  const assigned = new Set<string>();
+  const visitDecls = (n: ts.Node): void => {
+    if (ts.isVariableDeclaration(n) && n.initializer) {
+      if (ts.isIdentifier(n.name)) inits.set(n.name.text, inits.has(n.name.text) ? null : { init: n.initializer });
+      else if (ts.isObjectBindingPattern(n.name)) {
+        for (const el of n.name.elements) {
+          if (el.dotDotDotToken || !ts.isIdentifier(el.name)) continue;
+          const prop = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+          inits.set(el.name.text, inits.has(el.name.text) ? null : { init: n.initializer, prop });
+        }
+      }
+    }
+    if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind) && ts.isIdentifier(n.left)) assigned.add(n.left.text);
+    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) && ts.isIdentifier(n.operand)) assigned.add(n.operand.text);
+    ts.forEachChild(n, visitDecls);
+  };
+  visitDecls(body);
+  for (const name of assigned) inits.set(name, null);
+  // The names the middleware function's own parameter list binds: a parameter, or a `{ name }` of it.
+  const params = new Set<string>();
+  for (const p of fn.parameters) {
+    if (ts.isIdentifier(p.name)) params.add(p.name.text);
+    else if (ts.isObjectBindingPattern(p.name)) for (const el of p.name.elements) if (ts.isIdentifier(el.name)) params.add(el.name.text);
+  }
+  // An identifier whose name a nested function's parameters rebind between it and `fn`.
+  const shadowed = (id: ts.Identifier): boolean => {
+    for (let p = id.parent; p && p !== fn; p = p.parent) {
+      if (!ts.isFunctionLike(p)) continue;
+      for (const q of p.parameters) {
+        const names: string[] = [];
+        const collect = (b: ts.BindingName): void => {
+          if (ts.isIdentifier(b)) names.push(b.text);
+          else for (const el of b.elements) if (!ts.isOmittedExpression(el)) collect(el.name);
+        };
+        collect(q.name);
+        if (names.includes(id.text)) return true;
+      }
+    }
+    return false;
+  };
+  // The middleware's own parameter (`opts`), read where no nested function rebinds it.
+  const isOwnParam = (e0: ts.Expression): boolean => {
+    const e = unwrap(e0);
+    return ts.isIdentifier(e) && params.has(e.text) && inits.get(e.text) === undefined && !shadowed(e);
+  };
+  // `ctx` (a parameter's destructured `ctx`, or `const { ctx } = opts`) or `<x>.ctx`.
+  const isCtx = (e0: ts.Expression): boolean => {
+    const e = unwrap(e0);
+    if (ts.isPropertyAccessExpression(e)) return e.name.text === "ctx";
+    if (!ts.isIdentifier(e)) return false;
+    const b = inits.get(e.text);
+    return e.text === "ctx" || (b != null && b.prop === "ctx");
+  };
+  const isIdentity = (n: ts.Node): boolean => {
+    if (ts.isPropertyAccessExpression(n)) return IDENTITY_MEMBER.test(n.name.text) && isCtx(n.expression);
+    if (!ts.isIdentifier(n)) return false;
+    const b = inits.get(n.text);
+    return b != null && b.prop !== undefined && IDENTITY_MEMBER.test(b.prop) && isCtx(b.init);
+  };
+  // Whether `n` reads the signed-in caller, following the function's bindings (bounded).
+  const readsCaller = (n: ts.Node): boolean => {
+    let hit = false;
+    const seen = new Set<string>();
+    const visit = (x: ts.Node, depth: number): void => {
+      if (hit) return;
+      if (isIdentity(x)) hit = true;
+      if (ts.isIdentifier(x) && depth < 4 && !seen.has(x.text) && !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x)) {
+        const b = inits.get(x.text);
+        if (b) {
+          seen.add(x.text);
+          visit(b.init, depth + 1);
+        }
+      }
+      ts.forEachChild(x, (y) => visit(y, depth));
+    };
+    visit(n, 0);
+    return hit;
+  };
+  const INPUT_NAME = /^(?:input|rawInput)$/;
+  // The procedure's own request input, or a value parsed from it.
+  const isInput = (e0: ts.Expression, depth = 0): boolean => {
+    const e = unwrap(e0);
+    if (depth > 6) return false;
+    if (ts.isPropertyAccessExpression(e)) return INPUT_NAME.test(e.name.text) ? isOwnParam(e.expression) : isInput(e.expression, depth + 1);
+    if (ts.isCallExpression(e)) {
+      const callee = e.expression;
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "getRawInput") return isOwnParam(callee.expression);
+      if (ts.isIdentifier(callee) && callee.text === "getRawInput") return params.has("getRawInput") && !shadowed(callee);
+      const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "";
+      return /^(?:parse|safeParse|parseAsync|safeParseAsync)$/.test(name) && e.arguments.some((a) => isInput(a, depth + 1));
+    }
+    if (!ts.isIdentifier(e) || shadowed(e)) return false;
+    const b = inits.get(e.text);
+    if (b === undefined) return INPUT_NAME.test(e.text) && params.has(e.text);
+    if (b === null) return false;
+    if (b.prop !== undefined && INPUT_NAME.test(b.prop) && isOwnParam(b.init)) return true;
+    return isInput(b.init, depth + 1);
+  };
+  // The input key `e` evaluates to, or undefined.
+  const inputKey = (e0: ts.Expression, depth = 0): string | undefined => {
+    const e = unwrap(e0);
+    if (depth > 6) return undefined;
+    if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || e.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+      const [l, r] = [inputKey(e.left, depth + 1), inputKey(e.right, depth + 1)];
+      return l !== undefined && r === l ? l : undefined;
+    }
+    if (ts.isConditionalExpression(e)) {
+      const [l, r] = [inputKey(e.whenTrue, depth + 1), inputKey(e.whenFalse, depth + 1)];
+      return l !== undefined && l === r ? l : undefined;
+    }
+    // GitLab #2213 (327-R3-1): `input.projectId.trim()` is still the request's key.
+    if (ts.isCallExpression(e) && e.arguments.length === 0 && ts.isPropertyAccessExpression(e.expression) && STRING_NORMALISER.test(e.expression.name.text)) return inputKey(e.expression.expression, depth + 1);
+    if (ts.isPropertyAccessExpression(e)) return isInput(e.expression) ? e.name.text : undefined;
+    if (!ts.isIdentifier(e) || shadowed(e)) return undefined;
+    const b = inits.get(e.text);
+    if (!b) return undefined;
+    if (b.prop !== undefined) return isInput(b.init) ? b.prop : undefined;
+    return inputKey(b.init, depth + 1);
+  };
+  // The procedure's input object itself (not a member of it): `input`, `opts.input`, `rawInput`, or
+  // `await opts.getRawInput()`, directly or through a const.
+  const isInputRoot = (e0: ts.Expression, depth = 0): boolean => {
+    const e = unwrap(e0);
+    if (depth > 6) return false;
+    if (ts.isPropertyAccessExpression(e)) return INPUT_NAME.test(e.name.text) && isOwnParam(e.expression);
+    if (ts.isCallExpression(e)) return ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "getRawInput" && isOwnParam(e.expression.expression);
+    if (!ts.isIdentifier(e) || shadowed(e)) return false;
+    const b = inits.get(e.text);
+    if (b === undefined) return INPUT_NAME.test(e.text) && params.has(e.text);
+    if (b === null) return false;
+    if (b.prop !== undefined) return INPUT_NAME.test(b.prop) && isOwnParam(b.init);
+    return isInputRoot(b.init, depth + 1);
+  };
+  // The input keys at the operand positions of a read: each call argument (and the values of an
+  // object literal passed to it, directly or through a const), and each side of an equality.
+  const operandKeys = (read: ts.Node): string[] => {
+    const found: string[] = [];
+    const arg = (a0: ts.Expression, depth: number): void => {
+      const k = inputKey(a0);
+      if (k !== undefined) found.push(k);
+      let a = unwrap(a0);
+      if (ts.isIdentifier(a) && !shadowed(a)) {
+        const b = inits.get(a.text);
+        if (b && b.prop === undefined && ts.isObjectLiteralExpression(unwrap(b.init))) a = unwrap(b.init);
+      }
+      if (!ts.isObjectLiteralExpression(a) || depth > 4) return;
+      for (const p of a.properties) {
+        // GitLab #2213 (327-R3-1): a Prisma `AND` array scopes the lookup like a plain where, so its
+        // elements are read; an `OR` or `NOT` array does not, and is not.
+        const and = ts.isPropertyAssignment(p) && propertyKeyName(p) === "AND" && ts.isArrayLiteralExpression(unwrap(p.initializer));
+        if (and) for (const el of (unwrap((p as ts.PropertyAssignment).initializer) as ts.ArrayLiteralExpression).elements) arg(el, depth + 1);
+        else if (ts.isPropertyAssignment(p)) arg(p.initializer, depth + 1);
+        else if (ts.isShorthandPropertyAssignment(p)) arg(p.name, depth + 1);
+        // `{ ...input, userId }`: every key of the request's input reaches the lookup.
+        else if (ts.isSpreadAssignment(p) && isInputRoot(p.expression)) found.push(ANY_INPUT_KEY);
+      }
+    };
+    const visit = (x: ts.Node): void => {
+      if (ts.isCallExpression(x)) for (const a of x.arguments) arg(a, 0);
+      if (ts.isBinaryExpression(x) && EQUALITY_OPS.has(x.operatorToken.kind)) for (const side of [x.left, x.right]) {
+        const k = inputKey(side);
+        if (k !== undefined) found.push(k);
+      }
+      ts.forEachChild(x, visit);
+    };
+    visit(read);
+    return found;
+  };
+  type Read = { kind: "truthy" | "index"; presence: 1 | -1; keys: string[] };
+  const PREDICATE = /^(?:some|every|find|findIndex|findLastIndex|findLast|filter)$/;
+  const INDEX_READ = /^(?:indexOf|lastIndexOf|findIndex|findLastIndex)$/;
+  // A predicate read's sign: its body's caller-vs-key equality, folded with the quantifier.
+  const predicateSign = (method: string, call: ts.CallExpression): 1 | -1 | 0 => {
+    const f = call.arguments[0] && unwrap(call.arguments[0]);
+    if (!f || !(ts.isArrowFunction(f) || ts.isFunctionExpression(f))) return 0;
+    let ret: ts.Expression | undefined = ts.isBlock(f.body) ? undefined : f.body;
+    if (ts.isBlock(f.body) && f.body.statements.length === 1) {
+      const only = f.body.statements[0]!;
+      if (ts.isReturnStatement(only)) ret = only.expression;
+    }
+    const eq = ret && unwrap(ret);
+    if (!eq || !ts.isBinaryExpression(eq) || !EQUALITY_OPS.has(eq.operatorToken.kind)) return 0;
+    if (inputKey(eq.left) === undefined && inputKey(eq.right) === undefined) return 0;
+    const positive = eq.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || eq.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken;
+    if (method === "every") return positive ? 0 : -1;
+    return positive ? 1 : 0;
+  };
+  // The membership read `e` is, with the presence its truthy value has, or undefined.
+  const readOf = (e0: ts.Expression, depth = 0): Read | undefined => {
+    const e = unwrap(e0);
+    if (depth > 6) return undefined;
+    if (ts.isPropertyAccessExpression(e) && (e.name.text === "length" || e.name.text === "size")) {
+      const r = readOf(e.expression, depth + 1);
+      return r && { ...r, kind: "truthy" };
+    }
+    if (ts.isIdentifier(e)) {
+      if (shadowed(e)) return undefined;
+      const b = inits.get(e.text);
+      return b && b.prop === undefined ? readOf(b.init, depth + 1) : undefined;
+    }
+    if (!ts.isCallExpression(e)) return undefined;
+    const method = ts.isPropertyAccessExpression(e.expression) ? e.expression.name.text : ts.isIdentifier(e.expression) ? e.expression.text : "";
+    const presence = PREDICATE.test(method) ? predicateSign(method, e) : 1;
+    if (presence === 0 || !readsCaller(e)) return undefined;
+    const keys = operandKeys(e);
+    if (keys.length === 0) return undefined;
+    return { kind: INDEX_READ.test(method) ? "index" : "truthy", presence, keys };
+  };
+  type Literal = "empty" | "true" | "minus1" | "one" | "zero" | undefined;
+  const literal = (e0: ts.Expression): Literal => {
+    const e = unwrap(e0);
+    if (e.kind === ts.SyntaxKind.NullKeyword || e.kind === ts.SyntaxKind.FalseKeyword || (ts.isIdentifier(e) && e.text === "undefined")) return "empty";
+    if (e.kind === ts.SyntaxKind.TrueKeyword) return "true";
+    if (ts.isNumericLiteral(e) && e.text === "0") return "zero";
+    if (ts.isNumericLiteral(e) && e.text === "1") return "one";
+    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(e.operand) && e.operand.text === "1") return "minus1";
+    return undefined;
+  };
+  const RELATIONAL = new Set([ts.SyntaxKind.LessThanToken, ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken]);
+  const MIRROR: Partial<Record<ts.SyntaxKind, ts.SyntaxKind>> = { [ts.SyntaxKind.LessThanToken]: ts.SyntaxKind.GreaterThanToken, [ts.SyntaxKind.GreaterThanToken]: ts.SyntaxKind.LessThanToken, [ts.SyntaxKind.LessThanEqualsToken]: ts.SyntaxKind.GreaterThanEqualsToken, [ts.SyntaxKind.GreaterThanEqualsToken]: ts.SyntaxKind.LessThanEqualsToken };
+  const K = ts.SyntaxKind;
+  // +1: truthy exactly for members; -1: truthy exactly for non-members; 0: not a membership read.
+  const presence = (e0: ts.Expression, depth = 0): { p: number; keys: string[] } => {
+    const none = { p: 0, keys: [] as string[] };
+    const e = unwrap(e0);
+    if (depth > 8) return none;
+    if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) {
+      const r = presence(e.operand, depth + 1);
+      return { p: -r.p, keys: r.keys };
+    }
+    if (ts.isIdentifier(e) && !shadowed(e)) {
+      const b = inits.get(e.text);
+      if (b && b.prop === undefined && !readOf(e)) return presence(b.init, depth + 1);
+    }
+    if (ts.isBinaryExpression(e) && (EQUALITY_OPS.has(e.operatorToken.kind) || RELATIONAL.has(e.operatorToken.kind))) {
+      let [left, right, op]: [ts.Expression, ts.Expression, ts.SyntaxKind] = [e.left, e.right, e.operatorToken.kind];
+      if (literal(left) !== undefined && literal(right) === undefined) [left, right, op] = [right, left, MIRROR[op] ?? op];
+      const lit = literal(right);
+      if (lit === undefined) {
+        // No literal side: the caller compared with the input key itself.
+        if (!EQUALITY_OPS.has(op)) return none;
+        const k = inputKey(left) ?? inputKey(right);
+        const callerSide = inputKey(left) !== undefined ? right : left;
+        if (k === undefined || !readsCaller(callerSide)) return none;
+        return { p: op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken ? 1 : -1, keys: [k] };
+      }
+      const r = readOf(left);
+      if (!r) return none;
+      const same = (s: number) => ({ p: s * r.presence, keys: r.keys });
+      if (r.kind === "truthy") {
+        if (lit === "empty" || lit === "zero") {
+          if (op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken || (op === K.LessThanEqualsToken && lit === "zero")) return same(-1);
+          if (op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken || (op === K.GreaterThanToken && lit === "zero")) return same(1);
+        }
+        if (lit === "one" && op === K.LessThanToken) return same(-1);
+        if (lit === "one" && op === K.GreaterThanEqualsToken) return same(1);
+        if (lit === "true" && (op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken)) return same(1);
+        if (lit === "true" && (op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken)) return same(-1);
+        return none;
+      }
+      if (lit === "minus1" && (op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken || op === K.LessThanEqualsToken)) return same(-1);
+      if (lit === "zero" && op === K.LessThanToken) return same(-1);
+      if (lit === "minus1" && (op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken || op === K.GreaterThanToken)) return same(1);
+      if (lit === "zero" && op === K.GreaterThanEqualsToken) return same(1);
+      return none;
+    }
+    // Truthiness of a read: an index read's 0 is falsy, so its truthiness says nothing.
+    const r = readOf(e);
+    if (!r || r.kind === "index") return none;
+    return { p: r.presence, keys: r.keys };
+  };
+  const keys = new Set<string>();
+  // `&&`/`||` in the condition: each side is judged on its own.
+  const scan = (e0: ts.Expression, depth: number): void => {
+    const e = unwrap(e0);
+    if (depth < 6 && ts.isBinaryExpression(e) && (e.operatorToken.kind === K.AmpersandAmpersandToken || e.operatorToken.kind === K.BarBarToken)) {
+      scan(e.left, depth + 1);
+      scan(e.right, depth + 1);
+      return;
+    }
+    const r = presence(e);
+    if (r.p === -1) for (const k of r.keys) keys.add(k);
+  };
+  const visitIfs = (n: ts.Node): void => {
+    if (ts.isIfStatement(n) && !insideNestedFunction(n, fn)) {
+      let throws = false;
+      const findThrow = (x: ts.Node): void => {
+        if (throws || ts.isFunctionLike(x)) return;
+        if (ts.isThrowStatement(x)) throws = true;
+        else ts.forEachChild(x, findThrow);
+      };
+      findThrow(n.thenStatement);
+      if (throws) scan(n.expression, 0);
+    }
+    ts.forEachChild(n, visitIfs);
+  };
+  visitIfs(body);
+  return [...keys];
+}
+// GitLab #2213: a no-argument call on the key that keeps it the same string, and the key a spread of
+// the whole input stands for (it carries every key the request sent).
+const STRING_NORMALISER = /^(?:trim|toString|toLowerCase|toUpperCase)$/;
+const ANY_INPUT_KEY = "*";
+const checksKey = (keys: readonly string[], key: string): boolean => keys.includes(key) || keys.includes(ANY_INPUT_KEY);
+const EQUALITY_OPS = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
+
+// `chain`: a procedure built from `base` (undefined: the tRPC instance's own `.procedure`) with
+// `.use(…)` steps. `middleware`: a middleware value, with the keys it checks.
+type ConstDef =
+  | { kind: "alias"; target: string }
+  | { kind: "procedure"; base: string }
+  | { kind: "trpc-init" }
+  | { kind: "chain"; base: string | undefined; uses: Use[] }
+  | { kind: "middleware"; keys: string[] }
+  | { kind: "other" };
 
 interface ModuleSummary {
   consts: Map<string, ConstDef>;
@@ -957,11 +1356,16 @@ function hasUseCall(node: ts.Node): boolean {
 function classifyConst(init: ts.Expression, trpcInitNames: ReadonlySet<string>): ConstDef {
   const e = unwrap(init);
   if (ts.isIdentifier(e)) return { kind: "alias", target: e.text };
-  const steps: { name: string; call: boolean }[] = [];
+  const mw = middlewareFunction(e);
+  if (mw) return { kind: "middleware", keys: membershipKeys(mw) };
+  const named = middlewareOfName(e);
+  if (named) return { kind: "alias", target: named };
+  const steps: { name: string; call: boolean; use?: Use }[] = [];
   let cur: ts.Expression = e;
   for (;;) {
     if (ts.isCallExpression(cur) && ts.isPropertyAccessExpression(cur.expression)) {
-      steps.unshift({ name: cur.expression.name.text, call: true });
+      const name = cur.expression.name.text;
+      steps.unshift({ name, call: true, use: name === "use" ? useOf(cur.arguments[0]) : undefined });
       cur = cur.expression.expression;
     } else if (ts.isPropertyAccessExpression(cur)) {
       steps.unshift({ name: cur.name.text, call: false });
@@ -970,11 +1374,19 @@ function classifyConst(init: ts.Expression, trpcInitNames: ReadonlySet<string>):
   }
   if (!ts.isIdentifier(cur) || steps.length === 0) return { kind: "other" };
   const plain = (s: { name: string; call: boolean }) => s.call && PLAIN_STEP.test(s.name);
+  const plainOrUse = (s: { name: string; call: boolean; use?: Use }) => plain(s) || s.use !== undefined;
+  const uses = steps.flatMap((s) => (s.use ? [s.use] : []));
   if (trpcInitNames.has(cur.text)) {
     return steps.every((s) => s.call && /^(context|meta|create)$/.test(s.name)) && steps[steps.length - 1]!.name === "create" && !hasUseCall(e) ? { kind: "trpc-init" } : { kind: "other" };
   }
-  if (!steps[0]!.call && steps[0]!.name === "procedure" && steps.slice(1).every(plain)) return hasUseCall(e) ? { kind: "other" } : { kind: "procedure", base: cur.text };
-  if (steps.every(plain)) return hasUseCall(e) ? { kind: "other" } : { kind: "alias", target: cur.text };
+  if (!steps[0]!.call && steps[0]!.name === "procedure" && steps.slice(1).every(plainOrUse)) {
+    if (uses.length > 0) return { kind: "chain", base: undefined, uses };
+    return hasUseCall(e) ? { kind: "other" } : { kind: "procedure", base: cur.text };
+  }
+  if (steps.every(plainOrUse)) {
+    if (uses.length > 0) return { kind: "chain", base: cur.text, uses };
+    return hasUseCall(e) ? { kind: "other" } : { kind: "alias", target: cur.text };
+  }
   return { kind: "other" };
 }
 
@@ -1013,6 +1425,11 @@ function summarise(sf: ts.SourceFile): ModuleSummary {
         else s.consts.set(d.name.text, classifyConst(d.initializer, trpcInitNames));
         if (exported) s.exported.add(d.name.text);
       }
+    } else if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body && !s.consts.has(stmt.name.text)) {
+      // A function declaration used as `.use(enforce)` or `t.middleware(enforce)`; an overload or a
+      // second declaration of the name is not followed.
+      s.consts.set(stmt.name.text, { kind: "middleware", keys: membershipKeys(stmt) });
+      if ((ts.getModifiers(stmt) ?? []).some((m) => m.kind === ts.SyntaxKind.ExportKeyword)) s.exported.add(stmt.name.text);
     } else if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isEnumDeclaration(stmt) || ts.isModuleDeclaration(stmt)) && stmt.name && ts.isIdentifier(stmt.name)) {
       s.otherDecls.add(stmt.name.text);
     } else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly) {
@@ -1032,17 +1449,20 @@ function summarise(sf: ts.SourceFile): ModuleSummary {
   return s;
 }
 
-type Resolution = "bare" | "trpc-init" | "unknown" | "not-found";
+// "verified": a procedure whose chain holds a middleware that checks membership of the walk's key;
+// "mw-verifies" / "mw-other": a middleware value that does or does not.
+type Resolution = "bare" | "trpc-init" | "unknown" | "not-found" | "verified" | "mw-verifies" | "mw-other";
 
-// One resolution's bookkeeping: the (module, name) pairs `#local` has entered, the (module, name,
-// hops) keys `#exported` has entered, and the modules `#local` has entered.
+// One resolution's bookkeeping: the key it asks about, the (module, name) pairs `#local` has
+// entered, the (module, name, hops) keys `#exported` has entered, and the modules `#local` has entered.
 interface Walk {
+  key: string;
   locals: Set<string>;
   exported: Set<string>;
   modules: Set<string>;
 }
 
-const freshWalk = (): Walk => ({ locals: new Set(), exported: new Set(), modules: new Set() });
+const freshWalk = (key: string): Walk => ({ key, locals: new Set(), exported: new Set(), modules: new Set() });
 
 // GitLab #2062: what one router file's first import leads to, shared with every other router file.
 interface SharedImport {
@@ -1089,22 +1509,33 @@ class ProcedureResolver {
     return resolveImport(from, specifier, this.#paths, this.#aliases);
   }
 
-  // The procedure named `name` at the top level of `path`: "bare" when it resolves to a tRPC base
-  // procedure with no middleware, "unknown" for everything this check does not follow.
-  // A pure function of (path, name): each resolution starts from an empty Walk, so it is computed
-  // once per run however many rows name the same procedure.
-  procedure(path: string, name: string): Resolution {
-    const key = `${path}\u0000${name}`;
-    let r = this.#procedures.get(key);
+  // The procedure named `name` at the top level of `path`, asked about the input key `key`: "bare"
+  // when it resolves to a tRPC base procedure with no middleware, "verified" when its chain holds a
+  // middleware that checks membership of `key`, "unknown" for everything else.
+  // A pure function of (path, name, key): each resolution starts from an empty Walk, so it is
+  // computed once per run however many rows name the same procedure.
+  procedure(path: string, name: string, key: string): Resolution {
+    const memo = `${path}\u0000${name}\u0000${key}`;
+    let r = this.#procedures.get(memo);
     if (r === undefined) {
       try {
-        r = this.#local(path, name, 0, freshWalk()) === "bare" ? "bare" : "unknown";
+        const answer = this.#local(path, name, 0, freshWalk(key));
+        r = answer === "bare" || answer === "verified" ? answer : "unknown";
       } catch {
         r = "unknown";
       }
-      this.#procedures.set(key, r);
+      this.#procedures.set(memo, r);
     }
     return r;
+  }
+
+  // Whether the middleware value `name` at the top level of `path` checks membership of `key`.
+  middleware(path: string, name: string, key: string): boolean {
+    try {
+      return this.#local(path, name, 0, freshWalk(key)) === "mw-verifies";
+    } catch {
+      return false;
+    }
   }
 
   // `walk.locals` holds every pair entered in this resolution and is never emptied, so a pair met
@@ -1123,6 +1554,13 @@ class ProcedureResolver {
       if (def.kind === "alias") return this.#local(path, def.target, hops + 1, walk);
       if (def.kind === "trpc-init") return "trpc-init";
       if (def.kind === "procedure") return this.#local(path, def.base, hops + 1, walk) === "trpc-init" ? "bare" : "unknown";
+      if (def.kind === "middleware") return checksKey(def.keys, walk.key) ? "mw-verifies" : "mw-other";
+      if (def.kind === "chain") {
+        for (const use of def.uses) {
+          if ("keys" in use ? checksKey(use.keys, walk.key) : this.#local(path, use.name, hops + 1, walk) === "mw-verifies") return "verified";
+        }
+        return def.base !== undefined && this.#local(path, def.base, hops + 1, walk) === "verified" ? "verified" : "unknown";
+      }
       return "unknown";
     }
     const imp = s.imports.get(name);
@@ -1144,10 +1582,10 @@ class ProcedureResolver {
   // name, hops) and reused by every resolution whose starting module it never entered; a resolution
   // starting in a module it did enter walks its own way, unshared, exactly as before.
   #sharedImport(from: string, target: string, name: string, hops: number, walk: Walk): Resolution {
-    const key = `${target}\u0000${name}\u0000${hops}`;
+    const key = `${target}\u0000${name}\u0000${hops}\u0000${walk.key}`;
     let shared = this.#shared.get(key);
     if (shared === undefined) {
-      const own = freshWalk();
+      const own = freshWalk(walk.key);
       shared = { answer: this.#exported(target, name, hops, own), modules: own.modules };
       this.#shared.set(key, shared);
     } else this.counters.steps += 1;
@@ -1201,9 +1639,17 @@ class ProcedureResolver {
 
 interface Candidate {
   finding: Finding;
-  // Set when main's rule clears the row by its procedure's name; the row reports only when that
-  // procedure resolves to a bare alias (GitLab #1845).
-  procedure?: { path: string; name: string };
+  // Set when main's rule cleared the row by its procedure's name; the row now clears only when the
+  // procedure's definition, or a `.use(…)` at the call site, checks membership of `key` (GitLab #1845).
+  // `local`: the procedure is not a top-level binding of the file (a parameter, a nested `const`).
+  procedure?: { path: string; name: string; key: string; entity: string; uses: string[]; local: boolean; other: boolean };
+}
+
+// The reason a row the procedure's name would have cleared reports (GitLab #1845), from identifiers only.
+function procedureNote(p: NonNullable<Candidate["procedure"]>, bare: boolean): string {
+  return bare
+    ? ` The \`input.${p.key}\` key is cleared by the name of the tRPC procedure \`${p.name}\` only, and that procedure is an alias of one with no middleware, so nothing checks that the caller belongs to the ${p.entity} (GitLab #1845).`
+    : ` Cleared by procedure name only; membership check not verified: the tRPC procedure \`${p.name}\` is named like a ${p.entity} membership gate, but this check did not find in its definition or at this call a middleware that compares \`${p.key}\` with the signed-in caller's session (or hands both to one lookup) and throws when they do not match (GitLab #1845).`;
 }
 
 function detectFile(path: string, sf: ts.SourceFile, counters: { steps: number; walks?: Record<string, number> }): Candidate[] {
@@ -1236,7 +1682,10 @@ function detectFile(path: string, sf: ts.SourceFile, counters: { steps: number; 
                 precisionTier: "review",
               });
             if (own === "no") candidates.push({ finding: finding() });
-            else if (own !== "session" && own.plain && analysis.declaredAtTopLevel(own.procedure)) candidates.push({ finding: finding(), procedure: { path, name: own.procedure.text } });
+            else if (own !== "session" && !own.uses.some((u) => "keys" in u && checksKey(u.keys, own.key))) {
+              const uses = own.uses.flatMap((u) => ("name" in u ? [u.name] : []));
+              candidates.push({ finding: finding(), procedure: { path, name: own.procedure.text, key: own.key, entity: own.entity, uses, local: !analysis.declaredAtTopLevel(own.procedure), other: own.other } });
+            }
           }
         }
       }
@@ -1351,7 +1800,14 @@ export function detectPrismaTenantScopeFindings(
       resolver.remember(f.path, summary);
       return detectFile(f.path, sf, counters);
     });
-  const matches = candidates.filter((c) => c.procedure === undefined || resolver.procedure(c.procedure.path, c.procedure.name) === "bare").map((c) => c.finding);
+  const matches = candidates.flatMap((c): Finding[] => {
+    const p = c.procedure;
+    if (p === undefined) return [c.finding];
+    if (!p.local && p.uses.some((u) => resolver.middleware(p.path, u, p.key))) return [];
+    const r = p.local ? "unknown" : resolver.procedure(p.path, p.name, p.key);
+    if (r === "verified") return [];
+    return [{ ...c.finding, evidence: `${c.finding.evidence}${procedureNote(p, r === "bare" && p.uses.length === 0 && !p.other)}` }];
+  });
   const signals = tenantScopingWrapperSignals(files);
   return signals.length > 0 ? [wrapperDisclosure(signals, matches)] : matches;
 }
