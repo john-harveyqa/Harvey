@@ -275,9 +275,10 @@ export class MechanicalScanContext {
     Object.freeze(inventory);
     // GitLab #2020: a file whose tree the parser or a detector's recursive walk would overflow on is
     // taken out of every source view here, so no detector, the import graph or fix-verify parses it,
-    // and none counts it as examined. Files no source view reads (build output) are not parsed for it.
+    // and none counts it as examined. Every JS/TS inventory file is screened, build output and committed
+    // node_modules/ or .git/ files included: serviceRoleSources reads those (GitLab !324 324-R1-1).
     const unwalkable = inventory.flatMap((file): UnwalkableSource[] => {
-      if (!SOURCE_FILE.test(basename(file.path)) || (inBuildTree(file.path) && hasExcludedSegment(file.path))) return [];
+      if (!SOURCE_FILE.test(basename(file.path))) return [];
       const reason = unwalkableReason(file);
       return reason === undefined ? [] : [Object.freeze({ path: file.path, text: file.text, reason })];
     });

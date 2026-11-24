@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -58,7 +59,8 @@ import { detectStaleQuotaReadFindings } from "./stale-quota-read.js";
 import { detectStorageTenantScopeFindings } from "./storage-tenant-scope.js";
 import { detectTenantGucScopeFindings } from "./tenant-guc-scope.js";
 import { detectWebhookSignatureFindings } from "./webhook-signature.js";
-import { detectUnwalkableSourceFindings, UNWALKABLE_SOURCE_TAXONOMY } from "./walk-depth.js";
+import { detectUnwalkableSourceFindings, isStackOverflow, UNWALKABLE_SOURCE_TAXONOMY, type DetectorOverflow } from "./walk-depth.js";
+import { digestObservedPaths } from "../corpus-scanner-scope.js";
 import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FOLDERS_WITH_FIXTURES, QUERY_SCAN_PATH_RULE } from "./shipping-path.js";
 import type { SourceInput } from "../detectors/common.js";
 
@@ -95,6 +97,8 @@ export interface MechanicalDetectorDefinition {
   examinedUnits: (context: MechanicalScanContext, selected: readonly SourceInput[]) => number;
   examinedUnitIdentities: (context: MechanicalScanContext, selected: readonly SourceInput[]) => MechanicalExaminedUnitIdentity[];
   notAssessed?: (context: MechanicalScanContext, selected: readonly SourceInput[], emitted: readonly Finding[]) => MechanicalProducerNotAssessed | undefined;
+  /** The one disclosure producer that writes the stack-overflow backstop's rows (GitLab !324 324-R1-1). */
+  overflowRows?: (overflowed: readonly DetectorOverflow[]) => Finding[];
   invoke: (context: MechanicalScanContext, selected: readonly SourceInput[]) => Finding[];
 }
 
@@ -235,6 +239,7 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
     // deep to walk; this producer read only their depth, which is the unit it reports on.
     applicableFiles: { description: "JavaScript/TypeScript inventory files whose syntax tree is too deep for the in-process walks (MechanicalScanContext.unwalkableSources)", select: (context) => context.unwalkableSources },
     invoke: (context) => detectUnwalkableSourceFindings(context.unwalkableSources),
+    overflowRows: (overflowed) => detectUnwalkableSourceFindings([], undefined, overflowed),
   }),
   detector({ id: "secret-rotation", order: 290, module: "M1", implementation: { file: "src/scan/secret-rotation.ts", exportName: "detectSecretRotationFindings" }, findingIds: ["SECRET-rotation-pair-*"], taxonomies: ["Static secret verified with no rotation-pair acceptance window"], invoke: (_context, selected) => detectSecretRotationFindings([...selected]) }),
   detector({
@@ -395,11 +400,39 @@ function validateEmittedOwnership(definition: MechanicalDetectorDefinition, find
   }
 }
 
-export function runRegisteredMechanicalDetectors(context: MechanicalScanContext, options: RegisteredDetectorOptions = {}): { findings: Finding[]; records: DetectorExecutionRecord[] } {
+// GitLab !324 324-R1-1: the backstop behind the depth screen. Only a call-stack overflow is caught, and it
+// costs that one detector, recorded as not assessed with its disclosure row; any other error propagates.
+function overflowRecord(definition: MechanicalDetectorDefinition, selected: readonly SourceInput[], durationMs: number): DetectorExecutionRecord {
+  const paths = selected.map((file) => file.path);
+  return createMechanicalProducerRecord({
+    detector: definition.id,
+    phase: "structural-ast",
+    order: definition.order,
+    module: definition.module,
+    examinedUnitIdentities: [],
+    findings: 1,
+    durationMs,
+    status: "not-assessed",
+    notAssessed: {
+      reason: `${definition.id} overflowed the call stack while walking a selected file, so it judged none of them on this run.`,
+      provenance: "src/scan/mechanical-detector-registry.ts, the per-detector stack-overflow backstop of runRegisteredMechanicalDetectors (GitLab #2020).",
+      falsifier: `Rerun after the deeply nested file is flattened or excluded; ${definition.id} finishing replaces its MECH-DEEP-NESTING-${definition.id}-00 row with its findings.`,
+      inventory: {
+        broadUnits: paths.length,
+        selectedUnits: 0,
+        pathSetDigest: paths.length === 0 ? createHash("sha256").update("[]").digest("hex") : digestObservedPaths(paths),
+        scope: `the files ${definition.id} selected: ${definition.applicableFiles.description}`,
+      },
+    },
+  });
+}
+
+export function runRegisteredMechanicalDetectors(context: MechanicalScanContext, options: RegisteredDetectorOptions = {}, registry: readonly MechanicalDetectorDefinition[] = MECHANICAL_DETECTORS): { findings: Finding[]; records: DetectorExecutionRecord[] } {
   return context.withAstCache(() => {
     const findings: Finding[] = [];
     const records: DetectorExecutionRecord[] = [];
-    for (const definition of MECHANICAL_DETECTORS) {
+    const overflowed: DetectorOverflow[] = [];
+    for (const definition of registry) {
       // A structural detector is never a root adapter: the context refuses it the target root.
       const scoped = <T>(run: () => T): T => context.asProducer(definition.id, false, run);
       const selected = scoped(() => definition.applicableFiles.select(context));
@@ -411,7 +444,15 @@ export function runRegisteredMechanicalDetectors(context: MechanicalScanContext,
       const examinedUnitIdentities = scoped(() => definition.examinedUnitIdentities(context, selected));
       if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${definition.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
       const started = performance.now();
-      const emitted = scoped(() => definition.invoke(context, selected));
+      let emitted: Finding[];
+      try {
+        emitted = scoped(() => definition.invoke(context, selected));
+      } catch (error) {
+        if (!isStackOverflow(error)) throw error;
+        records.push(overflowRecord(definition, selected, performance.now() - started));
+        overflowed.push({ detector: definition.id, selectedFiles: selected.length });
+        continue;
+      }
       const durationMs = performance.now() - started;
       validateEmittedOwnership(definition, emitted);
       const notAssessed = scoped(() => definition.notAssessed?.(context, selected, emitted));
@@ -428,6 +469,12 @@ export function runRegisteredMechanicalDetectors(context: MechanicalScanContext,
         ...(notAssessed ? { notAssessed } : {}),
       }));
       context.recordDetectorRun(durationMs, selected.length);
+    }
+    if (overflowed.length > 0) {
+      // Each overflowed record counts the one row its disclosure owner writes for it.
+      const owner = registry.find((definition) => definition.overflowRows !== undefined);
+      if (!owner?.overflowRows) throw new Error(`no registered producer writes the stack-overflow rows for ${overflowed.map((o) => o.detector).join(", ")}`);
+      findings.push(...owner.overflowRows(overflowed));
     }
     for (const finding of findings) uniqueFindingOwner(finding, options);
     return { findings, records };

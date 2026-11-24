@@ -30,6 +30,7 @@ import { compilerCheck } from "./syntax-checkers.js";
 import { delimiterProblem, maskLiterals } from "../scan/brace-scan.js";
 import { harveyRuleIds, partitionGuardTokenSuppressed, runRegistrySnapshotOnFile, runSemgrepOnFile } from "../scan/semgrep.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
+import { isStackOverflow } from "../detectors/walk-depth-screen.js";
 import type { MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
 import { fileOfLocation } from "./produce-plan.js";
 import { globMatch, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, rerunOwner } from "./rerun-engines.js";
@@ -287,7 +288,16 @@ export class ProducerReplay {
     const context = (this.#context ??= new MechanicalScanContext(this.#targetDir));
     const run = context.withAstCache((): ProducerRun => {
       const selected = producer.applicableFiles.select(context);
-      const findings = producer.invoke(context, selected);
+      let findings: Finding[];
+      try {
+        findings = producer.invoke(context, selected);
+      } catch (error) {
+        // GitLab !324 324-R1-1: a walk that overflowed the call stack costs this producer only. It judged
+        // none of its files, so each is unexamined and no finding of it can be scored fixed.
+        if (!isStackOverflow(error)) throw error;
+        const why = `producer ${producer.id} overflowed the call stack while walking its files on this run (GitLab #2020), so it judged none of them`;
+        return { findings: [], examined: new Set<string>(), unexamined: new Map(selected.map((f) => [f.path, why] as const)) };
+      }
       return { findings, examined: new Set(selected.map((f) => f.path)), unexamined: PRODUCER_UNEXAMINED[producer.id]?.(context, selected, findings) ?? new Map() };
     });
     this.#runs.set(producer.id, run);

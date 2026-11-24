@@ -2,17 +2,23 @@
 // The inventory now measures each file's tree depth before any detector sees it; a file too deep for
 // the in-process walks is in no source view and is named in MECH-DEEP-NESTING-00, and the rest of the
 // scan completes.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { conservationLedger } from "../conservation-ledger.js";
+import { loadSources, loadSourcesScreened } from "../detectors/load-sources.js";
+import { ProducerReplay } from "../fix/detector-rerun.js";
+import { buildHealthScorecard } from "../health-scorecard.js";
 import type { ReportMeta } from "../findings.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
-import { runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
+import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
 import { detectUnwalkableSourceFindings, unwalkableReason } from "./walk-depth.js";
 
 // A file past TypeScript's own parser limit (nested blocks), and one TypeScript parses at any length but
@@ -112,5 +118,107 @@ describe("a deeply nested file next to a file with a finding (GitLab #2020)", ()
     expect(row!.location).toBe("(multiple files)");
     expect(row!.evidence).toContain("gen/f9.ts");
     expect(row!.evidence).toContain("and 2 more");
+  });
+});
+
+// GitLab !324 324-R1-1 (fix round 2): the screen missed two populations that are walked later. Each file
+// below is MULTI-LINE (one term or block per line), so the loader's generated-file rule (a line over 1000
+// characters) does not drop it: the single-line shapes above never reached the loader's detectors.
+const MULTI_LINE_SUM = `export const total =\n${Array.from({ length: 3000 }, () => "  1").join(" +\n")};\n`;
+const MULTI_LINE_BLOCKS = `export function deep() {\n${Array.from({ length: 2500 }, () => "{").join("\n")}\nreturn 1;\n${Array.from({ length: 2500 }, () => "}").join("\n")}\n}\n`;
+const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
+
+describe("committed node_modules/ and .git/ files are screened too (324-R1-1, path A)", () => {
+  for (const path of ["node_modules/pkg/deep.js", ".git/hooks/deep.js"]) {
+    it(`${path}: the registry run discloses it, keeps it out of serviceRoleSources, and delivers the route finding`, () => {
+      const context = new MechanicalScanContext(target({ "app/api/tasks/[id]/route.ts": ROUTE, [path]: MULTI_LINE_SUM }));
+      try {
+        expect(context.serviceRoleSources.some((file) => file.path === path)).toBe(false);
+        const { findings } = runRegisteredMechanicalDetectors(context);
+        expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-00")?.evidence).toContain(path);
+        expect(findings.some((f) => f.id.startsWith("AUTH-prisma-tenant-scope-") && f.location.startsWith("app/api/tasks/[id]/route.ts:"))).toBe(true);
+      } finally {
+        context.dispose();
+      }
+    });
+  }
+});
+
+describe("the source loader screens its population (324-R1-1, path B)", () => {
+  for (const [shape, text] of Object.entries({ "multi-line 3000-term sum": MULTI_LINE_SUM, "2500 nested blocks, one per line": MULTI_LINE_BLOCKS })) {
+    it(`${shape}: loadSourcesScreened leaves it out and reports it; the scorecard walks the rest and says what it did not read`, () => {
+      const root = target({ "app/api/tasks/[id]/route.ts": ROUTE, "src/lib/concat.ts": text, "package.json": "{\"name\":\"deep\"}\n" });
+      const { sources, unwalkable } = loadSourcesScreened(root);
+      expect(sources.map((file) => file.path)).not.toContain("src/lib/concat.ts");
+      expect(sources.map((file) => file.path)).toContain("app/api/tasks/[id]/route.ts");
+      expect(unwalkable.map((file) => file.path)).toEqual(["src/lib/concat.ts"]);
+      expect(loadSources(root).map((file) => file.path)).not.toContain("src/lib/concat.ts");
+      const scorecard = buildHealthScorecard({ m1: { grade: "B", score: 80, gradedCount: 0, indicatorCount: 0 }, sources, kloc: 1, handrolledClasses: 0, handrolledTotal: 0, unwalkableSources: unwalkable });
+      for (const module of ["M5", "M7", "M9"]) {
+        expect(scorecard.dimensions.find((d) => d.module === module)?.scope, module).toContain("src/lib/concat.ts");
+      }
+    });
+  }
+
+  it("detect-static runs its detector set over such a target and writes the disclosure row", async () => {
+    const root = target({ "app/api/tasks/[id]/route.ts": ROUTE, "src/lib/concat.ts": MULTI_LINE_SUM, "package.json": "{\"name\":\"deep\"}\n" });
+    const out = join(root, "..", `${root.split("/").pop()}-static.json`);
+    roots.push(out);
+    await promisify(execFile)(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src", "cli", "static-detect.ts"), root, "--out", out], {
+      cwd: REPO_ROOT,
+      timeout: 30_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    const findings = JSON.parse(readFileSync(out, "utf8")) as { id: string; location: string; evidence: string }[];
+    expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-STATIC-00")).toMatchObject({ location: "src/lib/concat.ts", evidence: expect.stringContaining("M7, M8 and M9") });
+  });
+});
+
+describe("the stack-overflow backstop at the per-detector boundary (324-R1-1, step 4)", () => {
+  const throwing = (error: Error) => MECHANICAL_DETECTORS.map((definition) => definition.id === "counter-race"
+    ? Object.freeze({ ...definition, invoke: () => { throw error; } })
+    : definition);
+
+  it("records an overflowing detector as not assessed, with its row, and runs every other detector", () => {
+    const context = new MechanicalScanContext(target({ "app/api/tasks/[id]/route.ts": ROUTE }));
+    try {
+      const { findings, records } = runRegisteredMechanicalDetectors(context, {}, throwing(new RangeError("Maximum call stack size exceeded")));
+      const record = records.find((r) => r.detector === "counter-race")!;
+      expect([record.status, record.findings, record.unitsExamined]).toEqual(["not-assessed", 1, 0]);
+      expect(record.notAssessed).toMatchObject({ reason: expect.stringContaining("overflowed"), provenance: expect.stringContaining("backstop"), falsifier: expect.stringContaining("Rerun") });
+      expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-counter-race-00")?.evidence).toContain("counter-race");
+      expect(findings.some((f) => f.id.startsWith("AUTH-prisma-tenant-scope-"))).toBe(true);
+    } finally {
+      context.dispose();
+    }
+  });
+
+  it("lets any other error propagate", () => {
+    const context = new MechanicalScanContext(target({ "app/api/tasks/[id]/route.ts": ROUTE }));
+    try {
+      expect(() => runRegisteredMechanicalDetectors(context, {}, throwing(new TypeError("boom")))).toThrow("boom");
+      expect(() => runRegisteredMechanicalDetectors(context, {}, throwing(new RangeError("Invalid array length")))).toThrow("Invalid array length");
+    } finally {
+      context.dispose();
+    }
+  });
+
+  it("fix-verify's ProducerReplay marks every file of an overflowing producer unexamined instead of throwing", () => {
+    const replay = new ProducerReplay(target({ "app/api/tasks/[id]/route.ts": ROUTE }));
+    try {
+      const definition = throwing(new RangeError("Maximum call stack size exceeded")).find((d) => d.id === "counter-race")!;
+      const run = replay.run(definition);
+      expect(run.findings).toEqual([]);
+      expect(run.examined.size).toBe(0);
+      expect(run.unexamined.get("app/api/tasks/[id]/route.ts")).toContain("overflowed the call stack");
+    } finally {
+      replay.dispose();
+    }
+    const second = new ProducerReplay(target({ "app/x.ts": "export const x = 1;\n" }));
+    try {
+      expect(() => second.run(throwing(new TypeError("boom")).find((d) => d.id === "counter-race")!)).toThrow("boom");
+    } finally {
+      second.dispose();
+    }
   });
 });

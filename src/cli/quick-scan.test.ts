@@ -6,9 +6,9 @@
 // export (#910); this proves it's also applied at quick-scan's own render/output boundary, for
 // --out/console, --findings-out, and --json alike, not just SARIF.
 
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
@@ -505,4 +505,36 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("Semgrep excerpts never quote the 
       expect(sarif.includes(secret), `SARIF quotes ${secret}`).toBe(false);
     }
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
+});
+
+// GitLab #2020 / !324 324-R1-1: a MULTI-LINE deeply nested file outside src/gen/ (one term or block per line,
+// so the loader's generated-file rule keeps it) made quick-scan exit 1 with "Maximum call stack size exceeded"
+// and write no findings.json: the scorecard's perf, App Router and slop walks read the loaded sources
+// unscreened. Both the mechanical run and the scorecard now leave it out and name it.
+describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan completes beside a deeply nested multi-line file (#2020, 324-R1-1)", () => {
+  const route = `import { prisma } from "@/lib/db";\nexport async function GET(_req: Request, { params }: { params: { id: string } }) {\n  return Response.json(await prisma.task.findUnique({ where: { id: params.id } }));\n}\n`;
+  const shapes = {
+    "a 3000-term sum, one term per line": `export const total =\n${Array.from({ length: 3000 }, () => "  1").join(" +\n")};\n`,
+    "2500 nested blocks, one per line": `export function deep() {\n${Array.from({ length: 2500 }, () => "{").join("\n")}\nreturn 1;\n${Array.from({ length: 2500 }, () => "}").join("\n")}\n}\n`,
+  };
+  for (const [shape, text] of Object.entries(shapes)) {
+    it(`${shape}: exits 0 with the route finding and MECH-DEEP-NESTING-00, and the scorecard names the file`, async () => {
+      const target = mkdtempSync(join(tmpdir(), "harvey-quick-deep-"));
+      dirs.push(target);
+      for (const [path, body] of Object.entries({ "app/api/tasks/[id]/route.ts": route, "lib/db.ts": "export const prisma: any = {};\n", "src/lib/concat.ts": text, "package.json": "{\"name\":\"deep\"}\n" })) {
+        mkdirSync(dirname(join(target, path)), { recursive: true });
+        writeFileSync(join(target, path), body);
+      }
+      const outDir = mkdtempSync(join(tmpdir(), "harvey-quick-deep-out-"));
+      dirs.push(outDir);
+      const findingsOut = join(outDir, "findings.json");
+      const jsonOut = join(outDir, "report.json");
+      await run([CLI, "--dir", target, "--findings-out", findingsOut, "--out", jsonOut, "--json"]);
+      const findings = JSON.parse(readFileSync(findingsOut, "utf8")) as { id: string; location: string }[];
+      expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-00")?.location).toBe("src/lib/concat.ts");
+      expect(findings.some((f) => f.id.startsWith("AUTH-prisma-tenant-scope-") && f.location.startsWith("app/api/tasks/[id]/route.ts:"))).toBe(true);
+      const report = JSON.parse(readFileSync(jsonOut, "utf8")) as { scorecard: { dimensions: { module: string; scope: string }[] } };
+      for (const module of ["M5", "M7", "M9"]) expect(report.scorecard.dimensions.find((d) => d.module === module)?.scope, module).toContain("src/lib/concat.ts");
+    }, QUICK_SCAN_TEST_TIMEOUT_MS);
+  }
 });
