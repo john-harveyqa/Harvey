@@ -1,5 +1,5 @@
 {
- "description": "GitLab #2002 phase 2 (operator ruling of 2026-11-19, Option A): the design's test table for the two M1 tenant checks, as scan input. Rows are the design's 272 rows minus the 42 that exercise only the unbuilt Clerk engine (A2-01..A2-24, A2-30..A2-47), plus this batch's P2-* rows. Each row is one handler shape; `subject` is the query line the row is about, `files` maps each file path to a blob of `blobs`. `main` is origin/main's answer at 9d2ab06a3 and `expected` this batch's, both MEASURED by running the detectors (probe and classification in the batch's scratch record); `locations` are every finding the row's detector reports. `group`: moves (main clears, now reported, by `part`), evidence (still reported, label changed), control (correct code main clears that must stay clear), residual (a wrong clear left by this batch, with the issue that owns it), pinned (main reports; a refusal-only change never clears it), p2 (rows the design table lacked). Rows marked `acceptedFalsePositive` are correct code now reported under the operator ruling. Batch m1-1845 (GitLab #1845 criterion 1) moves R1-6a, R1-7a, R1-7b and A1-96 to `moves` and P2-1845-ambient, -package, -cycle, -past-bound, -use-at-call and -concat to `expected: report`: a procedure name now clears a row only when the procedure's middleware is shown to check membership of the key; each of these reports with that reason (A1-96 an accepted false positive: its middleware is reached through a `compose` helper the reader does not follow).",
+ "description": "GitLab #2002 phase 2 (operator ruling of 2026-11-19, Option A): the design's test table for the two M1 tenant checks, as scan input. Rows are the design's 272 rows minus the 42 that exercise only the unbuilt Clerk engine (A2-01..A2-24, A2-30..A2-47), plus this batch's P2-* rows. Each row is one handler shape; `subject` is the query line the row is about, `files` maps each file path to a blob of `blobs`. `main` is origin/main's answer at 9d2ab06a3 and `expected` this batch's, both MEASURED by running the detectors (probe and classification in the batch's scratch record); `locations` are every finding the row's detector reports. `group`: moves (main clears, now reported, by `part`), evidence (still reported, label changed), control (correct code main clears that must stay clear), residual (a wrong clear left by this batch, with the issue that owns it), pinned (main reports; a refusal-only change never clears it), p2 (rows the design table lacked). Rows marked `acceptedFalsePositive` are correct code now reported under the operator ruling. Batch m1-1845 (GitLab #1845 criterion 1) moves R1-6a, R1-7a, R1-7b and A1-96 to `moves` and P2-1845-ambient, -package, -cycle, -past-bound, -use-at-call and -concat to `expected: report`: a procedure name now clears a row only when the procedure's middleware is shown to check membership of the key; each of these reports with that reason (A1-96 an accepted false positive: its middleware is reached through a `compose` helper the reader does not follow). Fix round 3 (327-R2-2) moves A1-40 (the key reaches the lookup only inside an `OR` array, so no operand of the read evaluates to it) and A2-N50 (the membership binding is re-assigned with `??=`, so it is not followed) from `residual` to `moves`: both now report.",
  "rows": [
   {
    "id": "R1-1a",
@@ -2876,20 +2876,22 @@
   {
    "id": "A1-40",
    "detector": "prisma-tenant-scope",
-   "group": "residual",
-   "residual": "GitLab #1845: the membership middleware never rejects a non-member (257-R1-7)",
+   "group": "moves",
    "from": "2002-D-7",
    "subject": "src/server/routers/docs.ts:4",
    "main": "clear",
-   "expected": "clear",
-   "locations": [],
+   "expected": "report",
+   "locations": [
+    "src/server/routers/docs.ts:4"
+   ],
    "files": {
     "package.json": "618f03b142497c56",
     "tsconfig.json": "755653efdc89786a",
     "src/lib/auth-options.ts": "5f334a61e9d3ac9f",
     "src/server/trpc.ts": "5994a8724cde3bce",
     "src/server/routers/docs.ts": "dbc2866c4afc3ce6"
-   }
+   },
+   "part": "batch m1-1845 fix round 3 (GitLab #1845, 327-R2-2)"
   },
   {
    "id": "A1-41",
@@ -4298,20 +4300,22 @@
   {
    "id": "A2-N50",
    "detector": "prisma-tenant-scope",
-   "group": "residual",
-   "residual": "GitLab #1845: the membership middleware never rejects a non-member (257-R1-7)",
+   "group": "moves",
    "from": "2002-D2-7 (N50) C7 let rebind (main clears by the procedure name)",
    "subject": "src/server/routers/docs.ts:4",
    "main": "clear",
-   "expected": "clear",
-   "locations": [],
+   "expected": "report",
+   "locations": [
+    "src/server/routers/docs.ts:4"
+   ],
    "files": {
     "package.json": "618f03b142497c56",
     "tsconfig.json": "755653efdc89786a",
     "src/lib/auth-options.ts": "5f334a61e9d3ac9f",
     "src/server/trpc.ts": "4355e7d3b8afa5f7",
     "src/server/routers/docs.ts": "dbc2866c4afc3ce6"
-   }
+   },
+   "part": "batch m1-1845 fix round 3 (GitLab #1845, 327-R2-2)"
   },
   {
    "id": "P2-1984-repro",

@@ -419,6 +419,10 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
   const scan = (files: Record<string, string>) => run(files).length;
   const BARE = "is an alias of one with no middleware";
   const UNVERIFIED = "Cleared by procedure name only; membership check not verified";
+  // Fix-round-3 middleware rows: the parameter list, the deny and the tail.
+  const P3 = "async ({ ctx, input, next }) => {";
+  const T3 = `throw new Error("x")`;
+  const E3 = "return next(); }";
   const bare = (files: Record<string, string>) => run(files).filter((f) => f.evidence.includes(BARE)).length;
   const unverified = (files: Record<string, string>) => run(files).filter((f) => f.evidence.includes(UNVERIFIED)).length;
 
@@ -486,11 +490,65 @@ describe("prisma-tenant-scope — a procedure named like a membership gate (GitL
       "the caller's active project, not the request's": `async ({ ctx, next }) => { const projectId = ctx.session.activeProjectId; if (!ctx.session.user.projects.some((p) => p.id === projectId)) throw new Error("x"); return next(); }`,
       "a deny-list that throws on a match": `async ({ ctx, input, next }) => { if (ctx.session.user.blockedProjectIds.includes(input.projectId)) throw new Error("x"); return next(); }`,
       "a membership read that throws for members": `async ({ ctx, input, next }) => { if (ctx.session.user.projects.some((p) => p.id === input.projectId)) throw new Error("x"); return next(); }`,
+      // Fix round 3, polarity (327-R2-1, 327-S2-1): each throws for members, or says nothing about membership.
+      "indexOf !== -1 on a deny-list": `${P3} if (ctx.session.user.blockedProjectIds.indexOf(input.projectId) !== -1) ${T3}; ${E3}`,
+      "findIndex !== -1 on a deny-list": `${P3} if (ctx.session.user.blocked.findIndex((p) => p.id === input.projectId) !== -1) ${T3}; ${E3}`,
+      "indexOf >= 0 on a deny-list": `${P3} if (ctx.session.user.blockedProjectIds.indexOf(input.projectId) >= 0) ${T3}; ${E3}`,
+      "a deny count !== 0": `${P3} const n = await ctx.prisma.block.count({ where: { projectId: input.projectId, userId: ctx.session.user.id } }); if (n !== 0) ${T3}; ${E3}`,
+      "a deny count > 0": `${P3} const n = await ctx.prisma.block.count({ where: { projectId: input.projectId, userId: ctx.session.user.id } }); if (n > 0) ${T3}; ${E3}`,
+      "a deny filter(...).length !== 0": `${P3} if (ctx.session.user.blockedProjectIds.filter((p) => p === input.projectId).length !== 0) ${T3}; ${E3}`,
+      "!every(!==) on a deny-list": `${P3} if (!ctx.session.user.blockedProjectIds.every((p) => p !== input.projectId)) ${T3}; ${E3}`,
+      "!some(!==)": `${P3} if (!ctx.session.user.projects.some((p) => p.id !== input.projectId)) ${T3}; ${E3}`,
+      "every(===)": `${P3} if (ctx.session.user.projects.every((p) => p.id === input.projectId)) ${T3}; ${E3}`,
+      "!indexOf (index 0 is falsy)": `${P3} if (!ctx.session.user.projectIds.indexOf(input.projectId)) ${T3}; ${E3}`,
+      // Fix round 3, input tracing (327-R2-2): the compared operand does not evaluate to the request's key.
+      "session-first ??": `${P3} const projectId = ctx.session.activeProjectId ?? input.projectId; if (!ctx.session.user.projects.includes(projectId)) ${T3}; ${E3}`,
+      "session-first ||": `${P3} const projectId = ctx.session.activeProjectId || input.projectId; if (!ctx.session.user.projects.includes(projectId)) ${T3}; ${E3}`,
+      "inline ?? argument": `${P3} if (!ctx.session.user.projects.includes(ctx.session.activeProjectId ?? input.projectId)) ${T3}; ${E3}`,
+      "input-first ?? (Prisma reads undefined as no filter)": `${P3} const projectId = input.projectId ?? ctx.session.activeProjectId; if (!ctx.session.user.projects.includes(projectId)) ${T3}; ${E3}`,
+      "a callback parameter named input": `async ({ ctx, next }) => { if (!ctx.session.user.projects.some((input) => input.projectId === ctx.session.activeProjectId)) ${T3}; ${E3}`,
+      "a re-assigned let": `${P3} let projectId = input.projectId; projectId = ctx.session.activeProjectId; if (!ctx.session.user.projects.includes(projectId)) ${T3}; ${E3}`,
+      "another object's .input": `${P3} const job = ctx.session.user.lastJob; if (!ctx.session.user.projects.includes(job.input.projectId)) ${T3}; ${E3}`,
     };
     for (const [name, mw] of Object.entries(rows)) expect.soft(unverified(procedureWith(mw)), name).toBe(1);
     // The organization form of the auth-context key (Clerk's active organization), on the org procedure.
     const orgOnAuth = { "src/server/trpc.ts": `${TRPC}const mw = t.middleware(async ({ ctx, next }) => { if (ctx.auth.orgId === null) throw new Error("x"); return next(); });\nexport const protectedOrganizationProcedure = t.procedure.use(mw);\n`, "src/server/routers/o.ts": `import { protectedOrganizationProcedure } from "../trpc";\nexport const r = protectedOrganizationProcedure.input(schema).query(({ input }) => prisma.organization.findUnique({ where: { id: input.orgId } }));\n` };
     expect.soft(unverified(orgOnAuth), "the organization procedure over ctx.auth.orgId").toBe(1);
+  });
+
+  // Fix round 3, polarity (327-R2-1, 327-S2-1): a membership read compared with its sentinel.
+  it("clears a membership read compared with its sentinel, and a negated every (fix round 3)", () => {
+    const procedureWith = (mw: string) => ({ "src/server/trpc.ts": `${TRPC}const mw = t.middleware(${mw});\nexport const protectedProjectProcedure = t.procedure.use(mw);\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) });
+    const CNT = "const n = await ctx.prisma.member.count({ where: { projectId: input.projectId, userId: ctx.session.user.id } });";
+    const rows: Record<string, string> = {
+      "count === 0": `${P3} ${CNT} if (n === 0) ${T3}; ${E3}`,
+      "count == 0": `${P3} ${CNT} if (n == 0) ${T3}; ${E3}`,
+      "count < 1": `${P3} ${CNT} if (n < 1) ${T3}; ${E3}`,
+      "!count": `${P3} ${CNT} if (!n) ${T3}; ${E3}`,
+      "filter(...).length === 0": `${P3} if (ctx.session.user.projects.filter((p) => p.id === input.projectId).length === 0) ${T3}; ${E3}`,
+      "indexOf === -1": `${P3} if (ctx.session.user.projectIds.indexOf(input.projectId) === -1) ${T3}; ${E3}`,
+      "findIndex === -1": `${P3} if (ctx.session.user.projects.findIndex((p) => p.id === input.projectId) === -1) ${T3}; ${E3}`,
+      "indexOf < 0": `${P3} if (ctx.session.user.projectIds.indexOf(input.projectId) < 0) ${T3}; ${E3}`,
+      "every(!==)": `${P3} if (ctx.session.user.projects.every((p) => p.id !== input.projectId)) ${T3}; ${E3}`,
+      "includes(...) !== true": `${P3} if (ctx.session.user.projectIds.includes(input.projectId) !== true) ${T3}; ${E3}`,
+    };
+    for (const [name, mw] of Object.entries(rows)) expect.soft(scan(procedureWith(mw)), name).toBe(0);
+  });
+
+  // Fix round 3, input tracing (327-R2-2): the procedure's own input in each form it takes.
+  it("clears a membership read on the procedure's own input in each form it takes (fix round 3)", () => {
+    const procedureWith = (mw: string) => ({ "src/server/trpc.ts": `${TRPC}const mw = t.middleware(${mw});\nexport const protectedProjectProcedure = t.procedure.use(mw);\n`, "src/server/routers/docs.ts": router(`import { protectedProjectProcedure } from "../trpc";`) });
+    const rows: Record<string, string> = {
+      "opts.input with opts.ctx": `async (opts) => { const m = await opts.ctx.prisma.member.findFirst({ where: { projectId: opts.input.projectId, userId: opts.ctx.session.user.id } }); if (!m) ${T3}; return opts.next(); }`,
+      "const { projectId } = input": `${P3} const { projectId } = input; const m = await ctx.prisma.member.findFirst({ where: { projectId, userId: ctx.session.user.id } }); if (!m) ${T3}; ${E3}`,
+      "a compound unique key": `${P3} const m = await ctx.prisma.member.findUnique({ where: { userId_projectId: { userId: ctx.session.user.id, projectId: input.projectId } } }); if (!m) ${T3}; ${E3}`,
+      "opts.getRawInput()": `async (opts) => { const raw = await opts.getRawInput(); if (!opts.ctx.session.user.projects.includes(raw.projectId)) ${T3}; return opts.next(); }`,
+      "schema.safeParse(opts.rawInput)": `async (opts) => { const parsed = schema.safeParse(opts.rawInput); if (!opts.ctx.session.user.projects.includes(parsed.data.projectId)) ${T3}; return opts.next(); }`,
+      "rawInput as {...}": `async ({ ctx, rawInput, next }) => { const { projectId } = rawInput as { projectId: string }; if (!ctx.session.user.projects.includes(projectId)) ${T3}; return next(); }`,
+      "a helper handed both": `${P3} if (!(await isMember(ctx.session.user.id, input.projectId))) ${T3}; ${E3}`,
+      "a where object through a const": `${P3} const where = { projectId: input.projectId, userId: ctx.session.user.id }; const m = await ctx.prisma.member.findFirst({ where }); if (!m) ${T3}; ${E3}`,
+    };
+    for (const [name, mw] of Object.entries(rows)) expect.soft(scan(procedureWith(mw)), name).toBe(0);
   });
 
   it("clears Langfuse's shape, and the organization procedure through a function declaration", () => {

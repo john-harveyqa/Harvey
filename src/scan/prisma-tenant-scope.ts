@@ -993,23 +993,30 @@ function insideNestedFunction(n: ts.Node, fn: ts.Node): boolean {
 }
 
 // The request-input keys a middleware function checks against the signed-in caller before it throws
-// (GitLab #1845 fix round 2, 327-R1-1, 327-S1-2). A key counts only when
-// (a) it is READ FROM THE PROCEDURE'S INPUT: `input.<k>`, `opts.input.<k>`, a destructured `{ <k> }`
-//     of the input, or a member of a value parsed from it (`schema.safeParse(await opts.getRawInput())`
-//     then `parsed.data.<k>`, Langfuse's shape), followed through the function's own bindings; a
-//     key-like name on the caller's own session (`ctx.session.user.projectId`, `ctx.auth.orgId`, an
-//     active-project local) is not the request's key and never counts; and
-// (b) the then-branch throws on the NON-MEMBER side: from the membership read (a call, or an
-//     equality, that reads both the caller and the key) up to the `if` condition the negations are
-//     odd (`!x`, `!==`/`!=`, a comparison with `null`/`undefined`/`false` each flip once). A deny-list
-//     (`if (blocked.includes(input.projectId)) throw`) or a read that throws for members checks no
-//     membership.
+// (GitLab #1845, fix rounds 2 and 3: 327-R1-1, 327-S1-2, 327-R2-1, 327-S2-1, 327-R2-2).
+// A key counts only when BOTH hold:
+// (a) INPUT: the operand the read compares with the caller, or hands to its lookup, EVALUATES to the
+//     key of the procedure's own input (inputKey): `input.<k>` or `opts.input.<k>` on the middleware's
+//     own parameter, a destructured `{ <k> }` of it, or a member of a value parsed from it
+//     (`schema.safeParse(await opts.getRawInput())` then `parsed.data.<k>`, Langfuse's shape). Only
+//     operand positions are read: a call's arguments (and the values of an object literal passed to
+//     it, through a `const`), and each side of an equality, a predicate's included. `a ?? b`, `a || b`
+//     and `c ? a : b` give a key only when both branches give the same one (Prisma reads
+//     `{ projectId: undefined }` as no filter). A nested function's own `input` parameter, an object's
+//     `.input` that is not the middleware's parameter, and a name ever re-assigned are not followed.
+// (b) POLARITY: the `if` condition is true exactly for NON-members (presence -1). presence reads the
+//     read's kind (a truthy read such as includes, some, find, findFirst, count, filter(...).length, a
+//     helper given both values; or an index read: indexOf, findIndex, whose miss is -1), the literal it
+//     is compared with (null, undefined, false, 0, true, -1), relational operators, and a predicate's
+//     own `===`/`!==` folded with its quantifier (some/find/findIndex/filter with `===` is a membership
+//     read; every with `!==` is a non-membership read; any other pairing is not a membership read).
 function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
   const body = fn.body;
   if (!body) return [];
   // The function's single-declaration bindings: name -> initializer, or the object a `{ name }`
-  // pattern destructures it from. A name bound twice is not followed.
+  // pattern destructures it from. A name bound twice, or ever assigned to, is not followed (null).
   const inits = new Map<string, { init: ts.Expression; prop?: string } | null>();
+  const assigned = new Set<string>();
   const visitDecls = (n: ts.Node): void => {
     if (ts.isVariableDeclaration(n) && n.initializer) {
       if (ts.isIdentifier(n.name)) inits.set(n.name.text, inits.has(n.name.text) ? null : { init: n.initializer });
@@ -1021,9 +1028,39 @@ function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
         }
       }
     }
+    if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind) && ts.isIdentifier(n.left)) assigned.add(n.left.text);
+    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) && ts.isIdentifier(n.operand)) assigned.add(n.operand.text);
     ts.forEachChild(n, visitDecls);
   };
   visitDecls(body);
+  for (const name of assigned) inits.set(name, null);
+  // The names the middleware function's own parameter list binds: a parameter, or a `{ name }` of it.
+  const params = new Set<string>();
+  for (const p of fn.parameters) {
+    if (ts.isIdentifier(p.name)) params.add(p.name.text);
+    else if (ts.isObjectBindingPattern(p.name)) for (const el of p.name.elements) if (ts.isIdentifier(el.name)) params.add(el.name.text);
+  }
+  // An identifier whose name a nested function's parameters rebind between it and `fn`.
+  const shadowed = (id: ts.Identifier): boolean => {
+    for (let p = id.parent; p && p !== fn; p = p.parent) {
+      if (!ts.isFunctionLike(p)) continue;
+      for (const q of p.parameters) {
+        const names: string[] = [];
+        const collect = (b: ts.BindingName): void => {
+          if (ts.isIdentifier(b)) names.push(b.text);
+          else for (const el of b.elements) if (!ts.isOmittedExpression(el)) collect(el.name);
+        };
+        collect(q.name);
+        if (names.includes(id.text)) return true;
+      }
+    }
+    return false;
+  };
+  // The middleware's own parameter (`opts`), read where no nested function rebinds it.
+  const isOwnParam = (e0: ts.Expression): boolean => {
+    const e = unwrap(e0);
+    return ts.isIdentifier(e) && params.has(e.text) && inits.get(e.text) === undefined && !shadowed(e);
+  };
   // `ctx` (a parameter's destructured `ctx`, or `const { ctx } = opts`) or `<x>.ctx`.
   const isCtx = (e0: ts.Expression): boolean => {
     const e = unwrap(e0);
@@ -1038,52 +1075,14 @@ function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
     const b = inits.get(n.text);
     return b != null && b.prop !== undefined && IDENTITY_MEMBER.test(b.prop) && isCtx(b.init);
   };
-  // The procedure's request input, or a value parsed from it.
-  const isInput = (e0: ts.Expression, depth = 0): boolean => {
-    const e = unwrap(e0);
-    if (depth > 6) return false;
-    if (ts.isPropertyAccessExpression(e)) return e.name.text === "input" || e.name.text === "rawInput" || isInput(e.expression, depth + 1);
-    if (ts.isCallExpression(e)) {
-      const name = ts.isPropertyAccessExpression(e.expression) ? e.expression.name.text : ts.isIdentifier(e.expression) ? e.expression.text : "";
-      if (name === "getRawInput") return true;
-      return /^(?:parse|safeParse|parseAsync|safeParseAsync)$/.test(name) && e.arguments.some((a) => isInput(a, depth + 1));
-    }
-    if (!ts.isIdentifier(e)) return false;
-    const b = inits.get(e.text);
-    if (b === undefined) return e.text === "input" || e.text === "rawInput";
-    if (b === null) return false;
-    if (b.prop !== undefined && (b.prop === "input" || b.prop === "rawInput") && isParam(b.init)) return true;
-    return isInput(b.init, depth + 1);
-  };
-  // `const { input } = opts`: the destructured object is a parameter of the function, not a binding.
-  const isParam = (e0: ts.Expression): boolean => {
-    const e = unwrap(e0);
-    return ts.isIdentifier(e) && inits.get(e.text) === undefined;
-  };
-  // The input key `e` reads, or undefined.
-  const inputKey = (e0: ts.Expression, depth = 0): string | undefined => {
-    const e = unwrap(e0);
-    if (depth > 6) return undefined;
-    if (ts.isPropertyAccessExpression(e)) return isInput(e.expression) ? e.name.text : undefined;
-    if (!ts.isIdentifier(e)) return undefined;
-    const b = inits.get(e.text);
-    if (!b) return undefined;
-    if (b.prop !== undefined) return isInput(b.init) ? b.prop : undefined;
-    return inputKey(b.init, depth + 1);
-  };
-  // What a membership read reads: the caller, and the input keys.
-  const reads = (c: ts.Node): { identity: boolean; keys: string[] } => {
-    let identity = false;
-    const found: string[] = [];
+  // Whether `n` reads the signed-in caller, following the function's bindings (bounded).
+  const readsCaller = (n: ts.Node): boolean => {
+    let hit = false;
     const seen = new Set<string>();
     const visit = (x: ts.Node, depth: number): void => {
-      if (isIdentity(x)) identity = true;
-      const nameSlot = ts.isPropertyAccessExpression(x.parent) && x.parent.name === x;
-      if ((ts.isPropertyAccessExpression(x) || ts.isIdentifier(x)) && !nameSlot) {
-        const k = inputKey(x as ts.Expression);
-        if (k !== undefined) found.push(k);
-      }
-      if (ts.isIdentifier(x) && !nameSlot && depth < 4 && !seen.has(x.text)) {
+      if (hit) return;
+      if (isIdentity(x)) hit = true;
+      if (ts.isIdentifier(x) && depth < 4 && !seen.has(x.text) && !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x)) {
         const b = inits.get(x.text);
         if (b) {
           seen.add(x.text);
@@ -1092,47 +1091,191 @@ function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
       }
       ts.forEachChild(x, (y) => visit(y, depth));
     };
-    visit(c, 0);
-    return { identity, keys: found };
+    visit(n, 0);
+    return hit;
   };
-  const NULLISH = (e0: ts.Expression): boolean => {
+  const INPUT_NAME = /^(?:input|rawInput)$/;
+  // The procedure's own request input, or a value parsed from it.
+  const isInput = (e0: ts.Expression, depth = 0): boolean => {
     const e = unwrap(e0);
-    return e.kind === ts.SyntaxKind.NullKeyword || e.kind === ts.SyntaxKind.FalseKeyword || (ts.isIdentifier(e) && e.text === "undefined");
+    if (depth > 6) return false;
+    if (ts.isPropertyAccessExpression(e)) return INPUT_NAME.test(e.name.text) ? isOwnParam(e.expression) : isInput(e.expression, depth + 1);
+    if (ts.isCallExpression(e)) {
+      const callee = e.expression;
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "getRawInput") return isOwnParam(callee.expression);
+      if (ts.isIdentifier(callee) && callee.text === "getRawInput") return params.has("getRawInput") && !shadowed(callee);
+      const name = ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : "";
+      return /^(?:parse|safeParse|parseAsync|safeParseAsync)$/.test(name) && e.arguments.some((a) => isInput(a, depth + 1));
+    }
+    if (!ts.isIdentifier(e) || shadowed(e)) return false;
+    const b = inits.get(e.text);
+    if (b === undefined) return INPUT_NAME.test(e.text) && params.has(e.text);
+    if (b === null) return false;
+    if (b.prop !== undefined && INPUT_NAME.test(b.prop) && isOwnParam(b.init)) return true;
+    return isInput(b.init, depth + 1);
+  };
+  // The input key `e` evaluates to, or undefined.
+  const inputKey = (e0: ts.Expression, depth = 0): string | undefined => {
+    const e = unwrap(e0);
+    if (depth > 6) return undefined;
+    if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || e.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+      const [l, r] = [inputKey(e.left, depth + 1), inputKey(e.right, depth + 1)];
+      return l !== undefined && r === l ? l : undefined;
+    }
+    if (ts.isConditionalExpression(e)) {
+      const [l, r] = [inputKey(e.whenTrue, depth + 1), inputKey(e.whenFalse, depth + 1)];
+      return l !== undefined && l === r ? l : undefined;
+    }
+    if (ts.isPropertyAccessExpression(e)) return isInput(e.expression) ? e.name.text : undefined;
+    if (!ts.isIdentifier(e) || shadowed(e)) return undefined;
+    const b = inits.get(e.text);
+    if (!b) return undefined;
+    if (b.prop !== undefined) return isInput(b.init) ? b.prop : undefined;
+    return inputKey(b.init, depth + 1);
+  };
+  // The input keys at the operand positions of a read: each call argument (and the values of an
+  // object literal passed to it, directly or through a const), and each side of an equality.
+  const operandKeys = (read: ts.Node): string[] => {
+    const found: string[] = [];
+    const arg = (a0: ts.Expression, depth: number): void => {
+      const k = inputKey(a0);
+      if (k !== undefined) found.push(k);
+      let a = unwrap(a0);
+      if (ts.isIdentifier(a) && !shadowed(a)) {
+        const b = inits.get(a.text);
+        if (b && b.prop === undefined && ts.isObjectLiteralExpression(unwrap(b.init))) a = unwrap(b.init);
+      }
+      if (!ts.isObjectLiteralExpression(a) || depth > 4) return;
+      for (const p of a.properties) {
+        if (ts.isPropertyAssignment(p)) arg(p.initializer, depth + 1);
+        else if (ts.isShorthandPropertyAssignment(p)) arg(p.name, depth + 1);
+      }
+    };
+    const visit = (x: ts.Node): void => {
+      if (ts.isCallExpression(x)) for (const a of x.arguments) arg(a, 0);
+      if (ts.isBinaryExpression(x) && EQUALITY_OPS.has(x.operatorToken.kind)) for (const side of [x.left, x.right]) {
+        const k = inputKey(side);
+        if (k !== undefined) found.push(k);
+      }
+      ts.forEachChild(x, visit);
+    };
+    visit(read);
+    return found;
+  };
+  type Read = { kind: "truthy" | "index"; presence: 1 | -1; keys: string[] };
+  const PREDICATE = /^(?:some|every|find|findIndex|findLastIndex|findLast|filter)$/;
+  const INDEX_READ = /^(?:indexOf|lastIndexOf|findIndex|findLastIndex)$/;
+  // A predicate read's sign: its body's caller-vs-key equality, folded with the quantifier.
+  const predicateSign = (method: string, call: ts.CallExpression): 1 | -1 | 0 => {
+    const f = call.arguments[0] && unwrap(call.arguments[0]);
+    if (!f || !(ts.isArrowFunction(f) || ts.isFunctionExpression(f))) return 0;
+    let ret: ts.Expression | undefined = ts.isBlock(f.body) ? undefined : f.body;
+    if (ts.isBlock(f.body) && f.body.statements.length === 1) {
+      const only = f.body.statements[0]!;
+      if (ts.isReturnStatement(only)) ret = only.expression;
+    }
+    const eq = ret && unwrap(ret);
+    if (!eq || !ts.isBinaryExpression(eq) || !EQUALITY_OPS.has(eq.operatorToken.kind)) return 0;
+    if (inputKey(eq.left) === undefined && inputKey(eq.right) === undefined) return 0;
+    const positive = eq.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || eq.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken;
+    if (method === "every") return positive ? 0 : -1;
+    return positive ? 1 : 0;
+  };
+  // The membership read `e` is, with the presence its truthy value has, or undefined.
+  const readOf = (e0: ts.Expression, depth = 0): Read | undefined => {
+    const e = unwrap(e0);
+    if (depth > 6) return undefined;
+    if (ts.isPropertyAccessExpression(e) && (e.name.text === "length" || e.name.text === "size")) {
+      const r = readOf(e.expression, depth + 1);
+      return r && { ...r, kind: "truthy" };
+    }
+    if (ts.isIdentifier(e)) {
+      if (shadowed(e)) return undefined;
+      const b = inits.get(e.text);
+      return b && b.prop === undefined ? readOf(b.init, depth + 1) : undefined;
+    }
+    if (!ts.isCallExpression(e)) return undefined;
+    const method = ts.isPropertyAccessExpression(e.expression) ? e.expression.name.text : ts.isIdentifier(e.expression) ? e.expression.text : "";
+    const presence = PREDICATE.test(method) ? predicateSign(method, e) : 1;
+    if (presence === 0 || !readsCaller(e)) return undefined;
+    const keys = operandKeys(e);
+    if (keys.length === 0) return undefined;
+    return { kind: INDEX_READ.test(method) ? "index" : "truthy", presence, keys };
+  };
+  type Literal = "empty" | "true" | "minus1" | "one" | "zero" | undefined;
+  const literal = (e0: ts.Expression): Literal => {
+    const e = unwrap(e0);
+    if (e.kind === ts.SyntaxKind.NullKeyword || e.kind === ts.SyntaxKind.FalseKeyword || (ts.isIdentifier(e) && e.text === "undefined")) return "empty";
+    if (e.kind === ts.SyntaxKind.TrueKeyword) return "true";
+    if (ts.isNumericLiteral(e) && e.text === "0") return "zero";
+    if (ts.isNumericLiteral(e) && e.text === "1") return "one";
+    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(e.operand) && e.operand.text === "1") return "minus1";
+    return undefined;
+  };
+  const RELATIONAL = new Set([ts.SyntaxKind.LessThanToken, ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken]);
+  const MIRROR: Partial<Record<ts.SyntaxKind, ts.SyntaxKind>> = { [ts.SyntaxKind.LessThanToken]: ts.SyntaxKind.GreaterThanToken, [ts.SyntaxKind.GreaterThanToken]: ts.SyntaxKind.LessThanToken, [ts.SyntaxKind.LessThanEqualsToken]: ts.SyntaxKind.GreaterThanEqualsToken, [ts.SyntaxKind.GreaterThanEqualsToken]: ts.SyntaxKind.LessThanEqualsToken };
+  const K = ts.SyntaxKind;
+  // +1: truthy exactly for members; -1: truthy exactly for non-members; 0: not a membership read.
+  const presence = (e0: ts.Expression, depth = 0): { p: number; keys: string[] } => {
+    const none = { p: 0, keys: [] as string[] };
+    const e = unwrap(e0);
+    if (depth > 8) return none;
+    if (ts.isPrefixUnaryExpression(e) && e.operator === K.ExclamationToken) {
+      const r = presence(e.operand, depth + 1);
+      return { p: -r.p, keys: r.keys };
+    }
+    if (ts.isIdentifier(e) && !shadowed(e)) {
+      const b = inits.get(e.text);
+      if (b && b.prop === undefined && !readOf(e)) return presence(b.init, depth + 1);
+    }
+    if (ts.isBinaryExpression(e) && (EQUALITY_OPS.has(e.operatorToken.kind) || RELATIONAL.has(e.operatorToken.kind))) {
+      let [left, right, op]: [ts.Expression, ts.Expression, ts.SyntaxKind] = [e.left, e.right, e.operatorToken.kind];
+      if (literal(left) !== undefined && literal(right) === undefined) [left, right, op] = [right, left, MIRROR[op] ?? op];
+      const lit = literal(right);
+      if (lit === undefined) {
+        // No literal side: the caller compared with the input key itself.
+        if (!EQUALITY_OPS.has(op)) return none;
+        const k = inputKey(left) ?? inputKey(right);
+        const callerSide = inputKey(left) !== undefined ? right : left;
+        if (k === undefined || !readsCaller(callerSide)) return none;
+        return { p: op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken ? 1 : -1, keys: [k] };
+      }
+      const r = readOf(left);
+      if (!r) return none;
+      const same = (s: number) => ({ p: s * r.presence, keys: r.keys });
+      if (r.kind === "truthy") {
+        if (lit === "empty" || lit === "zero") {
+          if (op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken || (op === K.LessThanEqualsToken && lit === "zero")) return same(-1);
+          if (op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken || (op === K.GreaterThanToken && lit === "zero")) return same(1);
+        }
+        if (lit === "one" && op === K.LessThanToken) return same(-1);
+        if (lit === "one" && op === K.GreaterThanEqualsToken) return same(1);
+        if (lit === "true" && (op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken)) return same(1);
+        if (lit === "true" && (op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken)) return same(-1);
+        return none;
+      }
+      if (lit === "minus1" && (op === K.EqualsEqualsEqualsToken || op === K.EqualsEqualsToken || op === K.LessThanEqualsToken)) return same(-1);
+      if (lit === "zero" && op === K.LessThanToken) return same(-1);
+      if (lit === "minus1" && (op === K.ExclamationEqualsEqualsToken || op === K.ExclamationEqualsToken || op === K.GreaterThanToken)) return same(1);
+      if (lit === "zero" && op === K.GreaterThanEqualsToken) return same(1);
+      return none;
+    }
+    // Truthiness of a read: an index read's 0 is falsy, so its truthiness says nothing.
+    const r = readOf(e);
+    if (!r || r.kind === "index") return none;
+    return { p: r.presence, keys: r.keys };
   };
   const keys = new Set<string>();
-  // Walk an `if` condition, counting negations (`neg` true: odd), to each membership read.
-  const scan = (e0: ts.Expression, neg: boolean, depth: number, seen: Set<string>): void => {
-    if (depth > 6) return;
+  // `&&`/`||` in the condition: each side is judged on its own.
+  const scan = (e0: ts.Expression, depth: number): void => {
     const e = unwrap(e0);
-    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) return scan(e.operand, !neg, depth + 1, seen);
-    if (ts.isBinaryExpression(e)) {
-      const op = e.operatorToken.kind;
-      if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) {
-        scan(e.left, neg, depth + 1, seen);
-        scan(e.right, neg, depth + 1, seen);
-        return;
-      }
-      if (!EQUALITY_OPS.has(op)) return;
-      const negating = op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken;
-      // `x == null`, `x === undefined`, `x === false`: true when the read came back empty.
-      if (NULLISH(e.right) || NULLISH(e.left)) return scan(NULLISH(e.right) ? e.left : e.right, negating ? neg : !neg, depth + 1, seen);
-      const r = reads(e);
-      if (r.identity && (negating ? !neg : neg)) for (const k of r.keys) keys.add(k);
+    if (depth < 6 && ts.isBinaryExpression(e) && (e.operatorToken.kind === K.AmpersandAmpersandToken || e.operatorToken.kind === K.BarBarToken)) {
+      scan(e.left, depth + 1);
+      scan(e.right, depth + 1);
       return;
     }
-    if (ts.isPropertyAccessExpression(e)) return scan(e.expression, neg, depth + 1, seen);
-    if (ts.isIdentifier(e)) {
-      const b = inits.get(e.text);
-      if (b && !seen.has(e.text)) {
-        seen.add(e.text);
-        scan(b.init, neg, depth + 1, seen);
-      }
-      return;
-    }
-    if (ts.isCallExpression(e)) {
-      const r = reads(e);
-      if (r.identity && neg) for (const k of r.keys) keys.add(k);
-    }
+    const r = presence(e);
+    if (r.p === -1) for (const k of r.keys) keys.add(k);
   };
   const visitIfs = (n: ts.Node): void => {
     if (ts.isIfStatement(n) && !insideNestedFunction(n, fn)) {
@@ -1143,7 +1286,7 @@ function membershipKeys(fn: ts.FunctionLikeDeclaration): string[] {
         else ts.forEachChild(x, findThrow);
       };
       findThrow(n.thenStatement);
-      if (throws) scan(n.expression, false, 0, new Set());
+      if (throws) scan(n.expression, 0);
     }
     ts.forEachChild(n, visitIfs);
   };
