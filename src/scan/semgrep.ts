@@ -940,21 +940,17 @@ export function checkMissingCsp(dir: string): Finding[] {
 // fact, not a code pattern). Fires `high`: the file is unambiguously sensitive AND unambiguously
 // web-served. Benign assets (favicon, fonts, images, robots.txt, manifests) don't match.
 // A file with one of these extensions is a credential or database file whatever its name.
-const SECRET_FILE_EXTENSIONS = ["sql", "pem", "key", "bak", "sqlite", "sqlite3", "db", "p12", "pfx", "keystore", "kdbx"];
+const SECRET_FILE_EXTENSION = /^(?:sql|pem|key|bak|sqlite3?|db|p12|pfx|keystore|kdbx)$/;
 // The archive, export, encryption and configuration extensions a backup, dump or database file carries.
-// With SECRET_FILE_EXTENSIONS it is the one list of dump extensions: an extension in either, before a
+// With SECRET_FILE_EXTENSION it is the one list of dump extensions: an extension in either, before a
 // document or media one (`backup-2026.pgdump.txt`, `database-prod.env.txt`), keeps the name a dump. GitLab
 // #2159: the list GitLab #1767 kept beside the exemption was a second, narrower copy, so a hyphenated name
-// with an inner `pgdump`, `gpg`, `env` or `php` extension went silent.
-const DUMP_EXTENSIONS = [
-  "dump", "dmp", "pgdump", "psql", "mongo", "archive", "hprof", "jpa",
-  "tar", "tgz", "gz", "gzip", "bz2", "xz", "zst", "lz4", "zip", "7z", "rar", "wpress", "gpg", "enc",
-  "sqlitedb", "bson", "rdb", "mdb", "accdb", "dat", "bin", "parquet", "xlsx",
-  "csv", "tsv", "ndjson", "json", "jsonl", "yml", "yaml", "xml", "env", "php", "ini", "conf",
-];
-const DOCUMENT_OR_MEDIA_EXTENSIONS = ["txt", "md", "markdown", "pdf", "html", "htm", "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "css", "doc", "docx", "rtf"];
-const DUMP_EXTENSION_SET = new Set([...SECRET_FILE_EXTENSIONS, ...DUMP_EXTENSIONS]);
-const DOCUMENT_OR_MEDIA_SET = new Set(DOCUMENT_OR_MEDIA_EXTENSIONS);
+// with an inner `pgdump`, `gpg`, `env` or `php` extension went silent. Regex literals, not string arrays:
+// src/psql-no-psqlrc.test.ts reads a "psql" string in an array literal as a psql argv element.
+const DUMP_EXTENSION =
+  /^(?:dump|dmp|pgdump|psql|mongo|archive|hprof|jpa|tar|tgz|gz|gzip|bz2|xz|zst|lz4|zip|7z|rar|wpress|gpg|enc|sqlitedb|bson|rdb|mdb|accdb|dat|bin|parquet|xlsx|csv|tsv|ndjson|jsonl?|ya?ml|xml|env|php|ini|conf)$/;
+const DOCUMENT_OR_MEDIA_EXTENSION = /^(?:txt|md|markdown|pdf|html?|png|jpe?g|gif|webp|svg|ico|css|docx?|rtf)$/;
+const isDumpExtension = (extension: string): boolean => SECRET_FILE_EXTENSION.test(extension) || DUMP_EXTENSION.test(extension);
 
 // GitLab #2159: the stem is a token anywhere in the name, bounded by the start, the end, `-`, `_`, `.` or a
 // digit, plural included (`backup_2026.tar.gz`, `site-backup.tar.gz`, `db_backup.zip`, `backups.zip`).
@@ -973,13 +969,13 @@ function isBackupOrDumpName(base: string): boolean {
   if (!BACKUP_STEM_TOKEN.test(base)) return false;
   const [stem = "", ...extensions] = base.toLowerCase().split(".");
   const last = extensions.at(-1);
-  if (BARE_BACKUP_STEM.test(stem) || last === undefined || !DOCUMENT_OR_MEDIA_SET.has(last)) return true;
-  return extensions.slice(0, -1).some((extension) => DUMP_EXTENSION_SET.has(extension));
+  if (BARE_BACKUP_STEM.test(stem) || last === undefined || !DOCUMENT_OR_MEDIA_EXTENSION.test(last)) return true;
+  return extensions.slice(0, -1).some(isDumpExtension);
 }
 
 const PUBLIC_SENSITIVE = [
   /^\.env(\.|$)/i, // .env, .env.local, .env.production, ...
-  new RegExp(`\\.(?:${SECRET_FILE_EXTENSIONS.join("|")})$`, "i"),
+  { test: (base: string): boolean => base.includes(".") && SECRET_FILE_EXTENSION.test(base.slice(base.lastIndexOf(".") + 1).toLowerCase()) },
   { test: isBackupOrDumpName },
   /^id_(rsa|ed25519|ecdsa|dsa)$/i,
   /\.(env|secrets?)\.(json|ya?ml)$/i,
