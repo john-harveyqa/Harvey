@@ -250,6 +250,8 @@ describe("heavy PR impact planner", () => {
   it("runs ALL workloads when a PR changes a genuinely shared heavy runtime input", () => {
     expect(selectHeavyWorkloads(registry, ["package.json"])).toMatchObject({ mode: "full", selected: allIds });
     expect(selectHeavyWorkloads(registry, ["src/cli/sync-stdio.ts"])).toMatchObject({ mode: "full", selected: allIds });
+    // GitLab #2143: the launch guards .pnpmfile.mjs imports, beside launch-diagnostics.ts.
+    for (const guard of ["src/launch-diagnostics.ts", "src/symlinked-modules-guard.ts"]) expect(selectHeavyWorkloads(registry, [guard])).toMatchObject({ mode: "full", selected: allIds });
   });
 
   it("runs ALL workloads on every non-PR event", () => {

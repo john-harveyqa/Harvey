@@ -6,12 +6,21 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 
+// GitLab #2143: the remediation is meant to be pasted into a shell, so a path with a space, `;` or
+// `$(...)` in it is single-quoted (inside POSIX single quotes nothing is special; a quote in the path
+// is closed, escaped and reopened). A path of only ordinary characters prints as it is.
+function shellQuote(path: string): string {
+  return /^[\w./@%+:,=-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`;
+}
+
 export function symlinkedModulesRefusal(root: string): string | null {
   const modules = join(root, "node_modules");
   try {
     if (!lstatSync(modules).isSymbolicLink()) return null;
-  } catch {
-    return null; // no node_modules yet: an ordinary fresh checkout
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; // no node_modules yet: an ordinary fresh checkout
+    // GitLab #2143: any other failure leaves the question open, so the guard refuses rather than guess.
+    return `could not check whether ${modules} is a symlink into another checkout (${(error as Error).message}), and pnpm could recreate that checkout's node_modules (GitLab #1815). Resolve the error and retry.`;
   }
   let target = "(a path that no longer exists)";
   try {
@@ -19,5 +28,5 @@ export function symlinkedModulesRefusal(root: string): string | null {
     const inside = relative(realpathSync(root), target);
     if (inside !== "" && !inside.startsWith("..") && !isAbsolute(inside)) return null; // points within this checkout
   } catch { /* dangling: refuse below */ }
-  return `${modules} is a symlink to ${target}, and pnpm would recreate that checkout's node_modules (GitLab #1815). Give this worktree its own install: rm ${modules} && cd ${root} && CI=true pnpm install --offline`;
+  return `${modules} is a symlink to ${target}, and pnpm would recreate that checkout's node_modules (GitLab #1815). Give this worktree its own install: rm ${shellQuote(modules)} && cd ${shellQuote(root)} && CI=true pnpm install --offline`;
 }
