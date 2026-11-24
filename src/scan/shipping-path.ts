@@ -1,8 +1,8 @@
 // The shared shipping-path classifier: does this path hold code that ships to production, or test,
 // fixture, example, seed and dev-tooling code that never runs in a deployed app? Moved here from
-// src/scan/prisma-tenant-scope.ts (GitLab #1715), which re-exports both constants for its existing
-// importers, so the M1 query detectors, the secret producers and the Semgrep path-traversal rules
-// ask one question with one answer. This module imports nothing.
+// src/scan/prisma-tenant-scope.ts (GitLab #1715) so the M1 query detectors, the secret producers and
+// the Semgrep path-traversal rules ask one question with one answer; the query detectors ask it
+// through leftOutOfQueryScan (GitLab #2013). This module imports nothing.
 //
 // #896: MEASURED 2026-07-23 over three MIT tenant-scoping libraries (s1owjke/prisma-rls,
 // zenstackhq/zenstack, Errorname/prisma-multi-tenant): 1031 tenant-scope findings, every one in a
@@ -22,14 +22,14 @@
 //     files ARE delivered to every browser;
 //   - a repository-root dot-directory of tooling (`.agents/`, `.design-sync/`, `.storybook/`, ...),
 //     except `.github/` (CI, reported in its own category), `.well-known/` (served) and `.next/`.
-export const NON_SHIPPING_PATH =
+const NON_SHIPPING_PATH =
   /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?utils|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?|seeds?|seeders?)\/|^(?!(?:.*\/)?(?:public|static|assets)\/)(?:.*\/)?scripts?\/|^\.(?!(?:github|well-known|next)\/)[^/]+\//i;
 
 // A test or story file by name: `.test.`/`.spec.`, a `*.<word>test.<ext>` suffix (`.servertest.ts`,
 // `.clienttest.tsx`) but not a word that merely ends in "test" (`.latest.ts`, `.contest.ts`),
 // Rust's `tests.rs` / `*_test.rs`, Go's `*_test.go`, pytest's `test_*.py` / `*_test.py`, and a
 // `.patch`/`.diff` file, which is a change description, not deployed code.
-export const NON_SHIPPING_FILE =
+const NON_SHIPPING_FILE =
   /\.(test|spec)([.-]|$)|\.stories\.|\.(?!(?:la|con|at|pro|de)test\.)[a-z]+test\.[cm]?[jt]sx?$|(^|\/)tests?\.rs$|_test\.(go|rs|py)$|(^|\/)test_[^/]*\.py$|\.(patch|diff)$/i;
 
 export function isNonShippingPath(path: string): boolean {
