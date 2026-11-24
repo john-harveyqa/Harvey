@@ -1495,7 +1495,7 @@ function ownerIdScopeNote(nextId: NextId, noun: string, sitesExamined: number, a
 // them — a false negative — and a keyword in an unrelated string caused a false positive. Blanking
 // literal/comment content first means only real code tokens can match. (Comments are stripped after
 // literal interiors so a `//` inside a string is never mistaken for a comment start.)
-export function stripLiteralsAndComments(sf: ts.SourceFile, action: ts.Node): string {
+function stripLiteralsAndComments(sf: ts.SourceFile, action: ts.Node): string {
   const start = action.getStart(sf);
   const chars = sf.text.slice(start, action.getEnd()).split("");
   const blank = (from: number, to: number) => {
