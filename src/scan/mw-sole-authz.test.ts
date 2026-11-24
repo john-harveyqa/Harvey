@@ -1309,6 +1309,36 @@ describe("a helper's body is judged structurally, not by a session-like name in 
     expect(scope(c)).toContain(`matched by its name: \`sessions.getSession\` in ${ROUTE}`);
   });
 
+  // inbox-zero's apps/web/utils/middleware.ts shape: the exported wrapper hands the auth middleware to
+  // a generic wrapper as a value, which calls it through its parameter; the generic wrapper's error
+  // path also reads the session for a log line and discards it (logErrorToPosthog, which main's
+  // name match accepted for every route behind the wrapper).
+  it("follows a middleware passed into a wrapper's parameter, and not a session read only logged on the error path", () => {
+    const ROUTE2 = "app/api/admin/stats/route.ts";
+    const lib = (middleware: string) => `import { getServerSession } from "next-auth";
+async function logError(e) { const s = await getServerSession(); if (s) console.warn(s.user, e); }
+async function authMiddleware(req) { const s = await getServerSession(); if (!s) return new Response("no", { status: 401 }); return req; }
+async function noteMiddleware(req) { console.info(req.url); return req; }
+function withMiddleware(handler, middleware) {
+  return async (req) => {
+    try {
+      const r = await middleware(req);
+      if (r instanceof Response) return r;
+      return await handler(r);
+    } catch (e) {
+      await logError(e);
+      throw e;
+    }
+  };
+}
+export function withAuth(handler) { return withMiddleware(handler, ${middleware}); }`;
+    const route = `import { withAuth } from "../../../../lib/middleware";\nimport { prisma } from "../../../../lib/prisma";\nexport const GET = withAuth(async () => Response.json(await prisma.user.findMany()));`;
+    const checked = run({ "lib/prisma.ts": PRISMA, "lib/middleware.ts": lib("authMiddleware"), [ROUTE2]: route });
+    expect(checked.census).toMatchObject({ covered: 1, selfAuthenticated: 1, selfAuthenticatedByName: 0, emitted: 0 });
+    const unchecked = run({ "lib/prisma.ts": PRISMA, "lib/middleware.ts": lib("noteMiddleware"), [ROUTE2]: route });
+    expect(unchecked.census).toMatchObject({ covered: 1, selfAuthenticated: 0, emitted: 1 });
+  });
+
   it("keeps the helper shapes that check the caller cleared with no by-name disclosure", () => {
     const page = (body: string, pre: string) => `import { admin } from "../../lib/admin";\n${pre}\nexport default async function Page() {\n  ${body}\n  const { data } = await admin.from("admin_metrics").select("metric");\n  return <pre>{JSON.stringify(data)}</pre>;\n}`;
     const REDIRECT = `import { redirect } from "next/navigation";`;
