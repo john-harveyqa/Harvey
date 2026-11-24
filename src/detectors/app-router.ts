@@ -930,7 +930,7 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node): boolean {
     const holder = enclosingChildOf(e, p);
     if (holder !== undefined) {
       const [i, j] = [p.statements.indexOf(statement), p.statements.indexOf(holder)];
-      if (i < j || (i === j && a.getEnd() <= e.getStart() && purgeOnCheckedPath(a, e, holder))) return true;
+      if (i < j || (i === j && a.getEnd() <= e.getStart() && purgeOnCheckedPath(a, e))) return true;
     }
     // A try block whose failure does not fall through to what follows: carry on from the `try`.
     const t = p.parent;
@@ -939,35 +939,41 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node): boolean {
   return false;
 }
 
-// GitLab #1964 fix round 2 (327-R1-2, 327-S1-1): when the check `a` and the purge `e` share a
-// statement, the purge must also sit on a path that only runs once the check has run and let the
-// caller through. Walking up from `e` to that statement, a branch that does not itself contain `a`
-// does not qualify when it is a catch or finally clause, an else branch, a `?:` arm, the right side
-// of `&&`/`||`/`??`, a loop body, a switch case or a nested function (`.then(() => purge)` too). The
-// exception is the then-branch, the true arm or the `&&` right side whose condition is the check
-// call itself (`if (await getServerSession()) { purge }`), un-negated.
-function purgeOnCheckedPath(a: ts.Node, e: ts.Node, holder: ts.Node): boolean {
+// GitLab #1964 fix rounds 2 and 3 (327-R1-2, 327-S1-1, 327-R2-3, 327-S2-2): when the check `a` and
+// the purge `e` share a statement, the decision is taken at their LOWEST COMMON ANCESTOR, on the
+// child holding the purge. Nothing below that ancestor refuses: a branch, loop, try, switch or
+// callback under an accepted child runs, or is created, only after the check passed. At the ancestor:
+// an `if` or `?:` accepts only its then-branch or true arm, and `&&` only its right side, whose
+// condition is the check (or has it as a top-level `&&` conjunct); a `while`/`for` accepts its body
+// when its condition is the check; `||`, `??`, a `try`, a `switch`, a catch clause and a function
+// (`.then(() => purge)`, a disclosed conservative report) refuse; anything else (a comma, an
+// assignment, call arguments, a literal, a declaration list) runs after the check and accepts.
+function purgeOnCheckedPath(a: ts.Node, e: ts.Node): boolean {
   const contains = (outer: ts.Node, inner: ts.Node) => inner.pos >= outer.pos && inner.end <= outer.end;
-  const isCheck = (cond: ts.Expression) => {
+  const isCheck = (cond: ts.Expression): boolean => {
     let c: ts.Expression = cond;
     while (ts.isParenthesizedExpression(c) || ts.isAwaitExpression(c)) c = c.expression;
-    return c === a;
+    if (c === a) return true;
+    return ts.isBinaryExpression(c) && c.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && (isCheck(c.left) || isCheck(c.right));
   };
   let child: ts.Node = e;
-  for (let p = e.parent; p; child = p, p = p.parent) {
-    if (!contains(child, a)) {
-      if (ts.isFunctionLike(p) || ts.isCatchClause(p) || ts.isCaseClause(p) || ts.isDefaultClause(p)) return false;
-      if (ts.isTryStatement(p) && child === p.finallyBlock) return false;
-      if (ts.isIfStatement(p) && child !== p.expression && !(child === p.thenStatement && isCheck(p.expression))) return false;
-      if (ts.isConditionalExpression(p) && child !== p.condition && !(child === p.whenTrue && isCheck(p.condition))) return false;
-      if (ts.isBinaryExpression(p) && child === p.right) {
-        const op = p.operatorToken.kind;
-        if ((op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) || (op === ts.SyntaxKind.AmpersandAmpersandToken && !isCheck(p.left))) return false;
-      }
-      if ((ts.isForStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && child === p.statement) return false;
-    }
-    if (p === holder) break;
+  let p: ts.Node | undefined = e.parent;
+  while (p && !contains(p, a)) {
+    child = p;
+    p = p.parent;
   }
+  if (!p || ts.isFunctionLike(child)) return false;
+  if (ts.isIfStatement(p)) return child === p.thenStatement && isCheck(p.expression);
+  if (ts.isConditionalExpression(p)) return child === p.whenTrue && isCheck(p.condition);
+  if (ts.isBinaryExpression(p)) {
+    const op = p.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return child === p.right && isCheck(p.left);
+    return op !== ts.SyntaxKind.BarBarToken && op !== ts.SyntaxKind.QuestionQuestionToken;
+  }
+  if (ts.isWhileStatement(p)) return child === p.statement && isCheck(p.expression);
+  if (ts.isForStatement(p)) return child === p.statement && p.condition !== undefined && isCheck(p.condition);
+  if (ts.isDoStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p)) return false;
+  if (ts.isTryStatement(p) || ts.isSwitchStatement(p) || ts.isCaseBlock(p) || ts.isCaseClause(p) || ts.isDefaultClause(p) || ts.isCatchClause(p)) return false;
   return true;
 }
 

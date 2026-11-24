@@ -122,6 +122,9 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       for (const [name, body] of Object.entries(safe)) expect(titled(action(body), PURGE), name).toEqual([]);
     });
 
+    // Round-3 rows: S is the check, `(await getServerSession())`.
+    const fn3 = (body: string) => `export async function r(tag: string, path: string, force: boolean, n: number) {\n  ${body.replaceAll("S", "(await getServerSession())")}\n}`;
+
     // Fix round 2 (327-R1-2, 327-S1-1): the check and the purge in ONE statement. The purge's own
     // path from that statement decides, not source order.
     it("reports a purge in the same statement as the check but off its passing path (fix round 2)", () => {
@@ -137,6 +140,13 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         // Conservative, disclosed in MR !327: a callback is a nested function, not followed even when
         // it runs only after the check resolves.
         "a purge in a .then callback of the check": `export async function i(tag: string) {\n  await requireUser().then(() => revalidateTag(tag));\n}`,
+        // Fix round 3 (327-R2-3, 327-S2-2): decided at the lowest common ancestor of check and purge.
+        "a purge in an else-if of the check": fn3("if (S) { } else if (force) { revalidateTag(tag); }"),
+        "a purge under check || tag": fn3("if (S || tag) { revalidateTag(tag); }"),
+        "a purge after (check || force) &&": fn3("(S || force) && revalidateTag(tag);"),
+        "a purge under check == null": fn3("if (S == null) { revalidateTag(tag); }"),
+        "a purge in a loop while the check fails": fn3("while (!S) { revalidateTag(tag); break; }"),
+        "a purge in a switch on the check": fn3("switch (S) { case null: revalidateTag(tag); }"),
       };
       for (const [name, body] of Object.entries(shapes)) {
         const hits = titled(action(body), PURGE);
@@ -150,6 +160,21 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         "the then-branch of the check": `export async function a(tag: string) {\n  if (await getServerSession()) { revalidateTag(tag); }\n}`,
         "the right side of && after the check": `export async function b(tag: string) {\n  (await getServerSession()) && revalidateTag(tag);\n}`,
         "the true arm of the check": `export async function c(tag: string) {\n  (await getServerSession()) ? revalidateTag(tag) : load();\n}`,
+        // Fix round 3 (327-R2-3, 327-S2-2): nothing below the lowest common ancestor refuses.
+        "a nested if in the then-branch": fn3("if (S) { if (force) revalidateTag(tag); }"),
+        "a nested else in the then-branch": fn3("if (S) { if (force) load(); else revalidateTag(tag); }"),
+        "a for loop in the then-branch": fn3("if (S) { for (let i = 0; i < n; i++) revalidatePath(path); }"),
+        "a while loop in the then-branch": fn3("if (S) { while (force) { revalidateTag(tag); break; } }"),
+        "a try/finally in the then-branch": fn3("if (S) { try { load(); } finally { revalidateTag(tag); } }"),
+        "a try/catch in the then-branch": fn3("if (S) { try { load(); } catch { revalidateTag(tag); } }"),
+        "a switch in the then-branch": fn3("if (S) { switch (n) { case 1: revalidateTag(tag); } }"),
+        "a callback in the then-branch": fn3("if (S) { [1].forEach(() => revalidateTag(tag)); }"),
+        "a nested ?: in the true arm": fn3("S ? (force ? revalidateTag(tag) : null) : null;"),
+        "an inner && in the true arm": fn3("S ? (force && revalidateTag(tag)) : null;"),
+        "check && tag && purge": fn3("S && tag && revalidateTag(tag);"),
+        "if (check && tag)": fn3("if (S && tag) { revalidateTag(tag); }"),
+        "a ?: on the right of check &&": fn3("S && (force ? revalidateTag(tag) : load());"),
+        "a while loop whose condition is the check": fn3("while (S) { revalidateTag(tag); break; }"),
       };
       for (const [name, body] of Object.entries(safe)) expect.soft(titled(action(body), PURGE), name).toEqual([]);
     });
