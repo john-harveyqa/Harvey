@@ -39,7 +39,13 @@ export interface AdvisorsResponse {
   // GitLab #1610 — who owns the fix for `failure`. "operator-environment" is a missing client
   // binary (ENOENT): the audit operator's machine, not the client's database, so the client
   // deliverable must not tell the client to retry. Absent = a run that reached or lost the target.
-  failureCause?: "operator-environment";
+  // GitLab #1997: "session-unconfirmed" is the psql child's session check raising (exit 3) before any
+  // lint query ran, because its own session was not read-only or not the server, database and role the
+  // scan verified. "session-unproven" is psql exiting 0 after splinter.sql ran without printing the
+  // check's confirmation for this run (MR !326, 326-R2-1): the check is not shown to have run, so the
+  // results were discarded, and the cause is on the operator's machine (a psql older than 9.6, a
+  // wrapper, a changed argv).
+  failureCause?: "operator-environment" | "session-unconfirmed" | "session-unproven";
 }
 
 // Severity for the lints the issue calls out by name, curated from the product's blast-radius

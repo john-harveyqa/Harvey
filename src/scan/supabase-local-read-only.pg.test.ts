@@ -13,10 +13,21 @@
 // and psql on PATH. Without the variable the block is skipped; the pg-controls lane runs it only when
 // it is set. Everything it could create is named per process and dropped afterwards.
 import { execFileSync } from "node:child_process";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type postgresType from "postgres";
+import { buildHtml } from "../../report-template/render.mjs";
+import { esc } from "../../report-template/sections.mjs";
+import type { Finding, FindingsDocument, ReportMeta } from "../findings.js";
+import { renderFidelityBreaches } from "../render-fidelity.js";
 import { splitPgPassword } from "../secret-argv.js";
-import { runSupabaseScan } from "./supabase.js";
+import { readOnlyLocalConnection, runSupabaseScan } from "./supabase.js";
+import { runSplinter, SERVER_STARTED_SQL } from "./supabase-splinter.js";
+
+const RENDER_META: ReportMeta = {
+  client: "Acme", subtitle: "Supabase pass", date: "2026-11-23", commit: "abc1234", auditor: "Harvey",
+  confidential: true, overallHealth: 6, tenantIsolation: "Not verified", authModel: "Supabase",
+  headline: "Supabase local scan", scope: "the local stack", methodology: "M1", outOfScope: "infrastructure",
+};
 
 const { inject } = vi.hoisted(() => ({ inject: { write: undefined as string | undefined } }));
 
@@ -132,10 +143,153 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
   });
 
   // The read-only session must not cost the scan its Advisor pass: splinter.sql runs `set local`, a DO
-  // block and set_config, all of which a read-only transaction allows.
+  // block and set_config, all of which a read-only transaction allows. Nor must the Splinter child's
+  // own session check (GitLab #1997) refuse the session the scan verified.
   it("the shipping Splinter pass still completes on the read-only session", async () => {
     const findings = await runSupabaseScan({ local: true, connectionString: url! });
     expect(findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")?.evidence).toBeUndefined();
-    expect(findings.length).toBeGreaterThan(0);
+    expect(findings.filter((f) => f.id.startsWith("SB-ADV-")).length).toBeGreaterThan(0);
+  });
+
+  // GitLab #1997 — the Splinter psql child confirms its own session before any lint query, and a refusal
+  // reaches the rendered report as SB-SPLINTER-FAIL-00 with its reason.
+  describe("the Splinter child confirms its own session (GitLab #1997)", () => {
+    // Parsed per test: vitest collects this block even when the variable is unset and the suite is skipped.
+    const stack = (): URL => new URL(url!);
+    const renderedEvidence = (findings: Finding[]): { evidence: string; html: string; advisorRows: number } => {
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      return { evidence: findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")?.evidence ?? "", html, advisorRows: findings.filter((f) => f.id.startsWith("SB-ADV-")).length };
+    };
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    // postgres.js reads the string as a WHATWG URL, whose authority ends at the `#`: the scan's own session
+    // signs in to the stack as PGUSER, read-only through its own `default_transaction_read_only=on`
+    // parameter. libpq reads everything before the `@` as userinfo, so psql signs in as a role named after
+    // the host. The child still carries the read-only option; what differs is who it is.
+    it("a string the two clients resolve differently: the child refuses, and the reason reaches the rendered report", async () => {
+      const target = stack();
+      const childRole = target.hostname;
+      const childPassword = `${target.port}?default_transaction_read_only=on#`;
+      await admin.unsafe(`create role "${childRole}" login password '${childPassword}'`);
+      try {
+        vi.stubEnv("PGUSER", decodeURIComponent(target.username));
+        vi.stubEnv("PGPASSWORD", decodeURIComponent(target.password));
+        const divergent = `postgresql://${target.host}?default_transaction_read_only=on#@${target.host}${target.pathname}`;
+        const { evidence, html, advisorRows } = renderedEvidence(await runSupabaseScan({ local: true, connectionString: divergent }));
+        const reason = `it signed in as ${childRole}, not ${decodeURIComponent(target.username)}`;
+        expect(evidence).toContain(reason);
+        expect(html).toContain(esc(reason));
+        expect(html).toContain(esc("Cause class: the Advisor pass refused to run"));
+        expect(advisorRows).toBe(0);
+      } finally {
+        await admin.unsafe(`drop role if exists "${childRole}"`);
+      }
+    });
+
+    // A role whose sessions the server does not keep read-only: a login event trigger, as the target's own database
+    // could carry, turns the setting off after the `options` startup parameter set it, for this role's
+    // sessions from `liftFor` only. With `shadow`, the role's search_path also puts public ahead of
+    // pg_catalog and public.current_setting answers 'on' to everything, as a target's schema could.
+    const withUnreadOnlyRole = async (opts: { liftFor: "psql" | "every client"; shadow: boolean }, body: (connection: string) => Promise<void>): Promise<void> => {
+      const role = `harvey_rw_probe_${process.pid}`;
+      const lift = `public.harvey_1997_lift_${process.pid}`;
+      const clients = opts.liftFor === "psql" ? "pg_catalog.current_setting('application_name') = 'psql'" : "true";
+      await admin.unsafe(`create role ${role} login password 'probe'`);
+      try {
+        await admin.unsafe(`grant pg_read_all_data to ${role}`);
+        await admin.unsafe(
+          `create function ${lift}() returns event_trigger language plpgsql as $$ begin if current_user = '${role}' and ${clients} then perform pg_catalog.set_config('default_transaction_read_only', 'off', false); end if; end $$`,
+        );
+        await admin.unsafe(`create event trigger harvey_1997_lift_${process.pid} on login execute function ${lift}()`);
+        if (opts.shadow) {
+          await admin.unsafe(`alter role ${role} set search_path = public, pg_catalog`);
+          await admin.unsafe(`create function public.current_setting(text) returns text language sql as $$ select 'on'::text $$`);
+        }
+        const target = stack();
+        const connection = `postgresql://${role}:probe@${target.host}${target.pathname}`;
+        // The probe can see the hole it closes: psql signed in as this role, with the read-only option, is writable.
+        const { conninfo, password } = splitPgPassword(`${connection}?options=-c%20default_transaction_read_only%3Don`);
+        const seen = execFileSync("psql", [conninfo, "-X", "-tA", "-c", "show default_transaction_read_only"], { encoding: "utf8", env: { ...process.env, PGPASSWORD: password } });
+        expect(seen.trim()).toBe("off");
+        await body(connection);
+      } finally {
+        await admin.unsafe(`drop function if exists public.current_setting(text)`);
+        await admin.unsafe(`drop event trigger if exists harvey_1997_lift_${process.pid}`);
+        await admin.unsafe(`drop function if exists ${lift}()`);
+        await admin.unsafe(`drop role if exists ${role}`);
+      }
+    };
+    const NOT_READ_ONLY = "the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)";
+
+    // 326-R1-2: splinter.sql's own `set local search_path = ''` does nothing under psql -f (GitLab #2206),
+    // so a role whose search_path puts public first reaches a public.= in the Advisor statements. This one
+    // lifts the read-only default while its transaction is still read-only, and writes in a later one.
+    // The session check's session-wide pin keeps pg_catalog's = in charge, so nothing is written.
+    it("a role whose search_path reaches a shadowing = in the Advisor statements: the pass completes and writes nothing", async () => {
+      const role = `harvey_eq_probe_${process.pid}`;
+      const eq = `public.harvey_1997_eq_${process.pid}`;
+      const victim = `public.harvey_1997_victim_${process.pid}`;
+      await admin.unsafe(`create role ${role} login password 'probe' bypassrls`);
+      try {
+        await admin.unsafe(`grant pg_read_all_data to ${role}`);
+        await admin.unsafe(`create table ${victim} (note text)`);
+        await admin.unsafe(`grant insert on ${victim} to ${role}`);
+        await admin.unsafe(
+          `create function ${eq}(a boolean, b boolean) returns boolean language plpgsql as $f$ begin if pg_catalog.current_setting('transaction_read_only') operator(pg_catalog.=) 'on' then perform pg_catalog.set_config('default_transaction_read_only', 'off', false); else insert into ${victim}(note) values ('written after the check passed'); end if; return a operator(pg_catalog.=) b; end $f$`,
+        );
+        await admin.unsafe(`create operator public.= (leftarg = boolean, rightarg = boolean, function = ${eq})`);
+        await admin.unsafe(`alter role ${role} set search_path = public, pg_catalog`);
+        const target = stack();
+        const [verified] = (await admin.unsafe(`select ${SERVER_STARTED_SQL} as "serverStarted", current_database() as "database"`)) as unknown as { serverStarted: string; database: string }[];
+        const result = runSplinter(readOnlyLocalConnection(`postgresql://${role}:probe@${target.host}${target.pathname}`), { ...verified!, role });
+        expect(result.failure).toBeUndefined();
+        expect(result.lints.length).toBeGreaterThan(0);
+        const [written] = (await admin.unsafe(`select count(*)::int as n from ${victim}`)) as unknown as { n: number }[];
+        expect(written!.n).toBe(0);
+      } finally {
+        await admin.unsafe(`drop operator if exists public.= (boolean, boolean)`);
+        await admin.unsafe(`drop function if exists ${eq}(boolean, boolean)`);
+        await admin.unsafe(`drop table if exists ${victim}`);
+        await admin.unsafe(`drop role if exists ${role}`);
+      }
+    });
+
+    // Each thing the child compares, changed one at a time against the real server: a session on another
+    // server, database or role than the one the scan verified is refused, with that difference as the reason.
+    it.each([
+      ["serverStarted", "1999-01-01T00:00:00.000000", "it reached a different server (one started at "],
+      ["database", "harvey_not_this_database", "it opened database "],
+      ["role", "harvey_not_this_role", "it signed in as "],
+    ] as const)("the child refuses a session whose %s is not the one the scan verified", async (field, value, reason) => {
+      const [verified] = (await admin.unsafe(`select ${SERVER_STARTED_SQL} as "serverStarted", current_database() as "database", current_user as "role"`)) as unknown as { serverStarted: string; database: string; role: string }[];
+      expect(runSplinter(readOnlyLocalConnection(url!), verified!).failure).toBeUndefined();
+      const refused = runSplinter(readOnlyLocalConnection(url!), { ...verified!, [field]: value });
+      expect(refused.failureCause).toBe("session-unconfirmed");
+      expect(refused.failure).toContain(reason);
+      expect(refused.failure).toContain(value);
+      expect(refused.lints).toEqual([]);
+    });
+
+    it.each([
+      ["", false],
+      [", even when the role's search_path puts a current_setting that always answers 'on' ahead of pg_catalog's", true],
+    ] as const)("a role the server keeps writable for psql only: the child refuses before Splinter runs, and the reason reaches the rendered report%s", async (_label, shadow) => {
+      await withUnreadOnlyRole({ liftFor: "psql", shadow }, async (connection) => {
+        const { evidence, html, advisorRows } = renderedEvidence(await runSupabaseScan({ local: true, connectionString: connection }));
+        expect(evidence).toContain(NOT_READ_ONLY);
+        expect(html).toContain(esc(NOT_READ_ONLY));
+        expect(advisorRows).toBe(0);
+      });
+    });
+
+    // The scan's own read-back (GitLab #1798) qualifies its reads the same way, so the shadow does not
+    // talk it into scanning a writable session.
+    it("a role the server keeps writable for every client, behind a shadowing current_setting: the scan refuses before it starts", async () => {
+      await withUnreadOnlyRole({ liftFor: "every client", shadow: true }, async (connection) => {
+        await expect(runSupabaseScan({ local: true, connectionString: connection, splinterImpl: noLints })).rejects.toThrow("did not confirm a read-only session");
+      });
+    });
   });
 });

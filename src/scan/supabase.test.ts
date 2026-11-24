@@ -12,6 +12,10 @@ import { mechanicalFinding } from "./common.js";
 import { splitPgPassword } from "../secret-argv.js";
 import type { FindingsDocument, ReportMeta } from "../findings.js";
 
+const MOCK_SERVER_STARTED = "2026-11-23T20:58:25.658000";
+// What the mocked read-back reports for a session signed in as `role` (GitLab #1997).
+const verifiedAs = (role: string) => ({ serverStarted: MOCK_SERVER_STARTED, database: "postgres", role });
+
 const RENDER_META: ReportMeta = {
   client: "Acme", subtitle: "Supabase pass", date: "2026-07-30", commit: "abc1234", auditor: "Harvey",
   confidential: true, overallHealth: 6, tenantIsolation: "Not verified", authModel: "Supabase",
@@ -44,7 +48,9 @@ vi.mock("postgres", () => ({
       if (query.includes("current_setting('default_transaction_read_only')")) {
         const options = mockSession.dropsOptions ? "" : new URL(connection).searchParams.get("options") ?? "";
         const setting = [...options.matchAll(/(?:-c\s*|--)default_transaction_read_only=(\w+)/g)].map((m) => m[1]).at(-1) === "on" ? "on" : "off";
-        return [{ defaultReadOnly: setting, readOnly: setting }];
+        // GitLab #1997: the server, database and role the Splinter child is told to confirm.
+        const url = new URL(connection);
+        return [{ defaultReadOnly: setting, readOnly: setting, role: decodeURIComponent(url.username), serverStarted: MOCK_SERVER_STARTED, database: url.pathname.slice(1) }];
       }
       if (query.includes("has_table_privilege") && mockRealtimeLocal.value) return mockRealtimeLocal.value.grants as unknown[];
       if (query.includes("realtime")) return [{ rlsEnabled: mockRealtimeLocal.value?.rlsEnabled ?? true }];
@@ -464,7 +470,7 @@ describe("runSupabaseScan", () => {
       // GitLab #1798: both receive the caller's target opened read-only, the same string to each.
       const readOnlyTarget = `${target}?options=-c%20default_transaction_read_only%3Don`;
       expect(splinterImpl).toHaveBeenCalledTimes(1);
-      expect(splinterImpl).toHaveBeenCalledWith(readOnlyTarget);
+      expect(splinterImpl).toHaveBeenCalledWith(readOnlyTarget, verifiedAs("postgres"));
       expect(vi.mocked(postgres).mock.calls.map((call) => call[0])).toEqual([readOnlyTarget]);
     });
 
@@ -519,7 +525,7 @@ describe("runSupabaseScan", () => {
       const sessions = await opened();
       expect(sessions).toEqual(["postgresql://supabase_read_only_user:postgres@127.0.0.1:54322/postgres?options=-c%20default_transaction_read_only%3Don"]);
       expect(optionsOf(sessions[0]!)).toBe("-c default_transaction_read_only=on");
-      expect(splinterImpl).toHaveBeenCalledWith(sessions[0]);
+      expect(splinterImpl).toHaveBeenCalledWith(sessions[0], verifiedAs("supabase_read_only_user"));
       expect(mockSession.queries[0]).toContain("current_setting('default_transaction_read_only')");
       // The Splinter child parses the string with libpq's grammar (splitPgPassword refuses what libpq
       // would not accept); the options parameter must survive that parse, password removed.
@@ -541,7 +547,7 @@ describe("runSupabaseScan", () => {
 
       const fallback = "postgresql://postgres:postgres@127.0.0.1:54322/postgres?options=-c%20default_transaction_read_only%3Don";
       expect(await opened()).toEqual(["postgresql://supabase_read_only_user:postgres@127.0.0.1:54322/postgres?options=-c%20default_transaction_read_only%3Don", fallback]);
-      expect(splinterImpl).toHaveBeenCalledWith(fallback);
+      expect(splinterImpl).toHaveBeenCalledWith(fallback, verifiedAs("postgres"));
       expect(mockSession.queries[0]).toContain("current_setting('default_transaction_read_only')");
     });
 
@@ -573,7 +579,7 @@ describe("runSupabaseScan", () => {
       const [session] = await opened();
       expect(session).toBe("postgresql://scanner:dummy-pw-1798@docker:54322/postgres?sslmode=disable&application_name=harvey&options=-c%20statement_timeout%3D5000%20-c%20default_transaction_read_only%3Don");
       expect(optionsOf(session!)).toBe("-c statement_timeout=5000 -c default_transaction_read_only=on");
-      expect(splinterImpl).toHaveBeenCalledWith(session);
+      expect(splinterImpl).toHaveBeenCalledWith(session, verifiedAs("scanner"));
     });
 
     it("overrides a caller-supplied options value that turns the setting off", async () => {
@@ -584,7 +590,7 @@ describe("runSupabaseScan", () => {
 
       const [session] = await opened();
       expect(optionsOf(session!)).toBe("-c default_transaction_read_only=off -c default_transaction_read_only=on");
-      expect(splinterImpl).toHaveBeenCalledWith(session);
+      expect(splinterImpl).toHaveBeenCalledWith(session, verifiedAs("postgres"));
     });
 
     it("refuses to scan, before any scan statement or the Splinter child, when the server does not confirm a read-only session", async () => {
@@ -1042,6 +1048,47 @@ describe("runSupabaseScan", () => {
       // A confidence:"N/A" row renders as title + evidence only, so `fix` never reaches the client
       // document; the cause class therefore has to live in the evidence, which is asserted above.
       expect(transient.html).not.toContain(esc("No action is needed from you"));
+    });
+
+    // GitLab #1997: the child refusing on its own session check is neither the operator's missing psql
+    // nor a transient failure, so it carries its own cause class, provenance and falsifier to the client.
+    it("a Splinter session check refusal reaches the rendered report with its cause class and falsifier, not the retry advice", async () => {
+      const failure = "the Advisor pass refused to run because its own database session did not match the read-only session the scan verified: the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)";
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [], failure, failureCause: "session-unconfirmed" }) });
+      const row = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")!;
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc(failure));
+      expect(html).toContain(esc("Cause class: the Advisor pass refused to run (MEASURED on this pass"));
+      expect(html).toContain(esc("Falsifier: on a re-run the Advisor session confirms read-only on the same server, database and role, and this row is absent."));
+      expect(html).not.toContain(esc("Cause class: the audit operator's environment, not your database"));
+      expect(html).toContain(esc("The Advisor lint query never ran."));
+      expect(row.fix).not.toMatch(/retry/);
+      expect(row.fix).toContain("PGHOSTADDR");
+    });
+
+    // MR !326 (326-R2-1): an exit-0 run without the check's confirmation DID run the lint query, and its
+    // cause is on the operator's machine, so it must not borrow the refusal's "never ran" or its
+    // client-side advice.
+    it("a Splinter run whose session check is not shown to have run reaches the rendered report as an operator-side gap, without the refusal's claims or advice", async () => {
+      const failure = "the Advisor pass refused its result because the PostgreSQL client exited 0 without the session check's confirmation for this run before the lint rows, so the check is not shown to have run";
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [], failure, failureCause: "session-unproven" }) });
+      const row = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")!;
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc(failure));
+      expect(html).toContain(esc("The Splinter lint query ran, but its result was refused"));
+      expect(html).toContain(esc("the Advisor lint query ran, but the session check's confirmation for this run was not seen before the lint results"));
+      expect(html).toContain(esc("No action is needed from you."));
+      expect(html).toContain(esc("Falsifier: a re-run with a PostgreSQL command-line client of version 9.6 or later prints the confirmation, and this row is absent."));
+      expect(html).not.toContain(esc("never ran"));
+      expect(html).not.toContain(esc("failed to run to completion"));
+      expect(html).not.toContain("PGHOSTADDR");
+      expect(row.fix).toContain("No action is needed from you.");
+      expect(row.fix).not.toContain("PGHOSTADDR");
+      expect(row.fix).not.toMatch(/retry/);
     });
 
     it("stays silent when the Splinter pass completed, so the row means something when it appears", async () => {
