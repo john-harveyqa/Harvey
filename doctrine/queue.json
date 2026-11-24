@@ -2504,5 +2504,53 @@
     "approvedAt": "2026-11-23",
     "appliedAt": "2026-11-23",
     "appliedHash": "608a0f9dd4e9d09770423b30e31e53195922daec32932fd06e0e63f89bab0108"
+  },
+  {
+    "id": "DD-0160",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "When selecting processes to stop under SIGSTOP starvation, select by ancestry, never by title: vitest workers retitle themselves `node (vitest N)` and look identical across sessions.",
+    "recommended": "When selecting processes to stop under SIGSTOP starvation, select by ancestry, never by title: vitest workers retitle themselves `node (vitest N)` and look identical across sessions.\n\nThe report PDF gate (`tools/report-pdf-acceptance.mjs`) passes `GroupCpuMeter` a sample function that reads only the main thread of each Chromium renderer in the group (GitLab #1790). While a page is stuck, Chromium's compositor and GPU threads keep using 9-45 ms of CPU a second (MEASURED 2026-11-23 in the CI image), which a whole-group read counts as progress, so the gate's stuck controls met only the wall ceiling. A child whose idle threads tick needs the same treatment: read the threads that do the bounded work. A `node --import tsx` child is one such child (1.75 ms a second while blocked on stdin, GitLab #1671).",
+    "claim": "operator-approved wording from the 2026-11-24 sweep wrap-up (item 1)",
+    "provenance": "MEASURED 2026-11-24 - operator approved this text verbatim via AskUserQuestion; anchor found exactly once in the file",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-24",
+    "status": "applied",
+    "approvedWording": "When selecting processes to stop under SIGSTOP starvation, select by ancestry, never by title: vitest workers retitle themselves `node (vitest N)` and look identical across sessions.\n\nThe report PDF gate (`tools/report-pdf-acceptance.mjs`) passes `GroupCpuMeter` a sample function that reads only the main thread of each Chromium renderer in the group (GitLab #1790). While a page is stuck, Chromium's compositor and GPU threads keep using 9-45 ms of CPU a second (MEASURED 2026-11-23 in the CI image), which a whole-group read counts as progress, so the gate's stuck controls met only the wall ceiling. A child whose idle threads tick needs the same treatment: read the threads that do the bounded work. A `node --import tsx` child is one such child (1.75 ms a second while blocked on stdin, GitLab #1671).",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-24",
+    "appliedAt": "2026-11-24",
+    "appliedHash": "b12859b5a38c8b57a0a4fe09f05865917da5a0cd3093b4193a36ad537ccf2d91"
+  },
+  {
+    "id": "DD-0161",
+    "file": "docs/runbooks/flaky-test-policy.md",
+    "anchor": "Tests that drive the real quick-scan CLI go through `createQuickScanTestHarness` (`src/cli/quick-scan-test-support.ts`, GitLab #1691), which bounds the child by its own CPU (`cpuBound`: budget, stall and wall ceiling, with the measured basis and the ASSUMED multiples recorded beside the constants in that file) and exports `QUICK_SCAN_TEST_TIMEOUT_MS`, a per-test timeout just above the wall ceiling so the child's bound fires first. Read the constants there rather than quoting them from here.",
+    "recommended": "Tests that drive the real quick-scan CLI go through `createQuickScanTestHarness` (`src/cli/quick-scan-test-support.ts`, GitLab #1691), which bounds the child by its own CPU (`cpuBound`: budget, stall and wall ceiling, with the measured basis and the ASSUMED multiples recorded beside the constants in that file) and exports `QUICK_SCAN_TEST_TIMEOUT_MS`, a per-test timeout just above the wall ceiling so the child's bound fires first. Read the constants there rather than quoting them from here.\n\nA sample in which every member had already exited (helper exit 3) is not a failure; a missing or broken `python3` is tried once per process (keyed by PATH); `cpu.lowerBound` reflects the latest sample that saw the group, so a recovered read clears it (GitLab #1870).",
+    "claim": "operator-approved wording from the 2026-11-24 sweep wrap-up (item 2)",
+    "provenance": "MEASURED 2026-11-24 - operator approved this text verbatim via AskUserQuestion; anchor found exactly once in the file",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-24",
+    "status": "applied",
+    "approvedWording": "Tests that drive the real quick-scan CLI go through `createQuickScanTestHarness` (`src/cli/quick-scan-test-support.ts`, GitLab #1691), which bounds the child by its own CPU (`cpuBound`: budget, stall and wall ceiling, with the measured basis and the ASSUMED multiples recorded beside the constants in that file) and exports `QUICK_SCAN_TEST_TIMEOUT_MS`, a per-test timeout just above the wall ceiling so the child's bound fires first. Read the constants there rather than quoting them from here.\n\nA sample in which every member had already exited (helper exit 3) is not a failure; a missing or broken `python3` is tried once per process (keyed by PATH); `cpu.lowerBound` reflects the latest sample that saw the group, so a recovered read clears it (GitLab #1870).",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-24",
+    "appliedAt": "2026-11-24",
+    "appliedHash": "f5071d5be98900ed78eeda6e3bf9fbe0aaae1e236b7284851e4fc94d674a4739"
+  },
+  {
+    "id": "DD-0162",
+    "file": "docs/runbooks/engagement-prerequisites.md",
+    "anchor": "Access: a PostgreSQL client installed on the operator machine that runs `scan --supabase local`; it connects only to the local stack. It opens that connection read-only (as `supabase_read_only_user` by default, else `postgres`) and refuses to run when the database does not confirm `default_transaction_read_only=on`, for example through a pooler that drops startup parameters (GitLab #1798).",
+    "recommended": "Access: a PostgreSQL client installed on the operator machine that runs `scan --supabase local`; it connects only to the local stack. It opens that connection read-only (as `supabase_read_only_user` by default, else `postgres`) and refuses to run when the database does not confirm `default_transaction_read_only=on`, for example through a pooler that drops startup parameters (GitLab #1798). The Supabase Advisor (Splinter) psql session confirms the same for itself, on the same server, database and role, before any Advisor query; when it does not, the deliverable carries SB-SPLINTER-FAIL-00 instead of Advisor findings (GitLab #1997). Do not set PGHOSTADDR or PGSERVICE on the operator machine for a connected scan.",
+    "claim": "operator-approved wording from the 2026-11-24 sweep wrap-up (item 3)",
+    "provenance": "MEASURED 2026-11-24 - operator approved this text verbatim via AskUserQuestion; anchor found exactly once in the file",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-24",
+    "status": "applied",
+    "approvedWording": "Access: a PostgreSQL client installed on the operator machine that runs `scan --supabase local`; it connects only to the local stack. It opens that connection read-only (as `supabase_read_only_user` by default, else `postgres`) and refuses to run when the database does not confirm `default_transaction_read_only=on`, for example through a pooler that drops startup parameters (GitLab #1798). The Supabase Advisor (Splinter) psql session confirms the same for itself, on the same server, database and role, before any Advisor query; when it does not, the deliverable carries SB-SPLINTER-FAIL-00 instead of Advisor findings (GitLab #1997). Do not set PGHOSTADDR or PGSERVICE on the operator machine for a connected scan.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-24",
+    "appliedAt": "2026-11-24",
+    "appliedHash": "70c9799c4774cccd776867e69e8996ae8dc392cb446e530bd6c467614ff59a1c"
   }
 ]

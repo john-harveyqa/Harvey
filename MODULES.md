@@ -145,7 +145,7 @@ Two passes, and the second is the interesting one:
    the "patched one copy, missed the other" population jscpd's exact-token match *structurally
    cannot see*. Review tier, never a mechanical verdict.
    Copies that differ only in data (message or help text, routes, entity names) are reported as
-   plain duplicates in M4's duplication class, not as diverged checks (GitLab #1804).
+   plain duplicates in M4's duplication class, not as diverged checks (GitLab #1804). A route that is the other copy's route minus a substituted part that scoped it stays a diverged check (GitLab #1806).
 
 ---
 
