@@ -320,6 +320,35 @@ describe("short spilled password pieces (GitLab #1779)", () => {
     }
   });
 
+  // Review 322-R1-2: main held every directory prefix as a value of its own, so a long spilled path took its total past
+  // the cover budget and main hid the whole text. The families must decide that exactly as main's sum did.
+  const LINE = "Lighthouse audited the page; LCP 2.1s, score 88.";
+  const segmentedPassword = (segments: number): string => Array.from({ length: segments }, (_, i) => `s${((i * 7919) % 100000).toString(36)}x`).join("/");
+  it("hides the whole text when main's per-prefix values pass the cover budget (review 322-R1-2)", () => {
+    expect(redactConfiguredSecrets(LINE, credentialSecretsFromUrl(`http://u:/${segmentedPassword(150)}@app.example/`))).toBe("[REDACTED]");
+    expect(redactConfiguredSecrets(LINE, credentialSecretsFromUrl(`http://u:/${segmentedPassword(100)}@app.example/`))).toBe(LINE);
+  });
+
+  // Main's total, computed here as main computed it: the plain values, and each directory prefix of 8 or more characters
+  // in every form and encoding addUrlComponent gave it, all distinct. A filler value takes it to exactly the budget and one
+  // past it.
+  it("fills at exactly main's budget (review 322-R1-2)", () => {
+    const password = segmentedPassword(60);
+    const secrets = credentialSecretsFromUrl(`http://u:/${password}@app.example/`);
+    const mainValues = new Set(secrets.filter((value) => !value.startsWith("\u0000")));
+    for (let slash = password.indexOf("/"); slash >= 0; slash = password.indexOf("/", slash + 1)) {
+      const prefix = password.slice(0, slash + 1);
+      if (prefix.length < 8) continue;
+      for (const form of new Set([prefix, decodeURIComponent(prefix), prefix.replaceAll("\\", "/")])) {
+        for (const value of [form, encodeURIComponent(form), Buffer.from(form).toString("base64"), Buffer.from(form).toString("base64url")]) mainValues.add(value);
+      }
+    }
+    const total = [...mainValues].reduce((sum, value) => sum + value.length, 0);
+    expect(total).toBeGreaterThan(20_000);
+    expect(redactConfiguredSecrets(LINE, [...secrets, "Q".repeat(262_144 - total)])).toBe(LINE);
+    expect(redactConfiguredSecrets(LINE, [...secrets, "Q".repeat(262_145 - total)])).toBe("[REDACTED]");
+  });
+
   // The family matches its members and nothing else: text that shares a prefix's beginning but not the whole of it stays.
   it("keeps text that is not a whole directory prefix readable (GitLab #2131)", () => {
     const secrets = secretsOf("http://u:/Zq9dir/Kp2w/x7Mn/last@app.example");
@@ -616,6 +645,19 @@ describe("routeCredentialSecrets (GitLab #2127)", () => {
     ["/accounts/reset/MTIzNDU2/c3x-1a2b3c4d5e6f7a8b9c0d", "c3x-1a2b3c4d5e6f7a8b9c0d"],
     ["/verifyEmail/u42/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
   ])("hides the token in route %s (GitLab #2187)", (route, secret) => {
+    for (const out of forms(route)) expect(out).not.toContain(secret);
+  });
+
+  // Review 322-R1-1/322-S1-1: a step word with a case change inside it, which main's case-insensitive test reads, printed
+  // when only the case-split form was tested. Made-up values.
+  it.each([
+    ["/email/unSubscribe/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/reSet/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/TOKENs/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/API_KEYs/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/forGot/Zq9x7Kp2Lm4NabC", "Zq9x7Kp2Lm4NabC"],
+    ["/reSet/MQ/c3x-1a2b3c4d5e6f7a8b9c0d/", "c3x-1a2b3c4d5e6f7a8b9c0d"],
+  ])("hides the token after a step main read case-insensitively in route %s (review 322-R1-1/322-S1-1)", (route, secret) => {
     for (const out of forms(route)) expect(out).not.toContain(secret);
   });
 

@@ -363,10 +363,12 @@ function addRouteSecrets(values: Set<string>, route: string): void {
 }
 const CREDENTIAL_STEP = /(?:^|[-_.])(?:reset|forgot|recover|recovery|passwords?|tokens?|invites?|invitations?|verify|verification|confirm|confirmation|activate|activation|magic|unsubscribe|share|secrets?|keys?|sessions?)(?:$|[-_.])/i;
 
-// GitLab #2187: a step name is also split where its case changes (`resetPassword`, `acceptInvite`, `XMLReset`), so a
-// camelCase step reads as its words do.
+// GitLab #2187: a step name is also read split where its case changes (`resetPassword`, `acceptInvite`, `XMLReset`), so
+// a camelCase step reads as its words do. Review 322-R1-1/322-S1-1: the split form alone cut a step word that has a case
+// change inside it (`reSet`, `TOKENs`, `API_KEYs`), which main's case-insensitive test of the segment as written reads,
+// so that test is kept and either reading is a step.
 function credentialStep(segment: string): boolean {
-  return CREDENTIAL_STEP.test(segment.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-"));
+  return CREDENTIAL_STEP.test(segment) || CREDENTIAL_STEP.test(segment.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-"));
 }
 
 function decodedQueryText(raw: string): string {
@@ -553,15 +555,33 @@ interface CoverAutomaton {
   edges: Map<number, number>;
   fail: Int32Array;
   best: Int32Array;
+  // The total length of the distinct secrets the automaton holds, every prefix-family member counted as a secret of its
+  // own: the sum main took over its per-prefix values (review 322-R1-2).
+  distinctTotal: number;
 }
 const lastAutomaton: { secrets?: readonly string[]; automaton?: CoverAutomaton } = {};
+const hideAll = (text: string): Uint8Array | undefined => (text.length > 0 ? new Uint8Array(text.length).fill(1) : undefined);
+
+// A prefix family's weight before its automaton is built: its base and its members' own suffixes, an upper bound on the
+// trie nodes it adds. Cached, since a raw Lighthouse result redacts thousands of strings with the same list.
+const familyWeights = new Map<string, number>();
+function coverWeight(secret: string): number {
+  if (!secret.startsWith(PREFIX_FAMILY)) return secret.length;
+  let weight = familyWeights.get(secret);
+  if (weight === undefined) {
+    const [base, ends] = JSON.parse(secret.slice(PREFIX_FAMILY.length)) as [string, FamilyEnd[]];
+    weight = ends.reduce<number>((sum, end) => sum + (typeof end === "number" ? 0 : end[1].length), base.length);
+    if (familyWeights.size >= 256) familyWeights.clear();
+    familyWeights.set(secret, weight);
+  }
+  return weight;
+}
 
 function coverAll(text: string, secrets: readonly string[]): Uint8Array | undefined {
-  if (secrets.reduce((sum, secret) => sum + secret.length, 0) > COVER_BUDGET) return text.length > 0 ? new Uint8Array(text.length).fill(1) : undefined;
+  if (secrets.reduce((sum, secret) => sum + coverWeight(secret), 0) > COVER_BUDGET) return hideAll(text);
   // A few secrets are searched one at a time (each search is linear), which spares building an automaton for every
   // string of a raw Lighthouse result and for one long configured value (283-S4-2's run against a quarter of itself).
-  // A prefix family's string is at least as long as its members' trie, so the budget above counts it in full, and its
-  // members are found by the automaton.
+  // A prefix family's members are found by the automaton.
   if (secrets.length <= FEW_SECRETS && !secrets.some((secret) => secret.startsWith(PREFIX_FAMILY))) {
     let covered: Uint8Array | undefined;
     for (const secret of secrets) if (text.includes(secret)) coverOccurrences(text, secret, (covered ??= new Uint8Array(text.length)));
@@ -573,6 +593,10 @@ function coverAll(text: string, secrets: readonly string[]): Uint8Array | undefi
     lastAutomaton.automaton = buildCoverAutomaton(secrets);
     lastAutomaton.secrets = [...secrets];
   }
+  // Review 322-R1-2: main held each directory prefix as a value of its own, so past about 135 segments its total passed
+  // the budget and the whole text was hidden. The families hold the same members in linear space, and their distinct
+  // total decides exactly as main's sum did.
+  if (lastAutomaton.automaton.distinctTotal > COVER_BUDGET) return hideAll(text);
   const { edges, fail, best } = lastAutomaton.automaton;
   const longest = new Int32Array(text.length);
   let any = false;
@@ -631,6 +655,10 @@ function buildCoverAutomaton(secrets: readonly string[]): CoverAutomaton {
       longestAt[member] = Math.max(longestAt[member]!, at + suffix.length);
     }
   }
+  // Before the failure links, longestAt is non-zero only where an inserted string ends, and there it is that string's
+  // length, so the sum is the total length of the distinct strings (redactConfiguredSecrets has already removed repeats).
+  let distinctTotal = 0;
+  for (const at of longestAt) distinctTotal += at;
   // Nodes are numbered as they are created, so a parent always precedes its child; breadth-first order by depth gives
   // every node its parent's failure link first.
   const order = Array.from(depth.keys()).sort((a, b) => depth[a]! - depth[b]!);
@@ -643,7 +671,7 @@ function buildCoverAutomaton(secrets: readonly string[]): CoverAutomaton {
     fail[node] = edges.get(f * 0x10000 + code[node]!) ?? 0;
     if (best[node] === 0) best[node] = best[fail[node]!]!;
   }
-  return { edges, fail, best };
+  return { edges, fail, best, distinctTotal };
 }
 
 // A URL ends where a URL Chrome reports never holds a character raw: whitespace, " < > and `. An

@@ -219,17 +219,19 @@ describe("lighthouse-scan: a retried route keeps every attempt's LHR (#1467)", (
   it("hides a route token after a camelCase step or two segments on in every output (GitLab #2187)", async () => {
     const lhrDir = join(workDir, "lhr");
     const out = await run(
-      [CLI, "--url", "http://localhost:1", "--route", "/resetPassword/Zq9x7Kp2Lm4NabC", "--route", "/reset/MQ/c3x-1a2b3c4d5e6f7a8b9c0d/", "--route", "/verifyEmail/sent", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
-      fakeEnv([FAKE_SLOW, FAKE_SLOW, FAKE_SLOW], { HARVEY_LIGHTHOUSE_FAKE_ECHO_URL: "1" }),
+      [CLI, "--url", "http://localhost:1", "--route", "/resetPassword/Zq9x7Kp2Lm4NabC", "--route", "/reset/MQ/c3x-1a2b3c4d5e6f7a8b9c0d/", "--route", "/verifyEmail/sent", "--route", "/email/unSubscribe/Zq9UnsubTok77xY", "--lhr-dir", lhrDir, "--out", join(workDir, "findings.json")],
+      fakeEnv([FAKE_SLOW, FAKE_SLOW, FAKE_SLOW, FAKE_SLOW], { HARVEY_LIGHTHOUSE_FAKE_ECHO_URL: "1" }),
     );
     const all = everyOutput(out);
     expect(all).not.toContain("Zq9x7Kp2Lm4NabC");
     expect(all).not.toContain("c3x-1a2b3c4d5e6f7a8b9c0d");
+    // Review 322-R1-1/322-S1-1: a step word with a case change inside it, which main read case-insensitively.
+    expect(all).not.toContain("Zq9UnsubTok77xY");
     const evidence = (JSON.parse(readFileSync(join(workDir, "findings.json"), "utf8")) as { evidence: string }[]).map((f) => f.evidence).join("\n");
     expect(evidence).toContain("http://localhost:1/resetPassword/[REDACTED]");
     expect(evidence).toContain("/reset/MQ/[REDACTED]/ (4.5s observed");
     expect(evidence).toContain("/verifyEmail/sent (4.5s observed");
-    expect(manifestOf(lhrDir).lhrs.map((l) => l.route)).toEqual(["/resetPassword/[REDACTED]", "/reset/MQ/[REDACTED]/", "/verifyEmail/sent"]);
+    expect(manifestOf(lhrDir).lhrs.map((l) => l.route)).toEqual(["/resetPassword/[REDACTED]", "/reset/MQ/[REDACTED]/", "/verifyEmail/sent", "/email/unSubscribe/[REDACTED]"]);
   });
 
   // Review 317-R1-2 and 317-S1-1 (round 1): a route with a tab Chrome removes, a credential name the round-1 word list
