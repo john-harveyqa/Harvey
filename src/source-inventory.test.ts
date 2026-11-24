@@ -279,7 +279,7 @@ describe("productSourceInventory (#2132/#2125)", () => {
     });
     const inventory = productSourceInventory(root);
     expect(inventory.excludedDirectoryFor("src/authored.ts")).toBeUndefined();
-    expect(loadSourceInventory(root).map((source) => source.path)).toEqual(["outside.ts", "src/authored.ts"]);
+    expect(loadSourceInventory(root).sources.map((source) => source.path)).toEqual(["outside.ts", "src/authored.ts"]);
     const scope = resolveScanScope(root);
     try {
       expect(existsSync(join(scope.scanDir, "src/authored.ts"))).toBe(true);
@@ -300,7 +300,7 @@ describe("productSourceInventory (#2132/#2125)", () => {
     expect(inventory.excludedDirectoryFor("src")).toBeUndefined();
     expect(inventory.excludedDirectoryFor("src/authored.ts")).toBeUndefined();
     expect(inventory.excludedDirectoryFor("src/outside.js")).toBeUndefined();
-    expect(loadSourceInventory(root).map((source) => source.path)).toEqual(["outside.ts", "src/authored.ts", "src/outside.js"]);
+    expect(loadSourceInventory(root).sources.map((source) => source.path)).toEqual(["outside.ts", "src/authored.ts", "src/outside.js"]);
     expect(inventory.unresolvedConfigurations).toContainEqual(expect.objectContaining({
       path: "tsconfig.build.json",
       reason: expect.stringContaining("overlaps 2 effective compiler input file(s)"),
@@ -402,7 +402,7 @@ describe("productSourceInventory (#2132/#2125)", () => {
     });
     const inventory = productSourceInventory(root);
     expect(inventory.excludedDirectories.filter((entry) => entry.match === "exact")).toEqual([]);
-    expect(loadSourceInventory(root).map((source) => source.path)).toEqual([
+    expect(loadSourceInventory(root).sources.map((source) => source.path)).toEqual([
       "outside.ts", "src/live.ts", "src/outside.js", "src/src/live.js",
     ]);
     const scope = resolveScanScope(root);
@@ -444,7 +444,7 @@ describe("productSourceInventory (#2132/#2125)", () => {
       path: "tsconfig.build.json",
       reason: expect.stringContaining("overlaps 2 effective compiler input file(s)"),
     }));
-    expect(loadSourceInventory(root).map((source) => source.path)).toEqual([
+    expect(loadSourceInventory(root).sources.map((source) => source.path)).toEqual([
       "outside.ts",
       "src/app/api/eval/route.ts",
       "src/reports/dead.ts",
@@ -736,7 +736,7 @@ describe("productSourceInventory (#2132/#2125)", () => {
       expect.objectContaining({ kind: "source-alias", path: "external-dir", reason: expect.stringContaining("outside") }),
       expect.objectContaining({ kind: "source-alias", path: "external-file.ts", reason: expect.stringContaining("outside") }),
     ]));
-    expect(loadSourceInventory(root).map((file) => file.path)).toEqual(["live.ts"]);
+    expect(loadSourceInventory(root).sources.map((file) => file.path)).toEqual(["live.ts"]);
     expect(loadSources(root).map((file) => file.path)).toEqual(["live.ts", "package.json"]);
     expect(measureCodebaseSize(root).files).toBe(1);
   });
@@ -752,7 +752,7 @@ describe("productSourceInventory (#2132/#2125)", () => {
       expect.objectContaining({ kind: "source-alias", path: "cycle", reason: expect.stringContaining("cycle") }),
     ]);
     expect(inventory.excludedDirectoryFor(".cache/store/package/index.ts")?.reason).toContain("store-dir");
-    expect(loadSourceInventory(root).map((file) => file.path)).toEqual(["live.ts"]);
+    expect(loadSourceInventory(root).sources.map((file) => file.path)).toEqual(["live.ts"]);
   });
 
   it.each([false, true])("retains compiler-live overlay files and ancestors while excluding inactive siblings (alias %s)", (alias) => {
@@ -788,7 +788,7 @@ describe("productSourceInventory (#2132/#2125)", () => {
     expect(inventory.unresolvedConfigurations).toContainEqual(expect.objectContaining({
       path: "optional/overlay", reason: expect.stringContaining("compiler input"),
     }));
-    expect(loadSourceInventory(root).map((file) => file.path)).toContain("optional/overlay/live/one.ts");
+    expect(loadSourceInventory(root).sources.map((file) => file.path)).toContain("optional/overlay/live/one.ts");
     const scope = resolveScanScope(root);
     try {
       expect(existsSync(join(scope.scanDir, "optional/overlay/live/one.ts"))).toBe(true);
@@ -809,7 +809,7 @@ describe("productSourceInventory (#2132/#2125)", () => {
     symlinkSync("compiled", join(root, "active-alias"));
     const inventory = productSourceInventory(root);
     expect(inventory.excludedDirectoryFor("compiled/one.ts")).toBeUndefined();
-    expect(loadSourceInventory(root).map((file) => file.path)).toContain("compiled/one.ts");
+    expect(loadSourceInventory(root).sources.map((file) => file.path)).toContain("compiled/one.ts");
   });
 
   it("retains authored files when copy steps target themselves or another file in the same tree", () => {

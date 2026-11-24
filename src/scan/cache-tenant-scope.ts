@@ -35,10 +35,10 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSourceText } from "./evidence-label.js";
+import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS_WITH_FIXTURES } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
-const NON_SHIPPING_PATH = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?)\//i;
-const NON_SHIPPING_FILE = /\.(test|spec)([.-]|$)|\.stories\./i;
 
 // Narrower than TENANT_SCOPE_COLUMN (prisma-tenant-scope.ts): deliberately excludes user/owner/
 // member/author, which are ordinary per-user cache keys and not the cross-TENANT class this sheet
@@ -183,7 +183,7 @@ function detectFunction(
         category: "Broken access control",
         taxonomy: "Cache key without a tenant discriminator (cross-tenant cache poisoning)",
         location: loc(path, sf, set.node),
-        evidence: `Heuristic "cache-tenant-scope" matched a .get/.set read-through cache pair keyed on \`${set.text}\`, which does not mention the in-scope tenant parameter \`${tenantParams[0]}\`.`,
+        evidence: `Heuristic "cache-tenant-scope" matched a .get/.set read-through cache pair keyed on \`${redactedSourceText(set.key, sf, 160)}\`, which does not mention the in-scope tenant parameter \`${tenantParams[0]}\`.`,
         impact:
           "The first tenant to populate this cache entry serves its rows to every other tenant that requests the same resource id — OWASP's 'Shared Resource Poisoning' risk.",
         fix: `Prefix the cache key with the tenant discriminator, e.g. \`t:\${${tenantParams[0]}}:...\`, or use a per-tenant cache namespace.`,
@@ -244,7 +244,7 @@ function cacheScopeDisclosure(census: CacheScopeCensus): Finding[] {
 export function detectCacheTenantScopeFindings(files: SourceInput[]): Finding[] {
   const census: CacheScopeCensus = { unscoped: 0, writeOnly: 0 };
   const findings = files
-    .filter((f) => SOURCE_EXT.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path))
+    .filter((f) => SOURCE_EXT.test(f.path) && !leftOutOfQueryScan(f.path, LEGACY_QUERY_FOLDERS_WITH_FIXTURES, LEGACY_QUERY_FILES))
     .flatMap((f) => detectFile(f.path, parse(f.path, f.text), census));
   return [...findings, ...cacheScopeDisclosure(census)];
 }

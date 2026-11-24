@@ -37,7 +37,7 @@ import {
   OWNERSHIP_COLUMN,
   rootIdentifier,
 } from "../detectors/owner-id.js";
-import { NON_SHIPPING_FILE, NON_SHIPPING_PATH } from "./prisma-tenant-scope.js";
+import { leftOutOfQueryScan } from "./shipping-path.js";
 import { mechanicalFinding } from "./common.js";
 
 const PAGES_API_FILE = /(^|\/)pages\/api\/.+\.(ts|tsx|js|jsx|mjs|cjs)$/;
@@ -138,7 +138,7 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
 // detector's scope through the SAME predicate the detector scans with. A census that re-implements
 // the filter measures the re-implementation.
 export function bolaOwnerScannedFiles(files: readonly SourceInput[]): SourceInput[] {
-  return files.filter((f) => PAGES_API_FILE.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path));
+  return files.filter((f) => PAGES_API_FILE.test(f.path) && !leftOutOfQueryScan(f.path));
 }
 
 export function detectBolaOwnerFindings(files: SourceInput[]): Finding[] {

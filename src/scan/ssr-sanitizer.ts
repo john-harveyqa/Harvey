@@ -157,9 +157,19 @@ function declaresInStatement(stmt: ts.Statement, name: string): boolean {
   return named.elements.some((el) => !el.isTypeOnly && el.name.text === name);
 }
 
+// `import x = require("pkg")`, not type-only: a module load binding `x` to the package's exports.
+// `import x = Some.Namespace` is an alias, not a module load.
+function requiredBy(stmt: ts.Statement, matches: (specifier: string) => boolean): stmt is ts.ImportEqualsDeclaration {
+  return ts.isImportEqualsDeclaration(stmt) && !stmt.isTypeOnly && ts.isExternalModuleReference(stmt.moduleReference)
+    && ts.isStringLiteralLike(stmt.moduleReference.expression) && matches(stmt.moduleReference.expression.text);
+}
+
 function domPurifyBindings(sf: ts.SourceFile): SanitizerBindings {
   const objects = new Set<string>();
   const calls = new Set<string>();
+  // GitLab #2040: dompurify's CommonJS export is the default instance, so `import DOMPurify =
+  // require("dompurify")` binds what the default import binds.
+  for (const stmt of sf.statements) if (requiredBy(stmt, (spec) => spec === BROWSER_ONLY_PACKAGE)) objects.add(stmt.name.text);
   for (const decl of importedFrom(sf, (spec) => spec === BROWSER_ONLY_PACKAGE)) {
     const clause = decl.importClause;
     if (!clause) continue;
@@ -286,17 +296,74 @@ function importsAtRuntime(decl: ts.ImportDeclaration): boolean {
   return named.elements.length === 0 || named.elements.some((el) => !el.isTypeOnly);
 }
 
+// GitLab #2038: in a TypeScript file the build drops an import whose bindings are never used as a value,
+// so it loads nothing. MEASURED 2026-11-23 (Next.js 16.4.6's SWC through getLoaderSWCOptions, server
+// layer, ESM and CommonJS; TypeScript 5.9.3 transpileModule): an unused default, namespace or
+// import-equals binding of jsdom or global-jsdom/register, or one used only in a type, is dropped by
+// Next.js's SWC (which ignores the tsconfig's verbatimModuleSyntax) and by tsc's default emit; tsc keeps
+// it only under verbatimModuleSyntax (importsNotUsedAsValues and preserveValueImports no longer have an
+// effect). A JavaScript file keeps every import, and so does a bare `import "pkg"` or `import {} from`.
+// The check does not read the build configuration, so a finding that rests on a dropped import says so.
+const ELIDES_UNUSED_IMPORTS = /\.[cm]?tsx?$/;
+
+function valueBindings(decl: ts.ImportDeclaration): ts.Identifier[] {
+  const clause = decl.importClause;
+  if (clause === undefined) return [];
+  const named = clause.namedBindings;
+  const elements = named === undefined ? [] : ts.isNamespaceImport(named) ? [named.name] : named.elements.filter((el) => !el.isTypeOnly).map((el) => el.name);
+  return clause.name === undefined ? elements : [clause.name, ...elements];
+}
+
+// A reference to the import's binding in a value position: not a property or declaration name, not
+// inside a type (a class's `extends` clause is a value), and not a name a nearer scope rebinds.
+function isValueReference(id: ts.Identifier): boolean {
+  const parent = id.parent;
+  if (ts.isShorthandPropertyAssignment(parent)) return true;
+  if (ts.isExportSpecifier(parent)) return !parent.isTypeOnly && !parent.parent.parent.isTypeOnly && (parent.propertyName ?? parent.name) === id;
+  if (ts.isBindingElement(parent) && parent.propertyName === id) return false;
+  if ("name" in parent && parent.name === id) return false;
+  if ((ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent)) && parent.label === id) return false;
+  if (ts.isQualifiedName(parent) && parent.right === id) return false;
+  for (let cur: ts.Node = parent; !ts.isSourceFile(cur); cur = cur.parent) {
+    if (ts.isTypeNode(cur) && !(ts.isExpressionWithTypeArguments(cur) && ts.isHeritageClause(cur.parent) && cur.parent.token === ts.SyntaxKind.ExtendsKeyword && ts.isClassLike(cur.parent.parent))) return false;
+    if (declaresInScope(cur, id.text)) return false;
+  }
+  return true;
+}
+
+function usedAsValue(sf: ts.SourceFile, bindings: readonly ts.Identifier[]): boolean {
+  const names = new Set(bindings.map((b) => b.text));
+  const declared = new Set<ts.Node>(bindings);
+  let used = false;
+  walk(sf, (node) => {
+    if (used) return false;
+    if (ts.isIdentifier(node) && names.has(node.text) && !declared.has(node) && isValueReference(node)) used = true;
+    return !used;
+  });
+  return used;
+}
+
+interface ServerDom {
+  loads: boolean;
+  /** Server-DOM bindings the build drops because nothing uses them as a value (GitLab #2038). */
+  dropped: string[];
+}
+
 // A server DOM reached through `require("jsdom")` or `import("jsdom")` supplies the DOM exactly as a
 // static import does.
-function loadsServerDom(sf: ts.SourceFile): boolean {
-  if (importedFrom(sf, (spec) => SERVER_DOM_PACKAGE.test(spec)).some(importsAtRuntime)) return true;
-  // GitLab #2034: `import jsdom = require("jsdom")` loads the package like the call form does, unless
-  // it is type-only; `import x = Some.Namespace` is an alias, not a module load.
-  const importEquals = sf.statements.some(
-    (s) => ts.isImportEqualsDeclaration(s) && !s.isTypeOnly && ts.isExternalModuleReference(s.moduleReference)
-      && ts.isStringLiteralLike(s.moduleReference.expression) && SERVER_DOM_PACKAGE.test(s.moduleReference.expression.text),
-  );
-  if (importEquals) return true;
+function serverDom(path: string, sf: ts.SourceFile): ServerDom {
+  const elides = ELIDES_UNUSED_IMPORTS.test(path);
+  const dropped: string[] = [];
+  const kept = (bindings: ts.Identifier[]): boolean => {
+    if (!elides || bindings.length === 0 || usedAsValue(sf, bindings)) return true;
+    dropped.push(...bindings.map((b) => b.text));
+    return false;
+  };
+  const imports = importedFrom(sf, (spec) => SERVER_DOM_PACKAGE.test(spec)).filter(importsAtRuntime);
+  // GitLab #2034: `import jsdom = require("jsdom")` loads the package like the call form does.
+  const required = sf.statements.filter((s) => requiredBy(s, (spec) => SERVER_DOM_PACKAGE.test(spec)));
+  const statically = [...imports.map((decl) => kept(valueBindings(decl))), ...required.map((stmt) => kept([stmt.name]))];
+  if (statically.some(Boolean)) return { loads: true, dropped };
   let found = false;
   walk(sf, (node) => {
     if (found) return false;
@@ -309,7 +376,7 @@ function loadsServerDom(sf: ts.SourceFile): boolean {
     }
     return true;
   });
-  return found;
+  return { loads: found, dropped };
 }
 
 function isFunctionLike(node: ts.Node): node is FunctionLike {
@@ -380,7 +447,11 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
   const bindings = domPurifyBindings(sf);
   if (bindings.objects.size === 0 && bindings.calls.size === 0) return [];
   // The documented server recipe supplies the DOM itself; DOMPurify then works exactly as designed.
-  if (loadsServerDom(sf)) return [];
+  const dom = serverDom(path, sf);
+  if (dom.loads) return [];
+  const droppedNote = dom.dropped.length === 0
+    ? ""
+    : ` The module imports a server DOM as ${dom.dropped.map((name) => `\`${name}\``).join(", ")}, but never uses that binding as a value, so Next.js's SWC and TypeScript's default emit drop the import and no DOM is loaded; a build that compiles with tsc or esbuild under \`verbatimModuleSyntax\` keeps it, and this check did not read the build configuration.`;
 
   const findings: Finding[] = [];
   const moduleContext = moduleServerContext(path, sf);
@@ -398,10 +469,11 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
         category: "Next.js/web footgun",
         taxonomy: "Browser-only sanitizer in a server-rendered component",
         location,
-        evidence: `\`${label}\` — \`dompurify\` is imported here and ${why}. DOMPurify depends on browser DOM APIs it does not have in Node.`,
+        evidence: `\`${label}\` — \`dompurify\` is imported here and ${why}. DOMPurify depends on browser DOM APIs it does not have in Node.${droppedNote}`,
         impact: "The sanitizer call reads as protection to reviewers and to every dangerouslySetInnerHTML rule (all of them exclude an import-bound sanitizer wrap), but on the server it throws or returns the input unchanged. The raw HTML renders during SSR — before hydration, and before any client-side guard can run.",
         fix: "Swap `dompurify` for a server-compatible sanitizer (`isomorphic-dompurify` or `sanitize-html`), or construct DOMPurify against a supplied DOM (`createDOMPurify(new JSDOM('').window)`).",
-        precisionTier: "high",
+        // A build kept under verbatimModuleSyntax would load the DOM, and that setting was not read.
+        precisionTier: dom.dropped.length === 0 ? "high" : "review",
         cwe: ["CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"],
         owasp: ["A03:2021 - Injection"],
       }),

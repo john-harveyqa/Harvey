@@ -88,6 +88,7 @@ import { callChainNames, loc, parse, type SourceInput } from "../detectors/commo
 import { canDeny, collectPathAliases, collectValueImports, GateResolver, resolveImport, resultIsConsumed, stripLiteralsAndComments, type PathAlias } from "../detectors/app-router.js";
 import { collectServiceClientNames, isServiceRooted } from "../detectors/owner-id.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSourceText } from "./evidence-label.js";
 import type { ResolvedTree } from "./dependencies.js";
 import { parseJsonObject } from "../workspaces.js";
 
@@ -369,7 +370,8 @@ const stripTypes = (e: ts.Expression): ts.Expression => {
   while (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) || ts.isNonNullExpression(x) || ts.isSatisfiesExpression(x)) x = x.expression;
   return x;
 };
-const snippet = (sf: ts.SourceFile, node: ts.Node) => node.getText(sf).replace(/\s+/g, " ").slice(0, 140);
+// GitLab #2063: printed in evidence, so through the shared step: identifiers and placeholders only.
+const snippet = (sf: ts.SourceFile, node: ts.Node) => redactedSourceText(node, sf, 140);
 const propName = (p: ts.ObjectLiteralElementLike | ts.BindingElement): string | undefined => {
   const n = ts.isBindingElement(p) ? (p.propertyName ?? p.name) : p.name;
   return n !== undefined && (ts.isIdentifier(n) || ts.isStringLiteral(n)) ? n.text : undefined;

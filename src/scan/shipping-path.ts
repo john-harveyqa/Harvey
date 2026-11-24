@@ -1,8 +1,8 @@
 // The shared shipping-path classifier: does this path hold code that ships to production, or test,
 // fixture, example, seed and dev-tooling code that never runs in a deployed app? Moved here from
-// src/scan/prisma-tenant-scope.ts (GitLab #1715), which re-exports both constants for its existing
-// importers, so the M1 query detectors, the secret producers and the Semgrep path-traversal rules
-// ask one question with one answer. This module imports nothing.
+// src/scan/prisma-tenant-scope.ts (GitLab #1715) so the M1 query detectors, the secret producers and
+// the Semgrep path-traversal rules ask one question with one answer; the query detectors ask it
+// through leftOutOfQueryScan (GitLab #2013). This module imports nothing.
 //
 // #896: MEASURED 2026-07-23 over three MIT tenant-scoping libraries (s1owjke/prisma-rls,
 // zenstackhq/zenstack, Errorname/prisma-multi-tenant): 1031 tenant-scope findings, every one in a
@@ -22,14 +22,14 @@
 //     files ARE delivered to every browser;
 //   - a repository-root dot-directory of tooling (`.agents/`, `.design-sync/`, `.storybook/`, ...),
 //     except `.github/` (CI, reported in its own category), `.well-known/` (served) and `.next/`.
-export const NON_SHIPPING_PATH =
+const NON_SHIPPING_PATH =
   /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?utils|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?|seeds?|seeders?)\/|^(?!(?:.*\/)?(?:public|static|assets)\/)(?:.*\/)?scripts?\/|^\.(?!(?:github|well-known|next)\/)[^/]+\//i;
 
 // A test or story file by name: `.test.`/`.spec.`, a `*.<word>test.<ext>` suffix (`.servertest.ts`,
 // `.clienttest.tsx`) but not a word that merely ends in "test" (`.latest.ts`, `.contest.ts`),
 // Rust's `tests.rs` / `*_test.rs`, Go's `*_test.go`, pytest's `test_*.py` / `*_test.py`, and a
 // `.patch`/`.diff` file, which is a change description, not deployed code.
-export const NON_SHIPPING_FILE =
+const NON_SHIPPING_FILE =
   /\.(test|spec)([.-]|$)|\.stories\.|\.(?!(?:la|con|at|pro|de)test\.)[a-z]+test\.[cm]?[jt]sx?$|(^|\/)tests?\.rs$|_test\.(go|rs|py)$|(^|\/)test_[^/]*\.py$|\.(patch|diff)$/i;
 
 export function isNonShippingPath(path: string): boolean {
@@ -100,6 +100,34 @@ const TEST_SEGMENT = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?ut
 /** A test-named file, or any file under a test or fixture folder: test code wherever it sits. */
 export function isTestPath(path: string): boolean {
   return NON_SHIPPING_FILE.test(path) || TEST_SEGMENT.test(path);
+}
+
+// The nine M1 detectors that keep a shorter folder and file list than NON_SHIPPING_PATH (no seed,
+// scripts, test-utils or tooling dot-directory folders; only `.test.`, `.spec.` and `.stories.` files).
+// Kept here, unchanged, so the route-tree rule below is the one rule every detector applies; moving
+// them onto the shared lists is GitLab #1822.
+export const LEGACY_QUERY_FOLDERS = /(^|\/)(tests?|__tests__|__mocks__|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?)\//i;
+export const LEGACY_QUERY_FOLDERS_WITH_FIXTURES = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?)\//i;
+export const LEGACY_QUERY_FILES = /\.(test|spec)([.-]|$)|\.stories\./i;
+
+/** The client-facing statement of leftOutOfQueryScan, for each detector's examined-unit scope. */
+export const QUERY_SCAN_PATH_RULE =
+  "shared inventory source files outside test, example, docs, sample, playground, benchmark, seed and script folders and outside test- or story-named files; a tooling-named folder below the root of a framework route tree (app/, pages/, routes/, api/, functions/) is a served URL and is read, while a route tree inside such a folder, and any test folder or test-named file, is left out (GitLab #2013)";
+
+// GitLab #2013: does an M1 query detector leave this file out by its path? The folder list keeps
+// test, example and tooling code out (GitHub #896 (archived) measured 1031 false tenant-scope findings
+// there), but a framework route tree is served by its path, so a tooling-named folder BELOW the tree's
+// root is a URL segment: `src/pages/api/docs/[id].ts` and `app/api/scripts/route.ts` are deployed
+// endpoints. A route tree that sits INSIDE a tooling folder (`examples/next-app/pages/api/users.ts`,
+// `apps/docs/app/api/...`) is an example or a separate app and stays out, and a test folder or
+// test-named file is test code wherever it sits (isTestPath). Only ever narrows the folder skip.
+export function leftOutOfQueryScan(path: string, folders: RegExp = NON_SHIPPING_PATH, files: RegExp = NON_SHIPPING_FILE): boolean {
+  if (files.test(path)) return true;
+  if (!folders.test(path)) return false;
+  const tree = FRAMEWORK_ROUTE_PATH.exec(path);
+  if (tree === null) return true;
+  const rootEnd = tree.index + (tree[1] ?? "").length;
+  return folders.test(path.slice(0, rootEnd)) || TEST_SEGMENT.test(path.slice(rootEnd));
 }
 const PATCH_FILE = /\.(?:patch|diff)$/i;
 const PROJECT_ROOT_PREFIX = /^(?:[^/]+\/){0,2}(?:src\/)?$/;

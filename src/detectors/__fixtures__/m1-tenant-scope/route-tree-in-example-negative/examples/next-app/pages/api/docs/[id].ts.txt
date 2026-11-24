@@ -1,0 +1,12 @@
+// GitLab #2013's other direction: the same by-id delete in an EXAMPLE application, a route tree that
+// sits inside an `examples/` folder. The example app is not deployed with the product; GitHub #896
+// (archived) measured 1031 false tenant-scope findings in exactly such folders. The route-tree rule
+// reads a tooling-named folder only BELOW a route tree's root, so this file stays out.
+
+import type { NextApiRequest, NextApiResponse } from "next";
+import { prisma } from "@/lib/prisma";
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  await prisma.doc.delete({ where: { id: req.query.id as string } });
+  return res.status(204).end();
+}

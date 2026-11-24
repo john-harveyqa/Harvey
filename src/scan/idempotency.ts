@@ -30,11 +30,11 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSourceText } from "./evidence-label.js";
 import type { PathScopedClass } from "./path-scope.js";
+import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
-const NON_SHIPPING_PATH = /(^|\/)(tests?|__tests__|__mocks__|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?)\//i;
-const NON_SHIPPING_FILE = /\.(test|spec)([.-]|$)|\.stories\./i;
 
 const SEND_CALLEE = /^(send|dispatch|deliver|notify|email|publish|enqueue|post|fire)[A-Za-z0-9_]*$/i;
 const STAMP_FIELD = /^(sent|delivered|notified|emailed|dispatched|published|fired|processed)_at$/i;
@@ -143,7 +143,7 @@ type AliasEligibility =
 
 /** Generic shipping-source filter shared by all four idempotency classes. */
 function idempotencySourceFiles(files: readonly SourceInput[]): SourceInput[] {
-  return files.filter((file) => SOURCE_EXT.test(file.path) && !NON_SHIPPING_PATH.test(file.path) && !NON_SHIPPING_FILE.test(file.path));
+  return files.filter((file) => SOURCE_EXT.test(file.path) && !leftOutOfQueryScan(file.path, LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FILES));
 }
 
 function isRetryableExternalSendPath(path: string): boolean {
@@ -1320,9 +1320,9 @@ function scopeRequirement(
   };
 }
 
+// GitLab #2063: what the classification detail prints of the key expression; never a written literal.
 function boundedNodeText(node: ts.Node, sf: ts.SourceFile): string {
-  const text = node.getText(sf).replace(/\s+/g, " ");
-  return text.length <= 180 ? text : `${text.slice(0, 177)}…`;
+  return redactedSourceText(node, sf, 180);
 }
 
 function analyzeKey(
@@ -1350,7 +1350,7 @@ function analyzeKey(
     ) {
       return visit(node.expression);
     }
-    const nodeText = boundedNodeText(node, sf);
+    const nodeText = node.getText(sf).replace(/\s+/g, " ");
     if (!volatile && ts.isCallExpression(node) && /(?:Math\.random|randomUUID|randomBytes|uuid(?:\.v4)?|nanoid)\s*\(/i.test(nodeText)) {
       volatile = "random-per-attempt";
     } else if (
@@ -1365,7 +1365,7 @@ function analyzeKey(
       const volatileCall = /(?:Math\.random|randomUUID|randomBytes|uuid(?:\.v4)?|nanoid|Date\.now|performance\.now|process\.hrtime)$/i.test(callee);
       const pureWrapper = isPureBuiltinKeyWrapper(node, bindings);
       if (!volatileCall && !pureWrapper) {
-        unknownCall ??= callee;
+        unknownCall ??= boundedNodeText(node.expression, sf);
       }
       let origin = false;
       for (const argument of node.arguments) if (visit(argument)) origin = true;

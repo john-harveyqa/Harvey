@@ -368,7 +368,10 @@ describe("ssr-sanitizer under the shared parse cache (GitLab #2003, 269-R1-1)", 
     for (const [name, text] of Object.entries(files)) writeFileSync(join(root, "src", name), text);
     const context = new MechanicalScanContext(root);
     try {
-      return context.withAstCache(() => detectSsrSanitizerFindings(context.sourceFiles.filter((f) => f.path.startsWith("src/")).map((f) => ({ path: f.path, text: f.text }))));
+      // GitLab #2020: the scan inventory now leaves such a file out of every source view before any
+      // detector runs (src/scan/walk-depth.ts), so the files go to the detector directly, under the
+      // context's parse cache, to keep the detector's own guard for direct callers under test.
+      return context.withAstCache(() => detectSsrSanitizerFindings(Object.entries(files).map(([name, text]) => ({ path: `src/${name}`, text }))));
     } finally {
       context.dispose();
     }
@@ -404,10 +407,12 @@ describe("ssr-sanitizer under the shared parse cache (GitLab #2003, 269-R1-1)", 
 describe("ssr-sanitizer import-equals server-DOM imports (GitLab #2034)", () => {
   const body = (imp: string) => `import "server-only";\n${imp}\nimport DOMPurify from "dompurify";\nexport const clean = (h: string) => DOMPurify.sanitize(h);\n`;
 
-  it("stays silent when the module loads a server DOM through import x = require(...)", () => {
-    expect(run(body(`import jsdom = require("jsdom");`))).toHaveLength(0);
-    expect(run(body(`import dom = require("happy-dom");`))).toHaveLength(0);
-    expect(run(body(`import reg = require("global-jsdom/register");`))).toHaveLength(0);
+  // GitLab #2038: an import-equals binding nothing uses is dropped by the build and loads no DOM (pinned
+  // in the #2038 block below), so each binding here is used as a value.
+  it("stays silent when the module loads a server DOM through import x = require(...) and uses it", () => {
+    expect(run(body(`import jsdom = require("jsdom");\nexport const dom = new jsdom.JSDOM("");`))).toHaveLength(0);
+    expect(run(body(`import dom = require("happy-dom");\nexport const win = new dom.Window();`))).toHaveLength(0);
+    expect(run(body(`import reg = require("global-jsdom/register");\nreg();`))).toHaveLength(0);
   });
 
   it("still reports a type-only import-equals, which loads nothing at run time", () => {
@@ -441,21 +446,22 @@ describe("ssr-sanitizer type-only server-DOM imports (GitLab #2001)", () => {
     }
   });
 
-  it("stays silent for a value, mixed, default, namespace, empty-named or bare side-effect import", () => {
+  // GitLab #2038: a value binding counts once the module uses it; an unused one is dropped by the build.
+  it("stays silent for a used value, mixed, default or namespace import, an empty-named or a bare side-effect import", () => {
     const cases = {
-      value: body.replace(`import "server-only";`, `import "server-only";\nimport { JSDOM } from "jsdom";`),
-      mixed: body.replace(`import "server-only";`, `import "server-only";\nimport { JSDOM, type DOMWindow } from "jsdom";`),
-      defaultImport: body.replace(`import "server-only";`, `import "server-only";\nimport jsdom from "jsdom";`),
-      namespace: body.replace(`import "server-only";`, `import "server-only";\nimport * as dom from "jsdom";`),
+      value: body.replace(`import "server-only";`, `import "server-only";\nimport { JSDOM } from "jsdom";\nconst dom = new JSDOM("");`),
+      mixed: body.replace(`import "server-only";`, `import "server-only";\nimport { JSDOM, type DOMWindow } from "jsdom";\nconst dom = new JSDOM("");`),
+      defaultImport: body.replace(`import "server-only";`, `import "server-only";\nimport jsdom from "jsdom";\nconst dom = new jsdom.JSDOM("");`),
+      namespace: body.replace(`import "server-only";`, `import "server-only";\nimport * as dom from "jsdom";\nconst page = new dom.JSDOM("");`),
       emptyNamed: body.replace(`import "server-only";`, `import "server-only";\nimport {} from "jsdom";`),
       registrator: body.replace(`import "server-only";`, `import "server-only";\nimport "global-jsdom/register";`),
-      happyDomRegistrator: instance(`import { GlobalRegistrator } from "@happy-dom/global-registrator";`),
+      happyDomRegistrator: instance(`import { GlobalRegistrator } from "@happy-dom/global-registrator";\nGlobalRegistrator.register();`),
     };
     for (const [name, text] of Object.entries(cases)) expect(run(text), name).toHaveLength(0);
   });
 
   it("a type-only import beside a value import of the same package still counts the value one", () => {
-    expect(run(body.replace(`import "server-only";`, `import "server-only";\nimport type { DOMWindow } from "jsdom";\nimport { JSDOM } from "jsdom";`))).toHaveLength(0);
+    expect(run(body.replace(`import "server-only";`, `import "server-only";\nimport type { DOMWindow } from "jsdom";\nimport { JSDOM } from "jsdom";\nconst dom = new JSDOM("");`))).toHaveLength(0);
   });
 });
 
@@ -486,9 +492,9 @@ describe("ssr-sanitizer receiver spellings of the global window (GitLab #1995)",
       param: `import "server-only";\nimport createDOMPurify from "dompurify";\nexport function clean(globalThis: any, h: string) { return createDOMPurify((globalThis as any).window).sanitize(h); }\n`,
       localConst: `import "server-only";\nimport createDOMPurify from "dompurify";\nexport function clean(h: string) { const globalThis = makeGlobal(); return createDOMPurify(globalThis["window"]).sanitize(h); }\n`,
       moduleConst: instance("(globalThis as any).window", "const globalThis = makeGlobal();\n"),
-      jsdom: instance("(globalThis as any).window", `import { JSDOM } from "jsdom";\n`),
-      happyDom: instance("globalThis!.window", `import { Window } from "happy-dom";\n`),
-      linkedom: instance(`globalThis["window"]`, `import { parseHTML } from "linkedom";\n`),
+      jsdom: instance("(globalThis as any).window", `import { JSDOM } from "jsdom";\nnew JSDOM("");\n`),
+      happyDom: instance("globalThis!.window", `import { Window } from "happy-dom";\nnew Window();\n`),
+      linkedom: instance(`globalThis["window"]`, `import { parseHTML } from "linkedom";\nparseHTML("");\n`),
     };
     for (const [name, text] of Object.entries(cases)) expect(run(text), name).toHaveLength(0);
   });
@@ -497,5 +503,66 @@ describe("ssr-sanitizer receiver spellings of the global window (GitLab #1995)",
     for (const arg of ["(other as any).window", `other["window"]`, "(globalThis as any).document", `globalThis["document"]`, "(globalThis as any)[key]"]) {
       expect(run(instance(arg)), arg).toHaveLength(0);
     }
+  });
+});
+
+describe("ssr-sanitizer server-DOM imports the build drops (GitLab #2038)", () => {
+  const body = (imp: string, path = "lib/sanitize.server.ts") => run(`import "server-only";\n${imp}\nimport DOMPurify from "dompurify";\nexport const clean = (h: string) => DOMPurify.sanitize(h);\n`, path);
+
+  it("reports a server-DOM import whose binding is never used, at review tier, and says why", () => {
+    const rows = body(`import reg from "global-jsdom/register";`);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ severity: "High", precisionTier: "review" });
+    expect(rows[0]!.evidence).toContain("`reg`");
+    expect(rows[0]!.evidence).toContain("verbatimModuleSyntax");
+  });
+
+  it("reports an unused import-equals, namespace, named or type-only-used binding", () => {
+    const cases = {
+      importEquals: `import reg = require("global-jsdom/register");`,
+      namespace: `import * as dom from "jsdom";`,
+      named: `import { JSDOM } from "jsdom";`,
+      typeUseOnly: `import { JSDOM } from "jsdom";\nlet page: JSDOM | undefined;\ntype W = typeof JSDOM;`,
+      propertyNamesOnly: `import { JSDOM } from "jsdom";\nconst o = { JSDOM: 1 };\nexport const p = o.JSDOM;`,
+      shadowedByParameter: `import { JSDOM } from "jsdom";\nexport function make(JSDOM: any) { return new JSDOM(""); }`,
+      shadowedByLocal: `import reg from "global-jsdom/register";\nexport function f() { const reg = () => 0; return reg(); }`,
+      implementsOnly: `import { JSDOM } from "jsdom";\nexport class Page implements JSDOM {}`,
+    };
+    for (const [name, imp] of Object.entries(cases)) expect(body(imp).map((f) => f.precisionTier), name).toEqual(["review"]);
+  });
+
+  it("stays silent once the binding is used as a value, re-exported or extended", () => {
+    const cases = {
+      constructed: `import { JSDOM } from "jsdom";\nconst dom = new JSDOM("");`,
+      memberOfDefault: `import jsdom from "jsdom";\nexport const make = () => new jsdom.JSDOM("");`,
+      called: `import reg from "global-jsdom/register";\nreg();`,
+      reExported: `import reg from "global-jsdom/register";\nexport { reg };`,
+      shorthand: `import { JSDOM } from "jsdom";\nexport const deps = { JSDOM };`,
+      extended: `import { JSDOM } from "jsdom";\nexport class Page extends JSDOM {}`,
+      importEqualsUsed: `import jsdom = require("jsdom");\nexport const page = new jsdom.JSDOM("");`,
+    };
+    for (const [name, imp] of Object.entries(cases)) expect(body(imp), name).toHaveLength(0);
+  });
+
+  it("still counts a bare import, and an unused binding in a JavaScript file, which keeps every import", () => {
+    expect(body(`import "global-jsdom/register";`)).toHaveLength(0);
+    const js = `import "server-only";\nimport reg from "global-jsdom/register";\nimport DOMPurify from "dompurify";\nexport const clean = (h) => DOMPurify.sanitize(h);\n`;
+    expect(run(js, "lib/sanitize.server.js")).toHaveLength(0);
+    expect(run(js, "lib/sanitize.server.ts")).toHaveLength(1);
+  });
+});
+
+describe("ssr-sanitizer dompurify through import-equals (GitLab #2040)", () => {
+  const body = (imp: string) => run(`import "server-only";\n${imp}\nexport const clean = (h: string) => DOMPurify.sanitize(h);\n`);
+
+  it("binds `import DOMPurify = require(\"dompurify\")` as the default import does", () => {
+    const control = body(`import DOMPurify from "dompurify";`);
+    expect(control).toHaveLength(1);
+    expect(body(`import DOMPurify = require("dompurify");`).map((f) => [f.severity, f.precisionTier, f.evidence])).toEqual([[control[0]!.severity, control[0]!.precisionTier, control[0]!.evidence]]);
+  });
+
+  it("binds nothing through a type-only import-equals or a namespace alias", () => {
+    expect(body(`import type DOMPurify = require("dompurify");`)).toHaveLength(0);
+    expect(body(`import DOMPurify = Some.Namespace;`)).toHaveLength(0);
   });
 });

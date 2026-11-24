@@ -23,7 +23,8 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
-import { NON_SHIPPING_FILE, NON_SHIPPING_PATH, SOURCE_EXT, TENANT_SCOPE_COLUMN } from "./prisma-tenant-scope.js";
+import { SOURCE_EXT, TENANT_SCOPE_COLUMN } from "./prisma-tenant-scope.js";
+import { leftOutOfQueryScan } from "./shipping-path.js";
 
 // A Drizzle client binding, by conventional name — bare (`db.select()…`) or as a property
 // (`this.db.select()…`, `ctx.db.select()…`). The builder-chain shape below is already Drizzle-ish;
@@ -132,6 +133,6 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
 
 export function detectDrizzleTenantScopeFindings(files: SourceInput[]): Finding[] {
   return files
-    .filter((f) => SOURCE_EXT.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path))
+    .filter((f) => SOURCE_EXT.test(f.path) && !leftOutOfQueryScan(f.path))
     .flatMap((f) => detectFile(f.path, parse(f.path, f.text)));
 }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -58,6 +59,9 @@ import { detectStaleQuotaReadFindings } from "./stale-quota-read.js";
 import { detectStorageTenantScopeFindings } from "./storage-tenant-scope.js";
 import { detectTenantGucScopeFindings } from "./tenant-guc-scope.js";
 import { detectWebhookSignatureFindings } from "./webhook-signature.js";
+import { detectUnwalkableSourceFindings, isStackOverflow, UNWALKABLE_SOURCE_TAXONOMY, type DetectorOverflow } from "./walk-depth.js";
+import { digestObservedPaths } from "../corpus-scanner-scope.js";
+import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FOLDERS_WITH_FIXTURES, QUERY_SCAN_PATH_RULE } from "./shipping-path.js";
 import type { SourceInput } from "../detectors/common.js";
 
 export type MechanicalDetectorModule = "M1" | "M5" | "M6" | "M8";
@@ -93,6 +97,8 @@ export interface MechanicalDetectorDefinition {
   examinedUnits: (context: MechanicalScanContext, selected: readonly SourceInput[]) => number;
   examinedUnitIdentities: (context: MechanicalScanContext, selected: readonly SourceInput[]) => MechanicalExaminedUnitIdentity[];
   notAssessed?: (context: MechanicalScanContext, selected: readonly SourceInput[], emitted: readonly Finding[]) => MechanicalProducerNotAssessed | undefined;
+  /** The one disclosure producer that writes the stack-overflow backstop's rows (GitLab !324 324-R1-1). */
+  overflowRows?: (overflowed: readonly DetectorOverflow[]) => Finding[];
   invoke: (context: MechanicalScanContext, selected: readonly SourceInput[]) => Finding[];
 }
 
@@ -103,6 +109,15 @@ export interface RegisteredDetectorOptions {
 export type DetectorExecutionRecord = MechanicalProducerRecord;
 
 const sourceFiles = (context: MechanicalScanContext): readonly SourceInput[] => context.sourceFiles;
+// GitLab #2013: an M1 query detector's examined units are the files its path rule lets it read, and
+// the rule is stated in its scope, so a file left out by path is never counted as examined and clean.
+const LEGACY_QUERY_NOTE = "; this detector keeps a shorter folder list (seed, script and tooling dot-folders, and *test.ts-style names, are read; GitLab #1822)";
+function queryScope(folders?: RegExp, files?: RegExp): MechanicalDetectorDefinition["applicableFiles"] {
+  return {
+    description: `${QUERY_SCAN_PATH_RULE}${folders === undefined ? "" : LEGACY_QUERY_NOTE}`,
+    select: (context) => context.sourceFiles.filter((file) => !leftOutOfQueryScan(file.path, folders, files)),
+  };
+}
 const registryEvidence = (file: string, detail: string): DetectorEvidenceLink => ({ status: "covered", path: file, detail });
 const registryException = (detail: string): DetectorEvidenceLink => ({ status: "structured-exception", detail });
 const registryRoot = fileURLToPath(new URL("../../", import.meta.url));
@@ -150,32 +165,32 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
   detector({ id: "counter-race", order: 20, module: "M1", implementation: { file: "src/scan/counter-race.ts", exportName: "detectCounterRaceFindings" }, findingIds: ["RACE-read-modify-write-*"], taxonomies: ["Non-atomic read-modify-write race condition"], invoke: (_context, selected) => detectCounterRaceFindings([...selected]) }),
   detector({
     id: "bola-owner", order: 30, module: "M1", implementation: { file: "src/scan/bola-owner.ts", exportName: "detectBolaOwnerFindings" }, findingIds: ["AUTH-bola-body-owner-*"], taxonomies: ["Object-level authorization gap: client-supplied owner id scopes the query"],
-    applicableFiles: { description: "Pages Router API files admitted by bolaOwnerScannedFiles", select: (context) => bolaOwnerScannedFiles(context.sourceFiles) },
+    applicableFiles: { description: `Pages Router API files admitted by bolaOwnerScannedFiles: ${QUERY_SCAN_PATH_RULE}`, select: (context) => bolaOwnerScannedFiles(context.sourceFiles) },
     invoke: (_context, selected) => detectBolaOwnerFindings([...selected]),
   }),
   detector({ id: "ssrf-wrapper", order: 40, module: "M1", implementation: { file: "src/scan/ssrf-wrapper.ts", exportName: "detectSsrfWrapperFindings" }, findingIds: ["SSRF-wrapper-*"], taxonomies: ["M1 — SSRF via an uncurated cross-file fetch wrapper"], prerequisites: ["shared import graph"], invoke: (context, selected) => detectSsrfWrapperFindings([...selected], context.importGraph) }),
-  detector({ id: "pg-idor", order: 50, module: "M1", implementation: { file: "src/scan/pg-idor.ts", exportName: "detectPgIdorFindings" }, findingIds: ["SEC-PG-IDOR-*"], taxonomies: ["Object-level authorization gap: client-supplied id reaches a read-by-id repo function (pg-idor-repo-fn)"], invoke: (_context, selected) => detectPgIdorFindings([...selected]) }),
+  detector({ id: "pg-idor", applicableFiles: queryScope(), order: 50, module: "M1", implementation: { file: "src/scan/pg-idor.ts", exportName: "detectPgIdorFindings" }, findingIds: ["SEC-PG-IDOR-*"], taxonomies: ["Object-level authorization gap: client-supplied id reaches a read-by-id repo function (pg-idor-repo-fn)"], invoke: (_context, selected) => detectPgIdorFindings([...selected]) }),
   detector({ id: "pg-response-exposure", order: 60, module: "M1", implementation: { file: "src/scan/pg-response-exposure.ts", exportName: "detectPgResponseExposureFindings" }, findingIds: ["SEC-PG-RESJSON-*"], taxonomies: ["Excessive data exposure: res.json(...)*"], invoke: (_context, selected) => detectPgResponseExposureFindings([...selected]) }),
   detector({
     id: "prisma-tenant-scope", order: 70, module: "M1", implementation: { file: "src/scan/prisma-tenant-scope.ts", exportName: "detectPrismaTenantScopeFindings" }, findingIds: ["AUTH-prisma-tenant-scope-*", "M1-WRAPPER-00"], taxonomies: ["Object-level authorization gap: Prisma query filtered by primary key with no tenant scope", "Coverage — Prisma tenant-scope not assessed (wrapper-gated)"],
-    applicableFiles: { description: "shared source inventory plus the root manifest used by the wrapper gate", select: (context) => context.sourceAndRootManifest },
+    applicableFiles: { description: `${QUERY_SCAN_PATH_RULE}, plus the root manifest used by the wrapper gate`, select: (context) => context.sourceAndRootManifest.filter((file) => !leftOutOfQueryScan(file.path)) },
     invoke: (context, selected) => detectPrismaTenantScopeFindings([...selected], { pathAliases: context.pathAliases }),
   }),
-  detector({ id: "drizzle-tenant-scope", order: 80, module: "M1", implementation: { file: "src/scan/drizzle-tenant-scope.ts", exportName: "detectDrizzleTenantScopeFindings" }, findingIds: ["AUTH-drizzle-tenant-scope-*"], taxonomies: ["Object-level authorization gap: Drizzle query filtered by primary key with no tenant scope"], invoke: (_context, selected) => detectDrizzleTenantScopeFindings([...selected]) }),
-  detector({ id: "client-supplied-tenant", order: 90, module: "M1", implementation: { file: "src/scan/client-supplied-tenant.ts", exportName: "detectClientSuppliedTenantFindings" }, findingIds: ["AUTH-client-supplied-tenant-*"], taxonomies: ["Object-level authorization gap: tenant predicate populated from the request"], invoke: (_context, selected) => detectClientSuppliedTenantFindings([...selected]) }),
-  detector({ id: "tenant-guc-scope", order: 100, module: "M1", implementation: { file: "src/scan/tenant-guc-scope.ts", exportName: "detectTenantGucScopeFindings" }, findingIds: ["TENANT-guc-set-not-local-*"], taxonomies: ["Tenant GUC set with SET rather than SET LOCAL, leaking across a pooled connection"], invoke: (_context, selected) => detectTenantGucScopeFindings([...selected]) }),
-  detector({ id: "cache-tenant-scope", order: 110, module: "M1", implementation: { file: "src/scan/cache-tenant-scope.ts", exportName: "detectCacheTenantScopeFindings" }, findingIds: ["CACHE-key-no-tenant-*", "CACHE-SCOPE-00"], taxonomies: ["Cache key without a tenant discriminator (cross-tenant cache poisoning)", "Coverage — cache sites outside the tenant-scope heuristic's bounds"], invoke: (_context, selected) => detectCacheTenantScopeFindings([...selected]) }),
-  detector({ id: "storage-tenant-scope", order: 120, module: "M1", implementation: { file: "src/scan/storage-tenant-scope.ts", exportName: "detectStorageTenantScopeFindings" }, findingIds: ["STORAGE-path-no-tenant-*"], taxonomies: ["Storage object path without a tenant prefix (cross-tenant object read/overwrite)"], invoke: (_context, selected) => detectStorageTenantScopeFindings([...selected]) }),
-  detector({ id: "audit-log-tenant", order: 130, module: "M1", implementation: { file: "src/scan/audit-log-tenant.ts", exportName: "detectAuditLogTenantFindings" }, findingIds: ["AUDIT-log-no-tenant-*"], taxonomies: ["Audit log entry without a tenant discriminator"], invoke: (_context, selected) => detectAuditLogTenantFindings([...selected]) }),
-  detector({ id: "webhook-signature", order: 140, module: "M1", implementation: { file: "src/scan/webhook-signature.ts", exportName: "detectWebhookSignatureFindings" }, findingIds: ["WEBHOOK-sig-encoding-*"], taxonomies: ["Webhook signature decoded with the wrong encoding"], invoke: (_context, selected) => detectWebhookSignatureFindings([...selected]) }),
+  detector({ id: "drizzle-tenant-scope", applicableFiles: queryScope(), order: 80, module: "M1", implementation: { file: "src/scan/drizzle-tenant-scope.ts", exportName: "detectDrizzleTenantScopeFindings" }, findingIds: ["AUTH-drizzle-tenant-scope-*"], taxonomies: ["Object-level authorization gap: Drizzle query filtered by primary key with no tenant scope"], invoke: (_context, selected) => detectDrizzleTenantScopeFindings([...selected]) }),
+  detector({ id: "client-supplied-tenant", applicableFiles: queryScope(), order: 90, module: "M1", implementation: { file: "src/scan/client-supplied-tenant.ts", exportName: "detectClientSuppliedTenantFindings" }, findingIds: ["AUTH-client-supplied-tenant-*"], taxonomies: ["Object-level authorization gap: tenant predicate populated from the request"], invoke: (_context, selected) => detectClientSuppliedTenantFindings([...selected]) }),
+  detector({ id: "tenant-guc-scope", applicableFiles: queryScope(LEGACY_QUERY_FOLDERS_WITH_FIXTURES, LEGACY_QUERY_FILES), order: 100, module: "M1", implementation: { file: "src/scan/tenant-guc-scope.ts", exportName: "detectTenantGucScopeFindings" }, findingIds: ["TENANT-guc-set-not-local-*"], taxonomies: ["Tenant GUC set with SET rather than SET LOCAL, leaking across a pooled connection"], invoke: (_context, selected) => detectTenantGucScopeFindings([...selected]) }),
+  detector({ id: "cache-tenant-scope", applicableFiles: queryScope(LEGACY_QUERY_FOLDERS_WITH_FIXTURES, LEGACY_QUERY_FILES), order: 110, module: "M1", implementation: { file: "src/scan/cache-tenant-scope.ts", exportName: "detectCacheTenantScopeFindings" }, findingIds: ["CACHE-key-no-tenant-*", "CACHE-SCOPE-00"], taxonomies: ["Cache key without a tenant discriminator (cross-tenant cache poisoning)", "Coverage — cache sites outside the tenant-scope heuristic's bounds"], invoke: (_context, selected) => detectCacheTenantScopeFindings([...selected]) }),
+  detector({ id: "storage-tenant-scope", applicableFiles: queryScope(LEGACY_QUERY_FOLDERS_WITH_FIXTURES, LEGACY_QUERY_FILES), order: 120, module: "M1", implementation: { file: "src/scan/storage-tenant-scope.ts", exportName: "detectStorageTenantScopeFindings" }, findingIds: ["STORAGE-path-no-tenant-*"], taxonomies: ["Storage object path without a tenant prefix (cross-tenant object read/overwrite)"], invoke: (_context, selected) => detectStorageTenantScopeFindings([...selected]) }),
+  detector({ id: "audit-log-tenant", applicableFiles: queryScope(LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FILES), order: 130, module: "M1", implementation: { file: "src/scan/audit-log-tenant.ts", exportName: "detectAuditLogTenantFindings" }, findingIds: ["AUDIT-log-no-tenant-*"], taxonomies: ["Audit log entry without a tenant discriminator"], invoke: (_context, selected) => detectAuditLogTenantFindings([...selected]) }),
+  detector({ id: "webhook-signature", applicableFiles: queryScope(LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FILES), order: 140, module: "M1", implementation: { file: "src/scan/webhook-signature.ts", exportName: "detectWebhookSignatureFindings" }, findingIds: ["WEBHOOK-sig-encoding-*"], taxonomies: ["Webhook signature decoded with the wrong encoding"], invoke: (_context, selected) => detectWebhookSignatureFindings([...selected]) }),
   detector({
-    id: "migration-column-drift", order: 150, module: "M1", implementation: { file: "src/scan/migration-column-drift.ts", exportName: "detectMigrationColumnDriftFindings" }, findingIds: ["SCHEMA-dropped-column-read-*"], taxonomies: ["App code reads a column the migrations dropped"], prerequisites: ["ordered SQL migration inventory"], fallback: "No ordered migration history means there is no historical drop/rename claim to make; the registry records the zero schema population.",
+    id: "migration-column-drift", order: 150, applicableFiles: queryScope(LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FILES), module: "M1", implementation: { file: "src/scan/migration-column-drift.ts", exportName: "detectMigrationColumnDriftFindings" }, findingIds: ["SCHEMA-dropped-column-read-*"], taxonomies: ["App code reads a column the migrations dropped"], prerequisites: ["ordered SQL migration inventory"], fallback: "No ordered migration history means there is no historical drop/rename claim to make; the registry records the zero schema population.",
     examinedUnits: (context, selected) => selected.length + context.schemas.orderedMigrations.length,
     examinedUnitIdentities: (context, selected) => targetPathExaminedUnits("migration-column-drift", [...selected.map((file) => file.path), ...context.schemas.orderedMigrations.map((migration) => migration.file)]),
     invoke: (context, selected) => detectMigrationColumnDriftFindings([...selected], droppedColumns([...context.schemas.orderedMigrations])),
   }),
-  detector({ id: "idempotency", order: 160, module: "M1", implementation: { file: "src/scan/idempotency.ts", exportName: "detectIdempotencyFindings" }, findingIds: ["RETRY-*"], taxonomies: ["Batch send stamped after dispatch instead of claimed before", "Idempotency row written before the dispatched handler", "External send without a deterministic idempotency key", "Idempotency key does not identify a stable scoped operation", "Webhook state applied without an ordering guard"], invoke: (_context, selected) => detectIdempotencyFindings([...selected]) }),
-  detector({ id: "stale-quota-read", order: 170, module: "M1", implementation: { file: "src/scan/stale-quota-read.ts", exportName: "detectStaleQuotaReadFindings" }, findingIds: ["RACE-stale-quota-read-*"], taxonomies: ["Quota gate consumed across a loop without re-reading"], invoke: (_context, selected) => detectStaleQuotaReadFindings([...selected]) }),
+  detector({ id: "idempotency", applicableFiles: queryScope(LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FILES), order: 160, module: "M1", implementation: { file: "src/scan/idempotency.ts", exportName: "detectIdempotencyFindings" }, findingIds: ["RETRY-*"], taxonomies: ["Batch send stamped after dispatch instead of claimed before", "Idempotency row written before the dispatched handler", "External send without a deterministic idempotency key", "Idempotency key does not identify a stable scoped operation", "Webhook state applied without an ordering guard"], invoke: (_context, selected) => detectIdempotencyFindings([...selected]) }),
+  detector({ id: "stale-quota-read", applicableFiles: queryScope(LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FILES), order: 170, module: "M1", implementation: { file: "src/scan/stale-quota-read.ts", exportName: "detectStaleQuotaReadFindings" }, findingIds: ["RACE-stale-quota-read-*"], taxonomies: ["Quota gate consumed across a loop without re-reading"], invoke: (_context, selected) => detectStaleQuotaReadFindings([...selected]) }),
   detector({
     id: "service-role-literal", order: 180, module: "M1", implementation: { file: "src/scan/service-role-literal.ts", exportName: "detectServiceRoleLiteralFindings" }, findingIds: ["SEC-SRL-*"], taxonomies: ["Supabase service_role key hardcoded as a JWT literal (service-role-literal)"], prerequisites: ["shared import graph", "shared path-alias inventory"],
     applicableFiles: { description: "shared source inventory plus exact tsconfig/jsconfig inputs used for import aliases", select: (context) => context.serviceRoleSources },
@@ -188,7 +203,7 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
   detector({ id: "ssr-sanitizer", order: 230, module: "M1", implementation: { file: "src/scan/ssr-sanitizer.ts", exportName: "detectSsrSanitizerFindings" }, findingIds: ["XSS-ssr-browser-sanitizer-*", "M1-SSR-SANITIZER-00"], taxonomies: ["Browser-only sanitizer in a server-rendered component", "Coverage — browser-only sanitizer check not assessed (*"], invoke: (_context, selected) => detectSsrSanitizerFindings([...selected]) }),
   detector({ id: "prop-overshare", order: 240, module: "M1", implementation: { file: "src/scan/prop-overshare.ts", exportName: "detectPropOvershareFindings" }, findingIds: ["REACT-prop-overshare-*"], taxonomies: ["Sensitive fields in props"], invoke: (_context, selected) => detectPropOvershareFindings([...selected]) }),
   detector({
-    id: "dedup-unique", order: 250, module: "M1", implementation: { file: "src/scan/dedup-unique.ts", exportName: "detectDedupWithoutUniqueFindings" }, findingIds: ["RACE-dedup-no-unique-*"], taxonomies: ["SELECT-then-INSERT dedup with no unique constraint"], prerequisites: ["SQL migration and schema snapshot inventory"], fallback: "No declared schema means the uniqueness premise cannot be evaluated; the registry records the zero schema population.",
+    id: "dedup-unique", order: 250, applicableFiles: queryScope(LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FILES), module: "M1", implementation: { file: "src/scan/dedup-unique.ts", exportName: "detectDedupWithoutUniqueFindings" }, findingIds: ["RACE-dedup-no-unique-*"], taxonomies: ["SELECT-then-INSERT dedup with no unique constraint"], prerequisites: ["SQL migration and schema snapshot inventory"], fallback: "No declared schema means the uniqueness premise cannot be evaluated; the registry records the zero schema population.",
     examinedUnits: (context, selected) => selected.length + context.schemas.orderedMigrations.length + context.schemas.snapshots.length,
     examinedUnitIdentities: (context, selected) => targetPathExaminedUnits("dedup-unique", [...selected.map((file) => file.path), ...context.schemas.orderedMigrations.map((migration) => migration.file), ...context.schemas.snapshots.map((snapshot) => snapshot.file)]),
     invoke: (context, selected) => detectDedupWithoutUniqueFindings([...selected], uniqueConstraints([...context.schemas.orderedMigrations, ...context.schemas.snapshots])),
@@ -206,7 +221,7 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
   }),
   detector({
     id: "job-tenant-scope", order: 270, module: "M1", implementation: { file: "src/scan/job-tenant-scope.ts", exportName: "detectJobTenantScopeFindings" }, findingIds: ["AUTH-job-tenant-scope-*", "M1-JOBPATH-00"], taxonomies: ["Service-role query in a background-job path with no tenant predicate", "Coverage — background-job directories outside the job-tenant-scope path convention"],
-    applicableFiles: { description: "background-job path files admitted by jobTenantScopeScannedFiles", select: (context) => jobTenantScopeScannedFiles(context.sourceFiles) },
+    applicableFiles: { description: `background-job path files admitted by jobTenantScopeScannedFiles: ${QUERY_SCAN_PATH_RULE}`, select: (context) => jobTenantScopeScannedFiles(context.sourceFiles) },
     invoke: (_context, selected) => detectJobTenantScopeFindings([...selected]),
   }),
   detector({
@@ -216,6 +231,15 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
     positiveFixture: registryEvidence("src/scan/path-scope.test.ts", "path-scope-disclosure: zero-population paths emit their counted disclosure controls."),
     benignTwin: registryEvidence("src/scan/path-scope.test.ts", "path-scope-disclosure: non-zero populations suppress the disclosure twin."),
     invoke: (context) => pathScopeNotAssessedRows(context.loadedSources, context),
+  }),
+  detector({
+    id: "unwalkable-source-disclosure", order: 285, module: "M1", implementation: { file: "src/scan/walk-depth.ts", exportName: "detectUnwalkableSourceFindings" }, findingIds: ["MECH-DEEP-NESTING-*"], taxonomies: [UNWALKABLE_SOURCE_TAXONOMY],
+    populationClass: "disclosure-only",
+    // GitLab #2020: the files the inventory left out of every source view because their trees are too
+    // deep to walk; this producer read only their depth, which is the unit it reports on.
+    applicableFiles: { description: "JavaScript/TypeScript inventory files whose syntax tree is too deep for the in-process walks (MechanicalScanContext.unwalkableSources)", select: (context) => context.unwalkableSources },
+    invoke: (context) => detectUnwalkableSourceFindings(context.unwalkableSources),
+    overflowRows: (overflowed) => detectUnwalkableSourceFindings([], undefined, overflowed),
   }),
   detector({ id: "secret-rotation", order: 290, module: "M1", implementation: { file: "src/scan/secret-rotation.ts", exportName: "detectSecretRotationFindings" }, findingIds: ["SECRET-rotation-pair-*"], taxonomies: ["Static secret verified with no rotation-pair acceptance window"], invoke: (_context, selected) => detectSecretRotationFindings([...selected]) }),
   detector({
@@ -376,11 +400,39 @@ function validateEmittedOwnership(definition: MechanicalDetectorDefinition, find
   }
 }
 
-export function runRegisteredMechanicalDetectors(context: MechanicalScanContext, options: RegisteredDetectorOptions = {}): { findings: Finding[]; records: DetectorExecutionRecord[] } {
+// GitLab !324 324-R1-1: the backstop behind the depth screen. Only a call-stack overflow is caught, and it
+// costs that one detector, recorded as not assessed with its disclosure row; any other error propagates.
+function overflowRecord(definition: MechanicalDetectorDefinition, selected: readonly SourceInput[], durationMs: number): DetectorExecutionRecord {
+  const paths = selected.map((file) => file.path);
+  return createMechanicalProducerRecord({
+    detector: definition.id,
+    phase: "structural-ast",
+    order: definition.order,
+    module: definition.module,
+    examinedUnitIdentities: [],
+    findings: 1,
+    durationMs,
+    status: "not-assessed",
+    notAssessed: {
+      reason: `${definition.id} overflowed the call stack while walking a selected file, so it judged none of them on this run.`,
+      provenance: "src/scan/mechanical-detector-registry.ts, the per-detector stack-overflow backstop of runRegisteredMechanicalDetectors (GitLab #2020).",
+      falsifier: `Rerun after the deeply nested file is flattened or excluded; ${definition.id} finishing replaces its MECH-DEEP-NESTING-${definition.id}-00 row with its findings.`,
+      inventory: {
+        broadUnits: paths.length,
+        selectedUnits: 0,
+        pathSetDigest: paths.length === 0 ? createHash("sha256").update("[]").digest("hex") : digestObservedPaths(paths),
+        scope: `the files ${definition.id} selected: ${definition.applicableFiles.description}`,
+      },
+    },
+  });
+}
+
+export function runRegisteredMechanicalDetectors(context: MechanicalScanContext, options: RegisteredDetectorOptions = {}, registry: readonly MechanicalDetectorDefinition[] = MECHANICAL_DETECTORS): { findings: Finding[]; records: DetectorExecutionRecord[] } {
   return context.withAstCache(() => {
     const findings: Finding[] = [];
     const records: DetectorExecutionRecord[] = [];
-    for (const definition of MECHANICAL_DETECTORS) {
+    const overflowed: DetectorOverflow[] = [];
+    for (const definition of registry) {
       // A structural detector is never a root adapter: the context refuses it the target root.
       const scoped = <T>(run: () => T): T => context.asProducer(definition.id, false, run);
       const selected = scoped(() => definition.applicableFiles.select(context));
@@ -392,7 +444,15 @@ export function runRegisteredMechanicalDetectors(context: MechanicalScanContext,
       const examinedUnitIdentities = scoped(() => definition.examinedUnitIdentities(context, selected));
       if (unitsExamined !== examinedUnitIdentities.length) throw new Error(`${definition.id}: examined-unit count ${unitsExamined} differs from exact selector receipt ${examinedUnitIdentities.length}`);
       const started = performance.now();
-      const emitted = scoped(() => definition.invoke(context, selected));
+      let emitted: Finding[];
+      try {
+        emitted = scoped(() => definition.invoke(context, selected));
+      } catch (error) {
+        if (!isStackOverflow(error)) throw error;
+        records.push(overflowRecord(definition, selected, performance.now() - started));
+        overflowed.push({ detector: definition.id, selectedFiles: selected.length });
+        continue;
+      }
       const durationMs = performance.now() - started;
       validateEmittedOwnership(definition, emitted);
       const notAssessed = scoped(() => definition.notAssessed?.(context, selected, emitted));
@@ -409,6 +469,12 @@ export function runRegisteredMechanicalDetectors(context: MechanicalScanContext,
         ...(notAssessed ? { notAssessed } : {}),
       }));
       context.recordDetectorRun(durationMs, selected.length);
+    }
+    if (overflowed.length > 0) {
+      // Each overflowed record counts the one row its disclosure owner writes for it.
+      const owner = registry.find((definition) => definition.overflowRows !== undefined);
+      if (!owner?.overflowRows) throw new Error(`no registered producer writes the stack-overflow rows for ${overflowed.map((o) => o.detector).join(", ")}`);
+      findings.push(...owner.overflowRows(overflowed));
     }
     for (const finding of findings) uniqueFindingOwner(finding, options);
     return { findings, records };

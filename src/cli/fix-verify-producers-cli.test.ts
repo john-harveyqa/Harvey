@@ -617,7 +617,7 @@ describe("fix-verify replays the M1 registry producers (#1493, #1620 ruling (c))
 
   it("every M1 registry producer is in exactly one of the replayed and withheld tables", () => {
     const m1 = MECHANICAL_DETECTORS.filter((d) => d.module === "M1").map((d) => d.id);
-    expect(m1.filter((id) => !REPLAYED_M1_PRODUCERS.has(id))).toEqual(["path-scope-disclosure"]);
+    expect(m1.filter((id) => !REPLAYED_M1_PRODUCERS.has(id))).toEqual(["path-scope-disclosure", "unwalkable-source-disclosure"]);
   });
 });
 

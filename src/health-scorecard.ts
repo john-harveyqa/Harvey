@@ -463,6 +463,17 @@ export interface ScorecardInput {
   m1SourcePopulation?: MechanicalSourcePopulation;
   /** A producer-backed M5 assessment that remains valid when the JS/TS pricing population is empty. */
   m5SourceAssessment?: SourceDimensionAssessment;
+  /** JS/TS files the source loader left out as too deeply nested to walk (GitLab #2020, !324 324-R1-1). */
+  unwalkableSources?: readonly { path: string; reason: string }[];
+}
+
+// GitLab !324 324-R1-1: the M5, M7 and M9 rows walk the loaded sources, which leave out a file too deeply
+// nested for the tree walks. Each row's scope says which files it did not read, so a grade is never
+// read as covering them.
+const UNWALKABLE_ROW_MODULES = new Set(["M5", "M7", "M9"]);
+function unwalkableScope(files: readonly { path: string; reason: string }[]): string {
+  const shown = files.slice(0, 5).map((file) => file.path).join(", ") + (files.length > 5 ? `, and ${files.length - 5} more` : "");
+  return ` Not read by this row: ${files.length} JS/TS file(s) too deeply nested for the in-process tree walks (${shown}); MECH-DEEP-NESTING-00 names each with its reason, and an absence of findings in them is not assessed.`;
 }
 
 export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
@@ -716,6 +727,11 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
         "connected tier (reads the live schema directly)",
       ),
     );
+  }
+
+  if (input.unwalkableSources && input.unwalkableSources.length > 0) {
+    const note = unwalkableScope(input.unwalkableSources);
+    for (const dimension of dimensions) if (UNWALKABLE_ROW_MODULES.has(dimension.module)) dimension.scope += note;
   }
 
   const graded = dimensions.filter((d) => d.status === "graded");

@@ -7,6 +7,7 @@ import { relative, resolve, sep } from "node:path";
 import { readEntriesSafe } from "../fs-walk.js";
 import { productSourceInventoryForTarget, type ProductSourceInventory } from "../source-inventory.js";
 import type { SourceInput } from "./common.js";
+import { unwalkableReason, type UnwalkableSource } from "./walk-depth-screen.js";
 
 // #1065: plain .js/.cjs (and .mts/.cts) were absent here until 2026-07-25, so every
 // loadSources-based detector — M5 slop, M6 hand-rolled indicators, M7 code-tier perf, M8
@@ -144,8 +145,21 @@ export interface SourceInventoryScope {
   inventory: ProductSourceInventory;
 }
 
-function loadTree(root: string, include: (entry: string) => boolean, scope?: SourceInventoryScope): SourceInput[] {
+/** A loaded population and the JS/TS files left out of it because their trees are too deep to walk. */
+interface ScreenedSources {
+  sources: SourceInput[];
+  unwalkable: UnwalkableSource[];
+}
+
+// GitLab !324 324-R1-1, 324-R2-1: every file the loader keeps that a TypeScript parse reads (JS/TS sources and
+// CONFIG_FILE entries, JSON ones included: app-router parses every loaded source, and the path-alias reader
+// parses tsconfig/jsconfig) is screened (walk-depth-screen.ts) before any caller sees it, so the M5-M9
+// detectors, the quick-scan scorecard and the fix gate never walk a tree that overflows the stack. The
+// left-out files come back beside the population for the disclosure row. The generated-file rule is
+// separate and still applies to JS/TS sources only.
+function loadTree(root: string, include: (entry: string) => boolean, scope?: SourceInventoryScope): ScreenedSources {
   const files: SourceInput[] = [];
+  const unwalkable: UnwalkableSource[] = [];
   if (scope && resolve(scope.root) !== resolve(root) && realpathSync(scope.root) !== realpathSync(root)) {
     throw new Error(`Source inventory belongs to a different scope: ${scope.root}; requested ${root}`);
   }
@@ -158,13 +172,21 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
       } else if (include(entry)) {
         if (inventory.excludedDirectoryFor(path)) continue;
         const text = readFileSync(full, "utf8");
+        const parsed = SOURCE_FILE.test(entry) || CONFIG_FILE.test(entry) || sourceLanguage(entry) === "javascript/typescript";
         if (SOURCE_FILE.test(entry) && !CONFIG_FILE.test(entry) && isGeneratedSource(entry, text)) continue;
+        if (parsed) {
+          const reason = unwalkableReason({ path, text });
+          if (reason !== undefined) {
+            unwalkable.push({ path, text, reason });
+            continue;
+          }
+        }
         files.push({ path, text });
       }
     }
   };
   walk(root);
-  return files;
+  return { sources: files, unwalkable };
 }
 
 /**
@@ -186,26 +208,41 @@ export function inWalkOrder<T extends { path: string }>(files: readonly T[]): T[
   return keyed.map(({ file }) => file);
 }
 
-/** Exact source-language population for consumers that make polyglot coverage claims. */
-export function loadSourceInventory(root: string, scope?: SourceInventoryScope): SourceInput[] {
+/**
+ * Exact source-language population for consumers that make polyglot coverage claims, with the files it
+ * left out as too deeply nested (GitLab !324 324-R3-1). Its case-insensitive population reaches files
+ * loadSources does not (Hero.TSX, a.test.mjsx), so a caller that discloses reports both lists
+ * (unwalkableUnion).
+ */
+export function loadSourceInventory(root: string, scope?: SourceInventoryScope): ScreenedSources {
   return loadTree(root, (entry) => IDENTIFIED_SOURCE_FILE.test(entry), scope);
 }
 
-export function loadSources(root: string, scope?: SourceInventoryScope): SourceInput[] {
+/** The left-out files of several screened loads, one entry per path. */
+export function unwalkableUnion(...lists: readonly (readonly UnwalkableSource[])[]): UnwalkableSource[] {
+  return [...new Map(lists.flat().map((file) => [file.path, file] as const)).values()];
+}
+
+/** loadSources plus the files it left out as too deeply nested, for callers that disclose them. */
+export function loadSourcesScreened(root: string, scope?: SourceInventoryScope): ScreenedSources {
   return loadTree(root, (entry) => SOURCE_FILE.test(entry) || CONFIG_FILE.test(entry), scope);
+}
+
+export function loadSources(root: string, scope?: SourceInventoryScope): SourceInput[] {
+  return loadSourcesScreened(root, scope).sources;
 }
 
 /** Stylesheet population for the M5 unused-CSS pass; the detector's own selector decides admission. */
 export function loadStyleSheets(root: string, scope?: SourceInventoryScope): SourceInput[] {
-  return loadTree(root, (entry) => STYLESHEET_FILE.test(entry), scope);
+  return loadTree(root, (entry) => STYLESHEET_FILE.test(entry), scope).sources;
 }
 
 /** Markup/SFC population searched for class and id references by the M5 unused-CSS pass. */
 export function loadMarkupFiles(root: string, scope?: SourceInventoryScope): SourceInput[] {
-  return loadTree(root, (entry) => MARKUP_FILE.test(entry), scope);
+  return loadTree(root, (entry) => MARKUP_FILE.test(entry), scope).sources;
 }
 
 /** Paths of files the M5 unused-CSS pass does not read although they carry class attributes. */
 export function loadUnreadClassBearingPaths(root: string, scope?: SourceInventoryScope): string[] {
-  return loadTree(root, unreadClassBearingCandidate, scope).filter((file) => carriesClassAttribute(file.text)).map((file) => file.path);
+  return loadTree(root, unreadClassBearingCandidate, scope).sources.filter((file) => carriesClassAttribute(file.text)).map((file) => file.path);
 }

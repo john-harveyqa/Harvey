@@ -14,6 +14,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSourceText } from "./evidence-label.js";
 
 // Only request-shaped receivers. `.on("data", …)` on an arbitrary stream (a file read, a child
 // process) accumulating into memory is not a request-size defect, and flagging it would put this
@@ -94,7 +95,7 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
             category: "Denial of service",
             taxonomy: "Request body accumulated with no size limit",
             location: `${path}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`,
-            evidence: `\`${n.getText(sf).replace(/\s+/g, " ").slice(0, 100)}\` buffers each chunk, and no byte ceiling — no running-total comparison, no \`${receiver}.destroy()\`/\`.pause()\`, no limit/max value — appears anywhere in ${scope.label} in ${path}. A ceiling imposed by middleware, a wrapper in another module, or a reverse proxy is OUTSIDE what this pass reads.`,
+            evidence: `\`${redactedSourceText(n, sf, 100)}\` buffers each chunk, and no byte ceiling — no running-total comparison, no \`${receiver}.destroy()\`/\`.pause()\`, no limit/max value — appears anywhere in ${scope.label} in ${path}. A ceiling imposed by middleware, a wrapper in another module, or a reverse proxy is OUTSIDE what this pass reads.`,
             impact: "One request with an arbitrarily large body is buffered whole in memory, so a single caller can exhaust the process heap — a denial of service that needs no authentication.",
             fix: `Track the accumulated byte count and reject past a ceiling sized to what the route legitimately needs (\`if (received > MAX_BYTES) { ${receiver}.destroy(); return; }\`), or read the body through a bounded parser (express.json({ limit: "100kb" }), raw-body's \`limit\` option).`,
             precisionTier: "review",

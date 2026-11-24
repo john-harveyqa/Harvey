@@ -17,7 +17,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { callChainNames, loc, parse, type SourceInput } from "../detectors/common.js";
 import { collectServiceClientNames, isServiceRooted, OWNERSHIP_COLUMN } from "../detectors/owner-id.js";
-import { NON_SHIPPING_FILE, NON_SHIPPING_PATH } from "./prisma-tenant-scope.js";
+import { leftOutOfQueryScan } from "./shipping-path.js";
 import { mechanicalFinding } from "./common.js";
 
 // Background-job paths, by conventional location. `src/inngest`, `src/jobs`, and the bare
@@ -177,7 +177,7 @@ function jobDirectories(files: SourceInput[]): { matched: Map<string, number>; u
   const matched = new Map<string, number>();
   const unmatched = new Map<string, number>();
   for (const f of files) {
-    if (!SOURCE_EXT.test(f.path) || NON_SHIPPING_PATH.test(f.path) || NON_SHIPPING_FILE.test(f.path)) continue;
+    if (!SOURCE_EXT.test(f.path) || leftOutOfQueryScan(f.path)) continue;
     const inScope = JOB_PATH.test(f.path);
     if (!inScope && !JOB_RUNTIME_IMPORT.test(f.text)) continue;
     const bucket = inScope ? matched : unmatched;
@@ -223,7 +223,7 @@ function jobPathScopeRow(files: SourceInput[]): Finding[] {
 // detector's scope through the SAME predicate the detector scans with.
 export function jobTenantScopeScannedFiles(files: readonly SourceInput[]): SourceInput[] {
   return files.filter(
-    (f) => JOB_PATH.test(f.path) && SOURCE_EXT.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path),
+    (f) => JOB_PATH.test(f.path) && SOURCE_EXT.test(f.path) && !leftOutOfQueryScan(f.path),
   );
 }
 

@@ -39,7 +39,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
 import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-classify.mjs";
-import { isTestSourcePath, loadSourceInventory, loadSources, sourceLanguage } from "../detectors/load-sources.js";
+import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { readRecursiveSafe } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
 import { runJscpd } from "../scan/duplication.js";
@@ -603,9 +603,11 @@ async function main(): Promise<void> {
   // reads the same tree, separately, and composes a health grade across all ten dimensions.
   // The FULL set, tests included: buildHealthScorecard splits it (product code for M5/M7/M9, test
   // files for M8's census), so the split lives in one place rather than at each call site.
-  const sources = loadSources(absDir);
+  const { sources, unwalkable } = loadSourcesScreened(absDir);
   // Match the mechanical M5 producer's product population; test files are assessed by M8.
-  const identifiedSources = loadSourceInventory(absDir).filter((source) => !isTestSourcePath(source.path));
+  const identifiedInventory = loadSourceInventory(absDir);
+  const identifiedSources = identifiedInventory.sources.filter((source) => !isTestSourcePath(source.path));
+  const unwalkableAll = unwalkableUnion(unwalkable, identifiedInventory.unwalkable);
   const m5Receipt = sourcePopulationReceipt("M5", identifiedSources);
   const m5ExaminedLanguages = new Set(
     m5Receipt.populations.filter((population) => population.examined.count > 0).map((population) => population.language),
@@ -648,6 +650,7 @@ async function main(): Promise<void> {
     ...(m1AssessmentGap ? { m1AssessmentGap } : {}),
     ...(m5SourceAssessment ? { m5SourceAssessment } : {}),
     ...("gap" in pii ? { piiGap: pii.gap } : { pii }),
+    ...(unwalkableAll.length > 0 ? { unwalkableSources: unwalkableAll.map(({ path, reason }) => ({ path, reason })) } : {}),
   });
 
   const findingsOut = arg("--findings-out");

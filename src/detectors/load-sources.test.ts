@@ -44,7 +44,7 @@ describe("loadSources extension coverage (#1065)", () => {
     dirs.push(alias);
     const scope = { root: realpathSync(root), inventory: productSourceInventoryForTarget(root) };
     expect(loadSources(alias, scope)).toEqual(loadSources(root));
-    expect(loadSourceInventory(alias, scope)).toEqual(loadSourceInventory(root));
+    expect(loadSourceInventory(alias, scope).sources).toEqual(loadSourceInventory(root).sources);
     const paths = loadSources(root, scope).map((file) => file.path);
     expect(paths).toContain("src/main.ts");
     expect(paths).toContain("src/app/api/reports/route.ts");
@@ -56,7 +56,7 @@ describe("loadSources extension coverage (#1065)", () => {
     const other = makeTarget({ "main.ts": "export const other = true;\n" });
     const scope = { root: other, inventory: productSourceInventoryForTarget(other) };
     expect(() => loadSources(root, scope)).toThrow("different scope");
-    expect(() => loadSourceInventory(root, scope)).toThrow("different scope");
+    expect(() => loadSourceInventory(root, scope).sources).toThrow("different scope");
   });
 
   it("keeps complete ordered source contents with a rebased member inventory", () => {
@@ -74,11 +74,11 @@ describe("loadSources extension coverage (#1065)", () => {
     const inventory = productSourceInventoryForTarget(root);
     const scope = { root: member, inventory: productSourceInventoryForScope(root, member, inventory) };
     expect(loadSources(member, scope)).toEqual(loadSources(member));
-    expect(loadSourceInventory(member, scope)).toEqual(loadSourceInventory(member));
+    expect(loadSourceInventory(member, scope).sources).toEqual(loadSourceInventory(member).sources);
     expect(loadSources(member, scope).map((file) => file.path)).toEqual([
       "package.json", "src/dist/authored.ts", "src/main.test.ts", "src/main.ts",
     ]);
-    expect(loadSourceInventory(member, scope).map((file) => file.path)).toContain("report.py");
+    expect(loadSourceInventory(member, scope).sources.map((file) => file.path)).toContain("report.py");
   });
 
   it("refreshes compiler-live source after dependency preparation on a later standalone call", () => {
@@ -116,7 +116,7 @@ describe("loadSources extension coverage (#1065)", () => {
       "apps/web/src/generated.ts": "export const nested = true;\n",
     });
     const app = join(root, "apps/web");
-    expect(loadSourceInventory(app)).toEqual([]);
+    expect(loadSourceInventory(app).sources).toEqual([]);
     expect(loadSources(app)).toEqual([]);
   });
 

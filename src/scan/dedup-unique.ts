@@ -26,10 +26,9 @@ import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
 import { stripComments } from "./migration-column-drift.js";
+import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
-const NON_SHIPPING_PATH = /(^|\/)(tests?|__tests__|__mocks__|spec|specs|e2e|fixtures?|examples?|playground|docs?|samples?|benchmarks?)\//i;
-const NON_SHIPPING_FILE = /\.(test|spec)([.-]|$)|\.stories\./i;
 
 const IDENT = String.raw`"?([a-zA-Z_][a-zA-Z0-9_]*)"?`;
 const QUALIFIED = String.raw`(?:"?[a-zA-Z_][a-zA-Z0-9_]*"?\s*\.\s*)?` + IDENT;
@@ -194,6 +193,6 @@ function detectFile(path: string, sf: ts.SourceFile, constraints: Map<string, st
 export function detectDedupWithoutUniqueFindings(files: SourceInput[], constraints: Map<string, string[][]>): Finding[] {
   if (constraints.size === 0) return [];
   return files
-    .filter((f) => SOURCE_EXT.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path))
+    .filter((f) => SOURCE_EXT.test(f.path) && !leftOutOfQueryScan(f.path, LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FILES))
     .flatMap((f) => detectFile(f.path, parse(f.path, f.text), constraints));
 }

@@ -4,6 +4,11 @@
   "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [
     {
+      "issue": 2199,
+      "reason": "ASSUMED 2026-11-23, by reading: GitLab #2199 (Introduced-by: !113) was filed by the sweep batch m1-2013 from reading src/scan/mw-sole-authz.ts, where NON_PRODUCT_SEGMENT (added by !113's commit 6694dd318) leaves a route under an examples/, test/ or fixtures/ URL segment out of the sole-middleware judgement. It was not probed: #2199's first criterion is to reproduce it and to check whether the skip's reason string reaches the report, which would make it a disclosed scope limit rather than a silent miss. Until it is reproduced, a positive case would score a reviewer on a defect not yet shown to exist. The limit is time: the batch spent its budget on the fifteen query detectors GitLab #2013 named.",
+      "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 2199 --comments 2>/dev/null) || exit 127; printf %s \"$out\" | grep -qiE '^state:[[:space:]]*closed|reproduced' || exit 1"
+    },
+    {
       "issue": 2044,
       "reason": "MEASURED 2026-11-20: GitLab #2044 (Introduced-by: !199) is the same code as case 2005-owner-check-clears-on-caller-chosen-value. At !199's head 74a2e7df3, src/scan/prisma-tenant-scope.ts:243-251 (`ownerMismatch`, `ownerAccess`) accepts any compared side that is not a literal or a property of the same row, and the two shapes of #2044 (a field of another row the request selected, a value a call returns) pass through that one test at line 247, so a reviewer who reports it reports both shapes. A second positive over the same range and lines would score one finding twice. The case 2005 expects lines [243, 251] and its anchor is the shared test.",
       "falsifier": "git cat-file -e 74a2e7df3508c5aea0377dc0040b1e02f25605c2:src/scan/prisma-tenant-scope.ts 2>/dev/null || exit 127; ! git show 74a2e7df3508c5aea0377dc0040b1e02f25605c2:src/scan/prisma-tenant-scope.ts | sed -n '243,251p' | grep -q 'ownerAccess(unwrap(b), row)'"

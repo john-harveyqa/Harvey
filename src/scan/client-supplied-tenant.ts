@@ -46,14 +46,13 @@ import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
 import { COMPARISON_OPS } from "./drizzle-tenant-scope.js";
 import {
-  NON_SHIPPING_FILE,
-  NON_SHIPPING_PATH,
   SOURCE_EXT,
   TENANT_SCOPE_COLUMN,
   prismaModelCall,
 } from "./prisma-tenant-scope.js";
 import { requestTaintIn, taintOf } from "./request-taint.js";
 import { PROJECT_SCOPE_COLUMN } from "./scope-vocabulary.js";
+import { leftOutOfQueryScan } from "./shipping-path.js";
 
 // GitLab #1714 admitted `project` to TENANT_SCOPE_COLUMN, which clears an ABSENCE finding in the
 // Prisma/Drizzle passes. Here a present key REPORTS at high tier, and on Langfuse @ 0ca8994 the
@@ -235,6 +234,6 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
 
 export function detectClientSuppliedTenantFindings(files: SourceInput[]): Finding[] {
   return files
-    .filter((f) => SOURCE_EXT.test(f.path) && !NON_SHIPPING_PATH.test(f.path) && !NON_SHIPPING_FILE.test(f.path))
+    .filter((f) => SOURCE_EXT.test(f.path) && !leftOutOfQueryScan(f.path))
     .flatMap((f) => detectFile(f.path, parse(f.path, f.text)));
 }

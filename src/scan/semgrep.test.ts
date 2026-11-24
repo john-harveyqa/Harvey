@@ -759,6 +759,86 @@ describe("parseSemgrepFindings", () => {
     }
   });
 
+  // GitLab #2099 (from !287 287-R2-2): request entries the narrowed recognisers missed. A router is told from an
+  // HTTP client by what the file creates; a serverless handler by exporting a function of any parameter shape, or
+  // a call wrapping one, unless it takes `argv` or the file exports `command`.
+  it("#2099: keeps named-handler routers, Fastify option routes and wrapped or destructured Lambda handlers at the rule's severity", () => {
+    const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    try {
+      const write = (rel: string, text: string): string => {
+        mkdirSync(join(scope, rel, ".."), { recursive: true });
+        writeFileSync(join(scope, rel), text);
+        return join(scope, rel);
+      };
+      const read = "function serveDoc(req, res) { res.send(fs.readFileSync(req.params.slug)); }\n";
+      const hit = (path: string): SemgrepResult => ({
+        check_id: "src.scan.rules.semgrep.harvey-lib-path-traversal", path, start: { line: 1, col: 1 }, end: { line: 1, col: 9 },
+        extra: { message: "A library entry-point parameter reaches a filesystem read", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
+      });
+      const kept = {
+        namedHandler: write("scripts/preview-named.mjs", `import express from "express";\nexport const docsPreview = express.Router();\ndocsPreview.get("/docs/:slug", serveDoc);\n${read}`),
+        namedWithMiddleware: write("scripts/preview-middleware.mjs", `import { Router } from "express";\nexport const docsPreview = Router();\ndocsPreview.get("/docs/:slug", requireAuth, serveDoc);\n${read}`),
+        fastifyOptions: write("scripts/fastify-docs.mjs", `export default async function docs(fastify, opts) {\n  fastify.get("/docs/:slug", { schema }, serveDoc);\n}\n${read}`),
+        fastifyInstance: write("scripts/fastify-app.mjs", `import Fastify from "fastify";\nconst api = Fastify();\napi.get("/docs/:slug", { schema }, serveDoc);\n${read}`),
+        honoNamed: write("scripts/hono-docs.mjs", `import { Hono } from "hono";\nexport const docs = new Hono();\ndocs.get("/docs/:slug", serveDoc);\n${read}`),
+        destructuredLambda: write("scripts/lambda-destructured.mjs", "export const handler = async ({ pathParameters }) => fs.readFileSync(pathParameters.slug);\n"),
+        shortParamLambda: write("scripts/lambda-e.mjs", "export const handler = async (e) => fs.readFileSync(e.pathParameters.slug);\n"),
+        middyLambda: write("scripts/lambda-middy.mjs", "const base = async (event) => fs.readFileSync(event.pathParameters.slug);\nexport const handler = middy(base).use(jsonBodyParser());\n"),
+        exportsFunction: write("scripts/lambda-exports.js", "exports.handler = function (evt, context) { return fs.readFileSync(evt.pathParameters.slug); };\n"),
+      };
+      const rows = parseSemgrepFindings({ results: Object.values(kept).map(hit) });
+      Object.keys(kept).forEach((name, i) => {
+        expect(rows[i]?.severity, name).toBe("High");
+        expect(rows[i]?.impact, name).toContain("Kept at the rule's severity (GitLab #1844)");
+      });
+      const lowered = {
+        callbackClient: write("scripts/callback-client.mjs", `export function pull(file) {\n  api.get("/v1/docs", (err, data) => fs.writeFileSync(file, data));\n}\n`),
+        callbackClientError: write("scripts/callback-client-error.mjs", `export function pull(file) {\n  client.get("/v1/docs", function (error, data) { fs.writeFileSync(file, data); });\n}\n`),
+        clientWithNamedCallback: write("scripts/client-named.mjs", `const api = axios.create({ baseURL: "https://cms" });\nexport const pull = () => api.get("/v1/docs", onDone);\n${read}`),
+        yargsPlain: write("scripts/commands/plain.js", "exports.handler = (argv) => fs.readFileSync(argv.file);\n"),
+        yargsAsync: write("scripts/commands/async.mjs", "export const handler = async (argv) => fs.readFileSync(argv.file);\n"),
+      };
+      const low = parseSemgrepFindings({ results: Object.values(lowered).map(hit) });
+      Object.keys(lowered).forEach((name, i) => {
+        expect(low[i]?.severity, name).toBe("Low");
+        expect(low[i]?.impact, name).toContain("Reported at Low (GitLab #1715)");
+      });
+    } finally {
+      rmSync(scope, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #2099 hostile-input rows for the router, route-call and handler patterns: three sizes of each shape, the
+  // largest at most 8x the smallest plus a 250 ms floor, so host load scales every size alike.
+  it("#2099: reads the router, route-call and handler patterns in linear time (hostile input)", () => {
+    const scope = mkdtempSync(join(tmpdir(), "harvey-scan-scope-"));
+    try {
+      const shapes: Record<string, (n: number) => string> = {
+        handlerChain: (n) => `export const handler = ${"a.".repeat(n)}\n`,
+        routeCallNoComma: (n) => `const r = Router();\nr.get("/${"x".repeat(n)}"\n`,
+        fastifyParens: (n) => `${"(".repeat(n)}fastify\n`,
+        handlerTypeRun: (n) => `export const handler: ${"A".repeat(n)}\n`,
+      };
+      for (const [name, shape] of Object.entries(shapes)) {
+        const runs = [20_000, 40_000, 80_000].map((size) => {
+          const rel = `scripts/hostile-2099-${name}-${size}.mjs`;
+          mkdirSync(join(scope, "scripts"), { recursive: true });
+          writeFileSync(join(scope, rel), `export function load(p) { return fs.readFileSync(p); }\n${shape(size)}`);
+          const result = {
+            check_id: "src.scan.rules.semgrep.harvey-lib-path-traversal", path: join(scope, rel), start: { line: 1, col: 1 }, end: { line: 1, col: 9 },
+            extra: { message: "A library entry-point parameter reaches a filesystem read", severity: "WARNING", metadata: { confidence: "MEDIUM", harveySeverity: "High" } },
+          } satisfies SemgrepResult;
+          const started = performance.now();
+          parseSemgrepFindings({ results: [result] });
+          return performance.now() - started;
+        });
+        expect(runs[2]! <= 8 * runs[0]! + 250, `${name}: ${runs.map((ms) => `${ms.toFixed(0)} ms`).join(", ")}`).toBe(true);
+      }
+    } finally {
+      rmSync(scope, { recursive: true, force: true });
+    }
+  });
+
   // MR !287 fix round 2 (287-S1-1(b)): the route-registration pattern runs over client source. A long `a$a$...` run
   // made the round-1 pattern's leading `\b[\w$]*` backtrack quadratically. Three sizes; the largest may take at most
   // 8x the smallest plus a 250 ms floor (the unfixed pattern grows 16x), so host load scales every size alike.

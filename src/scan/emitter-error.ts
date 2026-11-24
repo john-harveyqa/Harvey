@@ -14,6 +14,7 @@ import ts from "typescript";
 import type { Finding } from "../findings.js";
 import { parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSourceText } from "./evidence-label.js";
 
 function errorArgLiteral(call: ts.CallExpression): boolean {
   const first = call.arguments[0];
@@ -46,7 +47,7 @@ function detectFile(path: string, sf: ts.SourceFile): Finding[] {
         category: "Error handling",
         taxonomy: "EventEmitter emits 'error' with no registered listener",
         location: `${path}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`,
-        evidence: `\`${node.getText(sf).replace(/\s+/g, " ").slice(0, 100)}\` — no \`${receiver}.on("error", ...)\`/\`.once("error", ...)\` anywhere else in ${path}.`,
+        evidence: `\`${redactedSourceText(node, sf, 100)}\` — no \`${receiver}.on("error", ...)\`/\`.once("error", ...)\` anywhere else in ${path}.`,
         impact: "Node re-throws an 'error' event with no listener, crashing the process — a remote denial of service if the emit is reachable from a request.",
         fix: `Register an error listener on ${receiver} (\`${receiver}.on("error", (err) => { ... })\`) before it can emit, or bind \`process.on("uncaughtException", ...)\` as a last-resort backstop.`,
         precisionTier: "review",

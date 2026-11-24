@@ -39,6 +39,7 @@ import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { collectPathAliases, resolveImport } from "../detectors/app-router.js";
 import { mechanicalFinding } from "./common.js";
+import { redactedSourceText } from "./evidence-label.js";
 
 // Owned by harvey-ssrf-fetch's metavariable-regex (base.yml) — excluded here so the two checks
 // never double-report the same call site.
@@ -125,26 +126,28 @@ function collectWrapperDefs(path: string, sf: ts.SourceFile): Map<string, Wrappe
 // find its nearest preceding `const`/`let` declaration in that function's top-level statement
 // list — the one-hop local-variable case the calibration fixture (ar-ssrf/route.ts) exercises:
 // `const url = new URL(req.url).searchParams.get(...) || ""; ...; fetchXYZ(url)`.
-function resolvedArgText(sf: ts.SourceFile, call: ts.CallExpression, argExpr: ts.Expression): string {
-  if (!ts.isIdentifier(argExpr)) return argExpr.getText(sf);
+function resolvedArg(sf: ts.SourceFile, call: ts.CallExpression, argExpr: ts.Expression): ts.Expression {
+  if (!ts.isIdentifier(argExpr)) return argExpr;
   let fn: ts.Node | undefined = call.parent;
   while (fn && !ts.isFunctionDeclaration(fn) && !ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn)) fn = fn.parent;
   const body = fn && "body" in fn ? (fn as ts.FunctionLikeDeclaration).body : undefined;
-  if (!body || !ts.isBlock(body)) return argExpr.getText(sf);
+  if (!body || !ts.isBlock(body)) return argExpr;
   for (const stmt of body.statements) {
     if (stmt.getStart(sf) >= call.getStart(sf)) break;
     if (!ts.isVariableStatement(stmt)) continue;
     for (const d of stmt.declarationList.declarations) {
-      if (ts.isIdentifier(d.name) && d.name.text === argExpr.text && d.initializer) return d.initializer.getText(sf);
+      if (ts.isIdentifier(d.name) && d.name.text === argExpr.text && d.initializer) return d.initializer;
     }
   }
-  return argExpr.getText(sf);
+  return argExpr;
 }
 
 interface CallSite {
   node: ts.CallExpression;
   wrapperName: string;
   argText: string;
+  /** argText for the report: identifiers and placeholders only (GitLab #2063). */
+  argLabel: string;
 }
 
 function findWrapperCalls(sf: ts.SourceFile, wrapperAliases: Set<string>): CallSite[] {
@@ -152,7 +155,8 @@ function findWrapperCalls(sf: ts.SourceFile, wrapperAliases: Set<string>): CallS
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && wrapperAliases.has(node.expression.text) && node.arguments.length > 0) {
       const argExpr = node.arguments[0]!;
-      sites.push({ node, wrapperName: node.expression.text, argText: resolvedArgText(sf, node, argExpr) });
+      const arg = resolvedArg(sf, node, argExpr);
+      sites.push({ node, wrapperName: node.expression.text, argText: arg.getText(sf), argLabel: redactedSourceText(arg, sf, 160) });
     }
     ts.forEachChild(node, visit);
   };
@@ -205,7 +209,7 @@ export function detectSsrfWrapperFindings(files: SourceInput[], importGraph?: Re
           category: "Security",
           taxonomy: "M1 — SSRF via an uncurated cross-file fetch wrapper",
           location: loc(path, sf, site.node),
-          evidence: `\`${site.wrapperName}\` is imported from ${def.file}, where its only use of its parameter \`${def.param}\` is passing it straight to a fetch-family call — a thin pass-through with no host check. Here it is called with \`${site.argText}\`, a request-derived value.`,
+          evidence: `\`${site.wrapperName}\` is imported from ${def.file}, where its only use of its parameter \`${def.param}\` is passing it straight to a fetch-family call — a thin pass-through with no host check. Here it is called with \`${site.argLabel}\`, a request-derived value.`,
           impact: "SSRF: the server can be made to fetch an attacker-chosen URL, reaching internal services or cloud metadata endpoints depending on the deploy network.",
           fix: "Validate the host against an allowlist and block internal/link-local ranges before the value reaches the wrapper, or add that check inside the wrapper itself.",
           precisionTier: "review",
