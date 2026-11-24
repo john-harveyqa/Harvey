@@ -74086,7 +74086,7 @@
       "sourceScope": "current",
       "reason": "Rule language selection is unresolved for: c#, clojure, hcl, kt."
     },
-    "evidence": "Rule language selection is unresolved for: c#, clojure, hcl, kt. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1203 candidate path(s) for 489 owned rule(s) with unresolved language selector(s): c#, clojure, hcl, kt. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1178 more. Population SHA-256 75bd59e9beacae92f5d2ae57e947b84695e7366b51ba4d4ded2f246db4d9c207; config SHA-256 37047aaef7a087443f86654403f7b9586ce94b3c53ceb8e81d8fb7924d2ede86. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
+    "evidence": "Rule language selection is unresolved for: c#, clojure, hcl, kt. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1205 candidate path(s) for 489 owned rule(s) with unresolved language selector(s): c#, clojure, hcl, kt. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1180 more. Population SHA-256 01b9512d34b904539440512c9c5d278b2a1e08d5f864343e1a15f017e4da7ca7; config SHA-256 37047aaef7a087443f86654403f7b9586ce94b3c53ceb8e81d8fb7924d2ede86. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
     "impact": "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
     "fix": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
     "okWhen": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
@@ -74112,7 +74112,7 @@
       "sourceScope": "current",
       "reason": "Rule language selection is unresolved for: hcl."
     },
-    "evidence": "Rule language selection is unresolved for: hcl. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1203 candidate path(s) for 130 owned rule(s) with unresolved language selector(s): hcl. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1178 more. Population SHA-256 94a60fb1c8ee3e176aaafb77fda32ef309782f03d70cd65d54709a1105e6a0ff; config SHA-256 295a5bb502754a5a3749970ab26a7d2116332aaded70e56434d27b67943c1a29. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
+    "evidence": "Rule language selection is unresolved for: hcl. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1205 candidate path(s) for 130 owned rule(s) with unresolved language selector(s): hcl. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1180 more. Population SHA-256 01cdafeee4ad903faf69e6b6df8c1fce40ca125f6878f7b1126b53778040fb05; config SHA-256 295a5bb502754a5a3749970ab26a7d2116332aaded70e56434d27b67943c1a29. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
     "impact": "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
     "fix": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
     "okWhen": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
@@ -74264,6 +74264,30 @@
     "location": "public/backup.tar.gz",
     "status": "Open",
     "evidence": "public/backup.tar.gz sits under public/, which Next.js serves verbatim at /backup.tar.gz.",
+    "impact": "Anyone can download this file over the web — it may expose credentials, database contents, or private keys.",
+    "fix": "Move the file out of public/ (into a server-only location or .gitignore), and rotate any secret it exposed.",
+    "value": 4,
+    "ease": 3,
+    "safety": 4,
+    "mechanical": true,
+    "precisionTier": "high",
+    "cwe": [
+      "CWE-538: Insertion of Sensitive Information into Externally-Accessible File or Directory"
+    ],
+    "owasp": [
+      "A01:2021 - Broken Access Control"
+    ]
+  },
+  {
+    "id": "SEM-PUBLIC-4",
+    "title": "Sensitive file served from public/: public/site-backup_2026-11-22.tar.gz",
+    "severity": "High",
+    "confidence": "Confirmed",
+    "category": "Next.js/web footgun",
+    "taxonomy": "Sensitive file in public/ directory",
+    "location": "public/site-backup_2026-11-22.tar.gz",
+    "status": "Open",
+    "evidence": "public/site-backup_2026-11-22.tar.gz sits under public/, which Next.js serves verbatim at /site-backup_2026-11-22.tar.gz.",
     "impact": "Anyone can download this file over the web — it may expose credentials, database contents, or private keys.",
     "fix": "Move the file out of public/ (into a server-only location or .gitignore), and rotate any secret it exposed.",
     "value": 4,
