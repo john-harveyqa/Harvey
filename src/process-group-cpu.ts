@@ -46,15 +46,17 @@ const RUSAGE_HELPER = [
 // pointing nowhere, `xcrun: error: missing DEVELOPER_DIR path`), or a helper whose output this parser
 // does not recognise, will answer the same way next time. Each is latched once per process, keyed by the
 // PATH python3 was resolved through, so the shim is asked once and not once per meter. A timeout, a
-// signal or a transient spawn failure (EAGAIN, ENOMEM) fails that one sample and is retried.
-const unusableHelper = new Map<string, string>();
+// signal or a transient spawn failure (EAGAIN, ENOMEM) fails that one sample and is retried. The map is
+// made on first use: the environment census admits no top-level `new Map()` (see reapedChildrenMs).
+const unusableHelper: { byPath?: Map<string, string> } = {};
 
 class UnusableHelper extends Error {}
 
 /** Reaped-children CPU in ms per pid, with why this sample is only a lower bound if it is; or the reason none could be read. */
 async function reapedChildrenMs(pids: number[]): Promise<{ reaped: Map<number, number>; lowerBound?: string } | string> {
   const searchPath = process.env.PATH ?? "";
-  const latched = unusableHelper.get(searchPath);
+  unusableHelper.byPath ??= new Map();
+  const latched = unusableHelper.byPath.get(searchPath);
   if (latched !== undefined) return latched;
   try {
     const reaped = new Map<number, number>();
@@ -81,7 +83,7 @@ async function reapedChildrenMs(pids: number[]): Promise<{ reaped: Map<number, n
     return unreadable.length === 0 ? { reaped } : { reaped, lowerBound: `proc_pid_rusage could not read the reaped-children CPU of ${unreadable.join(", ")}` };
   } catch (cause) {
     const reason = `python3 proc_pid_rusage helper failed: ${(cause as Error).message.split("\n")[0]}`;
-    if (cause instanceof UnusableHelper) unusableHelper.set(searchPath, reason);
+    if (cause instanceof UnusableHelper) unusableHelper.byPath.set(searchPath, reason);
     return reason;
   }
 }
