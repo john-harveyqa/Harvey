@@ -26,7 +26,8 @@ import { ingestPassArtifactReceipts } from "./audit-pass-artifact.js";
 import { assertUniqueProducerExecutionReceipts, extendProducerExecutionReceipt, remapProducerExecutionReceiptFindingIds, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
-import { childOutputExcerpt } from "./terminal-text.js";
+import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";
+import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
 import { reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { buildScopeLedger, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
 import { readDriftPassEvidence, type DriftPassEvidence } from "./scan/supabase-drift.js";
@@ -422,6 +423,17 @@ export interface StandUpRunner {
   // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
   pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[] };
   clientSuite?: (targetDir: string, suite: ClientSecuritySuite) => { ok: boolean; output: string };
+  // GitLab #2082 — the environment the stand-up gives its children (HARVEY_APP_COOKIE_A/B, the session JWTs, the keys),
+  // so text quoted from a child's output is redacted by those values as well as by pattern.
+  credentialEnvironment?: () => Readonly<Record<string, string | undefined>>;
+}
+
+// GitLab #2082: a failing child's output is quoted into the M2 not-assessed reason and into M2 findings, and the child
+// held the stand-up's engagement sessions (a cookie matches no pattern) and the process's own credentials. It is
+// redacted by the stand-up's credential values, the process's, and the shared patterns.
+export const standUpCredentials = (runner: Pick<StandUpRunner, "credentialEnvironment">): string[] => environmentCredentialValues(runner.credentialEnvironment?.() ?? {});
+export function redactChildOutput(output: string, credentialValues: readonly string[]): string {
+  return redactSecrets(stripTerminalControls(output), [...credentialValues, ...environmentCredentialValues(process.env)]);
 }
 
 export interface DynamicValidationResult {
@@ -467,6 +479,7 @@ function probeOneProject(opts: {
   driftPass?: DriftPassEvidence;
 }): ProbeResult {
   const { targetDir, appDir, layout, plan, runner, clientSuite, driftPass } = opts;
+  const scrub = (output: string): string => redactChildOutput(output, standUpCredentials(runner));
 
   const verdict = assessStandUpAbility(layout);
   if (!verdict.canStandUp) {
@@ -479,13 +492,13 @@ function probeOneProject(opts: {
       // Harvey's OWN two-tenant seed failed to apply — the client's migrations DID apply, so this is
       // NOT M2-PROVISION-MIGRATE and carries no client finding. Fail loud with the real seed error so
       // M2 reads as requires-live-run for a harness reason, not a false "schema won't provision" (#598).
-      return { standUp: false, coverage: "none", reason: `Harvey's two-tenant seed failed to apply (a harness/seed issue, not a client migration defect): ${db.output}`, limitations: verdict.limitations, notes: [], findings: [], producedEvidence: false };
+      return { standUp: false, coverage: "none", reason: `Harvey's two-tenant seed failed to apply (a harness/seed issue, not a client migration defect): ${scrub(db.output)}`, limitations: verdict.limitations, notes: [], findings: [], producedEvidence: false };
     }
     if (db.migrationApplyFailed) {
-      const finding = migrationApplyFinding(appDir, db.output);
-      return { standUp: false, coverage: "none", reason: `client migrations failed to apply (recorded as an M2 finding, not skipped): ${db.output}`, limitations: verdict.limitations, notes: [], findings: [finding], producedEvidence: true, artifactSummary: "client migrations did not apply cleanly to a fresh local stack — recorded as an M2 finding" };
+      const finding = migrationApplyFinding(appDir, scrub(db.output));
+      return { standUp: false, coverage: "none", reason: `client migrations failed to apply (recorded as an M2 finding, not skipped): ${scrub(db.output)}`, limitations: verdict.limitations, notes: [], findings: [finding], producedEvidence: true, artifactSummary: "client migrations did not apply cleanly to a fresh local stack — recorded as an M2 finding" };
     }
-    return { standUp: false, coverage: "none", reason: `stand-up failed for ${targetDir}: ${db.output}`, limitations: verdict.limitations, notes: [], findings: [], producedEvidence: false };
+    return { standUp: false, coverage: "none", reason: `stand-up failed for ${targetDir}: ${scrub(db.output)}`, limitations: verdict.limitations, notes: [], findings: [], producedEvidence: false };
   }
 
   let coverage = verdict.coverage;
@@ -518,7 +531,7 @@ function probeOneProject(opts: {
     // npm reports it has no content to normalize; []: Missing script "build").
     if (!app.ok) {
       coverage = "postgrest-only";
-      appNotRun = `${appRefused ? "the app was refused" : "the app failed to run"} (${app.output})${app.manifestNote ? `; app manifest: ${app.manifestNote}` : ""}`;
+      appNotRun = `${appRefused ? "the app was refused" : "the app failed to run"} (${scrub(app.output)})${app.manifestNote ? `; app manifest: ${app.manifestNote}` : ""}`;
       limitations.push(`${appNotRun} — degraded to PostgREST-only probing`);
     } else if (app.manifestNote) {
       limitations.push(`app manifest: ${app.manifestNote}`);
@@ -527,7 +540,7 @@ function probeOneProject(opts: {
 
   const pt = runner.pentest(appDir, coverage);
   if (!pt.ok) {
-    return { standUp: false, coverage, reason: `pen-test failed against the local stack: ${pt.output}`, limitations, notes, findings: [], producedEvidence: false };
+    return { standUp: false, coverage, reason: `pen-test failed against the local stack: ${scrub(pt.output)}`, limitations, notes, findings: [], producedEvidence: false };
   }
   if (pt.producerExecutionReceipts) assertUniqueProducerExecutionReceipts(pt.producerExecutionReceipts);
 
@@ -567,7 +580,7 @@ function probeOneProject(opts: {
     if (!outcome.exercised) {
       limitations.push(`client's own security suite (${clientSuite.detail}) was present but did not exercise the DB — ${outcome.reason}; not counted as M2 evidence (Harvey's own pentest.ts is the mechanism)`);
     } else if (!res.ok) {
-      findings.push(clientSuiteFailureFinding(appDir, res.output));
+      findings.push(clientSuiteFailureFinding(appDir, scrub(res.output)));
       notes.push(`client's own security suite ran and FAILED — captured as an M2 finding (${outcome.reason})`);
     } else {
       notes.push(`client's own security suite ran and passed against the seeded stack (bonus signal: ${outcome.reason})`);
@@ -595,11 +608,13 @@ export function runDynamicValidation(opts: {
 }): DynamicValidationResult {
   const { targetDir, layout, plan, artifactsDir, now, runner, clientSuite, stop, writeArtifact = writePassArtifact } = opts;
   let probed: ProbeResult | undefined;
+  let credentialValues: string[] = [];
   let primaryFailure: unknown;
   let cleanupFailure: unknown;
   try {
     const driftPass = readDriftPassEvidence(artifactsDir, targetDir, Date.parse(now()));
     probed = probeOneProject({ targetDir, appDir: targetDir, layout, plan, runner, clientSuite, driftPass });
+    credentialValues = standUpCredentials(runner);
   } catch (error) {
     primaryFailure = error;
   }
@@ -613,17 +628,20 @@ export function runDynamicValidation(opts: {
   if (primaryFailure && cleanupFailure) throw new AggregateError([primaryFailure, cleanupFailure], `dynamic validation failed: ${errorText(primaryFailure)}; cleanup also failed: ${errorText(cleanupFailure)}`);
   if (cleanupFailure) throw new Error(`dynamic validation cleanup failed after probing ${targetDir}: ${errorText(cleanupFailure)}`, { cause: cleanupFailure });
   if (primaryFailure) throw primaryFailure;
-  return emitDynamicPass(probed!, targetDir, artifactsDir, now, writeArtifact);
+  return emitDynamicPass(probed!, targetDir, artifactsDir, now, writeArtifact, credentialValues);
 }
 
 // GitLab #1583 — the run wrote no M2 pass, so it says why in a record run-audit's M2 row reads,
 // instead of only on the console. Never a pass: M2 stays Not assessed (audit-pass-artifact.ts).
-export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: string; now: () => string; path: "Supabase" | "Prisma"; reason: string }): string {
+// GitLab #2082 — `credentialValues`: the stand-up's own (standUpCredentials), held when the reason was built; the reason
+// is redacted by them, the process's and the shared patterns, whatever path built it. GitLab #2155: the target root and
+// temp scratch paths are written stably.
+export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: string; now: () => string; path: "Supabase" | "Prisma"; reason: string; credentialValues?: readonly string[] }): string {
   return writeNotAssessedRecord(opts.artifactsDir, {
     module: "M2",
     target: opts.targetDir,
     generatedAt: opts.now(),
-    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${childOutputExcerpt(opts.reason, 1500)}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
+    reason: `M2 dynamic validation (${opts.path} path) produced no probe evidence on this target: ${childOutputExcerpt(redactChildOutput(opts.reason, opts.credentialValues ?? []), 1500, opts.targetDir)}. Nothing was probed, so the app-route probes — including the authenticated cross-tenant BOLA probe (M2-APP-XTENANT-BOLA)${opts.path === "Supabase" ? " — and the PostgREST cross-tenant matrix" : ""} — did NOT run: cross-tenant isolation through the app's routes is NOT ASSESSED on this engagement, not clean`,
     provenance: "MEASURED",
     falsifier: `fix the cause above and re-run \`tools/harvey-tsx src/cli/dynamic-validate.ts ${opts.targetDir} --execute --out ${opts.artifactsDir}\`; a fresh M2.pass.json takes precedence over this record on the next run-audit`,
   });
@@ -635,9 +653,10 @@ function emitDynamicPass(
   artifactsDir: string,
   now: () => string,
   writeArtifact: typeof writePassArtifact,
+  credentialValues: readonly string[],
 ): DynamicValidationResult {
   if (!r.producedEvidence) {
-    const notAssessedPath = recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: r.reason });
+    const notAssessedPath = recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: r.reason, credentialValues });
     return { target: targetDir, standUp: r.standUp, coverage: r.coverage, reason: r.reason, limitations: r.limitations, notes: r.notes, artifactPath: null, notAssessedPath, findings: r.findings, producerExecutionReceipts: r.producerExecutionReceipts ?? [] };
   }
   let artifactPath: string | null = null;
@@ -748,6 +767,7 @@ export function runMultiProjectDynamicValidation(opts: {
   const limitations: string[] = [];
   const notes: string[] = [];
   const producerExecutionReceipts: ProducerExecutionReceipt[] = [];
+  const credentialValues: string[] = [];
 
   for (const project of projects) {
     const sql = readSchemaSql(project.layout);
@@ -759,6 +779,7 @@ export function runMultiProjectDynamicValidation(opts: {
     try {
       made = makeProject(project, plan);
       r = probeOneProject({ targetDir: project.appDir, appDir: project.appDir, layout: project.layout, plan, runner: made.runner, clientSuite: made.clientSuite, driftPass });
+      credentialValues.push(...standUpCredentials(made.runner));
     } catch (error) {
       primaryFailure = error;
     }
@@ -814,6 +835,6 @@ export function runMultiProjectDynamicValidation(opts: {
   const reason = projects.length > 1
     ? `dynamic validation across ${projects.length} Supabase project(s): ${projects.map((p, i) => `${p.label} (${results[i]!.coverage})`).join(", ")}`
     : results[0]!.reason;
-  const notAssessedPath = artifactPath ? undefined : recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: projects.map((p, i) => `${p.label}: ${results[i]!.reason}`).join("; ") });
+  const notAssessedPath = artifactPath ? undefined : recordM2NotAssessed({ artifactsDir, targetDir, now, path: "Supabase", reason: projects.map((p, i) => `${p.label}: ${results[i]!.reason}`).join("; "), credentialValues });
   return { target: targetDir, standUp, coverage, reason, limitations, notes, artifactPath, ...(notAssessedPath ? { notAssessedPath } : {}), findings, producerExecutionReceipts };
 }

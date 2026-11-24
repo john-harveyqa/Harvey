@@ -233,7 +233,7 @@ function addSpilledRegion(values: Set<string>, tail: string, typedAtsAfter: numb
     addUrlComponent(values, region, `${origin}${region}@`);
     const cut = region.search(/[?#]/);
     const path = cut >= 0 ? region.slice(0, cut) : region;
-    for (let slash = path.indexOf("/"); slash >= 0; slash = path.indexOf("/", slash + 1)) addUrlComponent(values, path.slice(0, slash + 1), `${origin}${path.slice(0, slash + 1)}`);
+    addDirectoryPrefixes(values, path, origin);
     addUrlComponent(values, path, `${origin}${path}`);
     for (const piece of region.slice(path.length).matchAll(/[?#][^?#]*/g)) {
       const before = region.slice(0, path.length + piece.index);
@@ -245,6 +245,66 @@ function addSpilledRegion(values: Set<string>, tail: string, typedAtsAfter: numb
   }
 }
 const SPILL_CONTEXT = 2 * MIN_BARE_SECRET;
+
+// GitLab #2131: one value per directory prefix of the path piece, each with its encoded forms, made the values
+// quadratic in the path's segments (MEASURED on 793b068fb: 167 million characters for 4,000 segments). A prefix too short
+// to match bare is still added on its own, anchored to the origin; there are at most four. The longer prefixes of each
+// form are one prefix family per form and encoding, which matches exactly the strings those per-prefix values matched,
+// in size linear in the path.
+function addDirectoryPrefixes(values: Set<string>, path: string, origin: string): void {
+  const ends: number[] = [];
+  for (let slash = path.indexOf("/"); slash >= 0; slash = path.indexOf("/", slash + 1)) {
+    if (slash + 1 >= MIN_BARE_SECRET) ends.push(slash + 1);
+    else addUrlComponent(values, path.slice(0, slash + 1), `${origin}${path.slice(0, slash + 1)}`);
+  }
+  if (ends.length === 0) return;
+  const raw = path.slice(0, ends[ends.length - 1]);
+  // A prefix's decoded form, read piece by piece up to the first piece that is not valid percent-encoding (an escape never
+  // spans a /). Past it, a prefix's decoded form falls back to its raw text, which the raw family holds.
+  let decoded = "";
+  const decodedEnds: number[] = [];
+  for (const [i, end] of ends.entries()) {
+    try {
+      decoded += decodeURIComponent(raw.slice(ends[i - 1] ?? 0, end));
+    } catch {
+      break;
+    }
+    decodedEnds.push(decoded.length);
+  }
+  for (const [form, formEnds] of [[raw, ends], [decoded, decodedEnds], [raw.replaceAll("\\", "/"), ends]] as const) {
+    if (formEnds.length === 0) continue;
+    const pieces = formEnds.map((end, i) => form.slice(formEnds[i - 1] ?? 0, end));
+    values.add(prefixFamily(form, formEnds));
+    const encoded = pieces.map((piece) => encodeURIComponent(piece));
+    values.add(prefixFamily(encoded.join(""), runningTotals(encoded.map((piece) => piece.length))));
+    // Base64 of a prefix is the whole form's base64 up to the prefix's last complete three bytes, then the base64 of the
+    // one or two bytes left, which is that member's own suffix.
+    const bytes = Buffer.from(form, "utf8");
+    const byteEnds = runningTotals(pieces.map((piece) => Buffer.byteLength(piece, "utf8")));
+    for (const encoding of ["base64", "base64url"] as const) {
+      values.add(prefixFamily(bytes.toString(encoding), byteEnds.map((end): FamilyEnd => {
+        const whole = end - (end % 3);
+        return end === whole ? (whole / 3) * 4 : [(whole / 3) * 4, bytes.subarray(whole, end).toString(encoding)];
+      })));
+    }
+  }
+}
+
+function runningTotals(lengths: readonly number[]): number[] {
+  let total = 0;
+  return lengths.map((length) => (total += length));
+}
+
+// A prefix family stands for a set of strings that share their beginnings: at each listed end, the base text up to there,
+// followed by that end's own suffix when it has one. It travels in the value list as one string, as a host-scoped piece
+// does, and redactConfiguredSecrets matches every member as a configured value of its own. NUL never occurs in an
+// environment value or a header, so no configured secret reads as one.
+const PREFIX_FAMILY = "\u0000prefix-family\u0000";
+type FamilyEnd = number | [number, string];
+
+function prefixFamily(base: string, ends: readonly FamilyEnd[]): string {
+  return `${PREFIX_FAMILY}${JSON.stringify([base, ends])}`;
+}
 
 export function credentialSecretsFromUrl(url: string): string[] {
   const values = new Set<string>();
@@ -277,6 +337,7 @@ export function routeCredentialSecrets(route: string): string[] {
 function addRouteSecrets(values: Set<string>, route: string): void {
   const cut = route.search(/[?#]/);
   const segments = (cut >= 0 ? route.slice(0, cut) : route).split("/");
+  const steps = segments.map(credentialStep);
   for (const [index, segment] of segments.entries()) {
     const userinfo = segment.slice(0, Math.max(0, segment.lastIndexOf("@")));
     if (userinfo.includes(":")) {
@@ -284,7 +345,9 @@ function addRouteSecrets(values: Set<string>, route: string): void {
       const password = userinfo.slice(userinfo.indexOf(":") + 1);
       if (password.length >= MIN_BARE_SECRET) addUrlComponent(values, password, "");
     }
-    if (segment && ((index > 0 && CREDENTIAL_STEP.test(segments[index - 1]!) && credentialShaped(segment)) || patternHidden(segment))) addUrlComponent(values, segment, `/${segment}`);
+    // GitLab #2187: a token one or two segments after the step (Django's `/reset/<uidb64>/<token>/`).
+    const afterStep = (steps[index - 1] ?? false) || (steps[index - 2] ?? false);
+    if (segment && ((afterStep && credentialShaped(segment)) || patternHidden(segment))) addUrlComponent(values, segment, `/${segment}`);
   }
   for (const part of cut >= 0 ? route.slice(cut + 1).split(/[?#]/) : []) {
     for (const pair of part.split("&")) {
@@ -298,7 +361,15 @@ function addRouteSecrets(values: Set<string>, route: string): void {
     }
   }
 }
-const CREDENTIAL_STEP = /(?:^|[-_.])(?:reset|forgot|recover|recovery|tokens?|invites?|invitations?|verify|verification|confirm|confirmation|activate|activation|magic|unsubscribe|share|secrets?|keys?|sessions?)(?:$|[-_.])/i;
+const CREDENTIAL_STEP = /(?:^|[-_.])(?:reset|forgot|recover|recovery|passwords?|tokens?|invites?|invitations?|verify|verification|confirm|confirmation|activate|activation|magic|unsubscribe|share|secrets?|keys?|sessions?)(?:$|[-_.])/i;
+
+// GitLab #2187: a step name is also read split where its case changes (`resetPassword`, `acceptInvite`, `XMLReset`), so
+// a camelCase step reads as its words do. Review 322-R1-1/322-S1-1: the split form alone cut a step word that has a case
+// change inside it (`reSet`, `TOKENs`, `API_KEYs`), which main's case-insensitive test of the segment as written reads,
+// so that test is kept and either reading is a step.
+function credentialStep(segment: string): boolean {
+  return CREDENTIAL_STEP.test(segment) || CREDENTIAL_STEP.test(segment.replace(/([a-z0-9])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, "$1$2-"));
+}
 
 function decodedQueryText(raw: string): string {
   try {
@@ -484,14 +555,41 @@ interface CoverAutomaton {
   edges: Map<number, number>;
   fail: Int32Array;
   best: Int32Array;
+  // The total length of the distinct secrets the automaton holds, every prefix-family member counted as a secret of its
+  // own: the sum main took over its per-prefix values (review 322-R1-2).
+  distinctTotal: number;
 }
 const lastAutomaton: { secrets?: readonly string[]; automaton?: CoverAutomaton } = {};
+const hideAll = (text: string): Uint8Array | undefined => (text.length > 0 ? new Uint8Array(text.length).fill(1) : undefined);
+
+// The list's weight before its automaton is built: a plain secret's length, and a prefix family's base and its members'
+// own suffixes, an upper bound on the trie nodes it adds. The last list's weight is kept, as its automaton is, since a
+// raw Lighthouse result redacts thousands of strings with the same list.
+const lastWeight: { secrets?: readonly string[]; total?: number } = {};
+function coverWeight(secrets: readonly string[]): number {
+  const last = lastWeight.secrets;
+  if (lastWeight.total !== undefined && last !== undefined && last.length === secrets.length && secrets.every((secret, i) => secret === last[i])) return lastWeight.total;
+  let total = 0;
+  for (const secret of secrets) {
+    if (!secret.startsWith(PREFIX_FAMILY)) {
+      total += secret.length;
+      continue;
+    }
+    const [base, ends] = JSON.parse(secret.slice(PREFIX_FAMILY.length)) as [string, FamilyEnd[]];
+    total += base.length;
+    for (const end of ends) if (typeof end !== "number") total += end[1].length;
+  }
+  lastWeight.secrets = [...secrets];
+  lastWeight.total = total;
+  return total;
+}
 
 function coverAll(text: string, secrets: readonly string[]): Uint8Array | undefined {
-  if (secrets.reduce((sum, secret) => sum + secret.length, 0) > COVER_BUDGET) return text.length > 0 ? new Uint8Array(text.length).fill(1) : undefined;
+  if (coverWeight(secrets) > COVER_BUDGET) return hideAll(text);
   // A few secrets are searched one at a time (each search is linear), which spares building an automaton for every
   // string of a raw Lighthouse result and for one long configured value (283-S4-2's run against a quarter of itself).
-  if (secrets.length <= FEW_SECRETS) {
+  // A prefix family's members are found by the automaton.
+  if (secrets.length <= FEW_SECRETS && !secrets.some((secret) => secret.startsWith(PREFIX_FAMILY))) {
     let covered: Uint8Array | undefined;
     for (const secret of secrets) if (text.includes(secret)) coverOccurrences(text, secret, (covered ??= new Uint8Array(text.length)));
     return covered;
@@ -502,6 +600,10 @@ function coverAll(text: string, secrets: readonly string[]): Uint8Array | undefi
     lastAutomaton.automaton = buildCoverAutomaton(secrets);
     lastAutomaton.secrets = [...secrets];
   }
+  // Review 322-R1-2: main held each directory prefix as a value of its own, so past about 135 segments its total passed
+  // the budget and the whole text was hidden. The families hold the same members in linear space, and their distinct
+  // total decides exactly as main's sum did.
+  if (lastAutomaton.automaton.distinctTotal > COVER_BUDGET) return hideAll(text);
   const { edges, fail, best } = lastAutomaton.automaton;
   const longest = new Int32Array(text.length);
   let any = false;
@@ -527,23 +629,43 @@ function buildCoverAutomaton(secrets: readonly string[]): CoverAutomaton {
   const code = [0];
   const depth = [0];
   const longestAt = [0];
-  for (const secret of secrets) {
-    let node = 0;
-    for (let i = 0; i < secret.length; i++) {
-      const edge = node * 0x10000 + secret.charCodeAt(i);
+  // The nodes `text` passes through from `node`, which is at depth `from`; the last node is the last entry.
+  const insert = (node: number, from: number, text: string): number[] => {
+    const path = [node];
+    for (let i = 0; i < text.length; i++) {
+      const edge = node * 0x10000 + text.charCodeAt(i);
       let next = edges.get(edge);
       if (next === undefined) {
         next = depth.length;
         parent.push(node);
-        code.push(secret.charCodeAt(i));
-        depth.push(i + 1);
+        code.push(text.charCodeAt(i));
+        depth.push(from + i + 1);
         longestAt.push(0);
         edges.set(edge, next);
       }
       node = next;
+      path.push(node);
     }
-    longestAt[node] = secret.length;
+    return path;
+  };
+  for (const secret of secrets) {
+    if (!secret.startsWith(PREFIX_FAMILY)) {
+      longestAt[insert(0, 0, secret).at(-1)!] = secret.length;
+      continue;
+    }
+    // Every member of a prefix family is a secret of its own: the base's node at each end, or that node's suffix.
+    const [base, ends] = JSON.parse(secret.slice(PREFIX_FAMILY.length)) as [string, FamilyEnd[]];
+    const along = insert(0, 0, base);
+    for (const end of ends) {
+      const [at, suffix] = typeof end === "number" ? [end, ""] : end;
+      const member = insert(along[at]!, at, suffix).at(-1)!;
+      longestAt[member] = Math.max(longestAt[member]!, at + suffix.length);
+    }
   }
+  // Before the failure links, longestAt is non-zero only where an inserted string ends, and there it is that string's
+  // length, so the sum is the total length of the distinct strings (redactConfiguredSecrets has already removed repeats).
+  let distinctTotal = 0;
+  for (const at of longestAt) distinctTotal += at;
   // Nodes are numbered as they are created, so a parent always precedes its child; breadth-first order by depth gives
   // every node its parent's failure link first.
   const order = Array.from(depth.keys()).sort((a, b) => depth[a]! - depth[b]!);
@@ -556,7 +678,7 @@ function buildCoverAutomaton(secrets: readonly string[]): CoverAutomaton {
     fail[node] = edges.get(f * 0x10000 + code[node]!) ?? 0;
     if (best[node] === 0) best[node] = best[fail[node]!]!;
   }
-  return { edges, fail, best };
+  return { edges, fail, best, distinctTotal };
 }
 
 // A URL ends where a URL Chrome reports never holds a character raw: whitespace, " < > and `. An

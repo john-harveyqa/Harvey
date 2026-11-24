@@ -416,6 +416,28 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(record.reason).not.toContain("\u001b");
   });
 
+  // GitLab #2082 criterion 7: the sibling texts this file builds from a child's output, the app-route row's reason, the
+  // failed-migration finding and the client suite's failure, are redacted by the stand-up's values too. Made-up values.
+  it("hides the stand-up's credentials in every M2 finding built from a child's output (GitLab #2082)", () => {
+    const cookie = "base64-Zq9FakeSessionCookieTenantA";
+    const credentialEnvironment = () => ({ HARVEY_APP_COOKIE_A: cookie });
+    const said = `request with ${cookie} failed: connection refused`;
+    const appFailed = run({ runner: runner({ credentialEnvironment, runApp: () => ({ ok: false, output: `npm run build failed: ${said}` }) }) });
+    const migrateFailed = run({ runner: runner({ credentialEnvironment, standUpDb: () => ({ ok: false, migrationApplyFailed: true, output: `ERROR: ${said}` }) }) });
+    const suiteFailed = run({
+      clientSuite: { present: true, command: ["npm", "test"], detail: "vitest tenancy suite" },
+      runner: runner({ credentialEnvironment, clientSuite: () => ({ ok: false, output: `Tests 1 failed | 3 passed\n${said}` }) }),
+    });
+    const texts = [appFailed, migrateFailed, suiteFailed].map((r) => JSON.stringify(r.findings));
+    for (const text of texts) {
+      expect(text).not.toContain("Zq9FakeSessionCookieTenantA");
+      expect(text).toContain("request with [REDACTED] failed: connection refused");
+    }
+    expect(appFailed.findings.map((f) => f.id)).toContain("M2-APP-ROUTE-COVERAGE");
+    expect(migrateFailed.findings.map((f) => f.id)).toContain("M2-PROVISION-MIGRATE");
+    expect(suiteFailed.findings.map((f) => f.id)).toContain("M2-CLIENT-SUITE");
+  });
+
   // #514: migrations that won't apply to a fresh stack are an M2 FINDING with evidence, not an
   // environment gap to swallow — so this path DOES emit an artifact carrying that finding.
   it("client migrations that fail to apply are recorded as an M2 finding, WITH an artifact", () => {

@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
 import { assertRegistryComplete, formatFailures, formatIdCollisions, type ModuleRunner, type ProbeOutcome, type RunContext } from "./audit-runner.js";
-import { discoverSchemaFiles } from "./dynamic-validate.js";
+import { buildProvisioningPlan, discoverSchemaFiles, runDynamicValidation } from "./dynamic-validate.js";
 import { runPrismaDynamicValidation } from "./prisma-dynamic.js";
 import { type Finding, type ReportMeta, validateFindings } from "./findings.js";
 import { conservationLedger } from "./conservation-ledger.js";
@@ -1955,6 +1956,78 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     } finally { rmSync(target, { recursive: true, force: true }); }
   });
 
+  // GitLab #2082: the pen-test's explore child runs with the stand-up's engagement sessions in its environment, and its
+  // failing output was quoted unredacted into M2.not-assessed.json and the client's M2 row. A cookie matches no pattern,
+  // so only the stand-up's own values hide it. Made-up values; the stand-up hands them over as credentialEnvironment.
+  it("carries a failing Supabase stand-up's reason to the rendered M2 row with the stand-up's credentials hidden (GitLab #2082)", async () => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-2082-target-"));
+    const artifacts = join(target, "artifacts");
+    const cookieA = "sb-127-auth-token=base64-Zq9FakeSessionCookieTenantA";
+    const cookieB = "base64-Zq9FakeSessionCookieTenantB";
+    const jwtA = "Zq9FakeAppSessionTokenTenantA";
+    try {
+      const layout = { migrationDirs: [join(target, "supabase", "migrations")], schemaFiles: [], scripts: { dev: "next dev", build: "next build" }, externalSeamDeps: [] };
+      const explore = [
+        "pentest.ts explore failed: GET /rest/v1/documents as tenant A returned 401 (connection reset by peer)",
+        "retrying with the session base64-Zq9FakeSessionCookieTenantA",
+        `cookie header: ${cookieA}; tenant B ${cookieB}`,
+        `bearer for the app: ${jwtA} and a key ghp_Zq9FakeGithubTokenValue0123456789`,
+      ].join("\n");
+      const result = runDynamicValidation({
+        targetDir: target,
+        layout,
+        plan: buildProvisioningPlan(layout, "create table documents (id uuid primary key, tenant_id uuid not null);", target),
+        artifactsDir: artifacts,
+        now: () => new Date().toISOString(),
+        runner: {
+          standUpDb: () => ({ ok: true, output: "stood up 1/1 scoped table(s)" }),
+          runApp: () => ({ ok: true, output: "app booted" }),
+          pentest: () => ({ ok: false, findings: [], output: explore }),
+          credentialEnvironment: () => ({ HARVEY_APP_COOKIE_A: cookieA, HARVEY_APP_COOKIE_B: cookieB, HARVEY_APP_JWT_A: jwtA, PATH: "/usr/bin" }),
+        },
+      });
+      expect(result.artifactPath).toBeNull();
+      const record = JSON.parse(readFileSync(result.notAssessedPath!, "utf8")) as { reason: string };
+      const context = ctx({
+        targetDir: target,
+        artifactsDir: artifacts,
+        now: Date.now(),
+        exists: (p) => (p.startsWith(artifacts) ? existsSync(p) : true),
+        readArtifact: (p) => (existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : undefined),
+      });
+      const audit = await runAudit(AUDIT_RUNNERS, context);
+      const m2 = audit.recorded.find((r) => r.module === "M2");
+      expect(m2?.status).toBe("requires-live-run");
+      const htmlPath = join(target, "report.html");
+      await renderReport(assembleEngagementDocument(audit.recorded, context.env, audit.findings, m5137Meta), { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      for (const text of [record.reason, m2?.reason ?? "", html]) {
+        for (const secret of ["Zq9FakeSessionCookieTenantA", "Zq9FakeSessionCookieTenantB", jwtA, "ghp_Zq9FakeGithubTokenValue0123456789"]) expect(text).not.toContain(secret);
+      }
+      // The failing command and its non-secret error text stay; the wording does not change.
+      for (const text of [record.reason, m2?.reason ?? "", html]) {
+        expect(text).toContain("pen-test failed against the local stack: pentest.ts explore failed: GET /rest/v1/documents as tenant A returned 401 (connection reset by peer)");
+        expect(text).toContain("NOT ASSESSED on this engagement, not clean");
+      }
+      expect(m2?.reason).toContain("retrying with the session [REDACTED]");
+    } finally { rmSync(target, { recursive: true, force: true }); }
+  });
+
+  // GitLab #2082 criterion 3: a record an older run wrote unredacted is redacted again where the row reads it.
+  it("redacts a not-assessed record an older run wrote unredacted, where the M2 row reads it (GitLab #2082)", async () => {
+    const previous = process.env.HARVEY_APP_COOKIE_A;
+    process.env.HARVEY_APP_COOKIE_A = "base64-Zq9OlderRunCookieValue";
+    try {
+      const reason = "M2 dynamic validation (Supabase path) produced no probe evidence on this target: pen-test failed against the local stack: pentest.ts explore failed: session base64-Zq9OlderRunCookieValue rejected at /target/src/app.ts, key ghp_Zq9FakeGithubTokenValue0123456789. Nothing was probed";
+      const context = ctx({ artifactsDir: "/artifacts", now: NOW, readArtifact: (p: string) => (p.endsWith("M2.not-assessed.json") ? { module: "M2", target: "/target", generatedAt: iso(DAY), reason, provenance: "MEASURED", falsifier: "re-run" } : undefined) });
+      const m2 = await status(AUDIT_RUNNERS, context, "M2");
+      expect(m2?.reason).toContain("pentest.ts explore failed: session [REDACTED] rejected at <target>/src/app.ts, key [REDACTED]. Nothing was probed");
+    } finally {
+      if (previous === undefined) delete process.env.HARVEY_APP_COOKIE_A;
+      else process.env.HARVEY_APP_COOKIE_A = previous;
+    }
+  });
+
   it("lets a fresh M2 pass outrank a not-assessed record, and ignores a stale or foreign record (#1583)", async () => {
     const record = (fields: Record<string, unknown>) => ({ module: "M2", target: "/target", generatedAt: iso(DAY), reason: "RECORDED-1583 app did not build", provenance: "MEASURED", falsifier: "re-run", ...fields });
     const withRecord = (fields: Record<string, unknown>, pass = false) => ctx({
@@ -2842,6 +2915,57 @@ describe("every probe child failure is described by childFailure, not by quoting
       if (previous === undefined) delete process.env.DATABASE_URL;
       else process.env.DATABASE_URL = previous;
     }
+  });
+
+  // GitLab #2155: detect-static's stack for an unreadable file (MEASURED by the !309 security review, 309-S2-1) named the
+  // audited target, the run's scratch copy under the temp directory and Harvey's own checkout. A real child prints it;
+  // the M9 row (200-character excerpt) and the M7 advisors row (1,500) are read from report.html, in two runs whose
+  // scratch copies have different mkdtemp names.
+  it("a failing child's EACCES stack reaches report.html with no absolute path, the same in two runs (GitLab #2155)", async () => {
+    const harvey = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+    const stack = (scratch: string): string => [
+      "node:fs:3177", "  binding.copyFile(", "          ^", "",
+      `Error: EACCES: permission denied, copyfile '/target/src/locked.ts' -> '${scratch}/src/locked.ts'`,
+      "    at copyFileSync (node:fs:3177:11)",
+      `    at skipUnreadable (${harvey}/src/source-copy.ts:50:7)`,
+      `    at resolveScanScope (${harvey}/src/scan/scan-scope.ts:102:5)`,
+      "    at ModuleJob.run (node:internal/modules/esm/module_job:439:25) {",
+      "  errno: -13,", "  code: 'EACCES',", "  syscall: 'copyfile',", "  path: '/target/src/locked.ts',", `  dest: '${scratch}/src/locked.ts'`, "}", "", "Node.js v24.19.0",
+    ].join("\n");
+    const absolute = /(?:^|[\s'"(=])\/[A-Za-z]/;
+    // M7 reads detect-static before the advisors, so each tool fails in a run of its own.
+    const audited = async (scratch: string, tool: string) => {
+      const script = `process.stderr.write(${JSON.stringify(stack(scratch))}); process.exit(1);`;
+      const context = ctx({ env: { connected: true, dynamic: false, llm: false }, supabaseRefs: ["proj-main"], ...failing(script, tool) });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const dir = mkdtempSync(join(tmpdir(), "eacces-stack-"));
+      try {
+        const htmlPath = join(dir, "report.html");
+        await renderReport(assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta), { htmlPath });
+        return { recorded: result.recorded, html: readFileSync(htmlPath, "utf8") };
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    };
+    const rows = async (scratch: string): Promise<{ m9: string; m7: string; html: string }> => {
+      const staticRun = await audited(scratch, "detect-static");
+      const advisorsRun = await audited(scratch, "perf-scan");
+      return {
+        m9: staticRun.recorded.find((r) => r.module === "M9")?.reason ?? "",
+        m7: advisorsRun.recorded.find((r) => r.module === "M7" && /advisors failed/.test(r.reason ?? ""))?.reason ?? "",
+        html: staticRun.html + advisorsRun.html,
+      };
+    };
+    const first = await rows(join(tmpdir(), "harvey-scan-scope-kMWDBG"));
+    const second = await rows(join(tmpdir(), "harvey-scan-scope-w3308I"));
+    expect(first.m9).toContain("exited non-zero (exit code 1)");
+    expect(first.m9).toContain("path: '<target>/src/locked.ts', | dest: '<tmp>/harvey-scan-scope-*/src/locked.ts'");
+    expect(first.m7).toContain("Error: EACCES: permission denied, copyfile '<target>/src/locked.ts' -> '<tmp>/harvey-scan-scope-*/src/locked.ts'");
+    expect(first.m7).toContain("at resolveScanScope (<harvey>/src/scan/scan-scope.ts:102:5)");
+    // The excerpt: what follows the failure phrase, up to any [MEASURED ...] the row appends. The command the row names
+    // before it (`pnpm detect-static /target`) is the operator's re-run instruction, not the child's output.
+    const excerpt = (reason: string): string => reason.slice(reason.indexOf("(exit code 1): ") + "(exit code 1): ".length).split(" [MEASURED")[0]!;
+    for (const reason of [first.m9, first.m7]) expect(excerpt(reason)).not.toMatch(absolute);
+    expect([second.m9, second.m7]).toEqual([first.m9, first.m7]);
+    for (const leaked of [tmpdir(), "harvey-scan-scope-kMWDBG", "harvey-scan-scope-w3308I", harvey, "/target/src"]) expect(first.html + second.html).not.toContain(leaked);
   });
 });
 
