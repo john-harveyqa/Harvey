@@ -562,23 +562,30 @@ interface CoverAutomaton {
 const lastAutomaton: { secrets?: readonly string[]; automaton?: CoverAutomaton } = {};
 const hideAll = (text: string): Uint8Array | undefined => (text.length > 0 ? new Uint8Array(text.length).fill(1) : undefined);
 
-// A prefix family's weight before its automaton is built: its base and its members' own suffixes, an upper bound on the
-// trie nodes it adds. Cached, since a raw Lighthouse result redacts thousands of strings with the same list.
-const familyWeights = new Map<string, number>();
-function coverWeight(secret: string): number {
-  if (!secret.startsWith(PREFIX_FAMILY)) return secret.length;
-  let weight = familyWeights.get(secret);
-  if (weight === undefined) {
+// The list's weight before its automaton is built: a plain secret's length, and a prefix family's base and its members'
+// own suffixes, an upper bound on the trie nodes it adds. The last list's weight is kept, as its automaton is, since a
+// raw Lighthouse result redacts thousands of strings with the same list.
+const lastWeight: { secrets?: readonly string[]; total?: number } = {};
+function coverWeight(secrets: readonly string[]): number {
+  const last = lastWeight.secrets;
+  if (lastWeight.total !== undefined && last !== undefined && last.length === secrets.length && secrets.every((secret, i) => secret === last[i])) return lastWeight.total;
+  let total = 0;
+  for (const secret of secrets) {
+    if (!secret.startsWith(PREFIX_FAMILY)) {
+      total += secret.length;
+      continue;
+    }
     const [base, ends] = JSON.parse(secret.slice(PREFIX_FAMILY.length)) as [string, FamilyEnd[]];
-    weight = ends.reduce<number>((sum, end) => sum + (typeof end === "number" ? 0 : end[1].length), base.length);
-    if (familyWeights.size >= 256) familyWeights.clear();
-    familyWeights.set(secret, weight);
+    total += base.length;
+    for (const end of ends) if (typeof end !== "number") total += end[1].length;
   }
-  return weight;
+  lastWeight.secrets = [...secrets];
+  lastWeight.total = total;
+  return total;
 }
 
 function coverAll(text: string, secrets: readonly string[]): Uint8Array | undefined {
-  if (secrets.reduce((sum, secret) => sum + coverWeight(secret), 0) > COVER_BUDGET) return hideAll(text);
+  if (coverWeight(secrets) > COVER_BUDGET) return hideAll(text);
   // A few secrets are searched one at a time (each search is linear), which spares building an automaton for every
   // string of a raw Lighthouse result and for one long configured value (283-S4-2's run against a quarter of itself).
   // A prefix family's members are found by the automaton.
