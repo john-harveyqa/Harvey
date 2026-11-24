@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
@@ -509,7 +509,7 @@ export default () => {
       // pnpm as an ordinary checkout does.
       const modules = join(destination, "node_modules");
       mkdirSync(modules);
-      for (const entry of readdirSync(join(process.cwd(), "node_modules"))) symlinkSync(join(process.cwd(), "node_modules", entry), join(modules, entry));
+      for (const entry of readNamesSafe(join(process.cwd(), "node_modules"))) symlinkSync(join(process.cwd(), "node_modules", entry), join(modules, entry));
     };
     copyCheckout(checkoutA);
     copyCheckout(checkoutB);
