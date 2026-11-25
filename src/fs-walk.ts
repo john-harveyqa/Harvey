@@ -119,7 +119,7 @@ export class RefusedTargetFileError extends Error {}
 /**
  * Text of `path`, read only if it is a regular file whose real path is inside `root` (GitLab #2174). The check is
  * made where the file is opened: the real path is opened without following a link (O_NOFOLLOW), without blocking
- * (O_NONBLOCK, so a FIFO cannot hang the read), and the open descriptor must be a regular file. A link that
+ * (O_NONBLOCK, so the read returns at once on a FIFO), and the open descriptor must be a regular file. A link that
  * resolves outside `root`, a FIFO, socket or device, or a file swapped for any of them after an earlier check,
  * throws RefusedTargetFileError; an absent or unreadable file throws its own error, as readFileSync does.
  */

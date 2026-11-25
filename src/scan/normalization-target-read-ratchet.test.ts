@@ -13,7 +13,7 @@ import { NORMALIZATION_ENGINES } from "./mechanical-normalization-registry.js";
 // the registry into the shared context (readAdmittedText), so the registry reads nothing and the guard is held there.
 // The files come from NORMALIZATION_ENGINES, so a new implementation is covered the day it is registered.
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const FS_READS = new Set(["readFileSync", "readdirSync", "statSync", "lstatSync", "existsSync", "opendirSync", "readEntriesSafe", "readRecursiveSafe", "readNamesBounded"]);
+const FS_READS = new Set(["readFileSync", "readdirSync", "statSync", "lstatSync", "existsSync", "opendirSync", "readEntriesSafe", "readRecursiveSafe", "readNamesBounded", "readFileInside", "readBytesInside", "readRegularFileText"]);
 
 export function unguardedReads(path: string, text: string): string[] {
   const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
@@ -60,7 +60,8 @@ describe("normalization-phase files read the target only inside a guard (#1799)"
     const context = readFileSync(join(REPO, "src/scan/mechanical-context.ts"), "utf8");
     const start = context.indexOf("  readAdmittedText(path: string)");
     const method = context.slice(start, context.indexOf("\n  }\n", start));
-    expect(method).toContain("readFileSync(");
+    // GitLab #2174: the read is readFileInside, which refuses a link out of the root and a FIFO where it opens.
+    expect(method).toContain("readFileInside(");
     expect(unguardedReads("src/scan/mechanical-context.ts#readAdmittedText", method)).toEqual([]);
   });
 });

@@ -6,7 +6,8 @@
 import type { Finding } from "../findings.js";
 import { MAX_WALK_DEPTH, type UnwalkableSource } from "../detectors/walk-depth-screen.js";
 
-export { isStackOverflow, unwalkableReason, type UnwalkableSource } from "../detectors/walk-depth-screen.js";
+export { unwalkableReason, type UnwalkableSource } from "../detectors/walk-depth-screen.js";
+export { isStackOverflow } from "../json-nesting.js";
 
 export const UNWALKABLE_SOURCE_TAXONOMY = "Coverage — in-process detectors not assessed (file too deeply nested)";
 const UNWALKABLE_SHOWN = 10;

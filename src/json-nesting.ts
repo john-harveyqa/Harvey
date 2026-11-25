@@ -10,7 +10,7 @@ export function isStackOverflow(error: unknown): boolean {
 // parser. MEASURED 2026-11-24 (Node 24.19, typescript 5.9.3, default stack, productSourceInventoryForTarget called
 // from a script): a tsconfig.json whose value nests 450 objects deep was read, 500 threw RangeError. The limit is
 // under half of that, as the source screen's MAX_WALK_DEPTH is, because the caller's stack depth varies.
-export const MAX_JSON_CONFIG_DEPTH = 200;
+const MAX_JSON_CONFIG_DEPTH = 200;
 
 /**
  * Why a JSON or JSONC configuration file (a tsconfig.json, a package.json) is too deeply nested to parse and walk,

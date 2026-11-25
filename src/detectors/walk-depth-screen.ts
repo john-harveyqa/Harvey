@@ -37,8 +37,6 @@ export interface UnwalkableSource extends ScreenedFile {
   reason: string;
 }
 
-export { isStackOverflow };
-
 // The deepest level below `root`, stopping as soon as it passes `cap`. Iterative: its own depth is one loop.
 function treeDepthPast(root: ts.Node, cap: number): number {
   const stack: Array<[ts.Node, number]> = [[root, 0]];
