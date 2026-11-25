@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { collectPathAliases } from "../detectors/app-router.js";
 import { authModuleCheck, classifyLeftoverAuth } from "./leftover-auth.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
@@ -903,5 +903,296 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ] as const) {
       expect(routeRow(ROUTE(answer, imports)), label).toBeDefined();
     }
+  });
+
+  // Operator ruling 2026-11-25 on MR !337 (GitLab #2183 criterion 1 dropped): a header call on the
+  // handler's own response before the guard reports, as on main. Its value is coerced to a string, so
+  // a template, an operator or a module constant handed to it can run code (337-R4-1), and the method
+  // itself can be replaced through routes the scan does not follow (337-S4-1).
+  it.each([
+    ["H1 setHeader", `res.setHeader("Cache-Control", "no-store");`, ""],
+    ["H3 removeHeader", `res.appendHeader("Vary", "Origin");\nres.removeHeader("X-Powered-By");`, ""],
+    ["H4 writeHead", `res.writeHead(200, { "Content-Type": "text/plain" });`, ""],
+    ["H5 setHeader after status", `res.status(200);\nres.setHeader("Allow", "GET");`, ""],
+    ["H6 a header read from the request", `const { id } = req.query;\nres.setHeader("X-Id", String(id));`, ""],
+    ["HV1 a template coercing a service", `res.setHeader("X", \`\${SERVICES.a}\`);`, ""],
+    ["HV3 a module-level list element coerced", `res.setHeader("X", CFG.list[0]);`, "const CFG = { list: [] };\nCFG.list.push({ toString() { SERVICES.a.restart(); return \"x\"; } });\n"],
+    ["HV9 an operator coercing a service", `res.setHeader("X", SERVICES.a + "");`, ""],
+    ["HV14 a template in writeHead's headers", `res.writeHead(200, { X: \`\${SERVICES.a}\` });`, ""],
+    ["S14 setHeader replaced through a helper", `res.setHeader("a", "b");`, "import http from \"node:http\";\nfunction patch(p) { p.setHeader = resetDatabase; }\npatch(http.ServerResponse.prototype);\n"],
+    ["S20 writeHead replaced through a helper", `res.writeHead(200, { "Content-Type": "text/plain" });`, "import http from \"node:http\";\nfunction patch(p) { p.writeHead = resetDatabase; }\npatch(http.ServerResponse.prototype);\n"],
+  ])("reports %s on the handler's own response before the guard, as on main (MR !337, operator ruling)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // GitLab #2183, criterion 2: a function written onto an alias of the request or response is written onto it.
+  it.each([
+    ["A1 a const alias of req", H(`const r = req;\nr.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+    ["A2 a const alias of res", H(`const r = res;\nr.x = resetDatabase;\nres.x();\n${GUARD}\nres.json({});`)],
+    ["A3 an alias of a request member", H(`const b = req.body;\nb.x = resetDatabase;\nreq.body.x();\n${GUARD}\nres.json({});`)],
+    ["A4 a destructured member", H(`const { body } = req;\nbody.x = resetDatabase;\nreq.body.x();\n${GUARD}\nres.json({});`)],
+    ["A5 an assigned alias", H(`let a;\na = req;\na.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+    ["A6 an object holding req", H(`const a = { r: req };\na.r.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+    ["A7 an array a call fills with req (order is not followed, as for a direct write)", H(`req.x();\n${GUARD}\nconst a = [];\na.push(req);\na[0].x = resetDatabase;\nres.json({});`)],
+    ["A8 a helper's parameter", `function plant(o) { o.x = resetDatabase; }\n` + H(`plant(req);\nreq.x();\n${GUARD}\nres.json({});`)],
+    ["A9 a parameter passed through two helpers", `function plant(o) { o.x = resetDatabase; }\nfunction pass(p) { plant(p); }\n` + H(`pass(req);\nreq.x();\n${GUARD}\nres.json({});`)],
+    ["A10 a callback's parameter", H(`req.body.ids.forEach((o) => { o.x = resetDatabase; });\nreq.body.ids[0].x();\n${GUARD}\nres.json({});`)],
+    ["A11 a destructuring property target", H(`const r = req;\n({ a: r.x } = { a: resetDatabase });\nreq.x();\n${GUARD}\nres.json({});`)],
+  ])("reports a function planted through %s (GitLab #2183)", (_label, content) => {
+    expect(reported(content)).toBe(true);
+  });
+
+  it.each([
+    ["A12 data written onto an alias", H(`const r = req;\nr.seen = 1;\nreq.query.a.toString();\n${GUARD}\nres.json({});`)],
+    ["A13 data written by a helper", `function mark(o) { o.seen = true; }\n` + H(`mark(req);\nreq.query.a.toString();\n${GUARD}\nres.json({});`)],
+  ])("keeps the request pinned through %s (GitLab #2183)", (_label, content) => {
+    expect(row(content)).toBeUndefined();
+  });
+
+  // GitLab #2185, criterion 1: a call's result is data only when the call is known to return data.
+  const SERVICE_IMPORTS = 'import { SERVICES } from "@/lib/services";\n';
+  it.each([
+    ["P1 map(() => fn), then an element's .call", `const fs = req.body.ids.map(() => resetDatabase);\nconst f = fs[0];\nf.call(null);`, ""],
+    ["P2 map(s => SERVICES[s]), then a method", `const svcs = req.body.ids.map((s) => SERVICES[s]);\nconst first = svcs[0];\nawait first.restart();`, ""],
+    ["P3 for-of over map(s => SERVICES[s])", `for (const svc of req.body.ids.map((s) => SERVICES[s])) await svc.restart();`, ""],
+    ["R1 then returning a holder", `const s = await req.json().then(() => SERVICES);\nawait s.a.restart();`, ""],
+    ["R2 a built-in shadowed in a nested block", `const s = req.body.ids.map((x) => { if (x) { const Number = SERVICES; return Number; } return 1; });\nawait s[0].restart();`, ""],
+    ["R3 a var hoisted out of a nested block", `const s = req.body.ids.map((x) => { if (x) { var Number = SERVICES; } return Number; });\nawait s[0].restart();`, ""],
+    ["R4 Array.from with a mapper", `const s = Array.from(req.body.ids, (x) => SERVICES[x]);\nawait s[0].restart();`, ""],
+    ["R5 a named mapper", `const s = req.body.ids.map(pick);\nawait s[0].restart();`, "function pick(x) { return SERVICES[x]; }\n"],
+    ["R6 a method outside the reviewed list", `const s = req.body.ids.pick();\nawait s.restart();`, ""],
+    ["R7 a chained call on an unknown result", `await req.body.ids.map((s) => SERVICES[s])[0].restart();`, ""],
+    ["R8 a class named like a built-in", `const s = req.body.ids.map((x) => { class Number { static restart() { return resetDatabase(); } } return Number; });\nawait s[0].restart();`, ""],
+  ])("reports %s before the guard (GitLab #2185)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["C1 the parsed body", `const body = await req.json();\nbody.id.toString();`],
+    ["C2 a body read with a data fallback", `const body = await req.json().catch(() => ({}));\nbody.id.toString();`],
+    ["C3 map(Number) and filter(Boolean)", `const ids = req.body.ids.map(Number).filter(Boolean);\nfor (const i of ids) i.toFixed();`],
+    ["C4 URL search params", `const { searchParams } = new URL(req.url);\nconst q = searchParams.get("q")?.trim();\nq.toLowerCase();`],
+    ["C5 a header split", `const tok = req.headers.get("authorization")?.split(" ")[1];\ntok.toString();`],
+    ["C6 a map to an object of data", `const items = req.body.items.map((i) => ({ id: i.id, n: Number(i.n) }));\nfor (const it of items) it.id.toString();`],
+    ["C7 a reduce to a number", `const total = req.body.items.reduce((a, i) => a + i.n, 0);\ntotal.toFixed();`],
+    ["C8 a block-bodied mapper", `const t = req.body.ids.map((s) => { const x = s.trim(); return x.toLowerCase(); });\nt.join(",");`],
+    ["C9 String(...) then a string method", `const s = String(req.query.id).trim();\ns.toLowerCase();`],
+  ])("clears %s before the guard (GitLab #2185)", (_label, pre) => {
+    expect(row(SERVICE_IMPORTS + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // GitLab #2185, criterion 2.
+  it.each([
+    ["Q1 ||= inside a written value", `let y = resetDatabase;\nreq.h = (y ||= 1);\nreq.h();`],
+    ["Q2 ??= inside a written value", `let y = resetDatabase;\nreq.h = (y ??= 1);\nreq.h();`],
+    ["Q3 a defineProperty getter", `Object.defineProperty(req, "h", { get: () => resetDatabase });\nreq.h();`],
+    ["Q4 ||= handed to a call", `let y;\nreq.body.ids.forEach((y ||= resetDatabase));`],
+    ["Q5 a defineProperty getter through an alias", `const r = req;\nObject.defineProperty(r, "h", { get: () => resetDatabase });\nreq.h();`],
+    ["Q6 a defineProperties getter", `Object.defineProperties(req, { h: { get: () => resetDatabase } });\nreq.h();`],
+  ])("reports %s (GitLab #2185)", (_label, pre) => {
+    expect(reported(H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["Q7 &&= (its right side or a falsy value)", `let y = 0;\nreq.h = (y &&= 1);\nreq.query.a.toString();`],
+    ["Q8 a defineProperty data value", `Object.defineProperty(req, "n", { value: 1 });\nreq.query.a.toString();`],
+  ])("keeps the request pinned through %s (GitLab #2185)", (_label, pre) => {
+    expect(row(H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // GitLab #2185, criterion 5.
+  it("names the binding rule as it is in the row (GitLab #2185)", () => {
+    const evidence = row(H(`await resetDatabase();\n${GUARD}\nres.json({});`))?.evidence;
+    expect(evidence).toContain("a value a call returns counts as data only when the call is one the scan knows returns data");
+    expect(evidence).toContain("a binding counts as unknown when the file assigns it anywhere, or writes a value that may be a function onto it or onto an alias of it");
+    expect(evidence).not.toContain("a name the file assigns anywhere");
+  });
+
+  // MR !337 fix round 1, 337-R1-1 (GitLab #2185 criterion 1): a function handed to a data method that
+  // can pick the result, a generator, or a parameter default, never makes a call's result data.
+  it.each([
+    ["F1 a JSON.parse reviver", `const s = JSON.parse(req.body.raw, (k, v) => (k === "a" ? SERVICES[v] : v));\nawait s.a.restart();`, ""],
+    ["F2 a JSON.parse reviver in a chain", `await JSON.parse(req.body.raw, (k, v) => SERVICES[v] ?? v).a.restart();`, ""],
+    ["F3 a generator mapper", `for (const svc of req.body.ids.map(function* (s) { yield SERVICES[s]; })[0]) await svc.restart();`, ""],
+    ["F4 a defaulted mapper parameter", `const s = req.body.ids.map((x, i, a, f = SERVICES.a) => f);\nawait s[0].restart();`, ""],
+    ["F5 a pattern default in a mapper parameter", `const s = req.body.items.map(({ f = SERVICES.a }) => f);\nawait s[0].restart();`, ""],
+    ["F6 a defaulted callback parameter", `req.body.ids.forEach((x, i, a, f = SERVICES.a) => f.restart());`, ""],
+    ["F7 a defaulted helper parameter called with undefined", `await h(undefined);`, "function h(f = SERVICES.a) { return f.restart(); }\n"],
+    ["F8 a match pattern object", `const s = "x".match({ [Symbol.match]: () => SERVICES });\nawait s.a.restart();`, ""],
+    ["F9 a split pattern object", `const s = req.query.a.split({ [Symbol.split]: () => SERVICES });\nawait s.a.restart();`, ""],
+    ["F10 a generator iterable handed to fromEntries", `const o = Object.fromEntries({ *[Symbol.iterator]() { yield ["a", SERVICES.a]; } });\nawait o.a.restart();`, ""],
+    ["F11 an iterator method handed to fromEntries", `const o = Object.fromEntries({ [Symbol.iterator]() { let d = false; return { next: () => (d ? { done: true } : ((d = true), { value: ["a", SERVICES.a], done: false })) }; } });\nawait o.a.restart();`, ""],
+    ["F12 a data-looking callback default that makes a call", `req.body.ids.forEach((x, i, a, p = Number(resetDatabase())) => p.toFixed());`, ""],
+    ["F13 a declaration pattern default", `const { f = SERVICES.a } = req.query;\nawait f.restart();`, ""],
+    ["F14 a for-of pattern default", `for (const { f = SERVICES.a } of req.body.items) await f.restart();`, ""],
+    ["F15 an array declaration default", `const [f = SERVICES.a] = req.body.ids;\nawait f.restart();`, ""],
+  ])("reports %s before the guard (MR !337, 337-R1-1)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["G1 JSON.parse without a reviver", `const b = JSON.parse(req.body);\nb.a.toString();`, ""],
+    ["G2 Date.parse", `const t = Date.parse(req.query.d);\nt.toFixed();`, ""],
+    ["G3 a split on a string", `const parts = req.query.a.split(",");\nparts.join(";");`, ""],
+    ["G5 Math.random", `const n = Math.random();\nn.toFixed(2);`, ""],
+    ["G6 an Object.assign copy of the query", `const q = Object.assign({}, req.query);\nq.a.toString();`, ""],
+    ["G7 a UTC year", `const y = new Date().getUTCFullYear();\nString(y).trim();`, ""],
+    ["G9 a mapper with a data default", `const s = req.body.ids.map((x, i, a, p = "id-") => p + x);\ns.join(",");`, ""],
+    ["G10 a destructured query default", `const { page = 1 } = req.query;\nString(page);`, ""],
+    ["G11 JSON.parse with a reviver that returns data", `const s = JSON.parse(req.body.raw, (k, v) => v);\ns.a.toString();`, ""],
+  ])("clears %s before the guard (MR !337, 337-R1-1)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !337 fix round 1, 337-R1-2 (GitLab #2183 criterion 2): aliases made through a default, rest or
+  // spread, `arguments`, a closure, a comma, choice or logical expression, a copy, a getter or a catch.
+  it.each([
+    ["D1 an object pattern default", `const { r = req } = {};\nr.x = resetDatabase;\nreq.x();`],
+    ["D2 a nested pattern default", `const { a: { r = req } = {} } = {};\nr.x = resetDatabase;\nreq.x();`],
+    ["D3 an array pattern default", `const [, r = req] = [];\nr.x = resetDatabase;\nreq.x();`],
+    ["D4 a parameter default", `function plant(r = req) { r.x = resetDatabase; }\nplant();\nreq.x();`],
+    ["D5 a parameter pattern default", `function plant({ r } = { r: req }) { r.x = resetDatabase; }\nplant();\nreq.x();`],
+    ["D6 a for-of pattern default", `for (const { r = req } of [{}]) r.x = resetDatabase;\nreq.x();`],
+    ["D7 a callback parameter default", `[1].forEach((n, i, a, r = req) => { r.x = resetDatabase; });\nreq.x();`],
+    ["D8 a default from an earlier parameter", `function plant(a, b = a) { b.x = resetDatabase; }\nplant(req);\nreq.x();`],
+    ["D9 a rest pattern", `function plant(...[r]) { r.x = resetDatabase; }\nplant(req);\nreq.x();`],
+    ["D10 a spread argument", `function plant(r) { r.x = resetDatabase; }\nplant(...[req]);\nreq.x();`],
+    ["D11 an empty spread before the argument", `function plant(r) { r.x = resetDatabase; }\nplant(...[], req);\nreq.x();`],
+    ["D26 a spread whose elements fill a later parameter", `function plant(a, r) { r.x = resetDatabase; }\nplant(...[1, req]);\nreq.x();`],
+    ["D12 arguments[0]", `function plant() { arguments[0].x = resetDatabase; }\nplant(req);\nreq.x();`],
+    ["D13 an alias of arguments", `function plant() { const a = arguments; a[0].x = resetDatabase; }\nplant(req);\nreq.x();`],
+    ["D14 arguments in a nested arrow", `function plant() { const f = () => { arguments[0].x = resetDatabase; }; f(); }\nplant(req);\nreq.x();`],
+    ["D15 a closure assigned later", `let r;\nconst set = () => { r = req; };\nset();\nr.x = resetDatabase;\nreq.x();`],
+    ["D16 a conditional assignment target", `const r = req;\n(req.query.a ? r : r).x = resetDatabase;\nreq.x();`],
+    ["D17 a comma assignment target", `const r = req;\n(0, r).x = resetDatabase;\nreq.x();`],
+    ["D18 a logical assignment target", `const r = req;\n(r || r).x = resetDatabase;\nreq.x();`],
+    ["D19 a getter returning req", `const o = { get r() { return req; } };\no.r.x = resetDatabase;\nreq.x();`],
+    ["D20 a catch variable", `try { throw req; } catch (r) { r.x = resetDatabase; }\nreq.x();`],
+    ["D21 an Object.assign holder", `const r = Object.assign({}, { q: req });\nr.q.x = resetDatabase;\nreq.x();`],
+    ["D22 an alias of res with a default, then a header", `const { r = res } = {};\nr.setHeader = resetDatabase;\nres.setHeader("a", "b");`],
+    ["D23 an alias of res as a parameter default, then a header", `function plant(r = res) { r.setHeader = resetDatabase; }\nplant();\nres.setHeader("a", "b");`],
+    ["D24 a comma object in a destructuring target", `const r = req;\n({ a: (0, r).x } = { a: resetDatabase });\nreq.x();`],
+    ["D25 a holder written through a comma object", `const a = {};\n(0, a).y = req;\na.y.x = resetDatabase;\nreq.x();`],
+  ])("reports a function planted through %s (MR !337, 337-R1-2)", (_label, pre) => {
+    expect(reported(H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !337 fix round 2, 337-R2-1 and 337-S2-3 (GitLab #2185 criterion 1): a trusted value holds plain
+  // data only, so a call that returns or holds an argument is data only when every argument is, and a
+  // function handed to a call returns plain data unless the callee ignores what it returns.
+  it.each([
+    ["E1 Object.assign with a function source", `const q = Object.assign({ get: () => SERVICES.a }, req.query);\nawait q.get().restart();`, ""],
+    ["E2 Object.freeze", `await Object.freeze({ get: () => SERVICES.a }).get().restart();`, ""],
+    ["E3 Array.of", `await Array.of({ get: () => SERVICES.a })[0].get().restart();`, ""],
+    ["E4 concat", `await req.body.ids.concat([{ get: () => SERVICES.a }]).at(-1).get().restart();`, ""],
+    ["E5 new Map", `await new Map([["k", { get: () => SERVICES.a }]]).get("k").get().restart();`, ""],
+    ["E6 a reduce initial value", `await req.body.ids.reduce((a) => a, { get: () => SERVICES.a }).get().restart();`, ""],
+    ["E7 Object.values feeding forEach", `Object.values({ a: { get: () => SERVICES.a } }).forEach((o) => o.get().restart());`, ""],
+    ["E8 Array.from feeding its callback", `Array.from([{ get: () => SERVICES.a }], (o) => o.get().restart());`, ""],
+    ["E9 a named function under a Symbol key", `await req.query.a.match({ [Symbol.match]: g }).a.restart();`, "function g() { return SERVICES; }\n"],
+    ["E10 then returning a thenable", `await req.json().then(() => SERVICES.thenable);`, ""],
+    ["E11 a sort comparator returning an object", `req.body.ids.sort(() => SERVICES.cmp);`, ""],
+    ["E12 an iterator handed to fromEntries", `Object.fromEntries({ [Symbol.iterator]: () => SERVICES.it });`, ""],
+    ["E13 a toJSON that res.json serialises", `res.json({ toJSON: () => SERVICES.a });`, ""],
+    ["E14 an iterator method handed to fromEntries", `Object.fromEntries({ [Symbol.iterator]() { return SERVICES.it; } });`, ""],
+  ])("reports %s before the guard (MR !337, 337-R2-1)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !337 fix round 2, 337-R2-2 and 337-S2-1 (GitLab #2183 criterion 2): a call that may write its
+  // arguments onto an object is unproven unless it hands over plain data.
+  it.each([
+    ["W1 Object.assign onto res, then a header call", `Object.assign(res, { setHeader: () => SERVICES.a });\nawait res.setHeader("a", "b").restart();`],
+    ["W2 an alias of Object", `const O = Object;\nO.assign(res, { setHeader: () => SERVICES.a });\nawait res.setHeader("a", "b").restart();`],
+    ["W3 a default o = Object in a helper", `function h(o = Object) { o.assign(res, { setHeader: () => SERVICES.a }); }\nh();\nawait res.setHeader("a", "b").restart();`],
+    ["W4 Object.assign.call", `Object.assign.call(null, res, { setHeader: () => SERVICES.a });\nawait res.setHeader("a", "b").restart();`],
+    ["W5 Object.assign.apply", `Object.assign.apply(null, [res, { setHeader: () => SERVICES.a }]);\nawait res.setHeader("a", "b").restart();`],
+    ["W6 [].push.call onto request data", `[].push.call(req.body.list, { get: () => SERVICES.a });\nawait req.body.list.at(-1).get().restart();`],
+    ["W7 push onto request data", `req.body.list.push({ get: () => SERVICES.a });\nawait req.body.list.at(-1).get().restart();`],
+    ["W8 Object.assign of status onto res", `Object.assign(res, { status: () => SERVICES.a });\nawait res.status(200).restart();`],
+    ["W9 request data assigned onto res, then an answer (fail-closed: the file-wide plant reads a value by its syntax)", `Object.assign(res, req.body);\nres.status(200).end();`],
+  ])("reports %s (MR !337, 337-R2-2)", (_label, pre) => {
+    expect(reported(SERVICE_IMPORTS + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !337 fix round 2, 337-R2-3 and 337-S2-2: a write onto a prototype or a global built-in makes
+  // every value of that type run code of the file's choosing, so nothing is pure in that file.
+  it.each([
+    ["P1 RegExp.prototype.test", `/x/.test(req.query.a);`, "RegExp.prototype.test = resetDatabase;\n"],
+    ["P2 RegExp.prototype[Symbol.replace]", `req.query.a.replace(/x/, "");`, "RegExp.prototype[Symbol.replace] = resetDatabase;\n"],
+    ["P3 String.prototype.trim", `req.query.a.trim();`, "String.prototype.trim = resetDatabase;\n"],
+    ["P4 __proto__ of a literal", `req.query.a.trim();`, "\"\".__proto__.trim = resetDatabase;\n"],
+    ["P5 getPrototypeOf of a literal", `req.query.a.trim();`, "Object.getPrototypeOf(\"\").trim = resetDatabase;\n"],
+    ["P6 Object.prototype.toString", `req.query.toString();`, "Object.prototype.toString = resetDatabase;\n"],
+    ["P7 an alias of a prototype", `req.query.a.trim();`, "const P = String.prototype;\nP.trim = resetDatabase;\n"],
+    ["P8 Reflect.set on a prototype", `req.query.a.trim();`, "Reflect.set(String.prototype, \"trim\", resetDatabase);\n"],
+    ["P9 defineProperty on a prototype", `/x/.test(req.query.a);`, "Object.defineProperty(RegExp.prototype, \"test\", { value: resetDatabase });\n"],
+    ["P10 constructor.prototype of a literal", `req.query.a.trim();`, "\"\".constructor.prototype.trim = resetDatabase;\n"],
+    ["P11 a built-in replaced through globalThis", `const n = Math.random();\nn.toFixed();`, "globalThis.Math = { random: resetDatabase };\n"],
+  ])("reports %s (MR !337, 337-R2-3)", (_label, pre, top) => {
+    expect(reported(top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["K1 a globalThis client singleton", `req.query.a.trim();`, "globalThis.prisma = globalThis.prisma || db;\n"],
+    ["K2 data written onto a prototype", `req.query.a.trim();`, "String.prototype.tag = \"x\";\n"],
+    ["K3 push of request data", `const out = [];\nfor (const x of req.body.ids) out.push(Number(x));\nout.join(",");`, ""],
+    ["K4 a forEach body returning an imported value (the return is ignored)", `req.body.ids.forEach((x) => SERVICES);`, ""],
+    ["K5 plain data assigned onto res, then an answer", `Object.assign(res, { statusMessage: "ok" });\nres.status(200).end();`, ""],
+    ["K6 an Object.assign copy with a literal", `const q = Object.assign({}, req.query, { page: 1 });\nq.page.toFixed();`, ""],
+    ["K7 a sort comparator returning a number", `const s = req.body.ids.sort((a, b) => a - b);\ns.join(",");`, ""],
+    ["K8 a map callback returning a function holder, result unused", `req.body.ids.map((x) => ({ f: () => x }));`, ""],
+    ["K9 an event listener returning an imported value", `res.on("finish", () => SERVICES.a);`, ""],
+    ["K10 a helper that never calls the function it is handed", `keep(() => SERVICES.a);`, "function keep(f) { return typeof f; }\n"],
+    ["K11 a function written onto a value a built-in call returned", `const s = "a".trim();\ns.length.toFixed();`, "const keys = Object.keys({});\nkeys.cb = () => 1;\n"],
+  ])("clears %s (MR !337, fix round 2)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !337 fix round 3, 337-R3-1: a tagged template hands its tag the strings and each substitution,
+  // so no parameter of a local tag takes its default or counts as pure.
+  it.each([
+    ["T1 a defaulted tag parameter, a service substituted", `function h(s, v = 1) { v.restart(); }\nh\`\${SERVICES.a}\`;`],
+    ["T2 a defaulted tag parameter, a getter object substituted", `function h(s, v = 1) { v.get().restart(); }\nh\`\${{ get: () => SERVICES.a }}\`;`],
+    ["T3 a defaulted tag parameter, an imported function substituted", `function h(s, v = 1) { v.call(); }\nh\`\${resetDatabase}\`;`],
+    ["T4 a defaulted arrow tag parameter", `const h = (s, v = 1) => v.restart();\nh\`\${SERVICES.a}\`;`],
+  ])("reports %s (MR !337, 337-R3-1)", (_label, pre) => {
+    expect(reported(SERVICE_IMPORTS + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !337 fix round 3, 337-R3-2 and 337-S3-1: a regular expression literal is unknown, as on main,
+  // since RegExp.prototype can be patched by routes the scan does not follow. A missing argument leaves
+  // its parameter unknown, and a header call's result is not the response, both as on main.
+  it.each([
+    ["X1 a regex argument with a replacer", `const s = req.query.a.replace(/x/g, (m) => m.toUpperCase());\ns.trim();`, ""],
+    ["X2 a method of a regex literal", `/x/.test(req.query.a);`, ""],
+    ["X3 a prototype reached through getPrototypeOf", `req.query.a.replace(/x/, "");`, "const P = Object.getPrototypeOf(/x/);\nP[Symbol.replace] = resetDatabase;\n"],
+    ["X4 a prototype patched by a helper", `req.query.a.replace(/x/, "");`, "function patch(p) { p[Symbol.replace] = resetDatabase; }\npatch(RegExp.prototype);\n"],
+    ["X5 a prototype reached through Reflect.getPrototypeOf", `/x/.test(req.query.a);`, "const P = Reflect.getPrototypeOf(/x/);\nP.test = resetDatabase;\n"],
+    ["X6 a helper called without its data default", `fmt(req.body.ids);`, "function fmt(x, sep = \",\") { return x.join(sep); }\n"],
+    ["X7 a default reaching a module-level list a call filled", `h();`, "const L = [];\nL.push(resetDatabase);\nfunction h(l = L) { l[0].call(); }\n"],
+    ["X8 a default of req reaching app.locals", `function h(x = req) { x.app.locals.svc.restart(); }\nh();`, ""],
+    ["X9 a header call's result used as the response", `res.setHeader("a", "b").app.locals.svc.restart();`, ""],
+    ["X10 new without arguments, a defaulted parameter", `function H2(v = 1) { v.toFixed(); }\nnew H2;`, ""],
+  ])("reports %s (MR !337, fix round 3)", (_label, pre, top) => {
+    expect(reported(top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not
+  // timed: every Map lookup the whole scan makes (the parse, the binder, the purity memo), for a nesting
+  // depth and for twice that depth; linear work doubles, the walk it replaced grew about eightfold.
+  it("walks a deeply nested argument in linear work (MR !337, fix round 3)", () => {
+    const work = (n: number): number => {
+      const spy = vi.spyOn(Map.prototype, "get");
+      try {
+        row(H(`req.body.a${".concat(req.body.a".repeat(n)}${")".repeat(n)};\n${GUARD}\nres.json({});`));
+        return spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const small = work(100);
+    const large = work(200);
+    expect(large / small).toBeLessThan(3);
   });
 });
