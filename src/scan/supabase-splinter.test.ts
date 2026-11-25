@@ -301,7 +301,8 @@ describe("runSplinter argv (#1297)", () => {
 
   // GitLab #2207: libpq reads connection defaults from PG* variables the scan's driver ignores, and some
   // redirect the session (PGHOSTADDR, PGSERVICE). The libpq variables below, plus one no libpq release reads,
-  // are set; the child gets none of them but the PGPASSWORD runSplinter hands it.
+  // are set; the child gets none of them but the PGPASSWORD runSplinter hands it and a PGPASSFILE that names
+  // no file (340-S1-1), so ~/.pgpass supplies no password either.
   const LIBPQ_ENV = [
     "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGPASSFILE", "PGREQUIREAUTH", "PGCHANNELBINDING",
     "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGAPPNAME", "PGSSLMODE", "PGREQUIRESSL", "PGSSLNEGOTIATION", "PGSSLCOMPRESSION",
@@ -313,15 +314,16 @@ describe("runSplinter argv (#1297)", () => {
   it.each([
     ["with a password in the string", "postgresql://scanner:dummy-pg-2207@db/postgres", "dummy-pg-2207"],
     ["without one", "postgresql://scanner@db/postgres", undefined],
-  ])("hands the child no PG* variable but the PGPASSWORD it is given, %s", (_label, input, password) => {
+  ])("hands the child no PG* variable but the PGPASSWORD it is given and a password file that does not exist, %s", (_label, input, password) => {
     for (const name of LIBPQ_ENV) vi.stubEnv(name, `inherited-${name}`);
     vi.stubEnv("PSQLRC", "/operator/home/.psqlrc");
     vi.stubEnv("HARVEY_UNRELATED_2207", "kept");
     vi.mocked(execFileSync).mockClear().mockReturnValue("");
     runSplinter(input, SESSION);
     const [, , opts] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
-    expect(Object.keys(opts.env).filter((name) => name.startsWith("PG"))).toEqual(password === undefined ? [] : ["PGPASSWORD"]);
+    expect(Object.keys(opts.env).filter((name) => name.startsWith("PG")).sort()).toEqual(password === undefined ? ["PGPASSFILE"] : ["PGPASSFILE", "PGPASSWORD"]);
     expect(opts.env.PGPASSWORD).toBe(password);
+    expect(opts.env.PGPASSFILE).toBe("/dev/null/harvey-no-pgpass");
     expect(opts.env).not.toHaveProperty("PSQLRC");
     expect(opts.env.HARVEY_UNRELATED_2207).toBe("kept");
     for (const name of LIBPQ_ENV) expect(process.env[name]).toBe(`inherited-${name}`);
@@ -385,6 +387,9 @@ describe("splinterConnection", () => {
     it.each([
       ["a role in the query overrides the userinfo role, as the driver's startup packet does", "postgresql://postgres:postgres@127.0.0.1:54322/postgres?user=supabase_read_only_user", {}, "host='127.0.0.1' port='54322' dbname='postgres' user='supabase_read_only_user'"],
       ["a database in the query overrides the path", "postgresql://postgres:postgres@127.0.0.1:54322/postgres?database=other", {}, "host='127.0.0.1' port='54322' dbname='other' user='postgres'"],
+      ["an empty host is localhost over TCP, where the driver connects, not libpq's socket directory", "postgresql:///postgres", { PGHOST: "::1", PGPORT: "54322", PGUSER: "scanner" }, "host='localhost' port='54322' dbname='postgres' user='scanner'"],
+      ["an empty element of a host list is localhost too", "postgres://,127.0.0.1:54322/postgres", { PGPORT: "54999", PGUSER: "scanner" }, "host='localhost,127.0.0.1' port='54999,54322' dbname='postgres' user='scanner'"],
+      ["a socket directory the driver connects to is the child's host, with the driver's port", "postgresql:///postgres", { PGHOST: "/tmp/harvey-sock", PGPORT: "54998", PGUSER: "scanner" }, "host='/tmp/harvey-sock' port='54998' dbname='postgres' user='scanner'"],
       ["the environment's role, database and port reach the child explicitly", "postgresql://127.0.0.1/", { PGUSER: "env_role", PGDATABASE: "env_db", PGPORT: "54321" }, "host='127.0.0.1' port='54321' dbname='env_db' user='env_role'"],
     ])("%s", (_label, url, env, expected) => {
       const conninfo = fromDriver(url, env);
@@ -417,6 +422,10 @@ describe("splinterConnection", () => {
       expect(message).toContain("Refusing to run the local Supabase scan");
       expect(message).toContain(named);
       expect(message).not.toContain(decodeURIComponent(value));
+    });
+
+    it("refuses a host libpq would read as a socket when the driver connects over TCP", () => {
+      expect(() => splinterConnection({ ...base, host: ["@abstract"], port: [5432] })).toThrow("names a Unix socket the scan's database driver does not connect to");
     });
   });
 });

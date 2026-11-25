@@ -251,6 +251,9 @@ select '${SESSION_CONFIRMED} ${nonce}';
 // on the wire, not a re-reading of the string (340-R1-1, 340-S1-1):
 // - its StartupMessage is Object.assign({ user, database, client_encoding }, options.connection), so a
 //   `user` or `database` query parameter overrides the parsed one (src/connection.js StartupMessage);
+// - it connects to options.path when set (a Unix socket, `<dir>/.s.PGSQL.<port>`), and otherwise over TCP
+//   to each host in turn, where Node reads an empty host as `localhost` and libpq would read it as its
+//   socket directory;
 // - every other startup parameter is either a libpq connection keyword (which the server refuses as a
 //   setting, so the scan's own sign-in fails on it first), a startup-only key such as `replication`, or a
 //   server setting, which the child gets in `options` as `-c name=value`.
@@ -258,6 +261,7 @@ select '${SESSION_CONFIRMED} ${nonce}';
 export interface ResolvedPgTarget {
   host: readonly string[];
   port: readonly number[];
+  path?: unknown;
   database: string;
   user: string;
   pass?: unknown;
@@ -271,6 +275,7 @@ const conninfoValue = (value: string): string => `'${value.replace(/[\\']/g, (c)
 const optionsWord = (value: string): string => value.replace(/[\\\s]/g, (c) => `\\${c}`);
 // A PostgreSQL setting name, as the server accepts one in `-c` (custom settings carry a dot).
 const SETTING_NAME = /^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*)*$/;
+const SOCKET_SUFFIX = /\/\.s\.PGSQL\.(\d+)$/;
 
 // libpq's own keyword list decides what is a connection keyword: splitPgPassword accepts exactly those.
 function isLibpqKeyword(name: string): boolean {
@@ -303,8 +308,21 @@ export function splinterConnection(target: ResolvedPgTarget): string {
   const user = typeof sent.user === "string" ? sent.user : "";
   const database = typeof sent.database === "string" ? sent.database : "";
   if (user === "" || database === "") refuse("the scan's database driver resolved no role or no database name");
-  const hosts = [...target.host];
-  const ports = target.port.map(String);
+  let hosts: string[];
+  let ports: string[];
+  if (typeof target.path === "string" && target.path !== "") {
+    const socket = SOCKET_SUFFIX.exec(target.path);
+    const directory = socket ? target.path.slice(0, socket.index) : "";
+    if (!socket || !directory.startsWith("/") || directory.includes(",")) refuse("the scan's database driver connects to a Unix socket path that does not name one socket directory");
+    hosts = [directory];
+    ports = [socket[1]!];
+  } else {
+    // Node's net.connect reads an empty host as localhost.
+    hosts = target.host.map((host) => (host === "" ? "localhost" : host));
+    // libpq would read either as a socket, where the driver connects over TCP.
+    if (hosts.some((host) => host.startsWith("/") || host.startsWith("@"))) refuse("a host in the connection string names a Unix socket the scan's database driver does not connect to");
+    ports = target.port.map(String);
+  }
   // postgres.js (src/connection.js secure()) uses no TLS when ssl is false, falls back to plain TCP only for
   // `prefer`, skips certificate checks for require/allow/prefer, and verifies the certificate and host name
   // for anything else truthy. The child asks for at least that much: `prefer` where postgres.js used none,
@@ -345,10 +363,15 @@ function confirmedBeforeLints(out: string, confirmation: string): boolean {
 // so psql could sign in to another server and present the client's password there during authentication,
 // before the session check runs (MEASURED by !326's security review, 326-S1-1: a listener on [::1]
 // requesting cleartext auth received the password under PGHOSTADDR=::1). Every libpq variable starts
-// with PG, so every PG-prefixed variable is dropped, including any a later libpq adds; the only one set is
-// PGPASSWORD, from the connection string. PSQLRC goes too (GitLab #1991).
+// with PG, so every PG-prefixed variable is dropped, including any a later libpq adds. Two are set:
+// PGPASSWORD, from the connection string, and PGPASSFILE, at a path under /dev/null, which no account can
+// create, so libpq finds no password file: postgres.js never reads ~/.pgpass, so a session that signed in
+// without a password needs none, and the child does not hand a stored password to any server (340-S1-1).
+// MEASURED 2026-11-25 (psql 18.4): PGPASSFILE=/dev/null itself prints "password file is not a plain file"
+// on every run; a path under it is skipped silently. PSQLRC goes too (GitLab #1991).
+const NO_PASSFILE = "/dev/null/harvey-no-pgpass";
 function psqlChildEnv(env: NodeJS.ProcessEnv, password: string | undefined): NodeJS.ProcessEnv {
-  const child = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("PG") && name !== "PSQLRC"));
+  const child: NodeJS.ProcessEnv = { ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("PG") && name !== "PSQLRC")), PGPASSFILE: NO_PASSFILE };
   return password !== undefined ? { ...child, PGPASSWORD: password } : child;
 }
 
