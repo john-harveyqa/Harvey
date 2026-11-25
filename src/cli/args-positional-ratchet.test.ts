@@ -37,7 +37,7 @@ const EXTRA_ARGS: Record<string, string[]> = { "scan.ts": ["--mechanical"] };
 // Flags a CLI probes with argv.includes() that take a VALUE, so they are not booleans.
 const VALUED_FLAGS: Record<string, string[]> = {
   "quick-scan.ts": ["--semgrep-registry-dir", "--semgrep-registry-identity"],
-  "dynamic-validate.ts": ["--retain-probe-outputs"],
+  "dynamic-validate.ts": ["--retain-probe-outputs", "--request-timeout-ms"],
 };
 
 const sourceOf = (name: string): string => readFileSync(join(CLI_DIR, name), "utf8");
