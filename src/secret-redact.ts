@@ -1236,9 +1236,10 @@ function createKeyBlockTracker(): { feed(piece: string): void; lineEnd(): number
 // line, so the window hides it to its END as the whole text would; one holding another BEGIN runs to the end, so all of it
 // is hidden. With no such point in the window (one long line, or every run behind a label), the tail is hidden whole.
 //
-// What the window cannot carry is hiding by value from text before it: a value the redactor hid where it was labelled
-// (a body run of a key block, the credential after `authorization: Bearer =`) and that appears again inside the window
-// unlabelled is hidden in the whole text and shown here, as it was when the tail was cut before redaction.
+// The window does not carry hiding by value from text before it: a value the redactor hid where it was labelled (a body
+// run of a key block, the credential after `authorization: Bearer =`) and that appears again inside the window
+// unlabelled is hidden in the whole text and shown here, as it was when the tail was cut before redaction (GitLab #2237
+// asks the operator whether to pay for a pre-pass).
 const TAIL_WINDOW = 1_048_576;
 const TAIL_LOOKBACK = 4_096;
 export function redactSecretsTail(text: string, lines: number, configuredSecrets: readonly string[] = []): string {
