@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -482,21 +482,30 @@ function sqlTemplateResults(output: SemgrepOutput): SemgrepResult[] {
   return (output.results ?? []).filter((result) => result.check_id.endsWith("harvey-sql-injection-template"));
 }
 
+// The 22 lineage rows, the App Router fixture, and (GitLab #1640, !195) the Hono query-string read in
+// framework-handlers/hono-sql.ts. !195 moved the artifact test below to 24 but not these live controls,
+// which no merge-request pipeline runs; GitLab #2154 found the drift.
+const SQL_TEMPLATE_LIVE_LOCATIONS = [
+  "app/api/ar-src-sql/route.ts:8",
+  "framework-handlers/hono-sql.ts:11",
+  ...SQL_TEMPLATE_DUPLICATE_LINEAGE.rows.map(([location]) => location),
+].sort();
+
 function assertSqlTemplateMessages(output: SemgrepOutput, raw: string, label: string): void {
   const results = sqlTemplateResults(output);
   const locations = results.map(sqlTemplateLocation).sort();
-  const expectedLocations = [
-    "app/api/ar-src-sql/route.ts:8",
-    ...SQL_TEMPLATE_DUPLICATE_LINEAGE.rows.map(([location]) => location),
-  ].sort();
+  const expected = SQL_TEMPLATE_LIVE_LOCATIONS.length;
+  // Substitutions are checked before the count: a restored capture also gives the multihop fixture a
+  // second, substituted identity beside its literal one (the stale-duplicate shape #1954 removed), and
+  // that is the failure the control names.
   const substitutions = results.filter((result) => result.extra?.message !== `${SQL_TEMPLATE_MESSAGE}\n`);
-  if (results.length !== 23 || new Set(locations).size !== 23 || JSON.stringify(locations) !== JSON.stringify(expectedLocations)) {
-    throw new Error(`${label}: expected exactly 23 SQL-template findings at 23 frozen locations; received ${results.length}/${new Set(locations).size}`);
-  }
   if (substitutions.length > 0) {
     throw new Error(`${label}: ${substitutions.length} SQL-template message substitutions`);
   }
-  expect(raw.match(/\$1 placeholders/g)).toHaveLength(23);
+  if (results.length !== expected || new Set(locations).size !== expected || JSON.stringify(locations) !== JSON.stringify(SQL_TEMPLATE_LIVE_LOCATIONS)) {
+    throw new Error(`${label}: expected exactly ${expected} SQL-template findings at ${expected} frozen locations; received ${results.length}/${new Set(locations).size}`);
+  }
+  expect(raw.match(/\$1 placeholders/g)).toHaveLength(expected);
   expect(raw).not.toContain("imp placeholders");
   expect(raw).not.toContain("// placeholders");
 
@@ -534,12 +543,7 @@ describe("Semgrep 1.173 SQL-template message identity (#1954)", () => {
     const assertArtifact = (rows: Array<Record<string, unknown>>, label: string): void => {
       const sqlRows = rows.filter((row) => row.taxonomy === SQL_TEMPLATE_TAXONOMY);
       expect(sqlRows, label).toHaveLength(24);
-      expect(new Set(sqlRows.map((row) => row.location)), label).toEqual(new Set([
-        "app/api/ar-src-sql/route.ts:8",
-        // GitLab #1640: the Hono query-string read reaching db.query() in the planted fixture.
-        "framework-handlers/hono-sql.ts:11",
-        ...SQL_TEMPLATE_DUPLICATE_LINEAGE.rows.map(([location]) => location),
-      ]));
+      expect(new Set(sqlRows.map((row) => row.location)), label).toEqual(new Set(SQL_TEMPLATE_LIVE_LOCATIONS));
       for (const row of sqlRows) {
         expect(JSON.stringify(row), label).toContain(SQL_TEMPLATE_LITERAL);
         expect(JSON.stringify(row), label).not.toContain("imp placeholders");
@@ -582,8 +586,24 @@ describe("Semgrep 1.173 SQL-template message identity (#1954)", () => {
       const { raw, output } = runSemgrep173(join(SEMGREP_RULE_ROOT, "base.yml"));
       const deleted = { ...output, results: (output.results ?? []).filter((result) => result !== sqlTemplateResults(output)[0]) };
       expect(() => assertSqlTemplateMessages(deleted, raw, "physical survivor deletion"))
-        .toThrow("physical survivor deletion: expected exactly 23 SQL-template findings at 23 frozen locations; received 22/22");
+        .toThrow("physical survivor deletion: expected exactly 24 SQL-template findings at 24 frozen locations; received 23/23");
     });
+  });
+
+  // GitLab #2154: the live controls run in no merge-request pipeline, so `pnpm semgrep-live-controls` is
+  // the one command that runs every one of them; a live-gated file it does not list is never run by it.
+  it("lists every live-gated Semgrep test file in pnpm semgrep-live-controls", () => {
+    const script = (JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { scripts: Record<string, string> })
+      .scripts["semgrep-live-controls"] ?? "";
+    expect(script.startsWith("HARVEY_SEMGREP_LIVE_TESTS=1 vitest run ")).toBe(true);
+    const listed = script.split(" ").filter((word) => word.endsWith(".test.ts")).sort();
+    const gated = (readdirSync(join(REPO_ROOT, "src"), { recursive: true, encoding: "utf8" }))
+      .filter((file) => file.endsWith(".test.ts"))
+      .map((file) => `src/${file.replaceAll("\\", "/")}`)
+      .filter((file) => readFileSync(join(REPO_ROOT, file), "utf8").includes("process.env.HARVEY_SEMGREP_LIVE_TESTS"))
+      .sort();
+    expect(gated.length).toBeGreaterThan(0);
+    expect(listed).toEqual(gated);
   });
 });
 
