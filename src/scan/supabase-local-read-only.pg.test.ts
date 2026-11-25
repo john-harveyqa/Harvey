@@ -12,7 +12,10 @@
 //   HARVEY_LOCAL_SCAN_PG_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres pnpm test:pg-controls
 // and psql on PATH. Without the variable the block is skipped; the pg-controls lane runs it only when
 // it is set. Everything it could create is named per process and dropped afterwards.
-import { execFileSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type postgresType from "postgres";
 import { buildHtml } from "../../report-template/render.mjs";
@@ -21,7 +24,7 @@ import type { Finding, FindingsDocument, ReportMeta } from "../findings.js";
 import { renderFidelityBreaches } from "../render-fidelity.js";
 import { splitPgPassword } from "../secret-argv.js";
 import { readOnlyLocalConnection, runSupabaseScan } from "./supabase.js";
-import { runSplinter, SERVER_STARTED_SQL } from "./supabase-splinter.js";
+import { psqlPreflightWarning, runSplinter, SERVER_STARTED_SQL } from "./supabase-splinter.js";
 
 const RENDER_META: ReportMeta = {
   client: "Acme", subtitle: "Supabase pass", date: "2026-11-23", commit: "abc1234", auditor: "Harvey",
@@ -166,9 +169,12 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
 
     // postgres.js reads the string as a WHATWG URL, whose authority ends at the `#`: the scan's own session
     // signs in to the stack as PGUSER, read-only through its own `default_transaction_read_only=on`
-    // parameter. libpq reads everything before the `@` as userinfo, so psql signs in as a role named after
-    // the host. The child still carries the read-only option; what differs is who it is.
-    it("a string the two clients resolve differently: the child refuses, and the reason reaches the rendered report", async () => {
+    // parameter. libpq reads everything before the `@` as userinfo, so psql handed this text signs in as a
+    // role named after the host, presenting `<port>?default_transaction_read_only=on#` as its password.
+    // GitLab #2207: the scan hands the child the driver's reading instead, so the child signs in as the scan's
+    // role and the pass completes (the session check refuses any other role). Handed the caller's text
+    // directly, the child still refuses (GitLab #1997).
+    it("a string the two clients resolve differently: the scan's child signs in where the scan did and the pass completes; the caller's text is still refused", async () => {
       const target = stack();
       const childRole = target.hostname;
       const childPassword = `${target.port}?default_transaction_read_only=on#`;
@@ -177,12 +183,13 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
         vi.stubEnv("PGUSER", decodeURIComponent(target.username));
         vi.stubEnv("PGPASSWORD", decodeURIComponent(target.password));
         const divergent = `postgresql://${target.host}?default_transaction_read_only=on#@${target.host}${target.pathname}`;
-        const { evidence, html, advisorRows } = renderedEvidence(await runSupabaseScan({ local: true, connectionString: divergent }));
-        const reason = `it signed in as ${childRole}, not ${decodeURIComponent(target.username)}`;
-        expect(evidence).toContain(reason);
-        expect(html).toContain(esc(reason));
-        expect(html).toContain(esc("Cause class: the Advisor pass refused to run"));
-        expect(advisorRows).toBe(0);
+        const { evidence, advisorRows } = renderedEvidence(await runSupabaseScan({ local: true, connectionString: divergent }));
+        expect(evidence).toBe("");
+        expect(advisorRows).toBeGreaterThan(0);
+        const [verified] = (await admin.unsafe(`select ${SERVER_STARTED_SQL} as "serverStarted", current_database() as "database", current_user as "role"`)) as unknown as { serverStarted: string; database: string; role: string }[];
+        const refused = runSplinter(readOnlyLocalConnection(divergent), verified!);
+        expect(refused.failureCause).toBe("session-unconfirmed");
+        expect(refused.failure).toContain(`it signed in as ${childRole}, not ${verified!.role}`);
       } finally {
         await admin.unsafe(`drop role if exists "${childRole}"`);
       }
@@ -390,5 +397,103 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
         await expect(runSupabaseScan({ local: true, connectionString: connection, splinterImpl: noLints })).rejects.toThrow("did not confirm a read-only session");
       });
     });
+  });
+});
+
+// GitLab #2207 — a listener that speaks just enough of the PostgreSQL protocol to ask for a cleartext password,
+// as a server PGHOSTADDR or PGSERVICE points libpq at could, and prints any password it receives. It runs in its
+// own process: runSplinter's execFileSync blocks this one until psql exits. Needs only psql on PATH, no database.
+const FAKE_LISTENER = `
+const net = require("node:net");
+const server = net.createServer((socket) => {
+  let buf = Buffer.alloc(0), started = false;
+  socket.on("error", () => {});
+  socket.on("data", (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    for (;;) {
+      if (!started) {
+        if (buf.length < 8) return;
+        const len = buf.readInt32BE(0);
+        if (buf.length < len) return;
+        const code = buf.readInt32BE(4);
+        buf = buf.subarray(len);
+        if (code === 80877103 || code === 80877104) { socket.write("N"); continue; }
+        started = true;
+        const auth = Buffer.alloc(9);
+        auth.write("R", 0); auth.writeInt32BE(8, 1); auth.writeInt32BE(3, 5);
+        socket.write(auth);
+        continue;
+      }
+      if (buf.length < 5) return;
+      const len = buf.readInt32BE(1);
+      if (buf.length < 1 + len) return;
+      if (buf[0] === 0x70) process.stdout.write("RECEIVED-PASSWORD " + buf.subarray(5, 1 + len).toString("utf8").replace(/\\0$/, "") + "\\n");
+      socket.destroy();
+      return;
+    }
+  });
+});
+server.listen(0, "127.0.0.1", () => process.stdout.write("LISTENING " + server.address().port + "\\n"));
+`;
+
+describe.runIf(psqlPreflightWarning() === undefined)("the Splinter child presents no password to a server PGHOSTADDR or PGSERVICE redirects it to (GitLab #2207)", () => {
+  const PASSWORD = "dummy-pg-2207-client-password";
+  let listener: ChildProcess | undefined;
+  let heard = "";
+  let port = 0;
+  let scratch = "";
+
+  // Created in beforeAll, not at collection: vitest collects a skipped runIf suite but runs none of its hooks.
+  beforeAll(async () => {
+    scratch = mkdtempSync(join(tmpdir(), "harvey-2207-"));
+    const child = spawn(process.execPath, ["-e", FAKE_LISTENER], { stdio: ["ignore", "pipe", "inherit"] });
+    listener = child;
+    child.stdout!.on("data", (chunk) => { heard += String(chunk); });
+    port = await new Promise<number>((resolve, reject) => {
+      child.once("exit", (code) => reject(new Error(`the fake listener exited with ${code}`)));
+      const poll = setInterval(() => {
+        const listening = /LISTENING (\d+)/.exec(heard);
+        if (listening) { clearInterval(poll); resolve(Number(listening[1])); }
+      }, 10);
+    });
+  });
+  afterAll(() => {
+    listener?.kill();
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  // Lets the listener's output for the last connection arrive, then returns and clears what it heard.
+  const passwordsHeard = async (): Promise<string[]> => {
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const passwords = heard.split("\n").filter((line) => line.startsWith("RECEIVED-PASSWORD ")).map((line) => line.slice("RECEIVED-PASSWORD ".length));
+    heard = "";
+    return passwords;
+  };
+
+  it.each([
+    // The string names [::1], where nothing listens; libpq dials PGHOSTADDR instead, on the string's port.
+    ["PGHOSTADDR", (): { env: Record<string, string>; connection: string } => ({ env: { PGHOSTADDR: "127.0.0.1" }, connection: `postgresql://scanner:${PASSWORD}@[::1]:${port}/postgres` })],
+    // The string names no host or port; the service file supplies the listener's.
+    ["PGSERVICE", (): { env: Record<string, string>; connection: string } => {
+      const file = join(scratch, "pg_service.conf");
+      writeFileSync(file, `[harvey_2207]\nhost=127.0.0.1\nport=${port}\n`);
+      return { env: { PGSERVICEFILE: file, PGSERVICE: "harvey_2207" }, connection: `postgresql://scanner:${PASSWORD}@/postgres` };
+    }],
+  ] as const)("%s set: plain psql presents the password to the listener, the Splinter child presents nothing", async (_label, setup) => {
+    const { env, connection } = setup();
+    await passwordsHeard();
+    // The probe can see the hole: psql with the operator's environment, as the child had before, sends the password.
+    const { conninfo } = splitPgPassword(connection);
+    try {
+      execFileSync("psql", [conninfo, "-X", "-c", "select 1"], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env, PGPASSWORD: PASSWORD } });
+    } catch { /* the listener hangs up after the password */ }
+    expect(await passwordsHeard()).toEqual([PASSWORD]);
+
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    const result = runSplinter(connection, { serverStarted: "1999-01-01T00:00:00.000000", database: "postgres", role: "scanner" });
+    expect(await passwordsHeard()).toEqual([]);
+    expect(result.lints).toEqual([]);
+    expect(result.failure).toBeDefined();
   });
 });

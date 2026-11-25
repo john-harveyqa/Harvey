@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SecretInArgvError } from "../secret-argv.js";
+import { SecretInArgvError, splitPgPassword } from "../secret-argv.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
-import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
+import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
 
@@ -295,6 +295,78 @@ describe("runSplinter argv (#1297)", () => {
     expect(argv.indexOf("-1")).toBeLessThan(argv.indexOf("-f"));
     // A top-level statement ends in `;`; the DO body's own plpgsql `begin` and `end` lines do not.
     expect(opts.input).not.toMatch(/^\s*(begin|commit|rollback|end|start\s+transaction|abort)(\s+(transaction|work))?\s*;/im);
+  });
+
+  // GitLab #2207: libpq reads connection defaults from PG* variables the scan's driver ignores, and some
+  // redirect the session (PGHOSTADDR, PGSERVICE). Every variable libpq 18 documents, plus one it does not
+  // yet, is set; the child gets none of them but the PGPASSWORD runSplinter hands it.
+  const LIBPQ_ENV = [
+    "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGPASSFILE", "PGREQUIREAUTH", "PGCHANNELBINDING",
+    "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGAPPNAME", "PGSSLMODE", "PGREQUIRESSL", "PGSSLNEGOTIATION", "PGSSLCOMPRESSION",
+    "PGSSLCERT", "PGSSLKEY", "PGSSLCERTMODE", "PGSSLROOTCERT", "PGSSLCRL", "PGSSLCRLDIR", "PGSSLSNI", "PGREQUIREPEER",
+    "PGSSLMINPROTOCOLVERSION", "PGSSLMAXPROTOCOLVERSION", "PGMINPROTOCOLVERSION", "PGMAXPROTOCOLVERSION", "PGGSSENCMODE",
+    "PGKRBSRVNAME", "PGGSSLIB", "PGGSSDELEGATION", "PGCONNECT_TIMEOUT", "PGCLIENTENCODING", "PGTARGETSESSIONATTRS",
+    "PGLOADBALANCEHOSTS", "PGDATESTYLE", "PGTZ", "PGGEQO", "PGSYSCONFDIR", "PGLOCALEDIR", "PGHARVEY_NOT_YET_DOCUMENTED",
+  ];
+  it.each([
+    ["with a password in the string", "postgresql://scanner:dummy-pg-2207@db/postgres", "dummy-pg-2207"],
+    ["without one", "postgresql://scanner@db/postgres", undefined],
+  ])("hands the child no PG* variable but the PGPASSWORD it is given, %s", (_label, input, password) => {
+    for (const name of LIBPQ_ENV) vi.stubEnv(name, `inherited-${name}`);
+    vi.stubEnv("PSQLRC", "/operator/home/.psqlrc");
+    vi.stubEnv("HARVEY_UNRELATED_2207", "kept");
+    vi.mocked(execFileSync).mockClear().mockReturnValue("");
+    runSplinter(input, SESSION);
+    const [, , opts] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
+    expect(Object.keys(opts.env).filter((name) => name.startsWith("PG"))).toEqual(password === undefined ? [] : ["PGPASSWORD"]);
+    expect(opts.env.PGPASSWORD).toBe(password);
+    expect(opts.env).not.toHaveProperty("PSQLRC");
+    expect(opts.env.HARVEY_UNRELATED_2207).toBe("kept");
+    for (const name of LIBPQ_ENV) expect(process.env[name]).toBe(`inherited-${name}`);
+  });
+});
+
+// GitLab #2207: the Splinter child signs in with a keyword string rebuilt from what the scan's own driver
+// resolved, not with the caller's string, which libpq can read differently.
+describe("splinterConnection", () => {
+  const base = { host: ["127.0.0.1"], port: [54322], database: "postgres", user: "scanner", ssl: false, connection: { application_name: "postgres.js", options: "-c default_transaction_read_only=on" } };
+
+  it("quotes every value, so a quote, backslash or space in one starts no other keyword, and libpq's parse gives the password back", () => {
+    const conninfo = splinterConnection({ ...base, host: ["db host"], database: "a'b", user: "u\\v", pass: "p w'x host=evil" });
+    expect(conninfo).toBe("host='db host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on' password='p w\\'x host=evil'");
+    expect(splitPgPassword(conninfo)).toEqual({
+      conninfo: "host='db host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on'",
+      password: "p w'x host=evil",
+      extractedPasswords: ["p w'x host=evil"],
+    });
+  });
+
+  it("leaves the password out when the driver signed in without one", () => {
+    expect(splinterConnection({ ...base, pass: "" })).not.toContain("password=");
+  });
+
+  it.each([
+    [false, "prefer"],
+    ["prefer", "prefer"],
+    ["require", "require"],
+    ["allow", "require"],
+    ["verify-full", "verify-full"],
+    ["verify-ca", "verify-full"],
+    [true, "verify-full"],
+  ] as const)("asks for at least the TLS the driver used: ssl %s is sslmode %s", (ssl, sslmode) => {
+    expect(splinterConnection({ ...base, ssl })).toContain(` sslmode='${sslmode}' `);
+  });
+
+  it("appends every other startup setting the driver sends to options, after the read-only option, and leaves application_name to psql", () => {
+    const conninfo = splinterConnection({ ...base, connection: { application_name: "harvey", options: "-c default_transaction_read_only=on", statement_timeout: "5000", search_path: "a b\\c" } });
+    expect(conninfo).toContain("options='-c default_transaction_read_only=on -c statement_timeout=5000 -c search_path=a\\\\ b\\\\\\\\c'");
+    expect(conninfo).not.toContain("application_name");
+  });
+
+  it("carries every host and port the driver would try, and its target_session_attrs", () => {
+    expect(splinterConnection({ ...base, host: ["db1", "db2"], port: [5432, 5433], target_session_attrs: "read-only" })).toBe(
+      "host='db1,db2' port='5432,5433' dbname='postgres' user='scanner' sslmode='prefer' options='-c default_transaction_read_only=on' target_session_attrs='read-only'",
+    );
   });
 });
 

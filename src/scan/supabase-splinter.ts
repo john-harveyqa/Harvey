@@ -242,6 +242,52 @@ $harvey_guard$;
 select '${SESSION_CONFIRMED} ${nonce}';
 `;
 
+// GitLab #2207 — what the scan's own postgres.js client resolved and signed in with (its `options`). The
+// psql child is handed a libpq keyword string rebuilt from these, not the caller's string: libpq and
+// postgres.js read some strings differently (a `#` before the userinfo's `@` is a fragment to postgres.js
+// and userinfo to libpq), so handing psql the same string could sign it in somewhere else and present
+// the client's password there before the session check runs. Every value is single-quoted, so no
+// character in it can start another keyword.
+export interface ResolvedPgTarget {
+  host: readonly string[];
+  port: readonly number[];
+  database: string;
+  user: string;
+  pass?: unknown;
+  ssl?: unknown;
+  connection?: Readonly<Record<string, unknown>>;
+  target_session_attrs?: unknown;
+}
+
+const conninfoValue = (value: string): string => `'${value.replace(/[\\']/g, (c) => `\\${c}`)}'`;
+// The server splits an `options` value on unescaped whitespace and reads a backslash as an escape.
+const optionsWord = (value: string): string => value.replace(/[\\\s]/g, (c) => `\\${c}`);
+
+export function splinterConnection(target: ResolvedPgTarget): string {
+  // postgres.js (src/connection.js secure()) uses no TLS when ssl is false, falls back to plain TCP only for
+  // `prefer`, skips certificate checks for require/allow/prefer, and verifies the certificate and host name
+  // for anything else truthy. The child asks for at least that much: `prefer` where postgres.js used none,
+  // libpq's own default and what the child used before it was handed a rebuilt string.
+  const sslmode = target.ssl === false || target.ssl === "prefer" ? "prefer" : target.ssl === "require" || target.ssl === "allow" ? "require" : "verify-full";
+  // postgres.js sends every other query parameter as its own startup setting, which the server applies
+  // after `options`; appended to `options` in the same order they keep that precedence. application_name
+  // is left to psql's own, as before.
+  const parameters = Object.entries(target.connection ?? {}).filter(([name, value]) => name !== "options" && name !== "application_name" && value !== undefined && value !== null);
+  const options = [String(target.connection?.options ?? ""), ...parameters.map(([name, value]) => `-c ${optionsWord(`${name}=${String(value)}`)}`)].filter((word) => word !== "").join(" ");
+  const pairs: [string, string][] = [
+    ["host", target.host.join(",")],
+    ["port", target.port.join(",")],
+    ["dbname", target.database],
+    ["user", target.user],
+    ["sslmode", sslmode],
+  ];
+  if (options !== "") pairs.push(["options", options]);
+  if (typeof target.target_session_attrs === "string" && target.target_session_attrs !== "") pairs.push(["target_session_attrs", target.target_session_attrs]);
+  // runSplinter moves the password to PGPASSWORD and refuses an argv that still carries it.
+  if (typeof target.pass === "string" && target.pass !== "") pairs.push(["password", target.pass]);
+  return pairs.map(([name, value]) => `${name}=${conninfoValue(value)}`).join(" ");
+}
+
 // True when `out` carries the check's confirmation line for this run before any line the parser reads as
 // a lint row, counted or not.
 function confirmedBeforeLints(out: string, confirmation: string): boolean {
@@ -251,6 +297,20 @@ function confirmedBeforeLints(out: string, confirmation: string): boolean {
     if (rows.length > 0 || unparsedRows > 0) return false;
   }
   return false;
+}
+
+// GitLab #2207 — libpq reads its connection defaults from the environment, and some of them send the
+// session elsewhere or reshape it: PGHOSTADDR, PGHOST and PGPORT pick the server; PGSERVICE, PGSERVICEFILE
+// and PGSYSCONFDIR name a service file that can; PGDATABASE, PGUSER and PGOPTIONS change who signs in to
+// what; PGPASSFILE names where a password comes from. The scan's postgres.js session ignores most of them,
+// so psql could sign in to another server and present the client's password there during authentication,
+// before the session check runs (MEASURED by !326's security review, 326-S1-1: a listener on [::1]
+// requesting cleartext auth received the password under PGHOSTADDR=::1). Every libpq variable starts
+// with PG, so every PG-prefixed variable is dropped, including any a later libpq adds; the only one set is
+// PGPASSWORD, from the connection string. PSQLRC goes too (GitLab #1991).
+function psqlChildEnv(env: NodeJS.ProcessEnv, password: string | undefined): NodeJS.ProcessEnv {
+  const child = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("PG") && name !== "PSQLRC"));
+  return password !== undefined ? { ...child, PGPASSWORD: password } : child;
 }
 
 export function runSplinter(connectionString: string, session: SplinterSession): AdvisorsResponse {
@@ -267,13 +327,11 @@ export function runSplinter(connectionString: string, session: SplinterSession):
   // GitLab #2208: -1 runs both files as one transaction, read-only from its BEGIN.
   const argv = [conninfo, "-X", "-1", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
   assertNoSecretInArgv("runSplinter", argv, extractedPasswords);
-  const env = { ...process.env };
-  delete env.PSQLRC;
   try {
     const out = execFileSync("psql", argv, {
       encoding: "utf8",
       input: sessionGuardSql(nonce),
-      env: password !== undefined ? { ...env, PGPASSWORD: password } : env,
+      env: psqlChildEnv(process.env, password),
       maxBuffer: 1024 * 1024 * 64,
     });
     if (!confirmedBeforeLints(out, `${SESSION_CONFIRMED} ${nonce}`)) {
