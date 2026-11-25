@@ -59,10 +59,40 @@ const APP_ROUTER_FILE = /^(?:page|route|layout|template|default|loading|error|gl
 const ROUTES_CONVENTION_FILE = /^(?:\+|route\.[cm]?[jt]sx?$)/;
 const NITRO_SERVED = /^(?:api|routes|middleware|plugins)\//;
 const STARTS_A_SERVER = /\bcreateServer\s*\(|\.listen\s*\(/;
+// GitLab !339 339-S1-1: every pattern here runs on scanned-target text, so each is linear: a run of
+// whitespace is matched only right after a literal, never by a `^\s*` under the m flag (which restarts at
+// every line of a blank-line run), and the `export { ... }` list is found by exportsOnRequest below.
 // Pages builds its route table from the onRequest* handlers a file exports; a file under functions/ that
 // exports none is a helper, bundled only when a handler imports it.
-const PAGES_HANDLER = /\bexport\s+(?:async\s+)?function\s+onRequest\w*|\bexport\s+(?:const|let|var)\s+onRequest\w*|\bexport\s*\{[^}]*\bonRequest\w*/;
-const PAGES_OUTPUT_DIR = /^\s*pages_build_output_dir\s*=|"pages_build_output_dir"\s*:/m;
+const PAGES_HANDLER_DECLARATION = /\bexport[ \t]+(?:async[ \t]+)?function[ \t]+onRequest|\bexport[ \t]+(?:const|let|var)[ \t]+onRequest/;
+const PAGES_OUTPUT_DIR = /^[ \t]*pages_build_output_dir[ \t]*=|"pages_build_output_dir"[ \t]*:/m;
+/** Largest source text, in characters, read for a Pages handler export or a server start. */
+export const SOURCE_SCAN_MAX_CHARS = 512 * 1024;
+
+const WORD = /\w/;
+// `export { handler as onRequest }` or `export { onRequestGet }`: an onRequest word between an `export {`
+// and its closing brace. Each search resumes past the previous one, so the whole text is scanned once.
+function exportsOnRequest(text: string): boolean {
+  if (PAGES_HANDLER_DECLARATION.test(text)) return true;
+  const open = /\bexport[ \t\r\n]*\{/g;
+  let close = -1;
+  let word = -1;
+  for (let m = open.exec(text); m !== null; m = open.exec(text)) {
+    const from = m.index + m[0].length;
+    if (close < from) {
+      close = text.indexOf("}", from);
+      if (close < 0) close = text.length;
+    }
+    while (word < from || (word !== Number.POSITIVE_INFINITY && WORD.test(text[word - 1] ?? ""))) {
+      word = text.indexOf("onRequest", Math.max(from, word + 1));
+      if (word < 0) word = Number.POSITIVE_INFINITY;
+    }
+    if (word < close) return true;
+    if (close === text.length) return false;
+    open.lastIndex = close;
+  }
+  return false;
+}
 const WRANGLER_FILES = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"] as const;
 const SERVER_PACKAGES = ["express", "koa", "fastify", "hono", "@hapi/hapi", "restify", "polka"] as const;
 const REMIX_PACKAGES = ["@remix-run/dev", "@remix-run/react", "@remix-run/node", "@react-router/dev", "@react-router/fs-routes", "remix-flat-routes"] as const;
@@ -89,10 +119,14 @@ function jsonObject(text: string): Record<string, unknown> | undefined {
   }
 }
 
-/** Build the evidence for one scan. Nothing is read until a path in one of the shapes asks, and nothing twice. */
-export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFramework {
+/**
+ * Build the evidence for one scan. Nothing is read until a path in one of the shapes asks, nothing twice, and
+ * each site's evidence is decided once. `observe` is called each time a site's evidence is decided.
+ */
+export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: (site: RouteTreeSite) => void): RouteTreeFramework {
   const reads = new Map<string, { text: string } | { problem: string } | undefined>();
   const manifests = new Map<string, Manifest | { problem: string } | undefined>();
+  const evidenceBySite = new Map<string, Evidence>();
   const reachable = new Map<string, Map<string, string>>();
   const answers = new Map<string, RouteTreeAnswer | undefined>();
 
@@ -166,7 +200,19 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
     decide("next", owner, [config(owner, configNames("next.config")), dependency(owner, ["next"], runtime)],
       `no next.config file and no next ${runtime ? "runtime dependency (dependencies or optionalDependencies)" : "dependency"} in ${where(owner)}`);
 
+  // GitLab !339 339-S1-1: each site's evidence is decided once per scan, however many credentials sit in it.
   const evidence = (site: RouteTreeSite): Evidence => {
+    const key = `${site.shape}\0${site.owner}\0${site.tree}\0${site.router ?? ""}\0${site.srcPages === true}`;
+    let found = evidenceBySite.get(key);
+    if (found === undefined) {
+      observe?.(site);
+      found = decideSite(site);
+      evidenceBySite.set(key, found);
+    }
+    return found;
+  };
+
+  const decideSite = (site: RouteTreeSite): Evidence => {
     const { owner } = site;
     switch (site.shape) {
       case "vercel-api": {
@@ -224,15 +270,20 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
     }
   };
 
+  // Source text a pattern reads, or undefined above SOURCE_SCAN_MAX_CHARS (GitLab !339 339-S1-1): an oversized
+  // file is neither a Pages handler nor a server entry, the conservative answer.
   let texts: ReadonlyMap<string, string> | undefined;
-  const textOf = (path: string): string => (texts ??= new Map(source.envSourceFiles.map((file) => [file.path, file.text]))).get(path) ?? "";
+  const textOf = (path: string): string | undefined => {
+    const text = (texts ??= new Map(source.envSourceFiles.map((file) => [file.path, file.text]))).get(path);
+    return text !== undefined && text.length <= SOURCE_SCAN_MAX_CHARS ? text : undefined;
+  };
 
   // Is this file served by its path once the framework is established?
   const servedByPath = (site: RouteTreeSite, framework: Framework, path: string): boolean => {
     const inside = path.slice(site.tree.length);
     switch (site.shape) {
       case "vercel-api": return VERCEL_FUNCTION.test(path) && !inside.split("/").some((part) => part.startsWith("_") || part.startsWith("."));
-      case "pages-functions": return PAGES_FUNCTION.test(path) && PAGES_HANDLER.test(textOf(path));
+      case "pages-functions": return PAGES_FUNCTION.test(path) && exportsOnRequest(textOf(path) ?? "");
       case "routes": return ROUTES_CONVENTION_FILE.test(fileName(path));
       case "server": return framework === "nuxt" && NITRO_SERVED.test(inside) && SOURCE.test(path);
       case "app-router": return APP_ROUTER_FILE.test(fileName(path));
@@ -252,7 +303,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
     // 339-R1-1). A file the framework serves by its path is a root wherever it sits in the tree
     // (`functions/test/hook.ts` is served at /test/hook), unless it is test-named.
     const isRoot = framework === "node-server"
-      ? (file: SourceInput): boolean => file.path.startsWith(scope) && !isNonShippingPath(file.path) && STARTS_A_SERVER.test(file.text)
+      ? (file: SourceInput): boolean => file.path.startsWith(scope) && !isNonShippingPath(file.path) && STARTS_A_SERVER.test(textOf(file.path) ?? "")
       : (file: SourceInput): boolean => file.path.startsWith(site.tree) && !isTestPath(fileName(file.path)) && servedByPath(site, framework, file.path);
     for (const file of source.envSourceFiles) {
       if (!isRoot(file)) continue;
@@ -260,7 +311,8 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
       queue.push(file.path);
     }
     const graph = queue.length > 0 ? source.importGraph : undefined;
-    for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (let at = 0; at < queue.length; at += 1) {
+      const next = queue[at]!;
       for (const imported of graph?.get(next) ?? []) {
         if (map.has(imported)) continue;
         map.set(imported, map.get(next)!);

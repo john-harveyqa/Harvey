@@ -1,9 +1,10 @@
+import { performance } from "node:perf_hooks";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MechanicalScanContext } from "./mechanical-context.js";
-import { CONFIG_READ_MAX_BYTES, routeTreeFramework, type RouteTreeEvidenceSource } from "./route-tree-evidence.js";
+import { CONFIG_READ_MAX_BYTES, SOURCE_SCAN_MAX_CHARS, routeTreeFramework, type RouteTreeEvidenceSource } from "./route-tree-evidence.js";
 import { downgradesAsNonShipping, frameworkNotEstablished, routeTreeSites, shippingDespitePath } from "./shipping-path.js";
 
 // GitLab #1993: framework configuration decides the six route-tree shapes the path alone does not.
@@ -285,3 +286,52 @@ describe("Next.js and Astro evidence from package.json counts runtime dependenci
   });
 });
 
+// 339-S1-1: the evidence is decided once per site per scan, and no pattern does more than linear work on
+// scanned text. The degenerate inputs are the security reviewer's (scratchpad sec339/redos2.mts): at the
+// round-0 patterns each took tens of seconds; the ceiling below is three orders of magnitude above the
+// linear cost measured on this host and two below the quadratic one, so it measures the pattern, not the load.
+describe("route-tree evidence does bounded, linear work (GitLab !339 339-S1-1)", () => {
+  it("decides a site's evidence once, however many credentials sit in it", () => {
+    const files: Record<string, string> = { "wrangler.toml": "pages_build_output_dir = \"d\"\n", "vercel.json": "{}" };
+    const paths: string[] = [];
+    for (let i = 0; i < 50; i += 1) {
+      paths.push(`functions/test/f${i}.ts`, `api/scripts/a${i}.ts`);
+      files[`functions/test/f${i}.ts`] = PAGES_FN;
+      files[`api/scripts/a${i}.ts`] = CRED;
+    }
+    const decided: string[] = [];
+    const framework = routeTreeFramework(source({ files }), (site) => decided.push(`${site.shape} ${site.tree}`));
+    for (const path of paths) expect(downgradesAsNonShipping(path, false, framework), path).toBe(false);
+    expect(decided.sort()).toEqual(["pages-functions functions/", "vercel-api api/"]);
+  });
+
+  const elapsed = (run: () => void): number => {
+    const started = performance.now();
+    run();
+    return performance.now() - started;
+  };
+
+  it("reads a blank-line wrangler file at the size bound in linear time", () => {
+    const wrangler = "\n".repeat(CONFIG_READ_MAX_BYTES - 1);
+    const ms = elapsed(() => {
+      expect(answer({ files: { "wrangler.toml": wrangler, "functions/test/x.ts": PAGES_FN } }, "functions/test/x.ts")).toBe("LOW");
+    });
+    expect(ms).toBeLessThan(1000);
+  });
+
+  it("finds a handler export list in linear time in a source of unclosed `export {` lines", () => {
+    const bomb = "// export {\n".repeat(Math.floor((SOURCE_SCAN_MAX_CHARS - 100) / 12));
+    const ms = elapsed(() => {
+      expect(answer({ files: { "wrangler.toml": "pages_build_output_dir = \"d\"\n", "functions/test/x.ts": `${CRED}${bomb}` } }, "functions/test/x.ts")).toBe("LOW");
+    });
+    expect(ms).toBeLessThan(1000);
+  });
+
+  it("reads the export list forms, and no source over the bound", () => {
+    const pages = (body: string): Tree => ({ files: { "wrangler.toml": "pages_build_output_dir = \"d\"\n", "functions/test/x.ts": `${CRED}${body}` } });
+    expect(answer(pages("const h = () => new Response(url);\nexport { h as onRequest };\n"), "functions/test/x.ts")).toBe("FULL");
+    expect(answer(pages("const onRequestGet = () => new Response(url);\nexport {\n  onRequestGet,\n};\n"), "functions/test/x.ts")).toBe("FULL");
+    expect(answer(pages("export { url as xonRequest };\nexport { other };\nconst onRequest = 1;\n"), "functions/test/x.ts")).toBe("LOW");
+    expect(answer(pages(`${" ".repeat(SOURCE_SCAN_MAX_CHARS)}\nexport async function onRequest() { return new Response(url); }\n`), "functions/test/x.ts")).toBe("LOW");
+  });
+});
