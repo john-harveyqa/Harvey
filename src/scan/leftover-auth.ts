@@ -455,6 +455,11 @@ const WRITE_METHOD = /^(?:insert|update|delete|upsert|rpc|remove|destroy|create|
 const PURE_BUILTIN = new Set(["JSON", "Math", "Number", "String", "Boolean", "Array", "Date", "URL", "URLSearchParams", "Headers", "Response", "NextResponse", "Object", "Error", "TypeError", "Map", "Set", "console", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent", "undefined", "NaN", "Infinity"]);
 // The response methods that only answer the caller: none of them calls an argument.
 const ANSWER_METHOD = new Set(["status", "json", "send", "sendStatus", "redirect", "type"]);
+// GitLab #2183: the response methods that set the answer's status or headers. Their names start
+// with a write verb (`set`, `remove`, `write`), but on the handler's own response they answer the
+// caller, so the verb test does not apply there; their arguments are still read strictly. `set` on
+// any other object, and Express's `res.set`, still count as a write.
+const RESPONSE_HEADER_METHOD = new Set(["setHeader", "appendHeader", "removeHeader", "writeHead", "status"]);
 // The console methods, which print their arguments and never call them.
 const CONSOLE_METHOD = new Set(["log", "error", "warn", "info", "debug"]);
 const MAX_HELPER_DEPTH = 4;
@@ -592,11 +597,14 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if ((base.text !== "NextResponse" && base.text !== "Response") || !isPureBase(base)) return false;
     return ts.isIdentifier(callee) || (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && (callee.name.text === "json" || callee.name.text === "redirect"));
   };
+  // `res.setHeader(…)` and its kin, called directly on the handler's own response (GitLab #2183).
+  const responseHeaderCall = (callee: ts.PropertyAccessExpression): boolean =>
+    ts.isIdentifier(callee.expression) && !file.unstable(callee.expression) && scope.answer.has(callee.expression.text) && RESPONSE_HEADER_METHOD.has(callee.name.text);
   const check = (callee: ts.Expression, args: readonly ts.Expression[]): string | undefined => {
     const label = callLabel(callee);
     const lenient = answering(callee);
     const argsSafe = (): boolean => args.every((a) => safeArg(a, lenient));
-    if (ts.isPropertyAccessExpression(callee)) return !WRITE_METHOD.test(callee.name.text) && isPureBase(callee) && argsSafe() ? undefined : label;
+    if (ts.isPropertyAccessExpression(callee)) return (!WRITE_METHOD.test(callee.name.text) || responseHeaderCall(callee)) && isPureBase(callee) && argsSafe() ? undefined : label;
     if (!ts.isIdentifier(callee)) return label;
     const fn = resolve(callee);
     if (fn === undefined) return !scope.locals.has(callee.text) && isPureBase(callee) && argsSafe() ? undefined : label;
@@ -721,21 +729,76 @@ function dataValue(e: ts.Expression, global: (id: ts.Identifier) => boolean): bo
 
 // The references an assignment target rebinds: an identifier, every name in a destructuring pattern
 // (over-counting a key there only reports more), and the root of `x.y` or `x[i]` when the value
-// written may be a function (`mayStoreFunction`).
-function assignedNames(target: ts.Expression, mayStoreFunction: boolean, into: ts.Identifier[]): void {
+// written may be a function (`mayStoreFunction`). `planted` receives the roots a function may have
+// been written onto (GitLab #2183), whose aliases are unpinned with them.
+function assignedNames(target: ts.Expression, mayStoreFunction: boolean, into: ts.Identifier[], planted: ts.Identifier[]): void {
   const e = ts.isParenthesizedExpression(target) || ts.isNonNullExpression(target) || ts.isAsExpression(target) ? target.expression : target;
-  if (e !== target) return assignedNames(e, mayStoreFunction, into);
+  if (e !== target) return assignedNames(e, mayStoreFunction, into, planted);
   if (ts.isIdentifier(e)) into.push(e);
   else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
     const root = chainBase(e);
-    if (ts.isIdentifier(root) && mayStoreFunction) into.push(root);
+    if (ts.isIdentifier(root) && mayStoreFunction) {
+      into.push(root);
+      planted.push(root);
+    }
   } else {
     const visit = (n: ts.Node): void => {
       if (ts.isIdentifier(n)) into.push(n);
-      else ts.forEachChild(n, visit);
+      else {
+        const root = ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) ? chainBase(n) : undefined;
+        if (root !== undefined && ts.isIdentifier(root)) planted.push(root);
+        ts.forEachChild(n, visit);
+      }
     };
     visit(e);
   }
+}
+
+// The names whose objects a value may be, or may hold (GitLab #2183): the root of a property chain,
+// every argument of a call along it (`res.status(200)` is `res`; an unread call may hand back what it
+// was given), both sides of a choice, and each member of an array or object literal. Over-counting
+// here only unpins more.
+function valueRoots(expr: ts.Expression, into: ts.Identifier[]): void {
+  const e = ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr) || ts.isAwaitExpression(expr) || ts.isSpreadElement(expr) ? expr.expression : expr;
+  if (e !== expr) return valueRoots(e, into);
+  if (ts.isIdentifier(e)) into.push(e);
+  else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) valueRoots(e.expression, into);
+  else if (ts.isCallExpression(e) || ts.isNewExpression(e)) {
+    for (const arg of e.arguments ?? []) valueRoots(arg, into);
+    valueRoots(e.expression, into);
+  } else if (ts.isConditionalExpression(e)) {
+    valueRoots(e.whenTrue, into);
+    valueRoots(e.whenFalse, into);
+  } else if (ts.isBinaryExpression(e)) {
+    const op = e.operatorToken.kind;
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken) valueRoots(e.left, into);
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.CommaToken || STORING_ASSIGNMENT.has(op)) valueRoots(e.right, into);
+  } else if (ts.isArrayLiteralExpression(e)) {
+    for (const el of e.elements) if (!ts.isOmittedExpression(el)) valueRoots(el, into);
+  } else if (ts.isObjectLiteralExpression(e)) {
+    for (const p of e.properties) {
+      if (ts.isPropertyAssignment(p)) valueRoots(p.initializer, into);
+      else if (ts.isShorthandPropertyAssignment(p)) into.push(p.name);
+      else if (ts.isSpreadAssignment(p)) valueRoots(p.expression, into);
+    }
+  }
+}
+
+// The identifiers an assignment or declaration target binds or writes into: a name, every name in a
+// pattern, or the root of `x.y`.
+function targetIds(target: ts.Node, into: ts.Identifier[]): void {
+  const e = ts.isParenthesizedExpression(target) || ts.isNonNullExpression(target) || ts.isAsExpression(target) ? target.expression : target;
+  if (e !== target) return targetIds(e, into);
+  if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+    const root = chainBase(e);
+    if (ts.isIdentifier(root)) into.push(root);
+    return;
+  }
+  const visit = (n: ts.Node): void => {
+    if (ts.isIdentifier(n)) into.push(n);
+    else ts.forEachChild(n, visit);
+  };
+  visit(e);
 }
 
 // The assignments that store their right-hand value; the others (`+=`, `|=`, …) store a primitive.
@@ -750,33 +813,98 @@ const isAssignment = (kind: ts.SyntaxKind): boolean => kind >= ts.SyntaxKind.Fir
 // MR !316, 316-R3-1: each is keyed by the compiler's symbol for it (src/scan/source-bindings.ts, this
 // file alone), so a helper's own `res` leaves the handler's `res` pinned; a name the source does not
 // declare (a global) is keyed by its spelling.
+//
+// GitLab #2183: a function written onto an alias is written onto what it aliases, so `const r = req;
+// r.x = resetDatabase; req.x()` unpins `req` as well. An alias is a name bound or assigned to a value
+// whose roots (valueRoots) include the other name, a receiver whose call is handed it (`list.push(req)`),
+// a loop variable over it, a parameter a call of its function fills with it, and the parameter of a
+// function handed to a call on it (`req.body.ids.forEach((o) => { o.x = f; })`). The links are followed
+// from each planted name, transitively.
 function unstableNames(sf: ts.SourceFile): (reference: ts.Identifier) => boolean {
   const bindings = new SourceBindings(sf);
   const global = (id: ts.Identifier): boolean => bindings.symbol(id) === undefined;
+  const key = (id: ts.Identifier): ts.Symbol | string => bindings.symbol(id) ?? id.text;
   const ids: ts.Identifier[] = [];
+  const planted: ts.Identifier[] = [];
+  const aliasOf = new Map<ts.Symbol | string, ts.Identifier[]>();
+  const calls: (ts.CallExpression | ts.NewExpression)[] = [];
+  const link = (names: readonly ts.Identifier[], value: ts.Expression): void => {
+    const roots: ts.Identifier[] = [];
+    valueRoots(value, roots);
+    if (roots.length === 0) return;
+    for (const name of names) aliasOf.set(key(name), [...(aliasOf.get(key(name)) ?? []), ...roots]);
+  };
   const visit = (n: ts.Node): void => {
-    if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind)) assignedNames(n.left, STORING_ASSIGNMENT.has(n.operatorToken.kind) && !dataValue(n.right, global), ids);
-    else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) assignedNames(n.operand, false, ids);
-    else if ((ts.isForInStatement(n) || ts.isForOfStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) assignedNames(n.initializer, true, ids);
+    if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind)) assignedNames(n.left, STORING_ASSIGNMENT.has(n.operatorToken.kind) && !dataValue(n.right, global), ids, planted);
+    else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) assignedNames(n.operand, false, ids, planted);
+    else if ((ts.isForInStatement(n) || ts.isForOfStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) assignedNames(n.initializer, true, ids, planted);
     else if (ts.isVariableDeclarationList(n) && (n.flags & ts.NodeFlags.BlockScoped) === 0) {
       const owner = n.parent.parent;
       const top = ts.isVariableStatement(n.parent) && (ts.isSourceFile(owner) || isFunctionBody(owner));
       if (!top) for (const d of n.declarations) bindingIds(d.name, ids);
     } else if (ts.isFunctionDeclaration(n) && n.name && !ts.isSourceFile(n.parent) && !isFunctionBody(n.parent)) ids.push(n.name);
+    if (ts.isBinaryExpression(n) && STORING_ASSIGNMENT.has(n.operatorToken.kind)) {
+      const targets: ts.Identifier[] = [];
+      targetIds(n.left, targets);
+      link(targets, n.right);
+    } else if (ts.isVariableDeclaration(n) && n.initializer !== undefined) {
+      const names: ts.Identifier[] = [];
+      bindingIds(n.name, names);
+      link(names, n.initializer);
+    } else if (ts.isForInStatement(n) || ts.isForOfStatement(n)) {
+      const names: ts.Identifier[] = [];
+      if (ts.isVariableDeclarationList(n.initializer)) for (const d of n.initializer.declarations) bindingIds(d.name, names);
+      else targetIds(n.initializer, names);
+      link(names, n.expression);
+    } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+      calls.push(n);
+      const receiver = ts.isPropertyAccessExpression(n.expression) || ts.isElementAccessExpression(n.expression) ? chainBase(n.expression) : undefined;
+      if (receiver !== undefined && ts.isIdentifier(receiver)) for (const arg of n.arguments ?? []) link([receiver], arg);
+    }
     ts.forEachChild(n, visit);
   };
   visit(sf);
-  const symbols = new Set<ts.Symbol>();
-  const spellings = new Set<string>();
-  for (const id of ids) {
-    const symbol = bindings.symbol(id);
-    if (symbol === undefined) spellings.add(id.text);
-    else symbols.add(symbol);
-  }
-  return (reference) => {
-    const symbol = bindings.symbol(reference);
-    return symbol === undefined ? spellings.has(reference.text) : symbols.has(symbol);
+  // The values a planted parameter may be: what each call of its function hands it, and, for a
+  // function handed to a call, that call's receiver and other arguments.
+  const parameterSources = (id: ts.Identifier): ts.Identifier[] => {
+    let decl: ts.Node | undefined = bindings.symbol(id)?.valueDeclaration;
+    while (decl !== undefined && (ts.isBindingElement(decl) || ts.isObjectBindingPattern(decl) || ts.isArrayBindingPattern(decl))) decl = decl.parent;
+    if (decl === undefined || !ts.isParameter(decl) || !ts.isFunctionLike(decl.parent)) return [];
+    const fn = decl.parent;
+    const index = fn.parameters.indexOf(decl);
+    let holder: ts.Node = fn;
+    while (ts.isParenthesizedExpression(holder.parent)) holder = holder.parent;
+    const name = ts.isFunctionDeclaration(fn) ? fn.name : ts.isVariableDeclaration(holder.parent) && ts.isIdentifier(holder.parent.name) ? holder.parent.name : undefined;
+    const fnKey = name === undefined ? undefined : key(name);
+    const isFn = (arg: ts.Expression): boolean => {
+      const a = unwrap(arg);
+      return a === fn || (fnKey !== undefined && ts.isIdentifier(a) && key(a) === fnKey);
+    };
+    const roots: ts.Identifier[] = [];
+    for (const call of calls) {
+      const args = call.arguments ?? [];
+      const callee = unwrap(call.expression);
+      if (fnKey !== undefined && ts.isIdentifier(callee) && key(callee) === fnKey) {
+        for (let i = index; i < args.length && (i === index || decl.dotDotDotToken !== undefined); i++) valueRoots(args[i]!, roots);
+      }
+      if (args.some(isFn)) {
+        valueRoots(call.expression, roots);
+        for (const arg of args) if (!isFn(arg)) valueRoots(arg, roots);
+      }
+    }
+    return roots;
   };
+  const unstable = new Set<ts.Symbol | string>(ids.map(key));
+  const followed = new Set<ts.Symbol | string>();
+  const work = [...planted];
+  for (let id = work.pop(); id !== undefined; id = work.pop()) {
+    const k = key(id);
+    if (followed.has(k)) continue;
+    followed.add(k);
+    unstable.add(k);
+    work.push(...(aliasOf.get(k) ?? []), ...parameterSources(id));
+  }
+  return (reference) => unstable.has(key(reference));
 }
 
 function bindingIds(name: ts.BindingName, into: ts.Identifier[]): void {

@@ -904,4 +904,51 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
       expect(routeRow(ROUTE(answer, imports)), label).toBeDefined();
     }
   });
+
+  // GitLab #2183: a header set on the handler's own response answers the caller; `set` elsewhere is a write.
+  it("clears a status or header set on the handler's own response before the guard, and nothing wider", () => {
+    for (const [label, pre] of [
+      ["H1 setHeader", `res.setHeader("Cache-Control", "no-store");`],
+      ["H2 appendHeader", `res.appendHeader("Vary", "Origin");`],
+      ["H3 removeHeader", `res.removeHeader("X-Powered-By");`],
+      ["H4 writeHead", `res.writeHead(200, { "Content-Type": "text/plain" });`],
+      ["H5 status", `res.status(200);`],
+      ["H6 a header from the request", `const { id } = req.query;\nres.setHeader("X-Id", String(id));`],
+    ] as const) {
+      expect(row(H(`${pre}\n${GUARD}\nres.json({});`)), label).toBeUndefined();
+    }
+    for (const [label, pre] of [
+      ["H7 set on a client", `await db.set("k", 1);`],
+      ["H8 setHeader on the request", `req.setHeader("x", "y");`],
+      ["H9 Express res.set", `res.set("x", "y");`],
+      ["H10 setHeader on an alias of the response", `const r = res;\nr.setHeader("x", "y");`],
+      ["H11 setHeader handed an imported function", `res.setHeader("x", resetDatabase);`],
+      ["H12 setHeader on a rebound res", `res = db.user;\nres.setHeader("x", "y");`],
+    ] as const) {
+      expect(reported(H(`${pre}\n${GUARD}\nres.json({});`)), label).toBe(true);
+    }
+    expect(row(H(`res.setHeader("x", "y");\nawait resetDatabase();\n${GUARD}\nres.json({});`))?.evidence).toContain("but `resetDatabase(…)` runs before it");
+  });
+
+  // GitLab #2183: a function written onto an alias of the request or response is written onto it.
+  it("reports a function planted on the request or response through an alias", () => {
+    for (const [label, content] of [
+      ["A1 const alias of req", H(`const r = req;\nr.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+      ["A2 const alias of res", H(`const r = res;\nr.x = resetDatabase;\nres.x();\n${GUARD}\nres.json({});`)],
+      ["A3 alias of a request member", H(`const b = req.body;\nb.x = resetDatabase;\nreq.body.x();\n${GUARD}\nres.json({});`)],
+      ["A4 destructured member", H(`const { body } = req;\nbody.x = resetDatabase;\nreq.body.x();\n${GUARD}\nres.json({});`)],
+      ["A5 assigned alias", H(`let a;\na = req;\na.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+      ["A6 held in an object", H(`const a = { r: req };\na.r.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+      ["A7 pushed into an array", H(`const a = [];\na.push(req);\na[0].x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+      ["A8 a helper's parameter", `function plant(o) { o.x = resetDatabase; }\n` + H(`plant(req);\nreq.x();\n${GUARD}\nres.json({});`)],
+      ["A9 through two helpers", `function plant(o) { o.x = resetDatabase; }\nfunction pass(p) { plant(p); }\n` + H(`pass(req);\nreq.x();\n${GUARD}\nres.json({});`)],
+      ["A10 a callback's parameter", H(`req.body.ids.forEach((o) => { o.x = resetDatabase; });\nreq.body.ids[0].x();\n${GUARD}\nres.json({});`)],
+      ["A11 a destructured property target", H(`const r = req;\n({ a: r.x } = { a: resetDatabase });\nreq.x();\n${GUARD}\nres.json({});`)],
+    ] as const) {
+      expect(reported(content), label).toBe(true);
+    }
+    // Data written onto an alias keeps the request pinned.
+    expect(row(H(`const r = req;\nr.seen = 1;\nreq.query.a.toString();\n${GUARD}\nres.json({});`))).toBeUndefined();
+    expect(row(`function mark(o) { o.seen = true; }\n` + H(`mark(req);\nreq.query.a.toString();\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
 });
