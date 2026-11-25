@@ -38,6 +38,15 @@ import { VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
 
 const GENERATOR = "tools/harvey-tsx src/cli/test-deps.ts";
 const TRACE_CONFIG = "tools/test-deps.vitest.config.ts";
+/** Exit status of a process ended by SIGKILL (128 + 9), the signal the kernel's out-of-memory killer sends. */
+const SIGKILL_STATUS = 137;
+/**
+ * GitLab #2145: the retry after a memory kill runs the suite on one vitest worker. The owned runner's job
+ * container holds 3 GiB and a job-container kill of 2026-11-25 (schedule:coverage-light) found the vitest main
+ * process and its two workers at about 0.94, 0.95 and 1.04 GiB of anonymous memory when the container's own limit
+ * was reached, so dropping a worker is the cut that moves the peak by about a gigabyte.
+ */
+const SINGLE_WORKER = ["--poolOptions.forks.maxForks=1"] as const;
 /** Generic package the published manifest lives in; the version names the publishing ref (HARVEY_TEST_DEPS_PACKAGE_VERSION overrides, for probes; `publishVersion` keeps `main` to the default branch). */
 const PACKAGE_NAME = "test-deps-manifest";
 const PACKAGE_FILE = "test-deps-manifest.json.gz";
@@ -170,8 +179,8 @@ class TraceSignalled extends Error {
   constructor(readonly status: number, signal: NodeJS.Signals) { super(`test-deps: stopped by ${signal}; nothing was written`); }
 }
 
-async function traceRun(root: string, files: readonly string[], out: string, results: string): Promise<{ status: number; failed: string[] }> {
-  const { status, received } = await runInOwnGroup(vitestBin(root), ["run", "--config", TRACE_CONFIG, "--reporter=default", "--reporter=json", `--outputFile.json=${results}`, ...files.map((f) => join(root, f))], {
+async function traceRun(root: string, files: readonly string[], out: string, results: string, extraArgs: readonly string[] = []): Promise<{ status: number; failed: string[] }> {
+  const { status, received } = await runInOwnGroup(vitestBin(root), ["run", "--config", TRACE_CONFIG, "--reporter=default", "--reporter=json", `--outputFile.json=${results}`, ...extraArgs, ...files.map((f) => join(root, f))], {
     cwd: root,
     stdio: "inherit",
     env: { ...process.env, HARVEY_TEST_DEPS_ROOT: root, HARVEY_TEST_DEPS_OUT: out },
@@ -191,12 +200,19 @@ async function trace(root: string, files: readonly string[]): Promise<TraceRecor
   try {
     writeFileSync(out, "");
     console.log(`test-deps: tracing ${files.length} test file(s) under ${TRACE_CONFIG}`);
-    const first = await traceRun(root, files, out, join(dir, "results-1.json"));
+    let first = await traceRun(root, files, out, join(dir, "results-1.json"));
+    if (first.status === SIGKILL_STATUS && first.failed.length === 0) {
+      // GitLab #2145: a SIGKILL with no failed test is a memory kill, not a test result, and it turned main red
+      // with no defect behind it. One retry, on one worker and from an empty trace, said here so the job log shows it.
+      console.log(`test-deps: the trace run was killed (exit ${SIGKILL_STATUS} is SIGKILL, the signal of the kernel's out-of-memory killer) and no test failed, so this is a memory kill and not a test result; retrying the whole run once on one vitest worker (${SINGLE_WORKER.join(" ")}) to lower its peak memory. The container-memory line the job prints after verify says whether it was the container's own limit (GitLab #2145).`);
+      writeFileSync(out, "");
+      first = await traceRun(root, files, out, join(dir, "results-retry.json"), SINGLE_WORKER);
+    }
     if (first.status !== 0) {
       // A file that fails only under the load of the whole suite is a load artifact, not a defect
       // (CLAUDE.md: re-run the failed file isolated before reading a timeout as a failure). Its
       // second run appends to the same trace, so its edge set is the union of both attempts.
-      if (first.failed.length === 0) throw new Error(`test-deps: the trace run exited ${String(first.status)} without naming a failed file; nothing was written`);
+      if (first.failed.length === 0) throw new Error(`test-deps: the trace run exited ${String(first.status)}${first.status === SIGKILL_STATUS ? " (SIGKILL: a memory kill, again after the one-worker retry)" : ""} without naming a failed file; nothing was written`);
       console.log(`test-deps: ${first.failed.length} file(s) failed under full load; re-running each one alone: ${first.failed.join(", ")}`);
       // One file per vitest invocation: re-running the failed files together re-created the
       // contention (MEASURED 2026-10-29: a first-byte timing test failed in a four-file re-run at

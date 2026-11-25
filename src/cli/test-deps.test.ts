@@ -227,6 +227,66 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(run.stderr).not.toContain(other);
     expect(existsSync(manifest)).toBe(false);
   });
+
+  // GitLab #2145: main's traced run ended with `exited 137 without naming a failed file` and no defect behind it.
+  // The fixture test ends the vitest main process itself with `signal` on every run `killOn` names, and the fixture's
+  // vitest config, which vitest evaluates in that main process, writes the command line of each run, so the retry's
+  // one-worker pool is read back from the run, not from the code.
+  function killFixture(signal: "SIGKILL" | "SIGTERM", killOn: "first" | "every") {
+    const fixture = signalFixture();
+    const log = join(fixture.root, "runs.log");
+    writeFileSync(join(fixture.root, "a.test.ts"), [
+      'import { appendFileSync, readFileSync } from "node:fs";',
+      'import { it } from "vitest";',
+      'it("is ended from outside", () => {',
+      `  appendFileSync(${JSON.stringify(log)}, "ran\\n");`,
+      `  const runs = readFileSync(${JSON.stringify(log)}, "utf8").split("\\n").filter(Boolean).length;`,
+      `  if (${killOn === "every" ? "true" : "runs === 1"}) process.kill(process.ppid, ${JSON.stringify(signal)});`,
+      "});",
+      "",
+    ].join("\n"));
+    mkdirSync(join(fixture.root, "tools"));
+    const argvLog = join(fixture.root, "argv.log");
+    writeFileSync(join(fixture.root, "tools", "test-deps.vitest.config.ts"), [
+      'import { appendFileSync } from "node:fs";',
+      `appendFileSync(${JSON.stringify(argvLog)}, process.argv.includes("--poolOptions.forks.maxForks=1") ? "one-worker\\n" : "default\\n");`,
+      `export default { test: { testTimeout: 120000, setupFiles: [${JSON.stringify(join(ROOT, "tools", "test-deps-trace-setup.ts"))}] } };`,
+      "",
+    ].join("\n"));
+    const manifest = join(fixture.root, "fresh-manifest.json");
+    const run = cli(["--full", "--root", fixture.root, "--manifest", manifest]);
+    const runs = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+    const pools = existsSync(argvLog) ? readFileSync(argvLog, "utf8").split("\n").filter(Boolean) : [];
+    return { run, runs, pools, manifest };
+  }
+
+  it("a SIGKILL of the trace run with no failed test is retried once on one worker, said in the log", () => {
+    const { run, runs, pools } = killFixture("SIGKILL", "first");
+    expect(run.stdout).toContain("this is a memory kill and not a test result");
+    expect(runs, run.stdout + run.stderr).toHaveLength(2);
+    expect(pools).toEqual(["default", "one-worker"]);
+    // Past the kill and the retry, the fixture stops at the manifest controls, a later stage with its own message.
+    expect(run.stderr).toContain("fails its controls, so nothing was written");
+    expect(run.stderr).not.toContain("without naming a failed file");
+  });
+
+  it("a SIGKILL that repeats on the retry fails naming the memory kill, after exactly one retry", () => {
+    const { run, runs, pools, manifest } = killFixture("SIGKILL", "every");
+    expect(run.code, run.stdout + run.stderr).toBe(1);
+    expect(runs).toHaveLength(2);
+    expect(pools).toEqual(["default", "one-worker"]);
+    expect(run.stderr).toContain("exited 137 (SIGKILL: a memory kill, again after the one-worker retry) without naming a failed file");
+    expect(existsSync(manifest)).toBe(false);
+  });
+
+  it("an exit that is not 137 and names no failed test is not retried", () => {
+    const { run, runs, pools } = killFixture("SIGTERM", "every");
+    expect(run.code, run.stdout + run.stderr).toBe(1);
+    expect(runs).toHaveLength(1);
+    expect(pools).toEqual(["default"]);
+    expect(run.stdout).not.toContain("memory kill");
+    expect(run.stderr).toContain("exited 143 without naming a failed file");
+  });
 });
 
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
