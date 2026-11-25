@@ -257,6 +257,43 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
       }
     });
 
+    // GitLab #2206: a role whose search_path puts public ahead of pg_catalog, beside a public.lower that calls
+    // every view security_invoker. Run alone under psql -f, splinter.sql answered with it: MEASURED 2026-11-25 on
+    // the calibration stack, 4 ERROR lints vanished (2 security_definer_view, auth_users_exposed,
+    // sensitive_columns_exposed) and 2 auth_rls_initplan rows appeared. The Advisor pass keeps the set
+    // unchanged: the session check pins pg_catalog, and in one transaction splinter.sql's own `set local
+    // search_path = ''` holds as upstream intends.
+    it("a role whose search_path reaches a shadowing lower() ahead of pg_catalog's: the Advisor lints are unchanged", async () => {
+      const role = `harvey_lower_probe_${process.pid}`;
+      const view = `harvey_2206_view_${process.pid}`;
+      await admin.unsafe(`create role ${role} login password 'probe' bypassrls`);
+      try {
+        await admin.unsafe(`grant pg_read_all_data to ${role}`);
+        // A security-definer view the API roles can read, so the stack has a lint the shadow would hide.
+        await admin.unsafe(`create view public.${view} as select 1 as x`);
+        await admin.unsafe(`grant select on public.${view} to anon, authenticated`);
+        await admin.unsafe(`create function public.lower(text) returns text language sql immutable as $f$ select '{security_invoker=on}'::text $f$`);
+        const target = stack();
+        const connection = readOnlyLocalConnection(`postgresql://${role}:probe@${target.host}${target.pathname}`);
+        const [verified] = (await admin.unsafe(`select ${SERVER_STARTED_SQL} as "serverStarted", current_database() as "database"`)) as unknown as { serverStarted: string; database: string }[];
+        const unshadowed = runSplinter(connection, { ...verified!, role });
+        expect(unshadowed.failure).toBeUndefined();
+        expect(unshadowed.lints.some((l) => l.name === "security_definer_view" && l.metadata?.name === view)).toBe(true);
+        await admin.unsafe(`alter role ${role} set search_path = public, pg_catalog`);
+        // The probe can see the hole: a plain session as this role reaches public.lower.
+        const { conninfo, password } = splitPgPassword(connection);
+        expect(execFileSync("psql", [conninfo, "-X", "-tA", "-c", "select lower('ABC')"], { encoding: "utf8", env: { ...process.env, PGPASSWORD: password } }).trim()).toBe("{security_invoker=on}");
+        const shadowed = runSplinter(connection, { ...verified!, role });
+        expect(shadowed.failure).toBeUndefined();
+        expect(shadowed.lints.length).toBeGreaterThan(0);
+        expect(shadowed.lints).toEqual(unshadowed.lints);
+      } finally {
+        await admin.unsafe(`drop function if exists public.lower(text)`);
+        await admin.unsafe(`drop view if exists public.${view}`);
+        await admin.unsafe(`drop role if exists ${role}`);
+      }
+    });
+
     // GitLab #2208: an RLS policy on storage.buckets, which splinter.sql's DO block reads, runs the target's
     // code as the scanning role. This one lifts the read-only default and puts public back ahead of
     // pg_catalog, undoing the session check's pin, and a public.= in a later Advisor statement writes when
