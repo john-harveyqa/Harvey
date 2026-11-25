@@ -497,25 +497,34 @@ function chainBase(expr: ts.Expression): ts.Expression {
 // Reviewed list: on a pure value (request data, a literal, a pure built-in or a value read off one)
 // these return a string, number, boolean, date, a member or slice of the receiver, a URL or header
 // read, or the parsed request body. Their arguments are read by the call check like any other.
+// A function argument any of them takes (a comparator, predicate, replacer or thisArg) is read by
+// that check too and does not pick the result: a predicate picks members, a comparator orders them,
+// a string replacer's result is made a string. MR !337 fix round 1, 337-R1-1: a method whose result
+// a function can pick is not here (JSON.parse's reviver is in MAPPING_METHOD). The pattern methods
+// (`split`, `match`, `replace`, `search`) hand an object pattern to its own Symbol method, and that
+// object needs a computed key, which the call check refuses for a function (safeArg).
 const DATA_METHOD = new Set([
   // strings and numbers
   "toString", "toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase", "trim", "trimStart", "trimEnd", "split", "substring", "substr", "padStart", "padEnd",
-  "replace", "replaceAll", "startsWith", "endsWith", "charAt", "charCodeAt", "codePointAt", "repeat", "match", "matchAll", "search", "normalize", "localeCompare", "valueOf",
+  "replace", "replaceAll", "match", "matchAll", "search", "startsWith", "endsWith", "charAt", "charCodeAt", "codePointAt", "repeat", "normalize", "localeCompare", "valueOf",
   "toFixed", "toPrecision", "toLocaleString",
   // arrays: members, slices, tests and joins of the receiver
   "filter", "find", "findLast", "findIndex", "findLastIndex", "some", "every", "includes", "indexOf", "lastIndexOf", "join", "slice", "concat", "at", "flat", "reverse",
   "sort", "toSorted", "toReversed", "forEach", "entries", "keys", "values", "fill", "with",
   // Object, JSON, Array, Number, Math and Date statics
-  "fromEntries", "parse", "stringify", "isArray", "isInteger", "isFinite", "isNaN", "parseInt", "parseFloat", "max", "min", "floor", "ceil", "round", "abs", "trunc", "now", "of",
+  "fromEntries", "stringify", "isArray", "isInteger", "isSafeInteger", "isFinite", "isNaN", "parseInt", "parseFloat", "max", "min", "floor", "ceil", "round", "abs", "trunc", "sign",
+  "sqrt", "cbrt", "pow", "exp", "log", "log2", "log10", "hypot", "random", "now", "UTC", "of", "fromCharCode", "fromCodePoint", "assign", "freeze", "hasOwn",
+  "getOwnPropertyNames",
   // dates
   "getTime", "toISOString", "toJSON", "toDateString", "toUTCString", "toLocaleDateString", "toLocaleTimeString", "getFullYear", "getMonth", "getDate", "getDay", "getHours",
-  "getMinutes", "getSeconds", "getMilliseconds",
+  "getMinutes", "getSeconds", "getMilliseconds", "getUTCFullYear", "getUTCMonth", "getUTCDate", "getUTCDay", "getUTCHours", "getUTCMinutes", "getUTCSeconds",
+  "getUTCMilliseconds", "getTimezoneOffset",
   // request, URL, URLSearchParams, Headers and cookie reads, and the parsed body
   "get", "getAll", "has", "header", "param", "is", "accepts", "json", "text", "formData", "arrayBuffer", "finally",
 ]);
 // Calls whose result is what a function they are handed returns, by that function's argument
 // position: data only when each such function provably returns data (returnsDataFunction).
-const MAPPING_METHOD = new Map<string, readonly number[]>([["map", [0]], ["flatMap", [0]], ["reduce", [0]], ["reduceRight", [0]], ["from", [1]], ["then", [0, 1]], ["catch", [0]]]);
+const MAPPING_METHOD = new Map<string, readonly number[]>([["parse", [1]], ["map", [0]], ["flatMap", [0]], ["reduce", [0]], ["reduceRight", [0]], ["from", [1]], ["then", [0, 1]], ["catch", [0]]]);
 // The built-in functions that return a primitive.
 const DATA_FUNCTION = new Set(["Number", "String", "Boolean", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent"]);
 
@@ -548,6 +557,9 @@ function returnsData(file: GuardFile, call: ts.CallExpression, scope: Scope, dep
 // A function handed to a mapping call returns data when it is an inline function, a function of this
 // file or a built-in of DATA_FUNCTION, and every value it returns is a pureValue, its parameters being
 // pure (members of a pure receiver). A name bound below the body's own statement list is unknown.
+// MR !337 fix round 1, 337-R1-1: a generator hands back what it yields, so it is refused; a parameter
+// whose default (its own or its pattern's) is not pure (defaultPure) is unknown, since a missing
+// argument takes the default.
 function returnsDataFunction(file: GuardFile, arg: ts.Expression, scope: Scope, depth: number): boolean {
   if (depth >= MAX_HELPER_DEPTH) return false;
   const a = unwrap(arg);
@@ -557,14 +569,15 @@ function returnsDataFunction(file: GuardFile, arg: ts.Expression, scope: Scope, 
     if (DATA_FUNCTION.has(a.text) && pureBase(file, a, scope)) return true;
     fn = scope.locals.has(a.text) ? scope.locals.get(a.text) : file.functions.get(a.text);
   }
-  if (fn?.body === undefined) return false;
+  if (fn?.body === undefined || fn.asteriskToken !== undefined) return false;
   const inner: Scope = [...file.functions.values()].includes(fn) ? emptyScope() : childScope(file.declaredIn.get(fn) ?? scope);
   for (const p of fn.parameters) {
     const names = new Set<string>();
     bindingNames(p.name, names);
+    const pure = parameterDefaults(p).every((d) => defaultPure(file, d, inner, depth + 1));
     for (const name of names) {
       bindUnknown(inner, name);
-      inner.roots.add(name);
+      if (pure) inner.roots.add(name);
     }
   }
   if (!ts.isBlock(fn.body)) return pureValue(file, fn.body, inner, depth + 1);
@@ -598,6 +611,28 @@ function returnsDataFunction(file: GuardFile, arg: ts.Expression, scope: Scope, 
   return true;
 }
 
+// The default values a parameter declares, its own and its pattern's (`(a = x)`, `({ a = x })`).
+function parameterDefaults(p: ts.ParameterDeclaration): ts.Expression[] {
+  const out: ts.Expression[] = p.initializer === undefined ? [] : [p.initializer];
+  const visit = (name: ts.BindingName): void => {
+    if (ts.isIdentifier(name)) return;
+    for (const el of name.elements) {
+      if (!ts.isBindingElement(el)) continue;
+      if (el.initializer !== undefined) out.push(el.initializer);
+      visit(el.name);
+    }
+  };
+  visit(p.name);
+  return out;
+}
+
+// A default value counts as pure only when it makes no call: a call in a default is never read
+// (GitLab #2228), so it must not make the parameter trusted either.
+function defaultPure(file: GuardFile, d: ts.Expression, scope: Scope, depth: number): boolean {
+  const isCall = (n: ts.Node): boolean => ts.isCallExpression(n) || ts.isNewExpression(n) || ts.isTaggedTemplateExpression(n);
+  return !isCall(d) && !containsOutsideFunctions(d, isCall) && pureValue(file, d, scope, depth);
+}
+
 // A value that holds no function the scan has not read: a primitive, a value read off a pure root
 // (through dataBase), or an array, object or choice built only from these.
 function pureValue(file: GuardFile, expr: ts.Expression, scope: Scope, depth: number): boolean {
@@ -626,9 +661,10 @@ function pureValue(file: GuardFile, expr: ts.Expression, scope: Scope, depth: nu
 
 // A literal holds no function of its own, so a method of it (`["GET"].includes(m)`, `"a".split(",")`)
 // does nothing but compute. An array counts only when its elements are literals too: `[db].forEach(f)`
-// hands `f` an imported client.
+// hands `f` an imported client. A regular expression literal (MR !337 fix round 1) is a RegExp whose
+// methods are the built-in ones.
 const isLiteral = (e: ts.Expression): boolean =>
-  ts.isStringLiteral(e) || ts.isNumericLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) || ts.isTemplateExpression(e) || (ts.isArrayLiteralExpression(e) && e.elements.every(isLiteral)) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword;
+  ts.isStringLiteral(e) || ts.isNumericLiteral(e) || ts.isRegularExpressionLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) || ts.isTemplateExpression(e) || (ts.isArrayLiteralExpression(e) && e.elements.every(isLiteral)) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword;
 
 // The callee as the row names it: identifiers and property names only, with `(…)` for a call and
 // `[…]` for an element access in the chain (`req.body.ids.forEach(…)`, `res.status(…).json(…)`).
@@ -670,9 +706,10 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     fn.parameters.forEach((p, i) => {
       const names = new Set<string>();
       bindingNames(p.name, names);
+      const defaultsPure = parameterDefaults(p).every((d) => defaultPure(file, d, inner, depth));
       for (const name of names) {
         bindUnknown(inner, name);
-        if (pure(p, i)) inner.roots.add(name);
+        if (pure(p, i) && defaultsPure) inner.roots.add(name);
       }
     });
     seen.add(fn);
@@ -702,6 +739,9 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if (ts.isArrayLiteralExpression(e)) return e.elements.every((el) => ts.isOmittedExpression(el) || safe(el));
     if (ts.isObjectLiteralExpression(e)) {
       return e.properties.every((p) => {
+        // MR !337 fix round 1: a function under a computed key (`[Symbol.iterator]`, `[Symbol.match]`)
+        // is a protocol method the callee may run to build its result, so it is refused.
+        if (p.name !== undefined && ts.isComputedPropertyName(p.name) && (ts.isMethodDeclaration(p) || (ts.isPropertyAssignment(p) && (ts.isArrowFunction(unwrap(p.initializer)) || ts.isFunctionExpression(unwrap(p.initializer)))))) return false;
         if (ts.isPropertyAssignment(p)) return safe(p.initializer);
         if (ts.isShorthandPropertyAssignment(p)) return safe(p.name);
         if (ts.isSpreadAssignment(p)) return safe(p.expression);
@@ -741,7 +781,8 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     const fn = resolve(callee);
     if (fn === undefined) return !scope.locals.has(callee.text) && isPureBase(callee) && argsSafe() ? undefined : label;
     // A parameter of the function is a pure value when the caller hands it a pure value.
-    return body(fn, (p, i) => ts.isIdentifier(p.name) && args[i] !== undefined && isPureBase(args[i]!)) === undefined && argsSafe() ? undefined : label;
+    // A missing argument takes the default, which body() reads (MR !337 fix round 1).
+    return body(fn, (p, i) => ts.isIdentifier(p.name) && (args[i] === undefined ? p.initializer !== undefined : isPureBase(args[i]!))) === undefined && argsSafe() ? undefined : label;
   };
   const visit = (n: ts.Node) => {
     if (found !== undefined || ts.isFunctionLike(n)) return;
@@ -759,9 +800,10 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
       for (const d of decls) {
         const names = new Set<string>();
         bindingNames(d.name, names);
+        const defaulted = impureDefaultNames(file, d.name, scope, depth);
         for (const name of names) {
           bindUnknown(inner, name);
-          if (pureLoop) inner.roots.add(name);
+          if (pureLoop && !defaulted.has(name)) inner.roots.add(name);
         }
       }
       ts.forEachChild(n, (child) => {
@@ -802,17 +844,34 @@ function unprovenStatements(file: GuardFile, stmts: readonly ts.Node[], scope: S
   return undefined;
 }
 
+// The names a pattern binds under a default that is not pure (`const { f = SERVICES.a } = req.query`):
+// a missing member takes the default, so a name read off a pure value is pure only when its default
+// is (GitLab #2185, MR !337 fix round 1).
+function impureDefaultNames(file: GuardFile, name: ts.BindingName, scope: Scope, depth: number): Set<string> {
+  const out = new Set<string>();
+  const visit = (n: ts.BindingName, under: boolean): void => {
+    if (ts.isIdentifier(n)) {
+      if (under) out.add(n.text);
+      return;
+    }
+    for (const el of n.elements) if (ts.isBindingElement(el)) visit(el.name, under || (el.initializer !== undefined && !defaultPure(file, el.initializer, scope, depth)));
+  };
+  visit(name, false);
+  return out;
+}
+
 function declare(file: GuardFile, d: ts.VariableDeclaration, scope: Scope, depth = 0): void {
   const names = new Set<string>();
   bindingNames(d.name, names);
   const init = d.initializer === undefined ? undefined : unwrap(d.initializer);
   const fn = init !== undefined && ts.isIdentifier(d.name) && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) ? init : undefined;
   const pure = d.initializer !== undefined && fn === undefined && pureBase(file, dataBase(file, d.initializer, scope, depth), scope);
+  const defaulted = impureDefaultNames(file, d.name, scope, depth);
   if (fn !== undefined) file.declaredIn.set(fn, scope);
   for (const name of names) {
     bindUnknown(scope, name);
     scope.locals.set(name, fn);
-    if (pure) scope.roots.add(name);
+    if (pure && !defaulted.has(name)) scope.roots.add(name);
   }
 }
 
@@ -870,17 +929,17 @@ function assignedNames(target: ts.Expression, mayStoreFunction: boolean, into: t
   if (e !== target) return assignedNames(e, mayStoreFunction, into, planted);
   if (ts.isIdentifier(e)) into.push(e);
   else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
-    const root = chainBase(e);
-    if (ts.isIdentifier(root) && mayStoreFunction) {
-      into.push(root);
-      planted.push(root);
-    }
+    // MR !337 fix round 1: every name the object may be, so `(c ? r : q).x = f` plants both.
+    if (!mayStoreFunction) return;
+    const roots: ts.Identifier[] = [];
+    valueRoots(e.expression, roots);
+    into.push(...roots);
+    planted.push(...roots);
   } else {
     const visit = (n: ts.Node): void => {
       if (ts.isIdentifier(n)) into.push(n);
       else {
-        const root = ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) ? chainBase(n) : undefined;
-        if (root !== undefined && ts.isIdentifier(root)) planted.push(root);
+        if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) valueRoots(n.expression, planted);
         ts.forEachChild(n, visit);
       }
     };
@@ -890,8 +949,9 @@ function assignedNames(target: ts.Expression, mayStoreFunction: boolean, into: t
 
 // The names whose objects a value may be, or may hold (GitLab #2183): the root of a property chain,
 // every argument of a call along it (`res.status(200)` is `res`; an unread call may hand back what it
-// was given), both sides of a choice, and each member of an array or object literal. Over-counting
-// here only unpins more.
+// was given), both sides of a choice, and each member of an array or object literal, including what
+// an object literal's getter or method returns (a getter runs on a plain read). Over-counting here only
+// unpins more.
 function valueRoots(expr: ts.Expression, into: ts.Identifier[]): void {
   const e = ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr) || ts.isAwaitExpression(expr) || ts.isSpreadElement(expr) ? expr.expression : expr;
   if (e !== expr) return valueRoots(e, into);
@@ -914,6 +974,14 @@ function valueRoots(expr: ts.Expression, into: ts.Identifier[]): void {
       if (ts.isPropertyAssignment(p)) valueRoots(p.initializer, into);
       else if (ts.isShorthandPropertyAssignment(p)) into.push(p.name);
       else if (ts.isSpreadAssignment(p)) valueRoots(p.expression, into);
+      else if ((ts.isGetAccessorDeclaration(p) || ts.isMethodDeclaration(p)) && p.body !== undefined) {
+        const returns = (t: ts.Node): void => {
+          if (ts.isFunctionLike(t)) return;
+          if (ts.isReturnStatement(t) && t.expression !== undefined) valueRoots(t.expression, into);
+          ts.forEachChild(t, returns);
+        };
+        ts.forEachChild(p.body, returns);
+      }
     }
   }
 }
@@ -923,11 +991,7 @@ function valueRoots(expr: ts.Expression, into: ts.Identifier[]): void {
 function targetIds(target: ts.Node, into: ts.Identifier[]): void {
   const e = ts.isParenthesizedExpression(target) || ts.isNonNullExpression(target) || ts.isAsExpression(target) ? target.expression : target;
   if (e !== target) return targetIds(e, into);
-  if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
-    const root = chainBase(e);
-    if (ts.isIdentifier(root)) into.push(root);
-    return;
-  }
+  if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) return valueRoots(e.expression, into);
   const visit = (n: ts.Node): void => {
     if (ts.isIdentifier(n)) into.push(n);
     else ts.forEachChild(n, visit);
@@ -959,6 +1023,10 @@ const isAssignment = (kind: ts.SyntaxKind): boolean => kind >= ts.SyntaxKind.Fir
 // a loop variable over it, a parameter a call of its function fills with it, and the parameter of a
 // function handed to a call on it (`req.body.ids.forEach((o) => { o.x = f; })`). The links are followed
 // from each planted name, transitively.
+// MR !337 fix round 1, 337-R1-2: also a default value, in a parameter or any pattern position
+// (`const { r = req } = {}`, `function plant(r = req)`); `arguments` inside a function, which may
+// be any argument of its calls; and a catch variable, which may be anything its try block throws. A
+// spread argument may fill any parameter from its position on.
 function unstableNames(sf: ts.SourceFile): (reference: ts.Identifier) => boolean {
   const bindings = new SourceBindings(sf);
   const global = (id: ts.Identifier): boolean => bindings.symbol(id) === undefined;
@@ -1009,6 +1077,20 @@ function unstableNames(sf: ts.SourceFile): (reference: ts.Identifier) => boolean
         planted.push(...roots);
       }
     }
+    if ((ts.isBindingElement(n) || ts.isParameter(n)) && n.initializer !== undefined) {
+      const names: ts.Identifier[] = [];
+      bindingIds(n.name, names);
+      link(names, n.initializer);
+    } else if (ts.isTryStatement(n) && n.catchClause?.variableDeclaration !== undefined) {
+      const names: ts.Identifier[] = [];
+      bindingIds(n.catchClause.variableDeclaration.name, names);
+      const throws = (t: ts.Node): void => {
+        if (ts.isFunctionLike(t)) return;
+        if (ts.isThrowStatement(t)) link(names, t.expression);
+        ts.forEachChild(t, throws);
+      };
+      throws(n.tryBlock);
+    }
     ts.forEachChild(n, visit);
   };
   visit(sf);
@@ -1018,8 +1100,10 @@ function unstableNames(sf: ts.SourceFile): (reference: ts.Identifier) => boolean
     let decl: ts.Node | undefined = bindings.symbol(id)?.valueDeclaration;
     while (decl !== undefined && (ts.isBindingElement(decl) || ts.isObjectBindingPattern(decl) || ts.isArrayBindingPattern(decl))) decl = decl.parent;
     if (decl === undefined || !ts.isParameter(decl) || !ts.isFunctionLike(decl.parent)) return [];
-    const fn = decl.parent;
-    const index = fn.parameters.indexOf(decl);
+    return functionSources(decl.parent, decl.parent.parameters.indexOf(decl), decl.dotDotDotToken !== undefined);
+  };
+  // `index` undefined reads every argument (`arguments`).
+  const functionSources = (fn: ts.SignatureDeclaration, index: number | undefined, rest: boolean): ts.Identifier[] => {
     let holder: ts.Node = fn;
     while (ts.isParenthesizedExpression(holder.parent)) holder = holder.parent;
     const name = ts.isFunctionDeclaration(fn) ? fn.name : ts.isVariableDeclaration(holder.parent) && ts.isIdentifier(holder.parent.name) ? holder.parent.name : undefined;
@@ -1033,7 +1117,10 @@ function unstableNames(sf: ts.SourceFile): (reference: ts.Identifier) => boolean
       const args = call.arguments ?? [];
       const callee = unwrap(call.expression);
       if (fnKey !== undefined && ts.isIdentifier(callee) && key(callee) === fnKey) {
-        for (let i = index; i < args.length && (i === index || decl.dotDotDotToken !== undefined); i++) valueRoots(args[i]!, roots);
+        const spread = args.findIndex((a) => ts.isSpreadElement(a));
+        const from = index === undefined ? 0 : spread !== -1 && spread < index ? spread : index;
+        const all = index === undefined || rest || (spread !== -1 && spread <= index);
+        for (let i = from; i < args.length && (i === from || all); i++) valueRoots(args[i]!, roots);
       }
       if (args.some(isFn)) {
         valueRoots(call.expression, roots);
@@ -1045,7 +1132,17 @@ function unstableNames(sf: ts.SourceFile): (reference: ts.Identifier) => boolean
   const unstable = new Set<ts.Symbol | string>(ids.map(key));
   const followed = new Set<ts.Symbol | string>();
   const work = [...planted];
+  const followedArguments = new Set<ts.Node>();
   for (let id = work.pop(); id !== undefined; id = work.pop()) {
+    if (id.text === "arguments" && !bindings.symbol(id)?.declarations?.length) {
+      let owner: ts.Node | undefined = id.parent;
+      while (owner !== undefined && (!ts.isFunctionLike(owner) || ts.isArrowFunction(owner))) owner = owner.parent;
+      if (owner !== undefined && !followedArguments.has(owner)) {
+        followedArguments.add(owner);
+        work.push(...functionSources(owner as ts.SignatureDeclaration, undefined, true));
+      }
+      continue;
+    }
     const k = key(id);
     if (followed.has(k)) continue;
     followed.add(k);

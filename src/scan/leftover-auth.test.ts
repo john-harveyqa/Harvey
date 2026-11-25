@@ -1009,4 +1009,74 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(evidence).toContain("a binding counts as unknown when the file assigns it anywhere, or writes a value that may be a function onto it or onto an alias of it");
     expect(evidence).not.toContain("a name the file assigns anywhere");
   });
+
+  // MR !337 fix round 1, 337-R1-1 (GitLab #2185 criterion 1): a function handed to a data method that
+  // can pick the result, a generator, or a parameter default, never makes a call's result data.
+  it.each([
+    ["F1 a JSON.parse reviver", `const s = JSON.parse(req.body.raw, (k, v) => (k === "a" ? SERVICES[v] : v));\nawait s.a.restart();`, ""],
+    ["F2 a JSON.parse reviver in a chain", `await JSON.parse(req.body.raw, (k, v) => SERVICES[v] ?? v).a.restart();`, ""],
+    ["F3 a generator mapper", `for (const svc of req.body.ids.map(function* (s) { yield SERVICES[s]; })[0]) await svc.restart();`, ""],
+    ["F4 a defaulted mapper parameter", `const s = req.body.ids.map((x, i, a, f = SERVICES.a) => f);\nawait s[0].restart();`, ""],
+    ["F5 a pattern default in a mapper parameter", `const s = req.body.items.map(({ f = SERVICES.a }) => f);\nawait s[0].restart();`, ""],
+    ["F6 a defaulted callback parameter", `req.body.ids.forEach((x, i, a, f = SERVICES.a) => f.restart());`, ""],
+    ["F7 a defaulted helper parameter called with undefined", `await h(undefined);`, "function h(f = SERVICES.a) { return f.restart(); }\n"],
+    ["F8 a match pattern object", `const s = "x".match({ [Symbol.match]: () => SERVICES });\nawait s.a.restart();`, ""],
+    ["F9 a split pattern object", `const s = req.query.a.split({ [Symbol.split]: () => SERVICES });\nawait s.a.restart();`, ""],
+    ["F10 a generator iterable handed to fromEntries", `const o = Object.fromEntries({ *[Symbol.iterator]() { yield ["a", SERVICES.a]; } });\nawait o.a.restart();`, ""],
+    ["F11 an iterator method handed to fromEntries", `const o = Object.fromEntries({ [Symbol.iterator]() { let d = false; return { next: () => (d ? { done: true } : ((d = true), { value: ["a", SERVICES.a], done: false })) }; } });\nawait o.a.restart();`, ""],
+    ["F12 a data-looking default that makes a call", `fmt(req.body.ids);`, "function fmt(x, sep = Number(resetDatabase())) { return x.join(sep); }\n"],
+    ["F13 a declaration pattern default", `const { f = SERVICES.a } = req.query;\nawait f.restart();`, ""],
+    ["F14 a for-of pattern default", `for (const { f = SERVICES.a } of req.body.items) await f.restart();`, ""],
+    ["F15 an array declaration default", `const [f = SERVICES.a] = req.body.ids;\nawait f.restart();`, ""],
+  ])("reports %s before the guard (MR !337, 337-R1-1)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["G1 JSON.parse without a reviver", `const b = JSON.parse(req.body);\nb.a.toString();`, ""],
+    ["G2 Date.parse", `const t = Date.parse(req.query.d);\nt.toFixed();`, ""],
+    ["G3 a split on a string", `const parts = req.query.a.split(",");\nparts.join(";");`, ""],
+    ["G4 a replace with a regex and a replacer", `const s = req.query.a.replace(/x/g, (m) => m.toUpperCase());\ns.trim();`, ""],
+    ["G5 Math.random", `const n = Math.random();\nn.toFixed(2);`, ""],
+    ["G6 an Object.assign copy of the query", `const q = Object.assign({}, req.query);\nq.a.toString();`, ""],
+    ["G7 a UTC year in a header", `const y = new Date().getUTCFullYear();\nres.setHeader("X-Y", String(y));`, ""],
+    ["G8 a helper called without its data default", `fmt(req.body.ids);`, "function fmt(x, sep = \",\") { return x.join(sep); }\n"],
+    ["G9 a mapper with a data default", `const s = req.body.ids.map((x, i, a, p = "id-") => p + x);\ns.join(",");`, ""],
+    ["G10 a destructured query default", `const { page = 1 } = req.query;\nString(page);`, ""],
+  ])("clears %s before the guard (MR !337, 337-R1-1)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !337 fix round 1, 337-R1-2 (GitLab #2183 criterion 2): aliases made through a default, rest or
+  // spread, `arguments`, a closure, a comma, choice or logical expression, a copy, a getter or a catch.
+  it.each([
+    ["D1 an object pattern default", `const { r = req } = {};\nr.x = resetDatabase;\nreq.x();`],
+    ["D2 a nested pattern default", `const { a: { r = req } = {} } = {};\nr.x = resetDatabase;\nreq.x();`],
+    ["D3 an array pattern default", `const [, r = req] = [];\nr.x = resetDatabase;\nreq.x();`],
+    ["D4 a parameter default", `function plant(r = req) { r.x = resetDatabase; }\nplant();\nreq.x();`],
+    ["D5 a parameter pattern default", `function plant({ r } = { r: req }) { r.x = resetDatabase; }\nplant();\nreq.x();`],
+    ["D6 a for-of pattern default", `for (const { r = req } of [{}]) r.x = resetDatabase;\nreq.x();`],
+    ["D7 a callback parameter default", `[1].forEach((n, i, a, r = req) => { r.x = resetDatabase; });\nreq.x();`],
+    ["D8 a default from an earlier parameter", `function plant(a, b = a) { b.x = resetDatabase; }\nplant(req);\nreq.x();`],
+    ["D9 a rest pattern", `function plant(...[r]) { r.x = resetDatabase; }\nplant(req);\nreq.x();`],
+    ["D10 a spread argument", `function plant(r) { r.x = resetDatabase; }\nplant(...[req]);\nreq.x();`],
+    ["D11 an empty spread before the argument", `function plant(r) { r.x = resetDatabase; }\nplant(...[], req);\nreq.x();`],
+    ["D26 a spread whose elements fill a later parameter", `function plant(a, r) { r.x = resetDatabase; }\nplant(...[1, req]);\nreq.x();`],
+    ["D12 arguments[0]", `function plant() { arguments[0].x = resetDatabase; }\nplant(req);\nreq.x();`],
+    ["D13 an alias of arguments", `function plant() { const a = arguments; a[0].x = resetDatabase; }\nplant(req);\nreq.x();`],
+    ["D14 arguments in a nested arrow", `function plant() { const f = () => { arguments[0].x = resetDatabase; }; f(); }\nplant(req);\nreq.x();`],
+    ["D15 a closure assigned later", `let r;\nconst set = () => { r = req; };\nset();\nr.x = resetDatabase;\nreq.x();`],
+    ["D16 a conditional assignment target", `const r = req;\n(req.query.a ? r : r).x = resetDatabase;\nreq.x();`],
+    ["D17 a comma assignment target", `const r = req;\n(0, r).x = resetDatabase;\nreq.x();`],
+    ["D18 a logical assignment target", `const r = req;\n(r || r).x = resetDatabase;\nreq.x();`],
+    ["D19 a getter returning req", `const o = { get r() { return req; } };\no.r.x = resetDatabase;\nreq.x();`],
+    ["D20 a catch variable", `try { throw req; } catch (r) { r.x = resetDatabase; }\nreq.x();`],
+    ["D21 an Object.assign holder", `const r = Object.assign({}, { q: req });\nr.q.x = resetDatabase;\nreq.x();`],
+    ["D22 an alias of res with a default, then a header", `const { r = res } = {};\nr.setHeader = resetDatabase;\nres.setHeader("a", "b");`],
+    ["D23 an alias of res as a parameter default, then a header", `function plant(r = res) { r.setHeader = resetDatabase; }\nplant();\nres.setHeader("a", "b");`],
+    ["D24 a comma object in a destructuring target", `const r = req;\n({ a: (0, r).x } = { a: resetDatabase });\nreq.x();`],
+    ["D25 a holder written through a comma object", `const a = {};\n(0, a).y = req;\na.y.x = resetDatabase;\nreq.x();`],
+  ])("reports a function planted through %s (MR !337, 337-R1-2)", (_label, pre) => {
+    expect(reported(H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
 });
