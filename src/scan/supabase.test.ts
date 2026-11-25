@@ -661,6 +661,15 @@ describe("runSupabaseScan", () => {
       expect(child).not.toContain("54322?");
     });
 
+    // 340-R1-1: a startup parameter the Splinter child would not send the same way stops the scan loudly, before
+    // any sign-in, and never echoes the parameter's value.
+    it("refuses a connection string carrying `replication` before signing in, naming the key", async () => {
+      const splinterImpl = vi.fn(() => ({ lints: [] }));
+      await expect(runSupabaseScan({ local: true, connectionString: "postgresql://scanner:dummy-pw-340@docker:54322/postgres?replication=database", splinterImpl })).rejects.toThrow("asks for a replication connection (`replication`)");
+      expect(mockSession.queries).toEqual([]);
+      expect(splinterImpl).not.toHaveBeenCalled();
+    });
+
     // GitLab #2209: a statement that lifts the session's read-only default reaches no later statement when every
     // scan statement shares one read-only transaction. The real-server effect is in supabase-local-read-only.pg.test.ts.
     it("runs every scan statement and the Splinter child inside one read-only transaction opened after the read-back", async () => {

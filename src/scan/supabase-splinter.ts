@@ -243,12 +243,18 @@ $harvey_guard$;
 select '${SESSION_CONFIRMED} ${nonce}';
 `;
 
-// GitLab #2207 — what the scan's own postgres.js client resolved and signed in with (its `options`). The
+// GitLab #2207 — what the scan's own postgres.js client resolved and signs in with (its `options`). The
 // psql child is handed a libpq keyword string rebuilt from these, not the caller's string: libpq and
 // postgres.js read some strings differently (a `#` before the userinfo's `@` is a fragment to postgres.js
 // and userinfo to libpq), so handing psql the same string could sign it in somewhere else and present
-// the client's password there before the session check runs. Every value is single-quoted, so no
-// character in it can start another keyword.
+// the client's password there before the session check runs. The rebuild follows what postgres.js puts
+// on the wire, not a re-reading of the string (340-R1-1, 340-S1-1):
+// - its StartupMessage is Object.assign({ user, database, client_encoding }, options.connection), so a
+//   `user` or `database` query parameter overrides the parsed one (src/connection.js StartupMessage);
+// - every other startup parameter is either a libpq connection keyword (which the server refuses as a
+//   setting, so the scan's own sign-in fails on it first), a startup-only key such as `replication`, or a
+//   server setting, which the child gets in `options` as `-c name=value`.
+// Every value is single-quoted, so no character in it can start another keyword.
 export interface ResolvedPgTarget {
   host: readonly string[];
   port: readonly number[];
@@ -263,23 +269,55 @@ export interface ResolvedPgTarget {
 const conninfoValue = (value: string): string => `'${value.replace(/[\\']/g, (c) => `\\${c}`)}'`;
 // The server splits an `options` value on unescaped whitespace and reads a backslash as an escape.
 const optionsWord = (value: string): string => value.replace(/[\\\s]/g, (c) => `\\${c}`);
+// A PostgreSQL setting name, as the server accepts one in `-c` (custom settings carry a dot).
+const SETTING_NAME = /^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*)*$/;
+
+// libpq's own keyword list decides what is a connection keyword: splitPgPassword accepts exactly those.
+function isLibpqKeyword(name: string): boolean {
+  if (!/^[a-z_]+$/.test(name)) return false;
+  try {
+    splitPgPassword(`${name}=x`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function refuse(why: string): never {
+  throw new Error(`Refusing to run the local Supabase scan: ${why}, so the Supabase Advisor (Splinter) session would not sign in where the scan's own session does (GitLab #2207). Remove it from the connection string and re-run.`);
+}
 
 export function splinterConnection(target: ResolvedPgTarget): string {
+  const sent: Record<string, unknown> = { user: target.user, database: target.database, ...target.connection };
+  const named = (key: string): string => (SETTING_NAME.test(key) ? `\`${key}\`` : "a parameter whose name is not a PostgreSQL setting name");
+  const settings: string[] = [];
+  for (const [name, value] of Object.entries(target.connection ?? {})) {
+    // postgres.js leaves a falsy value out of its startup packet.
+    if (!value || name === "user" || name === "database" || name === "options" || name === "application_name") continue;
+    if (name === "replication") refuse("the connection string asks for a replication connection (`replication`)");
+    if (name.startsWith("_pq_.")) refuse(`the connection string carries a protocol option (${named(name)})`);
+    if (isLibpqKeyword(name)) refuse(`the connection string's ${named(name)} parameter is a PostgreSQL client connection setting that the scan's database driver sends to the server as a server setting`);
+    if (!SETTING_NAME.test(name)) refuse(`the connection string carries ${named(name)}`);
+    settings.push(`-c ${optionsWord(`${name}=${String(value)}`)}`);
+  }
+  const user = typeof sent.user === "string" ? sent.user : "";
+  const database = typeof sent.database === "string" ? sent.database : "";
+  if (user === "" || database === "") refuse("the scan's database driver resolved no role or no database name");
+  const hosts = [...target.host];
+  const ports = target.port.map(String);
   // postgres.js (src/connection.js secure()) uses no TLS when ssl is false, falls back to plain TCP only for
   // `prefer`, skips certificate checks for require/allow/prefer, and verifies the certificate and host name
   // for anything else truthy. The child asks for at least that much: `prefer` where postgres.js used none,
   // libpq's own default and what the child used before it was handed a rebuilt string.
   const sslmode = target.ssl === false || target.ssl === "prefer" ? "prefer" : target.ssl === "require" || target.ssl === "allow" ? "require" : "verify-full";
-  // postgres.js sends every other query parameter as its own startup setting, which the server applies
-  // after `options`; appended to `options` in the same order they keep that precedence. application_name
-  // is left to psql's own, as before.
-  const parameters = Object.entries(target.connection ?? {}).filter(([name, value]) => name !== "options" && name !== "application_name" && value !== undefined && value !== null);
-  const options = [String(target.connection?.options ?? ""), ...parameters.map(([name, value]) => `-c ${optionsWord(`${name}=${String(value)}`)}`)].filter((word) => word !== "").join(" ");
+  // The server applies startup settings after `options`; appended to it in the same order they keep that
+  // precedence. application_name is left to psql's own, as before.
+  const options = [String(target.connection?.options ?? ""), ...settings].filter((word) => word !== "").join(" ");
   const pairs: [string, string][] = [
-    ["host", target.host.join(",")],
-    ["port", target.port.join(",")],
-    ["dbname", target.database],
-    ["user", target.user],
+    ["host", hosts.join(",")],
+    ["port", ports.join(",")],
+    ["dbname", database],
+    ["user", user],
     ["sslmode", sslmode],
   ];
   if (options !== "") pairs.push(["options", options]);

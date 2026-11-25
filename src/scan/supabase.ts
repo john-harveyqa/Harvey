@@ -201,6 +201,14 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
     const connection = readOnlyLocalConnection(candidate);
     // Any reconnect the pool makes after idle_timeout resends the same startup parameters.
     const sql = postgres(connection, { max: 1, idle_timeout: 5 });
+    // Before the first sign-in: a string the Splinter child would not reproduce is refused with no connection made.
+    let splinterTarget: string;
+    try {
+      splinterTarget = splinterConnection(sql.options as unknown as ResolvedPgTarget);
+    } catch (e) {
+      await sql.end();
+      throw e;
+    }
     let session: { defaultReadOnly?: unknown; readOnly?: unknown; role?: unknown; serverStarted?: unknown; database?: unknown } | undefined;
     try {
       session = ((await sql.unsafe(READ_ONLY_SESSION_SQL)) as unknown as (typeof session)[])[0];
@@ -224,7 +232,7 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
       );
     }
     const role = String(session.role);
-    return { sql, splinterTarget: splinterConnection(sql.options as unknown as ResolvedPgTarget), role, session: { serverStarted: String(session.serverStarted), database: String(session.database), role } };
+    return { sql, splinterTarget, role, session: { serverStarted: String(session.serverStarted), database: String(session.database), role } };
   }
   throw new Error("openReadOnlySession needs at least one candidate connection");
 }

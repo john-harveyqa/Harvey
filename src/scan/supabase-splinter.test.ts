@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import postgres from "postgres";
 import { SecretInArgvError, splitPgPassword } from "../secret-argv.js";
+import { readOnlyLocalConnection } from "./supabase.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
 import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
@@ -367,6 +369,55 @@ describe("splinterConnection", () => {
     expect(splinterConnection({ ...base, host: ["db1", "db2"], port: [5432, 5433], target_session_attrs: "read-only" })).toBe(
       "host='db1,db2' port='5432,5433' dbname='postgres' user='scanner' sslmode='prefer' options='-c default_transaction_read_only=on' target_session_attrs='read-only'",
     );
+  });
+
+  // 340-R1-1, 340-S1-1: the child signs in as what the real driver sends, built from the real driver's options
+  // for the string and environment the scan would see. The startup packets themselves are compared on the wire
+  // in supabase-local-read-only.pg.test.ts.
+  describe("from the real driver's options", () => {
+    const fromDriver = (url: string, env: Record<string, string> = {}): string => {
+      for (const name of Object.keys(process.env)) if (name.startsWith("PG")) vi.stubEnv(name, undefined);
+      for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+      return splinterConnection(postgres(readOnlyLocalConnection(url), { max: 1 }).options as unknown as Parameters<typeof splinterConnection>[0]);
+    };
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it.each([
+      ["a role in the query overrides the userinfo role, as the driver's startup packet does", "postgresql://postgres:postgres@127.0.0.1:54322/postgres?user=supabase_read_only_user", {}, "host='127.0.0.1' port='54322' dbname='postgres' user='supabase_read_only_user'"],
+      ["a database in the query overrides the path", "postgresql://postgres:postgres@127.0.0.1:54322/postgres?database=other", {}, "host='127.0.0.1' port='54322' dbname='other' user='postgres'"],
+      ["the environment's role, database and port reach the child explicitly", "postgresql://127.0.0.1/", { PGUSER: "env_role", PGDATABASE: "env_db", PGPORT: "54321" }, "host='127.0.0.1' port='54321' dbname='env_db' user='env_role'"],
+    ])("%s", (_label, url, env, expected) => {
+      const conninfo = fromDriver(url, env);
+      expect(conninfo.startsWith(`${expected} `)).toBe(true);
+      expect(conninfo).not.toMatch(/-c (user|database)=/);
+    });
+
+    it("forwards a server setting the driver sends as its own startup parameter, after the read-only option", () => {
+      expect(fromDriver("postgresql://scanner@127.0.0.1:54322/postgres?search_path=public")).toContain("options='-c default_transaction_read_only=on -c search_path=public'");
+    });
+
+    it.each([
+      ["replication=database", "`replication`"],
+      ["sslrootcert=system", "`sslrootcert`"],
+      ["password=dummy-pg-refused-2207", "`password`"],
+      ["hostaddr=10.0.0.9", "`hostaddr`"],
+      ["service=harvey", "`service`"],
+      ["passfile=%2Ftmp%2Fpgpass", "`passfile`"],
+      ["client_encoding=LATIN1", "`client_encoding`"],
+      ["_pq_.x=1", "protocol option"],
+      ["bad%20name=1", "not a PostgreSQL setting name"],
+    ])("refuses, naming the key and never its value, a startup parameter the child would not send the same way: %s", (query, named) => {
+      const value = query.split("=")[1]!;
+      let message = "";
+      try {
+        fromDriver(`postgresql://scanner@127.0.0.1:54322/postgres?${query}`);
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).toContain("Refusing to run the local Supabase scan");
+      expect(message).toContain(named);
+      expect(message).not.toContain(decodeURIComponent(value));
+    });
   });
 });
 
