@@ -71,6 +71,26 @@ machine as a whole running out, which a bigger job limit does not fix); the next
 for any owned-light job is therefore in its own log, and a job that moves here should be given the same
 readout and a measured budget before it moves.
 
+Memory on the owned-linux runner (GitLab #2145, #2216). owned-linux is the gitlab-ci machine (6 GiB) and its
+job container holds 3 GiB (`memory = "3g"` in the runner's config, MEASURED by reading it 2026-11-25); the same
+machine also runs the build-only 4g runner and the ATC isolation runner, so its three runner limits add up to
+more than the machine has. light:verify and dependency:renovate both run there. light:verify now prints the
+same container-memory readout as light:site-build after `pnpm verify` and returns verify's own exit status. On
+main the full run traces the suite (src/cli/test-deps.ts); when that run ends in SIGKILL (exit 137) with no failed
+test, test-deps says it was a memory kill, retries the whole run once on one vitest worker from an empty trace,
+and says so in the log. A 137 that repeats, or any other status with no failed test, still fails the job. Why a
+kill is read as a memory kill: a container-limit kill seen in the machine's own kernel log on 2026-11-25 (07:41:33
+UTC, in the window of schedule:coverage-light) had the vitest main process and its two workers at about 0.94, 0.95
+and 1.04 GiB of anonymous memory against the 3 GiB limit. Renovate: its root lockfile update needs more than 3 GiB
+in this job's image. MEASURED 2026-11-25 by replaying the job's container (renovate/renovate:44.88.0, the job's
+flags plus --dry-run=full, on this machine's gitlab-ci Docker): at a 3 GiB limit the unreclaimable peak was 3006 MiB
+with the container's limit reached twice and one process ended by the kernel; capping Node's heap at 1024 MiB did
+not move that (3015 MiB, one process ended); at 5 GiB the peak was 3470 MiB with nothing ended. dependency:renovate
+therefore prints the same readout, and it fails when Renovate's own log carries `artifactErrors`, because Renovate
+reports a failed lockfile update as a WARN and exits 0 (job 18277325694 of 2026-11-23 did exactly that and the
+schedule read green). The 3 GiB limit is a runner setting outside this repository; the job's memory is not
+changed here.
+
 The jobs that source ci/gitlab/install-mechanical-binaries.sh download three pinned release assets
 (trufflehog, osv-scanner, gitleaks) from github.com, which answered 504 on 2026-11-08 and 2026-11-09 and
 ended every heavy job before its first test (GitLab #1809). Every download now goes through fetch_asset in

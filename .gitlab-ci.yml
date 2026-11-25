@@ -159,10 +159,22 @@ light:verify:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   needs: []
+  # GitLab #2145: main's traced run ended once with exit 137 and the log said nothing else. This job runs on
+  # the owned-linux runner, whose job container holds 3 GiB (runner config `memory = "3g"`), not on the
+  # owned-light machine the issue named. The body keeps verify's exit status and prints the container's own memory
+  # figures after it (ci/gitlab/cgroup-memory-readout.sh, as light:site-build does), so a kill reads as a figure.
+  # src/cli/test-deps.ts retries a memory-killed trace once on one worker and says so.
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      pnpm verify
+      peak_file=$(mktemp)
+      ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &
+      sampler=$!
+      status=0
+      pnpm verify || status=$?
+      kill "$sampler" || true
+      ci/gitlab/cgroup-memory-readout.sh report light:verify "$peak_file" "$status"
+      exit "$status"
       HARVEY_CI_SCRIPT
   # GitLab #1688: the generated verification artifacts are never committed. On main and the light
   # schedule the full run traces the suite, writes .harvey-verify/test-deps-manifest.json and
@@ -340,7 +352,21 @@ dependency:renovate:
     # (ignoreScripts defaults to true), so no install script runs. Without it the lockfile loses the
     # pnpmfileChecksum of the root .pnpmfile.mjs guard and every `pnpm install --frozen-lockfile` fails
     # with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH (!136).
-    - renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=required --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true --allow-scripts=true
+    # GitLab #2216: on 2026-11-23 the root lockfile update was killed ("Killed", no other word), Renovate opened
+    # !315 with package.json and no pnpm-lock.yaml, logged it as a WARN artifactErrors block and exited 0, so the
+    # schedule read green. The run's output is kept and read back: the container's memory figures print after it
+    # (ci/gitlab/cgroup-memory-readout.sh, as light:site-build does) and a run that reports artifactErrors fails.
+    - renovate_log=$(mktemp)
+    - peak_file=$(mktemp)
+    - ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &
+    - sampler=$!
+    - status=0
+    - renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=required --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true --allow-scripts=true > "$renovate_log" 2>&1 || status=$?
+    - kill "$sampler" || true
+    - cat "$renovate_log"
+    - ci/gitlab/cgroup-memory-readout.sh report dependency:renovate "$peak_file" "$status"
+    - test "$status" -eq 0 || exit "$status"
+    - 'if grep -q artifactErrors "$renovate_log"; then echo "dependency:renovate: Renovate reported artifactErrors (see the WARN block above), so a merge request may carry package.json without its lockfile (GitLab #2216); failing the job so the schedule does not read green"; exit 1; fi'
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "renovate"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'

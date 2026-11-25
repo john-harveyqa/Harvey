@@ -209,6 +209,9 @@ mutation("download cache replaces the pnpm store instead of joining it", (c) => 
 // GitLab #1872: the site build keeps the build's exit status and prints the container's memory figures.
 mutation("site build swallows the build's exit status", (c) => { c["light:site-build"].script[0] = c["light:site-build"].script[0].replace('exit "$status"', "exit 0"); }, /light:site-build.script/);
 mutation("site build drops the memory readout", (c) => { c["light:site-build"].script[0] = c["light:site-build"].script[0].replace(/ci\/gitlab\/cgroup-memory-readout\.sh report [^\n]*\n/, ""); }, /light:site-build.script/);
+// GitLab #2145: light:verify keeps verify's exit status and prints the container's memory figures after it.
+mutation("light:verify swallows verify's exit status", (c) => { c["light:verify"].script[0] = c["light:verify"].script[0].replace('exit "$status"', "exit 0"); }, /light:verify.script/);
+mutation("light:verify drops the memory readout", (c) => { c["light:verify"].script[0] = c["light:verify"].script[0].replace(/ci\/gitlab\/cgroup-memory-readout\.sh report [^\n]*\n/, ""); }, /light:verify.script/);
 mutation("circular inheritance", (c) => { c[".automatic"].extends = ".loop"; c[".loop"] = { extends: ".automatic" }; }, /invalid extends chain/);
 mutation("unknown inheritance target", (c) => { c["light:verify"].extends = ".missing"; }, /unknown extends target/);
 mutation("outside-rules manual deployment implicitly allows failure", (c) => { c["deploy:production"].when = "manual"; delete c["deploy:production"].rules[0].when; delete c["deploy:production"].rules[0].allow_failure; }, /deploy:production first-match/);
@@ -336,21 +339,57 @@ test("actual shell proves early success suppresses a failing production command"
     writeFileSync(prepare, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(prepare, 0o755);
     const unprivileged = join(bootstrapDir, "run-unprivileged.sh");
     writeFileSync(unprivileged, '#!/usr/bin/env bash\nexec "$@"\n'); chmodSync(unprivileged, 0o755);
+    // GitLab #2145: the real readout, pointed at made-up cgroup figures of a container that was killed for memory.
+    writeFileSync(join(bootstrapDir, "cgroup-memory-readout.sh"), readFileSync(join(root, "ci/gitlab/cgroup-memory-readout.sh"))); chmodSync(join(bootstrapDir, "cgroup-memory-readout.sh"), 0o755);
+    const cgroup = join(temporary, "cgroup"); mkdirSync(cgroup);
+    writeFileSync(join(cgroup, "memory.max"), "3221225472\n");
+    writeFileSync(join(cgroup, "memory.stat"), "anon 3000000000\nfile 1\n");
+    writeFileSync(join(cgroup, "memory.events"), "low 0\nhigh 0\nmax 5\noom 1\noom_kill 1\n");
     const pnpm = join(bin, "pnpm");
     writeFileSync(pnpm, '#!/usr/bin/env bash\nif [[ "$*" == "verify" ]]; then touch "$GATE_MARKER"; exit 37; fi\n'); chmodSync(pnpm, 0o755);
     const corepack = join(bin, "corepack"); writeFileSync(corepack, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(corepack, 0o755);
     const yarn = join(bin, "yarn"); writeFileSync(yarn, "#!/usr/bin/env bash\nprintf '1.22.22\\n'\n"); chmodSync(yarn, 0o755);
     const realpath = join(bin, "realpath"); writeFileSync(realpath, "#!/usr/bin/env bash\nprintf '/opt/yarn-v1.22.22/bin/yarn\\n'\n"); chmodSync(realpath, 0o755);
-    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GATE_MARKER: marker };
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, GATE_MARKER: marker, HARVEY_CGROUP_DIR: cgroup };
     const normal = [...original.default.before_script, ...original["light:verify"].script].join("\n");
     const good = spawnSync("bash", ["-e", "-c", normal], { cwd: temporary, env, encoding: "utf8" });
     assert.equal(good.status, 37, good.stderr); assert.equal(existsSync(marker), true);
+    // GitLab #2145: verify's status survives, and the memory line and the kill verdict were printed after it ran.
+    assert.match(good.stdout, /light:verify: container memory limit 3072 MiB/);
+    assert.match(good.stdout, /light:verify: this job reached its own memory limit and the kernel ended 1 process\(es\) of it; the command exited 37\./);
     rmSync(marker);
     const bypass = ["exit 0", ...original["light:verify"].script].join("\n");
     const bad = spawnSync("bash", ["-e", "-c", bypass], { cwd: temporary, env, encoding: "utf8" });
     assert.equal(bad.status, 0, bad.stderr); assert.equal(existsSync(marker), false);
     const candidate = globalThis.structuredClone(original); candidate["light:verify"].before_script = ["exit 0"];
     assert.equal((await check(candidate)).status, 1);
+  } finally { rmSync(temporary, { recursive: true, force: true }); }
+});
+
+// GitLab #2216: Renovate reports a failed lockfile update as a WARN artifactErrors block and exits 0, so the job's
+// own script must turn that into a failure, keep a real Renovate failure's status, and pass a clean run.
+test("actual shell: the Renovate job fails on artifactErrors, keeps Renovate's own status, and passes a clean run", () => {
+  const temporary = mkdtempSync(join(tmpdir(), "harvey-renovate-shell-test-"));
+  try {
+    const bin = join(temporary, "bin"); mkdirSync(bin);
+    const scripts = join(temporary, "ci/gitlab"); mkdirSync(scripts, { recursive: true });
+    writeFileSync(join(scripts, "cgroup-memory-readout.sh"), readFileSync(join(root, "ci/gitlab/cgroup-memory-readout.sh"))); chmodSync(join(scripts, "cgroup-memory-readout.sh"), 0o755);
+    const git = join(bin, "git"); writeFileSync(git, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(git, 0o755);
+    const renovate = join(bin, "renovate");
+    writeFileSync(renovate, '#!/usr/bin/env bash\ncat "$RENOVATE_STUB_OUTPUT"\nexit "${RENOVATE_STUB_STATUS:-0}"\n'); chmodSync(renovate, 0o755);
+    const warn = join(temporary, "warn.txt"); writeFileSync(warn, ' INFO: PR created\n WARN: artifactErrors (repository=x)\n       "artifactErrors": [{"fileName": "pnpm-lock.yaml", "stderr": "Killed"}]\n');
+    const clean = join(temporary, "clean.txt"); writeFileSync(clean, " INFO: PR created\n INFO: Repository finished\n");
+    const script = original["dependency:renovate"].script.join("\n");
+    const run = (output, status = "0") => spawnSync("bash", ["-eo", "pipefail", "-c", script], { cwd: temporary, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RENOVATE_TOKEN: "t", CI_PROJECT_PATH: "g/p", CI_API_V4_URL: "https://example.invalid", RENOVATE_STUB_OUTPUT: output, RENOVATE_STUB_STATUS: status, HARVEY_CGROUP_DIR: join(temporary, "none") } });
+    const bad = run(warn);
+    assert.equal(bad.status, 1, bad.stdout + bad.stderr);
+    assert.match(bad.stdout, /WARN: artifactErrors/, "Renovate's own log is still printed");
+    assert.match(bad.stdout, /dependency:renovate: Renovate reported artifactErrors/);
+    const ok = run(clean);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /Repository finished/);
+    assert.doesNotMatch(ok.stdout, /Renovate reported artifactErrors/);
+    assert.equal(run(clean, "7").status, 7, "a Renovate failure keeps its own status");
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
 
