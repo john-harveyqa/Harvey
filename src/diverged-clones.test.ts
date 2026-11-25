@@ -1422,6 +1422,9 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ["in an [\"author\", …] pair", (v) => `const grant = ["author", "${v}"];\n  void grant;`],
     ["under an author: key", (v) => `const grant = { author: "${v}" };\n  void grant;`],
     ["in a .eq(\"bypass_rls\", …) filter", (v) => `void db.from("grants").eq("bypass_rls", "${v}");`],
+    // GitLab #2173: the run-together suffix and prefix rules leave these words, which only contain or
+    // start like a credential name, printing their role drift.
+    ...["bypass", "compass", "author", "authenticated", "passport"].map((key): [string, (v: string) => string] => [`under the ${key}: key`, (v) => `const grant = { ${key}: "${v}" };\n  void grant;`]),
   ];
   it.each(roleCases)("prints the role drift %s", (_label, stmt) => {
     const source = call("chargeLive", stmt("admin")) + call("chargeBackup", stmt("member"));
@@ -1440,6 +1443,10 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ["rootpwd", (v) => `const grant = { rootpwd: "${v}" };\n  void grant;`],
     ["dbpass", (v) => `const grant = { dbpass: "${v}" };\n  void grant;`],
     ["apiKeys", (v) => `const grant = { apiKeys: "${v}" };\n  void grant;`],
+    // GitLab #2173: run-together names round 2's substring rule blanked and the whole-segment rule did
+    // not, with a short number or a known name as the value.
+    ...["gpgpassphrase", "dbcredentials", "secretkey", "authkey", "authcode", "tokenvalue"].map((key): [string, (v: string) => string, string, string] => [`${key}, with a six-digit value`, (v) => `const grant = { ${key}: "${v}" };\n  void grant;`, "482913", "739104"]),
+    ...["basicauth", "rsaprivatekey", "pwdhash", "dbpasses", "signingkey"].map((key): [string, (v: string) => string] => [key, (v) => `const grant = { ${key}: "${v}" };\n  void grant;`]),
   ];
   it.each(credentialKeys)("still blanks a value made of known names under %s", (_label, stmt, a = "admin", b = "member") => {
     const source = call("chargeLive", stmt(a)) + call("chargeBackup", stmt(b));

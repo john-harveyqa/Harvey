@@ -468,10 +468,14 @@ interface Divergence {
 //    or a hyphenated name; `:` `@` `=` `?` `&` `#` `,` inside it are refused) and EVERY segment of it
 //    is a known name (knownNames). This fails closed. Rounds 1 and 2 tested a word's shape, and no
 //    shape tells `qmzv-hxkp` from `user-role`, so each shape rule let the next grouping through.
-// Residuals, on record on GitLab #2151: a credential spelled entirely from known names under a key
-// no credential name marks (an unkeyed `"admin"`); a number of six digits or fewer (a PIN); and a
-// credential key outside CREDENTIAL_SEGMENTS (`x-signature`, `cookie`), whose value is still blanked
-// unless it is made of known names.
+// Residuals, on record on GitLab #2151: a word of 15 characters or fewer that both copies share as a
+// literal and one copy reuses in a differing one (`qmzvhxkplrtw`, or `Xk9mQzPw`, mixed case with
+// fewer than three lower-to-upper turns); a credential spelled entirely from known names, and a
+// number of six digits or fewer (a PIN), under a key no credential name marks (an unkeyed `"admin"`,
+// `pin: "482913"`); and a credential key that neither a credential segment nor a run-together stem
+// names (`x-signature`, `cookie`, `pin`), whose value is still blanked unless it is made of known
+// names. Run-together names (`secretkey`, `gpgpassphrase`, `pwdhash`) are credential names since
+// GitLab #2173.
 const SHORT_NUMBER = /^\d{1,6}$|^(?=.{1,6}$)\d+\.\d+$/;
 const TEXT_EDGES = /^(['"`}]?)([\s\S]*?)(['"`]|\$\{)?$/;
 const NAME_GRAMMAR = /^[\p{L}_$][\p{L}\p{N}_$]*(?:[./-]+[\p{L}_$][\p{L}\p{N}_$]*)*$/u;
@@ -553,13 +557,19 @@ const CREDENTIAL_SEGMENTS = new Set([
   "password", "passwd", "pwd", "pass", "passphrase", "secret", "secrets", "token", "tokens", "credential",
   "credentials", "auth", "authorization", "bearer", "apikey", "privatekey", "passcode", "passcodes", "passkey", "passkeys",
 ]);
-// A run-together credential name (`rootpwd`, `dbpass`, `accesstokens`); a word that only ends in `pass`
-// (`bypass_rls`, `compass`) is not one.
-const CREDENTIAL_SUFFIX = /(?:password|passwd|pwd|passcode|passkey|secret|token|apikey)s?$|(?<!by|com|sur|tres|over|under)pass$/;
 const KEY_QUALIFIERS = new Set(["api", "private", "secret", "access", "signing", "client"]);
+// A run-together credential name: one segment that ends in a credential stem (`rootpwd`, `dbpasses`,
+// `gpgpassphrase`, `dbcredentials`, `rsaprivatekey`, `basicauth`, GitLab #2173) or starts with one
+// (`secretkey`, `tokenvalue`, `pwdhash`, `authcode`). A word that only ends in `pass` (`bypass_rls`,
+// `compass`) is not one, nor one that starts like `auth` but names a role or a state (`author`,
+// `authority`, `authenticated`). Blanking a non-credential costs a reader a value, never a secret.
+const CREDENTIAL_SUFFIX = new RegExp(
+  `(?:${[...CREDENTIAL_SEGMENTS].filter((s) => s !== "pass" && !s.endsWith("s")).join("|")}|(?:${[...KEY_QUALIFIERS].join("|")})key)s?$|(?<!by|com|sur|tres|over|under)pass(?:es)?$`,
+);
+const CREDENTIAL_PREFIX = /^(?:secret|token|pwd|auth(?!or|ent))/;
 function credentialName(text: string): boolean {
   const segments = segmentsOf(text);
-  return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg));
+  return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PREFIX.test(seg));
 }
 
 // A literal keyed or assigned by a credential name prints as the placeholder whatever its shape:
