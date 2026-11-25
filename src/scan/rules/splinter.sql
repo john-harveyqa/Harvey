@@ -5,10 +5,12 @@
 -- (https://github.com/supabase/splinter/blob/main/LICENSE).
 --
 -- Local scans (`harvey scan --supabase local`, src/scan/supabase.ts) run this file directly
--- against the connected local Postgres via `psql -t -A -F'|' -f splinter.sql` so results are
+-- against the connected local Postgres through psql, in one read-only transaction (`-1`, so the
+-- `set local` and the transaction-local setting below hold for the whole file), so results are
 -- reproducible offline, without a network fetch or a hosted Supabase project. Each lint comes
--- back as one pipe-delimited row: name|title|level|facing|categories|description|detail|
--- remediation|metadata|cache_key. See src/scan/supabase-splinter.ts for the parser and
+-- back as one delimited row: name, title, level, facing, categories, description, detail,
+-- remediation, metadata, cache_key. See src/scan/supabase-splinter.ts#runSplinter for the exact
+-- invocation, the parser and
 -- src/scan/supabase-advisors.ts for the shared AdvisorLint -> Finding mapping also used by
 -- hosted-mode `get_advisors` results, so local- and hosted-mode findings are shaped identically.
 --

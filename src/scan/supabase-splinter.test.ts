@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SecretInArgvError } from "../secret-argv.js";
+import postgres from "postgres";
+import { SecretInArgvError, splitPgPassword } from "../secret-argv.js";
+import { readOnlyLocalConnection } from "./supabase.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
-import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
+import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
 
@@ -282,6 +284,149 @@ describe("runSplinter argv (#1297)", () => {
     // 326-R1-2: the pin holds for the whole Advisor session, not only the check's transaction.
     expect(opts.input).toMatch(/^set search_path = pg_catalog;$/m);
     expect(opts.input).not.toContain("set local search_path");
+  });
+
+  // GitLab #2208: the check and splinter.sql share one transaction, so a statement that lifts the
+  // read-only default reaches no later statement. A BEGIN or COMMIT in the check would end -1's
+  // transaction before splinter.sql. The real-server effect is in supabase-local-read-only.pg.test.ts.
+  it("runs the session check and splinter.sql as one transaction (-1), with no transaction control in the check", () => {
+    vi.mocked(execFileSync).mockClear().mockReturnValue("");
+    runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    const [, argv, opts] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], { input?: string }];
+    expect(argv.indexOf("-1")).toBeGreaterThan(0);
+    expect(argv.indexOf("-1")).toBeLessThan(argv.indexOf("-f"));
+    // A top-level statement ends in `;`; the DO body's own plpgsql `begin` and `end` lines do not.
+    expect(opts.input).not.toMatch(/^\s*(begin|commit|rollback|end|start\s+transaction|abort)(\s+(transaction|work))?\s*;/im);
+  });
+
+  // GitLab #2207: libpq reads connection defaults from PG* variables the scan's driver ignores, and some
+  // redirect the session (PGHOSTADDR, PGSERVICE). The libpq variables below, plus one no libpq release reads,
+  // are set; the child gets none of them but the PGPASSWORD runSplinter hands it and a PGPASSFILE that names
+  // no file (340-S1-1), so ~/.pgpass supplies no password either.
+  const LIBPQ_ENV = [
+    "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGPASSFILE", "PGREQUIREAUTH", "PGCHANNELBINDING",
+    "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGAPPNAME", "PGSSLMODE", "PGREQUIRESSL", "PGSSLNEGOTIATION", "PGSSLCOMPRESSION",
+    "PGSSLCERT", "PGSSLKEY", "PGSSLCERTMODE", "PGSSLROOTCERT", "PGSSLCRL", "PGSSLCRLDIR", "PGSSLSNI", "PGREQUIREPEER",
+    "PGSSLMINPROTOCOLVERSION", "PGSSLMAXPROTOCOLVERSION", "PGMINPROTOCOLVERSION", "PGMAXPROTOCOLVERSION", "PGGSSENCMODE",
+    "PGKRBSRVNAME", "PGGSSLIB", "PGGSSDELEGATION", "PGCONNECT_TIMEOUT", "PGCLIENTENCODING", "PGTARGETSESSIONATTRS",
+    "PGLOADBALANCEHOSTS", "PGDATESTYLE", "PGTZ", "PGGEQO", "PGSYSCONFDIR", "PGLOCALEDIR", "PGHARVEY_NOT_YET_DOCUMENTED",
+  ];
+  it.each([
+    ["with a password in the string", "postgresql://scanner:dummy-pg-2207@db/postgres", "dummy-pg-2207"],
+    ["without one", "postgresql://scanner@db/postgres", undefined],
+  ])("hands the child no PG* variable but the PGPASSWORD it is given and a password file that does not exist, %s", (_label, input, password) => {
+    for (const name of LIBPQ_ENV) vi.stubEnv(name, `inherited-${name}`);
+    vi.stubEnv("PSQLRC", "/operator/home/.psqlrc");
+    vi.stubEnv("HARVEY_UNRELATED_2207", "kept");
+    vi.mocked(execFileSync).mockClear().mockReturnValue("");
+    runSplinter(input, SESSION);
+    const [, , opts] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
+    expect(Object.keys(opts.env).filter((name) => name.startsWith("PG")).sort()).toEqual(password === undefined ? ["PGPASSFILE"] : ["PGPASSFILE", "PGPASSWORD"]);
+    expect(opts.env.PGPASSWORD).toBe(password);
+    expect(opts.env.PGPASSFILE).toBe("/dev/null/harvey-no-pgpass");
+    expect(opts.env).not.toHaveProperty("PSQLRC");
+    expect(opts.env.HARVEY_UNRELATED_2207).toBe("kept");
+    for (const name of LIBPQ_ENV) expect(process.env[name]).toBe(`inherited-${name}`);
+  });
+});
+
+// GitLab #2207: the Splinter child signs in with a keyword string rebuilt from what the scan's own driver
+// resolved, not with the caller's string, which libpq can read differently.
+describe("splinterConnection", () => {
+  const base = { host: ["127.0.0.1"], port: [54322], database: "postgres", user: "scanner", ssl: false, connection: { application_name: "postgres.js", options: "-c default_transaction_read_only=on" } };
+
+  it("quotes every value, so a quote, backslash or space in one starts no other keyword, and libpq's parse gives the password back", () => {
+    const conninfo = splinterConnection({ ...base, host: ["db host"], database: "a'b", user: "u\\v", pass: "p w'x host=evil" });
+    expect(conninfo).toBe("host='db host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on' password='p w\\'x host=evil'");
+    expect(splitPgPassword(conninfo)).toEqual({
+      conninfo: "host='db host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on'",
+      password: "p w'x host=evil",
+      extractedPasswords: ["p w'x host=evil"],
+    });
+  });
+
+  it("leaves the password out when the driver signed in without one", () => {
+    expect(splinterConnection({ ...base, pass: "" })).not.toContain("password=");
+  });
+
+  it.each([
+    [false, "prefer"],
+    ["prefer", "prefer"],
+    ["require", "require"],
+    ["allow", "require"],
+    ["verify-full", "verify-full"],
+    ["verify-ca", "verify-full"],
+    [true, "verify-full"],
+  ] as const)("asks for at least the TLS the driver used: ssl %s is sslmode %s", (ssl, sslmode) => {
+    expect(splinterConnection({ ...base, ssl })).toContain(` sslmode='${sslmode}' `);
+  });
+
+  it("appends every other startup setting the driver sends to options, after the read-only option, and leaves application_name to psql", () => {
+    const conninfo = splinterConnection({ ...base, connection: { application_name: "harvey", options: "-c default_transaction_read_only=on", statement_timeout: "5000", search_path: "a b\\c" } });
+    expect(conninfo).toContain("options='-c default_transaction_read_only=on -c statement_timeout=5000 -c search_path=a\\\\ b\\\\\\\\c'");
+    expect(conninfo).not.toContain("application_name");
+  });
+
+  it("carries every host and port the driver would try, and its target_session_attrs", () => {
+    expect(splinterConnection({ ...base, host: ["db1", "db2"], port: [5432, 5433], target_session_attrs: "read-only" })).toBe(
+      "host='db1,db2' port='5432,5433' dbname='postgres' user='scanner' sslmode='prefer' options='-c default_transaction_read_only=on' target_session_attrs='read-only'",
+    );
+  });
+
+  // 340-R1-1, 340-S1-1: the child signs in as what the real driver sends, built from the real driver's options
+  // for the string and environment the scan would see. The startup packets themselves are compared on the wire
+  // in supabase-local-read-only.pg.test.ts.
+  describe("from the real driver's options", () => {
+    const fromDriver = (url: string, env: Record<string, string> = {}): string => {
+      for (const name of Object.keys(process.env)) if (name.startsWith("PG")) vi.stubEnv(name, undefined);
+      for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+      return splinterConnection(postgres(readOnlyLocalConnection(url), { max: 1 }).options as unknown as Parameters<typeof splinterConnection>[0]);
+    };
+    afterEach(() => { vi.unstubAllEnvs(); });
+
+    it.each([
+      ["a role in the query overrides the userinfo role, as the driver's startup packet does", "postgresql://postgres:postgres@127.0.0.1:54322/postgres?user=supabase_read_only_user", {}, "host='127.0.0.1' port='54322' dbname='postgres' user='supabase_read_only_user'"],
+      ["a database in the query overrides the path", "postgresql://postgres:postgres@127.0.0.1:54322/postgres?database=other", {}, "host='127.0.0.1' port='54322' dbname='other' user='postgres'"],
+      ["an empty host is localhost over TCP, where the driver connects, not libpq's socket directory", "postgresql:///postgres", { PGHOST: "::1", PGPORT: "54322", PGUSER: "scanner" }, "host='localhost' port='54322' dbname='postgres' user='scanner'"],
+      ["an empty element of a host list is localhost too", "postgres://,127.0.0.1:54322/postgres", { PGPORT: "54999", PGUSER: "scanner" }, "host='localhost,127.0.0.1' port='54999,54322' dbname='postgres' user='scanner'"],
+      ["a socket directory the driver connects to is the child's host, with the driver's port", "postgresql:///postgres", { PGHOST: "/tmp/harvey-sock", PGPORT: "54998", PGUSER: "scanner" }, "host='/tmp/harvey-sock' port='54998' dbname='postgres' user='scanner'"],
+      ["the environment's role, database and port reach the child explicitly", "postgresql://127.0.0.1/", { PGUSER: "env_role", PGDATABASE: "env_db", PGPORT: "54321" }, "host='127.0.0.1' port='54321' dbname='env_db' user='env_role'"],
+    ])("%s", (_label, url, env, expected) => {
+      const conninfo = fromDriver(url, env);
+      expect(conninfo.startsWith(`${expected} `)).toBe(true);
+      expect(conninfo).not.toMatch(/-c (user|database)=/);
+    });
+
+    it("forwards a server setting the driver sends as its own startup parameter, after the read-only option", () => {
+      expect(fromDriver("postgresql://scanner@127.0.0.1:54322/postgres?search_path=public")).toContain("options='-c default_transaction_read_only=on -c search_path=public'");
+    });
+
+    it.each([
+      ["replication=database", "`replication`"],
+      ["sslrootcert=system", "`sslrootcert`"],
+      ["password=dummy-pg-refused-2207", "`password`"],
+      ["hostaddr=10.0.0.9", "`hostaddr`"],
+      ["service=harvey", "`service`"],
+      ["passfile=%2Ftmp%2Fpgpass", "`passfile`"],
+      ["client_encoding=LATIN1", "`client_encoding`"],
+      ["_pq_.x=1", "protocol option"],
+      ["bad%20name=1", "not a PostgreSQL setting name"],
+    ])("refuses, naming the key and never its value, a startup parameter the child would not send the same way: %s", (query, named) => {
+      const value = query.split("=")[1]!;
+      let message = "";
+      try {
+        fromDriver(`postgresql://scanner@127.0.0.1:54322/postgres?${query}`);
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      expect(message).toContain("Refusing to run the local Supabase scan");
+      expect(message).toContain(named);
+      expect(message).not.toContain(decodeURIComponent(value));
+    });
+
+    it("refuses a host libpq would read as a socket when the driver connects over TCP", () => {
+      expect(() => splinterConnection({ ...base, host: ["@abstract"], port: [5432] })).toThrow("names a Unix socket the scan's database driver does not connect to");
+    });
   });
 });
 

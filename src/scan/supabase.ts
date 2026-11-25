@@ -61,7 +61,7 @@ import { loadSources } from "../detectors/load-sources.js";
 import { readEntriesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { parseAdvisorFindings, type AdvisorsResponse } from "./supabase-advisors.js";
-import { runSplinter, SERVER_STARTED_SQL, type SplinterSession } from "./supabase-splinter.js";
+import { type ResolvedPgTarget, runSplinter, SERVER_STARTED_SQL, splinterConnection, type SplinterSession } from "./supabase-splinter.js";
 import { boundedFetch, MANAGEMENT_API_LIMITS, PROBE_LIMITS, ProbeLimitError, type ProbeLimits } from "./bounded-fetch.js";
 import { loadEffectiveAuthorization } from "./supabase-authorization.js";
 import {
@@ -128,19 +128,23 @@ const SIGN_IN_REFUSED = new Set(["28P01", "28000"]);
 // connects as whatever role the connection string names (`postgres` when the stack refuses the
 // read-only role, or whatever a caller's string names), so "every scan statement is a SELECT" was a
 // convention nothing enforced. The setting travels in the
-// connection string's libpq `options` parameter, so the SAME string makes both the in-process
-// session (postgres.js sends it as the `options` startup parameter) and the psql child Splinter runs
-// in (libpq does) start with default_transaction_read_only=on, and PostgreSQL itself refuses a write
-// with SQLSTATE 25006. A caller's own `options` value is kept and the setting is appended after it,
-// so a `-c default_transaction_read_only=off` earlier in it loses. The two clients do not resolve the
-// same string identically, so each confirms its own session: openReadOnlySession below, and the psql
-// child before any Splinter query (GitLab #1997, src/scan/supabase-splinter.ts#runSplinter).
-// What this does NOT prevent: the parameter is user-settable, so a statement that itself runs
-// `SET default_transaction_read_only = off` or `BEGIN READ WRITE` turns it off for its session. It
-// stops an accidental write in a scan statement, not a deliberately subverting one. Signed in as the
-// read-only role above, a statement that turns the setting off still holds no write privilege of its
-// own. Neither stops the target's own code: a SECURITY DEFINER function behind a table or view the
-// scan reads runs with its owner's rights, and can write or turn the setting off for the session.
+// connection string's libpq `options` parameter, which the in-process session sends as the `options`
+// startup parameter, and the psql child Splinter runs in gets the same `options` in the keyword string
+// rebuilt from that session (GitLab #2207, splinterConnection), so both start with
+// default_transaction_read_only=on and PostgreSQL itself refuses a write with SQLSTATE 25006. A
+// caller's own `options` value is kept and the setting is appended after it, so a
+// `-c default_transaction_read_only=off` earlier in it loses. Each client still confirms its own
+// session: openReadOnlySession below, and the psql child before any Splinter query (GitLab #1997,
+// src/scan/supabase-splinter.ts#runSplinter).
+// The parameter is user-settable, so on its own it stops an accidental write, not a deliberately
+// subverting one: code the target runs inside a scan statement (an RLS policy, a function or operator
+// reached through search_path, a SECURITY DEFINER function with its owner's rights) can turn it off for
+// the session. What stops that reaching a write is the transaction around the statements: the scan's
+// own session runs them all in one read-only transaction (GitLab #2209, scanLocal) and so does the psql
+// child (GitLab #2208, runSplinter), and PostgreSQL refuses to make a transaction read-write once it has
+// run a query. What that does NOT prevent: a write to a temporary table, which PostgreSQL allows in a
+// read-only transaction and drops with the session, and target code that opens a connection of its own
+// (dblink, postgres_fdw) with credentials it already holds.
 const READ_ONLY_OPTION = "-c default_transaction_read_only=on";
 
 export function readOnlyLocalConnection(connectionString: string): string {
@@ -185,17 +189,26 @@ const READ_ONLY_SESSION_SQL = `select pg_catalog.current_setting('default_transa
 
 type PgClient = ReturnType<typeof import("postgres")>;
 
-// Opens the first candidate the server lets sign in, read-only, and returns it with the exact string
-// it was opened with (the Splinter child gets the same one). A refused sign-in moves to the next
+// Opens the first candidate the server lets sign in, read-only, and returns it with the libpq keyword
+// string the Splinter child signs in with, rebuilt from what this session's driver resolved and signed
+// in with (GitLab #2207), not from the candidate's text. A refused sign-in moves to the next
 // candidate only when there is one: a caller-supplied string is the only candidate, so its failure
 // is the scan's failure, as before. With `noFallback` (the gate's mode) a refused sign-in as the first
 // candidate fails with a plain reason instead of quietly scanning as the next one.
-async function openReadOnlySession(candidates: string[], noFallback = false): Promise<{ sql: PgClient; connection: string; role: string; session: SplinterSession }> {
+async function openReadOnlySession(candidates: string[], noFallback = false): Promise<{ sql: PgClient; splinterTarget: string; role: string; session: SplinterSession }> {
   const { default: postgres } = await import("postgres");
   for (const [i, candidate] of candidates.entries()) {
     const connection = readOnlyLocalConnection(candidate);
     // Any reconnect the pool makes after idle_timeout resends the same startup parameters.
     const sql = postgres(connection, { max: 1, idle_timeout: 5 });
+    // Before the first sign-in: a string the Splinter child would not reproduce is refused with no connection made.
+    let splinterTarget: string;
+    try {
+      splinterTarget = splinterConnection(sql.options as unknown as ResolvedPgTarget);
+    } catch (e) {
+      await sql.end();
+      throw e;
+    }
     let session: { defaultReadOnly?: unknown; readOnly?: unknown; role?: unknown; serverStarted?: unknown; database?: unknown } | undefined;
     try {
       session = ((await sql.unsafe(READ_ONLY_SESSION_SQL)) as unknown as (typeof session)[])[0];
@@ -219,7 +232,7 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
       );
     }
     const role = String(session.role);
-    return { sql, connection, role, session: { serverStarted: String(session.serverStarted), database: String(session.database), role } };
+    return { sql, splinterTarget, role, session: { serverStarted: String(session.serverStarted), database: String(session.database), role } };
   }
   throw new Error("openReadOnlySession needs at least one candidate connection");
 }
@@ -730,7 +743,7 @@ function unparsedSplinterFinding(unparsedRows: number): Finding[] {
 // title and evidence only, never its fix.
 const SESSION_UNCONFIRMED_EVIDENCE =
   " Cause class: the Advisor pass refused to run (MEASURED on this pass: the session it opened through the PostgreSQL command-line client, checked before any lint query was sent, was not the read-only session on the server, database and role the rest of this scan verified, for the reason stated above). The Advisor lint query never ran. " +
-  "What produces this: a setting that client reads and the scan's own database driver does not (a `PGHOSTADDR` or `PGSERVICE` variable or a service file on the audit operator's machine), a connection string the two read differently, a connection pooler that drops the read-only setting, or a login hook on the database server that turns the read-only setting off. " +
+  "What produces this: a connection pooler that drops the read-only setting or hands the second session to another server, a host name that resolved to a different server for the second session, or a login hook on the database server that turns the read-only setting off. " +
   "Falsifier: on a re-run the Advisor session confirms read-only on the same server, database and role, and this row is absent.";
 // MR !326 (326-R2-1): on this path the lint query DID run; what is missing is the session check's proof
 // that it ran first, so the text says that and puts the cause on the operator's machine.
@@ -766,7 +779,7 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
       fix: operatorSide
         ? "No action is needed from you. This is a gap in the audit operator's environment: the operator installs a PostgreSQL client (`psql`) and re-runs the connected scan, then confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
         : unconfirmed
-          ? "Connect the scan to the database port directly, with a plain `postgresql://user@host:port/database` connection string and no `PGHOSTADDR` or `PGSERVICE` variable set, check that no login hook on the database turns `default_transaction_read_only` off, then re-run the connected scan and confirm the SB-SPLINTER-FAIL-00 row is gone."
+          ? "Connect the scan to the database port directly, not through a connection pooler, by an IP address or a host name that resolves to one server, check that no login hook on the database turns `default_transaction_read_only` off, then re-run the connected scan and confirm the SB-SPLINTER-FAIL-00 row is gone."
           : unproven
             ? "No action is needed from you. This is a gap in the audit operator's environment: the operator runs the connected scan with a PostgreSQL command-line client of version 9.6 or later, unwrapped, and confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
             : "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
@@ -788,46 +801,61 @@ async function scanLocal(
   driftSchemas: string[] = ["public"],
   probeLimits: ProbeLimits = PROBE_LIMITS,
 ): Promise<Finding[]> {
-  // GitLab #1798 — one read-only string for every connection this scan opens: the postgres.js session
-  // and the Splinter psql child below, which confirms its own session against `session` (GitLab #1997).
-  const { sql, connection: readOnlyConnection, role, session } = await openReadOnlySession(
+  // GitLab #1798 — every connection this scan opens is read-only: the postgres.js session and the Splinter
+  // psql child below, which signs in where that session did (GitLab #2207) and confirms its own session
+  // against `session` (GitLab #1997).
+  const { sql, splinterTarget, role, session } = await openReadOnlySession(
     target.connectionString ? [target.connectionString] : localDefaultCandidates(target.localStack),
     target.requireReadOnlyRole === true,
   );
   target.onSignedIn?.(role);
   try {
-    const tables = (await sql.unsafe(TABLES_SQL)) as unknown as TableInfo[];
-    const extensions = (await sql.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
-    const buckets = (await sql.unsafe(BUCKETS_SQL)) as unknown as StorageBucket[];
-    const policyRows = (await sql.unsafe(BUCKET_POLICY_COUNTS_SQL)) as unknown as { bucket_id: string; count: number }[];
-    const realtime = (await sql.unsafe(REALTIME_MESSAGES_SQL)) as unknown as { rlsEnabled: boolean }[];
-    const realtimeGrants = (await sql.unsafe(REALTIME_GRANTS_SQL)) as unknown as unknown[];
-    const published = (await sql.unsafe(REALTIME_PUBLICATION_SQL)) as unknown as PublishedTable[];
-    const defaultAclGrants = (await sql.unsafe(DEFAULT_ACL_SQL)) as unknown as DefaultAclGrant[];
-    const columnGrants = (await sql.unsafe(COLUMN_GRANTS_SQL)) as unknown as ColumnGrant[];
-
-    const cronSchemaExists = ((await sql.unsafe(CRON_SCHEMA_EXISTS_SQL)) as unknown as { exists: boolean }[])[0]?.exists ?? false;
-    const cronFindings = cronSchemaExists
-      ? checkCronJobs(
-          (await sql.unsafe(CRON_JOBS_SQL)) as unknown as CronJob[],
-          ((await sql.unsafe(DEFINER_FUNCTION_NAMES_SQL)) as unknown as { name: string }[]).map((f) => f.name),
-        )
-      : [];
-
-    const drift = migrations.length > 0 ? await queryDriftCatalog((query) => sql.unsafe(query), driftSchemas) : undefined;
-
-    const splinterResponse = splinterImpl(readOnlyConnection, session);
-    const splinterFindings = parseAdvisorFindings(splinterResponse);
-
     // #1494 — only attempted when a restUrl was supplied; a caller (or a unit test) that doesn't
-    // pass one keeps the pre-#1494 behaviour with no network call.
+    // pass one keeps the pre-#1494 behaviour with no network call. Read before the transaction below, so
+    // the transaction holds its catalog locks for database reads only.
     const restProbe = restUrl ? await probeExposedSchemas(restUrl, fetchImpl, probeLimits) : undefined;
-    const restScopeFindings =
-      restProbe && "schemas" in restProbe
-        ? [...checkExposedSchemas(restProbe.schemas), ...checkGraphqlIntrospection(hasPgGraphql(extensions), restProbe.schemas)]
+    const exposedSchemas = restProbe && "schemas" in restProbe ? restProbe.schemas : undefined;
+
+    // GitLab #2209 — every statement below runs in ONE read-only transaction. As autocommit statements on
+    // the same session, each opened its own transaction from the session default, and code the target runs
+    // inside a scan statement (an RLS policy on storage.buckets, a function or operator reached through
+    // search_path) could turn that default off for every later statement: MEASURED 2026-11-23 on PostgreSQL
+    // 17 with postgres.js 3.4.9, 3332 rows written into a table the scanning role could insert into. Once a
+    // transaction has run a query PostgreSQL refuses to make it read-write (SQLSTATE 25001), and refuses a
+    // COMMIT from a function body (2D000). The drift and authorization reads each recover from their own
+    // failure, so each of their statements runs in a savepoint, which leaves the transaction usable for the
+    // next.
+    const read = await sql.begin("read only", async (tx) => {
+      const recoverable = (query: string): Promise<unknown> => tx.savepoint((savepoint) => savepoint.unsafe(query));
+      const tables = (await tx.unsafe(TABLES_SQL)) as unknown as TableInfo[];
+      const extensions = (await tx.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
+      const buckets = (await tx.unsafe(BUCKETS_SQL)) as unknown as StorageBucket[];
+      const policyRows = (await tx.unsafe(BUCKET_POLICY_COUNTS_SQL)) as unknown as { bucket_id: string; count: number }[];
+      const realtime = (await tx.unsafe(REALTIME_MESSAGES_SQL)) as unknown as { rlsEnabled: boolean }[];
+      const realtimeGrants = (await tx.unsafe(REALTIME_GRANTS_SQL)) as unknown as unknown[];
+      const published = (await tx.unsafe(REALTIME_PUBLICATION_SQL)) as unknown as PublishedTable[];
+      const defaultAclGrants = (await tx.unsafe(DEFAULT_ACL_SQL)) as unknown as DefaultAclGrant[];
+      const columnGrants = (await tx.unsafe(COLUMN_GRANTS_SQL)) as unknown as ColumnGrant[];
+
+      const cronSchemaExists = ((await tx.unsafe(CRON_SCHEMA_EXISTS_SQL)) as unknown as { exists: boolean }[])[0]?.exists ?? false;
+      const cronFindings = cronSchemaExists
+        ? checkCronJobs(
+            (await tx.unsafe(CRON_JOBS_SQL)) as unknown as CronJob[],
+            ((await tx.unsafe(DEFINER_FUNCTION_NAMES_SQL)) as unknown as { name: string }[]).map((f) => f.name),
+          )
         : [];
 
-    const authorization = await loadEffectiveAuthorization((query) => sql.unsafe(query), restProbe && "schemas" in restProbe ? restProbe.schemas : undefined);
+      const drift = migrations.length > 0 ? await queryDriftCatalog(recoverable, driftSchemas) : undefined;
+      const authorization = await loadEffectiveAuthorization(recoverable, exposedSchemas);
+      return { tables, extensions, buckets, policyRows, realtime, realtimeGrants, published, defaultAclGrants, columnGrants, cronFindings, drift, authorization };
+    });
+    const { tables, extensions, buckets, policyRows, realtime, realtimeGrants, published, defaultAclGrants, columnGrants, cronFindings, drift, authorization } = read;
+
+    // After the scan's transaction has committed: the psql child runs in a session and transaction of its
+    // own (GitLab #2208), and the scan's transaction holds no lock while it does.
+    const splinterResponse = splinterImpl(splinterTarget, session);
+    const splinterFindings = parseAdvisorFindings(splinterResponse);
+    const restScopeFindings = exposedSchemas ? [...checkExposedSchemas(exposedSchemas), ...checkGraphqlIntrospection(hasPgGraphql(extensions), exposedSchemas)] : [];
 
     return [
       ...authorization.findings,

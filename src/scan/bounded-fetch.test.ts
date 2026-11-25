@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
@@ -8,18 +8,101 @@ import { boundedFetch, ProbeLimitError } from "./bounded-fetch.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
-// GitLab #1989: the connected-tier probe path. A new file in it that calls fetch directly is a new
-// unbounded read, so the set is discovered from git, not listed by hand: every tracked non-test
-// src/scan/supabase*.ts, plus the CLI that pulls the Management API's performance advisors.
-const EXTRA_CONNECTED_FILES = ["src/cli/perf-scan.ts"];
+// GitLab #1989, #2193: a connected-tier probe reads a target's response only through boundedFetch. The guarded
+// set is discovered, not listed by file name: the import closure of the connected-tier entry modules (the
+// local and hosted Supabase scan, and the CLI that pulls the Management API's performance advisors), so a
+// new probe file the scan imports is scanned the day it is imported. Every other source file that makes a
+// network read is held by the ratchet below, so a new one anywhere in src/ fails until it is classified.
+const CONNECTED_TIER_ENTRIES = ["src/scan/supabase.ts", "src/cli/perf-scan.ts"];
+const BOUNDED_FETCH = "src/scan/bounded-fetch.ts";
+const FETCH_NAMES = new Set(["fetch", "fetchImpl"]);
+// Modules that open a connection without fetch, and the exports that do it.
+const RAW_CLIENT_MODULES = new Set(["http", "https", "http2", "net", "tls", "dgram", "undici"].flatMap((m) => [m, `node:${m}`]));
+// Globals that open a connection when constructed.
+const NETWORK_CONSTRUCTORS = new Set(["WebSocket", "EventSource", "XMLHttpRequest"]);
+const CLIENT_EXPORTS = new Set(["request", "get", "connect", "createSocket", "createConnection", "Socket", "TLSSocket", "Agent", "fetch", "Client", "Pool", "stream", "pipeline", "Dispatcher"]);
 
-/** Direct calls of `fetch` or of a parameter named like an injected fetch (`fetchImpl`). */
+// Files in the closure whose network read is not a read of the target, each with why.
+const CLOSURE_EXCEPTIONS: Record<string, string> = {
+  "src/scan/registry-integrity.ts": "reads registry.npmjs.org (a third party, not the target) for published integrity, under its own per-request timeout and lookup deadline",
+};
+
+// Source files outside the connected-tier closure that make a network read, each with what it reads and how
+// that read is bounded or why it is not a connected-tier probe of the target. A new file with a network read
+// fails until it is placed here or reached by the closure; an entry whose file no longer makes one fails as stale.
+const OUTSIDE_THE_CLOSURE: Record<string, string> = {
+  "src/capacity-observers.ts": "M7 capacity observers (connected/dynamic tier): read the admitted origin's observer JSON under their own timeout and 8 MiB body cap (readObserverJson)",
+  "src/capacity-runner.ts": "M7 capacity load transport (connected/dynamic tier): each request carries the scheduler's abort signal and its response body is cancelled unread",
+  "src/capacity-postgres.ts": "M7 capacity query plans: a PostgreSQL wire-protocol client in a read-only transaction under the contract's statement timeout, not an HTTP response read",
+  "src/cli/lighthouse-scan.ts": "M7 Lighthouse: polls the local build Harvey serves itself, each request under a 2 s timeout and its body never read",
+  "src/cli/osv-staleness.ts": "maintenance gate: reads GitHub advisory records about Harvey's curated advisory table, not a target",
+  "src/cli/runtime-feed-staleness.ts": "maintenance gate: reads public runtime release feeds about Harvey's own runtime table, not a target",
+  "src/cli/site-smoke.ts": "smoke check of Harvey's own marketing site, not a target",
+  "src/site-smoke.ts": "smoke check of Harvey's own marketing site, not a target",
+  "src/cli/test-deps.ts": "downloads Harvey's own published test-dependency manifest from GitLab, not a target",
+  "src/pentest/client.ts": "M2 dynamic-tier HTTP client for the local two-tenant harness, with its own request timeout and response byte cap (GitLab #2190)",
+  "src/pentest/realtime-transport.ts": "M2 dynamic-tier Realtime probe: a WebSocket to the stack's Realtime service, each wait for a frame under its own timeout (waitQueue)",
+  "src/readiness-process-containment.ts":"talks to the local Docker engine over its Unix socket, not a target",
+  "src/scan/manifest-osv.ts": "queries the OSV vulnerability database (a third party) for lockfile packages, under a per-request timeout",
+  "src/scan/supply-chain.ts": "queries public package registries (third parties) for supply-chain metadata",
+  "src/trackers/http.ts": "the issue-tracker HTTP client that files findings into the client's tracker on request, not a scan probe",
+};
+
+/** The callee is `fetch`/`fetchImpl` or an alias of one, however it is reached: member access, element
+ *  access with a literal, parentheses, a type assertion, `??`/`||`/`&&`/comma, a conditional, `.call` or
+ *  `.apply`, or a function `.bind` made from one. */
+function fetchLike(node: ts.Expression, aliases: ReadonlySet<string>): boolean {
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node) || ts.isSatisfiesExpression(node)) {
+    return fetchLike(node.expression, aliases);
+  }
+  if (ts.isIdentifier(node)) return FETCH_NAMES.has(node.text) || aliases.has(node.text);
+  if (ts.isPropertyAccessExpression(node)) {
+    if (FETCH_NAMES.has(node.name.text)) return true;
+    return ["call", "apply"].includes(node.name.text) && fetchLike(node.expression, aliases);
+  }
+  if (ts.isElementAccessExpression(node)) return ts.isStringLiteralLike(node.argumentExpression) && FETCH_NAMES.has(node.argumentExpression.text);
+  if (ts.isBinaryExpression(node)) {
+    const op = node.operatorToken.kind;
+    if (op === ts.SyntaxKind.CommaToken) return fetchLike(node.right, aliases);
+    if (op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken) return fetchLike(node.left, aliases) || fetchLike(node.right, aliases);
+    return false;
+  }
+  if (ts.isConditionalExpression(node)) return fetchLike(node.whenTrue, aliases) || fetchLike(node.whenFalse, aliases);
+  // `fetch.bind(null)(url)`: the callee is itself a call of a bound fetch.
+  if (ts.isCallExpression(node)) return ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "bind" && fetchLike(node.expression.expression, aliases);
+  return false;
+}
+
+/** Names in this file that hold a fetch: a variable initialized from one, a destructured `fetch`/`fetchImpl`,
+ *  or a parameter typed `typeof fetch`. Repeated until no new name appears, so an alias of an alias counts. */
+function fetchAliases(sf: ts.SourceFile): Set<string> {
+  const aliases = new Set<string>();
+  for (let size = -1; size !== aliases.size;) {
+    size = aliases.size;
+    const visit = (node: ts.Node): void => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && fetchLike(node.initializer, aliases)) aliases.add(node.name.text);
+      if (ts.isBindingElement(node) && ts.isIdentifier(node.name)) {
+        const key = node.propertyName && ts.isIdentifier(node.propertyName) ? node.propertyName.text : node.name.text;
+        if (FETCH_NAMES.has(key)) aliases.add(node.name.text);
+      }
+      if (ts.isParameter(node) && ts.isIdentifier(node.name) && node.type && /^typeof\s+(globalThis\.)?fetch$/.test(node.type.getText(sf))) aliases.add(node.name.text);
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return aliases;
+}
+
+/** Every call that reaches fetch other than through boundedFetch, as `path:line`. */
 export function bareFetchCalls(path: string, text: string): string[] {
   const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const aliases = fetchAliases(sf);
   const found: string[] = [];
   const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && /^(globalThis\.)?fetch$|^fetchImpl$/.test(node.expression.getText(sf))) {
-      found.push(`${path}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`);
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const reflected = ts.isPropertyAccessExpression(callee) && callee.expression.getText(sf) === "Reflect" && callee.name.text === "apply" && node.arguments[0] !== undefined && fetchLike(node.arguments[0], aliases);
+      if (fetchLike(callee, aliases) || reflected) found.push(`${path}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`);
     }
     ts.forEachChild(node, visit);
   };
@@ -27,28 +110,186 @@ export function bareFetchCalls(path: string, text: string): string[] {
   return found;
 }
 
-function connectedTierFiles(): string[] {
-  const tracked = execFileSync("git", ["ls-files", "--", "src/scan/supabase*.ts", ...EXTRA_CONNECTED_FILES], { cwd: ROOT, encoding: "utf8" }).split("\n").filter(Boolean);
-  return tracked.filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
+/** Imports of a connection-opening export of a module that reaches the network without fetch (`request`,
+ *  `connect`, `Socket`...), a default or namespace import of one, a require/dynamic import of one, or a
+ *  `new WebSocket`/`EventSource`/`XMLHttpRequest`, as `path:line`. A type-only import, and a server-only
+ *  one such as createServer or isIP, is not a read. */
+function rawClientImports(path: string, text: string): string[] {
+  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const found: string[] = [];
+  const at = (node: ts.Node): string => `${path}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier) && RAW_CLIENT_MODULES.has(node.moduleSpecifier.text)) {
+      const clause = node.importClause;
+      const bindings = clause?.namedBindings;
+      const opens = clause !== undefined && !clause.isTypeOnly && (clause.name !== undefined || (bindings !== undefined && ts.isNamespaceImport(bindings))
+        || (bindings !== undefined && ts.isNamedImports(bindings) && bindings.elements.some((e) => !e.isTypeOnly && CLIENT_EXPORTS.has((e.propertyName ?? e.name).text))));
+      if (opens) found.push(at(node));
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier) && RAW_CLIENT_MODULES.has(node.moduleSpecifier.text) && !node.isTypeOnly) {
+      found.push(at(node));
+    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
+      const specifier = node.arguments[0];
+      if (specifier && ts.isStringLiteralLike(specifier) && RAW_CLIENT_MODULES.has(specifier.text)) found.push(at(node));
+    } else if (ts.isNewExpression(node)) {
+      const name = ts.isIdentifier(node.expression) ? node.expression.text : ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text : "";
+      if (NETWORK_CONSTRUCTORS.has(name)) found.push(at(node));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
 }
 
-describe("connected-tier probes read a response only through boundedFetch (GitLab #1989)", () => {
-  it("finds a bare fetch and an injected fetchImpl call", () => {
-    expect(bareFetchCalls("a.ts", "await fetch(url);")).toEqual(["a.ts:1"]);
-    expect(bareFetchCalls("a.ts", "const r = await fetchImpl(url, {});")).toEqual(["a.ts:1"]);
-    expect(bareFetchCalls("a.ts", "await globalThis.fetch(url);")).toEqual(["a.ts:1"]);
-    expect(bareFetchCalls("a.ts", "await boundedFetch(fetchImpl, url, {});")).toEqual([]);
+const networkReads = (path: string, text: string): string[] => [...bareFetchCalls(path, text), ...rawClientImports(path, text)];
+
+/** The relative-import closure of `entries`, static and dynamic imports and re-exports alike. */
+function importClosure(entries: readonly string[], read: (path: string) => string | undefined): string[] {
+  const seen = new Set<string>();
+  const pending = [...entries];
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    if (seen.has(file)) continue;
+    const text = read(file);
+    if (text === undefined) continue;
+    seen.add(file);
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    const visit = (node: ts.Node): void => {
+      const specifier = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
+        : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0]
+          : undefined;
+      if (specifier && ts.isStringLiteralLike(specifier) && specifier.text.startsWith(".")) {
+        const base = posix.join(posix.dirname(file), specifier.text);
+        for (const candidate of [base.replace(/\.js$/, ".ts"), base.replace(/\.js$/, ".tsx"), base.replace(/\.mjs$/, ".mts"), base]) {
+          if (read(candidate) !== undefined) { pending.push(candidate); break; }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
+  return [...seen].sort();
+}
+
+/** What the guard reports for a tree: bare reads in the closure, unclassified reads outside it, and stale entries. */
+function connectedTierReadProblems(files: readonly string[], read: (path: string) => string | undefined, outside: Record<string, string> = OUTSIDE_THE_CLOSURE, closureExceptions: Record<string, string> = CLOSURE_EXCEPTIONS): string[] {
+  const closure = new Set(importClosure(CONNECTED_TIER_ENTRIES, read));
+  const problems: string[] = [];
+  for (const file of files) {
+    if (file === BOUNDED_FETCH) continue;
+    const reads = networkReads(file, read(file) ?? "");
+    if (closure.has(file)) {
+      if (reads.length > 0 && !(file in closureExceptions)) problems.push(...reads.map((at) => `${at}: a network read in the connected-tier closure that does not go through boundedFetch`));
+      if (reads.length === 0 && file in closureExceptions) problems.push(`${file}: a closure exception for a file that makes no network read (stale)`);
+    } else if (reads.length > 0 && !(file in outside)) {
+      problems.push(...reads.map((at) => `${at}: a network read in a file neither in the connected-tier closure nor classified outside it`));
+    } else if (reads.length === 0 && file in outside) {
+      problems.push(`${file}: classified as a network read outside the connected tier, but it makes none (stale)`);
+    }
+  }
+  for (const file of Object.keys(closureExceptions)) if (!closure.has(file)) problems.push(`${file}: a closure exception for a file the closure no longer reaches (stale)`);
+  for (const file of Object.keys(outside)) if (closure.has(file)) problems.push(`${file}: classified outside the connected tier, but the closure reaches it`);
+  return problems;
+}
+
+function trackedSources(): string[] {
+  return execFileSync("git", ["ls-files", "--", "src"], { cwd: ROOT, encoding: "utf8" }).split("\n")
+    .filter((f) => /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(f) && !/\.test\.[cm]?[jt]sx?$/.test(f) && !f.endsWith(".d.ts") && !f.endsWith(".d.mts") && !f.includes("/__fixtures__/"));
+}
+
+const readTracked = (path: string): string | undefined => {
+  try {
+    return readFileSync(join(ROOT, path), "utf8");
+  } catch {
+    return undefined;
+  }
+};
+
+describe("connected-tier probes read a response only through boundedFetch (GitLab #1989, #2193)", () => {
+  // In a script, `await (x)(url)` parses as a call of an identifier named await; a probe file is a module.
+  const inModule = (source: string): string => `export async function probe(url: string, opts: { fetchImpl: typeof fetch }, cond: boolean) { ${source} }`;
+  it.each([
+    "await fetch(url);",
+    "const r = await fetchImpl(url, {});",
+    "await globalThis.fetch(url);",
+    "await opts.fetchImpl(url);",
+    "await opts.fetchImpl?.(url);",
+    "await (opts.fetchImpl ?? fetch)(url);",
+    "await (opts.fetchImpl || fetch)(url);",
+    "await (cond ? fetchImpl : fetch)(url);",
+    "await (fetchImpl as typeof fetch)(url);",
+    "await fetchImpl!(url);",
+    "await opts[\"fetchImpl\"](url);",
+    "await fetch.call(null, url);",
+    "await fetchImpl.apply(null, [url]);",
+    "await fetch.bind(null)(url);",
+    "await Reflect.apply(fetch, null, [url]);",
+    "const get = opts.fetchImpl ?? fetch; await get(url);",
+    "const get = fetch; const again = get; await again(url);",
+    "const { fetchImpl: get } = opts; await get(url);",
+    "const { fetch } = globalThis; await fetch(url);",
+    "async function probe(get: typeof fetch) { return get(url); }",
+  ])("finds a direct call however fetch is reached: %s", (source) => {
+    expect(bareFetchCalls("a.ts", inModule(source))).toHaveLength(1);
   });
 
-  it("covers the Supabase scan and the performance-advisor CLI", () => {
-    const files = connectedTierFiles();
-    expect(files).toContain("src/scan/supabase.ts");
-    expect(files).toContain("src/cli/perf-scan.ts");
+  it.each([
+    "await boundedFetch(fetchImpl, url, {});",
+    "await boundedFetch(opts.fetchImpl ?? fetch, url, {});",
+    "const get = opts.fetchImpl ?? fetch; await boundedFetch(get, url, {});",
+    "await prefetch(url); await fetched(url);",
+    "const note = 'fetch(url)'; // fetch(url)",
+  ])("leaves a read through boundedFetch, and a name that only contains fetch, alone: %s", (source) => {
+    expect(bareFetchCalls("a.ts", inModule(source))).toEqual([]);
   });
 
-  it("has no direct fetch call in any connected-tier file", () => {
-    const calls = connectedTierFiles().flatMap((f) => bareFetchCalls(f, readFileSync(join(ROOT, f), "utf8")));
-    expect(calls).toEqual([]);
+  // GitLab #2193 criterion 2: the scope follows the scan's imports, and every other network read is classified.
+  describe("connectedTierReadProblems", () => {
+    const tree = (files: Record<string, string>) => [Object.keys(files), (path: string) => files[path]] as const;
+    const entry = "import { probeNew } from './supabase-new-probe.js'; export const x = probeNew;";
+
+    it("reports a direct read in a file the connected-tier scan imports, whatever its name", () => {
+      const [files, read] = tree({ "src/scan/supabase.ts": entry, "src/scan/supabase-new-probe.ts": "export async function probeNew(opts: { fetchImpl: typeof fetch }) { return opts.fetchImpl('u'); }", "src/cli/perf-scan.ts": "" });
+      expect(connectedTierReadProblems(files, read, {}, {})).toEqual(["src/scan/supabase-new-probe.ts:1: a network read in the connected-tier closure that does not go through boundedFetch"]);
+    });
+
+    it("reports a network read in a new file outside the closure until it is classified", () => {
+      const [files, read] = tree({ "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "", "src/scan/other-probe.ts": "import { request } from 'node:https'; export const r = request;" });
+      expect(connectedTierReadProblems(files, read, {}, {})).toEqual(["src/scan/other-probe.ts:1: a network read in a file neither in the connected-tier closure nor classified outside it"]);
+      expect(connectedTierReadProblems(files, read, { "src/scan/other-probe.ts": "reason" }, {})).toEqual([]);
+    });
+
+    it.each([
+      ["import { connect } from 'node:net';", true],
+      ["import { createSocket } from 'node:dgram';", true],
+      ["import * as https from 'node:https';", true],
+      ["import http from 'http';", true],
+      ["import { request as send } from 'node:http';", true],
+      ["const net = require('net');", true],
+      ["const undici = await import('undici');", true],
+      ["import { isIP } from 'node:net';", false],
+      ["import type { Socket } from 'node:net';", false],
+      ["import { type Socket, isIP } from 'node:net';", false],
+      ["import { createServer } from 'node:http';", false],
+      ["const socket = new WebSocket('wss://target.invalid');", true],
+      ["const events = new globalThis.EventSource('https://target.invalid');", true],
+    ] as const)("counts a connection-opening import of a raw client module, or a network constructor, as a network read: %s", (source, read) => {
+      const [files, getText] = tree({ "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "", "src/x.ts": source });
+      expect(connectedTierReadProblems(files, getText, {}, {})).toHaveLength(read ? 1 : 0);
+    });
+
+    it("reports a stale classification", () => {
+      const [files, read] = tree({ "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "", "src/quiet.ts": "export const x = 1;" });
+      expect(connectedTierReadProblems(files, read, { "src/quiet.ts": "reason" }, {})).toEqual(["src/quiet.ts: classified as a network read outside the connected tier, but it makes none (stale)"]);
+    });
+  });
+
+  it("follows the scan's imports: the closure reaches the Supabase scan's own helpers and the performance-advisor CLI", () => {
+    const closure = importClosure(CONNECTED_TIER_ENTRIES, readTracked);
+    expect(closure).toEqual(expect.arrayContaining(["src/scan/supabase.ts", "src/scan/supabase-authorization.ts", "src/scan/supabase-splinter.ts", "src/cli/perf-scan.ts", BOUNDED_FETCH]));
+  });
+
+  it("has no network read in the connected-tier closure outside boundedFetch, and every other network read in src/ is classified", () => {
+    expect(connectedTierReadProblems(trackedSources(), readTracked)).toEqual([]);
   });
 });
 

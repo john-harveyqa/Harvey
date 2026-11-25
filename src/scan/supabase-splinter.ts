@@ -3,15 +3,15 @@
 // responses use, so src/scan/supabase-advisors.ts#parseAdvisorFindings can turn either source
 // into Findings with one shared severity/precision mapping.
 //
-// Invocation: `psql <connectionString> -t -A -F <sep> -f - -f splinter.sql`, the first file being a
-// session check read from stdin (GitLab #1997, see runSplinter). `-t` (tuples only) drops
-// column headers/row-count footers; `-A -F <sep>` gives one delimited row per lint, matching
-// the query's 10-column output (name, title, level, facing, categories, description, detail,
-// remediation, metadata, cache_key). psql still echoes non-SELECT command tags (SET, DO) and can
-// surface a WARNING for the leading `set local search_path` (harmless outside a transaction
-// block — see the recorded fixture, src/scan/fixtures/splinter-out.txt); parseSplinterPipeText
-// discards any line that doesn't split into exactly that 10-column shape, so none of that noise
-// needs to be special-cased.
+// Invocation: `psql <connectionString> -1 -t -A -F <sep> -f - -f splinter.sql`, the first file being a
+// session check read from stdin (GitLab #1997, see runSplinter), both in one transaction (GitLab #2208).
+// `-t` (tuples only) drops column headers/row-count footers; `-A -F <sep>` gives one delimited row per
+// lint, matching the query's 10-column output (name, title, level, facing, categories, description,
+// detail, remediation, metadata, cache_key). psql still echoes non-SELECT command tags (SET, DO), and
+// the recorded pre-#2208 fixture (src/scan/fixtures/splinter-out.txt) also carries the WARNING that the
+// leading `set local search_path` printed outside a transaction block; parseSplinterPipeText discards
+// any line that doesn't split into exactly that 10-column shape, so none of that noise needs to be
+// special-cased.
 //
 // #1264 — the separator used to be `|`, which four of the ten columns can legitimately contain:
 // `detail`, `metadata` and `cache_key` are `format()`ed from live identifiers, and a Postgres
@@ -179,17 +179,25 @@ export function psqlPreflightWarning(pathEnv: string | undefined = process.env.P
 // So the child confirms its own session first, in the same psql process: read-only, on the server,
 // database and role the scan verified. A mismatch raises before splinter.sql is read, and ON_ERROR_STOP
 // turns it into exit 3, classified below.
-// The check pins search_path to pg_catalog at session level, not only for its own transaction (the SET
-// is inside the check's transaction, so it persists once that commits and reverts if the check raises).
-// The pin lasts until something in the session resets it, and something can: a hook the Advisor
-// statements reach without a search_path lookup, such as an RLS policy on a client table splinter.sql
-// reads, can reset it (GitLab #2208). So the pin is defence in depth against a shadowed function or
-// operator, not a guarantee for the whole session; the single read-only transaction in #2208 is the
-// class fix. splinter.sql's own `set local search_path = ''` does nothing outside a transaction (GitLab
-// #2206), so with the pin scoped to the check alone a function or operator in the target's schemas
-// answered in place of pg_catalog's in every lint: MEASURED 2026-11-23 on PostgreSQL 17 (review 326-R1-2),
-// a public.= reached through a role's search_path lifted the read-only default in one Advisor
-// statement and wrote into a client table in the next.
+// GitLab #2208 — the check and splinter.sql run as ONE transaction (`psql -1`), opened read-only by the
+// session's default_transaction_read_only=on. Run as autocommit statements, a hook in one statement (an
+// RLS policy on storage.buckets, which splinter.sql's DO block reads, or a function or operator reached
+// through search_path) turned the session default off, and the next statement opened a writable
+// transaction: MEASURED 2026-11-24 at 92bf670b, 4 to 6 rows written into a client table while the scan
+// reported success. Inside one transaction that has run a query, PostgreSQL refuses to make it read-write
+// (SQLSTATE 25001), and refuses a COMMIT from inside a function body (2D000), so a lifted default reaches no
+// later statement.
+// The check therefore carries no BEGIN or COMMIT of its own (either would end -1's transaction early), and
+// its `set local` expectations reach its DO block only if -1 is in force: without it each SET is its own
+// transaction, the DO block reads the expectations back empty and refuses (MEASURED 2026-11-25 with -1
+// removed: every real-server pass in supabase-local-read-only.pg.test.ts refused), so the pass fails
+// rather than running splinter.sql outside the transaction.
+// One transaction also makes splinter.sql's own `set local search_path = ''` take effect (it warned and
+// did nothing under autocommit, GitLab #2206), and its transaction-local `splinter.public_buckets`
+// setting now reaches lint 0025, public_bucket_allows_listing, which local scans never reported before.
+// The check still pins search_path to pg_catalog before splinter.sql's own setting; a hook can reset
+// either for the rest of the transaction, so the pin and that setting decide which function or operator
+// answers a lint, not whether anything can be written.
 // The check also proves it ran (326-R1-1): it prints `HARVEY-SPLINTER-SESSION-CONFIRMED <nonce>`, the
 // nonce fresh per run and carried in stdin only, and an exit-0 run is accepted only when that exact line
 // precedes the first lint row. A psql that skipped stdin (one older than 9.6 keeps only the last -f),
@@ -206,8 +214,7 @@ export interface SplinterSession {
 export const SERVER_STARTED_SQL = `pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
 const SESSION_UNCONFIRMED = "HARVEY-SPLINTER-SESSION-UNCONFIRMED";
 const SESSION_CONFIRMED = "HARVEY-SPLINTER-SESSION-CONFIRMED";
-const sessionGuardSql = (nonce: string): string => `begin;
-set search_path = pg_catalog;
+const sessionGuardSql = (nonce: string): string => `set search_path = pg_catalog;
 set local harvey.expected_server_started = :'harvey_server_started';
 set local harvey.expected_database = :'harvey_database';
 set local harvey.expected_role = :'harvey_role';
@@ -234,8 +241,109 @@ begin
 end
 $harvey_guard$;
 select '${SESSION_CONFIRMED} ${nonce}';
-commit;
 `;
+
+// GitLab #2207 — what the scan's own postgres.js client resolved and signs in with (its `options`). The
+// psql child is handed a libpq keyword string rebuilt from these, not the caller's string: libpq and
+// postgres.js read some strings differently (a `#` before the userinfo's `@` is a fragment to postgres.js
+// and userinfo to libpq), so handing psql the same string could sign it in somewhere else and present
+// the client's password there before the session check runs. The rebuild follows what postgres.js puts
+// on the wire, not a re-reading of the string (340-R1-1, 340-S1-1):
+// - its StartupMessage is Object.assign({ user, database, client_encoding }, options.connection), so a
+//   `user` or `database` query parameter overrides the parsed one (src/connection.js StartupMessage);
+// - it connects to options.path when set (a Unix socket, `<dir>/.s.PGSQL.<port>`), and otherwise over TCP
+//   to each host in turn, where Node reads an empty host as `localhost` and libpq would read it as its
+//   socket directory;
+// - every other startup parameter is either a libpq connection keyword (which the server refuses as a
+//   setting, so the scan's own sign-in fails on it first), a startup-only key such as `replication`, or a
+//   server setting, which the child gets in `options` as `-c name=value`.
+// Every value is single-quoted, so no character in it can start another keyword.
+export interface ResolvedPgTarget {
+  host: readonly string[];
+  port: readonly number[];
+  path?: unknown;
+  database: string;
+  user: string;
+  pass?: unknown;
+  ssl?: unknown;
+  connection?: Readonly<Record<string, unknown>>;
+  target_session_attrs?: unknown;
+}
+
+const conninfoValue = (value: string): string => `'${value.replace(/[\\']/g, (c) => `\\${c}`)}'`;
+// The server splits an `options` value on unescaped whitespace and reads a backslash as an escape.
+const optionsWord = (value: string): string => value.replace(/[\\\s]/g, (c) => `\\${c}`);
+// A PostgreSQL setting name, as the server accepts one in `-c` (custom settings carry a dot).
+const SETTING_NAME = /^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*)*$/;
+const SOCKET_SUFFIX = /\/\.s\.PGSQL\.(\d+)$/;
+
+// libpq's own keyword list decides what is a connection keyword: splitPgPassword accepts exactly those.
+function isLibpqKeyword(name: string): boolean {
+  if (!/^[a-z_]+$/.test(name)) return false;
+  try {
+    splitPgPassword(`${name}=x`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function refuse(why: string): never {
+  throw new Error(`Refusing to run the local Supabase scan: ${why}, so the Supabase Advisor (Splinter) session would not sign in where the scan's own session does (GitLab #2207). Remove it from the connection string and re-run.`);
+}
+
+export function splinterConnection(target: ResolvedPgTarget): string {
+  const sent: Record<string, unknown> = { user: target.user, database: target.database, ...target.connection };
+  const named = (key: string): string => (SETTING_NAME.test(key) ? `\`${key}\`` : "a parameter whose name is not a PostgreSQL setting name");
+  const settings: string[] = [];
+  for (const [name, value] of Object.entries(target.connection ?? {})) {
+    // postgres.js leaves a falsy value out of its startup packet.
+    if (!value || name === "user" || name === "database" || name === "options" || name === "application_name") continue;
+    if (name === "replication") refuse("the connection string asks for a replication connection (`replication`)");
+    if (name.startsWith("_pq_.")) refuse(`the connection string carries a protocol option (${named(name)})`);
+    if (isLibpqKeyword(name)) refuse(`the connection string's ${named(name)} parameter is a PostgreSQL client connection setting that the scan's database driver sends to the server as a server setting`);
+    if (!SETTING_NAME.test(name)) refuse(`the connection string carries ${named(name)}`);
+    settings.push(`-c ${optionsWord(`${name}=${String(value)}`)}`);
+  }
+  const user = typeof sent.user === "string" ? sent.user : "";
+  const database = typeof sent.database === "string" ? sent.database : "";
+  if (user === "" || database === "") refuse("the scan's database driver resolved no role or no database name");
+  let hosts: string[];
+  let ports: string[];
+  if (typeof target.path === "string" && target.path !== "") {
+    const socket = SOCKET_SUFFIX.exec(target.path);
+    const directory = socket ? target.path.slice(0, socket.index) : "";
+    if (!socket || !directory.startsWith("/") || directory.includes(",")) refuse("the scan's database driver connects to a Unix socket path that does not name one socket directory");
+    hosts = [directory];
+    ports = [socket[1]!];
+  } else {
+    // Node's net.connect reads an empty host as localhost.
+    hosts = target.host.map((host) => (host === "" ? "localhost" : host));
+    // libpq would read either as a socket, where the driver connects over TCP.
+    if (hosts.some((host) => host.startsWith("/") || host.startsWith("@"))) refuse("a host in the connection string names a Unix socket the scan's database driver does not connect to");
+    ports = target.port.map(String);
+  }
+  // postgres.js (src/connection.js secure()) uses no TLS when ssl is false, falls back to plain TCP only for
+  // `prefer`, skips certificate checks for require/allow/prefer, and verifies the certificate and host name
+  // for anything else truthy. The child asks for at least that much: `prefer` where postgres.js used none,
+  // libpq's own default and what the child used before it was handed a rebuilt string.
+  const sslmode = target.ssl === false || target.ssl === "prefer" ? "prefer" : target.ssl === "require" || target.ssl === "allow" ? "require" : "verify-full";
+  // The server applies startup settings after `options`; appended to it in the same order they keep that
+  // precedence. application_name is left to psql's own, as before.
+  const options = [String(target.connection?.options ?? ""), ...settings].filter((word) => word !== "").join(" ");
+  const pairs: [string, string][] = [
+    ["host", hosts.join(",")],
+    ["port", ports.join(",")],
+    ["dbname", database],
+    ["user", user],
+    ["sslmode", sslmode],
+  ];
+  if (options !== "") pairs.push(["options", options]);
+  if (typeof target.target_session_attrs === "string" && target.target_session_attrs !== "") pairs.push(["target_session_attrs", target.target_session_attrs]);
+  // runSplinter moves the password to PGPASSWORD and refuses an argv that still carries it.
+  if (typeof target.pass === "string" && target.pass !== "") pairs.push(["password", target.pass]);
+  return pairs.map(([name, value]) => `${name}=${conninfoValue(value)}`).join(" ");
+}
 
 // True when `out` carries the check's confirmation line for this run before any line the parser reads as
 // a lint row, counted or not.
@@ -246,6 +354,25 @@ function confirmedBeforeLints(out: string, confirmation: string): boolean {
     if (rows.length > 0 || unparsedRows > 0) return false;
   }
   return false;
+}
+
+// GitLab #2207 — libpq reads its connection defaults from the environment, and some of them send the
+// session elsewhere or reshape it: PGHOSTADDR, PGHOST and PGPORT pick the server; PGSERVICE, PGSERVICEFILE
+// and PGSYSCONFDIR name a service file that can; PGDATABASE, PGUSER and PGOPTIONS change who signs in to
+// what; PGPASSFILE names where a password comes from. The scan's postgres.js session ignores most of them,
+// so psql could sign in to another server and present the client's password there during authentication,
+// before the session check runs (MEASURED by !326's security review, 326-S1-1: a listener on [::1]
+// requesting cleartext auth received the password under PGHOSTADDR=::1). Every libpq variable starts
+// with PG, so every PG-prefixed variable is dropped, including any a later libpq adds. Two are set:
+// PGPASSWORD, from the connection string, and PGPASSFILE, at a path under /dev/null, which no account can
+// create, so libpq finds no password file: postgres.js never reads ~/.pgpass, so a session that signed in
+// without a password needs none, and the child does not hand a stored password to any server (340-S1-1).
+// MEASURED 2026-11-25 (psql 18.4): PGPASSFILE=/dev/null itself prints "password file is not a plain file"
+// on every run; a path under it is skipped silently. PSQLRC goes too (GitLab #1991).
+const NO_PASSFILE = "/dev/null/harvey-no-pgpass";
+function psqlChildEnv(env: NodeJS.ProcessEnv, password: string | undefined): NodeJS.ProcessEnv {
+  const child: NodeJS.ProcessEnv = { ...Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("PG") && name !== "PSQLRC")), PGPASSFILE: NO_PASSFILE };
+  return password !== undefined ? { ...child, PGPASSWORD: password } : child;
 }
 
 export function runSplinter(connectionString: string, session: SplinterSession): AdvisorsResponse {
@@ -259,15 +386,14 @@ export function runSplinter(connectionString: string, session: SplinterSession):
   // Its nonce is hex from randomUUID and goes to stdin only, never to argv.
   const nonce = randomUUID().replaceAll("-", "");
   const expected = ["-v", `harvey_server_started=${session.serverStarted}`, "-v", `harvey_database=${session.database}`, "-v", `harvey_role=${session.role}`];
-  const argv = [conninfo, "-X", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
+  // GitLab #2208: -1 runs both files as one transaction, read-only from its BEGIN.
+  const argv = [conninfo, "-X", "-1", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
   assertNoSecretInArgv("runSplinter", argv, extractedPasswords);
-  const env = { ...process.env };
-  delete env.PSQLRC;
   try {
     const out = execFileSync("psql", argv, {
       encoding: "utf8",
       input: sessionGuardSql(nonce),
-      env: password !== undefined ? { ...env, PGPASSWORD: password } : env,
+      env: psqlChildEnv(process.env, password),
       maxBuffer: 1024 * 1024 * 64,
     });
     if (!confirmedBeforeLints(out, `${SESSION_CONFIRMED} ${nonce}`)) {
