@@ -513,6 +513,21 @@ export const ${name} = async (returnTo: string) => {
     const azure = signIn("withAzure", '"azure"').replace('"/auth/callback?returnTo="', '"/callback?next="');
     expect(divergedCloneFindings([file(signIn("withGoogle", '"google"'), azure)])).toHaveLength(1);
   });
+
+  // GitLab #2163: the provider-object twin of MR !311's positional rule. A consistent rename is
+  // explained on the other paths, but beside a provider swap it is a scope or check that drifted.
+  it.each([
+    ["a tenant scope renamed: session.tenantId -> session.userId", "void db.from('accounts').eq('tenant_id', session.tenantId);", "void db.from('accounts').eq('tenant_id', session.userId);"],
+    ["a role check renamed: isAdmin -> isMember", "if (!session.isAdmin) return;", "if (!session.isMember) return;"],
+  ])("still flags a provider-object swap beside %s", (_shape, stmtA, stmtB) => {
+    const findings = divergedCloneFindings([file(signIn("withGoogle", '"google"', "", stmtA), signIn("withGithub", '"github"', "", stmtB))]);
+    expect(findings.filter((f) => f.taxonomy === M4_DIVERGED_TAXONOMY)).toHaveLength(1);
+  });
+
+  it("still spares the provider-object pair whose only rename is the declaration name, with the same statement on both sides", () => {
+    const stmt = "if (!session.isAdmin) return;";
+    expect(divergedCloneFindings([file(signIn("withGoogle", '"google"', "", stmt), signIn("withGithub", '"github"', "", stmt))])).toEqual([]);
+  });
 });
 
 // GitLab #1803: the positional form, next-auth `signIn('github', { callbackUrl })`. boxyhq's

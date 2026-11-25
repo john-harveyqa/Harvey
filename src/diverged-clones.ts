@@ -959,11 +959,11 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
       if (ra !== rb) renamed = true;
     }
   }
-  // MR !311 round 2: a pair explained by a positional provider swap alone is one control per
-  // provider only when nothing else was renamed. A consistent rename is accepted above for the
-  // other paths, but beside a sign-in swap it hid `session.tenantId` -> `session.userId` and
-  // `isAdmin` -> `isMember`, which no presentation rule covers.
-  if (renamed && providerIds.length > 0 && providerObjA.size === 0) return false;
+  // MR !311 round 2: a pair that swaps a provider id is one control per provider only when nothing
+  // else was renamed. A consistent rename is accepted above for the other paths, but beside a
+  // sign-in swap it hid `session.tenantId` -> `session.userId` and `isAdmin` -> `isMember`, which no
+  // presentation rule covers. GitLab #2163: the same holds for the `provider:` object form.
+  if (renamed && (providerIds.length > 0 || providerObjA.size > 0)) return false;
   collectGap(a, shapeA, subA, nextA, a.raw.length, gapA);
   collectGap(b, shapeB, subB, nextB, b.raw.length, gapB);
   if (presentation.length > 0 && !providerPresentation(a, shapeA, b, shapeB, presentation, providerIds)) return false;
