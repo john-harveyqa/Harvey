@@ -905,26 +905,24 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     }
   });
 
-  // GitLab #2183, criterion 1: a status or header set directly on the handler's own response answers
-  // the caller; the same verbs anywhere else, and a header handed an unread function, still stop the search.
+  // Operator ruling 2026-11-25 on MR !337 (GitLab #2183 criterion 1 dropped): a header call on the
+  // handler's own response before the guard reports, as on main. Its value is coerced to a string, so
+  // a template, an operator or a module constant handed to it can run code (337-R4-1), and the method
+  // itself can be replaced through routes the scan does not follow (337-S4-1).
   it.each([
-    ["H1 setHeader", `res.setHeader("Cache-Control", "no-store");`],
-    ["H3 appendHeader and removeHeader", `res.appendHeader("Vary", "Origin");\nres.removeHeader("X-Powered-By");`],
-    ["H4 writeHead", `res.writeHead(200, { "Content-Type": "text/plain" });`],
-    ["H5 status", `res.status(200);\nres.setHeader("Allow", "GET");`],
-    ["H6 a header read from the request", `const { id } = req.query;\nres.setHeader("X-Id", String(id));`],
-  ])("clears %s on the handler's own response before the guard (GitLab #2183)", (_label, pre) => {
-    expect(row(H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
-  });
-
-  it.each([
-    ["H7 set on another object (a local Map the scan reads as pure)", `const m = new Map();\nm.set("k", 1);`],
-    ["H8 setHeader on the request", `req.setHeader("x", "y");`],
-    ["H9 Express res.set", `res.set("x", "y");`],
-    ["H10 setHeader on an alias of the response", `const r = res;\nr.setHeader("x", "y");`],
-    ["H11 setHeader handed an imported function", `res.setHeader("x", resetDatabase);`],
-  ])("still reports %s before the guard (GitLab #2183)", (_label, pre) => {
-    expect(reported(H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+    ["H1 setHeader", `res.setHeader("Cache-Control", "no-store");`, ""],
+    ["H3 removeHeader", `res.appendHeader("Vary", "Origin");\nres.removeHeader("X-Powered-By");`, ""],
+    ["H4 writeHead", `res.writeHead(200, { "Content-Type": "text/plain" });`, ""],
+    ["H5 setHeader after status", `res.status(200);\nres.setHeader("Allow", "GET");`, ""],
+    ["H6 a header read from the request", `const { id } = req.query;\nres.setHeader("X-Id", String(id));`, ""],
+    ["HV1 a template coercing a service", `res.setHeader("X", \`\${SERVICES.a}\`);`, ""],
+    ["HV3 a module-level list element coerced", `res.setHeader("X", CFG.list[0]);`, "const CFG = { list: [] };\nCFG.list.push({ toString() { SERVICES.a.restart(); return \"x\"; } });\n"],
+    ["HV9 an operator coercing a service", `res.setHeader("X", SERVICES.a + "");`, ""],
+    ["HV14 a template in writeHead's headers", `res.writeHead(200, { X: \`\${SERVICES.a}\` });`, ""],
+    ["S14 setHeader replaced through a helper", `res.setHeader("a", "b");`, "import http from \"node:http\";\nfunction patch(p) { p.setHeader = resetDatabase; }\npatch(http.ServerResponse.prototype);\n"],
+    ["S20 writeHead replaced through a helper", `res.writeHead(200, { "Content-Type": "text/plain" });`, "import http from \"node:http\";\nfunction patch(p) { p.writeHead = resetDatabase; }\npatch(http.ServerResponse.prototype);\n"],
+  ])("reports %s on the handler's own response before the guard, as on main (MR !337, operator ruling)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
   });
 
   // GitLab #2183, criterion 2: a function written onto an alias of the request or response is written onto it.
@@ -1038,7 +1036,7 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["G3 a split on a string", `const parts = req.query.a.split(",");\nparts.join(";");`, ""],
     ["G5 Math.random", `const n = Math.random();\nn.toFixed(2);`, ""],
     ["G6 an Object.assign copy of the query", `const q = Object.assign({}, req.query);\nq.a.toString();`, ""],
-    ["G7 a UTC year in a header", `const y = new Date().getUTCFullYear();\nres.setHeader("X-Y", String(y));`, ""],
+    ["G7 a UTC year", `const y = new Date().getUTCFullYear();\nString(y).trim();`, ""],
     ["G9 a mapper with a data default", `const s = req.body.ids.map((x, i, a, p = "id-") => p + x);\ns.join(",");`, ""],
     ["G10 a destructured query default", `const { page = 1 } = req.query;\nString(page);`, ""],
     ["G11 JSON.parse with a reviver that returns data", `const s = JSON.parse(req.body.raw, (k, v) => v);\ns.a.toString();`, ""],
@@ -1112,7 +1110,7 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["W6 [].push.call onto request data", `[].push.call(req.body.list, { get: () => SERVICES.a });\nawait req.body.list.at(-1).get().restart();`],
     ["W7 push onto request data", `req.body.list.push({ get: () => SERVICES.a });\nawait req.body.list.at(-1).get().restart();`],
     ["W8 Object.assign of status onto res", `Object.assign(res, { status: () => SERVICES.a });\nawait res.status(200).restart();`],
-    ["W9 request data assigned onto res, then a header call (fail-closed: the file-wide plant reads a value by its syntax)", `Object.assign(res, req.body);\nres.setHeader("a", "b");`],
+    ["W9 request data assigned onto res, then an answer (fail-closed: the file-wide plant reads a value by its syntax)", `Object.assign(res, req.body);\nres.status(200).end();`],
   ])("reports %s (MR !337, 337-R2-2)", (_label, pre) => {
     expect(reported(SERVICE_IMPORTS + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
   });
@@ -1140,7 +1138,7 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["K2 data written onto a prototype", `req.query.a.trim();`, "String.prototype.tag = \"x\";\n"],
     ["K3 push of request data", `const out = [];\nfor (const x of req.body.ids) out.push(Number(x));\nout.join(",");`, ""],
     ["K4 a forEach body returning an imported value (the return is ignored)", `req.body.ids.forEach((x) => SERVICES);`, ""],
-    ["K5 plain data assigned onto res, then a header", `Object.assign(res, { statusMessage: "ok" });\nres.writeHead(200);\nres.end();`, ""],
+    ["K5 plain data assigned onto res, then an answer", `Object.assign(res, { statusMessage: "ok" });\nres.status(200).end();`, ""],
     ["K6 an Object.assign copy with a literal", `const q = Object.assign({}, req.query, { page: 1 });\nq.page.toFixed();`, ""],
     ["K7 a sort comparator returning a number", `const s = req.body.ids.sort((a, b) => a - b);\ns.join(",");`, ""],
     ["K8 a map callback returning a function holder, result unused", `req.body.ids.map((x) => ({ f: () => x }));`, ""],

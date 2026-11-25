@@ -457,11 +457,6 @@ const WRITE_METHOD = /^(?:insert|update|delete|upsert|rpc|remove|destroy|create|
 const PURE_BUILTIN = new Set(["JSON", "Math", "Number", "String", "Boolean", "Array", "Date", "URL", "URLSearchParams", "Headers", "Response", "NextResponse", "Object", "Error", "TypeError", "Map", "Set", "console", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent", "undefined", "NaN", "Infinity"]);
 // The response methods that only answer the caller: none of them calls an argument.
 const ANSWER_METHOD = new Set(["status", "json", "send", "sendStatus", "redirect", "type"]);
-// GitLab #2183: the response methods that set the answer's status or headers. Most names start with
-// a write verb (`set`, `remove`, `write`), but on the handler's own response they answer the caller,
-// so the verb test does not apply there (`appendHeader` and `status` pass it anyway); their arguments
-// are still read strictly. `set` on any other object, and Express's `res.set`, still count as a write.
-const RESPONSE_HEADER_METHOD = new Set(["setHeader", "appendHeader", "removeHeader", "writeHead", "status"]);
 // The console methods, which print their arguments and never call them.
 const CONSOLE_METHOD = new Set(["log", "error", "warn", "info", "debug"]);
 const MAX_HELPER_DEPTH = 4;
@@ -580,9 +575,7 @@ function callReturnsData(file: GuardFile, call: ts.CallExpression, scope: Scope,
   if (ts.isIdentifier(callee)) return DATA_FUNCTION.has(callee.text);
   if (!ts.isPropertyAccessExpression(callee)) return false;
   const method = callee.name.text;
-  // `res.status(405)` hands back the handler's own response (a rebound `res` then fails pureBase). A
-  // header call's result is not trusted as the response (MR !337 fix round 3): it is answered only as a
-  // statement of its own.
+  // `res.status(405)` hands back the handler's own response (a rebound `res` then fails pureBase).
   if (ts.isIdentifier(callee.expression) && scope.answer.has(callee.expression.text) && ANSWER_METHOD.has(method)) return true;
   const plain = (a: ts.Expression): boolean => pureValue(file, a, scope, depth);
   if (DATA_METHOD.has(method)) {
@@ -828,10 +821,6 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if ((base.text !== "NextResponse" && base.text !== "Response") || !isPureBase(base)) return false;
     return ts.isIdentifier(callee) || (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && (callee.name.text === "json" || callee.name.text === "redirect"));
   };
-  // `res.setHeader(…)` and its kin, called directly on the handler's own response (GitLab #2183); a
-  // rebound `res` is refused by isPureBase.
-  const responseHeaderCall = (callee: ts.PropertyAccessExpression): boolean =>
-    ts.isIdentifier(callee.expression) && scope.answer.has(callee.expression.text) && RESPONSE_HEADER_METHOD.has(callee.name.text);
   const plain = (a: ts.Expression): boolean => pureValue(file, a, scope, depth);
   const functionValue = (a: ts.Expression): boolean => {
     const u = unwrap(a);
@@ -852,7 +841,7 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     // unless everything it hands over is plain data, so no function is planted on the request, the
     // response or any pure value before the guard.
     if (writerCall(callee) && !args.every(plain)) return label;
-    if (ts.isPropertyAccessExpression(callee)) return (!WRITE_METHOD.test(callee.name.text) || responseHeaderCall(callee)) && isPureBase(callee) && argsSafe() ? undefined : label;
+    if (ts.isPropertyAccessExpression(callee)) return !WRITE_METHOD.test(callee.name.text) && isPureBase(callee) && argsSafe() ? undefined : label;
     if (!ts.isIdentifier(callee)) return label;
     const fn = resolve(callee);
     if (fn === undefined) return !scope.locals.has(callee.text) && isPureBase(callee) && argsSafe() ? undefined : label;
