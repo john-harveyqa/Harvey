@@ -94,7 +94,7 @@ describe.runIf(LIVE)("the CSP nonce and Route Handler revalidation rules through
       const run = execSemgrep(["--config", HEADERS, "--metrics", "off", "--disable-version-check", "--disable-nosem", "--json", "--exclude", "node_modules", dir]);
       if (!("out" in run)) throw new Error(`semgrep did not run: ${run.failure}`);
       const parsed = JSON.parse(run.out) as { errors: { message?: string }[]; results: { check_id: string; path: string; extra: { metadata: { confidence: string } } }[] };
-      // A rule Semgrep cannot evaluate on a file drops every finding in it; the run must report no error at all.
+      // When Semgrep fails to evaluate a rule on a file it drops every finding in that file; the run must report no error.
       expect(parsed.errors.map((e) => e.message ?? "")).toEqual([]);
       const results = parsed.results.filter(
         (r) => r.check_id.endsWith(NONCE_RULE) || r.check_id.endsWith(ROUTE_RULE),
