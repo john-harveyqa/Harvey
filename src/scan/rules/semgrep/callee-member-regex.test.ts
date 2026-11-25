@@ -80,10 +80,6 @@ describe("callee-name regexes read the callee's last member (GitLab #2156)", () 
     const bare = [...new Set(found.filter((entry) => !readsLastMember(entry.regex)).map(key))].sort();
     expect(bare).toEqual(Object.keys(WHOLE_CALLEE).sort());
   });
-
-  it("keeps the exemption list to rules that still exist", () => {
-    for (const exempt of Object.keys(WHOLE_CALLEE)) expect(found.map(key)).toContain(exempt);
-  });
 });
 
 // [rule, shipped regex text, pre-#2156 regex text]

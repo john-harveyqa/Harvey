@@ -1542,8 +1542,7 @@ rules:
   # query parameter or a request JSON/form body reaching `revalidatePath` or `revalidateTag`. The sink is
   # dropped when its enclosing function calls something that reads as an authentication, secret or
   # validation check, reads a request header or a cookie, or compares a request value against process.env
-# (GitLab #2160). Review tier: the
-  # check could live in middleware or a wrapper this rule does not read.
+  # (GitLab #2160). Review tier: the check could live in middleware or a wrapper this rule does not read.
   - id: harvey-route-revalidate-no-caller-check
     languages: [javascript, typescript]
     severity: WARNING
