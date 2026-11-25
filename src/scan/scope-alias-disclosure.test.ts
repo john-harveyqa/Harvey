@@ -5,6 +5,7 @@
 // neither the link nor a row. These tests drive runMechanicalScan, the seam both quick-scan and dry-run use, so
 // the row is asserted where a client would get it and not on a context hand-fed a link the real scope never holds.
 // Network, secrets and Semgrep are stubbed the way mechanical.test.ts stubs them; they are not what this is about.
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -110,6 +111,25 @@ describe("a link that leaves the scanned tree is named, not dropped (#1829)", ()
     const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
     expect(document.findings.map((finding) => finding.id)).toContain("M1-ALIAS-00");
     expect(buildHtml(document)).toContain("sub/package.json");
+  });
+});
+
+// GitLab #2180: the scope copy dropped a FIFO, socket or device with no row, so a real scan never named it. The copy
+// must not open one either: an open of a FIFO with no writer blocks, and this test would hang instead of failing.
+describe("a FIFO the scope copy leaves out is named in M1-ALIAS-00 (#2180)", () => {
+  it("names a FIFO and a link to one in a real scan, and the row reaches the rendered report", async () => {
+    const dir = target((repo) => {
+      execFileSync("mkfifo", [join(repo, "pipe.json")]);
+      symlinkSync("pipe.json", join(repo, "pipe-link.json"), "file");
+    });
+    const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
+    const row = findings.find((finding) => finding.id === "M1-ALIAS-00");
+    expect(row, "M1-ALIAS-00").toBeDefined();
+    expect(row!.title).toBe("2 entries that leave the scanned tree, loop or are not regular files not assessed");
+    expect(row!.evidence).toContain("pipe.json (not a regular file (a FIFO, socket or device))");
+    expect(row!.evidence).toContain("pipe-link.json (symbolic link to something that is not a regular file)");
+    const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
+    expect(buildHtml(document)).toContain("pipe.json (not a regular file");
   });
 });
 

@@ -56,6 +56,8 @@ interface ScanScope {
 export interface UnassessedAlias {
   path: string;
   reason: string;
+  /** A FIFO, socket or device (or a link to one), which M1-ALIAS-00 must not call a link (GitLab #2129, #2180). */
+  readonly kind?: "special-file";
 }
 
 // "Not a repository" is an answer. Any other git failure is a refusal: the scan still completes,
@@ -95,12 +97,15 @@ export function resolveScanScope(dir: string, options: { readonly skipUnreadable
   let refusal: string | undefined;
   let tracked: string[] | undefined;
   const unreadablePaths: string[] = [];
+  // GitLab #2180: a FIFO, socket or device never reaches the copy, so the copy names it here or nothing would.
+  const specialFiles: UnassessedAlias[] = [];
   try {
     const state = gitWorkTreeState(dir);
     refusal = state.refusal;
     tracked = state.workTree ? trackedFiles(dir) : undefined;
     copyFilteredSourceTree(dir, scratch, (path) => !inventory.excludedDirectoryFor(path)
-      && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, options.skipUnreadable ? (path) => unreadablePaths.push(path) : undefined);
+      && (tracked !== undefined || (!WORKTREE_DIR.test(basename(path)) && !NON_GIT_EXCLUDE_FILE.test(path))), tracked, options.skipUnreadable ? (path) => unreadablePaths.push(path) : undefined,
+      (path, reason) => specialFiles.push({ path, reason, kind: "special-file" }));
   } catch (error) {
     rmSync(scratch, { recursive: true, force: true });
     throw error;
@@ -110,7 +115,8 @@ export function resolveScanScope(dir: string, options: { readonly skipUnreadable
   const unassessedAliases = inventory.unresolvedConfigurations
     // A member of a non-repository workspace inherits its root's gaps, remapped to `../../name`: not a link in this target.
     .filter((gap) => gap.kind === "source-alias" && isPathInTarget(gap.path) && (trackedPaths === undefined || trackedPaths.has(gap.path)))
-    .map(({ path, reason }) => ({ path, reason }))
+    .map(({ path, reason }): UnassessedAlias => ({ path, reason }))
+    .concat(specialFiles)
     // A member's own link is found by both its inventory and its workspace root's, so one path can arrive twice.
     .filter((alias, index, all) => all.findIndex((other) => other.path === alias.path) === index);
   return { scanDir: scratch, cleanup: () => rmSync(scratch, { recursive: true, force: true }), unassessedAliases, unreadablePaths: Object.freeze([...new Set(unreadablePaths)].sort()), ...(refusal !== undefined ? { gitRefusal: refusal } : {}) };
@@ -361,7 +367,7 @@ async function policyObservation(root: string, limits: Partial<VerifiedSourceCop
       let refusal: unknown;
       try { refusal = JSON.parse(text); } catch { throw new SourceCopyError("Verified source policy observer failed without a complete refusal"); }
       const row = policyRecord(refusal, ["schemaVersion", "status", "reason"]);
-      const reasons = ["source-alias-incomplete", "source-alias-cycle", "alias-target-not-admitted", "source-special-file", "selected-source-missing", "policy-resource-limit", "policy-observation-unavailable"];
+      const reasons = ["source-alias-incomplete", "source-alias-cycle", "alias-target-not-admitted", "source-special-file", "source-unreadable", "selected-source-missing", "policy-resource-limit", "policy-observation-unavailable"];
       if (row.schemaVersion !== 1 || row.status !== "refused" || !reasons.includes(String(row.reason))) throw new SourceCopyError("Invalid verified source policy refusal");
       throw new SourceCopyError(`Verified source policy refused: ${row.reason}`);
     }
