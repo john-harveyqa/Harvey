@@ -2,11 +2,12 @@
 // returns SourceInput[] for the detector modules. Extracted from src/cli/static-detect.ts
 // when the M6 free-tier indicator pass (#267) made runMechanicalScan a second consumer.
 
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
-import { readEntriesSafe } from "../fs-walk.js";
+import { isPermissionError, readEntriesSafe, readFileInside, RefusedTargetFileError } from "../fs-walk.js";
 import { productSourceInventoryForTarget, type ProductSourceInventory } from "../source-inventory.js";
 import type { SourceInput } from "./common.js";
+import { jsonNestingReason } from "../json-nesting.js";
 import { unwalkableReason, type UnwalkableSource } from "./walk-depth-screen.js";
 
 // #1065: plain .js/.cjs (and .mts/.cts) were absent here until 2026-07-25, so every
@@ -143,6 +144,11 @@ export function isTestSourcePath(path: string): boolean {
 export interface SourceInventoryScope {
   root: string;
   inventory: ProductSourceInventory;
+  /**
+   * Paths the caller has already found unreadable and will disclose (a directory with a trailing `/`): the loader
+   * leaves these out instead of failing (GitLab #2152). Any other path it may not read still throws.
+   */
+  disclosedUnreadable?: ReadonlySet<string>;
 }
 
 /** A loaded population and the JS/TS files left out of it because their trees are too deep to walk. */
@@ -160,22 +166,40 @@ interface ScreenedSources {
 function loadTree(root: string, include: (entry: string) => boolean, scope?: SourceInventoryScope): ScreenedSources {
   const files: SourceInput[] = [];
   const unwalkable: UnwalkableSource[] = [];
+  const disclosed = (path: string, error: unknown): boolean => isPermissionError(error) && scope?.disclosedUnreadable?.has(path) === true;
   if (scope && resolve(scope.root) !== resolve(root) && realpathSync(scope.root) !== realpathSync(root)) {
     throw new Error(`Source inventory belongs to a different scope: ${scope.root}; requested ${root}`);
   }
   const inventory = scope?.inventory ?? productSourceInventoryForTarget(root);
   const walk = (dir: string) => {
-    for (const { name: entry, path: full, isDirectory } of readEntriesSafe(dir).entries) {
+    let listing: ReturnType<typeof readEntriesSafe>;
+    try {
+      listing = readEntriesSafe(dir);
+    } catch (error) {
+      if (disclosed(`${relative(root, dir).split(sep).join("/")}/`, error)) return;
+      throw error;
+    }
+    for (const { name: entry, path: full, isDirectory } of listing.entries) {
       const path = relative(root, full).split(sep).join("/");
       if (isDirectory) {
         if (!inventory.excludedDirectoryFor(path)) walk(full);
       } else if (include(entry)) {
         if (inventory.excludedDirectoryFor(path)) continue;
-        const text = readFileSync(full, "utf8");
+        let text: string;
+        try {
+          text = readFileInside(root, full);
+        } catch (error) {
+          // GitLab #2174: a link out of the root, or a FIFO, is not read; the scan context names it in M1-ALIAS-00.
+          if (error instanceof RefusedTargetFileError) continue;
+          if (disclosed(path, error)) continue;
+          throw error;
+        }
         const parsed = SOURCE_FILE.test(entry) || CONFIG_FILE.test(entry) || sourceLanguage(entry) === "javascript/typescript";
         if (SOURCE_FILE.test(entry) && !CONFIG_FILE.test(entry) && isGeneratedSource(entry, text)) continue;
         if (parsed) {
-          const reason = unwalkableReason({ path, text });
+          // GitLab #2205: a JSON configuration is read by TypeScript's configuration parser, which overflows at a
+          // shallower depth than the source walks do, so it is screened against that parser's limit too.
+          const reason = unwalkableReason({ path, text }) ?? (CONFIG_FILE.test(entry) && !SOURCE_FILE.test(entry) ? jsonNestingReason(text) : undefined);
           if (reason !== undefined) {
             unwalkable.push({ path, text, reason });
             continue;

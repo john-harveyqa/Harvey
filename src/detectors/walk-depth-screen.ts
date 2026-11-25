@@ -16,6 +16,7 @@
 // correction measured `warm` failing at 6000 levels called directly and 4000 inside a detector).
 
 import ts from "typescript";
+import { isStackOverflow } from "../json-nesting.js";
 
 // Shaped like SourceInput (./common.ts) but declared here: this module imports nothing of ./common.ts, whose
 // module-level parse-cache state the environment census refuses to model on the source loader's import
@@ -36,9 +37,7 @@ export interface UnwalkableSource extends ScreenedFile {
   reason: string;
 }
 
-export function isStackOverflow(error: unknown): boolean {
-  return error instanceof RangeError && /call stack/i.test(error.message);
-}
+export { isStackOverflow };
 
 // The deepest level below `root`, stopping as soon as it passes `cap`. Iterative: its own depth is one loop.
 function treeDepthPast(root: ts.Node, cap: number): number {
