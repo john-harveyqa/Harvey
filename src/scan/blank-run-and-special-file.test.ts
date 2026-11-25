@@ -351,6 +351,33 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     expect(gapLines(productSourceInventory(app))).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/tsconfig.base.json'.`]);
   });
 
+  // 335-R4-1: the last check matched the operator's directories as substrings, so a file in the client's own tree
+  // whose path passes through the same names lost its whole reason to "detail withheld", and two gaps on one
+  // configuration became one line. The folder below repeats the first two names of the scratch directory's own path.
+  const ancestorNamesInside = (target: string): string => join("src", ...target.split("/").filter(Boolean).slice(0, 2));
+
+  it("names a file in the target whose path repeats the names of the folders above the target", () => {
+    const target = join(scratch(), "acme");
+    const inside = ancestorNamesInside(target);
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, "tsconfig.json"), JSON.stringify({ extends: `./${inside}/base.json` }));
+    expect(gapLines(productSourceInventory(target))).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file '${inside}/base.json'.`]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("keeps two gaps on one such configuration as two lines", () => {
+    const target = join(scratch(), "acme");
+    const config = join(ancestorNamesInside(target), "tsconfig.json");
+    mkdirSync(join(target, ancestorNamesInside(target)), { recursive: true });
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, config), "{}\n");
+    chmodSync(join(target, config), 0);
+    expect(gapLines(productSourceInventory(target))).toEqual([
+      `${config}: TypeScript configuration is not statically readable: EACCES: permission denied, open '${config}'`,
+      `${config}: ${INCOMPLETE}: Cannot read file '${config}'.`,
+    ]);
+  });
+
   // Round 3's tokenizer rewrote the client's own content as if it were an operator path (`packages:
   // <outside the scanned target>/x`). A parser sees only the file's text, so its message is left as written; a
   // TypeScript argument that is not itself a path is withheld whole rather than edited.

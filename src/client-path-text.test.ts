@@ -175,17 +175,90 @@ describe("the finished text is checked for the operator's own directories", () =
   const frame = reportFrame(scope, "/Users/jane/Client Work/acme");
   const said = (...parts: ClientText): string => renderClientText(parts, frame);
 
+  // Every shape rounds 1 to 3 leaked, given as Harvey's own words so that nothing but this last check stands between
+  // the text and the client.
   it.each([
-    ["the target's own path in any shape", "path=/Users/jane/Client Work/acme/packages/web/x.json"],
-    ["the repository above the member", "see file:///Users/jane/Client Work/acme/tsconfig.base.json"],
-    ["an ancestor of the repository", "prefix-/Users/jane/Client Work/other-client/x.json"],
-    ["the account folder", "x/Users/jane/.npmrc"],
+    ["a quoted Node path (round 1)", "EACCES: permission denied, open '/Users/jane/Client Work/acme/package.json'"],
+    ["a quoted TypeScript path (round 1)", "Cannot read file '/Users/jane/Client Work/acme/tsconfig.json'."],
+    ["a sibling sharing the target's leading characters (round 2)", "File '/Users/jane/Client Work/acme-shared/tsconfig.base.json' not found."],
+    ["the target's own path after =", "path=/Users/jane/Client Work/acme/packages/web/x.json"],
+    ["a path after :", "open:/Users/jane/Client Work/acme/x.json"],
+    ["a path in [ ]", "[/Users/jane/Client Work/acme/x.json]"],
+    ["a path in { }", "{/Users/jane/Client Work/acme/x.json}"],
+    ["a path after <", "</Users/jane/Client Work/acme/x.json>"],
+    ["a path in parentheses", "failed (/Users/jane/Client Work/acme/a.ts)"],
+    ["a path in backticks", "open `/Users/jane/Client Work/acme/x.json`"],
+    ["a path after a tab", "open\t/Users/jane/Client Work/acme/x.json"],
+    ["a path after a no-break space", "open /Users/jane/Client Work/acme/x.json"],
+    ["a path after a comma", "a,/Users/jane/Client Work/acme/x.json"],
+    ["the repository above the member, as a file URL", "see file:///Users/jane/Client Work/acme/tsconfig.base.json"],
+    ["a doubled leading slash", "open '//Users/jane/Client Work/acme/x.json'"],
+    ["a path at the start of the text", "/Users/jane/Client Work/other-client/x.json was not read"],
+    ["the account folder itself, quoted", "ENOENT: no such file or directory, scandir '/Users/jane'"],
+    ["the account folder itself, ending the text", "nothing was read under /Users/jane"],
+    ["the account folder itself, before a full stop", "nothing was read under /Users/jane."],
+    ["a folder beside the repository whose name goes on after a space", "open '/Users/jane/Client Work copy/x.json'"],
     ["another case of the same folder", "open '/users/JANE/client work/x'"],
+    ["the real folder after a client path through the same names", "File 'app/users/jane/client work/acme/a.ts' is not under 'rootDir' '/Users/jane/Client Work/acme/src'."],
     ["the home directory of the process", `open '${homedir()}/.npmrc'`],
   ])("withholds text holding %s", (_why, text) => {
     const result = said("TypeScript effective configuration is incomplete: ", text);
     expect(result).toMatch(/^detail withheld/);
     expect(result.toLowerCase()).not.toContain("jane");
+  });
+
+  it("withholds a decomposed spelling of an ancestor, and a label that carries a second path inside it", () => {
+    const composed = reportFrame("/Users/zoë/acme");
+    expect(renderClientText(["open '/Users/zoë/acme/x.json'"], composed)).toMatch(/^detail withheld/);
+    // A label is written by this module and is still checked: a path argument split at the wrong place holds the
+    // next argument's absolute path after its own.
+    const carried = said("File '", { absolutePath: `${scope}/dir' is not under 'rootDir' '/Users/jane/secret/y.json` }, "' is not under 'rootDir'.");
+    expect(carried).toMatch(/^detail withheld/);
+    expect(carried).not.toContain("secret");
+  });
+
+  // 335-R4-1: the check matched each directory as a substring, so a path in the client's own tree that passes through
+  // the same names was withheld, with a sentence saying it was not confirmed to be inside the target. A directory is
+  // held only as an absolute path: from where a path starts, to the end of a whole name.
+  it.each([
+    // [why, the target, the file inside it, what the client reads]
+    ["the account folder's names inside the target", "/Users/admin/clients/acme", "app/users/admin/tsconfig.base.json"],
+    ["the same, in another case", "/Users/admin/clients/acme", "App/USERS/Admin/tsconfig.base.json"],
+    ["a longer name that starts like the home folder's", "/home/app/acme", "src/home/application/base.json"],
+    ["a file name that starts like the account's", "/Users/dev/acme", "api/users/devices.ts"],
+    ["an ancestor's names inside the target", "/srv/clients/acme", "fixtures/srv/clients/acme/tsconfig.json"],
+    ["a route folder in brackets before the names", "/Users/admin/clients/acme", "app/[id]/users/admin/page.tsx"],
+    ["a route group in parentheses before the names", "/Users/admin/clients/acme", "app/(group)/users/admin/page.tsx"],
+    ["a hyphen, a dot or an underscore before the names", "/Users/admin/clients/acme", "my-app/v1.2/a_b/users/admin/x.ts"],
+  ])("shows a client path through %s", (_why, target, file) => {
+    const shown = renderClientText(["Cannot read file '", { absolutePath: `${target}/${file}` }, "'."], reportFrame(target));
+    expect(shown).toBe(`Cannot read file '${file}'.`);
+  });
+
+  it("shows a client path through those names from a member, in a compiler's words and under the real home directory", () => {
+    const repo = "/Users/admin/clients/acme";
+    const member = reportFrame(`${repo}/packages/web`, repo);
+    expect(renderClientText(["Cannot read file '", { absolutePath: `${repo}/packages/users/admin/x.json` }, "'."], member)).toBe("Cannot read file '../users/admin/x.json'.");
+    // A compiler argument or a parser's echo is the client's text too, not a label: the same rule holds for it.
+    for (const text of [
+      "Matched by include pattern 'app/users/admin/**/*' in 'tsconfig.json'",
+      "File specification '**/users/admin/*.ts' matched nothing",
+      "Unexpected token 'x', ...\"./app/users/admin/x\"... is not valid JSON",
+      "\"/users/administrators/list\" is not a valid route",
+    ]) expect(renderClientText([text], member), text).toBe(text);
+    const target = "/srv/acme";
+    expect(renderClientText(["open '", { absolutePath: `${target}/src${homedir()}/base.json` }, "'"], reportFrame(target))).toBe(`open 'src${homedir()}/base.json'`);
+    // Two causes on one file stay two lines: withheld, both read the same sentence and the inventory kept one.
+    const file = { absolutePath: `${repo}/app/users/admin/tsconfig.json` };
+    const lines = [["EACCES: permission denied, open '", file, "'"], ["Cannot read file '", file, "'."]].map((cause) => renderClientText(cause, reportFrame(repo)));
+    expect(lines).toEqual(["EACCES: permission denied, open 'app/users/admin/tsconfig.json'", "Cannot read file 'app/users/admin/tsconfig.json'."]);
+  });
+
+  // The price of 335-R4-1, stated: an absolute path with a name glued straight onto its front reads, character for
+  // character, as a relative path through the same names, so this check no longer withholds it. No producer writes
+  // one; round 4 withheld these two rows and with them every client path of the same shape.
+  it("reads a name glued onto the front of a path as a relative path", () => {
+    for (const text of ["x/Users/jane/.npmrc", "prefix-/Users/jane/Client Work/other-client/x.json"]) expect(said(text)).toBe(text);
   });
 
   it("leaves a parser's echo of the client's own file as it is", () => {

@@ -131,13 +131,32 @@ export function errorCause(error: unknown): ClientText {
   ];
 }
 
+// What a relative path puts before a `/`: the end of a name. The same class, negated, opens ABSOLUTE_PATH_START.
+const NAME_BEFORE_SLASH = /[\p{L}\p{N}._\-*~@+)\]]$/u;
+const NAME_CONTINUES = /^[\p{L}\p{N}]/u;
+
 /**
- * The text a client reads, with every path written for `frame`. The result is then checked for the operator's own
- * directories as exact strings (the target's chain of ancestors and the home directory): none can be there if the
- * parts were built as above, and if one is, the detail is withheld whole.
+ * Whether `comparable` holds `directory` (both folded) as an absolute path: starting where a path starts and ending
+ * on a whole segment. A substring match withheld the client's own paths (335-R4-1): `app/users/admin/x.ts` under a
+ * home of `/Users/admin` passes through the same names inside the target, and `/users/dev` is not `/users/devices`.
+ * Only a letter or digit after the match continues its last name, so anything less clear counts as a hit.
+ */
+function holdsDirectory(comparable: string, directory: string): boolean {
+  for (let at = comparable.indexOf(directory); at !== -1; at = comparable.indexOf(directory, at + 1)) {
+    const end = at + directory.length;
+    // Two code units either side, so a letter outside the basic plane is read whole.
+    if (!NAME_BEFORE_SLASH.test(comparable.slice(Math.max(0, at - 2), at)) && !NAME_CONTINUES.test(comparable.slice(end, end + 2))) return true;
+  }
+  return false;
+}
+
+/**
+ * The text a client reads, with every path written for `frame`. The whole result, the labels written here included,
+ * is then checked for the operator's own directories as absolute paths (the target's chain of ancestors and the home
+ * directory): none can be there if the parts were built as above, and if one is, the detail is withheld whole.
  */
 export function renderClientText(cause: ClientText, frame: ReportFrame): string {
   const text = cause.map((part) => (typeof part === "string" ? part : pathLabel(part.absolutePath, frame))).join("");
   const comparable = folded(text);
-  return frame.operatorDirectories.some((dir) => comparable.includes(dir)) ? WITHHELD : text;
+  return frame.operatorDirectories.some((dir) => holdsDirectory(comparable, dir)) ? WITHHELD : text;
 }
