@@ -975,6 +975,32 @@ export function summarizeOrders(orders: { total: number }[]): number {
     expect(findings).toEqual([]);
   });
 
+  // MR !334 review (334-R1-1): an identical regex at another literal slot (a reordered object key or
+  // argument) counts in full. Each pair also renames ctx.tenantId to ctx.userId, so it is a real drift
+  // that main and the pre-!311 pass both report.
+  const slugTail = (col: string): string => `  if (!result.ok) return { ok: false, error: result.error };\n  const existing = await db.from("orgs").select("id").eq("slug", value).eq("tenant_id", ctx.${col}).maybeSingle();\n  return { ok: !existing.data };\n}\n`;
+  const pathGuard = (name: string, call: string, extra: string, col: string): string => `export async function ${name}(p, ctx, db) {\n  const normalized = normalize(p);\n${extra}  if (!${call}) return { ok: false, reason: "bad path" };\n  const row = await db.from("files").select("id").eq("path", normalized).eq("tenant_id", ctx.${col}).maybeSingle();\n  return { ok: Boolean(row.data) };\n}\n`;
+  it.each<[string, string, string]>([
+    [
+      "a regex that moved to another object key, aligned branch",
+      `export async function validateTenantSlug(value, ctx, db) {\n  const result = validate(value, { pattern: /^[a-z][a-z0-9-]{2,30}[a-z0-9]$/, message: "bad slug" });\n${slugTail("tenantId")}`,
+      `export async function validateOrgSlug(value, ctx, db) {\n  const result = validate(value, { kind: "slug", pattern: /^[a-z][a-z0-9-]{2,30}[a-z0-9]$/ });\n${slugTail("userId")}`,
+    ],
+    [
+      "swapped arguments around a regex plus an added statement, structural branch",
+      pathGuard("readTenantFile", `match(/^[a-zA-Z0-9_\\/.-]+$/, normalized, "path")`, "", "tenantId"),
+      pathGuard("readOrgFile", `match("path", normalized, /^[a-zA-Z0-9_\\/.-]+$/)`, "  audit(p);\n", "userId"),
+    ],
+    [
+      "reordered object keys around a regex plus an added statement, structural branch",
+      pathGuard("readTenantFile", `check(normalized, { pattern: /^[a-zA-Z0-9_\\/.-]+$/, label: "path" })`, "", "tenantId"),
+      pathGuard("readOrgFile", `check(normalized, { label: "path", pattern: /^[a-zA-Z0-9_\\/.-]+$/ })`, "  audit(p);\n", "userId"),
+    ],
+  ])("still flags a tenant drift beside %s", (_shape, a, b) => {
+    const findings = divergedCloneFindings([{ path: "lib/auth/tenant-a.ts", source: a }, { path: "lib/auth/org-b.ts", source: b }]);
+    expect(findings.filter((f) => f.taxonomy === M4_DIVERGED_TAXONOMY)).toHaveLength(1);
+  });
+
   it("still skips a short function whose regex is short", () => {
     const tiny = (fnName: string, re: string): string => `export function ${fnName}(name) {\n  if (!${re}.test(name)) return null;\n  return run(\`/bin/report \${name}\`).toString();\n}\n`;
     expect(wholeRepoDivergedCloneFindings([{ path: "a.js", source: tiny("runA", "/^a$/") }, { path: "b.js", source: tiny("runB", "/a/") }])).toEqual([]);

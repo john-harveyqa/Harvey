@@ -480,14 +480,17 @@ function tokenScore(a: FnTokens, i: number, b: FnTokens, j: number): number {
 }
 
 // lcsLength over two functions' norm sequences, each aligned pair scored by tokenScore. Without a
-// regex on either side it is lcsLength itself.
+// regex on either side it is lcsLength itself. A match cell also weighs skipping either token: once a
+// regex weighs more than 1, the diagonal alone is a lower bound, and an identical regex one slot away
+// (a reordered object key or argument) scored 1 against a string (MR !334 review, 334-R1-1).
 function weightedLcsLength(a: FnTokens, b: FnTokens): number {
   if (!a.regexes && !b.regexes) return lcsLength(a.norm, b.norm);
   let prev = new Array<number>(b.norm.length + 1).fill(0);
   let curr = new Array<number>(b.norm.length + 1).fill(0);
   for (let i = 1; i <= a.norm.length; i++) {
     for (let j = 1; j <= b.norm.length; j++) {
-      curr[j] = a.norm[i - 1] === b.norm[j - 1] ? prev[j - 1]! + (a.norm[i - 1] === "LIT" ? tokenScore(a, i - 1, b, j - 1) : 1) : Math.max(prev[j]!, curr[j - 1]!);
+      const skip = Math.max(prev[j]!, curr[j - 1]!);
+      curr[j] = a.norm[i - 1] === b.norm[j - 1] ? Math.max(skip, prev[j - 1]! + (a.norm[i - 1] === "LIT" ? tokenScore(a, i - 1, b, j - 1) : 1)) : skip;
     }
     [prev, curr] = [curr, prev];
   }
@@ -1397,12 +1400,9 @@ function compare(a: FnTokens, b: FnTokens): Divergence | null {
   let divergence: Divergence | null;
   if (a.normJoined === b.normJoined) {
     // GitLab #2178: one structure, but two regexes that share little are not one shape (`return
-    // /…/.test(input)` over two unrelated patterns).
-    if (a.regexes || b.regexes) {
-      let score = 0;
-      for (let i = 0; i < a.norm.length; i++) score += tokenScore(a, i, b, i);
-      if ((2 * score) / (a.mass + b.mass) < MIN_SIMILARITY) return null;
-    }
+    // /…/.test(input)` over two unrelated patterns). Scored by the weighted LCS, not position by
+    // position, so a regex that moved to another literal slot still counts in full (334-R1-1).
+    if ((a.regexes || b.regexes) && (2 * weightedLcsLength(a, b)) / (a.mass + b.mass) < MIN_SIMILARITY) return null;
     const diffs = alignedDivergence(a, b);
     if (!diffs) return null; // consistent Type-2 rename, skip
     divergence = explainedVariation(a, b, a.norm.map((_, i) => [i, i])) ? null : { a, b, diffs };
