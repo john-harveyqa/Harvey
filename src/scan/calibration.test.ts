@@ -815,13 +815,15 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
   // silent like a hyphenated one (`backup copy.txt` fired on main; it is a text file, as `backup-copy.txt` is).
   // 333-R1-2: a web asset (script, source map, font, media) is not a dump format, so it takes the exemption; an
   // unknown extension still fails closed, a bare stem (`database.js`) still fires, and an inner dump extension
-  // (`backup-2026.sql.js`) still makes the name a dump.
+  // (`backup-2026.sql.js`) still makes the name a dump. 333-R2-1: the web-asset exemption leaves alone every name
+  // main reported (stem first, then a word boundary: `database-dump.js`, `backup-2026.js`, `backup (1).js`), and
+  // adds nothing main left silent (`backup_2026.js`, `backups-2026.js`).
   it("reads a stem next to a space or punctuation as a token, and keeps web assets silent", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-public-separators-"));
     try {
       mkdirSync(join(dir, "public"), { recursive: true });
-      const fires = ["backup (1).zip", "backup copy.tar.gz", "Backup 2026-11-22.tar.gz", "database backup.json", "dump 2026.rdb", "dump(1).bson", "backup~.tar", "backup+old.zip", "database.js", "backup-2026.sql.js", "site-backup.foo"];
-      const silent = ["backup copy.txt", "Backup Policy.pdf", "firebase-database.js", "firebase-database-compat.js", "firebase-database.js.map", "how-to-backup.mp4", "cloud-backup.avif", "mybackup.zip"];
+      const fires = ["backup (1).zip", "backup copy.tar.gz", "Backup 2026-11-22.tar.gz", "database backup.json", "dump 2026.rdb", "dump(1).bson", "backup~.tar", "backup+old.zip", "database.js", "backup-2026.sql.js", "site-backup.foo", "database-dump.js", "dump-2026.js", "backup-2026.js", "backup-video.mp4", "backup (1).js", "db_dump-2026.js", "Database-Export.JS"];
+      const silent = ["backup copy.txt", "Backup Policy.pdf", "firebase-database.js", "firebase-database-compat.js", "firebase-database.js.map", "how-to-backup.mp4", "cloud-backup.avif", "mybackup.zip", "backup (1).txt", "backup (1).html", "backup 2026.txt", "database backup.html", "dump@2026.png", "backup_2026.js", "backups-2026.js"];
       for (const name of [...fires, ...silent]) writeFileSync(join(dir, "public", name), "x");
       expect(checkPublicDirSensitive(dir).map((f) => f.location.replace(/^public\//, "")).sort()).toEqual([...fires].sort());
     } finally {

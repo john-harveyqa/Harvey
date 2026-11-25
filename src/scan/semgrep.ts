@@ -963,12 +963,18 @@ const isDumpExtension = (extension: string): boolean => SECRET_FILE_EXTENSION.te
 // prefixed archive drew no finding. Only a letter joins the stem to a longer word (`dumpster.png`, `mybackup.zip`).
 const BACKUP_STEM_TOKEN = /(?:^|[^a-z])(?:backups?|dumps?|databases?|db[-_]?dumps?)(?=$|[^a-z])/i;
 const BARE_BACKUP_STEM = /^(?:backup|dump|database|db[-_]?dump)$/i;
+// The name rule before GitLab #2159, exactly: a singular stem first, then a regex word boundary. Every such name
+// with a web-asset extension was reported then (that rule exempted only document and media names), so the
+// web-asset exemption does not reach it (GitLab !333, 333-R2-1): `database-dump.js`, `backup-2026.js` and
+// `backup (1).js` still fire.
+const STEM_FIRST_BEFORE_2159 = /^(?:backup|dump|database|db[-_]?dump)\b/i;
 
 // A backup/dump/database name fires with any extension (`database.json`, `backup.wpress` and `backup.sql.gpg`
 // are dumps), and an unknown extension fails closed (reported). It stays silent only when the part before the
 // first `.` is more than the bare singular stem (`backup-policy.pdf`, `database-notes.md`, `backups.html`,
 // `site-backup-guide.txt`, and, joined by a space, `backup copy.txt` and `Backup Policy.pdf`) AND the final
-// extension is a document, media or web-asset type AND no extension before it is a dump extension
+// extension is a document or media type, or a web-asset type on a name the rule before GitLab #2159 did not
+// report (`firebase-database.js`, `how-to-backup.mp4`), AND no extension before it is a dump extension
 // (`backup-2026-11-22.sql.txt`, `backup-2026.tar.gz.txt` and `backup-2026.sql.js` are dumps). A bare stem fires
 // whatever its extension, as it did before GitLab #2159: `backup.html` and `database.js` are reported, since a
 // file named only for a backup or a database is not shown to be an ordinary page or script.
@@ -976,7 +982,8 @@ function isBackupOrDumpName(base: string): boolean {
   if (!BACKUP_STEM_TOKEN.test(base)) return false;
   const [stem = "", ...extensions] = base.toLowerCase().split(".");
   const last = extensions.at(-1);
-  if (BARE_BACKUP_STEM.test(stem) || last === undefined || !(DOCUMENT_OR_MEDIA_EXTENSION.test(last) || WEB_ASSET_EXTENSION.test(last))) return true;
+  const exempt = last !== undefined && (DOCUMENT_OR_MEDIA_EXTENSION.test(last) || (WEB_ASSET_EXTENSION.test(last) && !STEM_FIRST_BEFORE_2159.test(base)));
+  if (BARE_BACKUP_STEM.test(stem) || !exempt) return true;
   return extensions.slice(0, -1).some(isDumpExtension);
 }
 
