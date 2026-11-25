@@ -14,6 +14,7 @@
 // it is set. Everything it could create is named per process and dropped afterwards.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -442,6 +443,9 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
 // GitLab #2207 — a listener that speaks just enough of the PostgreSQL protocol to ask for a cleartext password,
 // as a server PGHOSTADDR or PGSERVICE points libpq at could, and prints any password it receives. It runs in its
 // own process: runSplinter's execFileSync blocks this one until psql exits. Needs only psql on PATH, no database.
+// A connection opening with SENTINEL_CODE makes it print SENTINEL: psql sees its connection close only after the
+// listener has handled its password, so a password line, if any, precedes the sentinel's in the listener's output.
+const SENTINEL_CODE = 1234 * 65536 + 2207;
 const FAKE_LISTENER = `
 const net = require("node:net");
 const server = net.createServer((socket) => {
@@ -457,6 +461,7 @@ const server = net.createServer((socket) => {
         const code = buf.readInt32BE(4);
         buf = buf.subarray(len);
         if (code === 80877103 || code === 80877104) { socket.write("N"); continue; }
+        if (code === ${SENTINEL_CODE}) { process.stdout.write("SENTINEL\\n"); socket.destroy(); return; }
         started = true;
         const auth = Buffer.alloc(9);
         auth.write("R", 0); auth.writeInt32BE(8, 1); auth.writeInt32BE(3, 5);
@@ -502,9 +507,20 @@ describe.runIf(psqlPreflightWarning() === undefined)("the Splinter child present
   });
   afterEach(() => { vi.unstubAllEnvs(); });
 
-  // Lets the listener's output for the last connection arrive, then returns and clears what it heard.
+  // Sends the sentinel and waits (up to 10 s) for its line, so everything the listener printed before it has
+  // arrived; then returns the passwords it heard and clears its output.
   const passwordsHeard = async (): Promise<string[]> => {
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const packet = Buffer.alloc(8);
+    packet.writeInt32BE(8, 0);
+    packet.writeInt32BE(SENTINEL_CODE, 4);
+    const socket = connect(port, "127.0.0.1", () => socket.write(packet));
+    socket.on("error", () => {});
+    const deadline = Date.now() + 10_000;
+    while (!heard.includes("SENTINEL\n")) {
+      if (Date.now() > deadline) throw new Error("the fake listener did not answer the sentinel within 10 s");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    socket.destroy();
     const passwords = heard.split("\n").filter((line) => line.startsWith("RECEIVED-PASSWORD ")).map((line) => line.slice("RECEIVED-PASSWORD ".length));
     heard = "";
     return passwords;
