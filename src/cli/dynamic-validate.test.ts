@@ -109,6 +109,23 @@ describe("dynamic-validate admits seed files before any clone or stand-up", () =
     expect(r.stderr).toContain("given no value: --retain-probe-outputs");
   });
 
+  // GitLab #2164 — the request bound reaches every spawned pentest.ts mode, so a value that would make
+  // each probe's request wait for nothing, or not at all, is refused before any clone or stand-up.
+  it.each(["0", "-5", "1.5", "abc", "30s", "1e3"])("refuses --request-timeout-ms %s", (value) => {
+    const r = run([supabaseTarget, "--request-timeout-ms", value]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing --request-timeout-ms ${value}: expects a positive whole number of milliseconds`);
+  });
+
+  it("refuses --request-timeout-ms given without a value, and admits a positive whole number", () => {
+    const bare = run([supabaseTarget, "--request-timeout-ms"]);
+    expect(bare.status).toBe(2);
+    expect(bare.stderr).toContain("given no value: --request-timeout-ms");
+    // Assess-only run: the flag parses and nothing is stood up.
+    const ok = run([supabaseTarget, "--request-timeout-ms", "45000"]);
+    expect(ok.stderr).not.toContain("--request-timeout-ms");
+  });
+
   // GitLab #1644 scope addition: the hand-rolled parser ignored all three of these and exited 0.
   it("refuses an `=`-joined flag, a typo'd flag and a repeated value flag", () => {
     const joined = run([prismaTarget, `--webhook-contracts=${validContracts}`]);

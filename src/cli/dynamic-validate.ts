@@ -5,6 +5,7 @@
 //                         [--upstream-findings <ActiveExploitInputV1.json>]  (#1158 — seeds active-exploit)
 //                         [--webhook-contracts <{webhookContracts:[...]}.json>]  (#1177 — seeds webhook replay)
 //                         [--retain-probe-outputs <dir>]  (GitLab #1582 — keep each probe's seeds/results, redacted)
+//                         [--request-timeout-ms <n>]  (GitLab #2164 — bound each request every probe sends; default 30000)
 //
 // Default is ASSESS-ONLY: clone (if a URL) + report a go/no-go verdict with its coverage and any
 // limitations — useful for triaging which public repos are dynamic-validation candidates at all.
@@ -40,7 +41,7 @@ import { createPrismaLiveStandUp } from "../pentest/prisma-standup.js";
 const args = process.argv.slice(2);
 // Refuse a typo'd, `=`-joined or repeated flag before any clone or stand-up: this CLI used to ignore
 // them, so `--webhook-contracts=<file>` ran with no contracts and exit 0 (GitLab #1644).
-const FLAGS = ["--pin", "--out", "--execute", "--upstream-findings", "--webhook-contracts", "--retain-probe-outputs"];
+const FLAGS = ["--pin", "--out", "--execute", "--upstream-findings", "--webhook-contracts", "--retain-probe-outputs", "--request-timeout-ms"];
 assertKnownFlags(FLAGS, args, { positionals: 1 });
 const targetArg = positionalArgs(FLAGS, args)[0];
 const flag = (name: string): string | undefined => {
@@ -101,6 +102,16 @@ if (args.includes("--retain-probe-outputs")) {
   if (!value || value.startsWith("--")) refuseFlag("--retain-probe-outputs", "expects a directory path but none was given");
   else retainProbeOutputs = resolve(value);
 }
+// GitLab #2164 — the bound on each request a probe subprocess sends (pentest.ts --request-timeout-ms).
+// A request that hits it is that probe's NOT ASSESSED row naming the bound, so a slow target that needs
+// more time is told here, once, before any stand-up work.
+let requestTimeoutMs: number | undefined;
+if (args.includes("--request-timeout-ms")) {
+  const value = flag("--request-timeout-ms");
+  if (!value || value.startsWith("--")) refuseFlag("--request-timeout-ms", "expects a positive whole number of milliseconds but none was given");
+  else if (!/^[1-9]\d*$/.test(value)) refuseFlag(`--request-timeout-ms ${value}`, "expects a positive whole number of milliseconds");
+  else requestTimeoutMs = Number(value);
+}
 const retainedNote = (): void => {
   if (retainProbeOutputs) console.log(`  probe outputs retained (credentials redacted) under ${retainProbeOutputs}`);
 };
@@ -157,6 +168,7 @@ if (detectOrm(targetDir) === "prisma") {
     migrateCommand,
     safeScope: { allowDestructive: true, allowNonLocal: false },
     retainProbeOutputs,
+    requestTimeoutMs,
   });
   console.log(`  isolation: container ${container} on host port ${port} (teardown scoped to this container only)`);
   console.log(`  app auth: ${customAuth.reason}`);
@@ -232,6 +244,7 @@ const result = runMultiProjectDynamicValidation({
       upstreamFindings,
       webhookContracts,
       retainProbeOutputs,
+      requestTimeoutMs,
     });
     console.log(`  ${tag}live stand-up workdir: ${workdir}`);
     console.log(`  ${tag}isolation: project-id ${projectId} on ports api=${ports.api} db=${ports.db} (#604 — teardown scoped to this project only)`);

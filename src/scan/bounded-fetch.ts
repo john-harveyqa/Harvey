@@ -34,6 +34,36 @@ interface BoundedResponse {
 const describeDeadline = (ms: number) => `the ${ms / 1000} s deadline passed before the response was complete`;
 const describeCap = (bytes: number) => `the response body went past the ${bytes}-byte size cap`;
 
+// The one capped body read, shared by the connected-tier probes above and the M2 live client
+// (GitLab #2190): a body that grows past `maxBytes` throws what `capError` builds and abandons the
+// read, which cancels the stream and so closes the connection. `race` lets a caller bound every await
+// by its own deadline when an injected fetch ignores the abort signal.
+export async function readCappedText(
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+  capError: () => Error,
+  race: <T>(work: Promise<T>) => Promise<T> = (work) => work,
+): Promise<string> {
+  const reader = body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  if (reader) {
+    try {
+      for (;;) {
+        const { done, value } = await race(reader.read());
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) throw capError();
+        chunks.push(value);
+      }
+    } finally {
+      reader.cancel().catch(() => undefined);
+    }
+  }
+  // TextDecoder drops a leading BOM as res.text() does; Buffer.toString keeps it, and JSON.parse then refuses it.
+  return new TextDecoder().decode(Buffer.concat(chunks));
+}
+
 export async function boundedFetch(
   fetchImpl: typeof fetch,
   url: string,
@@ -52,29 +82,13 @@ export async function boundedFetch(
 
   try {
     const res = await withinDeadline(fetchImpl(url, { ...init, signal }));
-    const reader = res.body?.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    if (reader) {
-      try {
-        for (;;) {
-          const { done, value } = await withinDeadline(reader.read());
-          if (done) break;
-          total += value.byteLength;
-          if (total > limits.maxBytes) throw new ProbeLimitError("size cap", describeCap(limits.maxBytes));
-          chunks.push(value);
-        }
-      } finally {
-        reader.cancel().catch(() => undefined);
-      }
-    }
+    const text = await readCappedText(res.body, limits.maxBytes, () => new ProbeLimitError("size cap", describeCap(limits.maxBytes)), withinDeadline);
     return {
       ok: res.ok,
       status: res.status,
       statusText: res.statusText,
       contentType: res.headers.get("content-type"),
-      // TextDecoder drops a leading BOM as res.text() does; Buffer.toString keeps it, and JSON.parse then refuses it.
-      text: new TextDecoder().decode(Buffer.concat(chunks)),
+      text,
     };
   } catch (e) {
     if (e instanceof ProbeLimitError) throw e;
