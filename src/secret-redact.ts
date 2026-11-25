@@ -1288,7 +1288,7 @@ function carriedByValue(prefix: string, deadline: number): string[] | undefined 
   let total = 0;
   let ticks = 0;
   const tick = (): void => {
-    if ((++ticks & 255) === 0 && performance.now() > deadline) throw TAIL_PREPASS_STOPPED;
+    if ((++ticks & 255) === 0 && performance.now() > deadline) throw new TailPrepassStopped();
   };
   try {
     for (const stream of [privateKeyPieceStream(prefix, tick), schemeCredentialStream(prefix, tick)]) {
@@ -1300,12 +1300,12 @@ function carriedByValue(prefix: string, deadline: number): string[] | undefined 
       }
     }
   } catch (error) {
-    if (error === TAIL_PREPASS_STOPPED) return undefined;
+    if (error instanceof TailPrepassStopped) return undefined;
     throw error;
   }
   return [...values];
 }
-const TAIL_PREPASS_STOPPED = new Error("redactSecretsTail: the pre-pass passed its deadline");
+class TailPrepassStopped extends Error {}
 
 function safeWindowStart(text: string, from: number, configuredSecrets: readonly string[]): number | undefined {
   const spaced = spacedConfiguredLength(configuredSecrets);
