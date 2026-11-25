@@ -66,6 +66,14 @@ describe("a path is written for the directory the report is about", () => {
     expect(label(path, scope, boundary)).toBe(expected);
   });
 
+  // 335-S4-1: the name was hidden only for a folder leading to the target, so the home folder printed the account name
+  // whenever the target was not under it.
+  it("names no folder that leads to the home directory either", () => {
+    expect(label(homedir(), "/Volumes/X/acme")).toBe(OUTSIDE);
+    const failure = Object.assign(new Error("unused"), { code: "ENOENT", errno: -2, syscall: "scandir", path: homedir() });
+    expect(renderClientText(errorCause(failure), reportFrame("/Volumes/Work Drive/clients/acme"))).toBe(`ENOENT: no such file or directory, scandir '${OUTSIDE}'`);
+  });
+
   it("reads either spelling of the target: as given and as its real path (macOS /var, a symlinked root)", () => {
     const base = mkdtempSync(join(tmpdir(), "harvey-client-path-"));
     dirs.push(base);

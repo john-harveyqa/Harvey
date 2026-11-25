@@ -69,9 +69,12 @@ export function reportFrame(scope: string, boundary = scope): ReportFrame {
     // `/Users` or `/tmp` alone names nobody; from two segments down a directory is the operator's own.
     for (let dir = resolve(start); dir.split(sep).filter(Boolean).length >= 2; dir = dirname(dir)) operatorDirectories.add(folded(dir));
   }
+  // The home directory's names as well as the target's ancestors': an outside path that is the home folder itself
+  // would otherwise print the account name (335-S4-1).
+  const namedDirectories = [...views.map((view) => view.boundary), homedir(), realPath(homedir()) ?? homedir()];
   return {
     views,
-    ancestorNames: new Set(views.flatMap((view) => view.boundary.split(sep).filter(Boolean))),
+    ancestorNames: new Set(namedDirectories.flatMap((dir) => dir.split(sep).filter(Boolean))),
     operatorDirectories: [...operatorDirectories],
   };
 }
@@ -80,7 +83,7 @@ export function reportFrame(scope: string, boundary = scope): ReportFrame {
  * How the report names `path`. Inside the scope: scope-relative. Above it but inside the boundary: a `../` chain,
  * which stays inside the boundary because both ends are in it. Anywhere else the directories are the operator's
  * (335-S3-3: `../../operator/.npmrc`), so only the file name is given, and not even that when it is the name of one
- * of the directories leading to the target.
+ * of the directories leading to the target or to the home directory.
  */
 function pathLabel(path: string, frame: ReportFrame): string {
   const absolute = resolve(path);
