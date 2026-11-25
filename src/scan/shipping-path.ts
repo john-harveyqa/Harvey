@@ -88,12 +88,12 @@ function isCiOrDeployConfigPath(path: string): boolean {
 //     folder as often as a router, so it is not evidence);
 //   - a SvelteKit `+` file or a folder `route` file under `routes/`;
 //   - an `api/<name>/index` or `functions/<name>/index` entry.
-// Anything else under a route tree keeps the non-shipping Low it had before GitLab #1871: a test-,
-// spec- or fixture-named file or folder under `routes/`, `server/` or a tree whose framework the path
-// does not show (a flat-routes or SvelteKit `routes/`, Express `server/routes/`, Nuxt `server/api/`, a
-// Vercel `api/**` below the top level, Cloudflare `functions/**`), and any tree that itself sits in a
-// test folder. Reading the framework's own configuration from the scan root would decide those; that
-// is a separate change. No route tree serves a `.patch`/`.diff` file: such a file ships only when a
+// Anything else under a route tree keeps the non-shipping Low it had before GitLab #1871 unless the
+// caller passes framework evidence read from the scanned tree (GitLab #1993, routeTreeSites below and
+// src/scan/route-tree-evidence.ts): a flat-routes or SvelteKit `routes/`, Express or Nuxt `server/`, a
+// Vercel `api/**` below the top level, Cloudflare `functions/**`, a non-convention module under an
+// App Router `app/`, and a `pages/` folder below the project root. A tree that itself sits in a test
+// folder is never raised. No route tree serves a `.patch`/`.diff` file: such a file ships only when a
 // manifest applies it on install, which the caller resolves.
 const TEST_SEGMENT = /(^|\/)(tests?|__tests__|__mocks__|__fixtures__|test[-_]?utils|specs?|e2e|fixtures?)\//i;
 
@@ -153,25 +153,98 @@ function servedByConventionFile(path: string): boolean {
   return false;
 }
 
+/**
+ * GitLab #1993: a route tree whose framework the path alone does not show. `owner` is the folder the
+ * framework's configuration must sit in for the tree to be its router (`""` for the scan root, else
+ * ending in `/`); `tree` is the tree's own folder, ending in `/`.
+ */
+export interface RouteTreeSite {
+  shape: "vercel-api" | "pages-functions" | "routes" | "server" | "app-router" | "nested-pages";
+  owner: string;
+  tree: string;
+  /** For `routes`: the router the folder's position allows (`src/routes/` SvelteKit, `app/routes/` Remix or React Router). */
+  router?: "sveltekit" | "remix";
+  /** For `nested-pages`: the folder is `<owner>src/pages/`, which Astro routes as well as Next.js. */
+  srcPages?: boolean;
+}
+
+/** The answer framework evidence gives for one path: served (raised to full severity) or not, with the client-facing reason. */
+export interface RouteTreeAnswer {
+  served: boolean;
+  reason: string;
+}
+
+/** Framework evidence the caller read from the scanned tree; undefined when the path is in none of the six shapes. */
+export type RouteTreeFramework = (path: string) => RouteTreeAnswer | undefined;
+
+// `src/routes` and `app/routes` before `app`, so each names its router; a lookbehind, as above.
+const SITE_SEGMENT = /(?<![^/])(app\/routes|src\/routes|app|pages|routes|api|functions|server)\//g;
+
+/**
+ * The route trees of a non-shipping-named file that only framework configuration can decide (GitLab
+ * #1993), innermost last. Empty when the path does not read as non-shipping, is already decided by
+ * the path (CI configuration, a convention file), is a patch, or is itself test-named: configuration
+ * evidence raises a file in a tooling- or test-named FOLDER of a served tree, never a test-named file.
+ * A tree under a test folder is left out, and so is an `api/` or `routes/` folder inside `server/`,
+ * which the `server/` tree decides.
+ */
+export function routeTreeSites(path: string): RouteTreeSite[] {
+  if (!isNonShippingPath(path) || isCiOrDeployConfigPath(path) || NON_SHIPPING_FILE.test(path) || servedByConventionFile(path)) return [];
+  const dir = path.slice(0, path.lastIndexOf("/") + 1);
+  const sites: RouteTreeSite[] = [];
+  for (const match of dir.matchAll(SITE_SEGMENT)) {
+    const kind = match[1] ?? "";
+    const prefix = dir.slice(0, match.index);
+    if (TEST_SEGMENT.test(prefix)) continue;
+    const tree = `${prefix}${match[0]}`;
+    if (kind === "server") sites.push({ shape: "server", owner: prefix, tree });
+    else if (prefix.endsWith("server/")) continue;
+    else if (kind === "api") sites.push({ shape: "vercel-api", owner: prefix, tree });
+    else if (kind === "functions") sites.push({ shape: "pages-functions", owner: prefix, tree });
+    else if (kind === "app/routes") sites.push({ shape: "routes", owner: prefix, tree, router: "remix" });
+    else if (kind === "src/routes") sites.push({ shape: "routes", owner: prefix, tree, router: "sveltekit" });
+    else if (kind === "routes") sites.push({ shape: "routes", owner: prefix, tree });
+    else if (kind === "app") sites.push({ shape: "app-router", owner: prefix.replace(/(?<![^/])src\/$/, ""), tree });
+    else sites.push({ shape: "nested-pages", owner: prefix.replace(/(?<![^/])src\/$/, ""), tree, srcPages: /(?<![^/])src\/$/.test(prefix) });
+  }
+  return sites;
+}
+
 // The non-shipping DOWNGRADE of the secret producers (GitLab #1871): does a credential in this file
 // read at Low because the code does not ship? A path segment alone is not proof, so three shapes keep
 // the producer's own severity even when isNonShippingPath says test or tooling: a framework
 // convention file (above), CI and deployment configuration (above), and an install-time patch the
 // caller has resolved from the project's manifests (applied into the installed dependency on every
-// install, so it ships). The Semgrep path-traversal rules do not use this decision (FRAMEWORK_ROUTE_PATH).
-export function downgradesAsNonShipping(path: string, installTimePatch = false): boolean {
+// install, so it ships). A fourth is the caller's framework evidence for a route tree the path alone
+// does not decide (GitLab #1993); without it those keep main's Low. The Semgrep path-traversal rules
+// do not use this decision (FRAMEWORK_ROUTE_PATH).
+export function downgradesAsNonShipping(path: string, installTimePatch = false, framework?: RouteTreeFramework): boolean {
   if (installTimePatch || isCiOrDeployConfigPath(path) || !isNonShippingPath(path)) return false;
-  return !servedByConventionFile(path);
+  if (servedByConventionFile(path)) return false;
+  return framework?.(path)?.served !== true;
 }
 
 // The client-facing reason a row in a test- or tooling-named folder keeps its severity, or undefined
 // when the path does not read as non-shipping or the downgrade applies.
-export function shippingDespitePath(path: string, installTimePatch = false): string | undefined {
-  if (!isNonShippingPath(path) || downgradesAsNonShipping(path, installTimePatch)) return undefined;
+export function shippingDespitePath(path: string, installTimePatch = false, framework?: RouteTreeFramework): string | undefined {
+  if (!isNonShippingPath(path) || downgradesAsNonShipping(path, installTimePatch, framework)) return undefined;
+  if (!installTimePatch && !isCiOrDeployConfigPath(path) && !servedByConventionFile(path)) {
+    const answer = framework?.(path);
+    if (answer?.served) return `Kept at full severity (GitLab #1993): although a folder name reads as test or tooling code, ${path} ${answer.reason}.`;
+  }
   const why = installTimePatch
     ? "is a patch a manifest applies to an installed dependency on every install, so it ships with the application"
     : isCiOrDeployConfigPath(path)
       ? "is CI or deployment configuration, which the pipeline runs with the project's real credentials"
       : "is a framework convention file that its route tree serves by its path";
   return `Kept at full severity (GitLab #1871): although a folder or file name reads as test or tooling code, ${path} ${why}.`;
+}
+
+// The client-facing sentence on a row the downgrade lowered although the file sits in one of the six
+// route-tree shapes: why the framework evidence did not raise it (GitLab #1993). Undefined when the
+// downgrade does not apply or the path is in none of the shapes.
+export function frameworkNotEstablished(path: string, installTimePatch = false, framework?: RouteTreeFramework): string | undefined {
+  if (framework === undefined || !downgradesAsNonShipping(path, installTimePatch, framework)) return undefined;
+  const answer = framework(path);
+  return answer === undefined ? undefined : `${answer.reason} (GitLab #1993).`;
 }

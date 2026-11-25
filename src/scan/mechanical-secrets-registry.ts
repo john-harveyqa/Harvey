@@ -1,6 +1,7 @@
 import type { Finding } from "../findings.js";
 import { bundleScanSkippedFinding, resolveBundleScan, scanSecrets } from "./secrets.js";
 import { producerAssurance } from "./mechanical-registry-assurance.js";
+import { routeTreeFramework } from "./route-tree-evidence.js";
 import {
   type MechanicalExaminedUnitIdentity,
   type MechanicalProducerRecord,
@@ -44,6 +45,8 @@ function runSecretsEngine(input: SecretsInput): Finding[] {
   findings.push(...scanSecrets(input.context.legacyAdapterRoot(), input.originalDir, bundle.bundleDir, {
     ...(input.secretCandidateIdentity ? { providerVerification: "deterministic-candidates" as const, candidateIdentity: input.secretCandidateIdentity } : {}),
     ...(input.scopeGitRefusal !== undefined ? { scopeGitRefusal: input.scopeGitRefusal } : {}),
+    // GitLab #1993: framework configuration for route trees, read through the context's admitted files once per scan.
+    routeTrees: routeTreeFramework(input.context),
   }));
   if (bundle.disclosure) findings.push(bundle.disclosure);
   return findings;
