@@ -420,7 +420,8 @@ rules:
   # can't prove no allowlist runs inside the named function.
   # GitLab #2156: Semgrep binds `$FN` to the whole callee, so the verb is read on its last member
   # (`db.updateUser`, `this.repo.saveProfile`); anchored on the whole callee, the usual repository
-  # spelling never matched.
+  # spelling never matched. Dot-all and `\s*` after the dot keep a chain split over lines
+  # (`db\n  .updateUser(...)`) a member call too (!343 fix round 1).
   - id: harvey-pg-mass-assignment
     languages: [javascript, typescript]
     severity: WARNING
@@ -441,7 +442,7 @@ rules:
       - pattern: $FN($ID, req.body)
       - metavariable-regex:
           metavariable: $FN
-          regex: (?i)^(?:.*\.)?(update|insert|create|save|set)[A-Za-z0-9_]*$
+          regex: (?is)^(?:.*\.\s*)?(update|insert|create|save|set)[A-Za-z0-9_]*$
 
   # #614: a privilege/role decision is taken directly from a client-supplied request field. A plain
   # Express (or any HTTP) handler reads `req.body.isAdmin` / `req.body.role` / `req.query.*` and uses
@@ -815,7 +816,8 @@ rules:
               }
           # #586 — an auth-helper call (jose jwtVerify, verifyToken/verifySession/verifyJwt/
           # requireAuth/decodeToken helpers) inside the handler. GitLab #2156: read on the callee's last
-          # member, so `jose.jwtVerify(...)` and `auth.verifyToken(...)` establish a session too.
+          # member, so `jose.jwtVerify(...)` and `auth.verifyToken(...)` establish a session too, also
+          # with the chain split over lines (dot-all, !343 fix round 1).
           - patterns:
               - pattern-inside: |
                   export async function $M($REQ) {
@@ -825,7 +827,7 @@ rules:
                   }
               - metavariable-regex:
                   metavariable: $AUTHFN
-                  regex: ^(?:.*\.)?(jwtVerify|verifyJwt|verifyJWT|verifyToken|verifyAccessToken|verifySession|verifyAuth|requireAuth|decodeToken)$
+                  regex: (?s)^(?:.*\.\s*)?(jwtVerify|verifyJwt|verifyJWT|verifyToken|verifyAccessToken|verifySession|verifyAuth|requireAuth|decodeToken)$
       # #1093: same LINE_PREFIX block-comment hole as harvey-route-noauth above, and the same fix —
       # this rule now matches unconditionally and `partitionGuardTokenSuppressed`
       # (src/scan/semgrep.ts) re-derives the role/permission-gate check on a comment/string-

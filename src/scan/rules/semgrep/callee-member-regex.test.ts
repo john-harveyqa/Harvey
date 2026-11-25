@@ -1,9 +1,11 @@
 // GitLab #2156: Semgrep binds a callee metavariable (`$FN` in `$FN(...)`) to the WHOLE callee text, so
 // `db.updateUser` is tested as a whole. A name regex anchored `^name$` therefore never matches the method
 // spelling of the call. The light half discovers every callee-name regex in every rule pack and requires
-// it to read the callee's last member (`^(?:.*\.)?...`) or to carry a reason it stays whole-callee here.
-// The live half (HARVEY_SEMGREP_LIVE_TESTS=1) runs the three rules #2156 widened through the real binary,
-// with the shipped regex and with the pre-#2156 regex, over the member spellings.
+// it to read the callee's last member (`(?s)^(?:.*\.\s*)?...`) or to carry a reason it stays whole-callee here.
+// The bound text keeps a chain's line breaks (`db\n  .updateUser`), so the prefix needs dot-all and room for
+// whitespace after the dot (!343 fix round 1, 343-R1-2). The live half (HARVEY_SEMGREP_LIVE_TESTS=1) runs the
+// three rules #2156 widened through the real binary, with the shipped regex, the round-0 regex without dot-all
+// and the pre-#2156 regex, over bare, member and split-chain spellings.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readNamesSafe } from "../../../fs-walk.js";
 import { tmpdir } from "node:os";
@@ -51,8 +53,9 @@ function calleeRegexes(): CalleeRegex[] {
   return found;
 }
 
-// Read on the last member, or not anchored at the start at all (so it already sees the whole callee).
-const readsLastMember = (regex: string) => /^(\(\?i\))?\^\(\?:\.\*\\\.\)\?/.test(regex) || !/^(\(\?i\))?\^/.test(regex);
+// Read on the last member across line breaks (`(?s)` or `(?is)`, then `^(?:.*\.\s*)?`), or not anchored at the
+// start at all (so it already sees the whole callee).
+const readsLastMember = (regex: string) => /^\(\?i?s\)\^\(\?:\.\*\\\.\\s\*\)\?/.test(regex) || !/^(\(\?i?s?\))?\^/.test(regex);
 
 // The callee-name regexes that stay anchored on the whole callee, each with why.
 const WHOLE_CALLEE: Record<string, string> = {
@@ -83,11 +86,14 @@ describe("callee-name regexes read the callee's last member (GitLab #2156)", () 
   });
 });
 
-// [rule, shipped regex text, pre-#2156 regex text]
-const WIDENED: [string, string, string][] = [
-  ["harvey-pg-mass-assignment", "(?i)^(?:.*\\.)?(update|insert|create|save|set)[A-Za-z0-9_]*$", "(?i)^(update|insert|create|save|set)[A-Za-z0-9_]*$"],
-  ["harvey-ssrf-fetch", "(?i)^(?:.*\\.)?(fetchRemote|fetchUrl|fetchExternal|proxyFetch)$", "(?i)^(fetchRemote|fetchUrl|fetchExternal|proxyFetch)$"],
+// [rule, shipped regex text, round-0 regex text (last member, no dot-all), pre-#2156 regex text]
+const WIDENED: [string, string, string, string][] = [
+  ["harvey-pg-mass-assignment", "(?is)^(?:.*\\.\\s*)?(update|insert|create|save|set)[A-Za-z0-9_]*$",
+    "(?i)^(?:.*\\.)?(update|insert|create|save|set)[A-Za-z0-9_]*$", "(?i)^(update|insert|create|save|set)[A-Za-z0-9_]*$"],
+  ["harvey-ssrf-fetch", "(?is)^(?:.*\\.\\s*)?(fetchRemote|fetchUrl|fetchExternal|proxyFetch)$",
+    "(?i)^(?:.*\\.)?(fetchRemote|fetchUrl|fetchExternal|proxyFetch)$", "(?i)^(fetchRemote|fetchUrl|fetchExternal|proxyFetch)$"],
   ["harvey-authed-no-role-check",
+    "(?s)^(?:.*\\.\\s*)?(jwtVerify|verifyJwt|verifyJWT|verifyToken|verifyAccessToken|verifySession|verifyAuth|requireAuth|decodeToken)$",
     "^(?:.*\\.)?(jwtVerify|verifyJwt|verifyJWT|verifyToken|verifyAccessToken|verifySession|verifyAuth|requireAuth|decodeToken)$",
     "^(jwtVerify|verifyJwt|verifyJWT|verifyToken|verifyAccessToken|verifySession|verifyAuth|requireAuth|decodeToken)$"],
 ];
@@ -101,6 +107,12 @@ const PROBES: Record<string, string> = {
     "  await validateUser(req.params.id, req.body);",
     "  await db.validate(req.params.id, req.body);",
     "  await updater.run(req.params.id, req.body);",
+    "  await this.userRepository",
+    "    .updateUser(req.params.id, req.body);",
+    "  await db.users.",
+    "    saveProfile(req.params.id, req.body);",
+    "  await db",
+    "    .validate(req.params.id, req.body);",
     "  res.json({ ok: true });",
     "});",
   ].join("\n"),
@@ -111,13 +123,25 @@ const PROBES: Record<string, string> = {
     "  const c = await this.http.proxyFetch(req.query.url);",
     "  const d = await client.fetchRemoteConfig(req.query.url);",
     "  const e = await prefetchUrl(req.query.url);",
-    "  res.json({ a, b, c, d, e });",
+    "  const f = await this.httpClient",
+    "    .proxyFetch(req.query.url);",
+    "  const g = await this.httpClient",
+    "    .fetchRemoteConfig(req.query.url);",
+    "  res.json({ a, b, c, d, e, f, g });",
     "}",
   ].join("\n"),
   "app/api/admin/member-verify/route.ts": [
     'import { auth } from "@/lib/auth";',
     "export async function GET(req: Request) {",
     '  const claims = await auth.verifyToken(req.headers.get("authorization"));',
+    "  return Response.json({ rows: await listAllUsers(), claims });",
+    "}",
+  ].join("\n"),
+  "app/api/admin/split-verify/route.ts": [
+    'import { auth } from "@/lib/auth";',
+    "export async function GET(req: Request) {",
+    "  const claims = await auth",
+    '    .verifyToken(req.headers.get("authorization"));',
     "  return Response.json({ rows: await listAllUsers(), claims });",
     "}",
   ].join("\n"),
@@ -136,13 +160,16 @@ const PROBES: Record<string, string> = {
   ].join("\n"),
 };
 
-// Member spellings fire under the shipped regex only; bare spellings fire under both; the twins never.
+// Split-chain spellings fire under the shipped regex only; one-line member spellings also under the round-0
+// regex; bare spellings under all three; the twins (validate, run, fetchRemoteConfig, prefetchUrl, check) never.
+const SPLIT = ["harvey-pg-mass-assignment mass.js:8", "harvey-pg-mass-assignment mass.js:10", "harvey-ssrf-fetch ssrf.js:8",
+  "harvey-authed-no-role-check app/api/admin/split-verify/route.ts:2"];
 const MEMBER = ["harvey-pg-mass-assignment mass.js:3", "harvey-pg-mass-assignment mass.js:4", "harvey-ssrf-fetch ssrf.js:3",
   "harvey-ssrf-fetch ssrf.js:4", "harvey-authed-no-role-check app/api/admin/member-verify/route.ts:2"];
 const BARE = ["harvey-pg-mass-assignment mass.js:2", "harvey-ssrf-fetch ssrf.js:2", "harvey-authed-no-role-check app/api/admin/bare-verify/route.ts:2"];
 
 describe.runIf(process.env.HARVEY_SEMGREP_LIVE_TESTS === "1")("member-call spellings through the real Semgrep binary (GitLab #2156)", () => {
-  function run(regexOf: (shipped: string, old: string) => string): string[] {
+  function run(regexOf: (row: { shipped: string; round0: string; old: string }) => string): string[] {
     const dir = mkdtempSync(join(tmpdir(), "harvey-callee-member-"));
     try {
       for (const [rel, text] of Object.entries(PROBES)) {
@@ -152,8 +179,8 @@ describe.runIf(process.env.HARVEY_SEMGREP_LIVE_TESTS === "1")("member-call spell
       const configs: string[] = [];
       for (const file of ["auth.yml", "base.yml"]) {
         let text = readFileSync(join(RULE_DIR, file), "utf8");
-        for (const [, shipped, old] of WIDENED) {
-          if (text.includes(`regex: ${shipped}\n`)) text = text.replace(`regex: ${shipped}\n`, `regex: ${regexOf(shipped, old)}\n`);
+        for (const [, shipped, round0, old] of WIDENED) {
+          if (text.includes(`regex: ${shipped}\n`)) text = text.replace(`regex: ${shipped}\n`, `regex: ${regexOf({ shipped, round0, old })}\n`);
         }
         writeFileSync(join(dir, file), text);
         configs.push("--config", join(dir, file));
@@ -171,15 +198,19 @@ describe.runIf(process.env.HARVEY_SEMGREP_LIVE_TESTS === "1")("member-call spell
     }
   }
 
-  it("reports the member spellings with the shipped regex", () => {
+  it("reports the member and split-chain spellings with the shipped regex", () => {
     for (const [, shipped] of WIDENED) {
       const text = ["auth.yml", "base.yml"].map((file) => readFileSync(join(RULE_DIR, file), "utf8")).join("");
       expect(text).toContain(`regex: ${shipped}\n`);
     }
-    expect(run((shipped) => shipped)).toEqual([...MEMBER, ...BARE].sort());
+    expect(run(({ shipped }) => shipped)).toEqual([...SPLIT, ...MEMBER, ...BARE].sort());
+  });
+
+  it("misses every split-chain spelling with the round-0 regex, which has no dot-all", () => {
+    expect(run(({ round0 }) => round0)).toEqual([...MEMBER, ...BARE].sort());
   });
 
   it("misses every member spelling with the pre-#2156 regex", () => {
-    expect(run((_, old) => old)).toEqual([...BARE].sort());
+    expect(run(({ old }) => old)).toEqual([...BARE].sort());
   });
 });
