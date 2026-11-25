@@ -283,6 +283,19 @@ describe("runSplinter argv (#1297)", () => {
     expect(opts.input).toMatch(/^set search_path = pg_catalog;$/m);
     expect(opts.input).not.toContain("set local search_path");
   });
+
+  // GitLab #2208: the check and splinter.sql share one transaction, so a statement that lifts the
+  // read-only default reaches no later statement. A BEGIN or COMMIT in the check would end -1's
+  // transaction before splinter.sql. The real-server effect is in supabase-local-read-only.pg.test.ts.
+  it("runs the session check and splinter.sql as one transaction (-1), with no transaction control in the check", () => {
+    vi.mocked(execFileSync).mockClear().mockReturnValue("");
+    runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    const [, argv, opts] = vi.mocked(execFileSync).mock.calls[0] as [string, string[], { input?: string }];
+    expect(argv.indexOf("-1")).toBeGreaterThan(0);
+    expect(argv.indexOf("-1")).toBeLessThan(argv.indexOf("-f"));
+    // A top-level statement ends in `;`; the DO body's own plpgsql `begin` and `end` lines do not.
+    expect(opts.input).not.toMatch(/^\s*(begin|commit|rollback|end|start\s+transaction|abort)(\s+(transaction|work))?\s*;/im);
+  });
 });
 
 // #1755 — the #1664/#1752 classification (execSemgrep/runOsvScanner) applied to psql: a run that

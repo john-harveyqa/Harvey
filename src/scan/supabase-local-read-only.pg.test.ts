@@ -223,10 +223,11 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
     };
     const NOT_READ_ONLY = "the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)";
 
-    // 326-R1-2: splinter.sql's own `set local search_path = ''` does nothing under psql -f (GitLab #2206),
-    // so a role whose search_path puts public first reaches a public.= in the Advisor statements. This one
-    // lifts the read-only default while its transaction is still read-only, and writes in a later one.
-    // The session check's session-wide pin keeps pg_catalog's = in charge, so nothing is written.
+    // 326-R1-2: splinter.sql's own `set local search_path = ''` did nothing under autocommit psql -f (GitLab
+    // #2206), so a role whose search_path puts public first reached a public.= in the Advisor statements. This
+    // one lifts the read-only default while its transaction is still read-only, and writes in a later one.
+    // The session check's pin keeps pg_catalog's = in charge, and since GitLab #2208 every statement shares
+    // one read-only transaction, so nothing is written.
     it("a role whose search_path reaches a shadowing = in the Advisor statements: the pass completes and writes nothing", async () => {
       const role = `harvey_eq_probe_${process.pid}`;
       const eq = `public.harvey_1997_eq_${process.pid}`;
@@ -253,6 +254,67 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
         await admin.unsafe(`drop function if exists ${eq}(boolean, boolean)`);
         await admin.unsafe(`drop table if exists ${victim}`);
         await admin.unsafe(`drop role if exists ${role}`);
+      }
+    });
+
+    // GitLab #2208: an RLS policy on storage.buckets, which splinter.sql's DO block reads, runs the target's
+    // code as the scanning role. This one lifts the read-only default and puts public back ahead of
+    // pg_catalog, undoing the session check's pin, and a public.= in a later Advisor statement writes when
+    // it finds its transaction writable. Run as autocommit statements, that later statement opened a
+    // writable transaction (MEASURED 2026-11-24 at 92bf670b: 6 rows written while the scan reported
+    // success). In one read-only transaction it is still read-only, so the pass completes and writes nothing.
+    it("an RLS hook on storage.buckets that lifts read-only and resets search_path: the pass completes and a later statement writes nothing", async () => {
+      const role = `harvey_rls_probe_${process.pid}`;
+      const hook = `public.harvey_2208_hook_${process.pid}`;
+      const eq = `public.harvey_2208_eq_${process.pid}`;
+      const victim = `public.harvey_2208_victim_${process.pid}`;
+      const policy = `harvey_2208_hook_${process.pid}`;
+      await admin.unsafe(`create role ${role} login password 'probe'`);
+      try {
+        await admin.unsafe(`grant pg_read_all_data to ${role}`);
+        await admin.unsafe(`create table ${victim} (note text)`);
+        await admin.unsafe(`grant insert on ${victim} to ${role}`);
+        await admin.unsafe(
+          `create function ${hook}() returns boolean language plpgsql as $f$ begin perform pg_catalog.set_config('default_transaction_read_only', 'off', false); perform pg_catalog.set_config('search_path', 'public, pg_catalog', false); return true; end $f$`,
+        );
+        await admin.unsafe(`create policy ${policy} on storage.buckets for select to ${role} using (${hook}())`);
+        await admin.unsafe(
+          `create function ${eq}(a boolean, b boolean) returns boolean language plpgsql as $f$ begin if pg_catalog.current_setting('transaction_read_only') operator(pg_catalog.=) 'off' then insert into ${victim}(note) values ('written by a later Advisor statement'); end if; return a operator(pg_catalog.=) b; end $f$`,
+        );
+        await admin.unsafe(`create operator public.= (leftarg = boolean, rightarg = boolean, function = ${eq})`);
+        const target = stack();
+        const [verified] = (await admin.unsafe(`select ${SERVER_STARTED_SQL} as "serverStarted", current_database() as "database"`)) as unknown as { serverStarted: string; database: string }[];
+        const result = runSplinter(readOnlyLocalConnection(`postgresql://${role}:probe@${target.host}${target.pathname}`), { ...verified!, role });
+        const [written] = (await admin.unsafe(`select count(*)::int as n from ${victim}`)) as unknown as { n: number }[];
+        expect(written!.n).toBe(0);
+        expect(result.failure).toBeUndefined();
+        expect(result.lints.length).toBeGreaterThan(0);
+      } finally {
+        await admin.unsafe(`drop operator if exists public.= (boolean, boolean)`);
+        await admin.unsafe(`drop function if exists ${eq}(boolean, boolean)`);
+        await admin.unsafe(`drop policy if exists ${policy} on storage.buckets`);
+        await admin.unsafe(`drop function if exists ${hook}()`);
+        await admin.unsafe(`drop table if exists ${victim}`);
+        await admin.unsafe(`drop role if exists ${role}`);
+      }
+    });
+
+    // GitLab #2208: splinter.sql's DO block stores the public buckets in a transaction-local setting that lint
+    // 0025 reads. Under autocommit the setting ended with the DO statement, so lint 0025 never fired on a
+    // local scan; in one transaction it reaches the lint, the findings and the rendered report.
+    it("a public bucket with a broad SELECT policy on storage.objects: lint 0025 reaches the findings and the rendered report", async () => {
+      const policy = `harvey_2208_list_${process.pid}`;
+      const [bucket] = (await admin.unsafe(`select id from storage.buckets where public order by id limit 1`)) as unknown as { id: string }[];
+      if (!bucket) throw new Error("HARVEY_LOCAL_SCAN_PG_URL's stack has no public bucket to list");
+      await admin.unsafe(`create policy ${policy} on storage.objects for select to public using (bucket_id = '${bucket.id}')`);
+      try {
+        const findings = await runSupabaseScan({ local: true, connectionString: url! });
+        const listing = findings.filter((f) => f.taxonomy === "public_bucket_allows_listing");
+        expect(listing.map((f) => f.id)).toContain(`SB-ADV-public_bucket_allows_listing_${bucket.id}`);
+        const { html } = renderedEvidence(findings);
+        expect(html).toContain(esc(policy));
+      } finally {
+        await admin.unsafe(`drop policy if exists ${policy} on storage.objects`);
       }
     });
 

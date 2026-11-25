@@ -3,15 +3,15 @@
 // responses use, so src/scan/supabase-advisors.ts#parseAdvisorFindings can turn either source
 // into Findings with one shared severity/precision mapping.
 //
-// Invocation: `psql <connectionString> -t -A -F <sep> -f - -f splinter.sql`, the first file being a
-// session check read from stdin (GitLab #1997, see runSplinter). `-t` (tuples only) drops
-// column headers/row-count footers; `-A -F <sep>` gives one delimited row per lint, matching
-// the query's 10-column output (name, title, level, facing, categories, description, detail,
-// remediation, metadata, cache_key). psql still echoes non-SELECT command tags (SET, DO) and can
-// surface a WARNING for the leading `set local search_path` (harmless outside a transaction
-// block — see the recorded fixture, src/scan/fixtures/splinter-out.txt); parseSplinterPipeText
-// discards any line that doesn't split into exactly that 10-column shape, so none of that noise
-// needs to be special-cased.
+// Invocation: `psql <connectionString> -1 -t -A -F <sep> -f - -f splinter.sql`, the first file being a
+// session check read from stdin (GitLab #1997, see runSplinter), both in one transaction (GitLab #2208).
+// `-t` (tuples only) drops column headers/row-count footers; `-A -F <sep>` gives one delimited row per
+// lint, matching the query's 10-column output (name, title, level, facing, categories, description,
+// detail, remediation, metadata, cache_key). psql still echoes non-SELECT command tags (SET, DO), and
+// the recorded pre-#2208 fixture (src/scan/fixtures/splinter-out.txt) also carries the WARNING that the
+// leading `set local search_path` printed outside a transaction block; parseSplinterPipeText discards
+// any line that doesn't split into exactly that 10-column shape, so none of that noise needs to be
+// special-cased.
 //
 // #1264 — the separator used to be `|`, which four of the ten columns can legitimately contain:
 // `detail`, `metadata` and `cache_key` are `format()`ed from live identifiers, and a Postgres
@@ -179,17 +179,24 @@ export function psqlPreflightWarning(pathEnv: string | undefined = process.env.P
 // So the child confirms its own session first, in the same psql process: read-only, on the server,
 // database and role the scan verified. A mismatch raises before splinter.sql is read, and ON_ERROR_STOP
 // turns it into exit 3, classified below.
-// The check pins search_path to pg_catalog at session level, not only for its own transaction (the SET
-// is inside the check's transaction, so it persists once that commits and reverts if the check raises).
-// The pin lasts until something in the session resets it, and something can: a hook the Advisor
-// statements reach without a search_path lookup, such as an RLS policy on a client table splinter.sql
-// reads, can reset it (GitLab #2208). So the pin is defence in depth against a shadowed function or
-// operator, not a guarantee for the whole session; the single read-only transaction in #2208 is the
-// class fix. splinter.sql's own `set local search_path = ''` does nothing outside a transaction (GitLab
-// #2206), so with the pin scoped to the check alone a function or operator in the target's schemas
-// answered in place of pg_catalog's in every lint: MEASURED 2026-11-23 on PostgreSQL 17 (review 326-R1-2),
-// a public.= reached through a role's search_path lifted the read-only default in one Advisor
-// statement and wrote into a client table in the next.
+// GitLab #2208 — the check and splinter.sql run as ONE transaction (`psql -1`), opened read-only by the
+// session's default_transaction_read_only=on. Run as autocommit statements, a hook in one statement (an
+// RLS policy on storage.buckets, which splinter.sql's DO block reads, or a function or operator reached
+// through search_path) turned the session default off, and the next statement opened a writable
+// transaction: MEASURED 2026-11-24 at 92bf670b, 4 to 6 rows written into a client table while the scan
+// reported success. Inside one transaction that has run a query, PostgreSQL refuses to make it read-write
+// (SQLSTATE 25001), and a function body cannot commit it, so a lifted default reaches no later statement.
+// The check therefore carries no BEGIN or COMMIT of its own (either would end -1's transaction early), and
+// its `set local` expectations reach its DO block only if -1 is in force: without it each SET is its own
+// transaction, the DO block reads the expectations back empty and refuses (MEASURED 2026-11-25 with -1
+// removed: every real-server pass in supabase-local-read-only.pg.test.ts refused), so the pass fails
+// rather than running splinter.sql outside the transaction.
+// One transaction also makes splinter.sql's own `set local search_path = ''` take effect (it warned and
+// did nothing under autocommit, GitLab #2206), and its transaction-local `splinter.public_buckets`
+// setting now reaches lint 0025, public_bucket_allows_listing, which local scans never reported before.
+// The check still pins search_path to pg_catalog before splinter.sql's own setting; a hook can reset
+// either for the rest of the transaction, so the pin and that setting decide which function or operator
+// answers a lint, not whether anything can be written.
 // The check also proves it ran (326-R1-1): it prints `HARVEY-SPLINTER-SESSION-CONFIRMED <nonce>`, the
 // nonce fresh per run and carried in stdin only, and an exit-0 run is accepted only when that exact line
 // precedes the first lint row. A psql that skipped stdin (one older than 9.6 keeps only the last -f),
@@ -206,8 +213,7 @@ export interface SplinterSession {
 export const SERVER_STARTED_SQL = `pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
 const SESSION_UNCONFIRMED = "HARVEY-SPLINTER-SESSION-UNCONFIRMED";
 const SESSION_CONFIRMED = "HARVEY-SPLINTER-SESSION-CONFIRMED";
-const sessionGuardSql = (nonce: string): string => `begin;
-set search_path = pg_catalog;
+const sessionGuardSql = (nonce: string): string => `set search_path = pg_catalog;
 set local harvey.expected_server_started = :'harvey_server_started';
 set local harvey.expected_database = :'harvey_database';
 set local harvey.expected_role = :'harvey_role';
@@ -234,7 +240,6 @@ begin
 end
 $harvey_guard$;
 select '${SESSION_CONFIRMED} ${nonce}';
-commit;
 `;
 
 // True when `out` carries the check's confirmation line for this run before any line the parser reads as
@@ -259,7 +264,8 @@ export function runSplinter(connectionString: string, session: SplinterSession):
   // Its nonce is hex from randomUUID and goes to stdin only, never to argv.
   const nonce = randomUUID().replaceAll("-", "");
   const expected = ["-v", `harvey_server_started=${session.serverStarted}`, "-v", `harvey_database=${session.database}`, "-v", `harvey_role=${session.role}`];
-  const argv = [conninfo, "-X", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
+  // GitLab #2208: -1 runs both files as one transaction, read-only from its BEGIN.
+  const argv = [conninfo, "-X", "-1", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
   assertNoSecretInArgv("runSplinter", argv, extractedPasswords);
   const env = { ...process.env };
   delete env.PSQLRC;
