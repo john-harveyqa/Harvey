@@ -298,8 +298,8 @@ describe("runSplinter argv (#1297)", () => {
   });
 
   // GitLab #2207: libpq reads connection defaults from PG* variables the scan's driver ignores, and some
-  // redirect the session (PGHOSTADDR, PGSERVICE). Every variable libpq 18 documents, plus one it does not
-  // yet, is set; the child gets none of them but the PGPASSWORD runSplinter hands it.
+  // redirect the session (PGHOSTADDR, PGSERVICE). The libpq variables below, plus one no libpq release reads,
+  // are set; the child gets none of them but the PGPASSWORD runSplinter hands it.
   const LIBPQ_ENV = [
     "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER", "PGPASSWORD", "PGPASSFILE", "PGREQUIREAUTH", "PGCHANNELBINDING",
     "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGAPPNAME", "PGSSLMODE", "PGREQUIRESSL", "PGSSLNEGOTIATION", "PGSSLCOMPRESSION",
