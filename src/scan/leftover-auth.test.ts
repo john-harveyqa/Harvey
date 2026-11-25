@@ -909,7 +909,7 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
   // the caller; the same verbs anywhere else, and a header handed an unread function, still stop the search.
   it.each([
     ["H1 setHeader", `res.setHeader("Cache-Control", "no-store");`],
-    ["H3 removeHeader", `res.removeHeader("X-Powered-By");`],
+    ["H3 appendHeader and removeHeader", `res.appendHeader("Vary", "Origin");\nres.removeHeader("X-Powered-By");`],
     ["H4 writeHead", `res.writeHead(200, { "Content-Type": "text/plain" });`],
     ["H5 status", `res.status(200);\nres.setHeader("Allow", "GET");`],
     ["H6 a header read from the request", `const { id } = req.query;\nres.setHeader("X-Id", String(id));`],
