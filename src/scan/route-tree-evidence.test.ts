@@ -254,7 +254,7 @@ describe("Express server/ evidence comes from the deployed application only (Git
     const files = { "package.json": EXPRESS, "server/fixtures/creds.ts": CRED, "scripts/mock-server.ts": "import { url } from '../server/fixtures/creds';\nexpress().listen(4000);\n" };
     const tree = { files, imports: { "scripts/mock-server.ts": ["server/fixtures/creds.ts"] } };
     expect(answer(tree, "server/fixtures/creds.ts")).toBe("LOW");
-    expect(frameworkNotEstablished("server/fixtures/creds.ts", false, routeTreeFramework(source(tree)))).toContain("the package's production entry could not be established: package.json names no main, bin, start or serve script source file");
+    expect(frameworkNotEstablished("server/fixtures/creds.ts", false, routeTreeFramework(source(tree)))).toContain("the package's production entry could not be established: package.json has no main or bin field; package.json has no start script and there is no server.js for npm's default start; there is no Dockerfile in the scan root; there is no Procfile in the scan root");
   });
   it("keeps a playground/ server Low although playground/ has no package.json of its own", () => {
     const files = { "package.json": EXPRESS, "playground/server/db.ts": CRED, "playground/index.ts": "import { url } from './server/db';\napp.listen(3000);\n" };
@@ -389,7 +389,7 @@ describe("Express server/ evidence comes from the package's declared production 
     expect(why).not.toContain("Zq9sk3cr3t");
     expect(why).not.toContain("--api-key");
     const missing = { "package.json": "{\"main\":\"dist/index.js\",\"dependencies\":{\"express\":\"4.19.2\"}}", "src/server/test/key.ts": CRED };
-    expect(frameworkNotEstablished("src/server/test/key.ts", false, routeTreeFramework(source({ files: missing })))).toContain("the file package.json names as its main is not a source file in the scan");
+    expect(frameworkNotEstablished("src/server/test/key.ts", false, routeTreeFramework(source({ files: missing })))).toContain("the file package.json runs or names as its main is not a source file in the scan");
   });
 });
 
@@ -456,7 +456,126 @@ describe("route-tree evidence total work does not grow with the folder count (Gi
     const answers = paths.map((path) => downgradesAsNonShipping(path, false, framework));
     expect(answers.slice(0, 5)).toEqual([false, false, false, false, false]);
     expect(answers.at(-1)).toBe(true);
-    expect(frameworkNotEstablished(paths.at(-1)!, false, framework)).toContain("the scan's budget for this evidence (50 files examined or followed) was spent before this folder was decided");
+    expect(frameworkNotEstablished(paths.at(-1)!, false, framework)).toContain("the scan's budget for this evidence (50 steps: files examined, imports followed and declarations read) was spent before this folder was decided");
     expect(visited).toBeLessThanOrEqual(50 + 1);
+  });
+});
+
+// GitLab !339 fix round 3. 339-R3-1: only the final Docker stage's effective CMD/ENTRYPOINT is a production
+// entry; never another stage's, never a HEALTHCHECK's, never a final stage named like tests. 339-R3-2: a command
+// names an entry only when one runtime runs one script. The twins are the reviewer's shapes
+// (scratchpad mr339-r3-defect/probe-r3.mts); each must read Low, and the real entries must still raise.
+describe("declared production entries are what production runs (GitLab !339 339-R3-1, 339-R3-2)", () => {
+  const pkg = (extra: Record<string, unknown> = {}): string => JSON.stringify({ name: "app", dependencies: { express: "4.19.2" }, ...extra });
+  const FIXTURE = "server/fixtures/users.js";
+  const importsFixture = (from: string): Record<string, string[]> => ({ [from]: [FIXTURE] });
+  const low = (files: Record<string, string>, importer: string): string | undefined => {
+    const tree = { files: { ...files, [FIXTURE]: CRED }, imports: importsFixture(importer) };
+    expect(answer(tree, FIXTURE), importer).toBe("LOW");
+    return frameworkNotEstablished(FIXTURE, false, routeTreeFramework(source(tree)));
+  };
+  const full = (files: Record<string, string>, importer: string): string | undefined => {
+    const tree = { files: { ...files, [FIXTURE]: CRED }, imports: importsFixture(importer) };
+    expect(answer(tree, FIXTURE), importer).toBe("FULL");
+    return shippingDespitePath(FIXTURE, false, routeTreeFramework(source(tree)));
+  };
+
+  it("D1: a dev stage's CMD is not an entry when the final stage runs the built app", () => {
+    low({ "package.json": pkg({ scripts: { build: "tsc" } }), Dockerfile: "FROM node:20 AS dev\nCOPY . .\nCMD [\"node\", \"dev-server.js\"]\n\nFROM node:20 AS prod\nCOPY . .\nCMD [\"node\", \"dist/index.js\"]\n", "src/index.ts": "", "dev-server.js": "" }, "dev-server.js");
+  });
+  it("D2: a final stage named like tests is not production, and the reason says so", () => {
+    const why = low({ "package.json": pkg(), Dockerfile: "FROM node:20 AS base\nCOPY . .\nCMD [\"node\", \"dist/index.js\"]\nFROM base AS e2e\nCMD [\"node\", \"run-e2e.js\"]\n", "src/index.ts": "", "run-e2e.js": "" }, "run-e2e.js");
+    expect(why).toContain("the final stage of Dockerfile (e2e) reads as a test or development stage");
+  });
+  it("D3: a HEALTHCHECK continued onto a CMD line is not an entry", () => {
+    low({ "package.json": pkg({ scripts: { start: "node dist/index.js" } }), Dockerfile: "FROM node:20\nHEALTHCHECK --interval=30s \\\n  CMD node probe.js\nCMD [\"node\", \"dist/index.js\"]\n", "src/index.ts": "", "probe.js": "" }, "probe.js");
+  });
+  it("still raises through the final stage's command, CMD alone or appended to an exec-form ENTRYPOINT", () => {
+    expect(full({ "package.json": pkg(), Dockerfile: "FROM node:20\nCOPY . .\nCMD [\"node\", \"server/index.js\"]\n", "server/index.js": "" }, "server/index.js")).toContain("the package's production entry (Dockerfile CMD)");
+    expect(full({ "package.json": pkg(), Dockerfile: "FROM node:20 AS build\nRUN npm ci\nFROM node:20-slim AS runtime\nENTRYPOINT [\"node\"]\nCMD [\"server/index.js\"]\n", "server/index.js": "" }, "server/index.js")).toContain("the package's production entry (Dockerfile ENTRYPOINT)");
+  });
+
+  it("W1, V1, C1: a dev server's config file, or a dev server beside a node server, is not an entry", () => {
+    const w1 = low({ "package.json": pkg({ scripts: { start: "webpack serve --config webpack.dev.mjs", build: "webpack" } }), "webpack.dev.mjs": "" }, "webpack.dev.mjs");
+    expect(w1).toContain("its start script is not a single command that runs a source file with node, tsx, ts-node, bun, deno run, pm2 start or pm2-runtime");
+    low({ "package.json": pkg({ scripts: { start: "vite --config vite.config.dev.ts" } }), "vite.config.dev.ts": "" }, "vite.config.dev.ts");
+    low({ "package.json": pkg({ scripts: { start: "concurrently \"vite\" \"node server/index.js\"" } }), "server/index.js": "" }, "server/index.js");
+    // A node server started beside a dev server in one script (`&`, `&&`, `;`, `|`) is not taken as production.
+    for (const start of ["node server/index.js & vite", "node server/index.js && vite", "node server/index.js; vite"]) low({ "package.json": pkg({ scripts: { start } }), "server/index.js": "" }, "server/index.js");
+  });
+  it("counts only the script a runtime runs: never an option's value, a watcher, an indirection or a glob", () => {
+    // --require's value is skipped; server.js is the script.
+    expect(full({ "package.json": pkg({ scripts: { start: "node --require ./server/test/setup.js server.js" } }), "server.js": "", "server/test/setup.js": "" }, "server.js")).toContain("server.js, the package's production entry (package.json start script)");
+    low({ "package.json": pkg({ scripts: { start: "node --require ./server/test/setup.js server.js" } }), "server.js": "", "server/test/setup.js": "" }, "server/test/setup.js");
+    for (const start of ["tsx watch server/main.ts", "node --watch server/main.ts", "nodemon --watch 'server/**/*.ts' --exec tsx server/main.ts", "npm run serve:prod", "node --test server/main.ts", "pm2-runtime ecosystem.config.js", "node -e \"require('./server/main.ts')\""]) {
+      const why = low({ "package.json": pkg({ scripts: { start } }), "server/main.ts": "" }, "server/main.ts");
+      expect(why, start).toContain("its start script is not a single command that runs a source file");
+      expect(why, start).not.toContain("not a source file in the scan");
+    }
+    expect(full({ "package.json": pkg({ scripts: { start: "cross-env NODE_ENV=production node \"./dist/index.js\"" } }), "src/index.ts": "" }, "src/index.ts")).toContain("src/index.ts, the package's production entry (package.json start script)");
+    expect(full({ "package.json": pkg({ scripts: { start: "deno run --allow-net --config deno.json server/main.ts" } }), "server/main.ts": "" }, "server/main.ts")).toBeDefined();
+    expect(full({ "package.json": pkg({ scripts: { start: "pm2 start server/main.ts" } }), "server/main.ts": "" }, "server/main.ts")).toBeDefined();
+  });
+  it("states only what is true of each declaration in the Low reason", () => {
+    const withStart = low({ "package.json": pkg({ scripts: { start: "vite" } }), "server.js": "" }, "elsewhere.js");
+    expect(withStart).not.toContain("has no start script");
+    expect(withStart).not.toContain("there is no server.js");
+    expect(withStart).toContain("its start script is not a single command");
+    const noStart = low({ "package.json": pkg() }, "elsewhere.js");
+    expect(noStart).toContain("package.json has no start script and there is no server.js for npm's default start");
+  });
+});
+
+// GitLab !339 339-S3-1: imports are read once per file and every followed import is charged, so a file of
+// thousands of identical imports costs the same however many trees walk through it, and the budget counts it.
+describe("route-tree evidence charges imports followed and declarations read (GitLab !339 339-S3-1)", () => {
+  const hubTrees = (trees: number, duplicates: number): { tree: Tree; paths: string[]; reads: () => number } => {
+    const files: Record<string, string> = { "lib/hub.ts": "", "lib/leaf.ts": "" };
+    let reads = 0;
+    const hubEdges = new Proxy(Array.from({ length: duplicates }, () => "lib/leaf.ts"), {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads += 1;
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    const imports: Record<string, string[]> = { "lib/hub.ts": hubEdges };
+    const paths: string[] = [];
+    for (let i = 0; i < trees; i += 1) {
+      files[`p${i}/next.config.js`] = "";
+      files[`p${i}/app/page.tsx`] = "";
+      files[`p${i}/app/scripts/x.ts`] = CRED;
+      imports[`p${i}/app/page.tsx`] = ["lib/hub.ts", `p${i}/app/scripts/x.ts`];
+      paths.push(`p${i}/app/scripts/x.ts`);
+    }
+    return { tree: { files, imports }, paths, reads: () => reads };
+  };
+
+  it("reads a file's repeated imports once, however many trees walk through it", () => {
+    const work = (trees: number): number => {
+      const { tree, paths, reads } = hubTrees(trees, 2000);
+      const framework = routeTreeFramework(source(tree));
+      for (const path of paths) expect(downgradesAsNonShipping(path, false, framework), path).toBe(false);
+      return reads();
+    };
+    expect(work(5)).toBe(2000);
+    expect(work(50)).toBe(2000);
+  });
+
+  it("charges the imports a walk follows, so a hub of repeated imports spends the budget", () => {
+    const { tree, paths } = hubTrees(3, 1000);
+    const framework = routeTreeFramework(source(tree), undefined, 500);
+    expect(downgradesAsNonShipping(paths[0]!, false, framework)).toBe(true);
+    expect(frameworkNotEstablished(paths[0]!, false, framework)).toContain("the scan's budget for this evidence (500 steps");
+  });
+
+  it("charges declared entries and keeps each once", () => {
+    const bin: Record<string, string> = {};
+    for (let i = 0; i < 2000; i += 1) bin[`cmd${i}`] = "src/cli.ts";
+    const tree = { files: { "package.json": JSON.stringify({ bin, dependencies: { express: "4.19.2" } }), "src/cli.ts": "", "src/server/test/key.ts": CRED }, imports: { "src/cli.ts": ["src/server/test/key.ts"] } };
+    expect(answer(tree, "src/server/test/key.ts")).toBe("FULL");
+    expect(shippingDespitePath("src/server/test/key.ts", false, routeTreeFramework(source(tree)))).toContain("src/cli.ts, the package's production entry (package.json bin)");
+    const capped = routeTreeFramework(source(tree), undefined, 100);
+    expect(downgradesAsNonShipping("src/server/test/key.ts", false, capped)).toBe(true);
+    expect(frameworkNotEstablished("src/server/test/key.ts", false, capped)).toContain("the scan's budget for this evidence (100 steps");
   });
 });

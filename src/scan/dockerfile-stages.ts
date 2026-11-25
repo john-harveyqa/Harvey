@@ -31,6 +31,8 @@ interface DockerInstruction {
 interface FinalStageCommands {
   cmd?: DockerInstruction;
   entrypoint?: DockerInstruction;
+  /** The final stage's own `AS` name, lower-cased, when it has one (GitLab !339 339-R3-1). */
+  name?: string;
 }
 
 // Only the head is a regex. `=[ \t]*(.+)$` after it backtracked quadratically on `# a=<blanks>` followed by
@@ -129,8 +131,9 @@ export function finalStageCommands(text: string): FinalStageCommands {
     if (instruction.keyword === "FROM") {
       const words = instruction.args.split(/\s+/).filter((word) => !word.startsWith("--"));
       const base = named.get((words[0] ?? "").toLowerCase());
-      stage = { cmd: base?.cmd, entrypoint: base?.entrypoint, cmdSet: false };
-      if (words[1]?.toLowerCase() === "as" && words[2]) named.set(words[2].toLowerCase(), stage);
+      const name = words[1]?.toLowerCase() === "as" && words[2] ? words[2].toLowerCase() : undefined;
+      stage = { cmd: base?.cmd, entrypoint: base?.entrypoint, cmdSet: false, ...(name !== undefined ? { name } : {}) };
+      if (name !== undefined) named.set(name, stage);
     } else if (stage && instruction.keyword === "CMD") {
       stage.cmd = instruction;
       stage.cmdSet = true;
@@ -139,5 +142,5 @@ export function finalStageCommands(text: string): FinalStageCommands {
       if (!stage.cmdSet) stage.cmd = undefined;
     }
   }
-  return { ...(stage?.cmd ? { cmd: stage.cmd } : {}), ...(stage?.entrypoint ? { entrypoint: stage.entrypoint } : {}) };
+  return { ...(stage?.cmd ? { cmd: stage.cmd } : {}), ...(stage?.entrypoint ? { entrypoint: stage.entrypoint } : {}), ...(stage?.name !== undefined ? { name: stage.name } : {}) };
 }

@@ -36,6 +36,7 @@
 // workspace packages; a `require`, a dynamic `import()` and a re-export are not edges in it.
 
 import type { MechanicalScanContext } from "./mechanical-context.js";
+import { finalStageCommands } from "./dockerfile-stages.js";
 import { isNonShippingPath, isTestPath, routeTreeSites, type RouteTreeAnswer, type RouteTreeFramework, type RouteTreeSite } from "./shipping-path.js";
 
 /** Largest configuration file read for this evidence, in bytes. */
@@ -125,21 +126,114 @@ interface RouteTreeObserver {
 }
 
 /**
- * GitLab !339 339-S2-1: the most files the whole evidence pass examines or walks in one scan, counted once per
- * file examined as a candidate root, once per file the import walk visits, and once per 4 KiB of source text
- * read for a handler export. A site decided after it is spent keeps main's Low and says so.
+ * GitLab !339 339-S2-1 and 339-S3-1: the most work the whole evidence pass does in one scan, counted once per
+ * file examined as a candidate root, once per file the import walk visits, once per import it follows (each
+ * file's imports read once and de-duplicated), once per declaration read for a production entry, and once per
+ * 4 KiB of text read for a handler export or a declared command. A site decided after it is spent keeps main's
+ * Low and says so.
  */
 const EVIDENCE_WORK_BUDGET = 1_000_000;
 
 type EntryHow = "package.json main" | "package.json bin" | "package.json start script" | "package.json serve script" | "npm's default start, server.js" | "Dockerfile CMD" | "Dockerfile ENTRYPOINT" | "Procfile web process";
-interface Entries { entries: { path: string; how: EntryHow }[]; notes: string[] }
+interface Entries { entries: { path: string; how: EntryHow }[]; notes: string[]; facts: string[]; exhausted: boolean }
 interface Walk { reached: Map<string, string>; notes: string[]; exhausted: boolean }
 
 const BUILD_OUTPUT = /^(?:dist|build|out|lib)\//;
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
 const SERVER_SEGMENT = /(?<![^/])server\//;
-const COMMAND_SEPARATORS = /[\s"'`,;&|()[\]=]+/;
 const NOTE_LIMIT = 3;
+
+// GitLab !339 339-R3-2: a declared command names a production entry only when it is ONE command (no `&&`, `||`,
+// `;`, `|` or `&`) whose program, after leading `NAME=value` assignments, `cross-env`, `env` and `exec`, is a
+// runtime that runs a script: node, tsx, ts-node, bun (optionally `run`), `deno run`, `pm2 start` or
+// pm2-runtime. The entry is its first operand that is not an option or an option's value. A dev server,
+// bundler, watcher, test runner, package-manager indirection (`npm run serve:prod`) or anything else the
+// parser does not recognise names no entry, so the folder keeps main's Low.
+const RUNTIMES = new Set(["node", "nodejs", "tsx", "ts-node", "ts-node-esm", "bun", "deno", "pm2", "pm2-runtime"]);
+const OPTIONS_WITH_VALUE = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--title", "--env-file", "--config", "-c", "-P", "--project", "--tsconfig", "-O", "--compiler-options", "--name", "-n", "--instances", "--cwd", "--interpreter"]);
+// Options that make the runtime run no script file, or run it as a watcher or a test runner.
+const OPTIONS_WITHOUT_ENTRY = new Set(["-e", "--eval", "-p", "--print", "--test", "--watch", "--watch-path", "-w", "--check", "-v", "--version", "-h", "--help"]);
+// Subcommands that watch, test, build or install instead of running a script.
+const NON_RUNNING_SUBCOMMANDS = new Set(["tsx watch", "bun test", "bun build", "bun install", "bun add", "bun x", "bun dev", "bun create", "bun pm"]);
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const RUNTIME_LIST = "node, tsx, ts-node, bun, deno run, pm2 start or pm2-runtime";
+
+/** A command's words, or undefined when it is more than one command. Quotes group; one linear pass. */
+function commandWords(command: string): string[] | undefined {
+  const words: string[] = [];
+  let word = "";
+  let quote = "";
+  let inWord = false;
+  for (const ch of command) {
+    if (quote !== "") {
+      if (ch === quote) quote = "";
+      else word += ch;
+    } else if (ch === "\"" || ch === "'" || ch === "`") {
+      quote = ch;
+      inWord = true;
+    } else if (ch === "&" || ch === ";" || ch === "|" || ch === "\n") {
+      return undefined;
+    } else if (ch === " " || ch === "\t" || ch === "\r") {
+      if (inWord) words.push(word);
+      word = "";
+      inWord = false;
+    } else {
+      word += ch;
+      inWord = true;
+    }
+  }
+  if (inWord) words.push(word);
+  return words;
+}
+
+/** The script a runtime runs in `words`, or undefined when the words are not a runtime running one script. */
+function runtimeScript(words: readonly string[]): string | undefined {
+  let at = 0;
+  for (;;) {
+    const word = words[at];
+    if (word === undefined) return undefined;
+    if (ASSIGNMENT.test(word) || word === "cross-env" || word === "env" || word === "exec") at += 1;
+    else break;
+  }
+  const program = fileName(words[at] ?? "");
+  if (!RUNTIMES.has(program)) return undefined;
+  at += 1;
+  if (program === "deno" || program === "pm2") {
+    if (words[at] !== (program === "deno" ? "run" : "start")) return undefined;
+    at += 1;
+  } else if (program === "bun" && words[at] === "run") at += 1;
+  else if (NON_RUNNING_SUBCOMMANDS.has(`${program} ${words[at] ?? ""}`)) return undefined;
+  for (; at < words.length; at += 1) {
+    const word = words[at]!;
+    if (word === "--") return words[at + 1];
+    if (!word.startsWith("-")) {
+      const name = fileName(word);
+      if (word === "." || word.includes("*") || /^ecosystem\b|\.config\.[cm]?js$/.test(name)) return undefined;
+      return word;
+    }
+    const flag = word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
+    if (OPTIONS_WITHOUT_ENTRY.has(flag)) return undefined;
+    if (!word.includes("=") && OPTIONS_WITH_VALUE.has(flag)) at += 1;
+  }
+  return undefined;
+}
+
+/** Words of a Dockerfile CMD or ENTRYPOINT: the JSON exec form, or the shell form split like a command. */
+function dockerWords(args: string): { words: string[]; exec: boolean } | undefined {
+  if (args.trimStart().startsWith("[")) {
+    try {
+      const value: unknown = JSON.parse(args);
+      return Array.isArray(value) && value.every((part) => typeof part === "string") ? { words: value as string[], exec: true } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const words = commandWords(args);
+  return words === undefined ? undefined : { words, exec: false };
+}
+
+// A final stage named like tests or development (`e2e`, `test`, `dev`) is not what production runs.
+const NON_PRODUCTION_STAGE = /(?:^|[-_.])(?:tests?|e2e|spec|ci|dev|development|debug|local)(?:$|[-_.])/;
 
 /**
  * Build the evidence for one scan. Nothing is read until a path in one of the shapes asks, nothing twice, each
@@ -158,6 +252,10 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
   const charge = (path: string, units = 1): void => {
     spent += units;
     observe?.visit?.(path);
+  };
+  // Work that is not a file visit (an import followed, a declaration read) counts against the budget too.
+  const spend = (units: number): void => {
+    spent += units;
   };
 
   const read = (path: string): { text: string } | { problem: string } | undefined => {
@@ -364,61 +462,113 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
     return candidates.map((candidate) => `${pkg}${candidate}`).find((candidate) => texts.has(candidate));
   };
 
-  // GitLab !339 339-R1-1 round 2: what the package declares it runs in production, and nothing else: package.json
-  // `main` and `bin`, its `start` and `serve` scripts (or npm's default `node server.js` when there is no start
-  // script), a Dockerfile CMD or ENTRYPOINT and a Procfile `web:` line in the package folder. A test setup file,
-  // a mock or dev server, or any other file that calls listen() is not an entry. Commands are split on
-  // whitespace and quoting, never matched by a backtracking pattern, and their text never reaches a reason.
+  // GitLab !339 339-R1-1 rounds 2 and 3: what the package declares it runs in production, and nothing else:
+  // package.json `main` and `bin`, the script its `start` and `serve` commands run (or npm's default
+  // `node server.js` when there is no start script), the final Docker stage's effective CMD and ENTRYPOINT
+  // (dockerfile-stages.ts: no other stage, no HEALTHCHECK, and not a stage named like tests or development),
+  // and a Procfile `web:` line, in the package folder. Commands are read by runtimeScript above; command text
+  // never reaches a reason. `facts` says, for each declaration, why it named no entry.
   const declaredEntries = (pkg: string): Entries => {
     const cached = entriesByPackage.get(pkg);
     if (cached !== undefined) return cached;
-    const named: { token: string; how: EntryHow; from: string }[] = [];
-    const commandFiles = (command: string, how: EntryHow, from: string): void => {
-      for (const token of command.split(COMMAND_SEPARATORS)) if (SOURCE.test(token)) named.push({ token, how, from });
+    const result: Entries = { entries: [], notes: [], facts: [], exhausted: false };
+    if (spent >= budget) {
+      result.exhausted = true;
+      entriesByPackage.set(pkg, result);
+      return result;
+    }
+    const seen = new Set<string>();
+    const add = (token: string, how: EntryHow, from: string, what: string): void => {
+      if (spent >= budget) {
+        result.exhausted = true;
+        return;
+      }
+      spend(1);
+      const path = how === "npm's default start, server.js" ? `${pkg}server.js` : resolveEntry(pkg, token);
+      if (path === undefined) result.notes.push(`the file ${from} runs or names as its ${what} is not a source file in the scan (for build output under dist/, build/, out/ or lib/, no matching file under src/ either)`);
+      else if (isNonShippingPath(path)) result.notes.push(`${path}, named by ${from} as its ${what}, is under a test or tooling folder and was not followed`);
+      else if (!seen.has(path)) {
+        seen.add(path);
+        result.entries.push({ path, how });
+      }
+    };
+    const command = (text: string, how: EntryHow, from: string, what: string): void => {
+      spend(1 + Math.floor(text.length / 4096));
+      const words = commandWords(text);
+      const script = words === undefined ? undefined : runtimeScript(words);
+      if (script === undefined) result.facts.push(`its ${what} is not a single command that runs a source file with ${RUNTIME_LIST}`);
+      else add(script, how, from, what);
     };
     const meta = manifest(pkg);
+    const pkgJson = `${pkg}package.json`;
     if (meta !== undefined && "deps" in meta) {
-      if (meta.main !== undefined) named.push({ token: meta.main, how: "package.json main", from: `${pkg}package.json` });
-      for (const bin of meta.bin) named.push({ token: bin, how: "package.json bin", from: `${pkg}package.json` });
-      if (meta.start !== undefined) commandFiles(meta.start, "package.json start script", `${pkg}package.json`);
-      else named.push({ token: "server.js", how: "npm's default start, server.js", from: `${pkg}package.json` });
-      if (meta.serve !== undefined) commandFiles(meta.serve, "package.json serve script", `${pkg}package.json`);
+      if (meta.main === undefined && meta.bin.length === 0) result.facts.push(`${pkgJson} has no main or bin field`);
+      if (meta.main !== undefined) add(meta.main, "package.json main", pkgJson, "main");
+      for (const bin of meta.bin) add(bin, "package.json bin", pkgJson, "bin");
+      if (meta.start !== undefined) command(meta.start, "package.json start script", pkgJson, "start script");
+      else if (files().texts.has(`${pkg}server.js`)) add("server.js", "npm's default start, server.js", pkgJson, "default start");
+      else result.facts.push(`${pkgJson} has no start script and there is no server.js for npm's default start`);
+      if (meta.serve !== undefined) command(meta.serve, "package.json serve script", pkgJson, "serve script");
     }
-    const docker = read(`${pkg}Dockerfile`);
-    if (docker !== undefined && "text" in docker) {
-      for (const line of docker.text.split("\n")) {
-        const instruction = line.trimStart().slice(0, 10).toUpperCase();
-        if (instruction.startsWith("CMD")) commandFiles(line.trimStart().slice(3), "Dockerfile CMD", `${pkg}Dockerfile`);
-        else if (instruction.startsWith("ENTRYPOINT")) commandFiles(line.trimStart().slice(10), "Dockerfile ENTRYPOINT", `${pkg}Dockerfile`);
-      }
+    const dockerPath = `${pkg}Dockerfile`;
+    const docker = read(dockerPath);
+    if (docker === undefined) result.facts.push(`there is no Dockerfile in ${where(pkg)}`);
+    else if ("problem" in docker) result.facts.push(docker.problem);
+    else {
+      spend(1 + Math.floor(docker.text.length / 4096));
+      const final = finalStageCommands(docker.text);
+      const entrypoint = final.entrypoint === undefined ? undefined : dockerWords(final.entrypoint.args);
+      const cmd = final.cmd === undefined ? undefined : dockerWords(final.cmd.args);
+      // Docker runs ENTRYPOINT alone in shell form, with CMD appended in exec form, and CMD alone without one.
+      const words = final.entrypoint === undefined ? cmd?.words
+        : entrypoint === undefined ? undefined
+          : !entrypoint.exec ? entrypoint.words
+            : final.cmd === undefined ? entrypoint.words
+              : cmd?.exec === true ? [...entrypoint.words, ...cmd.words] : undefined;
+      const script = words === undefined ? undefined : runtimeScript(words);
+      if (final.name !== undefined && NON_PRODUCTION_STAGE.test(final.name)) result.facts.push(`the final stage of ${dockerPath} (${final.name}) reads as a test or development stage`);
+      else if (final.cmd === undefined && final.entrypoint === undefined) result.facts.push(`the final stage of ${dockerPath} sets no CMD or ENTRYPOINT`);
+      else if (script === undefined) result.facts.push(`the final-stage command of ${dockerPath} is not a single command that runs a source file with ${RUNTIME_LIST}`);
+      else add(script, final.entrypoint === undefined ? "Dockerfile CMD" : "Dockerfile ENTRYPOINT", dockerPath, "final-stage command");
     }
-    const procfile = read(`${pkg}Procfile`);
-    if (procfile !== undefined && "text" in procfile) {
-      for (const line of procfile.text.split("\n")) if (line.trimStart().startsWith("web:")) commandFiles(line.trimStart().slice(4), "Procfile web process", `${pkg}Procfile`);
+    const procPath = `${pkg}Procfile`;
+    const procfile = read(procPath);
+    if (procfile === undefined) result.facts.push(`there is no Procfile in ${where(pkg)}`);
+    else if ("problem" in procfile) result.facts.push(procfile.problem);
+    else {
+      const lines = procfile.text.split("\n");
+      spend(lines.length);
+      const web = lines.filter((line) => line.trimStart().startsWith("web:"));
+      if (web.length === 0) result.facts.push(`${procPath} has no web line`);
+      for (const line of web) command(line.trimStart().slice(4), "Procfile web process", procPath, "web process");
     }
-    const entries: Entries["entries"] = [];
-    const notes: string[] = [];
-    for (const { token, how, from } of named) {
-      // npm runs `node server.js` only for that exact file.
-      const path = how === "npm's default start, server.js" ? (files().texts.has(`${pkg}server.js`) ? `${pkg}server.js` : undefined) : resolveEntry(pkg, token);
-      if (path === undefined) {
-        if (how !== "npm's default start, server.js") notes.push(`the file ${from} names as its ${how.replace(/^(?:package\.json|Dockerfile|Procfile) /, "")} is not a source file in the scan (build output with no matching src/ file, or outside the package)`);
-      } else if (isNonShippingPath(path)) notes.push(`${path}, named by ${from} as its ${how.replace(/^(?:package\.json|Dockerfile|Procfile) /, "")}, is under a test or tooling folder and was not followed`);
-      else if (!entries.some((entry) => entry.path === path)) entries.push({ path, how });
-    }
-    const result = { entries, notes };
     entriesByPackage.set(pkg, result);
     return result;
   };
 
+  // A file's distinct imports, read once per scan (GitLab !339 339-S3-1): the import graph keeps one edge per
+  // import statement, so a file of thousands of identical imports is read, and charged, once, not once per walk.
+  const distinctImports = new Map<string, readonly string[]>();
+  const importsOf = (path: string): readonly string[] => {
+    let edges = distinctImports.get(path);
+    if (edges === undefined) {
+      const raw = source.importGraph.get(path) ?? [];
+      spend(raw.length);
+      edges = [...new Set(raw)];
+      distinctImports.set(path, edges);
+    }
+    return edges;
+  };
+
   // One breadth-first walk from `roots`, keeping only the reached files a later lookup can ask about (`keep`),
-  // each mapped to the root that reached it first. Every file examined or visited is charged to the budget.
+  // each mapped to the root that reached it first. Every file visited and every import followed is charged, and
+  // the budget is checked before each, so no single file can overrun it.
   const walk = (roots: readonly string[], keep: (path: string) => boolean): Walk => {
     const reached = new Map<string, string>();
     const seen = new Set<string>(roots);
     const queue = roots.map((root) => ({ path: root, root }));
     let exhausted = false;
-    for (let at = 0; at < queue.length; at += 1) {
+    visiting: for (let at = 0; at < queue.length; at += 1) {
       if (spent >= budget) {
         exhausted = true;
         break;
@@ -426,7 +576,12 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
       const { path, root } = queue[at]!;
       charge(path);
       if (keep(path)) reached.set(path, root);
-      for (const imported of source.importGraph.get(path) ?? []) {
+      for (const imported of importsOf(path)) {
+        if (spent >= budget) {
+          exhausted = true;
+          break visiting;
+        }
+        spend(1);
         if (seen.has(imported)) continue;
         seen.add(imported);
         queue.push({ path: imported, root });
@@ -468,13 +623,14 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
     let result = walks.get(key);
     if (result === undefined) {
       result = walk(declared.entries.map((entry) => entry.path), (path) => path.startsWith(pkg) && SERVER_SEGMENT.test(path));
+      if (declared.exhausted) result.exhausted = true;
       walks.set(key, result);
     }
     return { ...result, entries: declared };
   };
 
   const graph = "the scan's import graph, which follows import statements and not require calls, dynamic imports or re-exports";
-  const budgetNote = `the scan's budget for this evidence (${budget.toLocaleString("en-US")} files examined or followed) was spent before this folder was decided`;
+  const budgetNote = `the scan's budget for this evidence (${budget.toLocaleString("en-US")} steps: files examined, imports followed and declarations read) was spent before this folder was decided`;
   const listed = (items: readonly string[]): string => (items.length <= NOTE_LIMIT ? items.join("; ") : `${items.slice(0, NOTE_LIMIT).join("; ")}; and ${items.length - NOTE_LIMIT} more`);
 
   const servedReason = (site: RouteTreeSite, found: { framework: Framework; by: string; scope?: string }, path: string): string | undefined => {
@@ -507,12 +663,10 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
     if (framework === "node-server") {
       const pkg = scope ?? site.owner;
       const pkgWalk = packageWalk(pkg);
-      const { entries, notes } = pkgWalk.entries;
+      const { entries, notes, facts } = pkgWalk.entries;
       const extra = notes.length > 0 ? `; ${listed(notes)}` : "";
       if (pkgWalk.exhausted) return `${by} declares a server framework, but ${budgetNote}${extra}`;
-      if (entries.length === 0) {
-        return `${by} declares a server framework, but the package's production entry could not be established: ${pkg}package.json names no main, bin, start or serve script source file, there is no server.js, and no Dockerfile CMD or ENTRYPOINT or Procfile web line in ${where(pkg)} names one${extra}`;
-      }
+      if (entries.length === 0) return `${by} declares a server framework, but the package's production entry could not be established: ${facts.join("; ")}${extra}`;
       return `${by} declares a server framework, but no declared production entry (${listed(entries.map((entry) => `${entry.path}, ${entry.how}`))}) imports this file through ${graph}${extra}`;
     }
     const tree = framework === "nuxt" ? undefined : treeWalk(site, framework);
