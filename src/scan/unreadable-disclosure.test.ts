@@ -180,21 +180,24 @@ describe.skipIf(canReadMode000)("an unreadable configuration input or directory 
   });
 
   it("a scan context built over an uncopied directory reports each unreadable path through the same row", () => {
-    const dir = target("plain", { "locked/hidden.ts": "export const hidden = 1;\n", "half/seen.ts": "export const seen = 1;\n" }, (repo) => {
+    // GitLab !335 335-R1-2: k8s/deploy.yaml is over the 1 MiB class-attribute probe, so the constructor does not pre-read
+    // it; infra-scope reads it later through readAdmittedText, which answered undefined and read as absent.
+    const dir = target("plain", { "locked/hidden.ts": "export const hidden = 1;\n", "half/seen.ts": "export const seen = 1;\n", "k8s/deploy.yaml": `kind: Deployment\n${"# padding\n".repeat(120_000)}` }, (repo) => {
+      chmodSync(join(repo, "k8s", "deploy.yaml"), 0);
       chmodSync(join(repo, "locked"), 0);
       chmodSync(join(repo, "half"), 0o644);
       locked.push(join(repo, "locked"), join(repo, "half"));
     });
     const context = new MechanicalScanContext(dir);
     try {
-      expect(context.unreadablePaths).toEqual(["db/schema.sql", "half/seen.ts", "locked/"]);
+      expect(context.unreadablePaths).toEqual(["db/schema.sql", "half/seen.ts", "k8s/deploy.yaml", "locked/"]);
       // The registry entry path-identity-coverage hands context.unreadablePaths to this function; the full registry is
       // not run here because its legacy root adapters walk the raw directory themselves (on a scan, the scope copy).
       const findings = checkUnreadablePaths(context.unreadablePaths);
       const rows = findings.filter((finding) => finding.id === "M1-UNREAD-00");
       expect(rows).toHaveLength(1);
-      for (const path of ["db/schema.sql", "half/seen.ts", "locked/"]) expect(rows[0]!.evidence).toContain(path);
-      expect(context.paths.some((path) => path.startsWith("locked/") || path === "half/seen.ts" || path === "db/schema.sql")).toBe(false);
+      for (const path of ["db/schema.sql", "half/seen.ts", "k8s/deploy.yaml", "locked/"]) expect(rows[0]!.evidence).toContain(path);
+      expect(context.paths.some((path) => path.startsWith("locked/") || path === "half/seen.ts" || path === "db/schema.sql" || path === "k8s/deploy.yaml")).toBe(false);
     } finally {
       context.dispose();
     }

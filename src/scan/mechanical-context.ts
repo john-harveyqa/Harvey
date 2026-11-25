@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, realpathSync } from "node:fs";
+import { accessSync, constants as fsConstants, lstatSync, realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
@@ -324,7 +324,18 @@ export class MechanicalScanContext {
       const sourceFile = WALK_SOURCE.test(name) || SOURCE_FILE.test(name) || IDENTIFIED_SOURCE_FILE.test(name) || CONFIG_FILE.test(name) || SQL_FILE.test(name) || PRISMA_SCHEMA.test(path)
         || STYLESHEET_FILE.test(name) || MARKUP_FILE.test(name);
       const classProbe = !sourceFile && unreadClassBearingCandidate(name) && !inBuildTree(path) && stat.size <= UNREAD_CLASS_SCAN_MAX_BYTES;
-      if (!sourceFile && !classProbe && !CONTEXT_IDENTITY_FILE.test(path)) continue;
+      if (!sourceFile && !classProbe && !CONTEXT_IDENTITY_FILE.test(path)) {
+        // GitLab !335 335-R1-2: a file the constructor does not pre-read (workflow or Kubernetes YAML) is still read
+        // later through readAdmittedText, which answers undefined for one the process may not read, and a producer
+        // took that for absent. Checking readability here names it in M1-UNREAD-00 and keeps it out of `paths`.
+        try {
+          accessSync(join(root, path), fsConstants.R_OK);
+        } catch (error) {
+          if (!isPermissionError(error)) throw error;
+          unreadable.push(path);
+        }
+        continue;
+      }
       const text = read(path);
       if (text === undefined) continue;
       if (CONTEXT_IDENTITY_FILE.test(path)) identityInputs.push(frozenSource(path, text));
