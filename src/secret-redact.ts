@@ -1177,7 +1177,7 @@ interface BoundedLineRedactor {
 const KEY_BLOCK_BEGIN = /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----/g;
 const KEY_MARKER_KEEP = 1_024;
 const TO_STREAM_END = "\u0000to-stream-end\u0000";
-function createKeyBlockTracker(): { feed(piece: string): void; lineEnd(): number } {
+function createKeyBlockTracker(): { feed(piece: string): void; lineEnd(): number; open(): string | undefined } {
   let open: string | undefined;
   let closer: RegExp | undefined;
   let openAtLineStart: string | undefined;
@@ -1220,7 +1220,84 @@ function createKeyBlockTracker(): { feed(piece: string): void; lineEnd(): number
       resume = 0;
       return hiddenTo;
     },
+    open: () => open,
   };
+}
+
+// GitLab #2188: the last `lines` lines of a long text as redactSecrets shows them, reading at most TAIL_WINDOW
+// characters. The fix pipeline keeps 50 lines of a client's output (up to 32 MiB); redacting all of it took seconds on a
+// credential-dense log (MEASURED 2026-11-25: 410 ms for 1.6 MB of Authorization lines at load 3.5).
+//
+// The window starts at the first point at or after `length - TAIL_WINDOW` that no credential the redactor reads can
+// span: right after whitespace, at the start of a run, where the word before the separators in front of it is no
+// credential label (the words unfinishedCredentialLabel reads, and `authorization` and `basic` for the Authorization
+// rule), and where no configured value holding whitespace runs across it. No other rule reads across whitespace: a value,
+// URL userinfo, an http query and a token pattern stop at it. A private-key block open there is replayed with its BEGIN
+// line, so the window hides it to its END as the whole text would; one holding another BEGIN runs to the end, so all of it
+// is hidden. With no such point in the window (one long line, or every run behind a label), the tail is hidden whole.
+//
+// What the window cannot carry is hiding by value from text before it: a value the redactor hid where it was labelled
+// (a body run of a key block, the credential after `authorization: Bearer =`) and that appears again inside the window
+// unlabelled is hidden in the whole text and shown here, as it was when the tail was cut before redaction.
+const TAIL_WINDOW = 1_048_576;
+const TAIL_LOOKBACK = 4_096;
+export function redactSecretsTail(text: string, lines: number, configuredSecrets: readonly string[] = []): string {
+  const lastLines = (redacted: string): string => {
+    const all = redacted.split("\n");
+    return all.slice(Math.max(0, all.length - lines)).join("\n");
+  };
+  if (text.length <= TAIL_WINDOW) return lastLines(redactSecrets(text, configuredSecrets));
+  const start = safeWindowStart(text, text.length - TAIL_WINDOW, configuredSecrets);
+  if (start === undefined) return "[REDACTED]";
+  const blocks = createKeyBlockTracker();
+  blocks.feed(text.slice(0, start));
+  const open = blocks.open();
+  if (open === TO_STREAM_END) return "[REDACTED]";
+  const replay = open === undefined ? "" : `-----BEGIN ${open}-----\n`;
+  return lastLines(redactSecrets(replay + text.slice(start), configuredSecrets));
+}
+
+function safeWindowStart(text: string, from: number, configuredSecrets: readonly string[]): number | undefined {
+  const spaced = spacedConfiguredLength(configuredSecrets);
+  const runStart = /(?<=\s)[^"'\s:=]/g;
+  runStart.lastIndex = from;
+  for (let found = runStart.exec(text); found; found = runStart.exec(text)) {
+    const at = found.index;
+    let word = at;
+    while (word > at - TAIL_LOOKBACK && word > 0 && CREDENTIAL_SEPARATOR.test(text[word - 1]!)) word--;
+    let wordStart = word;
+    while (wordStart > at - TAIL_LOOKBACK && wordStart > 0 && /[A-Za-z_-]/.test(text[wordStart - 1]!)) wordStart--;
+    if (wordStart <= at - TAIL_LOOKBACK) continue;
+    const run = text.slice(wordStart, word);
+    if (/secret/i.test(run) || /(?:bearer|token|api[_-]?key|password|passwd|pwd|authorization|basic)$/i.test(run)) continue;
+    if (spaced > 0 && spansConfigured(text, at, spaced, configuredSecrets)) continue;
+    return at;
+  }
+  return undefined;
+}
+
+// The longest configured value that holds whitespace (a family's base or suffix, a host-scoped piece), or 0: only such a
+// value can run across a point right after whitespace.
+function spacedConfiguredLength(configuredSecrets: readonly string[]): number {
+  let longest = 0;
+  for (const secret of configuredSecrets) {
+    if (secret.startsWith(PREFIX_FAMILY)) {
+      const [base, ends] = JSON.parse(secret.slice(PREFIX_FAMILY.length)) as [string, FamilyEnd[]];
+      const suffixes = ends.map((end) => (typeof end === "number" ? "" : end[1]));
+      if (/\s/.test(base) || suffixes.some((suffix) => /\s/.test(suffix))) longest = Math.max(longest, base.length + Math.max(0, ...suffixes.map((suffix) => suffix.length)));
+    } else if (/\s/.test(secret)) {
+      longest = Math.max(longest, secret.length);
+    }
+  }
+  return longest;
+}
+
+// Whether a configured value covers `at - 1` and `at` together: the text around the point, redacted whole, differs from
+// its two halves redacted apart (two hidden runs that meet at the point count too, which only skips a safe point).
+function spansConfigured(text: string, at: number, reach: number, configuredSecrets: readonly string[]): boolean {
+  const before = text.slice(Math.max(0, at - reach), at);
+  const after = text.slice(at, at + reach);
+  return redactConfiguredSecrets(before + after, configuredSecrets) !== redactConfiguredSecrets(before, configuredSecrets) + redactConfiguredSecrets(after, configuredSecrets);
 }
 
 export function createBoundedLineRedactor(options: {

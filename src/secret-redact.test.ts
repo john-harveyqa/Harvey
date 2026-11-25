@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { scrubSecrets } from "./fix/verify.js";
 import { createBoundedLineRedactor, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
@@ -1273,8 +1272,10 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
 
   // Review 317-R2-2 and 317-S2-2 (round 2): the after-passes add one secret per distinct value, and one search per secret
   // made them quadratic (5 s at 100,000 characters where main took 16 ms). Distinct made-up hex values, through
-  // redactSecrets and the fix pipeline's scrubSecrets, at 100,000 and 1,000,000 characters. Past the cover budget the
+  // redactSecrets and the fix pipeline's redaction (the same with this process's credential values; GitLab #2188 bounds
+  // what of a capture it reads, src/fix/verify.test.ts), at 100,000 and 1,000,000 characters. Past the cover budget the
   // larger inputs fail closed, which is part of the shape measured.
+  const scrubSecrets = (text: string): string => redactSecrets(text, environmentCredentialValues(process.env));
   const distinctHex = (n: number, line: (hex: (length: number) => string) => string): string => {
     let seed = 0x317;
     const hex = (length: number): string => {

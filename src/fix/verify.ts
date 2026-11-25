@@ -6,7 +6,7 @@
 
 import { spawn } from "node:child_process";
 import { assertNoSecretInArgv, SecretInArgvError } from "../secret-argv.js";
-import { environmentCredentialValues, redactSecrets } from "../secret-redact.js";
+import { environmentCredentialValues, redactSecretsTail } from "../secret-redact.js";
 import type { RegistrySnapshotFailureKind, SemgrepOutput } from "../scan/semgrep.js";
 
 export interface CommandRun {
@@ -75,13 +75,9 @@ export interface VerificationEvidence {
 // here; src/fix/verify.test.ts fails if a credential pattern list reappears under src/fix/. The client's command
 // inherits this process's environment, so it can print an engagement cookie or a database password that matches no
 // pattern: those values are hidden too, as a probe child's output is (src/audit-runners.ts, GitLab #1848).
-export function scrubSecrets(text: string): string {
-  return redactSecrets(text, environmentCredentialValues(process.env));
-}
-
-function tail(text: string, lines: number): string {
-  const all = text.split("\n");
-  return all.slice(Math.max(0, all.length - lines)).join("\n");
+// GitLab #2188: only the last 50 lines are kept, and redactSecretsTail reads a bounded window of a long capture.
+function scrubbedTail(text: string): string {
+  return redactSecretsTail(text, 50, environmentCredentialValues(process.env));
 }
 
 // Discover the client's verify commands (§2.1 step 1). package.json scripts in
@@ -188,8 +184,9 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
         ? `${captured}\n[harvey] stopped waiting after ${timeoutMs}ms — command exceeded the client-check timeout`
         : captured;
       // Review 317-R1-4: scrubbed before the 50-line cut, so a private-key block whose BEGIN line falls above the cut is
-      // still read as one; cut first, its body lines printed.
-      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail: tail(scrubSecrets(combined), 50) });
+      // still read as one; cut first, its body lines printed. GitLab #2188: scrubbing all of a 32 MiB capture took
+      // seconds, so the window read starts where no credential can be split.
+      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail: scrubbedTail(combined) });
     };
     child.on("error", (err) => {
       capture(err.message);
