@@ -793,10 +793,13 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
     }
   });
 
-  // GitLab #2159: the stem is a token anywhere in the name (start, end, `-`, `_`, `.` or a digit around it,
-  // plural included). `_` and digits are word characters, so the `^stem\b` form missed every timestamped,
-  // prefixed or plural archive. The hyphenated-document exemption above is kept and widened to the same names;
-  // a bare stem (`backup.txt`, `database.png`) still fires whatever its extension.
+  // GitLab #2159: the stem is a token anywhere in the name, bounded by the start, the end or any character that is
+  // not a letter (plural included). `_` and digits are word characters, so the `^stem\b` form missed every
+  // timestamped, prefixed or plural archive. The hyphenated-document exemption above is kept and widened to the same
+  // names; a bare stem (`backup.txt`, `database.png`) still fires whatever its extension. A web-asset extension is
+  // exempt only where the stem is not the name's first token (GitLab !333), and a name joined by a space or
+  // punctuation is silent as a PDF, image, HTML or stylesheet but fires as a stem-first `.txt` or `.md` (GitLab
+  // #2225); the two tests after this one pin those.
   it("reads the stem as a token anywhere in the name, and keeps document and media names silent", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-public-tokens-"));
     try {
