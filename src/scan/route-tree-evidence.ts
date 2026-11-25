@@ -45,6 +45,7 @@ export type RouteTreeEvidenceSource = Pick<MechanicalScanContext, "readAdmittedT
 
 type Framework = "vercel" | "pages" | "sveltekit" | "remix" | "nuxt" | "node-server" | "next" | "astro";
 type Found = { by: string } | { problem: string } | undefined;
+type Manifest = { deps: ReadonlySet<string>; runtime: ReadonlySet<string>; scripts: readonly string[] };
 // `scope`: for an Express-style server, the package folder whose server-starting files are the roots.
 type Evidence = { established: true; framework: Framework; by: string; scope?: string } | { established: false; why: string };
 
@@ -91,7 +92,7 @@ function jsonObject(text: string): Record<string, unknown> | undefined {
 /** Build the evidence for one scan. Nothing is read until a path in one of the shapes asks, and nothing twice. */
 export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFramework {
   const reads = new Map<string, { text: string } | { problem: string } | undefined>();
-  const manifests = new Map<string, { deps: ReadonlySet<string>; scripts: readonly string[] } | { problem: string } | undefined>();
+  const manifests = new Map<string, Manifest | { problem: string } | undefined>();
   const reachable = new Map<string, Map<string, string>>();
   const answers = new Map<string, RouteTreeAnswer | undefined>();
 
@@ -108,7 +109,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
     return reads.get(path);
   };
 
-  const manifest = (owner: string): { deps: ReadonlySet<string>; scripts: readonly string[] } | { problem: string } | undefined => {
+  const manifest = (owner: string): Manifest | { problem: string } | undefined => {
     if (!manifests.has(owner)) {
       const path = `${owner}package.json`;
       const file = read(path);
@@ -116,13 +117,13 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
       if (file === undefined || "problem" in file) manifests.set(owner, file);
       else if (pkg === undefined) manifests.set(owner, { problem: `${path} did not parse as a JSON object` });
       else {
-        const deps = new Set<string>();
-        for (const key of ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]) {
-          const block = pkg[key];
-          if (isRecord(block)) for (const name of Object.keys(block)) deps.add(name);
-        }
+        const names = (keys: readonly string[]): Set<string> => new Set(keys.flatMap((key) => (isRecord(pkg[key]) ? Object.keys(pkg[key]) : [])));
         const scripts = isRecord(pkg.scripts) ? Object.values(pkg.scripts).filter((v): v is string => typeof v === "string") : [];
-        manifests.set(owner, { deps, scripts });
+        manifests.set(owner, {
+          deps: names(["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]),
+          runtime: names(["dependencies", "optionalDependencies"]),
+          scripts,
+        });
       }
     }
     return manifests.get(owner);
@@ -142,11 +143,14 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
     return problem === undefined ? undefined : { problem };
   };
 
-  const dependency = (owner: string, names: readonly string[]): Found => {
+  // `runtime`: only `dependencies` and `optionalDependencies` count, the packages the deployed application
+  // installs. A library that lists next as a peer, or a repository whose only express is a devDependency for a
+  // mock server, does not deploy that framework (GitLab !339 339-R1-1 and the round-1 defect advisory).
+  const dependency = (owner: string, names: readonly string[], runtime = false): Found => {
     const pkg = manifest(owner);
     if (pkg === undefined || "problem" in pkg) return pkg;
-    const name = names.find((candidate) => pkg.deps.has(candidate));
-    return name === undefined ? undefined : { by: `${owner}package.json (dependency ${name})` };
+    const name = names.find((candidate) => (runtime ? pkg.runtime : pkg.deps).has(candidate));
+    return name === undefined ? undefined : { by: `${owner}package.json (${runtime ? "runtime dependency" : "dependency"} ${name})` };
   };
 
   // The first source that establishes the framework wins; a problem is reported only when none does.
@@ -157,8 +161,10 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
     return { established: false, why: problem?.problem ?? missing };
   };
 
-  const nextjs = (owner: string): Evidence =>
-    decide("next", owner, [config(owner, configNames("next.config")), dependency(owner, ["next"])], `no next.config file and no next dependency in ${where(owner)}`);
+  // `runtime` false only where counting more projects as Next.js keeps more rows Low (the Vercel exclusion).
+  const nextjs = (owner: string, runtime = true): Evidence =>
+    decide("next", owner, [config(owner, configNames("next.config")), dependency(owner, ["next"], runtime)],
+      `no next.config file and no next ${runtime ? "runtime dependency (dependencies or optionalDependencies)" : "dependency"} in ${where(owner)}`);
 
   const evidence = (site: RouteTreeSite): Evidence => {
     const { owner } = site;
@@ -167,7 +173,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
         const json = (text: string, path: string): string | undefined => (jsonObject(text) === undefined ? `${path} did not parse as a JSON object` : undefined);
         const vercel = decide("vercel", owner, [config(owner, ["vercel.json", ".vercel/project.json"], json)], `no vercel.json or .vercel/project.json in ${where(owner)}`);
         if (!vercel.established) return vercel;
-        const next = nextjs(owner);
+        const next = nextjs(owner, false);
         return next.established
           ? { established: false, why: `${next.by} makes ${where(owner)} a Next.js project, whose Vercel functions come from app/ and pages/, and the scan does not read its root api/ folder as functions` }
           : vercel;
@@ -198,10 +204,13 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
         const nuxtRoot = owner.replace(/(?<![^/])src\/$/, "");
         const nuxt = decide("nuxt", owner, [config(owner, configNames("nuxt.config")), config(nuxtRoot, configNames("nuxt.config")), dependency(owner, ["nuxt"]), dependency(nuxtRoot, ["nuxt"])], "");
         if (nuxt.established) return nuxt;
-        // An Express-style server/ folder sits anywhere in its package: the nearest package.json at or above it decides.
+        // An Express-style server/ folder sits anywhere in its package: the nearest package.json at or above it
+        // decides, by a runtime dependency on a server framework. The folder holding server/ must not itself be
+        // test or tooling code (`playground/server/` with no package.json of its own, GitLab !339 339-R1-1).
+        if (isNonShippingPath(owner)) return { established: false, why: `the folder that holds server/, ${where(owner)}, is itself test or tooling code` };
         let pkg = owner;
         while (pkg !== "" && read(`${pkg}package.json`) === undefined) pkg = pkg.slice(0, pkg.slice(0, -1).lastIndexOf("/") + 1);
-        const server = decide("node-server", pkg, [dependency(pkg, SERVER_PACKAGES)], `no nuxt.config file, no nuxt dependency, and no server framework dependency (${SERVER_PACKAGES.join(", ")}) in ${read(`${pkg}package.json`) === undefined ? "any package.json at or above it" : `${pkg}package.json`}`);
+        const server = decide("node-server", pkg, [dependency(pkg, SERVER_PACKAGES, true)], `no nuxt.config file, no nuxt dependency, and no server framework runtime dependency (${SERVER_PACKAGES.join(", ")} in dependencies or optionalDependencies) in ${read(`${pkg}package.json`) === undefined ? "any package.json at or above it" : `${pkg}package.json`}`);
         return server.established ? { ...server, scope: pkg } : nuxt.why === "" ? server : nuxt;
       }
       case "app-router":
@@ -209,8 +218,8 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
       case "nested-pages": {
         const next = nextjs(owner);
         if (next.established || !site.srcPages) return next;
-        return decide("astro", owner, [config(owner, configNames("astro.config")), dependency(owner, ["astro"])],
-          `no next.config or astro.config file and no next or astro dependency in ${where(owner)}`);
+        return decide("astro", owner, [config(owner, configNames("astro.config")), dependency(owner, ["astro"], true)],
+          `no next.config or astro.config file and no next or astro runtime dependency in ${where(owner)}`);
       }
     }
   };
@@ -238,10 +247,12 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource): RouteTreeFr
     if (cached !== undefined) return cached;
     const map = new Map<string, string>();
     const queue: string[] = [];
-    // A server entry under a test folder is a test harness. A file the framework serves by its path is a
-    // root wherever it sits in the tree (`functions/test/hook.ts` is served at /test/hook), unless it is test-named.
+    // A server entry is the deployed application's only when its own path is shipping code: a dev, mock or
+    // benchmark server under scripts/, playground/, benchmarks/, seeds/ or a test folder is not (GitLab !339
+    // 339-R1-1). A file the framework serves by its path is a root wherever it sits in the tree
+    // (`functions/test/hook.ts` is served at /test/hook), unless it is test-named.
     const isRoot = framework === "node-server"
-      ? (file: SourceInput): boolean => file.path.startsWith(scope) && !isTestPath(file.path) && STARTS_A_SERVER.test(file.text)
+      ? (file: SourceInput): boolean => file.path.startsWith(scope) && !isNonShippingPath(file.path) && STARTS_A_SERVER.test(file.text)
       : (file: SourceInput): boolean => file.path.startsWith(site.tree) && !isTestPath(fileName(file.path)) && servedByPath(site, framework, file.path);
     for (const file of source.envSourceFiles) {
       if (!isRoot(file)) continue;

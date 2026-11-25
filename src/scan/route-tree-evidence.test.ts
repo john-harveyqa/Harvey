@@ -114,9 +114,9 @@ describe("route-tree framework evidence (GitLab #1993)", () => {
     expect(why(SHAPES[0]!.twin, "api/scripts/cron.ts")).toContain("no vercel.json or .vercel/project.json in the scan root");
     expect(why(SHAPES[1]!.twin, "functions/test/x.ts")).toContain("no Cloudflare Pages configuration");
     expect(why(SHAPES[2]!.twin, "src/routes/scripts/foo.ts")).toContain("no svelte.config file and no @sveltejs/kit dependency in the scan root");
-    expect(why(SHAPES[3]!.twin, "server/api/test/x.ts")).toContain("no nuxt.config file, no nuxt dependency, and no server framework dependency (express, koa, fastify, hono, @hapi/hapi, restify, polka) in any package.json at or above it");
-    expect(why(SHAPES[4]!.twin, "app/scripts/helper.ts")).toContain("no next.config file and no next dependency in the scan root");
-    expect(why(SHAPES[5]!.twin, "packages/web/lib/pages/scripts/x.ts")).toContain("no next.config file and no next dependency in packages/web/lib");
+    expect(why(SHAPES[3]!.twin, "server/api/test/x.ts")).toContain("no nuxt.config file, no nuxt dependency, and no server framework runtime dependency (express, koa, fastify, hono, @hapi/hapi, restify, polka in dependencies or optionalDependencies) in any package.json at or above it");
+    expect(why(SHAPES[4]!.twin, "app/scripts/helper.ts")).toContain("no next.config file and no next runtime dependency (dependencies or optionalDependencies) in the scan root");
+    expect(why(SHAPES[5]!.twin, "packages/web/lib/pages/scripts/x.ts")).toContain("no next.config file and no next runtime dependency (dependencies or optionalDependencies) in packages/web/lib");
   });
 
   it("shape 5: Next.js present but no convention file imports the module keeps Low and says so; a Rails app/ keeps Low", () => {
@@ -151,7 +151,7 @@ describe("route-tree framework evidence (GitLab #1993)", () => {
     // The nearest package.json at or above server/ decides: an Express package whose server/ sits under src/.
     const nested = { "apps/api/package.json": "{\"dependencies\":{\"koa\":\"2.15.0\"}}", "apps/api/src/server/test/token.ts": CRED, "apps/api/src/main.ts": "server.listen(8080);\n" };
     expect(answer({ files: nested, imports: { "apps/api/src/main.ts": ["apps/api/src/server/test/token.ts"] } }, "apps/api/src/server/test/token.ts")).toBe("FULL");
-    expect(frameworkNotEstablished("apps/api/src/server/test/token.ts", false, routeTreeFramework(source({ files: { ...nested, "apps/api/package.json": "{}" } })))).toContain("no server framework dependency (express, koa, fastify, hono, @hapi/hapi, restify, polka) in apps/api/package.json");
+    expect(frameworkNotEstablished("apps/api/src/server/test/token.ts", false, routeTreeFramework(source({ files: { ...nested, "apps/api/package.json": "{}" } })))).toContain("no server framework runtime dependency (express, koa, fastify, hono, @hapi/hapi, restify, polka in dependencies or optionalDependencies) in apps/api/package.json");
     // Nuxt serves api/routes/middleware/plugins only, and its configuration may sit beside a src/ that holds server/.
     expect(answer({ files: { "nuxt.config.ts": "", "server/scripts/seed.ts": CRED } }, "server/scripts/seed.ts")).toBe("LOW");
     expect(answer({ files: { "nuxt.config.ts": "", "src/server/api/test/x.ts": CRED } }, "src/server/api/test/x.ts")).toBe("FULL");
@@ -243,3 +243,45 @@ describe("route-tree framework evidence (GitLab #1993)", () => {
     }
   });
 });
+
+// GitLab !339 fix round 1. 339-R1-1: a dev, mock, playground or benchmark server is not the deployed
+// application, so a fixture it imports keeps main's Low. Each case is the reviewer's probe shape
+// (scratchpad mr339/probe1.mts); E is the real entry, which still raises.
+describe("Express server/ evidence comes from the deployed application only (GitLab !339 339-R1-1)", () => {
+  const EXPRESS = "{\"dependencies\":{\"express\":\"4.19.2\"}}";
+  it("keeps a fixture Low when only a scripts/ mock server imports it", () => {
+    const files = { "package.json": EXPRESS, "server/fixtures/creds.ts": CRED, "scripts/mock-server.ts": "import { url } from '../server/fixtures/creds';\nexpress().listen(4000);\n" };
+    const tree = { files, imports: { "scripts/mock-server.ts": ["server/fixtures/creds.ts"] } };
+    expect(answer(tree, "server/fixtures/creds.ts")).toBe("LOW");
+    expect(frameworkNotEstablished("server/fixtures/creds.ts", false, routeTreeFramework(source(tree)))).toContain("no other file that starts the server imports this one");
+  });
+  it("keeps a playground/ server Low although playground/ has no package.json of its own", () => {
+    const files = { "package.json": EXPRESS, "playground/server/db.ts": CRED, "playground/index.ts": "import { url } from './server/db';\napp.listen(3000);\n" };
+    const tree = { files, imports: { "playground/index.ts": ["playground/server/db.ts"] } };
+    expect(answer(tree, "playground/server/db.ts")).toBe("LOW");
+    expect(frameworkNotEstablished("playground/server/db.ts", false, routeTreeFramework(source(tree)))).toContain("the folder that holds server/, playground, is itself test or tooling code");
+  });
+  it("keeps a seed Low when only a benchmarks/ harness imports it, and raises it when the real entry does", () => {
+    const files = { "package.json": "{\"dependencies\":{\"fastify\":\"4.28.0\"}}", "src/server/seeds/data.ts": CRED, "benchmarks/bench-server.ts": "import { url } from '../src/server/seeds/data';\nserver.listen({ port: 0 });\n", "src/index.ts": "fastify.listen({ port: 8080 });\n" };
+    expect(answer({ files, imports: { "benchmarks/bench-server.ts": ["src/server/seeds/data.ts"] } }, "src/server/seeds/data.ts")).toBe("LOW");
+    expect(answer({ files, imports: { "src/index.ts": ["src/server/seeds/data.ts"] } }, "src/server/seeds/data.ts")).toBe("FULL");
+  });
+  it("needs the server framework as a runtime dependency: a devDependency-only express keeps Low", () => {
+    const files = { "package.json": "{\"devDependencies\":{\"express\":\"4.19.2\"}}", "src/server/scripts/db.ts": CRED, "src/index.ts": "app.listen(3000);\n" };
+    const tree = { files, imports: { "src/index.ts": ["src/server/scripts/db.ts"] } };
+    expect(answer(tree, "src/server/scripts/db.ts")).toBe("LOW");
+    expect(answer({ ...tree, files: { ...files, "package.json": EXPRESS } }, "src/server/scripts/db.ts")).toBe("FULL");
+  });
+});
+
+// Round-1 defect advisory: a library that lists next only as a peer or devDependency is not a Next.js
+// application, so a deep pages/ folder in it is not that application's router.
+describe("Next.js and Astro evidence from package.json counts runtime dependencies only (GitLab !339 advisory)", () => {
+  it("keeps a deep pages/ folder Low when next is only a peer or devDependency, and raises it on a runtime dependency", () => {
+    for (const block of ["peerDependencies", "devDependencies"]) {
+      expect(answer({ files: { "packages/kit/ui/package.json": `{"${block}":{"next":"14.2.0"}}`, "packages/kit/ui/pages/test/data.ts": CRED } }, "packages/kit/ui/pages/test/data.ts"), block).toBe("LOW");
+    }
+    expect(answer({ files: { "packages/kit/ui/package.json": "{\"dependencies\":{\"next\":\"14.2.0\"}}", "packages/kit/ui/pages/test/data.ts": CRED } }, "packages/kit/ui/pages/test/data.ts")).toBe("FULL");
+  });
+});
+
