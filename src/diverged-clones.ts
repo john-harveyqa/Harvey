@@ -104,6 +104,11 @@ interface FnTokens {
   locals: Set<string>;
   /** #1804: token index range [from, to) of the function's own parameter list. */
   params: [number, number];
+  /** GitLab #2178: the token sequence of each regular expression in the function (regexTokens),
+   *  keyed by its index in norm; absent when it holds none. A regex weighs its sequence's length,
+   *  every other token 1, and `mass` is the sum. */
+  regexes?: Map<number, string[]>;
+  mass: number;
 }
 
 // #1400: TypeScript type syntax (an annotation, a type literal, `as T`, `<T>` type arguments) is
@@ -147,7 +152,22 @@ interface ReScans {
   jsxText: Set<number>;
 }
 
-function tokenize(text: string, tsx: boolean, reScans: ReScans): { norm: string[]; raw: string[]; starts: number[]; jsxText: Set<number> } {
+// GitLab #2178 (decision recorded on the issue): a regular expression weighs as the tokens a plain
+// scanner reads in its text, which is what it weighed before GitLab #1802 read it as one token, and
+// two aligned regexes match as far as those tokens do. Its pattern is behaviour (`/[a-z0-9-]+/`
+// against `/^[a-z0-9-]+$/` is a dropped anchor), and a copied pattern is copied code, so a guard that
+// is mostly a regex keeps the mass it had, and two one-line predicates over unrelated patterns are
+// not one shape: in the MIN_FN_TOKENS floor, the MIN_LENGTH_RATIO prefilter and the MIN_SIMILARITY
+// score, for both the aligned and the structural branch. Alignment and evidence still read the regex
+// as one token, so nothing after it is swallowed.
+function regexTokens(text: string): string[] {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, /* skipTrivia */ true, ts.LanguageVariant.Standard, text);
+  const tokens: string[] = [];
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) tokens.push(kind === ts.SyntaxKind.Identifier ? "ID" : LITERAL_KINDS.has(kind) ? "LIT" : String(kind));
+  return tokens;
+}
+
+function tokenize(text: string, tsx: boolean, reScans: ReScans): { norm: string[]; raw: string[]; starts: number[]; jsxText: Set<number>; regexes: Map<number, string[]> } {
   const scanner = ts.createScanner(
     ts.ScriptTarget.Latest,
     /* skipTrivia */ true,
@@ -158,6 +178,7 @@ function tokenize(text: string, tsx: boolean, reScans: ReScans): { norm: string[
   const raw: string[] = [];
   const starts: number[] = [];
   const jsxText = new Set<number>();
+  const regexes = new Map<number, string[]>();
   // #1443: a bare scanner reads every `}` as a block close, including one that closes a template `${`; the parser
   // tells it to re-scan. Without that, the rest of the template and every token up to the next
   // backtick came back as ONE literal, so the code in it was compared as a string. `true` marks an
@@ -188,9 +209,10 @@ function tokenize(text: string, tsx: boolean, reScans: ReScans): { norm: string[
     } else {
       raw.push(scanner.getTokenText());
     }
+    if (kind === ts.SyntaxKind.RegularExpressionLiteral) regexes.set(norm.length - 1, regexTokens(scanner.getTokenText()));
     starts.push(scanner.getTokenStart());
   }
-  return { norm, raw, starts, jsxText };
+  return { norm, raw, starts, jsxText, regexes };
 }
 
 // #1400: per-source-position TYPE_SYNTAX / NESTED_BODY bits over `node`'s full span (index 0 is
@@ -383,8 +405,10 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
 
   const record = (name: string, node: ts.Node): void => {
     const compared = comparedText(node);
-    const { norm, raw, starts, jsxText } = tokenize(compared.text, tsx, reScansOf(node, compared.toCompared));
-    if (norm.length < MIN_FN_TOKENS) return;
+    const { norm, raw, starts, jsxText, regexes } = tokenize(compared.text, tsx, reScansOf(node, compared.toCompared));
+    let mass = norm.length;
+    for (const tokens of regexes.values()) mass += tokens.length - 1;
+    if (mass < MIN_FN_TOKENS) return;
     const sourceMarks = tokenMarks(node, sf);
     const marks = new Uint8Array(norm.length);
     for (let i = 0; i < starts.length; i++) {
@@ -408,6 +432,8 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
       marks,
       locals: boundNames(node),
       params: paramFrom < 0 ? [0, 0] : [paramFrom, paramTo < 0 ? norm.length : paramTo],
+      regexes: regexes.size > 0 ? regexes : undefined,
+      mass,
     });
   };
 
@@ -443,6 +469,34 @@ function lcsLength(a: string[], b: string[]): number {
   return prev[b.length]!;
 }
 
+// GitLab #2178: what two tokens of the same kind score when aligned. A token weighs 1 and a regex its
+// token count (regexTokens); an identical regex scores its weight, two different regexes the length
+// of their own token LCS, and a regex aligned with a string 1.
+function tokenScore(a: FnTokens, i: number, b: FnTokens, j: number): number {
+  const ra = a.regexes?.get(i);
+  const rb = b.regexes?.get(j);
+  if (!ra || !rb) return 1;
+  return a.raw[i] === b.raw[j] ? ra.length : lcsLength(ra, rb);
+}
+
+// lcsLength over two functions' norm sequences, each aligned pair scored by tokenScore. Without a
+// regex on either side it is lcsLength itself. A match cell also weighs skipping either token: once a
+// regex weighs more than 1, the diagonal alone is a lower bound, and an identical regex one slot away
+// (a reordered object key or argument) scored 1 against a string (MR !334 review, 334-R1-1).
+function weightedLcsLength(a: FnTokens, b: FnTokens): number {
+  if (!a.regexes && !b.regexes) return lcsLength(a.norm, b.norm);
+  let prev = new Array<number>(b.norm.length + 1).fill(0);
+  let curr = new Array<number>(b.norm.length + 1).fill(0);
+  for (let i = 1; i <= a.norm.length; i++) {
+    for (let j = 1; j <= b.norm.length; j++) {
+      const skip = Math.max(prev[j]!, curr[j - 1]!);
+      curr[j] = a.norm[i - 1] === b.norm[j - 1] ? Math.max(skip, prev[j - 1]! + (a.norm[i - 1] === "LIT" ? tokenScore(a, i - 1, b, j - 1) : 1)) : skip;
+    }
+    [prev, curr] = [curr, prev];
+  }
+  return prev[b.norm.length]!;
+}
+
 interface Divergence {
   a: FnTokens;
   b: FnTokens;
@@ -468,10 +522,14 @@ interface Divergence {
 //    or a hyphenated name; `:` `@` `=` `?` `&` `#` `,` inside it are refused) and EVERY segment of it
 //    is a known name (knownNames). This fails closed. Rounds 1 and 2 tested a word's shape, and no
 //    shape tells `qmzv-hxkp` from `user-role`, so each shape rule let the next grouping through.
-// Residuals, on record on GitLab #2151: a credential spelled entirely from known names under a key
-// no credential name marks (an unkeyed `"admin"`); a number of six digits or fewer (a PIN); and a
-// credential key outside CREDENTIAL_SEGMENTS (`x-signature`, `cookie`), whose value is still blanked
-// unless it is made of known names.
+// Residuals, on record on GitLab #2151: a word of 15 characters or fewer that both copies share as a
+// literal and one copy reuses in a differing one (`qmzvhxkplrtw`, or `Xk9mQzPw`, mixed case with
+// fewer than three lower-to-upper turns); a credential spelled entirely from known names, and a
+// number of six digits or fewer (a PIN), under a key no credential name marks (an unkeyed `"admin"`,
+// `pin: "482913"`); and a credential key that neither a credential segment nor a run-together stem
+// names (`x-signature`, `cookie`, `pin`), whose value is still blanked unless it is made of known
+// names. Run-together names (`secretkey`, `gpgpassphrase`, `pwdhash`) are credential names since
+// GitLab #2173.
 const SHORT_NUMBER = /^\d{1,6}$|^(?=.{1,6}$)\d+\.\d+$/;
 const TEXT_EDGES = /^(['"`}]?)([\s\S]*?)(['"`]|\$\{)?$/;
 const NAME_GRAMMAR = /^[\p{L}_$][\p{L}\p{N}_$]*(?:[./-]+[\p{L}_$][\p{L}\p{N}_$]*)*$/u;
@@ -487,6 +545,9 @@ const NAME_SEED = new Set([
   "editor", "viewer", "manager", "staff", "moderator", "guest", "superadmin", "superuser", "maintainer",
   "contributor", "collaborator", "reviewer", "operator", "support", "billing", "readonly", "only",
   "permission", "created", "creator", "author", "assignee", "customer", "profile", "merchant",
+  // GitLab #2182: the other party and staff columns an ERP scopes rows by (carbon's `supplierId`,
+  // `employeeId`), which printed as `[…]` in the whole-repo evidence MR !311 changed.
+  "supplier", "employee",
   // Auth strategies and access levels a check compares (`jwt` -> `anonymous`, #1068).
   "anonymous", "anon", "authenticated", "public", "private", "internal", "service", "jwt", "oauth",
   "auth", "bearer", "read", "write",
@@ -548,18 +609,27 @@ function evidenceWord(w: string, known: Set<string>): string {
 
 // A credential name, matched by whole segment so `x-api-key`, `Authorization`, `auth_token`, `apiKey`
 // and `accessToken` mark a credential and `authenticated`, `author`, `author_id` and `bypass_rls`
-// (a role or a column, whose value is the drift to show) do not.
-const CREDENTIAL_SEGMENTS = new Set([
-  "password", "passwd", "pwd", "pass", "passphrase", "secret", "secrets", "token", "tokens", "credential",
-  "credentials", "auth", "authorization", "bearer", "apikey", "privatekey", "passcode", "passcodes", "passkey", "passkeys",
-]);
-// A run-together credential name (`rootpwd`, `dbpass`, `accesstokens`); a word that only ends in `pass`
-// (`bypass_rls`, `compass`) is not one.
-const CREDENTIAL_SUFFIX = /(?:password|passwd|pwd|passcode|passkey|secret|token|apikey)s?$|(?<!by|com|sur|tres|over|under)pass$/;
-const KEY_QUALIFIERS = new Set(["api", "private", "secret", "access", "signing", "client"]);
+// (a role or a column, whose value is the drift to show) do not. Each stem also matches run together
+// (CREDENTIAL_SUFFIX), so a stem added here is matched both ways.
+const CREDENTIAL_STEMS = [
+  "password", "passwd", "pwd", "passphrase", "secret", "token", "credential", "auth", "authorization", "bearer",
+  "apikey", "privatekey", "passcode", "passkey",
+];
+const CREDENTIAL_SEGMENTS = new Set([...CREDENTIAL_STEMS, "pass", "secrets", "tokens", "credentials", "passcodes", "passkeys"]);
+const KEY_QUALIFIER_NAMES = ["api", "private", "secret", "access", "signing", "client"];
+const KEY_QUALIFIERS = new Set(KEY_QUALIFIER_NAMES);
+// A run-together credential name: one segment that ends in a credential stem (`rootpwd`, `dbpasses`,
+// `gpgpassphrase`, `dbcredentials`, `rsaprivatekey`, `basicauth`, GitLab #2173) or starts with one
+// (`secretkey`, `tokenvalue`, `pwdhash`, `authcode`). A word that only ends in `pass` (`bypass_rls`,
+// `compass`) is not one, nor one that starts like `auth` but names a role or a state (`author`,
+// `authority`, `authenticated`). Blanking a non-credential costs a reader a value, never a secret.
+const CREDENTIAL_SUFFIX = new RegExp(
+  `(?:${CREDENTIAL_STEMS.join("|")}|(?:${KEY_QUALIFIER_NAMES.join("|")})key)s?$|(?<!by|com|sur|tres|over|under)pass(?:es)?$`,
+);
+const CREDENTIAL_PREFIX = /^(?:secret|token|pwd|auth(?!or|ent))/;
 function credentialName(text: string): boolean {
   const segments = segmentsOf(text);
-  return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg));
+  return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PREFIX.test(seg));
 }
 
 // A literal keyed or assigned by a credential name prints as the placeholder whatever its shape:
@@ -578,9 +648,37 @@ function credentialValue(fn: FnTokens, i: number): boolean {
   return before === "," && fn.norm[i - 2] === "LIT" && (fn.raw[i - 3] === "(" || fn.raw[i - 3] === "[") && named(i - 2);
 }
 
-function evidencePair(ra: string, rb: string, identifier: boolean, known: () => Set<string>): string {
+// GitLab #2178: a regular expression's drift is often in its syntax (`/^[a-z0-9-]+$/` against
+// `/[a-z0-9-]+/` dropped both anchors), which the word rule hid along with the letters beside it
+// (`/^[[…]/`). Its syntax and flags print, and so do the class escapes (`\d`, `\s`, `\.`). The rest
+// fails closed the way NAME_GRAMMAR does for any other literal (MR !334 review, 334-S1-1 and
+// 334-R1-2): a run of letters and digits prints only when every segment is a known name (no digit
+// runs, so a PIN does not print in pieces), never after a run that names a credential
+// (`Bearer admin`, `secret-admin-editor`: the rest of the pattern stays blank, 334-R2-1), and no run prints at all when the pattern joins runs the way a credential is
+// grouped: `:` `@` `=` `&` `#` `,` outside group and quantifier syntax, or an escaped `\/\/`
+// (`/^admin:admin@db$/`, `/token=admin/`, `/postgres:\/\/admin:admin@db/`).
+const REGEX_PART = /\\.|[\p{L}\p{N}_]+/gu;
+const REGEX_SYNTAX_ESCAPE = /^\\(?:[dDwWsSbBnrtvf]|[^\p{L}\p{N}])$/u;
+const REGEX_GROUP_SYNTAX = /\(\?(?:[:=!]|<[=!]|<[\p{L}_$][\p{L}\p{N}_$]*>)|\\k<[\p{L}_$][\p{L}\p{N}_$]*>|\{\d*,?\d*\}/gu;
+const REGEX_CREDENTIAL_JOIN = /[:@=&#,]|\\\/\\\//;
+function regexEvidence(r: string, known: Set<string>): string {
+  const [, pattern = r, flags = ""] = /^([\s\S]*\/)([dgimsuvy]*)$/.exec(r) ?? [];
+  const grouped = REGEX_CREDENTIAL_JOIN.test(pattern.replace(REGEX_GROUP_SYNTAX, ""));
+  let afterCredential = false;
+  return pattern.replace(REGEX_PART, (part) => {
+    if (part.startsWith("\\")) return REGEX_SYNTAX_ESCAPE.test(part) ? part : EVIDENCE_PLACEHOLDER;
+    const shown = !grouped && !afterCredential && segmentsOf(part).every((seg) => known.has(seg) || (seg.endsWith("s") && known.has(seg.slice(0, -1))));
+    afterCredential ||= credentialName(part);
+    return shown ? part : EVIDENCE_PLACEHOLDER;
+  }) + flags;
+}
+
+// `regex` is set only when both tokens are regular expression literals (FnTokens.regexes), never from
+// the text: a JSX text child or a string can start with `/` too (334-S1-1).
+function evidencePair(ra: string, rb: string, identifier: boolean, known: () => Set<string>, regex = false): string {
   if (identifier) return `${ra} ↔ ${rb}`;
   const hidden = redactSecrets(ra) !== ra || redactSecrets(rb) !== rb;
+  if (!hidden && regex) return `${regexEvidence(ra, known())} ↔ ${regexEvidence(rb, known())}`;
   const word = (w: string): string => (!hidden ? evidenceWord(w, known()) : w === "" ? w : EVIDENCE_PLACEHOLDER);
   const ea = TEXT_EDGES.exec(ra)!;
   const eb = TEXT_EDGES.exec(rb)!;
@@ -609,7 +707,7 @@ function alignedDivergence(a: FnTokens, b: FnTokens): string[] | null {
     const rb = b.raw[i]!;
     if (a.norm[i] === "LIT") {
       if (ra === rb) continue;
-      diffs.push(credentialValue(a, i) || credentialValue(b, i) ? `${EVIDENCE_PLACEHOLDER} ↔ ${EVIDENCE_PLACEHOLDER}` : evidencePair(ra, rb, false, known));
+      diffs.push(credentialValue(a, i) || credentialValue(b, i) ? `${EVIDENCE_PLACEHOLDER} ↔ ${EVIDENCE_PLACEHOLDER}` : evidencePair(ra, rb, false, known, !!a.regexes?.has(i) && !!b.regexes?.has(i)));
     } else if (a.norm[i] === "ID") {
       const mappedTo = fwd.get(ra);
       const mappedFrom = rev.get(rb);
@@ -959,11 +1057,11 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
       if (ra !== rb) renamed = true;
     }
   }
-  // MR !311 round 2: a pair explained by a positional provider swap alone is one control per
-  // provider only when nothing else was renamed. A consistent rename is accepted above for the
-  // other paths, but beside a sign-in swap it hid `session.tenantId` -> `session.userId` and
-  // `isAdmin` -> `isMember`, which no presentation rule covers.
-  if (renamed && providerIds.length > 0 && providerObjA.size === 0) return false;
+  // MR !311 round 2: a pair that swaps a provider id is one control per provider only when nothing
+  // else was renamed. A consistent rename is accepted above for the other paths, but beside a
+  // sign-in swap it hid `session.tenantId` -> `session.userId` and `isAdmin` -> `isMember`, which no
+  // presentation rule covers. GitLab #2163: the same holds for the `provider:` object form.
+  if (renamed && (providerIds.length > 0 || providerObjA.size > 0)) return false;
   collectGap(a, shapeA, subA, nextA, a.raw.length, gapA);
   collectGap(b, shapeB, subB, nextB, b.raw.length, gapB);
   if (presentation.length > 0 && !providerPresentation(a, shapeA, b, shapeB, presentation, providerIds)) return false;
@@ -1314,13 +1412,16 @@ function compare(a: FnTokens, b: FnTokens): Divergence | null {
   if (a.rawJoined === b.rawJoined) return null; // Type-1 exact — jscpd's job
   let divergence: Divergence | null;
   if (a.normJoined === b.normJoined) {
+    // GitLab #2178: one structure, but two regexes that share little are not one shape (`return
+    // /…/.test(input)` over two unrelated patterns). Scored by the weighted LCS, not position by
+    // position, so a regex that moved to another literal slot still counts in full (334-R1-1).
+    if ((a.regexes || b.regexes) && (2 * weightedLcsLength(a, b)) / (a.mass + b.mass) < MIN_SIMILARITY) return null;
     const diffs = alignedDivergence(a, b);
     if (!diffs) return null; // consistent Type-2 rename, skip
     divergence = explainedVariation(a, b, a.norm.map((_, i) => [i, i])) ? null : { a, b, diffs };
   } else {
-    const [shorter, longer] = a.norm.length <= b.norm.length ? [a.norm, b.norm] : [b.norm, a.norm];
-    if (shorter.length / longer.length < MIN_LENGTH_RATIO) return null;
-    const similarity = (2 * lcsLength(a.norm, b.norm)) / (a.norm.length + b.norm.length);
+    if (Math.min(a.mass, b.mass) / Math.max(a.mass, b.mass) < MIN_LENGTH_RATIO) return null;
+    const similarity = (2 * weightedLcsLength(a, b)) / (a.mass + b.mass);
     if (similarity < MIN_SIMILARITY) return null;
     divergence = explainedVariation(a, b, lcsAlignment(a.norm, b.norm)) ? null : { a, b, similarity };
   }
@@ -1584,7 +1685,9 @@ export function wholeRepoDivergedCloneFindings(files: SecurityPathFile[], opts: 
     const a = byLength[i]!;
     for (let j = i + 1; j < byLength.length; j++) {
       const b = byLength[j]!;
-      if (b.norm.length > a.norm.length / MIN_LENGTH_RATIO) break; // sorted ascending: nothing further can reach MIN_LENGTH_RATIO
+      // Sorted ascending by token count, and a mass is never below it: nothing further can reach
+      // MIN_LENGTH_RATIO, and nothing further has a's structure (GitLab #2178).
+      if (b.norm.length > a.mass / MIN_LENGTH_RATIO) break;
       const d = compare(a, b);
       if (d) divergences.push(d);
     }

@@ -513,6 +513,21 @@ export const ${name} = async (returnTo: string) => {
     const azure = signIn("withAzure", '"azure"').replace('"/auth/callback?returnTo="', '"/callback?next="');
     expect(divergedCloneFindings([file(signIn("withGoogle", '"google"'), azure)])).toHaveLength(1);
   });
+
+  // GitLab #2163: the provider-object twin of MR !311's positional rule. A consistent rename is
+  // explained on the other paths, but beside a provider swap it is a scope or check that drifted.
+  it.each([
+    ["a tenant scope renamed: session.tenantId -> session.userId", "void db.from('accounts').eq('tenant_id', session.tenantId);", "void db.from('accounts').eq('tenant_id', session.userId);"],
+    ["a role check renamed: isAdmin -> isMember", "if (!session.isAdmin) return;", "if (!session.isMember) return;"],
+  ])("still flags a provider-object swap beside %s", (_shape, stmtA, stmtB) => {
+    const findings = divergedCloneFindings([file(signIn("withGoogle", '"google"', "", stmtA), signIn("withGithub", '"github"', "", stmtB))]);
+    expect(findings.filter((f) => f.taxonomy === M4_DIVERGED_TAXONOMY)).toHaveLength(1);
+  });
+
+  it("still spares the provider-object pair whose only rename is the declaration name, with the same statement on both sides", () => {
+    const stmt = "if (!session.isAdmin) return;";
+    expect(divergedCloneFindings([file(signIn("withGoogle", '"google"', "", stmt), signIn("withGithub", '"github"', "", stmt))])).toEqual([]);
+  });
 });
 
 // GitLab #1803: the positional form, next-auth `signIn('github', { callbackUrl })`. boxyhq's
@@ -905,6 +920,92 @@ export function summarizeOrders(orders: { total: number }[]): number {
       { maxFunctions: 10 },
     );
     expect(findings.some((f) => f.id === "M4-98")).toBe(false);
+  });
+
+  // GitLab #2178: MR !311 reads a regular expression as one token, which dropped these short guards
+  // under the token floor and the reader below the similarity floor. runReport's unanchored
+  // `/[a-z0-9-]+/` against runInline's anchored `/^[a-z0-9-]+$/` is a real guard drift, and readDoc
+  // carries the same anchored guard: a regex weighs as the tokens of its text.
+  it("compares the calibration guard functions whose bodies are mostly a regex (lib-guarded-*)", () => {
+    const lib = (name: string): SecurityPathFile => ({ path: `lib/${name}`, source: readFileSync(join(fixtureDir, "..", "..", "lib", name), "utf8") });
+    // lib-denylist-runner.js is the same guard with a negated class: its pattern shares 7 of 13 tokens,
+    // below the similarity floor, so it stays out of the row as it did before MR !311.
+    const findings = wholeRepoDivergedCloneFindings(["lib-denylist-runner.js", "lib-guarded-reader.js", "lib-guarded-runner.js", "lib-unanchored-runner.js"].map(lib));
+    const row = findings.find((f) => f.location === "lib/lib-guarded-reader.js:6-9 ↔ lib/lib-guarded-runner.js:10-13 ↔ lib/lib-unanchored-runner.js:7-10");
+    expect(findings.filter((f) => f.id.startsWith("M4-DIVW"))).toHaveLength(1);
+    expect(row?.id).toMatch(/^M4-DIVW-\d+$/);
+    expect(row?.evidence).toContain("Worst pair: runInline (lib/lib-guarded-runner.js) and runReport (lib/lib-unanchored-runner.js) are structurally IDENTICAL but disagree at 1 token position(s)");
+    // The dropped anchors print; the letters and digits of a character range are not known names.
+    const P = EVIDENCE_PLACEHOLDER;
+    expect(row?.evidence).toContain(`/^[${P}-${P}-${P}-]+$/ ↔ /[${P}-${P}-${P}-]+/`);
+  });
+
+  it("compares a regex guard with its copy that added a statement, whose token counts sit outside the length window", () => {
+    const guard = (fnName: string, extra: string): string => `export function ${fnName}(name) {\n  ${extra}\n  if (!/^[a-z0-9-]+$/.test(name)) return null;\n  return execSync(\`/usr/local/bin/report \${name}\`).toString();\n}\n`;
+    const findings = wholeRepoDivergedCloneFindings([{ path: "a.js", source: guard("runA", "") }, { path: "b.js", source: guard("runB", 'logger.info("run", name);') }]);
+    expect(findings.map((f) => f.location)).toEqual(["a.js:1-5 ↔ b.js:1-5"]);
+  });
+
+  it("does not flag two different functions that share only a long regex", () => {
+    const re = "/^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z$/";
+    const isStamp = `export function isStamp(value) {\n  if (!${re}.test(value)) return false;\n  return value.length === 20;\n}\n`;
+    const stampYear = `export function stampYear(value) {\n  const m = ${re}.exec(value);\n  if (!m) throw new Error("not a stamp");\n  return Number(m[1]);\n}\n`;
+    expect(wholeRepoDivergedCloneFindings([{ path: "a.js", source: isStamp }, { path: "b.js", source: stampYear }])).toEqual([]);
+  });
+
+  // Two different regexes align as one literal and score as far as their own tokens match, so a long
+  // pattern does not vouch for a short one (the heavier weight would put this pair above 100% similar).
+  it("does not let a long regex vouch for a short one it is aligned with", () => {
+    const guard = (fnName: string, re: string, extra: string): string => `export function ${fnName}(name) {\n  ${extra}\n  if (!${re}.test(name)) return null;\n  return execSync(\`/usr/local/bin/report \${name}\`).toString();\n}\n`;
+    const findings = wholeRepoDivergedCloneFindings([{ path: "a.js", source: guard("runA", "/^[a-z0-9-]+$/", "") }, { path: "b.js", source: guard("runB", "/x/", 'logger.info("run", name);') }]);
+    expect(findings).toEqual([]);
+  });
+
+  it("prints a regex flag that differs (the multiline flag that lets a line through)", () => {
+    const guard = (fnName: string, re: string): string => `export function ${fnName}(name) {\n  if (!${re}.test(name)) return null;\n  return execSync(\`/usr/local/bin/report \${name}\`).toString();\n}\n`;
+    const [row] = wholeRepoDivergedCloneFindings([{ path: "a.js", source: guard("runReport", "/^[a-z0-9-]+$/") }, { path: "b.js", source: guard("runInline", "/^[a-z0-9-]+$/m") }]);
+    const P = EVIDENCE_PLACEHOLDER;
+    expect(row?.evidence).toContain(`/^[${P}-${P}-${P}-]+$/ ↔ /^[${P}-${P}-${P}-]+$/m`);
+  });
+
+  it("does not flag two one-line predicates over unrelated patterns (tanstack-com application-starter.ts)", () => {
+    const predicate = (fnName: string, re: string): string => `export function ${fnName}(input) {\n  return ${re}.test(\n    input,\n  )\n}\n`;
+    const findings = wholeRepoDivergedCloneFindings([
+      { path: "a.ts", source: predicate("hasAuthOverlapConstraint", String.raw`/\bavoid\s+adding\s+auth\s+and\s+api\s+key\s+providers?\s+that\s+overlap\s+in\s+purpose\b/i`) },
+      { path: "b.ts", source: predicate("isMinimalRequest", String.raw`/\bblank\b|\bminimal\b|\bminimum\b|\bbarebones\b|\bfrom scratch\b|\bempty\b/i`) },
+    ]);
+    expect(findings).toEqual([]);
+  });
+
+  // MR !334 review (334-R1-1): an identical regex at another literal slot (a reordered object key or
+  // argument) counts in full. Each pair also renames ctx.tenantId to ctx.userId, so it is a real drift
+  // that main and the pre-!311 pass both report.
+  const slugTail = (col: string): string => `  if (!result.ok) return { ok: false, error: result.error };\n  const existing = await db.from("orgs").select("id").eq("slug", value).eq("tenant_id", ctx.${col}).maybeSingle();\n  return { ok: !existing.data };\n}\n`;
+  const pathGuard = (name: string, call: string, extra: string, col: string): string => `export async function ${name}(p, ctx, db) {\n  const normalized = normalize(p);\n${extra}  if (!${call}) return { ok: false, reason: "bad path" };\n  const row = await db.from("files").select("id").eq("path", normalized).eq("tenant_id", ctx.${col}).maybeSingle();\n  return { ok: Boolean(row.data) };\n}\n`;
+  it.each<[string, string, string]>([
+    [
+      "a regex that moved to another object key, aligned branch",
+      `export async function validateTenantSlug(value, ctx, db) {\n  const result = validate(value, { pattern: /^[a-z][a-z0-9-]{2,30}[a-z0-9]$/, message: "bad slug" });\n${slugTail("tenantId")}`,
+      `export async function validateOrgSlug(value, ctx, db) {\n  const result = validate(value, { kind: "slug", pattern: /^[a-z][a-z0-9-]{2,30}[a-z0-9]$/ });\n${slugTail("userId")}`,
+    ],
+    [
+      "swapped arguments around a regex plus an added statement, structural branch",
+      pathGuard("readTenantFile", `match(/^[a-zA-Z0-9_\\/.-]+$/, normalized, "path")`, "", "tenantId"),
+      pathGuard("readOrgFile", `match("path", normalized, /^[a-zA-Z0-9_\\/.-]+$/)`, "  audit(p);\n", "userId"),
+    ],
+    [
+      "reordered object keys around a regex plus an added statement, structural branch",
+      pathGuard("readTenantFile", `check(normalized, { pattern: /^[a-zA-Z0-9_\\/.-]+$/, label: "path" })`, "", "tenantId"),
+      pathGuard("readOrgFile", `check(normalized, { label: "path", pattern: /^[a-zA-Z0-9_\\/.-]+$/ })`, "  audit(p);\n", "userId"),
+    ],
+  ])("still flags a tenant drift beside %s", (_shape, a, b) => {
+    const findings = divergedCloneFindings([{ path: "lib/auth/tenant-a.ts", source: a }, { path: "lib/auth/org-b.ts", source: b }]);
+    expect(findings.filter((f) => f.taxonomy === M4_DIVERGED_TAXONOMY)).toHaveLength(1);
+  });
+
+  it("still skips a short function whose regex is short", () => {
+    const tiny = (fnName: string, re: string): string => `export function ${fnName}(name) {\n  if (!${re}.test(name)) return null;\n  return run(\`/bin/report \${name}\`).toString();\n}\n`;
+    expect(wholeRepoDivergedCloneFindings([{ path: "a.js", source: tiny("runA", "/^a$/") }, { path: "b.js", source: tiny("runB", "/a/") }])).toEqual([]);
   });
 });
 
@@ -1383,6 +1484,9 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ["a mixed-case key shared and reused by one copy", (v) => `void cache.set("hJkLmNoPqRsTuV");\n  void cache.get("${v}");`, "hJkLmNoPqRsTuV", "pQrStUvWxYzAbC"],
     ["an app password shared by smtp.login and reused by imap.login", (v) => `void smtp.login("ops@example.com", "qmzv-hxkp-lrtw");\n  void imap.login("ops@example.com", "${v}");`, "qmzv-hxkp-lrtw", "wdfj-plkz-rqtx"],
     ["a key prefix reused beside a shared key with a long digit run", (v) => `void cache.set("qmzvhxkp4829");\n  void cache.get("${v}");`, "qmzvhxkp", "wdfjplkz"],
+    // GitLab #2178: a regex prints its syntax, and only known names of its letters.
+    ["a key inside a regular expression", (v) => `void /^${v}$/.test(customerId);`, "qmzvhxkplrtwnbcy", "wdfjplkzrqtxmbvn"],
+    ["a dot-grouped key inside a regular expression", (v) => `void /^${v}$/.test(customerId);`, "qmzv\\.hxkp\\.lrtw", "wdfj\\.plkz\\.rqtx"],
   ];
 
   it.each(statementCases)("prints no part of %s in any finding", (_label, stmt, a, b) => {
@@ -1407,6 +1511,9 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ["in an [\"author\", …] pair", (v) => `const grant = ["author", "${v}"];\n  void grant;`],
     ["under an author: key", (v) => `const grant = { author: "${v}" };\n  void grant;`],
     ["in a .eq(\"bypass_rls\", …) filter", (v) => `void db.from("grants").eq("bypass_rls", "${v}");`],
+    // GitLab #2173: the run-together suffix and prefix rules leave these words, which only contain or
+    // start like a credential name, printing their role drift.
+    ...["bypass", "compass", "author", "authenticated", "passport"].map((key): [string, (v: string) => string] => [`under the ${key}: key`, (v) => `const grant = { ${key}: "${v}" };\n  void grant;`]),
   ];
   it.each(roleCases)("prints the role drift %s", (_label, stmt) => {
     const source = call("chargeLive", stmt("admin")) + call("chargeBackup", stmt("member"));
@@ -1425,6 +1532,10 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ["rootpwd", (v) => `const grant = { rootpwd: "${v}" };\n  void grant;`],
     ["dbpass", (v) => `const grant = { dbpass: "${v}" };\n  void grant;`],
     ["apiKeys", (v) => `const grant = { apiKeys: "${v}" };\n  void grant;`],
+    // GitLab #2173: run-together names round 2's substring rule blanked and the whole-segment rule did
+    // not, with a short number or a known name as the value.
+    ...["gpgpassphrase", "dbcredentials", "secretkey", "authkey", "authcode", "tokenvalue"].map((key): [string, (v: string) => string, string, string] => [`${key}, with a six-digit value`, (v) => `const grant = { ${key}: "${v}" };\n  void grant;`, "482913", "739104"]),
+    ...["basicauth", "rsaprivatekey", "pwdhash", "dbpasses", "signingkey"].map((key): [string, (v: string) => string] => [key, (v) => `const grant = { ${key}: "${v}" };\n  void grant;`]),
   ];
   it.each(credentialKeys)("still blanks a value made of known names under %s", (_label, stmt, a = "admin", b = "member") => {
     const source = call("chargeLive", stmt(a)) + call("chargeBackup", stmt(b));
@@ -1442,10 +1553,83 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     // MR !311 round 4 (311-R3-2): role and ownership words the seed names.
     ["a role the seed names", (v) => `void hasRole("${v}");`, "editor", "viewer"],
     ["an ownership column the seed names", (v) => `void db.from("ledger").eq("${v}", session.id);`, "tenant_id", "created_by"],
+    // GitLab #2182: the counterparty and staff columns carbon's whole-repo evidence hid.
+    ["a counterparty column the seed names", (v) => `void db.from("ledger").eq("${v}", session.id);`, "supplier_id", "customer_id"],
+    ["a staff column the seed names", (v) => `void db.from("ledger").eq("${v}", session.id);`, "employee_id", "user_id"],
   ])("prints %s", (_label, stmt, a, b) => {
     const source = call("chargeLive", stmt(a)) + call("chargeBackup", stmt(b));
     const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
     expect(finding!.evidence).toContain(`"${a}" ↔ "${b}"`);
+  });
+
+  // GitLab #2178: the regex path keeps the whole-literal redaction: a known-name password beside a
+  // credential word in the pattern prints as the placeholder.
+  it("still blanks a known-name value that redactSecrets reads as a credential inside a regex", () => {
+    const source = call("chargeLive", "void /^password=admin$/.test(customerId);") + call("chargeBackup", "void /^password=member$/.test(customerId);");
+    const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
+    expect(finding!.evidence).toContain(EVIDENCE_PLACEHOLDER);
+    expect(finding!.evidence).not.toMatch(/=admin|=member/);
+  });
+
+  // MR !334 review (334-S1-1, 334-R1-2): a regex is no way around the fail-closed rule. A pattern that
+  // groups runs the way a credential is grouped prints no run, a run after a credential name does not
+  // print, and digits and letter escapes do not print in pieces. Each of these printed on the reviewed
+  // head.
+  it.each<[string, string, string, string[]]>([
+    ["user:pass", "/^admin:admin$/", "/^admin:member$/", ["admin:admin", "member"]],
+    ["user:pass@host", "/^admin:admin@host$/", "/^admin:member@host$/", ["admin:admin", "member"]],
+    ["user:pass@db", "/^admin:admin@db$/", "/^admin:member@db$/", ["admin:admin", "member"]],
+    ["an escaped DSN", "/postgres:\\/\\/admin:admin@db/", "/postgres:\\/\\/admin:editor@db/", ["admin:admin", "editor"]],
+    ["auth=value", "/^auth=admin$/", "/^auth=member$/", ["=admin", "member"]],
+    ["token=value", "/token=admin/", "/token=member/", ["=admin", "member"]],
+    ["a value after Bearer", "/^Bearer admin$/", "/^Bearer guest$/", ["admin", "guest"]],
+    ["a PIN split by a hyphen", "/^482-913$/", "/^739-104$/", ["482", "913", "739", "104"]],
+    ["PINs in an alternation", "/^(?:147|258)$/", "/^(?:369|741)$/", ["147", "258", "369", "741"]],
+    ["hex escapes", "/^\\x31\\x32\\x33$/", "/^\\x34\\x35\\x36$/", ["x31", "x34"]],
+    ["identity escapes that spell a word", "/^\\h\\u\\n\\t\\e\\r$/", "/^\\q\\u\\e\\r\\y$/", ["\\h\\u", "\\q\\u"]],
+    // MR !334 review (334-R2-1): every run after a credential name, not only the next one.
+    ["the second run after a secret", "/^secret-admin-editor$/", "/^secret-admin-viewer$/", ["editor", "viewer"]],
+    ["the second run after a password and a space", "/^password\\s+admin\\.editor$/", "/^password\\s+admin\\.viewer$/", ["editor", "viewer"]],
+    ["the second run after passwd in a path", "/^passwd\\/admin\\/editor$/", "/^passwd\\/admin\\/viewer$/", ["editor", "viewer"]],
+    ["a protocol-relative host", "/^\\/\\/admin\\.internal$/", "/^\\/\\/member\\.internal$/", ["admin", "member"]],
+  ])("prints no value of %s inside a regular expression", (_label, a, b, leaks) => {
+    const source = call("chargeLive", `void ${a}.test(customerId);`) + call("chargeBackup", `void ${b}.test(customerId);`);
+    const findings = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
+    expect(findings.length).toBeGreaterThanOrEqual(1);
+    const text = findings.map((f) => f.evidence).join("\n");
+    for (const leak of leaks) expect(text).not.toContain(leak);
+    expect(text).toContain(EVIDENCE_PLACEHOLDER);
+  });
+
+  // Group and quantifier syntax is not a credential join: role drift inside `(?:…){m,n}` still prints
+  // (the counts are digit runs, which print as the placeholder like any other).
+  it("prints role drift inside a non-capturing group with a counted quantifier", () => {
+    const source = call("chargeLive", "void /^(?:admin|editor){1,2}$/.test(customerId);") + call("chargeBackup", "void /^(?:admin|viewer){1,2}$/.test(customerId);");
+    const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
+    const P = EVIDENCE_PLACEHOLDER;
+    expect(finding!.evidence).toContain(`/^(?:admin|editor){${P},${P}}$/ ↔ /^(?:admin|viewer){${P},${P}}$/`);
+  });
+
+  // A JSX text child that starts with `/` is text, not a regex: it takes the string rule, as on main.
+  it("reads a JSX text child that starts with `/` by the string rule", () => {
+    const component = (fn: string, text: string, col: string) => `
+export function ${fn}({ session, tenantId }: Props) {
+  if (!session || session.tenantId !== tenantId) {
+    throw new HttpError("Forbidden", 403);
+  }
+  const rows = useRows(session.${col}, tenantId);
+  return (
+    <section className="panel">
+      <code>${text}</code>
+      <ul>{rows.map((r) => <li key={r.id}>{r.name}</li>)}</ul>
+    </section>
+  );
+}
+`;
+    const source = component("ConnectHelpA", "/connect?user=admin&pass=admin", "orgId") + component("ConnectHelpB", "/connect?user=admin&pass=member", "userId");
+    const [finding] = divergedCloneFindings([{ path: "lib/auth/connect-help.tsx", source }]);
+    expect(finding!.evidence).toContain(`/${EVIDENCE_PLACEHOLDER} ↔ /${EVIDENCE_PLACEHOLDER}`);
+    expect(finding!.evidence).not.toContain("member");
   });
 
   it("still prints dotted, route and hyphenated names", () => {
