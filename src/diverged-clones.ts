@@ -653,8 +653,8 @@ function credentialValue(fn: FnTokens, i: number): boolean {
 // (`/^[[…]/`). Its syntax and flags print, and so do the class escapes (`\d`, `\s`, `\.`). The rest
 // fails closed the way NAME_GRAMMAR does for any other literal (MR !334 review, 334-S1-1 and
 // 334-R1-2): a run of letters and digits prints only when every segment is a known name (no digit
-// runs, so a PIN does not print in pieces), never right after a run that names a credential
-// (`Bearer admin`), and no run prints at all when the pattern joins runs the way a credential is
+// runs, so a PIN does not print in pieces), never after a run that names a credential
+// (`Bearer admin`, `secret-admin-editor`: the rest of the pattern stays blank, 334-R2-1), and no run prints at all when the pattern joins runs the way a credential is
 // grouped: `:` `@` `=` `&` `#` `,` outside group and quantifier syntax, or an escaped `\/\/`
 // (`/^admin:admin@db$/`, `/token=admin/`, `/postgres:\/\/admin:admin@db/`).
 const REGEX_PART = /\\.|[\p{L}\p{N}_]+/gu;
@@ -668,7 +668,7 @@ function regexEvidence(r: string, known: Set<string>): string {
   return pattern.replace(REGEX_PART, (part) => {
     if (part.startsWith("\\")) return REGEX_SYNTAX_ESCAPE.test(part) ? part : EVIDENCE_PLACEHOLDER;
     const shown = !grouped && !afterCredential && segmentsOf(part).every((seg) => known.has(seg) || (seg.endsWith("s") && known.has(seg.slice(0, -1))));
-    afterCredential = credentialName(part);
+    afterCredential ||= credentialName(part);
     return shown ? part : EVIDENCE_PLACEHOLDER;
   }) + flags;
 }

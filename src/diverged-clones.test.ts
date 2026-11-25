@@ -1587,6 +1587,10 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ["PINs in an alternation", "/^(?:147|258)$/", "/^(?:369|741)$/", ["147", "258", "369", "741"]],
     ["hex escapes", "/^\\x31\\x32\\x33$/", "/^\\x34\\x35\\x36$/", ["x31", "x34"]],
     ["identity escapes that spell a word", "/^\\h\\u\\n\\t\\e\\r$/", "/^\\q\\u\\e\\r\\y$/", ["\\h\\u", "\\q\\u"]],
+    // MR !334 review (334-R2-1): every run after a credential name, not only the next one.
+    ["the second run after a secret", "/^secret-admin-editor$/", "/^secret-admin-viewer$/", ["editor", "viewer"]],
+    ["the second run after a password and a space", "/^password\\s+admin\\.editor$/", "/^password\\s+admin\\.viewer$/", ["editor", "viewer"]],
+    ["the second run after passwd in a path", "/^passwd\\/admin\\/editor$/", "/^passwd\\/admin\\/viewer$/", ["editor", "viewer"]],
     ["a protocol-relative host", "/^\\/\\/admin\\.internal$/", "/^\\/\\/member\\.internal$/", ["admin", "member"]],
   ])("prints no value of %s inside a regular expression", (_label, a, b, leaks) => {
     const source = call("chargeLive", `void ${a}.test(customerId);`) + call("chargeBackup", `void ${b}.test(customerId);`);
