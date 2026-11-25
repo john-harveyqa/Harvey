@@ -672,7 +672,8 @@ describe("runSupabaseScan", () => {
 
     // GitLab #2209: a statement that lifts the session's read-only default reaches no later statement when every
     // scan statement shares one read-only transaction. The real-server effect is in supabase-local-read-only.pg.test.ts.
-    it("runs every scan statement and the Splinter child inside one read-only transaction opened after the read-back", async () => {
+    // The Splinter child runs after that transaction commits, so the scan holds no lock while psql runs (340 advisory).
+    it("runs every scan statement inside one read-only transaction opened after the read-back, and the Splinter child after it commits", async () => {
       let splinterRanAt = -1;
       const splinterImpl = vi.fn(() => { splinterRanAt = mockSession.queries.length; return { lints: [] }; });
       mockDrift.value = { tables: [], columns: [] };
@@ -690,8 +691,7 @@ describe("runSupabaseScan", () => {
         const at = mockSession.queries.findIndex((q) => q.includes(marker));
         expect(at, marker).toBeGreaterThan(begin);
       }
-      expect(splinterRanAt).toBeGreaterThan(begin);
-      expect(splinterRanAt).toBeLessThan(mockSession.queries.length - 1);
+      expect(splinterRanAt).toBe(mockSession.queries.length);
     });
 
     // A drift read that fails is disclosed on its own scope row and the scan goes on (GitLab #1346); inside one

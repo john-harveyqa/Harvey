@@ -810,6 +810,12 @@ async function scanLocal(
   );
   target.onSignedIn?.(role);
   try {
+    // #1494 — only attempted when a restUrl was supplied; a caller (or a unit test) that doesn't
+    // pass one keeps the pre-#1494 behaviour with no network call. Read before the transaction below, so
+    // the transaction holds its catalog locks for database reads only.
+    const restProbe = restUrl ? await probeExposedSchemas(restUrl, fetchImpl, probeLimits) : undefined;
+    const exposedSchemas = restProbe && "schemas" in restProbe ? restProbe.schemas : undefined;
+
     // GitLab #2209 — every statement below runs in ONE read-only transaction. As autocommit statements on
     // the same session, each opened its own transaction from the session default, and code the target runs
     // inside a scan statement (an RLS policy on storage.buckets, a function or operator reached through
@@ -819,7 +825,7 @@ async function scanLocal(
     // COMMIT from a function body (2D000). The drift and authorization reads each recover from their own
     // failure, so each of their statements runs in a savepoint, which leaves the transaction usable for the
     // next.
-    return (await sql.begin("read only", async (tx) => {
+    const read = await sql.begin("read only", async (tx) => {
       const recoverable = (query: string): Promise<unknown> => tx.savepoint((savepoint) => savepoint.unsafe(query));
       const tables = (await tx.unsafe(TABLES_SQL)) as unknown as TableInfo[];
       const extensions = (await tx.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
@@ -840,39 +846,35 @@ async function scanLocal(
         : [];
 
       const drift = migrations.length > 0 ? await queryDriftCatalog(recoverable, driftSchemas) : undefined;
+      const authorization = await loadEffectiveAuthorization(recoverable, exposedSchemas);
+      return { tables, extensions, buckets, policyRows, realtime, realtimeGrants, published, defaultAclGrants, columnGrants, cronFindings, drift, authorization };
+    });
+    const { tables, extensions, buckets, policyRows, realtime, realtimeGrants, published, defaultAclGrants, columnGrants, cronFindings, drift, authorization } = read;
 
-      const splinterResponse = splinterImpl(splinterTarget, session);
-      const splinterFindings = parseAdvisorFindings(splinterResponse);
+    // After the scan's transaction has committed: the psql child runs in a session and transaction of its
+    // own (GitLab #2208), and the scan's transaction holds no lock while it does.
+    const splinterResponse = splinterImpl(splinterTarget, session);
+    const splinterFindings = parseAdvisorFindings(splinterResponse);
+    const restScopeFindings = exposedSchemas ? [...checkExposedSchemas(exposedSchemas), ...checkGraphqlIntrospection(hasPgGraphql(extensions), exposedSchemas)] : [];
 
-      // #1494 — only attempted when a restUrl was supplied; a caller (or a unit test) that doesn't
-      // pass one keeps the pre-#1494 behaviour with no network call.
-      const restProbe = restUrl ? await probeExposedSchemas(restUrl, fetchImpl, probeLimits) : undefined;
-      const restScopeFindings =
-        restProbe && "schemas" in restProbe
-          ? [...checkExposedSchemas(restProbe.schemas), ...checkGraphqlIntrospection(hasPgGraphql(extensions), restProbe.schemas)]
-          : [];
-
-      const authorization = await loadEffectiveAuthorization(recoverable, restProbe && "schemas" in restProbe ? restProbe.schemas : undefined);
-
-      return [
-        ...authorization.findings,
-        ...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope),
-        ...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope),
-        ...localScopeFinding(restProbe),
-        ...restScopeFindings,
-        ...(splinterResponse.failure ? splinterFailureFinding(splinterResponse.failure, splinterResponse.failureCause) : []),
-        ...unparsedSplinterFinding(splinterResponse.unparsedRows ?? 0),
-        ...splinterFindings,
-        ...dedupeAutoExposed(splinterFindings, checkAutoExposedTables(tables, authorization.tables)),
-        ...checkDangerousExtensions(extensions),
-        ...checkPublicBucketsWithNoPolicies(buckets, bucketPolicyCounts(policyRows)),
-        ...checkRealtimeAuthorization({ exists: realtime.length > 0, rlsEnabled: realtime[0]?.rlsEnabled ?? false, grants: toRealtimeGrants(realtimeGrants) }),
-        ...checkRealtimePublicationRls(published),
-        ...checkDefaultPrivilegesToClientRoles(defaultAclGrants),
-        ...checkColumnGrantsToClientRoles(columnGrants, authorization.tables),
-        ...cronFindings,
-      ];
-    })) as Finding[];
+    return [
+      ...authorization.findings,
+      ...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope),
+      ...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope),
+      ...localScopeFinding(restProbe),
+      ...restScopeFindings,
+      ...(splinterResponse.failure ? splinterFailureFinding(splinterResponse.failure, splinterResponse.failureCause) : []),
+      ...unparsedSplinterFinding(splinterResponse.unparsedRows ?? 0),
+      ...splinterFindings,
+      ...dedupeAutoExposed(splinterFindings, checkAutoExposedTables(tables, authorization.tables)),
+      ...checkDangerousExtensions(extensions),
+      ...checkPublicBucketsWithNoPolicies(buckets, bucketPolicyCounts(policyRows)),
+      ...checkRealtimeAuthorization({ exists: realtime.length > 0, rlsEnabled: realtime[0]?.rlsEnabled ?? false, grants: toRealtimeGrants(realtimeGrants) }),
+      ...checkRealtimePublicationRls(published),
+      ...checkDefaultPrivilegesToClientRoles(defaultAclGrants),
+      ...checkColumnGrantsToClientRoles(columnGrants, authorization.tables),
+      ...cronFindings,
+    ];
   } finally {
     await sql.end();
   }
