@@ -246,6 +246,47 @@ describe("redactSecrets hides everything main hid (GitLab #1848, #1853)", () => 
     expect(mainHid).toBeGreaterThan(100);
   });
 
+  // GitLab #2176: the line redactor now carries an open private-key block across lines and prints nothing inside it. That
+  // only adds hiding: around and between generated blocks (an END line with text after it, a block cut short, a label
+  // before the BEGIN line and its value after the END), every planted value main's line redactor hid stays hidden, at
+  // varied chunk sizes, except where a GitLab #1853 release predicate allows it.
+  it("the bounded line redactor hides every planted value main's hid around private-key blocks", () => {
+    const linesOf = (make: typeof createBoundedLineRedactor, text: string, sizes: readonly number[]): string => {
+      let out = "";
+      const redactor = make({ write: (chunk) => { out += chunk; } });
+      for (let at = 0, i = 0; at < text.length; i++) {
+        const size = sizes[i % sizes.length]!;
+        redactor.write(text.slice(at, at + size));
+        at += size;
+      }
+      redactor.end();
+      return out;
+    };
+    const rows = corpus().filter((_row, index) => index % 23 === 0);
+    const blocks = [
+      (row: Input) => `${row.text}\n-----BEGIN RSA PRIVATE KEY-----\nMIIEMadeUpBody0123\n-----END RSA PRIVATE KEY-----${row.text}\n${row.text}\n`,
+      (row: Input) => `password:\n-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYMadeUpBody\n-----END PGP PRIVATE KEY BLOCK-----\n${row.text}\n`,
+      (row: Input) => `${row.text}\ntoken: -----BEGIN EC PRIVATE KEY-----\nMHcMadeUpBody\n${row.text}\n`,
+      (row: Input) => `-----BEGIN PRIVATE KEY-----\n-----END PRIVATE KEY----- ${row.text}\n-----BEGIN OPENSSH PRIVATE KEY-----x\n${row.text}`,
+    ];
+    let compared = 0;
+    let mainHid = 0;
+    const leaked: string[] = [];
+    for (const row of rows) for (const [index, make] of blocks.entries()) {
+      const text = make(row);
+      const sizes = [1 + ((compared * 7 + index) % 37), 3, 64];
+      const main = linesOf(mainLines, text, sizes), head = linesOf(createBoundedLineRedactor, text, sizes);
+      compared++;
+      if (main.includes(row.canary)) continue;
+      mainHid++;
+      const released = releasable(row.text).some((region) => region.includes(row.canary));
+      if (head.includes(row.canary) && !released) leaked.push(`${JSON.stringify(text)} -> ${JSON.stringify(head)}`);
+    }
+    expect(compared).toBeGreaterThan(3_000);
+    expect(mainHid).toBeGreaterThan(2_000);
+    expect(leaked.length, leaked.slice(0, 5).join("\n")).toBe(0);
+  });
+
   // With no @ in the text the userinfo rule fires on neither side, so every other rule this change keeps, and
   // the http query rule it rewrites for linear time, must return exactly what main returned.
   it("returns main's text exactly for generated text holding no @ and no credential word", () => {

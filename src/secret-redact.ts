@@ -1171,6 +1171,62 @@ interface BoundedLineRedactor {
   end(): void;
 }
 
+// GitLab #2176: the line redactor reads one line at a time, and a private-key block's body lines hold no BEGIN line, so
+// each printed. This follows the open block across lines, as PRIVATE_KEY_BLOCK reads a whole text: a BEGIN line's
+// label opens it, only an END line naming the same label closes it, and another `-----BEGIN ` inside it, or no END,
+// keeps it open to the stream's end. It is fed each piece of a line as it arrives, so a line too long to keep is still
+// read, and keeps the last KEY_MARKER_KEEP characters for a marker cut between pieces (a longer label is read only
+// when it arrives in one piece). `lineEnd` says how much of the line just ended lies inside a block that was open when
+// the line began: none (-1), up to an offset just past its END, or all of it (Infinity).
+const KEY_BLOCK_BEGIN = /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----/g;
+const KEY_MARKER_KEEP = 1_024;
+const TO_STREAM_END = "\u0000to-stream-end\u0000";
+function createKeyBlockTracker(): { feed(piece: string): void; lineEnd(): number } {
+  let open: string | undefined;
+  let closer: RegExp | undefined;
+  let openAtLineStart: string | undefined;
+  let closedAt = -1;
+  let keep = "";
+  let fed = 0;
+  let resume = 0;
+  return {
+    feed(piece: string): void {
+      const text = keep + piece;
+      const base = fed - keep.length;
+      let from = Math.max(0, resume - base);
+      for (;;) {
+        const pattern = open === undefined ? KEY_BLOCK_BEGIN : open === TO_STREAM_END ? undefined : closer;
+        if (pattern === undefined) break;
+        pattern.lastIndex = from;
+        const marker = pattern.exec(text);
+        if (marker === null) break;
+        from = marker.index + marker[0].length;
+        resume = base + from;
+        if (open === undefined) {
+          open = marker[1]!;
+          closer = new RegExp(`-----END ${open}-----|-----BEGIN `, "g");
+        } else if (marker[0].startsWith("-----END")) {
+          if (openAtLineStart !== undefined && closedAt < 0) closedAt = resume;
+          open = undefined;
+        } else {
+          open = TO_STREAM_END;
+        }
+      }
+      fed += piece.length;
+      keep = text.slice(-KEY_MARKER_KEEP);
+    },
+    lineEnd(): number {
+      const hiddenTo = openAtLineStart === undefined ? -1 : closedAt >= 0 ? closedAt : Infinity;
+      openAtLineStart = open;
+      closedAt = -1;
+      keep = "";
+      fed = 0;
+      resume = 0;
+      return hiddenTo;
+    },
+  };
+}
+
 export function createBoundedLineRedactor(options: {
   write: (redacted: string) => void;
   maxLineChars?: number;
@@ -1192,6 +1248,7 @@ export function createBoundedLineRedactor(options: {
   // value is hidden whatever its shape.
   let labelHidden = false;
   let hideNextValue = false;
+  const keyBlocks = createKeyBlockTracker();
 
   const emit = (value: string): void => {
     options.write(value);
@@ -1222,8 +1279,13 @@ export function createBoundedLineRedactor(options: {
     emitSuppressedBlankLines();
     clearPending();
   };
-  const emitCompleteLine = (line: string): void => {
-    if (pendingSecretLabel && /^["'\s:=]*$/.test(line)) {
+  // `hiddenTo` is keyBlocks.lineEnd() for this line. The BEGIN line already printed `[REDACTED]` for the block (the
+  // shared redaction hides a block with no END to the text's end), so a line inside it prints nothing, and its END line
+  // prints only what follows the END, as the whole text redacted at once would.
+  const emitCompleteLine = (whole: string, hiddenTo: number): void => {
+    if (hiddenTo === Infinity) return;
+    const line = hiddenTo >= 0 ? whole.slice(hiddenTo) : whole;
+    if (pendingSecretLabel &&/^["'\s:=]*$/.test(line)) {
       pendingBlankLines = Math.min(pendingBlankLines + 1, 9);
       if (pendingBlankLines <= 8 && pendingContinuations.length + line.length <= maxLineChars) {
         pendingContinuations += line;
@@ -1271,6 +1333,7 @@ export function createBoundedLineRedactor(options: {
         const newline = chunk.indexOf("\n", offset);
         const end = newline === -1 ? chunk.length : newline;
         const segment = chunk.slice(offset, end);
+        keyBlocks.feed(segment);
         if (!discardingLongLine) {
           if (buffered.length + segment.length > maxLineChars) {
             buffered = "";
@@ -1282,14 +1345,16 @@ export function createBoundedLineRedactor(options: {
           }
         }
         if (newline === -1) return;
-        if (!discardingLongLine) emitCompleteLine(`${buffered}\n`);
+        const hiddenTo = keyBlocks.lineEnd();
+        if (!discardingLongLine) emitCompleteLine(`${buffered}\n`, hiddenTo);
         buffered = "";
         discardingLongLine = false;
         offset = newline + 1;
       }
     },
     end(): void {
-      if (buffered) emitCompleteLine(buffered);
+      const hiddenTo = keyBlocks.lineEnd();
+      if (buffered) emitCompleteLine(buffered, hiddenTo);
       flushPending();
       buffered = "";
       discardingLongLine = false;

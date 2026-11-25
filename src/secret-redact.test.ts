@@ -1339,17 +1339,86 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
   it.each([
     ["a credential word after an escaped PGP block", "secret: -----BEGIN PGP PRIVATE KEY BLOCK-----\\nabc\\n-----END PGP PRIVATE KEY BLOCK-----\\npassword Kx7RealSekrit1", "Kx7RealSekrit1"],
     ["a token after an escaped PGP block", "secret: -----BEGIN PGP PRIVATE KEY BLOCK-----\\nabc\\n-----END PGP PRIVATE KEY BLOCK-----\\ntoken Kx7RealSekrit1", "Kx7RealSekrit1"],
-    // A multi-line block: the line redactor reads each line alone and shows the second line on main too (GitLab #2176),
-    // so this row holds redactSecrets only.
+    // A multi-line block: the line redactor carries the open block to the next line (GitLab #2176).
     ["text after a nested RSA BEGIN inside a PGP block", "-----BEGIN PGP PRIVATE KEY BLOCK----------BEGIN RSA PRIVATE KEY-----secret--\n-----END PGP PRIVATE KEY BLOCK-----Hu9ter2hu8ter", "Hu9ter2hu8ter"],
   ])("hides %s, as main did (review 317-S1-3)", (_label, text, secret) => {
     expect(redactSecrets(text)).not.toContain(secret);
-    if (text.includes("\n")) return;
     let lines = "";
     const redactor = createBoundedLineRedactor({ write: (chunk) => { lines += chunk; } });
     redactor.write(text);
     redactor.end();
     expect(lines).not.toContain(secret);
+  });
+});
+
+// GitLab #2176: the line redactor read each line alone, so a private key's body lines printed (corpus-m8 forwards its
+// child's output to the CI log through it). Made-up key bodies, written in random chunk sizes from a fixed seed.
+describe("the line redactor carries an open private-key block across lines (GitLab #2176)", () => {
+  const rsaBody = ["MIIEMadeUpPemBody0123abcdef", "AnotherBodyLine9876543210xyz", "q2"];
+  const pgpBody = ["", "lQOYBGMadeUpPgpBody0123456789", "=AbCd"];
+  const blocks = [
+    "build started",
+    "-----BEGIN RSA PRIVATE KEY-----",
+    ...rsaBody,
+    "-----END RSA PRIVATE KEY-----",
+    "between the keys",
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    ...pgpBody,
+    "-----END PGP PRIVATE KEY BLOCK----- trailing words",
+    "build finished",
+    "",
+  ].join("\n");
+  const bodyLines = [...rsaBody, ...pgpBody].filter((line) => line.length > 0);
+  const seeded = (seed: number) => (): number => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const inChunks = (text: string, rand: () => number, maxLineChars?: number): string => {
+    let out = "";
+    const redactor = createBoundedLineRedactor({ write: (chunk) => { out += chunk; }, maxLineChars });
+    for (let at = 0; at < text.length;) {
+      const size = 1 + Math.floor(rand() * 40);
+      redactor.write(text.slice(at, at + size));
+      at += size;
+    }
+    redactor.end();
+    return out;
+  };
+
+  it("prints no body line of an RSA or a PGP block, whatever the chunk sizes", () => {
+    const rand = seeded(0x2176);
+    for (let run = 0; run < 200; run++) {
+      const out = inChunks(blocks, rand);
+      for (const body of bodyLines) expect(out, JSON.stringify(out)).not.toContain(body);
+      expect(out).toBe("build started\n[REDACTED]\nbetween the keys\n[REDACTED] trailing words\nbuild finished\n");
+    }
+  });
+
+  it("hides to the end of the stream when the END never comes, or comes with another label", () => {
+    const rand = seeded(0x2177);
+    expect(inChunks("before\n-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEMadeUpBody0123\nlater output\n", rand)).toBe("before\n[REDACTED]");
+    expect(inChunks("-----BEGIN RSA PRIVATE KEY-----\nMIIEMadeUpBodyOne\n-----END PRIVATE KEY-----\nMIIEMadeUpBodyTwo\n", rand)).toBe("[REDACTED]");
+    // Another BEGIN inside the block runs it to the text's end, as PRIVATE_KEY_BLOCK reads a whole text.
+    expect(inChunks("-----BEGIN PGP PRIVATE KEY BLOCK-----\n-----BEGIN CERTIFICATE-----\nlQOYMadeUpBody\n-----END PGP PRIVATE KEY BLOCK-----\nafter\n", rand)).toBe("[REDACTED]");
+  });
+
+  it("follows a block through a body line too long to keep", () => {
+    const long = "MIIE".repeat(40);
+    const out = inChunks(`-----BEGIN RSA PRIVATE KEY-----\n${long}\nMIIEMadeUpPemBody0123abcdef\n-----END RSA PRIVATE KEY-----\nafter\n`, seeded(0x2178), 64);
+    expect(out).toBe("[REDACTED][diagnostic line exceeded 64 characters; content suppressed]\n\nafter\n");
+  });
+
+  it("leaves ordinary multi-line output and public-key blocks readable", () => {
+    const keep = [
+      "line one\nline two: value\n\n  indented line\nlast line\n",
+      "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQ\n-----END PUBLIC KEY-----\nafter\n",
+      "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQENBF0MadeUpPublicBody0123\n=Ab12\n-----END PGP PUBLIC KEY BLOCK-----\nafter\n",
+      "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgI\n-----END CERTIFICATE-----\n",
+    ];
+    const rand = seeded(0x2179);
+    for (const text of keep) for (let run = 0; run < 20; run++) expect(inChunks(text, rand)).toBe(text);
   });
 });
 
