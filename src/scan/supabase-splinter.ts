@@ -185,7 +185,8 @@ export function psqlPreflightWarning(pathEnv: string | undefined = process.env.P
 // through search_path) turned the session default off, and the next statement opened a writable
 // transaction: MEASURED 2026-11-24 at 92bf670b, 4 to 6 rows written into a client table while the scan
 // reported success. Inside one transaction that has run a query, PostgreSQL refuses to make it read-write
-// (SQLSTATE 25001), and a function body cannot commit it, so a lifted default reaches no later statement.
+// (SQLSTATE 25001), and refuses a COMMIT from inside a function body (2D000), so a lifted default reaches no
+// later statement.
 // The check therefore carries no BEGIN or COMMIT of its own (either would end -1's transaction early), and
 // its `set local` expectations reach its DO block only if -1 is in force: without it each SET is its own
 // transaction, the DO block reads the expectations back empty and refuses (MEASURED 2026-11-25 with -1

@@ -807,9 +807,10 @@ async function scanLocal(
     // inside a scan statement (an RLS policy on storage.buckets, a function or operator reached through
     // search_path) could turn that default off for every later statement: MEASURED 2026-11-23 on PostgreSQL
     // 17 with postgres.js 3.4.9, 3332 rows written into a table the scanning role could insert into. Once a
-    // transaction has run a query PostgreSQL refuses to make it read-write (SQLSTATE 25001), and a function
-    // body cannot end it. The drift and authorization reads each recover from their own failure, so each of
-    // their statements runs in a savepoint, which leaves the transaction usable for the next.
+    // transaction has run a query PostgreSQL refuses to make it read-write (SQLSTATE 25001), and refuses a
+    // COMMIT from a function body (2D000). The drift and authorization reads each recover from their own
+    // failure, so each of their statements runs in a savepoint, which leaves the transaction usable for the
+    // next.
     return (await sql.begin("read only", async (tx) => {
       const recoverable = (query: string): Promise<unknown> => tx.savepoint((savepoint) => savepoint.unsafe(query));
       const tables = (await tx.unsafe(TABLES_SQL)) as unknown as TableInfo[];
