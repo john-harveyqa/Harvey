@@ -556,40 +556,27 @@ interface CoverAutomaton {
   fail: Int32Array;
   best: Int32Array;
   // The total length of the distinct secrets the automaton holds, every prefix-family member counted as a secret of its
-  // own: the sum main took over its per-prefix values (review 322-R1-2).
+  // own: the sum main took over its per-prefix values (review 322-R1-2). Infinity when the trie passed COVER_BUDGET nodes
+  // and the build stopped.
   distinctTotal: number;
 }
 const lastAutomaton: { secrets?: readonly string[]; automaton?: CoverAutomaton } = {};
 const hideAll = (text: string): Uint8Array | undefined => (text.length > 0 ? new Uint8Array(text.length).fill(1) : undefined);
 
-// The list's weight before its automaton is built: a plain secret's length, and a prefix family's base and its members'
-// own suffixes, an upper bound on the trie nodes it adds. The last list's weight is kept, as its automaton is, since a
-// raw Lighthouse result redacts thousands of strings with the same list.
-const lastWeight: { secrets?: readonly string[]; total?: number } = {};
-function coverWeight(secrets: readonly string[]): number {
-  const last = lastWeight.secrets;
-  if (lastWeight.total !== undefined && last !== undefined && last.length === secrets.length && secrets.every((secret, i) => secret === last[i])) return lastWeight.total;
-  let total = 0;
-  for (const secret of secrets) {
-    if (!secret.startsWith(PREFIX_FAMILY)) {
-      total += secret.length;
-      continue;
-    }
-    const [base, ends] = JSON.parse(secret.slice(PREFIX_FAMILY.length)) as [string, FamilyEnd[]];
-    total += base.length;
-    for (const end of ends) if (typeof end !== "number") total += end[1].length;
-  }
-  lastWeight.secrets = [...secrets];
-  lastWeight.total = total;
-  return total;
-}
-
+// GitLab #2200: whether the whole text is hidden is main's decision, the distinct total past COVER_BUDGET, and nothing
+// else. Plain secrets are distinct here (redactConfiguredSecrets removed repeats), so their lengths' sum is that total and
+// is read before anything is built. A list holding a prefix family is decided by its automaton's distinct total: a weight
+// read before the build (a family's base plus its members' suffixes) counted a plain path and its family's last member,
+// or a base64 and a base64url member that coincide, twice, and hid the whole text below main's threshold.
+// The build itself stops once its trie passes COVER_BUDGET nodes, so the Map never holds more; every node lies on a
+// member (a family's base is its last member), so a trie that large means a distinct total past the budget as well.
 function coverAll(text: string, secrets: readonly string[]): Uint8Array | undefined {
-  if (coverWeight(secrets) > COVER_BUDGET) return hideAll(text);
+  const families = secrets.some((secret) => secret.startsWith(PREFIX_FAMILY));
+  if (!families && secrets.reduce((sum, secret) => sum + secret.length, 0) > COVER_BUDGET) return hideAll(text);
   // A few secrets are searched one at a time (each search is linear), which spares building an automaton for every
   // string of a raw Lighthouse result and for one long configured value (283-S4-2's run against a quarter of itself).
   // A prefix family's members are found by the automaton.
-  if (secrets.length <= FEW_SECRETS && !secrets.some((secret) => secret.startsWith(PREFIX_FAMILY))) {
+  if (secrets.length <= FEW_SECRETS && !families) {
     let covered: Uint8Array | undefined;
     for (const secret of secrets) if (text.includes(secret)) coverOccurrences(text, secret, (covered ??= new Uint8Array(text.length)));
     return covered;
@@ -602,7 +589,8 @@ function coverAll(text: string, secrets: readonly string[]): Uint8Array | undefi
   }
   // Review 322-R1-2: main held each directory prefix as a value of its own, so past about 135 segments its total passed
   // the budget and the whole text was hidden. The families hold the same members in linear space, and their distinct
-  // total decides exactly as main's sum did.
+  // total decides exactly as main's sum did. A list past the budget keeps its stopped build, so the next string of a raw
+  // Lighthouse result is hidden without building again.
   if (lastAutomaton.automaton.distinctTotal > COVER_BUDGET) return hideAll(text);
   const { edges, fail, best } = lastAutomaton.automaton;
   const longest = new Int32Array(text.length);
@@ -629,13 +617,16 @@ function buildCoverAutomaton(secrets: readonly string[]): CoverAutomaton {
   const code = [0];
   const depth = [0];
   const longestAt = [0];
-  // The nodes `text` passes through from `node`, which is at depth `from`; the last node is the last entry.
-  const insert = (node: number, from: number, text: string): number[] => {
+  const overBudget: CoverAutomaton = { edges: new Map(), fail: new Int32Array(1), best: new Int32Array(1), distinctTotal: Infinity };
+  // The nodes `text` passes through from `node`, which is at depth `from`; the last node is the last entry. Undefined once
+  // the trie would pass COVER_BUDGET nodes besides the root.
+  const insert = (node: number, from: number, text: string): number[] | undefined => {
     const path = [node];
     for (let i = 0; i < text.length; i++) {
       const edge = node * 0x10000 + text.charCodeAt(i);
       let next = edges.get(edge);
       if (next === undefined) {
+        if (depth.length > COVER_BUDGET) return undefined;
         next = depth.length;
         parent.push(node);
         code.push(text.charCodeAt(i));
@@ -650,15 +641,20 @@ function buildCoverAutomaton(secrets: readonly string[]): CoverAutomaton {
   };
   for (const secret of secrets) {
     if (!secret.startsWith(PREFIX_FAMILY)) {
-      longestAt[insert(0, 0, secret).at(-1)!] = secret.length;
+      const path = insert(0, 0, secret);
+      if (path === undefined) return overBudget;
+      longestAt[path.at(-1)!] = secret.length;
       continue;
     }
     // Every member of a prefix family is a secret of its own: the base's node at each end, or that node's suffix.
     const [base, ends] = JSON.parse(secret.slice(PREFIX_FAMILY.length)) as [string, FamilyEnd[]];
     const along = insert(0, 0, base);
+    if (along === undefined) return overBudget;
     for (const end of ends) {
       const [at, suffix] = typeof end === "number" ? [end, ""] : end;
-      const member = insert(along[at]!, at, suffix).at(-1)!;
+      const path = insert(along[at]!, at, suffix);
+      if (path === undefined) return overBudget;
+      const member = path.at(-1)!;
       longestAt[member] = Math.max(longestAt[member]!, at + suffix.length);
     }
   }

@@ -349,6 +349,107 @@ describe("short spilled password pieces (GitLab #1779)", () => {
     expect(redactConfiguredSecrets(LINE, [...secrets, "Q".repeat(262_145 - total)])).toBe("[REDACTED]");
   });
 
+  // GitLab #2200: a weight read before the build counted a plain path and its family's last member twice, and a base64 and
+  // a base64url member that coincide twice, so the whole text was hidden below main's total. Main's total here is every
+  // distinct plain value and family member, expanded (the families hold exactly the strings main's per-prefix values
+  // were, GitLab #2131). The filler is nested values (`Q`, `QQ`, ...) and one run for the rest, so its trie stays small.
+  const FAMILY = "\u0000prefix-family\u0000";
+  // Read up to the first value that takes it past the budget (a long path's members are quadratic in its length).
+  const mainTotal = (values: readonly string[]): number => {
+    const distinct = new Set<string>();
+    let total = 0;
+    const add = (value: string): void => {
+      if (distinct.has(value)) return;
+      distinct.add(value);
+      total += value.length;
+    };
+    for (const value of values) {
+      if (!value || value.startsWith("\u0000host-scoped\u0000")) continue;
+      if (!value.startsWith(FAMILY)) {
+        add(value);
+        continue;
+      }
+      const [base, ends] = JSON.parse(value.slice(FAMILY.length)) as [string, (number | [number, string])[]];
+      for (const end of ends) {
+        add(typeof end === "number" ? base.slice(0, end) : base.slice(0, end[0]) + end[1]);
+        if (total > 262_144) return total;
+      }
+    }
+    return total;
+  };
+  const filler = (length: number): string[] => {
+    const values: string[] = [];
+    let left = length;
+    for (let k = 1; left >= k; k++) {
+      values.push("Q".repeat(k));
+      left -= k;
+    }
+    return left > 0 ? [...values, "R".repeat(left)] : values;
+  };
+  const fillTo = (values: readonly string[], total: number, to: number): string => redactConfiguredSecrets(LINE, [...values, ...filler(to - total)]);
+  const decides = (values: readonly string[], total: number): { atBudget: string; past: string } => ({ atBudget: fillTo(values, total, 262_144), past: fillTo(values, total, 262_145) });
+
+  it.each(["abcdefghij/", "abcdefgh/", "p%C3%A9sswordX/", "a\\bcdefghij/", "Zq9x7Kp2/Lm4N/"])("prints at exactly main's total for a short password %s ending in / (GitLab #2200)", (password) => {
+    const values = credentialSecretsFromUrl(`http://u:/${password}@app.example/`);
+    expect(values.some((value) => value.startsWith(FAMILY))).toBe(true);
+    const total = mainTotal(values);
+    expect(mainTotal([...values, ...filler(262_144 - total)])).toBe(262_144);
+    expect(decides(values, total)).toEqual({ atBudget: LINE, past: "[REDACTED]" });
+  });
+
+  // Each filled list builds a cover of the budget's size, so the population is kept small: origin/main 6b3e24eb1 hid the
+  // whole text at main's exact total for 49 of 437 such lists from this generator (MEASURED 2026-11-25).
+  it("decides the whole-text hide exactly at main's total over generated lists (GitLab #2200)", () => {
+    let seed = 0x2200;
+    const r = (k: number): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * k);
+    };
+    const alphabet = ["a", "b", "Z", "9", "%41", "%2F", "%C3%A9", "%C3", "%ZZ", "%", "\\", "é", "€", "-", "_", "~", "%25", "x", "q", "+", "/", "?", ".", "..", " ", "AAA", "QQQ"];
+    const password = (): string => Array.from({ length: 1 + r(r(4) === 0 ? 400 : 30) }, () => Array.from({ length: 1 + r(9) }, () => alphabet[r(alphabet.length)]).join("")).join("/") + (r(2) === 0 ? "/" : "");
+    let lists = 0;
+    let filled = 0;
+    let pastAlready = 0;
+    const mismatches: string[] = [];
+    for (let c = 0; c < 60; c++) {
+      const pw = password(), pw2 = password();
+      const url = [`http://u:/${pw}@app.example/`, `https://user:${pw}@app.example/x`, `http://u:\\${pw}@app.example/`, `postgres://u:/${pw}@db.example:5432/app`, `http://u:/${pw}?q=${pw2}@app.example/`][c % 5]!;
+      for (const values of [credentialSecretsFromUrl(url), environmentCredentialValues({ DATABASE_URL: url, API_TOKEN: pw }), [...credentialSecretsFromUrl(url), ...credentialSecretsFromUrl(`http://u:/${pw2}@app.example/`), ...spilledBaseSecrets(url)]]) {
+        lists++;
+        const total = mainTotal(values);
+        if (total > 262_144) {
+          pastAlready++;
+          if (redactConfiguredSecrets(LINE, values) !== "[REDACTED]") mismatches.push(`${url}: main ${total} hid, this printed`);
+          continue;
+        }
+        filled++;
+        if (fillTo(values, total, 262_144) !== LINE) mismatches.push(`${url}: hidden at main's total`);
+        if (filled % 4 === 0 && fillTo(values, total, 262_145) !== "[REDACTED]") mismatches.push(`${url}: printed past main's total`);
+      }
+    }
+    expect(lists).toBe(180);
+    expect(filled).toBeGreaterThan(150);
+    expect(pastAlready).toBeGreaterThan(2);
+    expect(mismatches.length, mismatches.slice(0, 5).join("\n")).toBe(0);
+  });
+
+  // The check exists so the automaton's Map never grows past the budget: the build counts the nodes it makes, not the
+  // members' total. No producer makes a family whose base runs past its members; one here (members' total 1, a trie of
+  // more than the budget's nodes) is hidden whole instead of built.
+  it("hides the whole text rather than build a trie of more than the budget's nodes (GitLab #2200)", () => {
+    const longBase = `${FAMILY}${JSON.stringify(["a".repeat(262_150), [1]])}`;
+    expect(redactConfiguredSecrets(LINE, [longBase])).toBe("[REDACTED]");
+    expect(redactConfiguredSecrets(LINE, [`${FAMILY}${JSON.stringify(["a".repeat(262_144), [1]])}`])).toBe(LINE.replaceAll("a", "[REDACTED]"));
+  });
+
+  // Plain secrets alone are decided by their lengths' sum before any search, the few searched one at a time included.
+  it("hides the whole text for a few plain secrets past the budget, and searches them at it (GitLab #2200)", () => {
+    expect(redactConfiguredSecrets(`${LINE} Kx7RealSekrit1`, ["Kx7RealSekrit1", "Z".repeat(262_131)])).toBe("[REDACTED]");
+    expect(redactConfiguredSecrets(`${LINE} Kx7RealSekrit1`, ["Kx7RealSekrit1", "Z".repeat(262_130)])).toBe(`${LINE} [REDACTED]`);
+  });
+
   // The family matches its members and nothing else: text that shares a prefix's beginning but not the whole of it stays.
   it("keeps text that is not a whole directory prefix readable (GitLab #2131)", () => {
     const secrets = secretsOf("http://u:/Zq9dir/Kp2w/x7Mn/last@app.example");
