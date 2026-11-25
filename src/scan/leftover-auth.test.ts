@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { collectPathAliases } from "../detectors/app-router.js";
 import { authModuleCheck, classifyLeftoverAuth } from "./leftover-auth.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
@@ -1024,7 +1024,7 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["F9 a split pattern object", `const s = req.query.a.split({ [Symbol.split]: () => SERVICES });\nawait s.a.restart();`, ""],
     ["F10 a generator iterable handed to fromEntries", `const o = Object.fromEntries({ *[Symbol.iterator]() { yield ["a", SERVICES.a]; } });\nawait o.a.restart();`, ""],
     ["F11 an iterator method handed to fromEntries", `const o = Object.fromEntries({ [Symbol.iterator]() { let d = false; return { next: () => (d ? { done: true } : ((d = true), { value: ["a", SERVICES.a], done: false })) }; } });\nawait o.a.restart();`, ""],
-    ["F12 a data-looking default that makes a call", `fmt(req.body.ids);`, "function fmt(x, sep = Number(resetDatabase())) { return x.join(sep); }\n"],
+    ["F12 a data-looking callback default that makes a call", `req.body.ids.forEach((x, i, a, p = Number(resetDatabase())) => p.toFixed());`, ""],
     ["F13 a declaration pattern default", `const { f = SERVICES.a } = req.query;\nawait f.restart();`, ""],
     ["F14 a for-of pattern default", `for (const { f = SERVICES.a } of req.body.items) await f.restart();`, ""],
     ["F15 an array declaration default", `const [f = SERVICES.a] = req.body.ids;\nawait f.restart();`, ""],
@@ -1036,11 +1036,9 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["G1 JSON.parse without a reviver", `const b = JSON.parse(req.body);\nb.a.toString();`, ""],
     ["G2 Date.parse", `const t = Date.parse(req.query.d);\nt.toFixed();`, ""],
     ["G3 a split on a string", `const parts = req.query.a.split(",");\nparts.join(";");`, ""],
-    ["G4 a replace with a regex and a replacer", `const s = req.query.a.replace(/x/g, (m) => m.toUpperCase());\ns.trim();`, ""],
     ["G5 Math.random", `const n = Math.random();\nn.toFixed(2);`, ""],
     ["G6 an Object.assign copy of the query", `const q = Object.assign({}, req.query);\nq.a.toString();`, ""],
     ["G7 a UTC year in a header", `const y = new Date().getUTCFullYear();\nres.setHeader("X-Y", String(y));`, ""],
-    ["G8 a helper called without its data default", `fmt(req.body.ids);`, "function fmt(x, sep = \",\") { return x.join(sep); }\n"],
     ["G9 a mapper with a data default", `const s = req.body.ids.map((x, i, a, p = "id-") => p + x);\ns.join(",");`, ""],
     ["G10 a destructured query default", `const { page = 1 } = req.query;\nString(page);`, ""],
     ["G11 JSON.parse with a reviver that returns data", `const s = JSON.parse(req.body.raw, (k, v) => v);\ns.a.toString();`, ""],
@@ -1142,7 +1140,7 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["K2 data written onto a prototype", `req.query.a.trim();`, "String.prototype.tag = \"x\";\n"],
     ["K3 push of request data", `const out = [];\nfor (const x of req.body.ids) out.push(Number(x));\nout.join(",");`, ""],
     ["K4 a forEach body returning an imported value (the return is ignored)", `req.body.ids.forEach((x) => SERVICES);`, ""],
-    ["K5 plain data assigned onto res, then a header", `Object.assign(res, { statusMessage: "ok" });\nres.writeHead(200).end();`, ""],
+    ["K5 plain data assigned onto res, then a header", `Object.assign(res, { statusMessage: "ok" });\nres.writeHead(200);\nres.end();`, ""],
     ["K6 an Object.assign copy with a literal", `const q = Object.assign({}, req.query, { page: 1 });\nq.page.toFixed();`, ""],
     ["K7 a sort comparator returning a number", `const s = req.body.ids.sort((a, b) => a - b);\ns.join(",");`, ""],
     ["K8 a map callback returning a function holder, result unused", `req.body.ids.map((x) => ({ f: () => x }));`, ""],
@@ -1151,5 +1149,52 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["K11 a function written onto a value a built-in call returned", `const s = "a".trim();\ns.length.toFixed();`, "const keys = Object.keys({});\nkeys.cb = () => 1;\n"],
   ])("clears %s (MR !337, fix round 2)", (_label, pre, top) => {
     expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !337 fix round 3, 337-R3-1: a tagged template hands its tag the strings and each substitution,
+  // so no parameter of a local tag takes its default or counts as pure.
+  it.each([
+    ["T1 a defaulted tag parameter, a service substituted", `function h(s, v = 1) { v.restart(); }\nh\`\${SERVICES.a}\`;`],
+    ["T2 a defaulted tag parameter, a getter object substituted", `function h(s, v = 1) { v.get().restart(); }\nh\`\${{ get: () => SERVICES.a }}\`;`],
+    ["T3 a defaulted tag parameter, an imported function substituted", `function h(s, v = 1) { v.call(); }\nh\`\${resetDatabase}\`;`],
+    ["T4 a defaulted arrow tag parameter", `const h = (s, v = 1) => v.restart();\nh\`\${SERVICES.a}\`;`],
+  ])("reports %s (MR !337, 337-R3-1)", (_label, pre) => {
+    expect(reported(SERVICE_IMPORTS + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !337 fix round 3, 337-R3-2 and 337-S3-1: a regular expression literal is unknown, as on main,
+  // since RegExp.prototype can be patched by routes the scan does not follow. A missing argument leaves
+  // its parameter unknown, and a header call's result is not the response, both as on main.
+  it.each([
+    ["X1 a regex argument with a replacer", `const s = req.query.a.replace(/x/g, (m) => m.toUpperCase());\ns.trim();`, ""],
+    ["X2 a method of a regex literal", `/x/.test(req.query.a);`, ""],
+    ["X3 a prototype reached through getPrototypeOf", `req.query.a.replace(/x/, "");`, "const P = Object.getPrototypeOf(/x/);\nP[Symbol.replace] = resetDatabase;\n"],
+    ["X4 a prototype patched by a helper", `req.query.a.replace(/x/, "");`, "function patch(p) { p[Symbol.replace] = resetDatabase; }\npatch(RegExp.prototype);\n"],
+    ["X5 a prototype reached through Reflect.getPrototypeOf", `/x/.test(req.query.a);`, "const P = Reflect.getPrototypeOf(/x/);\nP.test = resetDatabase;\n"],
+    ["X6 a helper called without its data default", `fmt(req.body.ids);`, "function fmt(x, sep = \",\") { return x.join(sep); }\n"],
+    ["X7 a default reaching a module-level list a call filled", `h();`, "const L = [];\nL.push(resetDatabase);\nfunction h(l = L) { l[0].call(); }\n"],
+    ["X8 a default of req reaching app.locals", `function h(x = req) { x.app.locals.svc.restart(); }\nh();`, ""],
+    ["X9 a header call's result used as the response", `res.setHeader("a", "b").app.locals.svc.restart();`, ""],
+    ["X10 new without arguments, a defaulted parameter", `function H2(v = 1) { v.toFixed(); }\nnew H2;`, ""],
+  ])("reports %s (MR !337, fix round 3)", (_label, pre, top) => {
+    expect(reported(top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not
+  // timed: every Map lookup the whole scan makes (the parse, the binder, the purity memo), for a nesting
+  // depth and for twice that depth; linear work doubles, the walk it replaced grew about eightfold.
+  it("walks a deeply nested argument in linear work (MR !337, fix round 3)", () => {
+    const work = (n: number): number => {
+      const spy = vi.spyOn(Map.prototype, "get");
+      try {
+        row(H(`req.body.a${".concat(req.body.a".repeat(n)}${")".repeat(n)};\n${GUARD}\nres.json({});`));
+        return spy.mock.calls.length;
+      } finally {
+        spy.mockRestore();
+      }
+    };
+    const small = work(100);
+    const large = work(200);
+    expect(large / small).toBeLessThan(3);
   });
 });

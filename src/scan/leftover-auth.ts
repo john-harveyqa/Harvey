@@ -481,8 +481,22 @@ interface Scope {
 const emptyScope = (): Scope => ({ roots: new Set(), locals: new Map(), answer: new Set() });
 const childScope = (scope: Scope): Scope => ({ roots: new Set(scope.roots), locals: new Map(scope.locals), answer: new Set(scope.answer) });
 
+// MR !337 fix round 3: purity answers per scope, node and helper depth, so an argument that nests
+// data-method calls is walked once, not once per enclosing call. Every change to a scope goes through
+// bindUnknown (a root or local is only ever added right after it), which drops that scope's answers.
+// The lookups are inline in pureValue and returnsData, adding no stack frame per nesting level.
+const purityMemo = new WeakMap<Scope, Map<ts.Node, Map<number, boolean>>>();
+function memoFor(scope: Scope, node: ts.Node): Map<number, boolean> {
+  let byNode = purityMemo.get(scope);
+  if (byNode === undefined) purityMemo.set(scope, (byNode = new Map()));
+  let byDepth = byNode.get(node);
+  if (byDepth === undefined) byNode.set(node, (byDepth = new Map()));
+  return byDepth;
+}
+
 // Every (re)binding goes through here, so a name bound again loses all it was known as.
 function bindUnknown(scope: Scope, name: string): void {
+  purityMemo.delete(scope);
   scope.locals.set(name, undefined);
   scope.roots.delete(name);
   scope.answer.delete(name);
@@ -552,13 +566,24 @@ function dataBase(file: GuardFile, expr: ts.Expression, scope: Scope, depth: num
 }
 
 function returnsData(file: GuardFile, call: ts.CallExpression, scope: Scope, depth: number): boolean {
+  const memo = memoFor(scope, call);
+  const known = memo.get(depth);
+  if (known !== undefined) return known;
+  const answer = callReturnsData(file, call, scope, depth);
+  memo.set(depth, answer);
+  return answer;
+}
+
+function callReturnsData(file: GuardFile, call: ts.CallExpression, scope: Scope, depth: number): boolean {
   const callee = call.expression;
   // The walk goes on to the name, which must then be the built-in itself.
   if (ts.isIdentifier(callee)) return DATA_FUNCTION.has(callee.text);
   if (!ts.isPropertyAccessExpression(callee)) return false;
   const method = callee.name.text;
-  // `res.status(405)` hands back the handler's own response (a rebound `res` then fails pureBase).
-  if (ts.isIdentifier(callee.expression) && scope.answer.has(callee.expression.text) && (ANSWER_METHOD.has(method) || RESPONSE_HEADER_METHOD.has(method))) return true;
+  // `res.status(405)` hands back the handler's own response (a rebound `res` then fails pureBase). A
+  // header call's result is not trusted as the response (MR !337 fix round 3): it is answered only as a
+  // statement of its own.
+  if (ts.isIdentifier(callee.expression) && scope.answer.has(callee.expression.text) && ANSWER_METHOD.has(method)) return true;
   const plain = (a: ts.Expression): boolean => pureValue(file, a, scope, depth);
   if (DATA_METHOD.has(method)) {
     const callbacks = CALLBACK_METHOD.get(method) ?? [];
@@ -656,6 +681,15 @@ function defaultPure(file: GuardFile, d: ts.Expression, scope: Scope, depth: num
 // A value that holds no function the scan has not read: a primitive, a value read off a pure root
 // (through dataBase), or an array, object or choice built only from these.
 function pureValue(file: GuardFile, expr: ts.Expression, scope: Scope, depth: number): boolean {
+  const memo = memoFor(scope, expr);
+  const known = memo.get(depth);
+  if (known !== undefined) return known;
+  const answer = valueIsPure(file, expr, scope, depth);
+  memo.set(depth, answer);
+  return answer;
+}
+
+function valueIsPure(file: GuardFile, expr: ts.Expression, scope: Scope, depth: number): boolean {
   const e = ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr) || ts.isAwaitExpression(expr) || ts.isSpreadElement(expr) ? expr.expression : expr;
   if (e !== expr) return pureValue(file, e, scope, depth);
   if (isLiteral(e) || ts.isPrefixUnaryExpression(e) || ts.isPostfixUnaryExpression(e) || ts.isTypeOfExpression(e) || ts.isVoidExpression(e) || ts.isDeleteExpression(e)) return true;
@@ -681,10 +715,11 @@ function pureValue(file: GuardFile, expr: ts.Expression, scope: Scope, depth: nu
 
 // A literal holds no function of its own, so a method of it (`["GET"].includes(m)`, `"a".split(",")`)
 // does nothing but compute. An array counts only when its elements are literals too: `[db].forEach(f)`
-// hands `f` an imported client. A regular expression literal (MR !337 fix round 1) is a RegExp whose
-// methods are the built-in ones.
+// hands `f` an imported client. A regular expression literal is not one (MR !337 fix round 3, 337-R3-2):
+// RegExp.prototype can be reached and patched by routes the scan does not follow, so a regex counts
+// only as main counts it, as unknown.
 const isLiteral = (e: ts.Expression): boolean =>
-  ts.isStringLiteral(e) || ts.isNumericLiteral(e) || ts.isRegularExpressionLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) || ts.isTemplateExpression(e) || (ts.isArrayLiteralExpression(e) && e.elements.every(isLiteral)) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword;
+  ts.isStringLiteral(e) || ts.isNumericLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) || ts.isTemplateExpression(e) || (ts.isArrayLiteralExpression(e) && e.elements.every(isLiteral)) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword;
 
 // The callee as the row names it: identifiers and property names only, with `(…)` for a call and
 // `[…]` for an element access in the chain (`req.body.ids.forEach(…)`, `res.status(…).json(…)`).
@@ -821,9 +856,11 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if (!ts.isIdentifier(callee)) return label;
     const fn = resolve(callee);
     if (fn === undefined) return !scope.locals.has(callee.text) && isPureBase(callee) && argsSafe() ? undefined : label;
-    // A parameter of the function is a pure value when the caller hands it a pure value.
-    // A missing argument takes the default, which body() reads (MR !337 fix round 1).
-    return body(fn, (p, i) => ts.isIdentifier(p.name) && (args[i] === undefined ? p.initializer !== undefined : isPureBase(args[i]!))) === undefined && argsSafe() ? undefined : label;
+    // A parameter of the function is a pure value when the caller hands it a pure value. A missing
+    // argument leaves it unknown, as on main (MR !337 fix round 3, 337-R3-1): a tagged template hands
+    // its tag values the argument list does not show, and a default can reach a module-level value the
+    // scan does not follow.
+    return body(fn, (p, i) => ts.isIdentifier(p.name) && args[i] !== undefined && isPureBase(args[i]!)) === undefined && argsSafe() ? undefined : label;
   };
   const visit = (n: ts.Node) => {
     if (found !== undefined || ts.isFunctionLike(n)) return;
@@ -1080,10 +1117,17 @@ function writesBuiltinThroughNamespace(node: ts.Node): boolean {
   }
   return false;
 }
+// Memoized per node (MR !337 fix round 3): it is asked of every assignment target and call argument.
+const prototypeMemo = new WeakMap<ts.Node, boolean>();
 function touchesPrototype(node: ts.Node): boolean {
-  if (ts.isPropertyAccessExpression(node) && PROTOTYPE_NAME.has(node.name.text)) return true;
-  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && PROTOTYPE_NAME.has(node.argumentExpression.text)) return true;
-  return ts.forEachChild(node, (child) => touchesPrototype(child) || undefined) ?? false;
+  const known = prototypeMemo.get(node);
+  if (known !== undefined) return known;
+  const answer =
+    (ts.isPropertyAccessExpression(node) && PROTOTYPE_NAME.has(node.name.text)) ||
+    (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && PROTOTYPE_NAME.has(node.argumentExpression.text)) ||
+    (ts.forEachChild(node, (child) => touchesPrototype(child) || undefined) ?? false);
+  prototypeMemo.set(node, answer);
+  return answer;
 }
 // The assignments that store their right-hand value; the others (`+=`, `|=`, …) store a primitive.
 const STORING_ASSIGNMENT = new Set([ts.SyntaxKind.EqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken]);
