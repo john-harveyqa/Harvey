@@ -16,7 +16,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { readEntriesSafe, readFileInside } from "./fs-walk.js";
+import { readEntriesSafe, readFileInside, targetRelativeText } from "./fs-walk.js";
 
 interface WorkspaceManifest {
   /** Path relative to the target root — "package.json" for the root manifest. */
@@ -296,7 +296,8 @@ function parseWorkspaceGlobs(repoRoot: string): {
         globs: [],
         source: "pnpm-workspace.yaml",
         sourceField: "packages",
-        declarationError: `pnpm-workspace.yaml could not be parsed: ${err instanceof Error ? err.message : String(err)}`,
+        // A read error names the operator's absolute path; the declaration error reaches client rows (GitLab !335 335-S1-1).
+        declarationError: `pnpm-workspace.yaml could not be parsed: ${targetRelativeText(err instanceof Error ? err.message : String(err), repoRoot)}`,
       };
     }
   }

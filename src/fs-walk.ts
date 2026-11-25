@@ -32,7 +32,7 @@
 // 2026-10-20 on 8243a389; GitLab #1418).
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
   name: string;
@@ -114,7 +114,26 @@ export function isPermissionError(error: unknown): boolean {
   return ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
 }
 
+/** Its message names no path: a caller names the file target-relative, and the message can reach client text (GitLab !335 335-S1-1). */
 export class RefusedTargetFileError extends Error {}
+
+/**
+ * `text` with every occurrence of the target root, as given and as its real path, made target-relative, for an error
+ * message that reaches client text (GitLab !335 335-S1-1). A Node error names the absolute path it failed on
+ * (`EACCES: permission denied, open '/Users/<operator>/checkout/package.json'`), which is the operator's machine, not
+ * the client's code.
+ */
+export function targetRelativeText(text: string, root: string): string {
+  const roots = new Set([resolve(root)]);
+  try {
+    roots.add(realpathSync(root));
+  } catch {
+    // An absent root has only its logical spelling.
+  }
+  let out = text;
+  for (const spelling of [...roots].sort((a, b) => b.length - a.length)) out = out.split(`${spelling}${sep}`).join("").split(spelling).join(".");
+  return out;
+}
 
 /**
  * Text of `path`, read only if it is a regular file whose real path is inside `root` (GitLab #2174). The check is
@@ -132,8 +151,8 @@ export function readBytesInside(root: string, path: string): Buffer {
   const realRoot = realpathSync(root);
   const real = realpathSync(path);
   const rel = relative(realRoot, real);
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new RefusedTargetFileError(`not read: ${path} resolves outside ${root}`);
-  return readOpenedRegularFile(real, path, constants.O_NOFOLLOW);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new RefusedTargetFileError("not read: it resolves outside the scanned target");
+  return readOpenedRegularFile(real, constants.O_NOFOLLOW);
 }
 
 /**
@@ -142,13 +161,13 @@ export function readBytesInside(root: string, path: string): Buffer {
  * RefusedTargetFileError instead of hanging the read (GitLab #2174).
  */
 export function readRegularFileText(path: string): string {
-  return readOpenedRegularFile(path, path, 0).toString("utf8");
+  return readOpenedRegularFile(path, 0).toString("utf8");
 }
 
-function readOpenedRegularFile(openPath: string, label: string, extraFlags: number): Buffer {
+function readOpenedRegularFile(openPath: string, extraFlags: number): Buffer {
   const descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
   try {
-    if (!fstatSync(descriptor).isFile()) throw new RefusedTargetFileError(`not read: ${label} is not a regular file`);
+    if (!fstatSync(descriptor).isFile()) throw new RefusedTargetFileError("not read: it is not a regular file (a FIFO, socket or device)");
     return readFileSync(descriptor);
   } finally {
     closeSync(descriptor);

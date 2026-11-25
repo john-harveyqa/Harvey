@@ -6,7 +6,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, normalize, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import type * as TS from "typescript";
-import { isPermissionError, readEntriesSafe, readRegularFileText, RefusedTargetFileError } from "./fs-walk.js";
+import { isPermissionError, readEntriesSafe, readRegularFileText, RefusedTargetFileError, targetRelativeText } from "./fs-walk.js";
 import { isStackOverflow, jsonNestingReason } from "./json-nesting.js";
 import { lineRest } from "./line-rest.js";
 import { discoverWorkspaceInventory } from "./workspaces.js";
@@ -946,7 +946,11 @@ function buildProductSourceInventory(root: string, inheritedInputs: readonly str
     })),
     ...Object.entries(configured.files).map(([path, reason]): SourceExclusion => ({ path, reason, match: "exact" })),
   ].sort((a, b) => a.path.localeCompare(b.path) || a.match.localeCompare(b.match));
-  return inventoryFrom(entries, configurationGaps(root, configured.sourceFiles, configured.gaps), configured.compilerInputs);
+  // A gap reason quotes a Node or TypeScript error that names the operator's absolute path (`EACCES ... open
+  // '/Users/<operator>/...'`, or TypeScript's unreadable-file diagnostic); quick-scan renders these reasons to the client
+  // (GitLab !335 335-S1-1).
+  const gaps = configurationGaps(root, configured.sourceFiles, configured.gaps).map((gap) => ({ ...gap, reason: targetRelativeText(gap.reason, root) }));
+  return inventoryFrom(entries, gaps, configured.compilerInputs);
 }
 
 /** Rebase the authoritative root inventory for a workspace-scoped scanner invocation. */

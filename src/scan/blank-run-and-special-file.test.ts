@@ -2,7 +2,7 @@
 // reader must not open a FIFO or a link that leaves the target. The old trailing-blank regexes cost
 // O(n^2) on `<blanks>x` (MEASURED: 400,000 blanks took 91 s in the reviewer's run), so the bound below is
 // seconds against the old regex's minutes: it separates linear from quadratic without a tight wall-clock cut.
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -10,7 +10,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { diffCatalog } from "../brief-freshness.js";
 import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
 import { readGitCheckoutIdentity } from "../git-checkout-identity.js";
+import { buildSbom } from "../sbom.js";
 import { productSourceInventory } from "../source-inventory.js";
+import { discoverWorkspaceInventory } from "../workspaces.js";
 import { curatedAdvisoryIds, inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
 import { devOnlyIdentities } from "./dep-review-queue.js";
 import { finalStageCommands } from "./dockerfile-stages.js";
@@ -230,6 +232,49 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
       expect(row!.evidence).toContain("pnpm-lock.yaml (not a regular file (a FIFO, socket or device))");
     } finally {
       pipedContext.dispose();
+    }
+  });
+
+  // GitLab !335 335-S1-1: a refusal or read error reached the client's SBOM note and the inventory gap reasons the
+  // scorecard renders with the operator's absolute paths in it. Neither spelling of the target root may appear.
+  it("names no operator path in the SBOM note or the inventory gap reasons for a refused or unreadable input", () => {
+    const rootSpellings = (dir: string): string[] => [dir, realpathSync(dir)];
+    const note = (dir: string): string => {
+      const { bom } = buildSbom(dir, { targetName: "t", timestamp: "t" }) as { bom: { metadata: { properties: { name: string; value: string }[] } } };
+      return bom.metadata.properties.find((property) => property.name === "harvey:note")?.value ?? "";
+    };
+    const outside = scratch();
+    writeFileSync(join(outside, "package-lock.json"), `${JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "x" }, "node_modules/left-pad": { version: "1.3.0" } } })}\n`);
+    const linked = scratch();
+    writeFileSync(join(linked, "package.json"), "{\"name\":\"a\",\"dependencies\":{\"left-pad\":\"^1.0.0\"}}\n");
+    symlinkSync(join(outside, "package-lock.json"), join(linked, "package-lock.json"));
+    const piped = scratch();
+    execFileSync("mkfifo", [join(piped, "package.json")]);
+    const pipedConfig = scratch();
+    writeFileSync(join(pipedConfig, "package.json"), "{\"name\":\"c\"}\n");
+    execFileSync("mkfifo", [join(pipedConfig, "tsconfig.json")]);
+    const texts: [string, string, string][] = [
+      ["linked lockfile, SBOM note", linked, note(linked)],
+      ["FIFO package.json, SBOM note", piped, note(piped)],
+      ["FIFO tsconfig.json, gap reasons", pipedConfig, productSourceInventory(pipedConfig).unresolvedConfigurations.map((gap) => gap.reason).join("\n")],
+    ];
+    if (process.getuid?.() !== 0) {
+      const locked = scratch();
+      writeFileSync(join(locked, "package.json"), "{\"name\":\"d\"}\n");
+      writeFileSync(join(locked, "tsconfig.json"), "{}\n");
+      chmodSync(join(locked, "package.json"), 0);
+      chmodSync(join(locked, "tsconfig.json"), 0);
+      texts.push(["mode-000 package.json, SBOM note", locked, note(locked)]);
+      texts.push(["mode-000 tsconfig.json, gap reasons", locked, productSourceInventory(locked).unresolvedConfigurations.map((gap) => gap.reason).join("\n")]);
+      const lockedWorkspace = scratch();
+      writeFileSync(join(lockedWorkspace, "package.json"), "{\"name\":\"w\"}\n");
+      writeFileSync(join(lockedWorkspace, "pnpm-workspace.yaml"), "packages: []\n");
+      chmodSync(join(lockedWorkspace, "pnpm-workspace.yaml"), 0);
+      texts.push(["mode-000 pnpm-workspace.yaml, workspace declaration error", lockedWorkspace, JSON.stringify(discoverWorkspaceInventory(lockedWorkspace).observations)]);
+    }
+    for (const [label, dir, text] of texts) {
+      expect(text, label).toContain("not");
+      for (const spelling of rootSpellings(dir)) expect(text, label).not.toContain(spelling);
     }
   });
 

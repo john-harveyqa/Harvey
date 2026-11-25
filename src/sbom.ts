@@ -34,7 +34,7 @@ import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
-import { readFileInside, RefusedTargetFileError } from "./fs-walk.js";
+import { readFileInside, RefusedTargetFileError, targetRelativeText } from "./fs-walk.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
@@ -749,7 +749,8 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
     pkg = parsed;
   } catch (err) {
     if (err instanceof RefusedTargetFileError) return { components: [], unreadable: `package.json was ${err.message} (GitLab #2174)` };
-    return { components: [], unreadable: `package.json is not valid JSON (${(err as Error).message})` };
+    // The message is a Node error naming the operator's absolute path; the SBOM note is client text (GitLab !335 335-S1-1).
+    return { components: [], unreadable: `package.json is not valid JSON (${targetRelativeText((err as Error).message, dir)})` };
   }
   // A section that is not an object of string ranges contributes nothing rather than a non-string "version".
   const declared = (section: unknown): [string, string][] =>
@@ -779,7 +780,7 @@ export function collectDependencies(dir: string): DependencySource {
     try {
       ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges } = parse(readFileInside(dir, path)));
     } catch (err) {
-      parseError = (err as Error).message;
+      parseError = targetRelativeText((err as Error).message, dir);
     }
     const rangeScopes = [ranges, ...unselectedRangeSources(dir, file)];
     if (components.length > 0 || installations.length > 0) {
