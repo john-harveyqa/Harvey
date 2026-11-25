@@ -739,7 +739,8 @@ describe("M8's journey tier degrades the module and always delivers its record (
   it("a grader that failed: M8 is partial and a not-assessed record carries how it failed", async () => {
     const { m8, coverage } = await m8Of(m8Ctx({ ok: false, output: "Journey grading failed: Journey grade inputs refused:\nartifact.schemaVersion: expected 1" }));
     expect(m8.status).toBe("partial");
-    expect(m8.reason).toMatch(/journey tier not assessed \(journey-grader-failed\): The journey grader exited non-zero: .*artifact\.schemaVersion: expected 1 \[MEASURED; falsifier: pnpm grade-journeys --target \/target --run-out \/capture\/M8-journey-run --out \/capture\/M8-journeys\.json\]/s);
+    // GitLab #2195: the client's row names the target `<target>`, not the operator's absolute path.
+    expect(m8.reason).toMatch(/journey tier not assessed \(journey-grader-failed\): The journey grader exited non-zero: .*artifact\.schemaVersion: expected 1 \[MEASURED; falsifier: pnpm grade-journeys --target <target> --run-out \/capture\/M8-journey-run --out \/capture\/M8-journeys\.json\]/s);
     expect(coverage).toMatchObject({ state: "not-assessed", reasonCode: "journey-grader-failed", provenance: "MEASURED" });
   });
 

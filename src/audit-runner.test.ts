@@ -2960,10 +2960,13 @@ describe("every probe child failure is described by childFailure, not by quoting
     expect(first.m9).toContain("path: '<target>/src/locked.ts', | dest: '<tmp>/harvey-scan-scope-*/src/locked.ts'");
     expect(first.m7).toContain("Error: EACCES: permission denied, copyfile '<target>/src/locked.ts' -> '<tmp>/harvey-scan-scope-*/src/locked.ts'");
     expect(first.m7).toContain("at resolveScanScope (<harvey>/src/scan/scan-scope.ts:102:5)");
-    // The excerpt: what follows the failure phrase, up to any [MEASURED ...] the row appends. The command the row names
-    // before it (`pnpm detect-static /target`) is the operator's re-run instruction, not the child's output.
+    // The excerpt: what follows the failure phrase, up to any [MEASURED ...] the row appends. GitLab #2195: the re-run
+    // command the row names before it is written `pnpm detect-static <target>`, so the whole row holds no target path.
     const excerpt = (reason: string): string => reason.slice(reason.indexOf("(exit code 1): ") + "(exit code 1): ".length).split(" [MEASURED")[0]!;
-    for (const reason of [first.m9, first.m7]) expect(excerpt(reason)).not.toMatch(absolute);
+    for (const reason of [first.m9, first.m7]) {
+      expect(excerpt(reason)).not.toMatch(absolute);
+      expect(reason).not.toContain("/target");
+    }
     expect([second.m9, second.m7]).toEqual([first.m9, first.m7]);
     for (const leaked of [tmpdir(), "harvey-scan-scope-kMWDBG", "harvey-scan-scope-w3308I", harvey, "/target/src"]) expect(first.html + second.html).not.toContain(leaked);
   });

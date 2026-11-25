@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
+import { buildHtml } from "../report-template/render.mjs";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument, coverageLedger, dedupeFindings } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
@@ -340,6 +341,43 @@ describe("runAudit findings capture (#312/#420)", () => {
     expect(result.findings.map((row) => row.id)).toEqual(["M1-BRIEF-00"]);
     expect(result.recorded.find((row) => row.module === "M1")?.status).toBe("requires-live-run");
     expect(result.recorded.find((row) => row.module === "M1")?.reason).toContain("no valid mechanical source-population receipt");
+  });
+});
+
+// GitLab #2195: probes wrote the operator's absolute target path into client rows (`pnpm detect-static /Users/<operator>/
+// app exited non-zero`, `detect-static scanned 0 product source files under /Users/<operator>/app`). A real absolute
+// directory, every probe failing or finding nothing, through the coverage ledger to the rendered report.
+describe("client coverage rows name no absolute target path (GitLab #2195)", () => {
+  // The target as given and as its real path, each with and without macOS's /private.
+  const audited = async (exec: RunContext["exec"]): Promise<{ forms: string[]; html: string; rows: string }> => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-2195-target-"));
+    try {
+      const forms = [...new Set([root, realpathSync(root)].flatMap((path) => [path, path.replace(/^\/private\//, "/")]))];
+      const { recorded, findings } = await runAudit(AUDIT_RUNNERS, ctx({ targetDir: root, exists: (path) => path === root, exec }));
+      const doc = assembleEngagementDocument(recorded, { connected: false, dynamic: false, llm: false }, findings, meta);
+      expect(validateFindings(doc).ok).toBe(true);
+      return { forms, html: buildHtml(doc), rows: JSON.stringify(doc.coverage) };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  it("keeps it out of every row when each child fails, and the re-run command names <target>", async () => {
+    const { forms, html, rows } = await audited(async (_command, argv) => ({ ok: false, output: `Error: EACCES: permission denied, open '${argv.at(-1)}/src/locked.ts'` }));
+    for (const form of forms) {
+      expect(rows, form).not.toContain(form);
+      expect(html, form).not.toContain(form);
+    }
+    expect(rows).toContain("pnpm detect-static <target>");
+  });
+
+  it("keeps it out of every row when each child finds nothing", async () => {
+    const { forms, html, rows } = await audited(async () => ({ ok: true, output: "loaded 0 source files (0 product source, 0 config, 0 test/story)\nScanned 0 columns" }));
+    expect(rows).toContain("under <target>");
+    for (const form of forms) {
+      expect(rows, form).not.toContain(form);
+      expect(html, form).not.toContain(form);
+    }
   });
 });
 
