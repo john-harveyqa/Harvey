@@ -13,10 +13,11 @@
 // it is moved rather than reimplemented so M2 target discovery and the supply-chain scope can never
 // disagree about what a workspace member is.
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { readEntriesSafe } from "./fs-walk.js";
+import { errorCause, renderClientText, reportFrame, type ClientText } from "./client-path-text.js";
+import { readEntriesSafe, readFileInside } from "./fs-walk.js";
 
 interface WorkspaceManifest {
   /** Path relative to the target root — "package.json" for the root manifest. */
@@ -280,8 +281,22 @@ function parseWorkspaceGlobs(repoRoot: string): {
 } {
   const pnpm = join(repoRoot, "pnpm-workspace.yaml");
   if (existsSync(pnpm)) {
+    // The declaration error reaches client rows. A read error names the operator's absolute path and is rebuilt from
+    // its fields; the YAML parser saw only the file's text, so its message is the client's own (GitLab !335 335-S1-1).
+    const unparsed = (cause: ClientText): ReturnType<typeof parseWorkspaceGlobs> => ({
+      globs: [],
+      source: "pnpm-workspace.yaml",
+      sourceField: "packages",
+      declarationError: `pnpm-workspace.yaml could not be parsed: ${renderClientText(cause, reportFrame(repoRoot))}`,
+    });
+    let text: string;
     try {
-      const parsed = parseYaml(readFileSync(pnpm, "utf8")) as { packages?: unknown } | null;
+      text = readFileInside(repoRoot, pnpm);
+    } catch (err) {
+      return unparsed(errorCause(err));
+    }
+    try {
+      const parsed = parseYaml(text) as { packages?: unknown } | null;
       if (Array.isArray(parsed?.packages) && parsed.packages.every((entry) => typeof entry === "string")) {
         return { globs: parsed.packages, source: "pnpm-workspace.yaml", sourceField: "packages" };
       }
@@ -292,18 +307,13 @@ function parseWorkspaceGlobs(repoRoot: string): {
         declarationError: "pnpm-workspace.yaml#packages must be a string array",
       };
     } catch (err) {
-      return {
-        globs: [],
-        source: "pnpm-workspace.yaml",
-        sourceField: "packages",
-        declarationError: `pnpm-workspace.yaml could not be parsed: ${err instanceof Error ? err.message : String(err)}`,
-      };
+      return unparsed([err instanceof Error ? err.message : String(err)]);
     }
   }
   const pkgPath = join(repoRoot, "package.json");
   if (existsSync(pkgPath)) {
     try {
-      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { workspaces?: string[] | { packages?: string[] } };
+      const pkg = JSON.parse(readFileInside(repoRoot, pkgPath)) as { workspaces?: string[] | { packages?: string[] } };
       const ws: unknown = Array.isArray(pkg.workspaces) ? pkg.workspaces : pkg.workspaces?.packages;
       // #1681: a manifest whose `workspaces` is not a string array is target input to disclose,
       // not a value to hand to string methods.
@@ -570,7 +580,7 @@ function discoverWorkspaceRecords(repoRoot: string): {
       return true;
     }
     try {
-      const manifest = parseJsonObject(readFileSync(join(candidate, "package.json"), "utf8")) as WorkspaceManifest | undefined;
+      const manifest = parseJsonObject(readFileInside(logicalRoot, join(candidate, "package.json"))) as WorkspaceManifest | undefined;
       // A dependency section that is not an object of string ranges would reach the range-edge hash as a non-string.
       const stringRanges = (section: unknown): boolean => section === undefined || (typeof section === "object" && section !== null && !Array.isArray(section) && Object.values(section).every((range) => typeof range === "string"));
       if (!manifest || !(["dependencies", "devDependencies", "optionalDependencies"] as const).every((section) => stringRanges(manifest[section]))) throw new Error("manifest is not an object of string dependency ranges");

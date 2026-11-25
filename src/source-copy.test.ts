@@ -298,7 +298,8 @@ describe("verified source projections", () => {
     hooks.beforeOpen = (path) => {
       if (path === join(root, "live.ts")) throw Object.assign(new Error("EACCES selected file unreadable"), { code: "EACCES" });
     };
-    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow(/EACCES/);
+    // GitLab #2152: the projection refuses with a reason a client can read, never a bare EACCES.
+    expect(() => copyFilteredSourceTreeVerified(root, dest, () => true)).toThrow(/^Selected source is not readable by the audit process \(the operating system refused read access\), so no verified projection was made: .*live\.ts$/);
     expect(existsSync(join(dest, "live.ts"))).toBe(false);
   });
 

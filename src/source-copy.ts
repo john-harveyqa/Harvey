@@ -22,6 +22,11 @@ export function copyFilteredSourceTree(
   tracked?: readonly string[],
   /** Called for a file the process may not read; without it that error aborts the copy. */
   onUnreadable?: (path: string) => void,
+  /**
+   * Called for a FIFO, socket or device the copy leaves out, and for a link to one (GitLab #2180). Neither is
+   * opened: a FIFO would block the copy. Without it they are still left out, unreported.
+   */
+  onSpecialFile?: (path: string, reason: string) => void,
 ): void {
   const root = realpathSync(source);
   const dest = realpathSync(destination);
@@ -62,20 +67,36 @@ export function copyFilteredSourceTree(
       const target = canonicalTarget(src, path);
       if (!target) return; // Unresolvable links follow the existing unread-source disclosure path.
       const targetPath = posix(relative(root, target));
-      if (included(targetPath)) links.push({ path, target: targetPath, directory: lstatSync(target).isDirectory() });
+      const targetStat = lstatSync(target);
+      if (!targetStat.isFile() && !targetStat.isDirectory()) onSpecialFile?.(path, "symbolic link to something that is not a regular file");
+      else if (included(targetPath)) links.push({ path, target: targetPath, directory: targetStat.isDirectory() });
     } else if (stat.isDirectory()) {
       mkdirSync(join(dest, path), { recursive: true });
-      for (const entry of readEntriesLstatSafe(src)) copyEntry(entry.path, path ? `${path}/${entry.name}` : entry.name);
+      // A directory the process may not list (mode 000) or search (mode 444) is reported with a trailing `/` (GitLab #2152).
+      let entries: ReturnType<typeof readEntriesLstatSafe> = [];
+      skipUnreadable(`${path}/`, () => { entries = readEntriesLstatSafe(src); });
+      for (const entry of entries) copyEntry(entry.path, path ? `${path}/${entry.name}` : entry.name);
     } else if (stat.isFile()) {
       mkdirSync(dirname(join(dest, path)), { recursive: true });
       if (skipUnreadable(path, () => copyFileSync(src, join(dest, path)))) files.set(path, src);
+    } else {
+      onSpecialFile?.(path, "not a regular file (a FIFO, socket or device)");
     }
   };
   if (tracked) {
     for (const path of tracked) {
       const src = resolve(root, path);
       if (!inside(root, src)) throw new SourceCopyError(`Tracked source path leaves the selected tree: ${path}`);
-      if (existsSync(src)) copyEntry(src, path);
+      // GitLab #2152 (309-R1-2): existsSync read a tracked file under a directory the process may list but not
+      // search (mode 644) as absent, and the file left the scan unnamed. Only a path that is not there is absent.
+      let present = true;
+      try {
+        lstatSync(src);
+      } catch (error) {
+        if (!["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) skipUnreadable(path, () => { throw error; });
+        present = false;
+      }
+      if (present) copyEntry(src, path);
     }
   } else {
     copyEntry(root, "");
@@ -107,6 +128,8 @@ export function copyFilteredSourceTree(
     } else if (stat.isFile() && (!selected || selected.has(target))) {
       mkdirSync(dirname(join(dest, path)), { recursive: true });
       skipUnreadable(path, () => copyFileSync(real, join(dest, path)));
+    } else if (!stat.isFile()) {
+      onSpecialFile?.(path, "not a regular file (a FIFO, socket or device)");
     }
   };
   for (const link of links) {
@@ -244,7 +267,16 @@ function readVerifiedFile(path: string, expected: BigIntStats, limits: VerifiedS
   let descriptor: number | undefined;
   try {
     if (!sameEntry(expected, lstatSync(path, { bigint: true }))) throw new SourceCopyError(`Selected source changed before open: ${path}`);
-    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (error) {
+      // GitLab #2152: the projection refuses rather than skips. Its receipt, selection digest and assertStable all
+      // bind the complete selected population, so a skipped file would make the receipt claim bytes it never held.
+      if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+        throw new SourceCopyError(`Selected source is not readable by the audit process (the operating system refused read access), so no verified projection was made: ${path}`, { cause: error });
+      }
+      throw error;
+    }
     const opened = fstatSync(descriptor, { bigint: true });
     if (!opened.isFile() || !sameEntry(expected, opened)) throw new SourceCopyError(`Selected source changed at open: ${path}`);
     assertChain(chain);

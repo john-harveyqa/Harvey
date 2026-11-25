@@ -25,11 +25,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
+import { stripTrailingComment } from "../line-rest.js";
 
 function stripLineComments(text: string): string {
   return text
     .split("\n")
-    .map((line) => line.replace(/\/\/.*$/, ""))
+    .map((line) => stripTrailingComment(line, "//"))
     .join("\n");
 }
 

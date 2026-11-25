@@ -80,14 +80,39 @@ export function checkUnassessedAliases(aliases: readonly ContextAlias[]): Findin
 // GitLab #1800 — the unreadable half. One file the process may not read (mode 000) used to abort the scope copy with
 // EACCES and take the mechanical scan down with it. When the mechanical scan asks (resolveScanScope's
 // skipUnreadable), the copy skips such a file and reports it, and this names it so the gap reaches the client. A
-// directory the process may not search is not covered: the copy treats a file beneath one as absent (GitLab #2152).
-export function checkUnreadablePaths(paths: readonly string[]): Finding[] {
+// directory the process may not list or search is named with a trailing slash (GitLab #2152).
+
+// GitLab #2152: what the scan could not learn from an unreadable configuration input. The source inventory reads
+// these (src/source-inventory.ts, collectConfigs); for one it may not read it runs with its defaults for that input.
+const CONFIGURATION_INPUTS: readonly [RegExp, string][] = [
+  [/^(?:tsconfig|jsconfig)(?:\.[\w.-]+)?\.json$/, "its compiler options, output directories, project references and path aliases were not read, so the source inventory excluded no compiler output it declares and resolved no import alias it defines"],
+  [/^package\.json$/, "its workspaces, scripts and declared dependencies were not read, so the source inventory and the dependency checks ran without them"],
+  [/^(?:pnpm-workspace\.yaml|\.npmrc)$/, "its workspace and package-manager settings were not read, so the source inventory used the defaults"],
+  [/^(?:composer\.json|go\.mod)$/, "its module declaration was not read, so the source inventory used the defaults for that language root"],
+  [/^(?:vite|vitest|next|nuxt|svelte|astro|stryker)\.config\.[\w.]+$|^stryker\.config\.json$/, "its build and output settings were not read, so the source inventory excluded no output directory it declares"],
+];
+
+function unreadableConsequence(path: string): string | undefined {
+  if (path.endsWith("/")) return "a directory the audit was not permitted to list or search: no file beneath it was read";
+  const name = path.split("/").at(-1) ?? path;
+  return CONFIGURATION_INPUTS.find(([pattern]) => pattern.test(name))?.[1];
+}
+
+// `id` keeps the row unique per producer, as detectUnwalkableSourceFindings does: the mechanical scan writes
+// M1-UNREAD-00 and detect-static, which builds its own scope copy, writes M1-UNREAD-STATIC-00 (GitLab #2152).
+export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-00"): Finding[] {
   if (paths.length === 0) return [];
-  const listed = [...paths].sort().slice(0, SHOWN).map(encodedTargetPath).join("; ");
+  const listed = [...paths].sort().slice(0, SHOWN).map((path) => {
+    const consequence = unreadableConsequence(path);
+    return consequence ? `${encodedTargetPath(path)} (${consequence})` : encodedTargetPath(path);
+  }).join("; ");
   const more = paths.length > SHOWN ? `; and ${paths.length - SHOWN} more` : "";
+  const directories = paths.some((path) => path.endsWith("/"));
   return [{
-    id: "M1-UNREAD-00",
-    title: `${paths.length} file${paths.length === 1 ? "" : "s"} the audit was not permitted to read not assessed`,
+    id,
+    title: directories
+      ? `${paths.length} ${paths.length === 1 ? "path" : "files or directories"} the audit was not permitted to read not assessed`
+      : `${paths.length} file${paths.length === 1 ? "" : "s"} the audit was not permitted to read not assessed`,
     severity: "Info",
     confidence: "N/A",
     category: "Coverage",
@@ -95,7 +120,7 @@ export function checkUnreadablePaths(paths: readonly string[]): Finding[] {
     location: "(repo-wide)",
     status: "Open",
     evidence: `Harvey scans a scratch copy of the target. The operating system refused it read access to these paths, so they were left out of the copy: ${listed}${more}.`,
-    impact: "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a file inside a directory the audit was not permitted to search is not listed here (GitLab #2152); each other module states its own coverage in its own rows.",
+    impact: "No M1-M10 module read these paths, so an absence of findings in them is not assessed, not clean. The mechanical (M1) scan copied and scanned the other files it could reach; a directory it was not permitted to list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.",
     fix: "Grant the audit read access to these paths (for example `chmod u+r`), then rerun the audit; or review them by hand for the same classes the mechanical scan checks.",
     value: 1,
     ease: 4,

@@ -515,19 +515,24 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan completes beside a dee
   const route = `import { prisma } from "@/lib/db";\nexport async function GET(_req: Request, { params }: { params: { id: string } }) {\n  return Response.json(await prisma.task.findUnique({ where: { id: params.id } }));\n}\n`;
   const sum = Array.from({ length: 3000 }, () => "  1").join(" +\n");
   // [path, text, does the scan context list it]: the context screens JS/TS inventory files (a JS config
-  // included) but not a JSON config, so for .babelrc only the scorecard's scope names the file (324-R2-1).
+  // included) and, since GitLab #2205, JSON configurations too.
+  const deepJson = `{"name":"deep","x":${"{\"a\":".repeat(3000)}1${"}".repeat(3000)}}\n`;
   const rows: Array<[string, string, string, boolean]> = [
     ["a 3000-term sum, one term per line", "src/lib/concat.ts", `export const total =\n${sum};\n`, true],
     ["2500 nested blocks, one per line", "src/lib/concat.ts", `export function deep() {\n${Array.from({ length: 2500 }, () => "{").join("\n")}\nreturn 1;\n${Array.from({ length: 2500 }, () => "}").join("\n")}\n}\n`, true],
     ["a 3000-term sum in next.config.js", "next.config.js", `module.exports = { env: { T: String(${sum}) } };\n`, true],
     ["a 3000-term sum in babel.config.js", "babel.config.js", `module.exports = { env: { T: String(${sum}) } };\n`, true],
-    ["a 3000-deep JSON array in .babelrc", ".babelrc", `{"x":${"[".repeat(3000)}${"]".repeat(3000)}}\n`, false],
+    ["a 3000-deep JSON array in .babelrc", ".babelrc", `{"x":${"[".repeat(3000)}${"]".repeat(3000)}}\n`, true],
+    // GitLab #2205: each of these ended quick-scan with RangeError before any screen ran (the inventory's
+    // tsconfig parse, and the context's deep freeze of the workspace manifests).
+    ["a 3000-deep tsconfig.json", "tsconfig.json", deepJson, true],
+    ["a 3000-deep package.json", "package.json", deepJson, true],
   ];
   for (const [shape, deep, text, contextLists] of rows) {
     it(`${shape}: exits 0 with the route finding, the deep-nesting row, and the scorecard naming the file`, async () => {
       const target = mkdtempSync(join(tmpdir(), "harvey-quick-deep-"));
       dirs.push(target);
-      for (const [path, body] of Object.entries({ "app/api/tasks/[id]/route.ts": route, "lib/db.ts": "export const prisma: any = {};\n", [deep]: text, "package.json": "{\"name\":\"deep\"}\n" })) {
+      for (const [path, body] of Object.entries({ "app/api/tasks/[id]/route.ts": route, "lib/db.ts": "export const prisma: any = {};\n", "package.json": "{\"name\":\"deep\"}\n", [deep]: text })) {
         mkdirSync(dirname(join(target, path)), { recursive: true });
         writeFileSync(join(target, path), body);
       }

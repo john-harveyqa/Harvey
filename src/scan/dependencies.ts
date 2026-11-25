@@ -28,14 +28,15 @@
 // exploitabilityVerified: true on that finding so it grades correctly.
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
 import { collectDependencies, parsePackageLock, parsePnpmLock, parseYarnLock } from "../sbom.js";
-import { readRecursiveSafe } from "../fs-walk.js";
+import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
+import { stripTrailingComment } from "../line-rest.js";
 import { mechanicalFinding } from "./common.js";
 import { osvMatchTier, osvRemediation, type OsvAffectedPackage } from "./osv-remediation.js";
 import { lockfileArtifactSources, registryArtifactProvenance, type ArtifactEvidence, type ArtifactProvenance } from "./lockfile-artifact-source.js";
@@ -461,7 +462,7 @@ const CURATED_FINDING_ADVISORIES: ReadonlyMap<string, ReadonlySet<string>> = new
 );
 
 export function curatedAdvisoryIds(findingId: string): ReadonlySet<string> {
-  const base = findingId.replace(/#.*$/, "");
+  const base = stripTrailingComment(findingId, "#");
   return CURATED_FINDING_ADVISORIES.get(base) ?? new Set([base.replace(/^DEP-/, "")]);
 }
 
@@ -625,10 +626,41 @@ function normalizePnpmV6ForOsv(text: string): NormalizedPnpmInput {
   return { text: normalized, normalizedEntries, normalizedSha256: inputHash(normalized) };
 }
 
+/**
+ * Each value `.npmrc` assigns to legacy-peer-deps, in order, comment cut, quotes stripped, lower-cased; a bare key reads as "".
+ * Read one line at a time, as npm's ini parser does. The regex this replaces (`^\s*legacy-peer-deps\s*(?:=\s*(.*?))?\s*$` with
+ * `\s+[#;].*$` for the comment) backtracked quadratically on a long blank run in client text (GitLab #2179).
+ */
+function legacyPeerDepsAssignments(text: string): string[] {
+  const values: string[] = [];
+  const head = /^\s*legacy-peer-deps/i;
+  for (const line of text.split(/\r\n|[\n\r\u2028\u2029]/)) {
+    const match = head.exec(line);
+    if (!match) continue;
+    const rest = line.slice(match[0].length).trim();
+    if (rest !== "" && !rest.startsWith("=")) continue;
+    let value = rest.slice(1).trim();
+    const comment = /\s[#;]/.exec(value);
+    if (comment) value = value.slice(0, comment.index).trimEnd();
+    values.push(value.replace(/^(["'])(.*)\1$/, "$2").trim().toLowerCase());
+  }
+  return values;
+}
+
 /** Inventory the already prepared target. Selection preserves OSV's precedence per directory. */
 export function inventoryOsvInputs(dir: string, paths: readonly string[] = readRecursiveSafe(dir)): OsvInputInventory {
-  const candidates = paths.filter((path) => OSV_INPUT_NAME.test(basename(path)) && !inGeneratedOnlyTree(path)).sort();
-  const bytesByPath = new Map(candidates.map((path) => [path, readFileSync(join(dir, path))]));
+  const listed = paths.filter((path) => OSV_INPUT_NAME.test(basename(path)) && !inGeneratedOnlyTree(path)).sort();
+  // GitLab #2174: a lockfile that is a link out of the target or a FIFO is not read (the scan context names it in
+  // M1-ALIAS-00); before, the link's outside file was inventoried and a FIFO hung the scan.
+  const bytesByPath = new Map(listed.flatMap((path): [string, Buffer][] => {
+    try {
+      return [[path, readBytesInside(dir, join(dir, path))]];
+    } catch (error) {
+      if (error instanceof RefusedTargetFileError) return [];
+      throw error;
+    }
+  }));
+  const candidates = listed.filter((path) => bytesByPath.has(path));
   const textByPath = new Map([...bytesByPath].map(([path, bytes]) => [path, bytes.toString("utf8")]));
   const selected = new Map<string, string>();
   for (const path of candidates) {
@@ -753,7 +785,7 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
   const manifests = inventory.inputs.filter((input) => input.kind === "manifest" && basename(input.path) === "package.json");
   const read = (path: string): Record<string, unknown> | undefined => {
     try {
-      const raw: unknown = JSON.parse(readFileSync(join(dir, path), "utf8"));
+      const raw: unknown = JSON.parse(readFileInside(dir, join(dir, path)));
       return record(raw) ? raw : undefined;
     } catch { return undefined; }
   };
@@ -775,7 +807,7 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
     const legacyPeers = [dirname(input.path), dirname(lockfile), "."].some((where) => {
       // npm reads a boolean config as true unless it is false, null or 0 (quotes stripped); the last assignment wins.
       try {
-        const assigned = [...readFileSync(join(dir, where, ".npmrc"), "utf8").matchAll(/^\s*legacy-peer-deps\s*(?:=\s*(.*?))?\s*$/gim)].map((match) => (match[1] ?? "").replace(/\s+[#;].*$/, "").replace(/^(["'])(.*)\1$/, "$2").trim().toLowerCase());
+        const assigned = legacyPeerDepsAssignments(readFileInside(dir, join(dir, where, ".npmrc")));
         return assigned.length > 0 && !["false", "null", "0"].includes(assigned.at(-1)!);
       } catch { return false; }
     });
@@ -902,7 +934,7 @@ export function runOsvScanner(dir: string, inventory = inventoryOsvInputs(dir)):
     const receipt: OsvExecutionReceipt["inputs"][number] = { path: input.path, sha256: input.sha256, status: "failed" };
     execution.inputs.push(receipt);
     try {
-      const bytes = readFileSync(join(dir, input.path));
+      const bytes = readBytesInside(dir, join(dir, input.path));
       if (inputHash(bytes) !== input.sha256) throw new Error("selected lockfile changed after input inventory");
       const text = bytes.toString("utf8");
       const parsed = basename(input.path) === "pnpm-lock.yaml" ? parsePnpmLock(text) : basename(input.path) === "yarn.lock" ? parseYarnLock(text) : parsePackageLock(text);
@@ -1178,7 +1210,7 @@ export function osvLockfileReader(dir: string, assessment: OsvAssessment): OsvLo
     const input = assessment.invocations.find((invocation) => invocation.path === source);
     if (!input) return undefined;
     try {
-      const bytes = readFileSync(join(dir, source));
+      const bytes = readBytesInside(dir, join(dir, source));
       return inputHash(bytes) === input.sha256 ? bytes.toString("utf8") : undefined;
     } catch {
       return undefined;

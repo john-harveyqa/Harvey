@@ -1,7 +1,7 @@
 // GitLab #1800: one unreadable file (mode 000) aborted the
 // scope copy with EACCES, so one path cost the whole mechanical scan. The mechanical scan now asks the copy to skip it and
-// names it in M1-UNREAD-00; detect-static does not disclose, so it keeps failing loud (a silent skip there would
-// drop the file with no row). These tests drive runMechanicalScan, the seam quick-scan
+// names it in M1-UNREAD-00; since GitLab #2152 detect-static skips it too and names it in its own M1-UNREAD-STATIC-00
+// row, and an unreadable configuration input or directory is skipped the same way. These tests drive runMechanicalScan, the seam quick-scan
 // and dry-run share, over a git target (tracked-file copy) and a non-git target (tree copy), and render the
 // result. Root reads mode-000 files, so these cases are skipped there; CI runs as `node`.
 // Network, secrets and Semgrep are stubbed the way scope-alias-disclosure.test.ts stubs them.
@@ -33,6 +33,7 @@ vi.mock("./semgrep.js", async (importOriginal) => {
 });
 
 const { runMechanicalScan } = await import("./mechanical.js");
+const { MechanicalScanContext } = await import("./mechanical-context.js");
 const { checkUnreadablePaths } = await import("./path-identity-coverage.js");
 
 const meta: ReportMeta = {
@@ -52,7 +53,10 @@ const canReadMode000 = (() => {
 })();
 
 const containers: string[] = [];
+// A directory a test made unlistable is given its mode back first, or the cleanup could not descend into it.
+const locked: string[] = [];
 afterEach(() => {
+  for (const dir of locked.splice(0)) chmodSync(dir, 0o755);
   for (const dir of containers.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -63,12 +67,12 @@ const git = (cwd: string, ...args: string[]): void => {
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd, stdio: "ignore" });
 };
 
-/** A repo holding readable sources plus `db/schema.sql` (mode 000). */
-function target(kind: "git" | "plain"): string {
+/** A repo holding readable sources plus `db/schema.sql` (mode 000), any `extra` files, then `lock` applied. */
+function target(kind: "git" | "plain", extra: Record<string, string> = {}, lock?: (repo: string) => void): string {
   const container = mkdtempSync(join(tmpdir(), "harvey-unreadable-"));
   containers.push(container);
   const repo = join(container, "repo");
-  for (const [path, text] of [["package.json", MANIFEST], ["src/ok.ts", "export const ok = 1;\n"], ["db/schema.sql", "create table t (id int);\n"]] as const) {
+  for (const [path, text] of [["package.json", MANIFEST], ["src/ok.ts", "export const ok = 1;\n"], ["db/schema.sql", "create table t (id int);\n"], ...Object.entries(extra)] as const) {
     mkdirSync(dirname(join(repo, path)), { recursive: true });
     writeFileSync(join(repo, path), text);
   }
@@ -78,6 +82,7 @@ function target(kind: "git" | "plain"): string {
     git(repo, "commit", "-qm", "fixture");
   }
   chmodSync(join(repo, "db", "schema.sql"), 0);
+  lock?.(repo);
   return repo;
 }
 
@@ -109,14 +114,93 @@ describe.skipIf(canReadMode000)("an unreadable path is named, not fatal (#1800)"
   });
 });
 
-describe.skipIf(canReadMode000)("detect-static does not skip an unreadable file silently (#1800)", () => {
-  it.each(["git", "plain"] as const)("%s target: exits non-zero and names the file", (kind) => {
-    const dir = target(kind);
+// GitLab #2152 criterion 7: detect-static used to fail loud here, so one unreadable file cost M5-M9 for the run. It
+// now skips the file, delivers M5-M9 for the readable ones (the Python test below draws an M8 finding), and names the
+// skip in M1-UNREAD-STATIC-00, a row of its own: M1-UNREAD-00 comes from the M1 capture, and the M9 collector takes
+// every unowned detect-static row, so the same id from both would reach the deliverable twice.
+describe.skipIf(canReadMode000)("detect-static skips an unreadable file and names it (#1800, #2152)", () => {
+  it.each(["git", "plain"] as const)("%s target: exits 0, keeps the readable files' findings and names the file once", (kind) => {
+    const dir = target(kind, { "tests/test_a.py": "def test_a():\n    assert True\n" });
     const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
     const out = join(dirname(dir), "static.json");
     const run = spawnSync(process.execPath, ["--import", "tsx", join(root, "src/cli/static-detect.ts"), dir, "--out", out], { cwd: root, encoding: "utf8", timeout: 60_000 });
-    expect(run.status, run.stderr).not.toBe(0);
-    expect(run.stderr).toContain("schema.sql");
+    expect(run.status, run.stderr).toBe(0);
+    const findings = JSON.parse(readFileSync(out, "utf8")) as { id: string; evidence: string }[];
+    const rows = findings.filter((finding) => finding.id.startsWith("M1-UNREAD"));
+    expect(rows.map((row) => row.id)).toEqual(["M1-UNREAD-STATIC-00"]);
+    expect(rows[0]!.evidence).toContain("db/schema.sql");
+    expect(findings.some((finding) => finding.id.startsWith("M8VAC-"))).toBe(true);
+  });
+});
+
+// GitLab #2152 criteria 1, 3 and 6: an unreadable configuration input, a directory the audit may not list (mode 000)
+// or search (mode 644), and a context built over a directory the scope never copied.
+describe.skipIf(canReadMode000)("an unreadable configuration input or directory is named, not fatal (#2152)", () => {
+  const shapes: Record<string, { lock: (repo: string) => void; named: string; consequence: string }> = {
+    "a mode-000 tsconfig.json": {
+      lock: (repo) => chmodSync(join(repo, "tsconfig.json"), 0),
+      named: "tsconfig.json",
+      consequence: "tsconfig.json (its compiler options, output directories, project references and path aliases were not read",
+    },
+    "a mode-000 directory": {
+      lock: (repo) => { chmodSync(join(repo, "locked"), 0); locked.push(join(repo, "locked")); },
+      named: "locked/",
+      consequence: "locked/ (a directory the audit was not permitted to list or search: no file beneath it was read)",
+    },
+    "a mode-644 directory (listable, not searchable)": {
+      lock: (repo) => { chmodSync(join(repo, "locked"), 0o644); locked.push(join(repo, "locked")); },
+      named: "locked/",
+      consequence: "locked/ (a directory the audit was not permitted to list or search",
+    },
+  };
+  for (const [shape, { lock, named, consequence }] of Object.entries(shapes)) {
+    it(`plain target, ${shape}: the scan completes and M1-UNREAD-00 names it with what the scan could not learn`, async () => {
+      const dir = target("plain", { "tsconfig.json": "{\"compilerOptions\":{\"outDir\":\"dist\"}}\n", "locked/hidden.ts": "export const hidden = 1;\n" }, lock);
+      const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
+      const rows = findings.filter((finding) => finding.id === "M1-UNREAD-00");
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.evidence).toContain(consequence);
+      expect(findings.length).toBeGreaterThan(1);
+      const document = assembleEngagementDocument([{ module: "M1", status: "partial", detail: "fixture", reason: "fixture" }], { connected: false, dynamic: false, llm: false }, findings, meta);
+      expect(buildHtml(document)).toContain(named);
+    });
+  }
+
+  it("repository target: a tracked file under a mode-644 directory is named, not treated as absent (309-R1-2)", async () => {
+    const dir = target("git", { "locked/hidden.ts": "export const hidden = 1;\n" }, (repo) => { chmodSync(join(repo, "locked"), 0o644); locked.push(join(repo, "locked")); });
+    const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
+    const row = findings.find((finding) => finding.id === "M1-UNREAD-00");
+    expect(row?.evidence).toContain("locked/hidden.ts");
+  });
+
+  it("repository target: a tracked tsconfig.json at mode 000 is named with what the scan could not learn", async () => {
+    const dir = target("git", { "tsconfig.json": "{\"compilerOptions\":{\"outDir\":\"dist\"}}\n" }, (repo) => chmodSync(join(repo, "tsconfig.json"), 0));
+    const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
+    expect(findings.find((finding) => finding.id === "M1-UNREAD-00")?.evidence).toContain(shapes["a mode-000 tsconfig.json"]!.consequence);
+  });
+
+  it("a scan context built over an uncopied directory reports each unreadable path through the same row", () => {
+    // GitLab !335 335-R1-2: k8s/deploy.yaml is over the 1 MiB class-attribute probe, so the constructor does not pre-read
+    // it; infra-scope reads it later through readAdmittedText, which answered undefined and read as absent.
+    const dir = target("plain", { "locked/hidden.ts": "export const hidden = 1;\n", "half/seen.ts": "export const seen = 1;\n", "k8s/deploy.yaml": `kind: Deployment\n${"# padding\n".repeat(120_000)}` }, (repo) => {
+      chmodSync(join(repo, "k8s", "deploy.yaml"), 0);
+      chmodSync(join(repo, "locked"), 0);
+      chmodSync(join(repo, "half"), 0o644);
+      locked.push(join(repo, "locked"), join(repo, "half"));
+    });
+    const context = new MechanicalScanContext(dir);
+    try {
+      expect(context.unreadablePaths).toEqual(["db/schema.sql", "half/seen.ts", "k8s/deploy.yaml", "locked/"]);
+      // The registry entry path-identity-coverage hands context.unreadablePaths to this function; the full registry is
+      // not run here because its legacy root adapters walk the raw directory themselves (on a scan, the scope copy).
+      const findings = checkUnreadablePaths(context.unreadablePaths);
+      const rows = findings.filter((finding) => finding.id === "M1-UNREAD-00");
+      expect(rows).toHaveLength(1);
+      for (const path of ["db/schema.sql", "half/seen.ts", "k8s/deploy.yaml", "locked/"]) expect(rows[0]!.evidence).toContain(path);
+      expect(context.paths.some((path) => path.startsWith("locked/") || path === "half/seen.ts" || path === "db/schema.sql" || path === "k8s/deploy.yaml")).toBe(false);
+    } finally {
+      context.dispose();
+    }
   });
 });
 
@@ -127,7 +211,9 @@ describe("checkUnreadablePaths (#1800)", () => {
     expect(one!.title).toBe("1 file the audit was not permitted to read not assessed");
     expect(checkUnreadablePaths(["a.sql", "b.sql"])[0]!.title).toBe("2 files the audit was not permitted to read not assessed");
     // Other modules (M3, M5-M9) do not skip the file, so the row must not promise every module scanned the rest.
-    expect(one!.impact).toContain("The mechanical (M1) scan copied and scanned the other files it could reach; a file inside a directory the audit was not permitted to search is not listed here (GitLab #2152); each other module states its own coverage in its own rows.");
+    expect(one!.impact).toContain("The mechanical (M1) scan copied and scanned the other files it could reach; a directory it was not permitted to list or search is named with a trailing slash, and no file beneath it was read; each other module states its own coverage in its own rows.");
+    expect(checkUnreadablePaths(["a.sql", "locked/"])[0]!.title).toBe("2 files or directories the audit was not permitted to read not assessed");
+    expect(checkUnreadablePaths(["a.sql"], "M1-UNREAD-STATIC-00")[0]!.id).toBe("M1-UNREAD-STATIC-00");
     expect(one!.impact).not.toContain("findings are delivered");
     expect(checkUnreadablePaths(["tab\there.sql"])[0]!.evidence).toContain("tab%09here.sql");
     const [row] = checkUnreadablePaths(Array.from({ length: 13 }, (_, index) => `p${String(index).padStart(2, "0")}`));

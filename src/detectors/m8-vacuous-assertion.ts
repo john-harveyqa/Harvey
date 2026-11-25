@@ -7,6 +7,7 @@ import type { Finding } from "../findings.js";
 import type { PathScopedClass } from "../scan/path-scope.js";
 import { parse, type SourceInput } from "./common.js";
 import { inWalkOrder } from "./load-sources.js";
+import { lineRest } from "../line-rest.js";
 
 export const M8_VACUOUS_ASSERTION_TAXONOMY = "M8 — Production-independent assertion";
 
@@ -390,12 +391,14 @@ function pythonAtom(text: string): Constant {
 
 function pythonExpression(text: string): Constant {
   const expression = stripOuterParens(text);
-  const comparison = expression.match(/^(.*?)\s*(==|!=|<=|>=|<|>)\s*(.*?)$/);
-  if (!comparison) return pythonAtom(expression);
-  const left = pythonAtom(comparison[1] ?? "");
-  const right = pythonAtom(comparison[3] ?? "");
+  // The leftmost operator splits the expression, as `^(.*?)\s*(==|...)\s*(.*?)$` did; that regex rescanned a
+  // blank run from every start and was quadratic on `a<blanks>b` (GitLab #2179). Callers pass one line.
+  const operator = /==|!=|<=|>=|<|>/.exec(expression);
+  if (!operator) return pythonAtom(expression);
+  const left = pythonAtom(expression.slice(0, operator.index).trimEnd());
+  const right = pythonAtom(expression.slice(operator.index + operator[0].length).trimStart());
   if (!left.known || !right.known) return UNKNOWN;
-  switch (comparison[2]) {
+  switch (operator[0]) {
     case "==": return known(Object.is(left.value, right.value));
     case "!=": return known(!Object.is(left.value, right.value));
     case "<": return typeof left.value === "number" && typeof right.value === "number" ? known(left.value < right.value) : UNKNOWN;
@@ -433,6 +436,22 @@ function pythonCandidate(
   };
 }
 
+/**
+ * The two groups `^\s*(?:self\.)?assertEqual\s*\((.*?),(.*?)\)\s*$` captured: split at the first comma, up to
+ * the closing parenthesis that ends the line. That regex retried every comma against the rest of the line
+ * and was quadratic on a line of commas (GitLab #2179).
+ */
+function assertEqualArguments(codeLine: string): { actual: string; expected: string } | undefined {
+  const head = /^\s*(?:self\.)?assertEqual\s*\(/.exec(codeLine);
+  if (!head) return undefined;
+  const rest = codeLine.slice(head[0].length).trimEnd();
+  if (!rest.endsWith(")")) return undefined;
+  const inner = rest.slice(0, -1);
+  const comma = inner.indexOf(",");
+  if (comma === -1 || /[\n\r\u2028\u2029]/.test(inner)) return undefined;
+  return { actual: inner.slice(0, comma), expected: inner.slice(comma + 1) };
+}
+
 function classifyPythonLine(
   file: SourceInput,
   codeLine: string,
@@ -440,9 +459,9 @@ function classifyPythonLine(
   start: number,
   end: number,
 ): VacuousAssertionClassification | undefined {
-  const assertStatement = codeLine.match(/^\s*assert\s+(.+?)\s*$/);
+  const assertStatement = lineRest(codeLine, /^\s*assert(?=\s)/, true);
   if (assertStatement) {
-    const expression = (assertStatement[1] ?? "").split(",", 1)[0]!.trim();
+    const expression = assertStatement.value.split(",", 1)[0]!.trim();
     const value = pythonExpression(expression);
     return value.known && Boolean(value.value) ? pythonCandidate(file, line, start, end, "Python assert", expression) : undefined;
   }
@@ -453,10 +472,10 @@ function classifyPythonLine(
     const passes = value.known && (unary[1] === "assertTrue" ? Boolean(value.value) : !value.value);
     return passes ? pythonCandidate(file, line, start, end, `unittest.${unary[1]}`, expression) : undefined;
   }
-  const equality = codeLine.match(/^\s*(?:self\.)?(assertEqual)\s*\((.*?),(.*?)\)\s*$/);
+  const equality = assertEqualArguments(codeLine);
   if (!equality) return undefined;
-  const actualText = (equality[2] ?? "").trim();
-  const expectedText = (equality[3] ?? "").trim();
+  const actualText = equality.actual.trim();
+  const expectedText = equality.expected.trim();
   const actual = pythonExpression(actualText);
   const expected = pythonExpression(expectedText);
   return equalityPass(actual, expected)

@@ -33,7 +33,17 @@ interface FinalStageCommands {
   entrypoint?: DockerInstruction;
 }
 
-const DIRECTIVE = /^#[ \t]*([A-Za-z][A-Za-z0-9]*)[ \t]*=[ \t]*(.+)$/;
+// Only the head is a regex. `=[ \t]*(.+)$` after it backtracked quadratically on `# a=<blanks>` followed by
+// U+2028 or `\r` (GitLab #2179); `directive` reads the value in code and keeps that pattern's match set.
+const DIRECTIVE_HEAD = /^#[ \t]*([A-Za-z][A-Za-z0-9]*)[ \t]*=/;
+
+function directive(line: string): { name: string; value: string } | undefined {
+  const head = DIRECTIVE_HEAD.exec(line);
+  if (!head) return undefined;
+  const rest = line.slice(head[0].length);
+  if (rest === "" || /[\r\u2028\u2029]/.test(rest)) return undefined;
+  return { name: head[1]!, value: trimTrailingBlanks(rest.replace(/^[ \t]+/, "")) };
+}
 
 /** `text` without trailing spaces and tabs. A scan from the end: a regex such as `/[ \t]+$/` is quadratic on a long blank run (GitLab #2129). */
 function trimTrailingBlanks(text: string): string {
@@ -57,10 +67,10 @@ function instructions(text: string): DockerInstruction[] {
   while (i < lines.length) {
     const first = lines[i]!;
     if (directives) {
-      const directive = DIRECTIVE.exec(first);
-      if (directive) {
-        const value = trimTrailingBlanks(directive[2]!);
-        if (directive[1]!.toLowerCase() === "escape" && (value === "\\" || value === "`")) escape = value;
+      const parsed = directive(first);
+      if (parsed) {
+        const { value } = parsed;
+        if (parsed.name.toLowerCase() === "escape" && (value === "\\" || value === "`")) escape = value;
         i++;
         continue;
       }

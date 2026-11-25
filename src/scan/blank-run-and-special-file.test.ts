@@ -2,12 +2,21 @@
 // reader must not open a FIFO or a link that leaves the target. The old trailing-blank regexes cost
 // O(n^2) on `<blanks>x` (MEASURED: 400,000 blanks took 91 s in the reviewer's run), so the bound below is
 // seconds against the old regex's minutes: it separates linear from quadratic without a tight wall-clock cut.
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
+import { diffCatalog } from "../brief-freshness.js";
+import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
+import { readGitCheckoutIdentity } from "../git-checkout-identity.js";
+import { buildSbom } from "../sbom.js";
+import { productSourceInventory, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
+import { discoverWorkspaceInventory } from "../workspaces.js";
+import { curatedAdvisoryIds, inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
+import { devOnlyIdentities } from "./dep-review-queue.js";
 import { finalStageCommands } from "./dockerfile-stages.js";
+import { checkRuntimeVersions } from "./runtime-version.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { checkUnassessedAliases } from "./path-identity-coverage.js";
 import { parseDataflowText } from "./semgrep-evidence.js";
@@ -42,8 +51,114 @@ describe("trailing-blank trims are linear (GitLab #2129)", () => {
   });
 
   it("parseDataflowText reads a path line with a long blank run linearly and trims its end", () => {
-    const text = `    src/a.ts${" ".repeat(BLANKS)}x\n    src/b.ts   \n`;
-    const { ms } = timed(() => parseDataflowText(text));
+    const trace = "    ❯❱ r\n          m\n\n            4┆ sink(x);\n\n          Taint comes from:\n\n            2┆ const x = s;\n\n                This is how taint reaches the sink:\n\n            4┆ sink(x);\n";
+    const text = `    src/a.ts${" ".repeat(BLANKS)}x\n    src/b.ts   \n${trace}`;
+    const { value, ms } = timed(() => parseDataflowText(text));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect([...value.keys()]).toEqual(["src/b.ts\0r\x004"]);
+  });
+});
+
+// GitLab #2179: the remainder of #2129's class. Each input reaches its regex through the caller a scan uses.
+describe("line regexes over client text are linear (GitLab #2179)", () => {
+  const blanks = " ".repeat(BLANKS);
+  const cleanups: string[] = [];
+  afterEach(() => {
+    while (cleanups.length) rmSync(cleanups.pop()!, { recursive: true, force: true });
+  });
+  const scratch = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-2179-"));
+    cleanups.push(dir);
+    return dir;
+  };
+
+  it("finalStageCommands reads a parser directive whose value is a long blank run before U+2028 or a carriage return", () => {
+    const continued = "FROM node\nCMD node `\n server.js\n";
+    // The blank run sits right after `=`, where the old `[ \t]*(.+)$` retried every split of it.
+    for (const terminator of ["\u2028", "\rx"]) {
+      const { value, ms } = timed(() => finalStageCommands(`# escape=${blanks}${terminator}\n${continued}`));
+      expect(ms).toBeLessThan(BOUND_MS);
+      // A value holding a line terminator is not a directive, as before: the escape stays a backslash.
+      expect(value.cmd?.args).toBe("node `");
+    }
+    const { value, ms } = timed(() => finalStageCommands(`# escape=\`${blanks}\n${continued}`));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.cmd?.args).toBe("node  server.js");
+  });
+
+  it("checkRuntimeVersions reads a Dockerfile ARG whose default is followed by a long blank run", () => {
+    const root = scratch();
+    writeFileSync(join(root, "Dockerfile"), `ARG NODE_VERSION=18${blanks}x\nFROM node:\${NODE_VERSION}\n`);
+    const { value, ms } = timed(() => checkRuntimeVersions(root, ["Dockerfile"]));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.map((finding) => finding.location)).toContain("Dockerfile (line 2: FROM node:${NODE_VERSION} (build-argument default: node:18))");
+    writeFileSync(join(root, "Dockerfile"), `ARG NODE_VERSION=18${blanks}\u2028y\nFROM node:\${NODE_VERSION}\n`);
+    const unresolved = timed(() => checkRuntimeVersions(root, ["Dockerfile"]));
+    expect(unresolved.ms).toBeLessThan(BOUND_MS);
+    // A line terminator inside the value never matched the ARG pattern, so the default stays unresolved.
+    expect(unresolved.value.map((finding) => finding.evidence).join("\n")).toContain("unresolved build argument");
+  });
+
+  it("the M8 vacuous-assertion detector reads a Python assert, comparison and assertEqual with a long blank run", () => {
+    const detect = (text: string) => timed(() => detectM8VacuousAssertionFindings([{ path: "tests/test_a.py", text }]));
+    const cases: [string, number][] = [
+      [`assert 1 == 1${blanks}, "why"\n`, 1],
+      [`assert True${blanks}\u2028y\n`, 0],
+      [`assert a${blanks}b\n`, 0],
+      [`self.assertEqual(${",".repeat(BLANKS)}x\n`, 0],
+      [`self.assertEqual(1,${blanks}1)${blanks}\n`, 1],
+    ];
+    for (const [text, expected] of cases) {
+      const { value, ms } = detect(text);
+      expect(ms).toBeLessThan(BOUND_MS);
+      expect(value).toHaveLength(expected);
+    }
+  });
+
+  it("diffCatalog reads a target class title with a long blank run and still drops a trailing issue reference", () => {
+    const { value, ms } = timed(() => diffCatalog("## 1. Other\n", `## 1. Title${blanks}x\n## 2. Other (#12)${blanks}\n## 3. Dots${blanks}x.  .\n`));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.missing).toEqual(["title x", "dots x"]);
+  });
+
+  it("readGitCheckoutIdentity reads an origin url line with a long blank run", () => {
+    const root = scratch();
+    mkdirSync(join(root, ".git"));
+    writeFileSync(join(root, ".git", "HEAD"), `${"a".repeat(40)}\n`);
+    writeFileSync(join(root, ".git", "config"), `[remote "origin"]\n\turl = a${blanks}b   \n`);
+    const { value, ms } = timed(() => readGitCheckoutIdentity(root));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.repo).toBe(`a${blanks}b`);
+  });
+
+  // Found while listing #2179's class: the same retry-from-every-start shape in three dependency readers.
+  it("curatedAdvisoryIds, devOnlyIdentities and the .npmrc legacy-peer-deps read handle a long run linearly", () => {
+    const hashes = "#".repeat(BLANKS);
+    const advisory = timed(() => curatedAdvisoryIds(`DEP-X${hashes}\r`));
+    expect(advisory.ms).toBeLessThan(BOUND_MS);
+    expect([...advisory.value]).toEqual([`X${hashes}\r`]);
+    expect([...curatedAdvisoryIds("DEP-X#rest")]).toEqual(["X"]);
+
+    const key = `/a@1.0.0${"(".repeat(BLANKS)}\\u2028`;
+    const peers = timed(() => devOnlyIdentities("pnpm-lock.yaml", `lockfileVersion: '6.0'\npackages:\n  ? "${key}"\n  : dev: true\n  "/b@2.0.0(react@18.0.0)":\n    dev: true\n`));
+    expect(peers.ms).toBeLessThan(BOUND_MS);
+    expect([...peers.value!].map((identity) => identity.slice(0, 12)).sort()).toEqual(["a@1.0.0(((((", "b@2.0.0"]);
+
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), `${JSON.stringify({ name: "x", dependencies: { a: "1.0.0" }, peerDependencies: { p: "1.0.0" } })}\n`);
+    writeFileSync(join(root, "package-lock.json"), `${JSON.stringify({ name: "x", lockfileVersion: 3, packages: { "": { name: "x", dependencies: { a: "1.0.0" }, peerDependencies: { p: "1.0.0" } }, "node_modules/a": { version: "1.0.0" } } })}\n`);
+    // Its parse is held by src/scan/lockfile-sync.test.ts (legacy-peer-deps); this holds its cost.
+    writeFileSync(join(root, ".npmrc"), `legacy-peer-deps = false${blanks}x\n`);
+    const npmrc = timed(() => lockfileSyncUnits(root, inventoryOsvInputs(root)));
+    expect(npmrc.ms).toBeLessThan(BOUND_MS);
+  });
+
+  it("productSourceInventory reads a shell variable assignment with a long blank run", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    mkdirSync(join(root, "scripts"));
+    writeFileSync(join(root, "scripts", "a.sh"), `A=a${blanks}x\n`);
+    const { ms } = timed(() => productSourceInventory(root));
     expect(ms).toBeLessThan(BOUND_MS);
   });
 });
@@ -84,6 +199,254 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
       expect(row!.title).toBe("4 entries that leave the scanned tree, loop or are not regular files not assessed");
       expect(row!.evidence).toContain("pipe.json (not a regular file (a FIFO, socket or device))");
       expect(row!.evidence).toContain("package-lock.json (symbolic link resolves outside the scanned tree)");
+    } finally {
+      context.dispose();
+    }
+  });
+
+  // GitLab #2174: the constructor-time readers (the dependency tree, the workspace manifests, the inventory, the
+  // framework probe) opened the target's lockfiles by raw path. A FIFO lockfile with no writer would block the open,
+  // so on the reverted code this test hangs rather than fails.
+  it("builds no dependency tree from a lockfile linked out of the root, does not block on a FIFO lockfile, and discloses both", () => {
+    const outside = scratch();
+    writeFileSync(join(outside, "package-lock.json"), `${JSON.stringify({ name: "x", lockfileVersion: 3, packages: { "": { name: "x", dependencies: { "left-pad": "1.3.0" } }, "node_modules/left-pad": { version: "1.3.0" } } })}\n`);
+    const linked = scratch();
+    writeFileSync(join(linked, "package.json"), "{\"name\":\"x\",\"dependencies\":{\"left-pad\":\"1.3.0\"}}\n");
+    symlinkSync(join(outside, "package-lock.json"), join(linked, "package-lock.json"));
+    const linkedContext = new MechanicalScanContext(linked);
+    try {
+      expect(linkedContext.dependencyTree?.versions.get("left-pad")).toBeUndefined();
+      expect(linkedContext.unassessedAliases.map((alias) => alias.path)).toEqual(["package-lock.json"]);
+    } finally {
+      linkedContext.dispose();
+    }
+    const piped = scratch();
+    writeFileSync(join(piped, "package.json"), "{\"name\":\"x\"}\n");
+    execFileSync("mkfifo", [join(piped, "package-lock.json")]);
+    execFileSync("mkfifo", [join(piped, "pnpm-lock.yaml")]);
+    const pipedContext = new MechanicalScanContext(piped);
+    try {
+      expect(pipedContext.dependencyTree).toBeUndefined();
+      const [row] = checkUnassessedAliases(pipedContext.unassessedAliases);
+      expect(row!.evidence).toContain("package-lock.json (not a regular file (a FIFO, socket or device))");
+      expect(row!.evidence).toContain("pnpm-lock.yaml (not a regular file (a FIFO, socket or device))");
+    } finally {
+      pipedContext.dispose();
+    }
+  });
+
+  // GitLab !335 335-S1-1: a refusal or read error reached the client's SBOM note, the inventory gap reasons the
+  // scorecard renders and the workspace declaration error with the operator's absolute paths in it. Three rounds of
+  // rewriting the finished message each lost a family of paths (src/client-path-text.test.ts holds every family as a
+  // row); these tests run the same families through the real entry points. The directory names are the ones round 3's
+  // tokenizer split a path at (335-R3-2, 335-S3-1).
+  const ODD = "Client Work, (old) John's ö";
+  const gapLines = (inventory: { unresolvedConfigurations: readonly { path: string; reason: string }[] }): string[] => inventory.unresolvedConfigurations.map((gap) => `${gap.path}: ${gap.reason}`);
+  const sbomNote = (dir: string): string => {
+    const { bom } = buildSbom(dir, { targetName: "t", timestamp: "t" }) as { bom: { metadata: { properties: { name: string; value: string }[] } } };
+    return bom.metadata.properties.find((property) => property.name === "harvey:note")?.value ?? "";
+  };
+  const INCOMPLETE = "TypeScript effective configuration is incomplete";
+  const OUTSIDE = "<outside the scanned target>";
+
+  it("names a file target-relative under a root with spaces, quotes, commas, parentheses and non-ASCII, in either spelling of the root", () => {
+    const base = scratch();
+    const target = join(base, ODD, "acme");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, "tsconfig.json"), JSON.stringify({ extends: "./missing-base.json" }));
+    const link = join(base, "rootlink");
+    symlinkSync(target, link);
+    for (const root of [target, realpathSync(target), link]) {
+      expect(gapLines(productSourceInventory(root)), root).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file 'missing-base.json'.`]);
+    }
+    // quality-scan and the mutation workspace print this error after the file's own name, so it names the file alone.
+    expect(readStaticConfigObject(join(target, "knip.json")).error).toBe("ENOENT: no such file or directory, open 'knip.json'");
+    expect(readStaticConfigObject(join(target, "config", "stryker.config.mjs")).error).toBe("ENOENT: no such file or directory, open 'stryker.config.mjs'");
+  });
+
+  it.skipIf(process.getuid?.() === 0)("rebuilds a permission refusal with the target-relative name in the gap reasons, the SBOM note and the workspace error", () => {
+    const target = join(scratch(), ODD, "acme");
+    mkdirSync(target, { recursive: true });
+    for (const [name, content] of [["package.json", "{\"name\":\"c\",\"dependencies\":{\"a\":\"1\"}}\n"], ["tsconfig.json", "{}\n"], ["package-lock.json", "{}\n"], ["pnpm-workspace.yaml", "packages: []\n"]] as const) {
+      writeFileSync(join(target, name), content);
+    }
+    const lock = (name: string): void => chmodSync(join(target, name), 0);
+    lock("tsconfig.json");
+    expect(gapLines(productSourceInventory(target))).toEqual([
+      "tsconfig.json: TypeScript configuration is not statically readable: EACCES: permission denied, open 'tsconfig.json'",
+      `tsconfig.json: ${INCOMPLETE}: Cannot read file 'tsconfig.json'.`,
+    ]);
+    lock("package-lock.json");
+    expect(sbomNote(target)).toContain("could not extract components from it (EACCES: permission denied, open 'package-lock.json'). ");
+    lock("package.json");
+    const note = sbomNote(target);
+    expect(note).toContain("package.json is not valid JSON (EACCES: permission denied, open 'package.json'), so NO dependency inventory");
+    lock("pnpm-workspace.yaml");
+    const observations = discoverWorkspaceInventory(target).observations;
+    expect(observations).toContainEqual(expect.objectContaining({ reason: "pnpm-workspace.yaml could not be parsed: EACCES: permission denied, open 'pnpm-workspace.yaml'" }));
+    for (const text of [note, JSON.stringify(observations)]) {
+      for (const operatorName of ["Client Work", "John's", "acme"]) expect(text).not.toContain(operatorName);
+    }
+  });
+
+  // 335-R3-1: round 3 wrote a member's reasons relative to the repository root, so `packages/web/missing-base.json`
+  // sat under a member-relative gap path and a file two folders above the member read as inside it. 335-R2-1: round 2
+  // wrote them relative to whichever inventory found them, so the merge kept each cause twice. GitLab #2223 criterion 3:
+  // a config between the scope and the repository root.
+  it("writes a workspace member's reasons for the member, once each, as the target and as a scope of the root", () => {
+    const repo = join(scratch(), ODD, "repo");
+    const web = join(repo, "packages", "web");
+    const api = join(repo, "packages", "api");
+    mkdirSync(web, { recursive: true });
+    mkdirSync(api, { recursive: true });
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "r", private: true, workspaces: ["packages/*"] }));
+    writeFileSync(join(repo, "packages", "tsconfig.json"), JSON.stringify({ extends: "../tsconfig.missing.json" }));
+    writeFileSync(join(web, "package.json"), "{\"name\":\"web\"}\n");
+    writeFileSync(join(web, "tsconfig.json"), JSON.stringify({ extends: "./missing-base.json" }));
+    writeFileSync(join(api, "package.json"), "{\"name\":\"api\"}\n");
+    writeFileSync(join(api, "tsconfig.json"), JSON.stringify({ extends: "../../tsconfig.base.json", references: [{ path: "../../../above-repo" }] }));
+    const rootInventory = productSourceInventory(repo);
+    expect(gapLines(rootInventory)).toEqual([
+      `../above-repo/tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/tsconfig.json'.`,
+      `packages/api/tsconfig.json: ${INCOMPLETE}: Cannot read file 'tsconfig.base.json'.; File '${OUTSIDE}/above-repo' not found.`,
+      `packages/tsconfig.json: ${INCOMPLETE}: Cannot read file 'tsconfig.missing.json'.`,
+      `packages/web/tsconfig.json: ${INCOMPLETE}: Cannot read file 'packages/web/missing-base.json'.`,
+    ]);
+    const webLines = [
+      `../tsconfig.json: ${INCOMPLETE}: Cannot read file '../../tsconfig.missing.json'.`,
+      `tsconfig.json: ${INCOMPLETE}: Cannot read file 'missing-base.json'.`,
+    ];
+    expect(gapLines(productSourceInventoryForTarget(web))).toEqual(webLines);
+    expect(gapLines(productSourceInventoryForScope(repo, web, rootInventory))).toEqual(webLines);
+    const apiLines = [
+      `../../../above-repo/tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/tsconfig.json'.`,
+      `../tsconfig.json: ${INCOMPLETE}: Cannot read file '../../tsconfig.missing.json'.`,
+      `tsconfig.json: ${INCOMPLETE}: Cannot read file '../../tsconfig.base.json'.; File '${OUTSIDE}/above-repo' not found.`,
+    ];
+    expect(gapLines(productSourceInventoryForTarget(api))).toEqual(apiLines);
+    expect(gapLines(productSourceInventoryForScope(repo, api, rootInventory))).toEqual(apiLines);
+  });
+
+  // GitLab #2223 criteria 1 and 2: a package handed over alone, whose tsconfig extends and references files above it.
+  // Nothing above a plain target is known to be the client's, so those files are named without a directory; a sibling
+  // sharing the target's leading characters is one of them (335-R2-2 printed it as `.-shared/...`).
+  it("names a file above a plain target without any directory", () => {
+    const base = scratch();
+    const alone = join(base, ODD, "handover", "packages", "web");
+    mkdirSync(alone, { recursive: true });
+    writeFileSync(join(alone, "package.json"), "{\"name\":\"web\"}\n");
+    writeFileSync(join(alone, "tsconfig.json"), JSON.stringify({ extends: "../../tsconfig.base.json", references: [{ path: "../shared" }] }));
+    const aloneLines = [
+      `../shared/tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/tsconfig.json'.`,
+      `tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/tsconfig.base.json'.; File '${OUTSIDE}/shared' not found.`,
+    ];
+    expect(gapLines(productSourceInventory(alone))).toEqual(aloneLines);
+    expect(gapLines(productSourceInventoryForTarget(alone))).toEqual(aloneLines);
+    const app = join(base, "sib", "app");
+    mkdirSync(app, { recursive: true });
+    mkdirSync(join(base, "sib", "app-shared"));
+    writeFileSync(join(app, "package.json"), "{}\n");
+    writeFileSync(join(app, "tsconfig.json"), JSON.stringify({ extends: "../app-shared/tsconfig.base.json" }));
+    expect(gapLines(productSourceInventory(app))).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/tsconfig.base.json'.`]);
+  });
+
+  // 335-R4-1: the last check matched the operator's directories as substrings, so a file in the client's own tree
+  // whose path passes through the same names lost its whole reason to "detail withheld", and two gaps on one
+  // configuration became one line. The folder below repeats the first two names of the scratch directory's own path.
+  const ancestorNamesInside = (target: string): string => join("src", ...target.split("/").filter(Boolean).slice(0, 2));
+
+  it("names a file in the target whose path repeats the names of the folders above the target", () => {
+    const target = join(scratch(), "acme");
+    const inside = ancestorNamesInside(target);
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, "tsconfig.json"), JSON.stringify({ extends: `./${inside}/base.json` }));
+    expect(gapLines(productSourceInventory(target))).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file '${inside}/base.json'.`]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("keeps two gaps on one such configuration as two lines", () => {
+    const target = join(scratch(), "acme");
+    const config = join(ancestorNamesInside(target), "tsconfig.json");
+    mkdirSync(join(target, ancestorNamesInside(target)), { recursive: true });
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, config), "{}\n");
+    chmodSync(join(target, config), 0);
+    expect(gapLines(productSourceInventory(target))).toEqual([
+      `${config}: TypeScript configuration is not statically readable: EACCES: permission denied, open '${config}'`,
+      `${config}: ${INCOMPLETE}: Cannot read file '${config}'.`,
+    ]);
+  });
+
+  // Round 3's tokenizer rewrote the client's own content as if it were an operator path (`packages:
+  // <outside the scanned target>/x`). A parser sees only the file's text, so its message is left as written; a
+  // TypeScript argument that is not itself a path is withheld whole rather than edited.
+  it("leaves a parser's echo of the client's file alone and withholds a compiler message it has no structure for", () => {
+    const target = scratch();
+    writeFileSync(join(target, "package.json"), "{\"a\": /api/users }");
+    expect(sbomNote(target)).toContain("package.json is not valid JSON (Unexpected token '/', \"{\"a\": /api/users }\" is not valid JSON)");
+    writeFileSync(join(target, "package.json"), "{\"name\":\"l\",\"dependencies\":{\"a\":\"1\"}}\n");
+    writeFileSync(join(target, "package-lock.json"), "{\"packages\": /srv/app }");
+    expect(sbomNote(target)).toContain("\"ackages\": /srv/app }");
+    writeFileSync(join(target, "pnpm-workspace.yaml"), "packages: /x: [");
+    expect(JSON.stringify(discoverWorkspaceInventory(target).observations)).toContain("packages: /x: [");
+    const config = scratch();
+    writeFileSync(join(config, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(config, "tsconfig.json"), JSON.stringify({ include: ["src /Users/elsewhere/**"] }));
+    const lines = gapLines(productSourceInventory(config));
+    expect(lines).toEqual([expect.stringMatching(/^tsconfig\.json: TypeScript effective configuration is incomplete: TS\d+: detail withheld, because /)]);
+    expect(lines.join("\n")).not.toContain("elsewhere");
+  });
+
+  it("names no operator path in the SBOM note or the inventory gap reasons for a refused or unreadable input", () => {
+    const rootSpellings = (dir: string): string[] => [dir, realpathSync(dir)];
+    const note = sbomNote;
+    const outside = scratch();
+    writeFileSync(join(outside, "package-lock.json"), `${JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "x" }, "node_modules/left-pad": { version: "1.3.0" } } })}\n`);
+    const linked = scratch();
+    writeFileSync(join(linked, "package.json"), "{\"name\":\"a\",\"dependencies\":{\"left-pad\":\"^1.0.0\"}}\n");
+    symlinkSync(join(outside, "package-lock.json"), join(linked, "package-lock.json"));
+    const piped = scratch();
+    execFileSync("mkfifo", [join(piped, "package.json")]);
+    const pipedConfig = scratch();
+    writeFileSync(join(pipedConfig, "package.json"), "{\"name\":\"c\"}\n");
+    execFileSync("mkfifo", [join(pipedConfig, "tsconfig.json")]);
+    const texts: [string, string, string][] = [
+      ["linked lockfile, SBOM note", linked, note(linked)],
+      ["FIFO package.json, SBOM note", piped, note(piped)],
+      ["FIFO tsconfig.json, gap reasons", pipedConfig, productSourceInventory(pipedConfig).unresolvedConfigurations.map((gap) => gap.reason).join("\n")],
+    ];
+    if (process.getuid?.() !== 0) {
+      const locked = scratch();
+      writeFileSync(join(locked, "package.json"), "{\"name\":\"d\"}\n");
+      writeFileSync(join(locked, "tsconfig.json"), "{}\n");
+      chmodSync(join(locked, "package.json"), 0);
+      chmodSync(join(locked, "tsconfig.json"), 0);
+      texts.push(["mode-000 package.json, SBOM note", locked, note(locked)]);
+      texts.push(["mode-000 tsconfig.json, gap reasons", locked, productSourceInventory(locked).unresolvedConfigurations.map((gap) => gap.reason).join("\n")]);
+      const lockedWorkspace = scratch();
+      writeFileSync(join(lockedWorkspace, "package.json"), "{\"name\":\"w\"}\n");
+      writeFileSync(join(lockedWorkspace, "pnpm-workspace.yaml"), "packages: []\n");
+      chmodSync(join(lockedWorkspace, "pnpm-workspace.yaml"), 0);
+      texts.push(["mode-000 pnpm-workspace.yaml, workspace declaration error", lockedWorkspace, JSON.stringify(discoverWorkspaceInventory(lockedWorkspace).observations)]);
+    }
+    for (const [label, dir, text] of texts) {
+      expect(text, label).toContain("not");
+      for (const spelling of rootSpellings(dir)) expect(text, label).not.toContain(spelling);
+    }
+  });
+
+  it("does not read an admitted file swapped for a link out of the root after construction (GitLab #2174)", () => {
+    const outside = scratch();
+    writeFileSync(join(outside, "secret.json"), "{\"secret\":true}\n");
+    const root = scratch();
+    writeFileSync(join(root, "ok.json"), "{}\n");
+    const context = new MechanicalScanContext(root);
+    try {
+      expect(context.readAdmittedText("ok.json")).toBe("{}\n");
+      rmSync(join(root, "ok.json"));
+      symlinkSync(join(outside, "secret.json"), join(root, "ok.json"));
+      expect(context.readAdmittedText("ok.json")).toBeUndefined();
     } finally {
       context.dispose();
     }

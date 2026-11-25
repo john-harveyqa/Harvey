@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants as fsConstants, lstatSync, realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
@@ -27,7 +27,7 @@ import {
   STYLESHEET_FILE,
   type SourceInventoryScope,
 } from "../detectors/load-sources.js";
-import { readRecursiveSafe, statSafe } from "../fs-walk.js";
+import { isPermissionError, readFileInside, readRecursiveSafe, RefusedTargetFileError, statSafe } from "../fs-walk.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
@@ -35,6 +35,7 @@ import { productSourceInventory } from "../source-inventory.js";
 import { detectOrm, detectTargetFramework, type TargetFramework, type TargetOrm } from "./framework-detect.js";
 import type { UnassessedAlias } from "./scan-scope.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
+import { jsonNestingReason } from "../json-nesting.js";
 import { unwalkableReason, type UnwalkableSource } from "./walk-depth.js";
 
 const WALK_SOURCE = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
@@ -116,15 +117,51 @@ function readonlyMap<K, V>(entries: Iterable<readonly [K, V]>): ReadonlyMap<K, V
   }));
 }
 
+interface FreezeFrame {
+  kind: "array" | "map" | "object";
+  keys: string[];
+  items: unknown[];
+  results: unknown[];
+}
+
+function freezeFrame(value: object): FreezeFrame {
+  if (Array.isArray(value)) return { kind: "array", keys: [], items: [...value], results: [] };
+  // A map's keys are frozen too: its entries are walked as key, value, key, value.
+  if (value instanceof Map) return { kind: "map", keys: [], items: [...value].flat(), results: [] };
+  const entries = Object.entries(value);
+  return { kind: "object", keys: entries.map(([key]) => key), items: entries.map(([, entry]) => entry), results: [] };
+}
+
+function frozen(frame: FreezeFrame): unknown {
+  if (frame.kind === "array") return Object.freeze(frame.results);
+  if (frame.kind === "map") {
+    const pairs: (readonly [unknown, unknown])[] = [];
+    for (let index = 0; index < frame.results.length; index += 2) pairs.push([frame.results[index], frame.results[index + 1]]);
+    return readonlyMap(pairs);
+  }
+  return Object.freeze(Object.fromEntries(frame.keys.map((key, index) => [key, frame.results[index]])));
+}
+
+/**
+ * A deep-frozen copy of `value`. Iterative: a recursive copy overflowed the call stack on a package.json nested
+ * 3000 levels deep and took the whole context down (GitLab #2205).
+ */
 function immutable<T>(value: T): T {
-  if (Array.isArray(value)) return Object.freeze(value.map((entry) => immutable(entry))) as T;
-  if (value instanceof Map) {
-    return readonlyMap([...value].map(([key, entry]) => [immutable(key), immutable(entry)] as const)) as T;
+  if (!value || typeof value !== "object") return value;
+  const stack: FreezeFrame[] = [freezeFrame(value)];
+  for (;;) {
+    const frame = stack.at(-1)!;
+    if (frame.results.length === frame.items.length) {
+      stack.pop();
+      const built = frozen(frame);
+      if (stack.length === 0) return built as T;
+      stack.at(-1)!.results.push(built);
+      continue;
+    }
+    const next = frame.items[frame.results.length];
+    if (next && typeof next === "object") stack.push(freezeFrame(next));
+    else frame.results.push(next);
   }
-  if (value && typeof value === "object") {
-    return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, immutable(entry)]))) as T;
-  }
-  return value;
 }
 
 function hasExcludedSegment(path: string): boolean {
@@ -157,7 +194,7 @@ function migrationOrder(path: string): number {
 export type AdmittedFiles = Pick<MechanicalScanContext, "paths" | "readAdmittedText" | "admittedFileSize">;
 
 /** An entry the scan did not follow or open; `special-file` marks a FIFO or device, which M1-ALIAS-00 must not call a link (GitLab #2129). */
-export type ContextAlias = UnassessedAlias & { readonly kind?: "special-file" };
+export type ContextAlias = UnassessedAlias;
 
 /**
  * Entries a detector must never open on the target as given (GitLab #2129): a FIFO or device (an open
@@ -245,41 +282,84 @@ export class MechanicalScanContext {
 
   constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[] } = {}) {
     const started = performance.now();
-    const present = readRecursiveSafe(root);
+    // GitLab #2152: on a directory the scan scope did not copy first, a file or directory the process may not read
+    // is skipped and named in M1-UNREAD-00 instead of ending the construction with EACCES.
+    const unreadable: string[] = [];
+    const present = readRecursiveSafe(root, (path) => unreadable.push(path));
+    const statOf = (path: string) => {
+      try {
+        return statSafe(join(root, path));
+      } catch (error) {
+        if (!isPermissionError(error)) throw error;
+        unreadable.push(path);
+        return undefined;
+      }
+    };
     // Admission enforces the same identity contract phase evidence validates (GitLab #1373). A
     // refused path is declined here, never read by a detector, and disclosed by path-identity-coverage.
     const refused = refusedUnreadable(root, present);
     const refusedPrefixes = refused.map((entry) => `${entry.path}/`);
     const paths = present.filter((path) => !targetPathIdentityProblem(path) && !refused.some((entry) => entry.path === path) && !refusedPrefixes.some((prefix) => path.startsWith(prefix)));
-    this.paths = Object.freeze([...paths]);
-    this.#admittedPaths = new Set(paths);
-    this.unadmittedPaths = Object.freeze(present.filter((path) => targetPathIdentityProblem(path) && statSafe(join(root, path))?.isFile()));
-    this.unassessedAliases = Object.freeze([...(options.unassessedAliases ?? []), ...refused].map((alias) => Object.freeze({ ...alias })));
-    this.unreadablePaths = Object.freeze([...(options.unreadablePaths ?? [])]);
+    this.unadmittedPaths = Object.freeze(present.filter((path) => targetPathIdentityProblem(path) && statOf(path)?.isFile()));
+    // GitLab #2174: every read the constructor makes opens the admitted path through readFileInside, which refuses a
+    // link out of the root and anything not a regular file at the moment of opening, so an entry swapped after the
+    // admission check above is refused and disclosed too rather than read.
+    const read = (path: string): string | undefined => {
+      try {
+        return readFileInside(root, join(root, path));
+      } catch (error) {
+        if (error instanceof RefusedTargetFileError) refused.push({ path, reason: "changed after admission into an entry that is not a regular file inside the scanned tree", kind: "special-file" });
+        else if (isPermissionError(error)) unreadable.push(path);
+        else throw error;
+        return undefined;
+      }
+    };
     const inventory: SourceInput[] = [];
     const identityInputs: SourceInput[] = [];
     const unreadClassBearing: string[] = [];
     for (const path of paths) {
-      const stat = statSafe(join(root, path));
+      const stat = statOf(path);
       if (!stat?.isFile()) continue;
       const name = basename(path);
-      if (CONTEXT_IDENTITY_FILE.test(path)) identityInputs.push(frozenSource(path, readFileSync(join(root, path), "utf8")));
-      if (!WALK_SOURCE.test(name) && !SOURCE_FILE.test(name) && !IDENTIFIED_SOURCE_FILE.test(name) && !CONFIG_FILE.test(name) && !SQL_FILE.test(name) && !PRISMA_SCHEMA.test(path)
-        && !STYLESHEET_FILE.test(name) && !MARKUP_FILE.test(name)) {
-        if (unreadClassBearingCandidate(name) && !inBuildTree(path) && stat.size <= UNREAD_CLASS_SCAN_MAX_BYTES
-          && carriesClassAttribute(readFileSync(join(root, path), "utf8"))) unreadClassBearing.push(path);
+      const sourceFile = WALK_SOURCE.test(name) || SOURCE_FILE.test(name) || IDENTIFIED_SOURCE_FILE.test(name) || CONFIG_FILE.test(name) || SQL_FILE.test(name) || PRISMA_SCHEMA.test(path)
+        || STYLESHEET_FILE.test(name) || MARKUP_FILE.test(name);
+      const classProbe = !sourceFile && unreadClassBearingCandidate(name) && !inBuildTree(path) && stat.size <= UNREAD_CLASS_SCAN_MAX_BYTES;
+      if (!sourceFile && !classProbe && !CONTEXT_IDENTITY_FILE.test(path)) {
+        // GitLab !335 335-R1-2: a file the constructor does not pre-read (workflow or Kubernetes YAML) is still read
+        // later through readAdmittedText, which answers undefined for one the process may not read, and a producer
+        // took that for absent. Checking readability here names it in M1-UNREAD-00 and keeps it out of `paths`.
+        try {
+          accessSync(join(root, path), fsConstants.R_OK);
+        } catch (error) {
+          if (!isPermissionError(error)) throw error;
+          unreadable.push(path);
+        }
         continue;
       }
-      inventory.push(frozenSource(path, readFileSync(join(root, path), "utf8")));
+      const text = read(path);
+      if (text === undefined) continue;
+      if (CONTEXT_IDENTITY_FILE.test(path)) identityInputs.push(frozenSource(path, text));
+      if (sourceFile) inventory.push(frozenSource(path, text));
+      else if (classProbe && carriesClassAttribute(text)) unreadClassBearing.push(path);
     }
+    this.unassessedAliases = Object.freeze([...(options.unassessedAliases ?? []), ...refused].map((alias) => Object.freeze({ ...alias })));
+    this.unreadablePaths = Object.freeze([...new Set([...(options.unreadablePaths ?? []), ...unreadable])].sort());
+    // A path the process could not read, one beneath a directory it could not list, or one refused when it was opened
+    // is not admitted: no detector may read it, and M1-UNREAD-00 or M1-ALIAS-00 names it instead.
+    const admitted = paths.filter((path) => !refused.some((entry) => entry.path === path)
+      && !unreadable.some((entry) => entry === path || (entry.endsWith("/") && path.startsWith(entry))));
+    this.paths = Object.freeze([...admitted]);
+    this.#admittedPaths = new Set(admitted);
     Object.freeze(inventory);
     // GitLab #2020: a file whose tree the parser or a detector's recursive walk would overflow on is
     // taken out of every source view here, so no detector, the import graph or fix-verify parses it,
     // and none counts it as examined. Every JS/TS inventory file is screened, build output and committed
     // node_modules/ or .git/ files included: serviceRoleSources reads those (GitLab !324 324-R1-1).
+    // GitLab #2205: a JSON configuration (package.json, tsconfig.json) nested past what TypeScript's configuration
+    // parser survives is screened the same way and named in the same row.
     const unwalkable = inventory.flatMap((file): UnwalkableSource[] => {
-      if (!SOURCE_FILE.test(basename(file.path))) return [];
-      const reason = unwalkableReason(file);
+      const name = basename(file.path);
+      const reason = SOURCE_FILE.test(name) ? unwalkableReason(file) : CONFIG_FILE.test(name) ? jsonNestingReason(file.text) : undefined;
       return reason === undefined ? [] : [Object.freeze({ path: file.path, text: file.text, reason })];
     });
     this.unwalkableSources = Object.freeze(unwalkable);
@@ -300,7 +380,7 @@ export class MechanicalScanContext {
     this.styleSheetFiles = Object.freeze(inventory.filter((file) => STYLESHEET_FILE.test(basename(file.path)) && !inBuildTree(file.path)));
     this.markupFiles = Object.freeze(inventory.filter((file) => MARKUP_FILE.test(basename(file.path)) && !inBuildTree(file.path)));
     this.unreadClassBearingFiles = Object.freeze(unreadClassBearing);
-    const rootManifest = inventory.find((file) => file.path === "package.json");
+    const rootManifest = walkable.find((file) => file.path === "package.json");
     this.sourceAndRootManifest = Object.freeze(rootManifest ? [...this.sourceFiles, rootManifest] : [...this.sourceFiles]);
     this.serviceRoleSources = Object.freeze(walkable.filter((file) => WALK_SOURCE.test(basename(file.path)) || /^(tsconfig|jsconfig)\.json$/.test(basename(file.path))));
     this.workspace = immutable(collectWorkspaceManifests(root));
@@ -309,7 +389,7 @@ export class MechanicalScanContext {
     // GitLab #2115: the target's own inventory, never one climbed to from its ancestors. A scan copy
     // has no .git, and productSourceInventoryForTarget would read package.json in every directory
     // above it up to the filesystem root, which is not the target.
-    this.#sourceScope = Object.freeze({ root, inventory: productSourceInventory(root) });
+    this.#sourceScope = Object.freeze({ root, inventory: productSourceInventory(root), disclosedUnreadable: new Set(this.unreadablePaths) });
     this.framework = detectTargetFramework(root, this.#sourceScope);
     this.pathAliases = immutable(collectPathAliases([...this.loadedSources]));
     const orderedMigrations = inventory
@@ -518,7 +598,9 @@ export class MechanicalScanContext {
     this.#assertLive();
     if (!this.#admittedPaths.has(path)) return undefined;
     try {
-      return readFileSync(join(this.#root, path), "utf8");
+      // GitLab #2174: admission was checked at construction; readFileInside checks again where it opens, so a file
+      // swapped since for a link out of the root, or for a FIFO, is not read.
+      return readFileInside(this.#root, join(this.#root, path));
     } catch {
       return undefined;
     }

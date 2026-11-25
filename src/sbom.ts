@@ -34,6 +34,8 @@ import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
+import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
+import { readFileInside, RefusedTargetFileError } from "./fs-walk.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
@@ -723,7 +725,7 @@ function unselectedRangeSources(dir: string, selected?: string): DependencyRange
     if (file === selected || !existsSync(join(dir, file))) continue;
     const format: DependencyRangeFormat = file === "npm-shrinkwrap.json" ? "npm-shrinkwrap" : file === "package-lock.json" ? "package-lock" : file === "pnpm-lock.yaml" ? "pnpm" : "yarn";
     try {
-      const ranges = parse(readFileSync(join(dir, file), "utf8")).ranges;
+      const ranges = parse(readFileInside(dir, join(dir, file))).ranges;
       scopes.push({ ...ranges, source: file, format, status: "present-but-unread", edges: [],
         examined: ranges.examined, unread: ranges.unread + ranges.edges.length, unsupported: 1,
         detail: `${file} version ${ranges.sourceVersion} is present but not selected as the dependency source${selected ? ` (${selected} has precedence)` : " (this filename is not supported)"}; ${ranges.edges.length + ranges.unread} observed declaration value(s) remain unread by these checks. ${ranges.excluded.peer} peer range(s) are intentionally excluded compatibility constraints.` });
@@ -742,12 +744,21 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
   const path = join(dir, "package.json");
   if (!existsSync(path)) return { components: [] };
   let pkg: Record<string, unknown>;
+  // The SBOM note is client text. The read and the parse fail apart: a read error names the operator's absolute path
+  // and is rebuilt from its fields, while the parser saw only the file's text (GitLab !335 335-S1-1).
+  let text: string;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    text = readFileInside(dir, path);
+  } catch (err) {
+    if (err instanceof RefusedTargetFileError) return { components: [], unreadable: `package.json was ${err.message} (GitLab #2174)` };
+    return { components: [], unreadable: `package.json is not valid JSON (${renderClientText(errorCause(err), reportFrame(dir))})` };
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
     if (!isRecord(parsed)) return { components: [], unreadable: "package.json is valid JSON but not an object" };
     pkg = parsed;
   } catch (err) {
-    return { components: [], unreadable: `package.json is not valid JSON (${(err as Error).message})` };
+    return { components: [], unreadable: `package.json is not valid JSON (${renderClientText([(err as Error).message], reportFrame(dir))})` };
   }
   // A section that is not an object of string ranges contributes nothing rather than a non-string "version".
   const declared = (section: unknown): [string, string][] =>
@@ -774,10 +785,18 @@ export function collectDependencies(dir: string): DependencySource {
     let parseError: string | undefined;
     let ranges = unreadRangeSource(file, file === "package-lock.json" ? "package-lock" : file === "pnpm-lock.yaml" ? "pnpm" : "yarn",
       `${file} is present but could not be parsed; its declaration ranges are not assessed.`);
+    let text: string | undefined;
     try {
-      ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges } = parse(readFileSync(path, "utf8")));
+      text = readFileInside(dir, path);
     } catch (err) {
-      parseError = (err as Error).message;
+      parseError = renderClientText(errorCause(err), reportFrame(dir));
+    }
+    if (text !== undefined) {
+      try {
+        ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges } = parse(text));
+      } catch (err) {
+        parseError = renderClientText([(err as Error).message], reportFrame(dir));
+      }
     }
     const rangeScopes = [ranges, ...unselectedRangeSources(dir, file)];
     if (components.length > 0 || installations.length > 0) {
@@ -923,7 +942,7 @@ export function licenseScope(dir: string): LicenseScope {
   for (const manifest of workspace.manifests) {
     if (!manifest.name) continue;
     try {
-      const raw = JSON.parse(readFileSync(join(dir, manifest.label), "utf8")) as { private?: unknown; license?: unknown; scripts?: unknown };
+      const raw = JSON.parse(readFileInside(dir, join(dir, manifest.label))) as { private?: unknown; license?: unknown; scripts?: unknown };
       const scripts = isRecord(raw.scripts) ? raw.scripts : undefined;
       const local: LocalPackage = { name: manifest.name, dir: posix.dirname(manifest.label), metadata: {
         manifest: manifest.label,

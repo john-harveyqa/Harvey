@@ -58,6 +58,8 @@ function main(): void {
   const tracked = trackedFiles(sourceRoot);
   const inventory = productSourceInventoryForTarget(sourceRoot);
   if (inventory.unresolvedConfigurations.some((gap) => gap.kind === "source-alias")) throw new SourceCopyError("source-alias-incomplete");
+  // GitLab #2152: a receipt binds a complete population, so a directory the audit may not list refuses it.
+  if (inventory.unresolvedConfigurations.some((gap) => gap.kind === "unreadable")) throw new SourceCopyError("source-unreadable");
   const selection = observeFilteredSourceSelection(sourceRoot, (path) => !inventory.excludedDirectoryFor(path)
     && (tracked !== undefined || (!/worktrees?$/i.test(basename(path)) && !/\.log$/.test(path))), tracked, limits);
   if (JSON.stringify(tracked) !== JSON.stringify(trackedFiles(sourceRoot))) throw new SourceCopyError("Git membership changed during observation");
@@ -72,6 +74,7 @@ try { main(); }
 catch (error) {
   const message = error instanceof Error ? error.message : "";
   const reason = /source-alias-incomplete/.test(message) ? "source-alias-incomplete"
+    : /source-unreadable|EACCES|EPERM/.test(message) ? "source-unreadable"
     : /cyclic/.test(message) ? "source-alias-cycle"
       : /untracked|excluded.*not admitted/.test(message) ? "alias-target-not-admitted"
         : /special-file/.test(message) ? "source-special-file"

@@ -30,7 +30,7 @@ import { compilerCheck } from "./syntax-checkers.js";
 import { delimiterProblem, maskLiterals } from "../scan/brace-scan.js";
 import { harveyRuleIds, partitionGuardTokenSuppressed, runRegistrySnapshotOnFile, runSemgrepOnFile } from "../scan/semgrep.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
-import { isStackOverflow } from "../detectors/walk-depth-screen.js";
+import { isStackOverflow } from "../json-nesting.js";
 import type { MechanicalDetectorDefinition } from "../scan/mechanical-detector-registry.js";
 import { fileOfLocation } from "./produce-plan.js";
 import { globMatch, PRODUCER_DISCLOSURE_TAXONOMIES, PRODUCER_UNEXAMINED, rerunOwner } from "./rerun-engines.js";
