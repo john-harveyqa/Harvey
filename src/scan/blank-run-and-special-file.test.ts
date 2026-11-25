@@ -7,7 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
+import { diffCatalog } from "../brief-freshness.js";
+import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
+import { readGitCheckoutIdentity } from "../git-checkout-identity.js";
+import { productSourceInventory } from "../source-inventory.js";
+import { curatedAdvisoryIds, inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
+import { devOnlyIdentities } from "./dep-review-queue.js";
 import { finalStageCommands } from "./dockerfile-stages.js";
+import { checkRuntimeVersions } from "./runtime-version.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { checkUnassessedAliases } from "./path-identity-coverage.js";
 import { parseDataflowText } from "./semgrep-evidence.js";
@@ -42,8 +49,114 @@ describe("trailing-blank trims are linear (GitLab #2129)", () => {
   });
 
   it("parseDataflowText reads a path line with a long blank run linearly and trims its end", () => {
-    const text = `    src/a.ts${" ".repeat(BLANKS)}x\n    src/b.ts   \n`;
-    const { ms } = timed(() => parseDataflowText(text));
+    const trace = "    ❯❱ r\n          m\n\n            4┆ sink(x);\n\n          Taint comes from:\n\n            2┆ const x = s;\n\n                This is how taint reaches the sink:\n\n            4┆ sink(x);\n";
+    const text = `    src/a.ts${" ".repeat(BLANKS)}x\n    src/b.ts   \n${trace}`;
+    const { value, ms } = timed(() => parseDataflowText(text));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect([...value.keys()]).toEqual(["src/b.ts\0r\x004"]);
+  });
+});
+
+// GitLab #2179: the remainder of #2129's class. Each input reaches its regex through the caller a scan uses.
+describe("line regexes over client text are linear (GitLab #2179)", () => {
+  const blanks = " ".repeat(BLANKS);
+  const cleanups: string[] = [];
+  afterEach(() => {
+    while (cleanups.length) rmSync(cleanups.pop()!, { recursive: true, force: true });
+  });
+  const scratch = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-2179-"));
+    cleanups.push(dir);
+    return dir;
+  };
+
+  it("finalStageCommands reads a parser directive whose value is a long blank run before U+2028 or a carriage return", () => {
+    const continued = "FROM node\nCMD node `\n server.js\n";
+    // The blank run sits right after `=`, where the old `[ \t]*(.+)$` retried every split of it.
+    for (const terminator of ["\u2028", "\rx"]) {
+      const { value, ms } = timed(() => finalStageCommands(`# escape=${blanks}${terminator}\n${continued}`));
+      expect(ms).toBeLessThan(BOUND_MS);
+      // A value holding a line terminator is not a directive, as before: the escape stays a backslash.
+      expect(value.cmd?.args).toBe("node `");
+    }
+    const { value, ms } = timed(() => finalStageCommands(`# escape=\`${blanks}\n${continued}`));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.cmd?.args).toBe("node  server.js");
+  });
+
+  it("checkRuntimeVersions reads a Dockerfile ARG whose default is followed by a long blank run", () => {
+    const root = scratch();
+    writeFileSync(join(root, "Dockerfile"), `ARG NODE_VERSION=18${blanks}x\nFROM node:\${NODE_VERSION}\n`);
+    const { value, ms } = timed(() => checkRuntimeVersions(root, ["Dockerfile"]));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.map((finding) => finding.location)).toContain("Dockerfile (line 2: FROM node:${NODE_VERSION} (build-argument default: node:18))");
+    writeFileSync(join(root, "Dockerfile"), `ARG NODE_VERSION=18${blanks}\u2028y\nFROM node:\${NODE_VERSION}\n`);
+    const unresolved = timed(() => checkRuntimeVersions(root, ["Dockerfile"]));
+    expect(unresolved.ms).toBeLessThan(BOUND_MS);
+    // A line terminator inside the value never matched the ARG pattern, so the default stays unresolved.
+    expect(unresolved.value.map((finding) => finding.evidence).join("\n")).toContain("unresolved build argument");
+  });
+
+  it("the M8 vacuous-assertion detector reads a Python assert, comparison and assertEqual with a long blank run", () => {
+    const detect = (text: string) => timed(() => detectM8VacuousAssertionFindings([{ path: "tests/test_a.py", text }]));
+    const cases: [string, number][] = [
+      [`assert 1 == 1${blanks}, "why"\n`, 1],
+      [`assert True${blanks}\u2028y\n`, 0],
+      [`assert a${blanks}b\n`, 0],
+      [`self.assertEqual(${",".repeat(BLANKS)}x\n`, 0],
+      [`self.assertEqual(1,${blanks}1)${blanks}\n`, 1],
+    ];
+    for (const [text, expected] of cases) {
+      const { value, ms } = detect(text);
+      expect(ms).toBeLessThan(BOUND_MS);
+      expect(value).toHaveLength(expected);
+    }
+  });
+
+  it("diffCatalog reads a target class title with a long blank run and still drops a trailing issue reference", () => {
+    const { value, ms } = timed(() => diffCatalog("## 1. Other\n", `## 1. Title${blanks}x\n## 2. Other (#12)${blanks}\n## 3. Dots${blanks}x.  .\n`));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.missing).toEqual(["title x", "dots x"]);
+  });
+
+  it("readGitCheckoutIdentity reads an origin url line with a long blank run", () => {
+    const root = scratch();
+    mkdirSync(join(root, ".git"));
+    writeFileSync(join(root, ".git", "HEAD"), `${"a".repeat(40)}\n`);
+    writeFileSync(join(root, ".git", "config"), `[remote "origin"]\n\turl = a${blanks}b   \n`);
+    const { value, ms } = timed(() => readGitCheckoutIdentity(root));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.repo).toBe(`a${blanks}b`);
+  });
+
+  // Found while listing #2179's class: the same retry-from-every-start shape in three dependency readers.
+  it("curatedAdvisoryIds, devOnlyIdentities and the .npmrc legacy-peer-deps read handle a long run linearly", () => {
+    const hashes = "#".repeat(BLANKS);
+    const advisory = timed(() => curatedAdvisoryIds(`DEP-X${hashes}\r`));
+    expect(advisory.ms).toBeLessThan(BOUND_MS);
+    expect([...advisory.value]).toEqual([`X${hashes}\r`]);
+    expect([...curatedAdvisoryIds("DEP-X#rest")]).toEqual(["X"]);
+
+    const key = `/a@1.0.0${"(".repeat(BLANKS)}\\u2028`;
+    const peers = timed(() => devOnlyIdentities("pnpm-lock.yaml", `lockfileVersion: '6.0'\npackages:\n  ? "${key}"\n  : dev: true\n  "/b@2.0.0(react@18.0.0)":\n    dev: true\n`));
+    expect(peers.ms).toBeLessThan(BOUND_MS);
+    expect([...peers.value!].map((identity) => identity.slice(0, 12)).sort()).toEqual(["a@1.0.0(((((", "b@2.0.0"]);
+
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), `${JSON.stringify({ name: "x", dependencies: { a: "1.0.0" }, peerDependencies: { p: "1.0.0" } })}\n`);
+    writeFileSync(join(root, "package-lock.json"), `${JSON.stringify({ name: "x", lockfileVersion: 3, packages: { "": { name: "x", dependencies: { a: "1.0.0" }, peerDependencies: { p: "1.0.0" } }, "node_modules/a": { version: "1.0.0" } } })}\n`);
+    // Its parse is held by src/scan/lockfile-sync.test.ts (legacy-peer-deps); this holds its cost.
+    writeFileSync(join(root, ".npmrc"), `legacy-peer-deps = false${blanks}x\n`);
+    const npmrc = timed(() => lockfileSyncUnits(root, inventoryOsvInputs(root)));
+    expect(npmrc.ms).toBeLessThan(BOUND_MS);
+  });
+
+  it("productSourceInventory reads a shell variable assignment with a long blank run", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    mkdirSync(join(root, "scripts"));
+    writeFileSync(join(root, "scripts", "a.sh"), `A=a${blanks}x\n`);
+    const { ms } = timed(() => productSourceInventory(root));
     expect(ms).toBeLessThan(BOUND_MS);
   });
 });
@@ -84,6 +197,53 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
       expect(row!.title).toBe("4 entries that leave the scanned tree, loop or are not regular files not assessed");
       expect(row!.evidence).toContain("pipe.json (not a regular file (a FIFO, socket or device))");
       expect(row!.evidence).toContain("package-lock.json (symbolic link resolves outside the scanned tree)");
+    } finally {
+      context.dispose();
+    }
+  });
+
+  // GitLab #2174: the constructor-time readers (the dependency tree, the workspace manifests, the inventory, the
+  // framework probe) opened the target's lockfiles by raw path. A FIFO lockfile with no writer would block the open,
+  // so on the reverted code this test hangs rather than fails.
+  it("builds no dependency tree from a lockfile linked out of the root, does not block on a FIFO lockfile, and discloses both", () => {
+    const outside = scratch();
+    writeFileSync(join(outside, "package-lock.json"), `${JSON.stringify({ name: "x", lockfileVersion: 3, packages: { "": { name: "x", dependencies: { "left-pad": "1.3.0" } }, "node_modules/left-pad": { version: "1.3.0" } } })}\n`);
+    const linked = scratch();
+    writeFileSync(join(linked, "package.json"), "{\"name\":\"x\",\"dependencies\":{\"left-pad\":\"1.3.0\"}}\n");
+    symlinkSync(join(outside, "package-lock.json"), join(linked, "package-lock.json"));
+    const linkedContext = new MechanicalScanContext(linked);
+    try {
+      expect(linkedContext.dependencyTree?.versions.get("left-pad")).toBeUndefined();
+      expect(linkedContext.unassessedAliases.map((alias) => alias.path)).toEqual(["package-lock.json"]);
+    } finally {
+      linkedContext.dispose();
+    }
+    const piped = scratch();
+    writeFileSync(join(piped, "package.json"), "{\"name\":\"x\"}\n");
+    execFileSync("mkfifo", [join(piped, "package-lock.json")]);
+    execFileSync("mkfifo", [join(piped, "pnpm-lock.yaml")]);
+    const pipedContext = new MechanicalScanContext(piped);
+    try {
+      expect(pipedContext.dependencyTree).toBeUndefined();
+      const [row] = checkUnassessedAliases(pipedContext.unassessedAliases);
+      expect(row!.evidence).toContain("package-lock.json (not a regular file (a FIFO, socket or device))");
+      expect(row!.evidence).toContain("pnpm-lock.yaml (not a regular file (a FIFO, socket or device))");
+    } finally {
+      pipedContext.dispose();
+    }
+  });
+
+  it("does not read an admitted file swapped for a link out of the root after construction (GitLab #2174)", () => {
+    const outside = scratch();
+    writeFileSync(join(outside, "secret.json"), "{\"secret\":true}\n");
+    const root = scratch();
+    writeFileSync(join(root, "ok.json"), "{}\n");
+    const context = new MechanicalScanContext(root);
+    try {
+      expect(context.readAdmittedText("ok.json")).toBe("{}\n");
+      rmSync(join(root, "ok.json"));
+      symlinkSync(join(outside, "secret.json"), join(root, "ok.json"));
+      expect(context.readAdmittedText("ok.json")).toBeUndefined();
     } finally {
       context.dispose();
     }

@@ -13,10 +13,10 @@
 // it is moved rather than reimplemented so M2 target discovery and the supply-chain scope can never
 // disagree about what a workspace member is.
 
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { readEntriesSafe } from "./fs-walk.js";
+import { readEntriesSafe, readFileInside } from "./fs-walk.js";
 
 interface WorkspaceManifest {
   /** Path relative to the target root — "package.json" for the root manifest. */
@@ -281,7 +281,7 @@ function parseWorkspaceGlobs(repoRoot: string): {
   const pnpm = join(repoRoot, "pnpm-workspace.yaml");
   if (existsSync(pnpm)) {
     try {
-      const parsed = parseYaml(readFileSync(pnpm, "utf8")) as { packages?: unknown } | null;
+      const parsed = parseYaml(readFileInside(repoRoot, pnpm)) as { packages?: unknown } | null;
       if (Array.isArray(parsed?.packages) && parsed.packages.every((entry) => typeof entry === "string")) {
         return { globs: parsed.packages, source: "pnpm-workspace.yaml", sourceField: "packages" };
       }
@@ -303,7 +303,7 @@ function parseWorkspaceGlobs(repoRoot: string): {
   const pkgPath = join(repoRoot, "package.json");
   if (existsSync(pkgPath)) {
     try {
-      const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { workspaces?: string[] | { packages?: string[] } };
+      const pkg = JSON.parse(readFileInside(repoRoot, pkgPath)) as { workspaces?: string[] | { packages?: string[] } };
       const ws: unknown = Array.isArray(pkg.workspaces) ? pkg.workspaces : pkg.workspaces?.packages;
       // #1681: a manifest whose `workspaces` is not a string array is target input to disclose,
       // not a value to hand to string methods.
@@ -570,7 +570,7 @@ function discoverWorkspaceRecords(repoRoot: string): {
       return true;
     }
     try {
-      const manifest = parseJsonObject(readFileSync(join(candidate, "package.json"), "utf8")) as WorkspaceManifest | undefined;
+      const manifest = parseJsonObject(readFileInside(logicalRoot, join(candidate, "package.json"))) as WorkspaceManifest | undefined;
       // A dependency section that is not an object of string ranges would reach the range-edge hash as a non-string.
       const stringRanges = (section: unknown): boolean => section === undefined || (typeof section === "object" && section !== null && !Array.isArray(section) && Object.values(section).every((range) => typeof range === "string"));
       if (!manifest || !(["dependencies", "devDependencies", "optionalDependencies"] as const).every((section) => stringRanges(manifest[section]))) throw new Error("manifest is not an object of string dependency ranges");

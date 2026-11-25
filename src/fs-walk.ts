@@ -31,8 +31,8 @@
 // tree today" of `await readdir()` while nine live sites existed (MEASURED 2026-10-17, and again
 // 2026-10-20 on 8243a389; GitLab #1418).
 
-import { lstatSync, opendirSync, readdirSync, statSync, type Stats } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
+import { isAbsolute, join, relative, sep } from "node:path";
 
 export interface SafeDirEntry {
   name: string;
@@ -109,6 +109,52 @@ export function statSafe(path: string): Stats | undefined {
   }
 }
 
+/** EACCES or EPERM: the operating system refused the process access (GitLab #1800, #2152). */
+export function isPermissionError(error: unknown): boolean {
+  return ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
+}
+
+export class RefusedTargetFileError extends Error {}
+
+/**
+ * Text of `path`, read only if it is a regular file whose real path is inside `root` (GitLab #2174). The check is
+ * made where the file is opened: the real path is opened without following a link (O_NOFOLLOW), without blocking
+ * (O_NONBLOCK, so a FIFO cannot hang the read), and the open descriptor must be a regular file. A link that
+ * resolves outside `root`, a FIFO, socket or device, or a file swapped for any of them after an earlier check,
+ * throws RefusedTargetFileError; an absent or unreadable file throws its own error, as readFileSync does.
+ */
+export function readFileInside(root: string, path: string): string {
+  return readBytesInside(root, path).toString("utf8");
+}
+
+/** readFileInside's bytes, for a caller that hashes them. */
+export function readBytesInside(root: string, path: string): Buffer {
+  const realRoot = realpathSync(root);
+  const real = realpathSync(path);
+  const rel = relative(realRoot, real);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new RefusedTargetFileError(`not read: ${path} resolves outside ${root}`);
+  return readOpenedRegularFile(real, path, constants.O_NOFOLLOW);
+}
+
+/**
+ * Text of `path` if what it opens is a regular file, for a reader with no single root to hold it to (the source
+ * inventory also reads the package.json files above a workspace member). Opened without blocking, so a FIFO throws
+ * RefusedTargetFileError instead of hanging the read (GitLab #2174).
+ */
+export function readRegularFileText(path: string): string {
+  return readOpenedRegularFile(path, path, 0).toString("utf8");
+}
+
+function readOpenedRegularFile(openPath: string, label: string, extraFlags: number): Buffer {
+  const descriptor = openSync(openPath, constants.O_RDONLY | constants.O_NONBLOCK | extraFlags);
+  try {
+    if (!fstatSync(descriptor).isFile()) throw new RefusedTargetFileError(`not read: ${label} is not a regular file`);
+    return readFileSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 export function isDirectorySafe(path: string): boolean {
   return statSafe(path)?.isDirectory() ?? false;
 }
@@ -146,10 +192,20 @@ export function readNamesSafe(dir: string): string[] {
 // rather than filtering node's recursive listing afterwards: filtering would stat every entry, and
 // this way an unresolvable link costs nothing extra and a directory below one is simply not
 // descended into. Paths come back relative to `dir`, matching what the recursive flag returns.
-export function readRecursiveSafe(dir: string): string[] {
+// `onUnreadable`, when given, receives a directory the process may not list (its relative path with a trailing `/`)
+// and the walk goes on; without it that EACCES/EPERM throws, as before (GitLab #2152).
+export function readRecursiveSafe(dir: string, onUnreadable?: (relativePath: string) => void): string[] {
   const out: string[] = [];
   const walk = (current: string, prefix: string): void => {
-    for (const { name, path, isDirectory } of readEntriesSafe(current).entries) {
+    let listing: ReturnType<typeof readEntriesSafe>;
+    try {
+      listing = readEntriesSafe(current);
+    } catch (error) {
+      if (!onUnreadable || !isPermissionError(error)) throw error;
+      onUnreadable(`${prefix}/`);
+      return;
+    }
+    for (const { name, path, isDirectory } of listing.entries) {
       const rel = prefix ? `${prefix}/${name}` : name;
       out.push(rel);
       if (isDirectory) walk(path, rel);
