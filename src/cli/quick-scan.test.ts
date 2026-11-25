@@ -460,7 +460,9 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("Semgrep taint trace and source sn
       sink: { line: 3, text: expect.stringContaining("eval(") },
     });
     expect(hit?.sourceSnippet).toMatchObject({ highlight: 3 });
-    // Every taint-mode finding carries a snippet; a registry or pattern rule never carries a trace.
+    // Every finding that carries a trace carries a snippet. A taint-mode rule's finding, Harvey's or a registry pack's
+    // (GitLab #1866), carries the trace; a pattern rule's never does. The registry wiring's own guard is in
+    // src/scan/mechanical-semgrep-registry.test.ts (GitLab #2153).
     expect(findings.filter((f) => f.taintTrace && !f.sourceSnippet)).toEqual([]);
     // The whole scan, not the one row: conservation (GitLab #1551) recounts every carrier of the probe's batch.
     const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, findings, {

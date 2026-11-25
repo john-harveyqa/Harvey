@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { scrubSecrets } from "./fix/verify.js";
 import { createBoundedLineRedactor, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
@@ -347,6 +346,107 @@ describe("short spilled password pieces (GitLab #1779)", () => {
     expect(total).toBeGreaterThan(20_000);
     expect(redactConfiguredSecrets(LINE, [...secrets, "Q".repeat(262_144 - total)])).toBe(LINE);
     expect(redactConfiguredSecrets(LINE, [...secrets, "Q".repeat(262_145 - total)])).toBe("[REDACTED]");
+  });
+
+  // GitLab #2200: a weight read before the build counted a plain path and its family's last member twice, and a base64 and
+  // a base64url member that coincide twice, so the whole text was hidden below main's total. Main's total here is every
+  // distinct plain value and family member, expanded (the families hold exactly the strings main's per-prefix values
+  // were, GitLab #2131). The filler is nested values (`Q`, `QQ`, ...) and one run for the rest, so its trie stays small.
+  const FAMILY = "\u0000prefix-family\u0000";
+  // Read up to the first value that takes it past the budget (a long path's members are quadratic in its length).
+  const mainTotal = (values: readonly string[]): number => {
+    const distinct = new Set<string>();
+    let total = 0;
+    const add = (value: string): void => {
+      if (distinct.has(value)) return;
+      distinct.add(value);
+      total += value.length;
+    };
+    for (const value of values) {
+      if (!value || value.startsWith("\u0000host-scoped\u0000")) continue;
+      if (!value.startsWith(FAMILY)) {
+        add(value);
+        continue;
+      }
+      const [base, ends] = JSON.parse(value.slice(FAMILY.length)) as [string, (number | [number, string])[]];
+      for (const end of ends) {
+        add(typeof end === "number" ? base.slice(0, end) : base.slice(0, end[0]) + end[1]);
+        if (total > 262_144) return total;
+      }
+    }
+    return total;
+  };
+  const filler = (length: number): string[] => {
+    const values: string[] = [];
+    let left = length;
+    for (let k = 1; left >= k; k++) {
+      values.push("Q".repeat(k));
+      left -= k;
+    }
+    return left > 0 ? [...values, "R".repeat(left)] : values;
+  };
+  const fillTo = (values: readonly string[], total: number, to: number): string => redactConfiguredSecrets(LINE, [...values, ...filler(to - total)]);
+  const decides = (values: readonly string[], total: number): { atBudget: string; past: string } => ({ atBudget: fillTo(values, total, 262_144), past: fillTo(values, total, 262_145) });
+
+  it.each(["abcdefghij/", "abcdefgh/", "p%C3%A9sswordX/", "a\\bcdefghij/", "Zq9x7Kp2/Lm4N/"])("prints at exactly main's total for a short password %s ending in / (GitLab #2200)", (password) => {
+    const values = credentialSecretsFromUrl(`http://u:/${password}@app.example/`);
+    expect(values.some((value) => value.startsWith(FAMILY))).toBe(true);
+    const total = mainTotal(values);
+    expect(mainTotal([...values, ...filler(262_144 - total)])).toBe(262_144);
+    expect(decides(values, total)).toEqual({ atBudget: LINE, past: "[REDACTED]" });
+  });
+
+  // Each filled list builds a cover of the budget's size, so the population is kept small: origin/main 6b3e24eb1 hid the
+  // whole text at main's exact total for 49 of 437 such lists from this generator (MEASURED 2026-11-25).
+  it("decides the whole-text hide exactly at main's total over generated lists (GitLab #2200)", () => {
+    let seed = 0x2200;
+    const r = (k: number): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * k);
+    };
+    const alphabet = ["a", "b", "Z", "9", "%41", "%2F", "%C3%A9", "%C3", "%ZZ", "%", "\\", "é", "€", "-", "_", "~", "%25", "x", "q", "+", "/", "?", ".", "..", " ", "AAA", "QQQ"];
+    const password = (): string => Array.from({ length: 1 + r(r(4) === 0 ? 400 : 30) }, () => Array.from({ length: 1 + r(9) }, () => alphabet[r(alphabet.length)]).join("")).join("/") + (r(2) === 0 ? "/" : "");
+    let lists = 0;
+    let filled = 0;
+    let pastAlready = 0;
+    const mismatches: string[] = [];
+    for (let c = 0; c < 60; c++) {
+      const pw = password(), pw2 = password();
+      const url = [`http://u:/${pw}@app.example/`, `https://user:${pw}@app.example/x`, `http://u:\\${pw}@app.example/`, `postgres://u:/${pw}@db.example:5432/app`, `http://u:/${pw}?q=${pw2}@app.example/`][c % 5]!;
+      for (const values of [credentialSecretsFromUrl(url), environmentCredentialValues({ DATABASE_URL: url, API_TOKEN: pw }), [...credentialSecretsFromUrl(url), ...credentialSecretsFromUrl(`http://u:/${pw2}@app.example/`), ...spilledBaseSecrets(url)]]) {
+        lists++;
+        const total = mainTotal(values);
+        if (total > 262_144) {
+          pastAlready++;
+          if (redactConfiguredSecrets(LINE, values) !== "[REDACTED]") mismatches.push(`${url}: main ${total} hid, this printed`);
+          continue;
+        }
+        filled++;
+        if (fillTo(values, total, 262_144) !== LINE) mismatches.push(`${url}: hidden at main's total`);
+        if (filled % 4 === 0 && fillTo(values, total, 262_145) !== "[REDACTED]") mismatches.push(`${url}: printed past main's total`);
+      }
+    }
+    expect(lists).toBe(180);
+    expect(filled).toBeGreaterThan(150);
+    expect(pastAlready).toBeGreaterThan(2);
+    expect(mismatches.length, mismatches.slice(0, 5).join("\n")).toBe(0);
+  });
+
+  // The check exists so the automaton's Map never grows past the budget: the build counts the nodes it makes, not the
+  // members' total. No producer makes a family whose base runs past its members; one here (members' total 1, a trie of
+  // more than the budget's nodes) is hidden whole instead of built.
+  it("hides the whole text rather than build a trie of more than the budget's nodes (GitLab #2200)", () => {
+    const longBase = `${FAMILY}${JSON.stringify(["a".repeat(262_150), [1]])}`;
+    expect(redactConfiguredSecrets(LINE, [longBase])).toBe("[REDACTED]");
+    expect(redactConfiguredSecrets(LINE, [`${FAMILY}${JSON.stringify(["a".repeat(262_144), [1]])}`])).toBe(LINE.replaceAll("a", "[REDACTED]"));
+  });
+
+  // Plain secrets alone are decided by their lengths' sum before any search, the few searched one at a time included.
+  it("hides the whole text for a few plain secrets past the budget, and searches them at it (GitLab #2200)", () => {
+    expect(redactConfiguredSecrets(`${LINE} Kx7RealSekrit1`, ["Kx7RealSekrit1", "Z".repeat(262_131)])).toBe("[REDACTED]");
+    expect(redactConfiguredSecrets(`${LINE} Kx7RealSekrit1`, ["Kx7RealSekrit1", "Z".repeat(262_130)])).toBe(`${LINE} [REDACTED]`);
   });
 
   // The family matches its members and nothing else: text that shares a prefix's beginning but not the whole of it stays.
@@ -1172,8 +1272,10 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
 
   // Review 317-R2-2 and 317-S2-2 (round 2): the after-passes add one secret per distinct value, and one search per secret
   // made them quadratic (5 s at 100,000 characters where main took 16 ms). Distinct made-up hex values, through
-  // redactSecrets and the fix pipeline's scrubSecrets, at 100,000 and 1,000,000 characters. Past the cover budget the
+  // redactSecrets and the fix pipeline's redaction (the same with this process's credential values; GitLab #2188 bounds
+  // what of a capture it reads, src/fix/verify.test.ts), at 100,000 and 1,000,000 characters. Past the cover budget the
   // larger inputs fail closed, which is part of the shape measured.
+  const scrubSecrets = (text: string): string => redactSecrets(text, environmentCredentialValues(process.env));
   const distinctHex = (n: number, line: (hex: (length: number) => string) => string): string => {
     let seed = 0x317;
     const hex = (length: number): string => {
@@ -1339,17 +1441,86 @@ describe("redactSecrets: credential shapes with no configured value (GitLab #171
   it.each([
     ["a credential word after an escaped PGP block", "secret: -----BEGIN PGP PRIVATE KEY BLOCK-----\\nabc\\n-----END PGP PRIVATE KEY BLOCK-----\\npassword Kx7RealSekrit1", "Kx7RealSekrit1"],
     ["a token after an escaped PGP block", "secret: -----BEGIN PGP PRIVATE KEY BLOCK-----\\nabc\\n-----END PGP PRIVATE KEY BLOCK-----\\ntoken Kx7RealSekrit1", "Kx7RealSekrit1"],
-    // A multi-line block: the line redactor reads each line alone and shows the second line on main too (GitLab #2176),
-    // so this row holds redactSecrets only.
+    // A multi-line block: the line redactor carries the open block to the next line (GitLab #2176).
     ["text after a nested RSA BEGIN inside a PGP block", "-----BEGIN PGP PRIVATE KEY BLOCK----------BEGIN RSA PRIVATE KEY-----secret--\n-----END PGP PRIVATE KEY BLOCK-----Hu9ter2hu8ter", "Hu9ter2hu8ter"],
   ])("hides %s, as main did (review 317-S1-3)", (_label, text, secret) => {
     expect(redactSecrets(text)).not.toContain(secret);
-    if (text.includes("\n")) return;
     let lines = "";
     const redactor = createBoundedLineRedactor({ write: (chunk) => { lines += chunk; } });
     redactor.write(text);
     redactor.end();
     expect(lines).not.toContain(secret);
+  });
+});
+
+// GitLab #2176: the line redactor read each line alone, so a private key's body lines printed (corpus-m8 forwards its
+// child's output to the CI log through it). Made-up key bodies, written in random chunk sizes from a fixed seed.
+describe("the line redactor carries an open private-key block across lines (GitLab #2176)", () => {
+  const rsaBody = ["MIIEMadeUpPemBody0123abcdef", "AnotherBodyLine9876543210xyz", "q2"];
+  const pgpBody = ["", "lQOYBGMadeUpPgpBody0123456789", "=AbCd"];
+  const blocks = [
+    "build started",
+    "-----BEGIN RSA PRIVATE KEY-----",
+    ...rsaBody,
+    "-----END RSA PRIVATE KEY-----",
+    "between the keys",
+    "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+    ...pgpBody,
+    "-----END PGP PRIVATE KEY BLOCK----- trailing words",
+    "build finished",
+    "",
+  ].join("\n");
+  const bodyLines = [...rsaBody, ...pgpBody].filter((line) => line.length > 0);
+  const seeded = (seed: number) => (): number => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const inChunks = (text: string, rand: () => number, maxLineChars?: number): string => {
+    let out = "";
+    const redactor = createBoundedLineRedactor({ write: (chunk) => { out += chunk; }, maxLineChars });
+    for (let at = 0; at < text.length;) {
+      const size = 1 + Math.floor(rand() * 40);
+      redactor.write(text.slice(at, at + size));
+      at += size;
+    }
+    redactor.end();
+    return out;
+  };
+
+  it("prints no body line of an RSA or a PGP block, whatever the chunk sizes", () => {
+    const rand = seeded(0x2176);
+    for (let run = 0; run < 200; run++) {
+      const out = inChunks(blocks, rand);
+      for (const body of bodyLines) expect(out, JSON.stringify(out)).not.toContain(body);
+      expect(out).toBe("build started\n[REDACTED]\nbetween the keys\n[REDACTED] trailing words\nbuild finished\n");
+    }
+  });
+
+  it("hides to the end of the stream when the END never comes, or comes with another label", () => {
+    const rand = seeded(0x2177);
+    expect(inChunks("before\n-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEMadeUpBody0123\nlater output\n", rand)).toBe("before\n[REDACTED]");
+    expect(inChunks("-----BEGIN RSA PRIVATE KEY-----\nMIIEMadeUpBodyOne\n-----END PRIVATE KEY-----\nMIIEMadeUpBodyTwo\n", rand)).toBe("[REDACTED]");
+    // Another BEGIN inside the block runs it to the text's end, as PRIVATE_KEY_BLOCK reads a whole text.
+    expect(inChunks("-----BEGIN PGP PRIVATE KEY BLOCK-----\n-----BEGIN CERTIFICATE-----\nlQOYMadeUpBody\n-----END PGP PRIVATE KEY BLOCK-----\nafter\n", rand)).toBe("[REDACTED]");
+  });
+
+  it("follows a block through a body line too long to keep", () => {
+    const long = "MIIE".repeat(40);
+    const out = inChunks(`-----BEGIN RSA PRIVATE KEY-----\n${long}\nMIIEMadeUpPemBody0123abcdef\n-----END RSA PRIVATE KEY-----\nafter\n`, seeded(0x2178), 64);
+    expect(out).toBe("[REDACTED][diagnostic line exceeded 64 characters; content suppressed]\n\nafter\n");
+  });
+
+  it("leaves ordinary multi-line output and public-key blocks readable", () => {
+    const keep = [
+      "line one\nline two: value\n\n  indented line\nlast line\n",
+      "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQ\n-----END PUBLIC KEY-----\nafter\n",
+      "-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQENBF0MadeUpPublicBody0123\n=Ab12\n-----END PGP PUBLIC KEY BLOCK-----\nafter\n",
+      "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgI\n-----END CERTIFICATE-----\n",
+    ];
+    const rand = seeded(0x2179);
+    for (const text of keep) for (let run = 0; run < 20; run++) expect(inChunks(text, rand)).toBe(text);
   });
 });
 

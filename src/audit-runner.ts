@@ -23,6 +23,7 @@ import type { Finding, TestQuality } from "./findings.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
+import { relativizeRunPaths } from "./terminal-text.js";
 
 // What a probe reports about its OWN execution. It is deliberately not ModuleCoverage: a probe may
 // only describe what it did, and cannot claim a status for a module it isn't registered under.
@@ -479,6 +480,12 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
   let testQuality: TestQuality | undefined;
   let journeyCoverage: JourneyCoverageV1 | undefined;
   const producerExecutionReceipts: ProducerExecutionReceipt[] = [];
+  // GitLab #2195: a probe writes its re-run command and its scope into a row's reason (`pnpm detect-static <dir> exited
+  // non-zero`, `scanned 0 product source files under <dir>`), and the client reads that row. The whole composed reason
+  // and detail are written with the target root as `<target>` (and Harvey's checkout and temp scratch paths as
+  // relativizeRunPaths writes them), here where every row is recorded, so no probe's own wording can put the operator's
+  // absolute path in front of the client. The operator's console names the target once, at the start of the run.
+  const clientText = (text: string): string => relativizeRunPaths(text, ctx.targetDir);
 
   // Iterate AUDIT_MODULES, not `runners`: the ledger's shape is owned by the module enumeration,
   // so a registry can never shorten the audit by reordering or under-listing itself.
@@ -508,7 +515,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       // what stops the run: see the header, property 3.
       const message = err instanceof Error ? err.message : String(err);
       failures.push({ module, error: message });
-      recorded.push({ module, status: "requires-live-run", reason: `runner failed: ${message}` });
+      recorded.push({ module, status: "requires-live-run", reason: clientText(`runner failed: ${message}`) });
       try {
         ctx.retainModuleResult?.(module, [{ kind: "not-assessed", reason: `runner failed: ${message}`, provenance: "TRIED", falsifier: `repair the ${module} runner failure and retain a fresh audit` }]);
       } catch (retentionError) {
@@ -527,8 +534,8 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       const instance = outcome.instance ? { instance: outcome.instance } : {};
       recorded.push(
         outcome.status === "requires-live-run"
-          ? { module, status: "requires-live-run", reason: outcome.reason, ...instance }
-          : { module, status: outcome.status, detail: outcome.detail, ...(outcome.status === "partial" ? { reason: outcome.reason, ...(outcome.subStatus ? { subStatus: outcome.subStatus } : {}) } : {}), ...instance },
+          ? { module, status: "requires-live-run", reason: clientText(outcome.reason), ...instance }
+          : { module, status: outcome.status, detail: clientText(outcome.detail), ...(outcome.status === "partial" ? { reason: clientText(outcome.reason), ...(outcome.subStatus ? { subStatus: outcome.subStatus } : {}) } : {}), ...instance },
       );
       // #620: on a monorepo fan-out each app's probe emits the SAME finding ids (SLOP-01, M9-01, …),
       // so the assembled document had duplicate ids and --findings-out failed schema validation —

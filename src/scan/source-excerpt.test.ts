@@ -69,6 +69,20 @@ describe("attachSourceExcerpts (GitLab #1866)", () => {
     expect(masked!.taintTrace!.sink.text).toBe("export const admin = createClient(url, key);");
   });
 
+  // GitLab #2153: the migration-SQL producers write `path:line (qualifier)`, a qualifier that can hold parentheses.
+  it.each([
+    ["app/api/x/route.ts:3 (public.profiles.profiles_select_self)"],
+    ["app/api/x/route.ts:3 (public.issue_refund(order_id, amount))"],
+    ["app/api/x/route.ts:3 (public.nocode_all_invoices())"],
+  ])("gives the excerpt to a finding at %s, and masks a credential row of that shape", (location) => {
+    const [located] = attachSourceExcerpts([row("SB-x", location)], read);
+    expect(located!.sourceSnippet).toMatchObject({ startLine: 1, highlight: 3 });
+    const qualified = row("SEC-SRL-lib-admin-ts", location.replace("app/api/x/route.ts:3", "lib/admin.ts:2"), { category: "Secret exposure", taxonomy: "Service-role key in source", cwe: ["CWE-798: Use of Hard-coded Credentials"] });
+    const [, neighbour] = attachSourceExcerpts([qualified, row("M5-x", "lib/admin.ts:3", { category: "Maintainability", taxonomy: "Fixture" })], read);
+    expect(neighbour!.sourceSnippet!.lines[1]).toBe(WITHHELD_LINE);
+    expect(JSON.stringify(neighbour)).not.toContain(PLANTED);
+  });
+
   it("returns the same finding object when there is nothing to add, and the same bytes on a second run", () => {
     const unlocated = row("A", "(repo-wide)");
     expect(attachSourceExcerpts([unlocated], read)[0]).toBe(unlocated);
