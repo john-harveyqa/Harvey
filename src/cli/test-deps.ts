@@ -195,7 +195,8 @@ async function traceRun(root: string, files: readonly string[], out: string, res
     const report = JSON.parse(readFileSync(results, "utf8")) as { testResults?: Array<{ name: string; status: string }> };
     failed = (report.testResults ?? []).filter((t) => t.status !== "passed" && t.status !== "skipped").map((t) => relative(root, t.name));
   } catch { /* no report: the status alone decides */ }
-  return { status, failed, workerDied: existsSync(workerDeath) };
+  // A marker with a zero status is another vitest's (a test that runs one on purpose), not this run's death.
+  return { status, failed, workerDied: status !== 0 && existsSync(workerDeath) };
 }
 
 async function trace(root: string, files: readonly string[]): Promise<TraceRecord[]> {

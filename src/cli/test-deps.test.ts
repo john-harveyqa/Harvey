@@ -292,6 +292,66 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(existsSync(manifest)).toBe(false);
   });
 
+  // GitLab #2145 (defect review 341-R2-1): src/vitest-infrastructure-errors.test.ts starts a nested vitest that kills its
+  // own worker on purpose. A passing trace holding such a test must trace once and say nothing about a memory kill.
+  // Half 2 (the marker belongs only to the vitest process test-deps started) is pinned by the `stripped`
+  // assertion; half 1 (a worker death needs a failed status) by the next test; the "no retry" assertions here fail only
+  // when both halves are reverted, because either one alone already stops the retry.
+  it("a passing trace whose test runs a nested worker-killing vitest traces once, with no retry and no memory-kill line", () => {
+    const fixture = signalFixture();
+    const log = join(fixture.root, "runs.log");
+    const envLog = join(fixture.root, "env.log");
+    writeFileSync(join(fixture.root, "nested.fixture.ts"), 'import { it } from "vitest";\nit("kills its own worker", () => { process.kill(process.pid, "SIGKILL"); });\n');
+    writeFileSync(join(fixture.root, "nested.vitest.config.mjs"), 'export default { test: { include: ["nested.fixture.ts"] } };\n');
+    writeFileSync(join(fixture.root, "a.test.ts"), [
+      'import { spawnSync } from "node:child_process";',
+      'import { appendFileSync } from "node:fs";',
+      'import { it } from "vitest";',
+      'it("starts a nested vitest that kills its own worker on purpose", () => {',
+      `  appendFileSync(${JSON.stringify(log)}, "ran\\n");`,
+      `  appendFileSync(${JSON.stringify(envLog)}, process.env.HARVEY_WORKER_DEATH_MARKER === undefined ? "stripped\\n" : "inherited\\n");`,
+      `  const nested = spawnSync(${JSON.stringify(join(ROOT, "node_modules", ".bin", "vitest"))}, ["run", "--config", "nested.vitest.config.mjs", "--reporter=default", "--reporter=${join(ROOT, "vitest.infrastructure-errors.ts")}"], { cwd: ${JSON.stringify(fixture.root)}, encoding: "utf8", env: process.env });`,
+      '  if (nested.status === 0) throw new Error("the nested run was meant to fail: " + nested.stdout);',
+      "});",
+      "",
+    ].join("\n"));
+    mkdirSync(join(fixture.root, "tools"));
+    const argvLog = join(fixture.root, "argv.log");
+    writeFileSync(join(fixture.root, "tools", "test-deps.vitest.config.ts"), [
+      'import { appendFileSync } from "node:fs";',
+      `appendFileSync(${JSON.stringify(argvLog)}, process.argv.includes("--poolOptions.forks.maxForks=1") ? "one-worker\\n" : "default\\n");`,
+      `export default { test: { testTimeout: 120000, include: ["a.test.ts"], setupFiles: [${JSON.stringify(join(ROOT, "tools", "test-deps-trace-setup.ts"))}] } };`,
+      "",
+    ].join("\n"));
+    const run = cli(["--full", "--root", fixture.root, "--manifest", join(fixture.root, "fresh-manifest.json")]);
+    expect(readFileSync(log, "utf8").split("\n").filter(Boolean), run.stdout + run.stderr).toHaveLength(1);
+    expect(readFileSync(argvLog, "utf8").split("\n").filter(Boolean)).toEqual(["default"]);
+    // Half 2 pinned directly: the marker variable is gone before a worker, and so any vitest it starts, can inherit it.
+    expect(readFileSync(envLog, "utf8").split("\n").filter(Boolean)).toEqual(["stripped"]);
+    expect(run.stdout).not.toContain("memory kill");
+    expect(run.stdout).not.toContain("retrying");
+    expect(run.stderr).toContain("fails its controls, so nothing was written");
+  });
+
+  // Half 1 on its own: the fixture config (evaluated in the vitest main process before any reporter strips the variable)
+  // writes the marker itself, so a run that PASSES carries one. trace() must not read it as a worker death.
+  it("a worker-death marker beside a passing run is not retried", () => {
+    const fixture = signalFixture();
+    const log = join(fixture.root, "runs.log");
+    writeFileSync(join(fixture.root, "a.test.ts"), `import { appendFileSync } from "node:fs";\nimport { it } from "vitest";\nit("passes", () => { appendFileSync(${JSON.stringify(log)}, "ran\\n"); });\n`);
+    mkdirSync(join(fixture.root, "tools"));
+    writeFileSync(join(fixture.root, "tools", "test-deps.vitest.config.ts"), [
+      'import { writeFileSync } from "node:fs";',
+      'writeFileSync(process.env.HARVEY_WORKER_DEATH_MARKER!, "a marker this run did not earn");',
+      `export default { test: { testTimeout: 120000, setupFiles: [${JSON.stringify(join(ROOT, "tools", "test-deps-trace-setup.ts"))}] } };`,
+      "",
+    ].join("\n"));
+    const run = cli(["--full", "--root", fixture.root, "--manifest", join(fixture.root, "fresh-manifest.json")]);
+    expect(readFileSync(log, "utf8").split("\n").filter(Boolean), run.stdout + run.stderr).toHaveLength(1);
+    expect(run.stdout).not.toContain("memory kill");
+    expect(run.stderr).toContain("fails its controls, so nothing was written");
+  });
+
   it("a SIGKILL that repeats on the retry fails naming the memory kill, after exactly one retry", () => {
     const { run, runs, pools, manifest } = killFixture("SIGKILL", "every");
     expect(run.code, run.stdout + run.stderr).toBe(1);
