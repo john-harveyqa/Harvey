@@ -921,6 +921,44 @@ export function summarizeOrders(orders: { total: number }[]): number {
     );
     expect(findings.some((f) => f.id === "M4-98")).toBe(false);
   });
+
+  // GitLab #2178: MR !311 reads a regular expression as one token, which dropped these short guards
+  // under the token floor and the reader below the similarity floor. runReport's unanchored
+  // `/[a-z0-9-]+/` against runInline's anchored `/^[a-z0-9-]+$/` is a real guard drift, and readDoc
+  // carries the same anchored guard: a regex weighs as the tokens of its text.
+  it("compares the calibration guard functions whose bodies are mostly a regex (lib-guarded-*)", () => {
+    const lib = (name: string): SecurityPathFile => ({ path: `lib/${name}`, source: readFileSync(join(fixtureDir, "..", "..", "lib", name), "utf8") });
+    const findings = wholeRepoDivergedCloneFindings([lib("lib-guarded-reader.js"), lib("lib-guarded-runner.js"), lib("lib-unanchored-runner.js")]);
+    const row = findings.find((f) => f.location === "lib/lib-guarded-reader.js:6-9 ↔ lib/lib-guarded-runner.js:10-13 ↔ lib/lib-unanchored-runner.js:7-10");
+    expect(row?.id).toMatch(/^M4-DIVW-\d+$/);
+    expect(row?.evidence).toContain("Worst pair: runInline (lib/lib-guarded-runner.js) and runReport (lib/lib-unanchored-runner.js) are structurally IDENTICAL but disagree at 1 token position(s)");
+  });
+
+  it("compares a regex guard with its copy that added a statement, whose token counts sit outside the length window", () => {
+    const guard = (fnName: string, extra: string): string => `export function ${fnName}(name) {\n  ${extra}\n  if (!/^[a-z0-9-]+$/.test(name)) return null;\n  return execSync(\`/usr/local/bin/report \${name}\`).toString();\n}\n`;
+    const findings = wholeRepoDivergedCloneFindings([{ path: "a.js", source: guard("runA", "") }, { path: "b.js", source: guard("runB", 'logger.info("run", name);') }]);
+    expect(findings.map((f) => f.location)).toEqual(["a.js:1-5 ↔ b.js:1-5"]);
+  });
+
+  it("does not flag two different functions that share only a long regex", () => {
+    const re = "/^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})Z$/";
+    const isStamp = `export function isStamp(value) {\n  if (!${re}.test(value)) return false;\n  return value.length === 20;\n}\n`;
+    const stampYear = `export function stampYear(value) {\n  const m = ${re}.exec(value);\n  if (!m) throw new Error("not a stamp");\n  return Number(m[1]);\n}\n`;
+    expect(wholeRepoDivergedCloneFindings([{ path: "a.js", source: isStamp }, { path: "b.js", source: stampYear }])).toEqual([]);
+  });
+
+  // Two different regexes align as one literal; the pair scores the lighter one, so a long pattern
+  // cannot vouch for a short one (the heavier weight would put this pair above 100% similar).
+  it("does not let a long regex vouch for a short one it is aligned with", () => {
+    const guard = (fnName: string, re: string, extra: string): string => `export function ${fnName}(name) {\n  ${extra}\n  if (!${re}.test(name)) return null;\n  return execSync(\`/usr/local/bin/report \${name}\`).toString();\n}\n`;
+    const findings = wholeRepoDivergedCloneFindings([{ path: "a.js", source: guard("runA", "/^[a-z0-9-]+$/", "") }, { path: "b.js", source: guard("runB", "/x/", 'logger.info("run", name);') }]);
+    expect(findings).toEqual([]);
+  });
+
+  it("still skips a short function whose regex is short", () => {
+    const tiny = (fnName: string, re: string): string => `export function ${fnName}(name) {\n  if (!${re}.test(name)) return null;\n  return run(\`/bin/report \${name}\`).toString();\n}\n`;
+    expect(wholeRepoDivergedCloneFindings([{ path: "a.js", source: tiny("runA", "/^a$/") }, { path: "b.js", source: tiny("runB", "/a/") }])).toEqual([]);
+  });
 });
 
 // #1080: the security-path pass runs ONLY over the caller's narrow (security/tenant-relevant)
