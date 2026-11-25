@@ -6,7 +6,9 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, join, normalize, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import type * as TS from "typescript";
-import { readEntriesSafe } from "./fs-walk.js";
+import { isPermissionError, readEntriesSafe, readRegularFileText, RefusedTargetFileError } from "./fs-walk.js";
+import { isStackOverflow, jsonNestingReason } from "./json-nesting.js";
+import { lineRest } from "./line-rest.js";
 import { discoverWorkspaceInventory } from "./workspaces.js";
 
 // GitLab #1408: the compiler is loaded on first use, not at import. Only a target's TypeScript or
@@ -27,7 +29,8 @@ export interface SourceExclusion {
 }
 
 export interface SourceInventoryGap {
-  kind?: "source-alias";
+  /** `unreadable`: a directory the audit was not permitted to list, its path ending in `/` (GitLab #2152). */
+  kind?: "source-alias" | "unreadable";
   path: string;
   reason: string;
 }
@@ -61,7 +64,9 @@ function posix(path: string): string {
 function readJsonc(path: string): { value?: Record<string, unknown>; error?: string } {
   try {
     // Read before touching `ts`: an absent file (most ancestor package.json probes) must not load the compiler.
-    const text = readFileSync(path, "utf8");
+    const text = readRegularFileText(path);
+    const deep = jsonNestingReason(text);
+    if (deep) return { error: `not read, because ${deep}` };
     const parsed = typescript().parseConfigFileTextToJson(path, text);
     if (parsed.error) return { error: typescript().flattenDiagnosticMessageText(parsed.error.messageText, " ") };
     return typeof parsed.config === "object" && parsed.config !== null
@@ -297,23 +302,42 @@ function pathIsInside(parent: string, child: string): boolean {
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !rel.startsWith("/"));
 }
 
+function unresolvedPlan(configPath: string, error: string): TypeScriptOutputPlan {
+  return { configPath, outputDirectories: [], inputFiles: [], emittedFiles: [], referencedConfigs: [], error };
+}
+
+// GitLab #2205: a tsconfig nested past what TypeScript's recursive configuration parser survives ended the whole
+// scan with RangeError before any depth screen ran. It is screened before the parse and, for an `extends` or
+// `references` chain the screen did not read, caught: either way the inventory records it as an unresolved
+// configuration and runs with its defaults for that input.
 function typescriptOutputPlan(configPath: string): TypeScriptOutputPlan {
+  let text: string | undefined;
+  try {
+    text = readRegularFileText(configPath);
+  } catch (error) {
+    // A FIFO would block TypeScript's own read (GitLab #2174). Unreadable or absent: that read reports it below.
+    if (error instanceof RefusedTargetFileError) return unresolvedPlan(configPath, error.message);
+  }
+  const deep = text === undefined ? undefined : jsonNestingReason(text);
+  if (deep) return unresolvedPlan(configPath, `not read, because ${deep}`);
+  try {
+    return typescriptOutputPlanUnscreened(configPath);
+  } catch (error) {
+    if (isStackOverflow(error)) return unresolvedPlan(configPath, "not read, because TypeScript overflowed the call stack on the nesting of this configuration or one it extends or references");
+    throw error;
+  }
+}
+
+function typescriptOutputPlanUnscreened(configPath: string): TypeScriptOutputPlan {
   const diagnostics: TS.Diagnostic[] = [];
   const parsed = typescript().getParsedCommandLineOfConfigFile(configPath, {}, {
     ...typescript().sys,
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
   });
   if (!parsed) {
-    return {
-      configPath,
-      outputDirectories: [],
-      inputFiles: [],
-      emittedFiles: [],
-      referencedConfigs: [],
-      error: diagnostics.length > 0
-        ? diagnostics.map((diagnostic) => typescript().flattenDiagnosticMessageText(diagnostic.messageText, " ")).join("; ")
-        : "TypeScript could not resolve the effective configuration",
-    };
+    return unresolvedPlan(configPath, diagnostics.length > 0
+      ? diagnostics.map((diagnostic) => typescript().flattenDiagnosticMessageText(diagnostic.messageText, " ")).join("; ")
+      : "TypeScript could not resolve the effective configuration");
   }
   // TS18002/TS18003 describe an empty project population, not an unreadable output boundary.
   // They are common in solution configs and must not turn an otherwise exact inventory partial.
@@ -402,9 +426,10 @@ function staticCopySteps(scriptPath: string): StaticCopyStep[] {
   for (let pass = 0; pass < lines.length; pass += 1) {
     let changed = false;
     for (const line of lines) {
-      const assignment = /^\s*([A-Za-z_][A-Za-z0-9_]*)=(.+?)\s*$/.exec(line);
-      if (!assignment || variables.has(assignment[1]!)) continue;
-      const [, name, rawValue] = assignment;
+      const assignment = lineRest(line, /^\s*([A-Za-z_][A-Za-z0-9_]*)=/, false);
+      if (!assignment || variables.has(assignment.head[1]!)) continue;
+      const name = assignment.head[1];
+      const rawValue = assignment.value;
       if (/dirname\s+["']?\$\{?BASH_SOURCE\[0\]\}?/.test(rawValue!)) {
         variables.set(name!, scriptDir);
         changed = true;
@@ -552,9 +577,20 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const candidateFiles: string[] = [];
   const sourceAliases: Array<{ path: string; directory: boolean; reason: string }> = [];
   const internalAliases: Array<{ path: string; target: string; directory: boolean }> = [];
+  const unreadableDirectories: string[] = [];
   const canonicalRoot = canonicalExistingPath(root) ?? resolve(root);
   const collectConfigs = (dir: string, ancestors: ReadonlySet<string>): void => {
-    for (const entry of readEntriesSafe(dir).entries) {
+    // GitLab #2152: one directory the audit may not list (mode 000) ended the inventory, and every scan built on
+    // it, with EACCES. It is recorded as unreadable and the walk goes on; scan-scope names it in M1-UNREAD-00.
+    let listing: ReturnType<typeof readEntriesSafe>;
+    try {
+      listing = readEntriesSafe(dir);
+    } catch (error) {
+      if (!isPermissionError(error)) throw error;
+      unreadableDirectories.push(`${posix(relative(root, dir))}/`);
+      return;
+    }
+    for (const entry of listing.entries) {
       const rel = posix(relative(root, entry.path));
       const dependencyBoundary = exclusions[rel];
       if (Object.hasOwn(alwaysExcluded, entry.name)
@@ -774,6 +810,9 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (alias.directory) exclusions[alias.path] = alias.reason;
     else exactFiles[alias.path] = alias.reason;
     gaps.push({ kind: "source-alias", path: alias.path, reason: alias.reason });
+  }
+  for (const path of unreadableDirectories) {
+    gaps.push({ kind: "unreadable", path, reason: "the audit was not permitted to list this directory, so no configuration or source file beneath it was read and the inventory used its defaults for whatever it holds" });
   }
   const canonicalExclusions: SourceExclusion[] = [
     ...FIXED_BOUNDARIES,
