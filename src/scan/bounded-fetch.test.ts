@@ -17,10 +17,10 @@ const CONNECTED_TIER_ENTRIES = ["src/scan/supabase.ts", "src/cli/perf-scan.ts"];
 const BOUNDED_FETCH = "src/scan/bounded-fetch.ts";
 const FETCH_NAMES = new Set(["fetch", "fetchImpl"]);
 // Modules that open a connection without fetch, and the exports that do it.
-const RAW_CLIENT_MODULES = new Set(["http", "https", "http2", "net", "tls", "undici"].flatMap((m) => [m, `node:${m}`]));
+const RAW_CLIENT_MODULES = new Set(["http", "https", "http2", "net", "tls", "dgram", "undici"].flatMap((m) => [m, `node:${m}`]));
 // Globals that open a connection when constructed.
 const NETWORK_CONSTRUCTORS = new Set(["WebSocket", "EventSource", "XMLHttpRequest"]);
-const CLIENT_EXPORTS = new Set(["request", "get", "connect", "createConnection", "Socket", "TLSSocket", "Agent", "fetch", "Client", "Pool", "stream", "pipeline", "Dispatcher"]);
+const CLIENT_EXPORTS = new Set(["request", "get", "connect", "createSocket", "createConnection", "Socket", "TLSSocket", "Agent", "fetch", "Client", "Pool", "stream", "pipeline", "Dispatcher"]);
 
 // Files in the closure whose network read is not a read of the target, each with why.
 const CLOSURE_EXCEPTIONS: Record<string, string> = {
@@ -193,7 +193,7 @@ function connectedTierReadProblems(files: readonly string[], read: (path: string
 
 function trackedSources(): string[] {
   return execFileSync("git", ["ls-files", "--", "src"], { cwd: ROOT, encoding: "utf8" }).split("\n")
-    .filter((f) => /\.(ts|tsx|mts|mjs)$/.test(f) && !/\.test\.[cm]?[jt]sx?$/.test(f) && !f.endsWith(".d.ts") && !f.endsWith(".d.mts") && !f.includes("/__fixtures__/"));
+    .filter((f) => /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(f) && !/\.test\.[cm]?[jt]sx?$/.test(f) && !f.endsWith(".d.ts") && !f.endsWith(".d.mts") && !f.includes("/__fixtures__/"));
 }
 
 const readTracked = (path: string): string | undefined => {
@@ -260,6 +260,7 @@ describe("connected-tier probes read a response only through boundedFetch (GitLa
 
     it.each([
       ["import { connect } from 'node:net';", true],
+      ["import { createSocket } from 'node:dgram';", true],
       ["import * as https from 'node:https';", true],
       ["import http from 'http';", true],
       ["import { request as send } from 'node:http';", true],
