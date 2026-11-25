@@ -417,9 +417,10 @@ rules:
   # literal `req.body` expression as the argument, not a variable merely derived from it) — a
   # reconstructed/allowlisted object has a different AST shape and stays dark, same precision
   # discipline as the bare-variable Supabase rule above. Review tier (WARNING/MEDIUM): a static rule
-  # can't prove no allowlist runs inside the named function. GitLab #2156: Semgrep binds `$FN` to the
-  # whole callee, so the verb is read on its last member (`db.updateUser`, `this.repo.saveProfile`);
-  # anchored on the whole callee, the usual repository spelling never matched.
+  # can't prove no allowlist runs inside the named function.
+  # GitLab #2156: Semgrep binds `$FN` to the whole callee, so the verb is read on its last member
+  # (`db.updateUser`, `this.repo.saveProfile`); anchored on the whole callee, the usual repository
+  # spelling never matched.
   - id: harvey-pg-mass-assignment
     languages: [javascript, typescript]
     severity: WARNING

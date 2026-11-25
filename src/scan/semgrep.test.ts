@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import { readNamesSafe } from "../fs-walk.js";
+import { readNamesSafe, readRecursiveSafe } from "../fs-walk.js";
 import { collectPathAliases } from "../detectors/app-router.js";
 import { conservationLedger } from "../conservation-ledger.js";
 import type { Finding } from "../findings.js";
@@ -597,7 +597,7 @@ describe("Semgrep 1.173 SQL-template message identity (#1954)", () => {
       .scripts["semgrep-live-controls"] ?? "";
     expect(script.startsWith("HARVEY_SEMGREP_LIVE_TESTS=1 vitest run ")).toBe(true);
     const listed = script.split(" ").filter((word) => word.endsWith(".test.ts")).sort();
-    const gated = (readdirSync(join(REPO_ROOT, "src"), { recursive: true, encoding: "utf8" }))
+    const gated = readRecursiveSafe(join(REPO_ROOT, "src"))
       .filter((file) => file.endsWith(".test.ts"))
       .map((file) => `src/${file.replaceAll("\\", "/")}`)
       .filter((file) => readFileSync(join(REPO_ROOT, file), "utf8").includes("process.env.HARVEY_SEMGREP_LIVE_TESTS"))

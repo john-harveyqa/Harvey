@@ -4,7 +4,8 @@
 // it to read the callee's last member (`^(?:.*\.)?...`) or to carry a reason it stays whole-callee here.
 // The live half (HARVEY_SEMGREP_LIVE_TESTS=1) runs the three rules #2156 widened through the real binary,
 // with the shipped regex and with the pre-#2156 regex, over the member spellings.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readNamesSafe } from "../../../fs-walk.js";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,7 +38,7 @@ function patternTexts(node: unknown, out: string[] = []): string[] {
 // A metavariable used as a callee: `$FN(` not preceded by a member dot, `function` or `new`.
 function calleeRegexes(): CalleeRegex[] {
   const found: CalleeRegex[] = [];
-  for (const file of readdirSync(RULE_DIR).filter((name) => name.endsWith(".yml")).sort()) {
+  for (const file of readNamesSafe(RULE_DIR).filter((name) => name.endsWith(".yml")).sort()) {
     const doc = parse(readFileSync(join(RULE_DIR, file), "utf8")) as { rules?: Record<string, unknown>[] };
     for (const rule of doc.rules ?? []) {
       const texts = patternTexts({ ...rule, message: "", metadata: {} });
