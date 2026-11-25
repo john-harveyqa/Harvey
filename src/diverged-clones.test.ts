@@ -953,7 +953,7 @@ export function summarizeOrders(orders: { total: number }[]): number {
   });
 
   // Two different regexes align as one literal and score as far as their own tokens match, so a long
-  // pattern cannot vouch for a short one (the heavier weight would put this pair above 100% similar).
+  // pattern does not vouch for a short one (the heavier weight would put this pair above 100% similar).
   it("does not let a long regex vouch for a short one it is aligned with", () => {
     const guard = (fnName: string, re: string, extra: string): string => `export function ${fnName}(name) {\n  ${extra}\n  if (!${re}.test(name)) return null;\n  return execSync(\`/usr/local/bin/report \${name}\`).toString();\n}\n`;
     const findings = wholeRepoDivergedCloneFindings([{ path: "a.js", source: guard("runA", "/^[a-z0-9-]+$/", "") }, { path: "b.js", source: guard("runB", "/x/", 'logger.info("run", name);') }]);
