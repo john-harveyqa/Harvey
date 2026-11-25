@@ -939,16 +939,58 @@ export function checkMissingCsp(dir: string): Finding[] {
 // world-readable — a config/secret leak a Semgrep AST rule can't express (it's a filesystem-presence
 // fact, not a code pattern). Fires `high`: the file is unambiguously sensitive AND unambiguously
 // web-served. Benign assets (favicon, fonts, images, robots.txt, manifests) don't match.
+// A file with one of these extensions is a credential or database file whatever its name.
+const SECRET_FILE_EXTENSION = /^(?:sql|pem|key|bak|sqlite3?|db|p12|pfx|keystore|kdbx)$/;
+// The archive, export, encryption and configuration extensions a backup, dump or database file carries.
+// With SECRET_FILE_EXTENSION it is the one list of dump extensions: an extension in either, before a
+// document or media one (`backup-2026.pgdump.txt`, `database-prod.env.txt`), keeps the name a dump. GitLab
+// #2159: the list GitLab #1767 kept beside the exemption was a second, narrower copy, so a hyphenated name
+// with an inner `pgdump`, `gpg`, `env` or `php` extension went silent. Regex literals, not string arrays:
+// src/psql-no-psqlrc.test.ts reads a "psql" string in an array literal as a psql argv element.
+const DUMP_EXTENSION =
+  /^(?:dump|dmp|pgdump|psql|mongo|archive|hprof|jpa|tar|tgz|gz|gzip|bz2|xz|zst|lz4|zip|7z|rar|wpress|gpg|enc|sqlitedb|bson|rdb|mdb|accdb|dat|bin|parquet|xlsx|csv|tsv|ndjson|jsonl?|ya?ml|xml|env|php|ini|conf)$/;
+const DOCUMENT_OR_MEDIA_EXTENSION = /^(?:txt|md|markdown|pdf|html?|png|jpe?g|gif|webp|svg|ico|css|docx?|rtf)$/;
+// GitLab !333 (333-R1-2): the web assets a site serves from public/, none of them a dump format: scripts, source
+// maps, WebAssembly, fonts, images, audio, video and the web app manifest. Once the stem is read anywhere in the
+// name, a vendored `firebase-database.js` or a `how-to-backup.mp4` would otherwise read as a dump.
+const WEB_ASSET_EXTENSION = /^(?:[cm]?js|map|wasm|woff2?|ttf|otf|eot|avif|bmp|mp4|webm|mp3|wav|ogg|webmanifest)$/;
+const isDumpExtension = (extension: string): boolean => SECRET_FILE_EXTENSION.test(extension) || DUMP_EXTENSION.test(extension);
+
+// GitLab #2159: the stem is a token anywhere in the name, bounded on each side by the start, the end or any
+// character that is not a letter, plural included (`backup_2026.tar.gz`, `site-backup.tar.gz`, `db_backup.zip`,
+// `backups.zip`, `backup (1).zip`, `backup copy.tar.gz`, `dump~.rdb`). The earlier `^stem\b` form needed the
+// stem first and a regex word boundary after it, and `_` and digits are word characters, so a timestamped or
+// prefixed archive drew no finding. Only a letter joins the stem to a longer word (`dumpster.png`, `mybackup.zip`).
+const BACKUP_STEM_TOKEN = /(?:^|[^a-z])(?:backups?|dumps?|databases?|db[-_]?dumps?)(?=$|[^a-z])/i;
+const BARE_BACKUP_STEM = /^(?:backup|dump|database|db[-_]?dump)$/i;
+// The name rule before GitLab #2159, exactly: a singular stem first, then a regex word boundary. Every such name
+// with a web-asset extension was reported then (that rule exempted only document and media names), so the
+// web-asset exemption does not reach it (GitLab !333, 333-R2-1): `database-dump.js`, `backup-2026.js` and
+// `backup (1).js` still fire.
+const STEM_FIRST_BEFORE_2159 = /^(?:backup|dump|database|db[-_]?dump)\b/i;
+
+// A backup/dump/database name fires with any extension (`database.json`, `backup.wpress` and `backup.sql.gpg`
+// are dumps), and an unknown extension fails closed (reported). It stays silent only when the part before the
+// first `.` is more than the bare singular stem (`backup-policy.pdf`, `database-notes.md`, `backups.html`,
+// `site-backup-guide.txt`, and, joined by a space, `backup copy.txt` and `Backup Policy.pdf`) AND the final
+// extension is a document or media type, or a web-asset type on a name the rule before GitLab #2159 did not
+// report (`firebase-database.js`, `how-to-backup.mp4`), AND no extension before it is a dump extension
+// (`backup-2026-11-22.sql.txt`, `backup-2026.tar.gz.txt` and `backup-2026.sql.js` are dumps). A bare stem fires
+// whatever its extension, as it did before GitLab #2159: `backup.html` and `database.js` are reported, since a
+// file named only for a backup or a database is not shown to be an ordinary page or script.
+function isBackupOrDumpName(base: string): boolean {
+  if (!BACKUP_STEM_TOKEN.test(base)) return false;
+  const [stem = "", ...extensions] = base.toLowerCase().split(".");
+  const last = extensions.at(-1);
+  const exempt = last !== undefined && (DOCUMENT_OR_MEDIA_EXTENSION.test(last) || (WEB_ASSET_EXTENSION.test(last) && !STEM_FIRST_BEFORE_2159.test(base)));
+  if (BARE_BACKUP_STEM.test(stem) || !exempt) return true;
+  return extensions.slice(0, -1).some(isDumpExtension);
+}
+
 const PUBLIC_SENSITIVE = [
   /^\.env(\.|$)/i, // .env, .env.local, .env.production, ...
-  /\.(sql|pem|key|bak|sqlite|sqlite3|db|p12|pfx|keystore|kdbx)$/i,
-  // A backup/dump/database name fires with ANY extension, as it did before GitLab #1767 (`database.json`,
-  // `backup.wpress` and `backup.sql.gpg` are dumps). It stays silent only when the stem is followed by `-`
-  // and the final extension is a document or media type: `-` is a word boundary, so the earlier `\b`-only
-  // form reported `backup-policy.pdf`, `database-notes.md` and `dump-truck.png`. Any other extension, and an
-  // unknown one, fails closed (reported). A dump extension before the document one (`backup-2026-11-22.sql.txt`,
-  // `backup-2026.tar.gz.txt`) is still a dump and fires.
-  /^(?:backup|dump|database|db[-_]?dump)\b(?![-_](?!.*\.(?:sql|bak|dump|dmp|tar|t?gz|bz2|xz|zst|zip|7z|rar|sqlite3?|db|bson|rdb|csv|tsv|ndjson|jsonl?|ya?ml|xml|mdb|accdb|dat|bin)\.).*\.(?:txt|md|markdown|pdf|html?|png|jpe?g|gif|webp|svg|ico|css|docx?|rtf)$)/i,
+  { test: (base: string): boolean => base.includes(".") && SECRET_FILE_EXTENSION.test(base.slice(base.lastIndexOf(".") + 1).toLowerCase()) },
+  { test: isBackupOrDumpName },
   /^id_(rsa|ed25519|ecdsa|dsa)$/i,
   /\.(env|secrets?)\.(json|ya?ml)$/i,
 ];

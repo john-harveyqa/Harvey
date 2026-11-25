@@ -745,6 +745,8 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
   writeFileSync(join(pubDir, "public", "backup.sql"), "-- inert");
   writeFileSync(join(pubDir, "public", "backup.tar.gz"), "inert");
   writeFileSync(join(pubDir, "public", "backup-policy.txt"), "how often we back up");
+  writeFileSync(join(pubDir, "public", "site-backup_2026-11-22.tar.gz"), "inert");
+  writeFileSync(join(pubDir, "public", "site-backup-guide.txt"), "how to restore the site");
   writeFileSync(join(pubDir, "public", ".env.production"), "X=1");
   writeFileSync(join(pubDir, "public", "favicon.ico"), "x");
   writeFileSync(join(pubDir, "public", "fonts", "inter.woff2"), "x");
@@ -760,11 +762,11 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
     }
   });
 
-  it("promotes only the exact config-parse / literal / filesystem sinks to the free count (12 high, 7 review)", () => {
+  it("promotes only the exact config-parse / literal / filesystem sinks to the free count (13 high, 7 review)", () => {
     const m = buildCoverageMatrix(findings, b12NextconfigEntries);
     const positives = b12NextconfigEntries.filter((e) => e.kind === "positive");
     expect(m.positivesCaught).toBe(positives.length);
-    expect(m.positivesCaughtHigh).toBe(12);
+    expect(m.positivesCaughtHigh).toBe(13);
     expect(positives.filter((e) => e.expectedTier === "review")).toHaveLength(7);
     expect(m.negativesCleared).toBe(m.negativesTotal);
     expect(m.ok).toBe(true);
@@ -772,7 +774,7 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
 
   it("the public/ walk flags only the sensitive files, not the benign assets", () => {
     const pub = checkPublicDirSensitive(pubDir);
-    expect(pub.map((f) => f.location).sort()).toEqual(["public/.env.production", "public/backup.sql", "public/backup.tar.gz"]);
+    expect(pub.map((f) => f.location).sort()).toEqual(["public/.env.production", "public/backup.sql", "public/backup.tar.gz", "public/site-backup_2026-11-22.tar.gz"]);
     expect(pub.every((f) => f.precisionTier === "high")).toBe(true);
   });
 
@@ -786,6 +788,61 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
       const silent = ["backup-policy.txt", "backup-instructions.txt", "backup-policy.pdf", "database-notes.md", "dump-truck.png", "backups.html", "backup-policy.html", "database-diagram.svg"];
       for (const name of [...fires, ...silent]) writeFileSync(join(dir, "public", name), "x");
       expect(checkPublicDirSensitive(dir).map((f) => f.location.replace(/^public\//, "")).sort()).toEqual([...fires].sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #2159: the stem is a token anywhere in the name (start, end, `-`, `_`, `.` or a digit around it,
+  // plural included). `_` and digits are word characters, so the `^stem\b` form missed every timestamped,
+  // prefixed or plural archive. The hyphenated-document exemption above is kept and widened to the same names;
+  // a bare stem (`backup.txt`, `database.png`) still fires whatever its extension.
+  it("reads the stem as a token anywhere in the name, and keeps document and media names silent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-public-tokens-"));
+    try {
+      mkdirSync(join(dir, "public"), { recursive: true });
+      const fires = ["backup_2026.tar.gz", "backup_20261122.zip", "backup2026.tar.gz", "dump_2026.rdb", "backups.zip", "db_backup.zip", "database_backup.sql.gz", "site-backup.tar.gz", "mysite_backup.zip", "nightly.dump", "backup-2026.pgdump.txt", "database-prod.env.txt", "site-backup.gpg.pdf", "backup.txt", "database.png"];
+      const silent = ["backup_policy.txt", "site-backup-guide.pdf", "database_schema.svg", "backups2026.md", "dumpster.png", "backuprestore.zip", "databasefile.zip", "readme.txt", "db_dumper.zip", "my-backup-plan.v2.txt"];
+      for (const name of [...fires, ...silent]) writeFileSync(join(dir, "public", name), "x");
+      expect(checkPublicDirSensitive(dir).map((f) => f.location.replace(/^public\//, "")).sort()).toEqual([...fires].sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab !333 round 1. 333-S1-1 / 333-R1-1: main's `^stem\b` fired on a stem next to a space or punctuation, so
+  // the token boundary is any non-letter, not only `-`, `_`, `.` or a digit. A space-joined document name stays
+  // silent like a hyphenated one (`backup copy.txt` fired on main; it is a text file, as `backup-copy.txt` is).
+  // 333-R1-2: a web asset (script, source map, font, media) is not a dump format, so it takes the exemption; an
+  // unknown extension still fails closed, a bare stem (`database.js`) still fires, and an inner dump extension
+  // (`backup-2026.sql.js`) still makes the name a dump. 333-R2-1: the web-asset exemption leaves alone every name
+  // main reported (stem first, then a word boundary: `database-dump.js`, `backup-2026.js`, `backup (1).js`), and
+  // adds nothing main left silent (`backup_2026.js`, `backups-2026.js`).
+  it("reads a stem next to a space or punctuation as a token, and keeps web assets silent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-public-separators-"));
+    try {
+      mkdirSync(join(dir, "public"), { recursive: true });
+      const fires = ["backup (1).zip", "backup copy.tar.gz", "Backup 2026-11-22.tar.gz", "database backup.json", "dump 2026.rdb", "dump(1).bson", "backup~.tar", "backup+old.zip", "database.js", "backup-2026.sql.js", "site-backup.foo", "database-dump.js", "dump-2026.js", "backup-2026.js", "backup-video.mp4", "backup (1).js", "db_dump-2026.js", "Database-Export.JS"];
+      const silent = ["backup copy.txt", "Backup Policy.pdf", "firebase-database.js", "firebase-database-compat.js", "firebase-database.js.map", "how-to-backup.mp4", "cloud-backup.avif", "mybackup.zip", "backup (1).txt", "backup (1).html", "backup 2026.txt", "database backup.html", "dump@2026.png", "backup_2026.js", "backups-2026.js"];
+      for (const name of [...fires, ...silent]) writeFileSync(join(dir, "public", name), "x");
+      expect(checkPublicDirSensitive(dir).map((f) => f.location.replace(/^public\//, "")).sort()).toEqual([...fires].sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #2159 (from the !310 round-3 security review): an extension that makes a bare backup name a dump
+  // keeps a hyphenated name with a document outer extension a dump too, from one list. Every extension of the
+  // bare fires-cases above, and every extension the review listed, is read through the hyphenated form.
+  it("treats every dump extension of a bare name as a dump inside a hyphenated document name", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-public-inner-"));
+    try {
+      mkdirSync(join(dir, "public"), { recursive: true });
+      const fromBare = ["tar.gz", "zip", "rdb", "csv", "gz", "tgz", "json", "yml", "php", "wpress", "sql.gpg", "tar.lz4", "tsv", "sql"];
+      const fromReview = ["pgdump", "psql", "wpress", "gpg", "enc", "lz4", "gzip", "sqlitedb", "mongo", "archive", "hprof", "jpa", "xlsx", "parquet", "env", "php", "ini", "conf"];
+      const names = [...new Set([...fromBare, ...fromReview])].map((inner) => `backup-2026.${inner}.txt`);
+      for (const name of names) writeFileSync(join(dir, "public", name), "x");
+      expect(checkPublicDirSensitive(dir).map((f) => f.location.replace(/^public\//, "")).sort()).toEqual(names.sort());
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
