@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createBoundedLineRedactor, redactSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, redactSecrets, redactSecretsTail } from "./secret-redact.js";
 
 // GitLab #1848 and #1853: the rules these issues add or rewrite must hide everything main's redactSecrets hid.
 // Main's redactor (pinned byte for byte below, checked by git blob id against main f89ca6ef1) and this tree's run
@@ -309,5 +309,100 @@ describe("redactSecrets hides everything main hid (GitLab #1848, #1853)", () => 
     }
     expect(differing).toBe(0);
     expect(queried).toBeGreaterThan(1_000);
+  });
+});
+
+// GitLab #2188 fix round 1: the fix pipeline's evidence tail on main 6b3e24eb1 was the whole capture redacted, then cut
+// to 50 lines. redactSecretsTail reads at most the last 1 MiB. Over generated captures longer than that, with the
+// window's nominal start placed inside a planted unit (a key block's BEGIN line, a credential and its label, a minified
+// JSON run) and the planted values repeated unlabelled near the end, the head's tail shows no planted value, whole or in
+// part, that main's tail hid. Main's redactor is pinned byte for byte, by blob id, as the f89ca6ef1 copy above is. The
+// shapes GitLab #2237 names as not carried (a value the #2090 inside passes find on redactCredentialWords' carried path)
+// are left out of the generator; src/fix/verify.test.ts pins that residual.
+describe("redactSecretsTail hides everything main 6b3e24eb1's whole-capture tail hid (GitLab #2188)", () => {
+  const PINNED = join(HERE, "__fixtures__", "secret-redact-main-6b3e24eb1", "secret-redact.ts.pinned");
+  let tailMain: (text: string) => string;
+  let pinnedDir: string;
+  beforeAll(async () => {
+    const bytes = readFileSync(PINNED);
+    expect(gitBlobId(bytes), "secret-redact.ts.pinned is not main 6b3e24eb1's src/secret-redact.ts byte for byte").toBe("bde4727dd5ca3393596bb1ad18ad9eeb6d68f12b");
+    pinnedDir = mkdtempSync(join(tmpdir(), "harvey-secret-redact-6b3e24eb1-"));
+    writeFileSync(join(pinnedDir, "secret-redact.ts"), bytes);
+    const pinned = (await import(join(pinnedDir, "secret-redact.ts"))) as { redactSecrets: typeof redactSecrets };
+    tailMain = (text) => pinned.redactSecrets(text).split("\n").slice(-50).join("\n");
+  });
+  afterAll(() => {
+    rmSync(pinnedDir, { recursive: true, force: true });
+  });
+
+  it("shows no planted value main's tail hid, over generated captures past the window", () => {
+    const WINDOW = 1_048_576;
+    let seed = 0x2188;
+    const rand = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(list: readonly T[]): T => list[Math.floor(rand() * list.length)]!;
+    let serial = 0;
+    const value = (): string => `Zq9${(serial++).toString(36).padStart(5, "0")}Plant${Math.floor(rand() * 1e6).toString(36)}`;
+    // A unit is its text and the values it plants.
+    type Unit = { text: string; planted: string[] };
+    const keyUnit = (): Unit => {
+      const label = pick(["RSA PRIVATE KEY", "PRIVATE KEY", "OPENSSH PRIVATE KEY", "PGP PRIVATE KEY BLOCK", "ENCRYPTED PRIVATE KEY", "EC PRIVATE KEY"]);
+      const body = Array.from({ length: 4 + Math.floor(rand() * 12) }, () => `MIIE${value()}${"Ab9".repeat(12)}`);
+      const separator = rand() < 0.3 ? "\\n" : "\n";
+      return { text: `-----BEGIN ${label}-----${separator}${body.join(separator)}${separator}-----END ${label}-----`, planted: body };
+    };
+    const units: (() => Unit)[] = [
+      keyUnit,
+      () => {
+        const v = value();
+        return { text: `Authorization: Bearer = ${v}`, planted: [v] };
+      },
+      () => {
+        const v = value();
+        return { text: `authorization: Bearer token ${v}`, planted: [v] };
+      },
+      () => {
+        const v = value();
+        return { text: pick([`password=${v}`, `token: ${v}`, `deploy secret_key = '${v}'`, `x,api_key\t=\n ${v} tail`, `token:\n\n   ${v}`, `Authorization: Basic\n ${v}`]), planted: [v] };
+      },
+      () => ({ text: `{"blob":"${"x1".repeat(5_000 + Math.floor(rand() * 40_000))}"}`, planted: [] }),
+    ];
+    const filler = (length: number): string => {
+      const shape = pick(["ordinary words of a passing test log line ", " ", "y", "a1b2c3d4"]);
+      return shape.repeat(Math.ceil(length / shape.length)).slice(0, length);
+    };
+    let mainHid = 0;
+    const leaked: string[] = [];
+    for (let run = 0; run < 14; run++) {
+      const early = Array.from({ length: 6 }, () => pick(units)());
+      // Every third run puts the nominal start on the BEGIN line of a key block (342-R1-1).
+      const onBegin = run % 3 === 0;
+      const target = onBegin ? keyUnit() : pick(units)();
+      const late = Array.from({ length: 4 }, () => pick(units)());
+      const planted = [...early, target, ...late].flatMap((unit) => unit.planted);
+      const repeats = planted.filter(() => rand() < 0.5).map((v) => pick(["retry with ", "expected ", "GOOGLE_KEY_B64 "]) + v);
+      const tailText = `\n${[...late.map((unit) => unit.text), ...repeats].join("\n")}\nlast line\n`;
+      const offset = Math.floor(rand() * ((onBegin ? target.text.indexOf("-----", 5) : target.text.length) + 1));
+      // Ten long lines between the target and the late units, so the 50 lines kept reach back past the start.
+      const padLength = WINDOW + offset - target.text.length - tailText.length - 1;
+      const lineLength = Math.floor((padLength - 9) / 10);
+      const pad = [filler(padLength - 9 - lineLength * 9), ...Array.from({ length: 9 }, () => filler(lineLength))].join("\n");
+      const text = `${early.map((unit) => unit.text).join("\n")}\n${filler(80_000)}\n${target.text}\n${pad}${tailText}`;
+      expect(text.length - WINDOW - text.lastIndexOf(target.text)).toBe(offset);
+      const main = tailMain(text);
+      const head = redactSecretsTail(text, 50);
+      for (const v of planted) {
+        const parts = [v, v.slice(0, 16), v.slice(-16)];
+        if (parts.some((part) => main.includes(part))) continue;
+        mainHid++;
+        if (parts.some((part) => head.includes(part))) leaked.push(`run ${run} offset ${offset} in ${JSON.stringify(target.text.slice(0, 40))}: ${v}`);
+      }
+    }
+    expect(mainHid).toBeGreaterThan(60);
+    expect(leaked.length, leaked.slice(0, 5).join("\n")).toBe(0);
   });
 });

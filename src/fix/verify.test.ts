@@ -429,6 +429,105 @@ describe("the 50-line evidence tail reads a bounded window (GitLab #2188)", () =
     }
   });
 
+  // Fix round 1 (342-R1-1, 342-S1-1): a window that started after a space inside a key block's BEGIN line saw no BEGIN,
+  // and the body printed. The nominal start on every character of the BEGIN line, and around each space of the END line,
+  // for each label shape the redactor hides, PEM and JSON-escaped. The lines after the key are spaces, the filler the
+  // redactor reads fastest, so the sweep stays a few seconds.
+  const SPACE_LINES = `\n${Array.from({ length: 9 }, () => " ".repeat(120_000)).join("\n")}`;
+  const aroundSpaces = (credential: string, offset: number): string => {
+    const end = "\nlast line\n";
+    return `${"earlier ordinary output\n".repeat(5_000)}${credential}${SPACE_LINES.slice(0, WINDOW + offset - credential.length - end.length)}${end}`;
+  };
+  const markerBody = Array.from({ length: 20 }, (_, i) => `MIIEMadeUpMarkerBody${String(i).padStart(2, "0")}${"Zq9x".repeat(10)}`);
+  it.each([
+    ["RSA PRIVATE KEY", "\n"],
+    ["PRIVATE KEY", "\n"],
+    ["OPENSSH PRIVATE KEY", "\n"],
+    ["PGP PRIVATE KEY BLOCK", "\n"],
+    ["ENCRYPTED PRIVATE KEY", "\n"],
+    ["PRIVATE KEY", "\\n"],
+  ])("starts no window inside the BEGIN or END line of a %s block (separator %j)", (label, separator) => {
+    const begin = `-----BEGIN ${label}-----`;
+    const endLine = `-----END ${label}-----`;
+    const block = `${begin}${separator}${markerBody.join(separator)}${separator}${endLine}`;
+    const offsets = [
+      ...Array.from({ length: begin.length + 1 }, (_, i) => i),
+      ...cuts(endLine).map((i) => block.length - endLine.length + i),
+    ];
+    for (const offset of offsets) {
+      const text = aroundSpaces(block, offset);
+      expect(text.length - WINDOW - text.lastIndexOf(block)).toBe(offset);
+      const tail = redactSecretsTail(text, 50);
+      expect(tail, `offset ${offset}`).not.toContain("MIIEMadeUpMarkerBody");
+      // Past the END line the spaces run longer than the label lookback, so the first point it accepts is `line`.
+      expect(tail.endsWith("line\n"), `offset ${offset}`).toBe(true);
+    }
+  });
+
+  it("keeps a service-account key out of a one-line minified JSON dump around the window's start", () => {
+    // Each body run ends in 32 letters no other run holds, so a run shown in part is seen.
+    const runs = Array.from({ length: 25 }, (_, i) => `MIIEvQIBADANBgkqhkiG9w0BAQEFAASC${String.fromCharCode(65 + i).repeat(32)}`);
+    const account = `{"type":"service_account","project_id":"acme","private_key":"-----BEGIN PRIVATE KEY-----\\n${runs.join("\\n")}\\n-----END PRIVATE KEY-----\\n","client_email":"ci@acme.iam.gserviceaccount.com"}`;
+    const text = `FAIL src/config.test.ts\nreceived:{"k":"${"a".repeat(600_000)}"},${account},{"snapshot":"${"b".repeat(700_000)}"}\nTests: 1 failed\n`;
+    expect(text.length - WINDOW).toBeLessThan(text.indexOf("-----BEGIN"));
+    const whole = scrubSecrets(text).split("\n").slice(-50).join("\n");
+    const tail = redactSecretsTail(text, 50);
+    for (const run of runs) {
+      expect(whole).not.toContain(run.slice(-16));
+      expect(tail, run).not.toContain(run.slice(-16));
+    }
+  });
+
+  // Fix round 1 (342-R1-2, 342-S1-2): a value the redactor hides by value, labelled more than 1 MiB before the end and
+  // repeated unlabelled in the last 50 lines, is hidden in the tail as the whole-capture scrub hid it.
+  const FILLER = "ordinary output line\n".repeat(60_000);
+  const pemBody = Array.from({ length: 12 }, (_, i) => `MIIEvgIBADANBgkqhkiG9w0BAQEFAASC${String.fromCharCode(65 + i).repeat(32)}`);
+  it.each([
+    ["a PEM key, then its one-line base64 form", `-----BEGIN PRIVATE KEY-----\n${pemBody.join("\n")}\n-----END PRIVATE KEY-----\n`, `GOOGLE_PRIVATE_KEY_B64 ${pemBody.join("")}`, pemBody],
+    ["a PEM key, then one body line quoted in an assertion", `-----BEGIN RSA PRIVATE KEY-----\n${pemBody.join("\n")}\n-----END RSA PRIVATE KEY-----\n`, `expected line 1 to equal ${pemBody[3]}`, [pemBody[3]!]],
+    ["an Authorization: Bearer = token, then the token alone", "Authorization: Bearer = Zq9MadeUpBearerValue77\n", "retry with Zq9MadeUpBearerValue77", ["Zq9MadeUpBearerValue77"]],
+    ["a credential word in a scheme tail, then its value alone", "authorization: Bearer token Zq9SchemeTailValue88\n", "retry with Zq9SchemeTailValue88", ["Zq9SchemeTailValue88"]],
+  ])("carries hiding by value from before the window: %s", (_label, early, late, secrets) => {
+    const text = `${early}${FILLER}${late}\nlast line\n`;
+    expect(text.indexOf(late)).toBeGreaterThan(WINDOW / 2);
+    expect(text.length - WINDOW).toBeGreaterThan(early.length);
+    const whole = scrubSecrets(text).split("\n").slice(-50).join("\n");
+    const tail = redactSecretsTail(text, 50);
+    for (const secret of secrets) {
+      expect(whole, secret).not.toContain(secret);
+      expect(tail, secret).not.toContain(secret);
+    }
+    expect(tail.endsWith("\nlast line\n")).toBe(true);
+  });
+
+  // The residual GitLab #2237 now names, pinned so a change to it is seen: on redactCredentialWords' carried and
+  // fail-closed paths (here a credential word glued to a vendor key), carryInsideValues hides the values the #2090 inside
+  // passes found by their text, everywhere. The window does not read the text before it that way, so the repeat prints.
+  it("does not carry an inside value hidden by text on the carried path (GitLab #2237 residual)", () => {
+    const text = `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token='Hu9ter2hu8ter'\n${FILLER}retry with Hu9ter2hu8ter\nlast line\n`;
+    expect(scrubSecrets(text).split("\n").slice(-50).join("\n")).not.toContain("Hu9ter2hu8ter");
+    expect(redactSecretsTail(text, 50)).toContain("retry with Hu9ter2hu8ter");
+  });
+
+  it("hides the whole tail when the values before the window pass the cover budget, as the whole-capture scrub does", () => {
+    const early = Array.from({ length: 12_000 }, (_, i) => `Authorization: Bearer = Zq9${i.toString(36).padStart(4, "0")}DistinctBearerValue`).join("\n");
+    const text = `${early}\n${FILLER}${FILLER}last line\n`;
+    expect(scrubSecrets(text)).toBe("[REDACTED]");
+    expect(redactSecretsTail(text, 50)).toBe("[REDACTED]");
+  });
+
+  // A one-line run of `authorization: bearer token x ` gives every match a 512-character scheme tail full of credential
+  // words, the shape that took seconds whole: the read before the window stops at its deadline and the tail is hidden.
+  it("hides the whole tail when the read before the window passes its deadline", () => {
+    const text = `${"authorization: bearer token x ".repeat(1_150_000)}\nlast line\n`;
+    expect(text.length).toBeGreaterThan(32 * 1024 * 1024);
+    const started = performance.now();
+    const tail = redactSecretsTail(text, 50);
+    const took = performance.now() - started;
+    expect(tail).toBe("[REDACTED]");
+    expect(took, `${took.toFixed(0)} ms`).toBeLessThan(3_000);
+  });
+
   it("returns exactly the whole-text tail for a capture inside the window", () => {
     const text = `${"ok line\n".repeat(60_000)}password: Zq9WholeTextSecret\nlast\n`;
     expect(text.length).toBeLessThanOrEqual(WINDOW);
