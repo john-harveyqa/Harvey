@@ -934,7 +934,10 @@ export function productSourceInventory(root: string, inheritedInputs: readonly s
   return buildProductSourceInventory(root, inheritedInputs, new Map());
 }
 
-function buildProductSourceInventory(root: string, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans): ProductSourceInventory {
+// `reasonRoot` is the root a gap reason's paths are written relative to: the inventory's own root, or for a workspace
+// member the repository root whose inventory it is merged with, so one error has one text and the merge keeps one copy
+// of it (GitLab !335 335-R2-1).
+function buildProductSourceInventory(root: string, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, reasonRoot = root): ProductSourceInventory {
   const pkg = readJson(join(root, "package.json"));
   const configured = configuredOutputDirectories(root, pkg, inheritedInputs, plans);
   const entries: SourceExclusion[] = [
@@ -948,8 +951,8 @@ function buildProductSourceInventory(root: string, inheritedInputs: readonly str
   ].sort((a, b) => a.path.localeCompare(b.path) || a.match.localeCompare(b.match));
   // A gap reason quotes a Node or TypeScript error that names the operator's absolute path (`EACCES ... open
   // '/Users/<operator>/...'`, or TypeScript's unreadable-file diagnostic); quick-scan renders these reasons to the client
-  // (GitLab !335 335-S1-1).
-  const gaps = configurationGaps(root, configured.sourceFiles, configured.gaps).map((gap) => ({ ...gap, reason: targetRelativeText(gap.reason, root) }));
+  // (GitLab !335 335-S1-1, GitLab #2223).
+  const gaps = configurationGaps(root, configured.sourceFiles, configured.gaps).map((gap) => ({ ...gap, reason: targetRelativeText(gap.reason, reasonRoot) }));
   return inventoryFrom(entries, gaps, configured.compilerInputs);
 }
 
@@ -978,7 +981,8 @@ function inventoryForScope(
     throw new Error(`Source inventory scope must be inside its root: ${absoluteScope}`);
   }
 
-  const local = buildProductSourceInventory(absoluteScope, rootInventory.compilerInputs, plans);
+  // Its reasons are written relative to the repository root, as the root inventory's are, so the dedup below merges them.
+  const local = buildProductSourceInventory(absoluteScope, rootInventory.compilerInputs, plans, absoluteRoot);
   const inherited = rootInventory.excludedDirectories.flatMap((entry): SourceExclusion[] => {
     if (entry.match === "any-depth") return [entry];
     if (entry.path === ".") return entry.match === "anchored" ? [entry] : [];

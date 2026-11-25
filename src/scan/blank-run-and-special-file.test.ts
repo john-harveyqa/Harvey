@@ -4,14 +4,15 @@
 // seconds against the old regex's minutes: it separates linear from quadratic without a tight wall-clock cut.
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import { diffCatalog } from "../brief-freshness.js";
 import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
 import { readGitCheckoutIdentity } from "../git-checkout-identity.js";
 import { buildSbom } from "../sbom.js";
-import { productSourceInventory } from "../source-inventory.js";
+import { productSourceInventory, productSourceInventoryForScope } from "../source-inventory.js";
+import { targetRelativeText } from "../fs-walk.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { curatedAdvisoryIds, inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
 import { devOnlyIdentities } from "./dep-review-queue.js";
@@ -237,6 +238,47 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
 
   // GitLab !335 335-S1-1: a refusal or read error reached the client's SBOM note and the inventory gap reasons the
   // scorecard renders with the operator's absolute paths in it. Neither spelling of the target root may appear.
+  // GitLab !335 335-R2-2: the helper replaced the root as a raw substring, so a sibling sharing its leading characters
+  // read as inside (`.-shared/...`) and a root of `/` turned every slash into `.`. GitLab #2223: a path above the root
+  // stayed absolute.
+  it("targetRelativeText rewrites whole absolute paths only, from either spelling of the root", () => {
+    const base = scratch();
+    const app = join(base, "app");
+    mkdirSync(app);
+    const real = realpathSync(app);
+    expect(targetRelativeText(`File '${base}/app-shared/tsconfig.base.json' not found.`, app)).toBe("File '../app-shared/tsconfig.base.json' not found.");
+    expect(targetRelativeText(`EACCES: permission denied, open '${app}/package.json'`, app)).toBe("EACCES: permission denied, open 'package.json'");
+    expect(targetRelativeText(`File '${real}/x.json' not found.`, app)).toBe("File 'x.json' not found.");
+    expect(targetRelativeText(`Cannot read file '${app}'.`, app)).toBe("Cannot read file '.'.");
+    expect(targetRelativeText(`open ${base}/tsconfig.base.json.`, app)).toBe("open ../tsconfig.base.json.");
+    expect(targetRelativeText("EACCES: permission denied, open '/package.json'", "/")).toBe("EACCES: permission denied, open 'package.json'");
+    expect(targetRelativeText("Unexpected token / in JSON at position 3 (see a/b), https://example.com/x", "/")).toBe("Unexpected token / in JSON at position 3 (see a/b), https://example.com/x");
+    expect(targetRelativeText("File '/opt/elsewhere/lib.d.ts' not found.", app)).toBe("File '<outside the scanned target>/lib.d.ts' not found.");
+  });
+
+  it("a scoped inventory lists one gap per configuration and cause, and a config above the target prints relative (335-R2-1, #2223)", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "r", private: true, workspaces: ["pkg"] }));
+    writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ files: [], references: [{ path: "./pkg" }] }));
+    mkdirSync(join(root, "pkg"));
+    writeFileSync(join(root, "pkg", "package.json"), JSON.stringify({ name: "p" }));
+    writeFileSync(join(root, "pkg", "tsconfig.json"), "{ \"extends\": \"./missing-base.json\" }\n");
+    const rootInventory = productSourceInventory(root);
+    const scoped = productSourceInventoryForScope(root, join(root, "pkg"), rootInventory).unresolvedConfigurations;
+    const memberGaps = scoped.filter((gap) => gap.path === "tsconfig.json").map((gap) => gap.reason);
+    expect(memberGaps).toEqual(["TypeScript effective configuration is incomplete: Cannot read file 'pkg/missing-base.json'."]);
+
+    const member = join(scratch(), "repo", "packages", "web");
+    mkdirSync(member, { recursive: true });
+    writeFileSync(join(member, "package.json"), "{\"name\":\"web\"}\n");
+    writeFileSync(join(member, "tsconfig.json"), JSON.stringify({ extends: "../../tsconfig.base.json", references: [{ path: "../shared" }] }));
+    const reasons = productSourceInventory(member).unresolvedConfigurations.map((gap) => gap.reason).join("\n");
+    expect(reasons).toContain("'../../tsconfig.base.json'");
+    expect(reasons).toContain("../shared");
+    expect(reasons).not.toMatch(/'\//);
+    for (const spelling of [member, realpathSync(member), dirname(dirname(member))]) expect(reasons).not.toContain(spelling);
+  });
+
   it("names no operator path in the SBOM note or the inventory gap reasons for a refused or unreadable input", () => {
     const rootSpellings = (dir: string): string[] => [dir, realpathSync(dir)];
     const note = (dir: string): string => {

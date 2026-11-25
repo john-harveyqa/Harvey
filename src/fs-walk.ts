@@ -32,7 +32,7 @@
 // 2026-10-20 on 8243a389; GitLab #1418).
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface SafeDirEntry {
   name: string;
@@ -117,11 +117,20 @@ export function isPermissionError(error: unknown): boolean {
 /** Its message names no path: a caller names the file target-relative, and the message can reach client text (GitLab !335 335-S1-1). */
 export class RefusedTargetFileError extends Error {}
 
+// An absolute POSIX path inside a message: it starts at the start of the text or after whitespace, a quote or `(`, and
+// runs to the next whitespace, quote, bracket, comma or semicolon. `//` (a URL authority) and a lone `/` are not paths.
+const ABSOLUTE_PATH_IN_TEXT = /(^|[\s'"`(])(\/(?!\/)[^\s'"`()<>,;]+)/g;
+
 /**
- * `text` with every occurrence of the target root, as given and as its real path, made target-relative, for an error
- * message that reaches client text (GitLab !335 335-S1-1). A Node error names the absolute path it failed on
+ * `text` with every absolute path in it written relative to the target root, for an error message that reaches client
+ * text (GitLab !335 335-S1-1, 335-R2-2; GitLab #2223). A Node or TypeScript error names the absolute path it failed on
  * (`EACCES: permission denied, open '/Users/<operator>/checkout/package.json'`), which is the operator's machine, not
- * the client's code.
+ * the client's code. A path inside the root becomes target-relative (`package.json`, the root itself `.`); a path
+ * outside it, a sibling that merely shares the root's leading characters included, becomes relative from the root
+ * (`../app-shared/tsconfig.base.json`, `../../tsconfig.base.json`), unless it shares no directory with the root, which
+ * prints as `<outside the scanned target>/<file name>`. Both spellings of the root are tried, as given and as its real
+ * path (macOS `/var` is `/private/var`), and the one needing the fewest `..` steps wins. A trailing sentence stop
+ * stays outside the path.
  */
 export function targetRelativeText(text: string, root: string): string {
   const roots = new Set([resolve(root)]);
@@ -130,9 +139,20 @@ export function targetRelativeText(text: string, root: string): string {
   } catch {
     // An absent root has only its logical spelling.
   }
-  let out = text;
-  for (const spelling of [...roots].sort((a, b) => b.length - a.length)) out = out.split(`${spelling}${sep}`).join("").split(spelling).join(".");
-  return out;
+  const ups = (rel: string): number => rel.split(sep).filter((part) => part === "..").length;
+  const fromRoot = (path: string): string => {
+    const [rel, spelling] = [...roots].map((root) => [relative(root, path) || ".", root] as const)
+      .reduce((best, candidate) => (ups(candidate[0]) < ups(best[0]) ? candidate : best));
+    // A path that shares nothing with the root but `/` would climb to the filesystem root and spell the rest of the
+    // operator's layout out again (`../../../Users/<operator>/...`); it is named only by its file name.
+    const depth = spelling.split(sep).filter(Boolean).length;
+    return depth > 0 && ups(rel) >= depth ? `<outside the scanned target>/${basename(path)}` : rel;
+  };
+  return text.replace(ABSOLUTE_PATH_IN_TEXT, (_whole, before: string, path: string) => {
+    const stop = /[.:]+$/.exec(path)?.[0] ?? "";
+    const bare = stop ? path.slice(0, -stop.length) : path;
+    return bare === "" || bare === "/" ? `${before}${path}` : `${before}${fromRoot(bare)}${stop}`;
+  });
 }
 
 /**
