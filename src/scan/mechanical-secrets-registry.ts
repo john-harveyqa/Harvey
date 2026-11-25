@@ -27,6 +27,7 @@ export const SECRETS_ENGINES = Object.freeze([Object.freeze({
     { file: "src/scan/secrets.ts", exportName: "resolveBundleScan" },
     { file: "src/scan/secrets.ts", exportName: "bundleScanSkippedFinding" },
     { file: "src/scan/secrets.ts", exportName: "scanSecrets" },
+    { file: "src/scan/route-tree-evidence.ts", exportName: "routeTreeFramework" },
   ]),
   taxonomies: Object.freeze(["Committed credential*", "Possible committed credential", "Client-inlined secret*", "Corpus CI — deterministic secret-candidate provenance"]),
   applicableFiles: "tracked source, pinned git history, and discovered or supplied built bundle",
