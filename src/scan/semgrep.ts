@@ -950,26 +950,33 @@ const SECRET_FILE_EXTENSION = /^(?:sql|pem|key|bak|sqlite3?|db|p12|pfx|keystore|
 const DUMP_EXTENSION =
   /^(?:dump|dmp|pgdump|psql|mongo|archive|hprof|jpa|tar|tgz|gz|gzip|bz2|xz|zst|lz4|zip|7z|rar|wpress|gpg|enc|sqlitedb|bson|rdb|mdb|accdb|dat|bin|parquet|xlsx|csv|tsv|ndjson|jsonl?|ya?ml|xml|env|php|ini|conf)$/;
 const DOCUMENT_OR_MEDIA_EXTENSION = /^(?:txt|md|markdown|pdf|html?|png|jpe?g|gif|webp|svg|ico|css|docx?|rtf)$/;
+// GitLab !333 (333-R1-2): the web assets a site serves from public/, none of them a dump format: scripts, source
+// maps, WebAssembly, fonts, images, audio, video and the web app manifest. Once the stem is read anywhere in the
+// name, a vendored `firebase-database.js` or a `how-to-backup.mp4` would otherwise read as a dump.
+const WEB_ASSET_EXTENSION = /^(?:[cm]?js|map|wasm|woff2?|ttf|otf|eot|avif|bmp|mp4|webm|mp3|wav|ogg|webmanifest)$/;
 const isDumpExtension = (extension: string): boolean => SECRET_FILE_EXTENSION.test(extension) || DUMP_EXTENSION.test(extension);
 
-// GitLab #2159: the stem is a token anywhere in the name, bounded by the start, the end, `-`, `_`, `.` or a
-// digit, plural included (`backup_2026.tar.gz`, `site-backup.tar.gz`, `db_backup.zip`, `backups.zip`).
-// The earlier `^stem\b` form needed the stem first and a regex word boundary after it, and `_` and digits
-// are word characters, so a timestamped or prefixed archive drew no finding.
-const BACKUP_STEM_TOKEN = /(?:^|[-_.\d])(?:backups?|dumps?|databases?|db[-_]?dumps?)(?=$|[-_.\d])/i;
+// GitLab #2159: the stem is a token anywhere in the name, bounded on each side by the start, the end or any
+// character that is not a letter, plural included (`backup_2026.tar.gz`, `site-backup.tar.gz`, `db_backup.zip`,
+// `backups.zip`, `backup (1).zip`, `backup copy.tar.gz`, `dump~.rdb`). The earlier `^stem\b` form needed the
+// stem first and a regex word boundary after it, and `_` and digits are word characters, so a timestamped or
+// prefixed archive drew no finding. Only a letter joins the stem to a longer word (`dumpster.png`, `mybackup.zip`).
+const BACKUP_STEM_TOKEN = /(?:^|[^a-z])(?:backups?|dumps?|databases?|db[-_]?dumps?)(?=$|[^a-z])/i;
 const BARE_BACKUP_STEM = /^(?:backup|dump|database|db[-_]?dump)$/i;
 
-// A backup/dump/database name fires with ANY extension, as it did before GitLab #1767 (`database.json`,
-// `backup.wpress` and `backup.sql.gpg` are dumps), and an unknown extension fails closed (reported). It stays
-// silent only when the part before the first `.` is more than the bare singular stem (`backup-policy.pdf`,
-// `database-notes.md`, `dump-truck.png`, `backups.html`, `site-backup-guide.txt`) AND the final extension is
-// a document or media type AND no extension before it is a dump extension (`backup-2026-11-22.sql.txt` and
-// `backup-2026.tar.gz.txt` are dumps). A bare stem (`backup.html`) fires whatever its extension.
+// A backup/dump/database name fires with any extension (`database.json`, `backup.wpress` and `backup.sql.gpg`
+// are dumps), and an unknown extension fails closed (reported). It stays silent only when the part before the
+// first `.` is more than the bare singular stem (`backup-policy.pdf`, `database-notes.md`, `backups.html`,
+// `site-backup-guide.txt`, and, joined by a space, `backup copy.txt` and `Backup Policy.pdf`) AND the final
+// extension is a document, media or web-asset type AND no extension before it is a dump extension
+// (`backup-2026-11-22.sql.txt`, `backup-2026.tar.gz.txt` and `backup-2026.sql.js` are dumps). A bare stem fires
+// whatever its extension, as it did before GitLab #2159: `backup.html` and `database.js` are reported, since a
+// file named only for a backup or a database is not shown to be an ordinary page or script.
 function isBackupOrDumpName(base: string): boolean {
   if (!BACKUP_STEM_TOKEN.test(base)) return false;
   const [stem = "", ...extensions] = base.toLowerCase().split(".");
   const last = extensions.at(-1);
-  if (BARE_BACKUP_STEM.test(stem) || last === undefined || !DOCUMENT_OR_MEDIA_EXTENSION.test(last)) return true;
+  if (BARE_BACKUP_STEM.test(stem) || last === undefined || !(DOCUMENT_OR_MEDIA_EXTENSION.test(last) || WEB_ASSET_EXTENSION.test(last))) return true;
   return extensions.slice(0, -1).some(isDumpExtension);
 }
 
