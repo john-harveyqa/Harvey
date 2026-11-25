@@ -1525,6 +1525,9 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     // MR !311 round 4 (311-R3-2): role and ownership words the seed names.
     ["a role the seed names", (v) => `void hasRole("${v}");`, "editor", "viewer"],
     ["an ownership column the seed names", (v) => `void db.from("ledger").eq("${v}", session.id);`, "tenant_id", "created_by"],
+    // GitLab #2182: the counterparty and staff columns carbon's whole-repo evidence hid.
+    ["a counterparty column the seed names", (v) => `void db.from("ledger").eq("${v}", session.id);`, "supplier_id", "customer_id"],
+    ["a staff column the seed names", (v) => `void db.from("ledger").eq("${v}", session.id);`, "employee_id", "user_id"],
   ])("prints %s", (_label, stmt, a, b) => {
     const source = call("chargeLive", stmt(a)) + call("chargeBackup", stmt(b));
     const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);

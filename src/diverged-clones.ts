@@ -542,6 +542,9 @@ const NAME_SEED = new Set([
   "editor", "viewer", "manager", "staff", "moderator", "guest", "superadmin", "superuser", "maintainer",
   "contributor", "collaborator", "reviewer", "operator", "support", "billing", "readonly", "only",
   "permission", "created", "creator", "author", "assignee", "customer", "profile", "merchant",
+  // GitLab #2182: the other party and staff columns an ERP scopes rows by (carbon's `supplierId`,
+  // `employeeId`), which printed as `[…]` in the whole-repo evidence MR !311 changed.
+  "supplier", "employee",
   // Auth strategies and access levels a check compares (`jwt` -> `anonymous`, #1068).
   "anonymous", "anon", "authenticated", "public", "private", "internal", "service", "jwt", "oauth",
   "auth", "bearer", "read", "write",
