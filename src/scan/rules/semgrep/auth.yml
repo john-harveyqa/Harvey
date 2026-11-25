@@ -417,7 +417,9 @@ rules:
   # literal `req.body` expression as the argument, not a variable merely derived from it) — a
   # reconstructed/allowlisted object has a different AST shape and stays dark, same precision
   # discipline as the bare-variable Supabase rule above. Review tier (WARNING/MEDIUM): a static rule
-  # can't prove no allowlist runs inside the named function.
+  # can't prove no allowlist runs inside the named function. GitLab #2156: Semgrep binds `$FN` to the
+  # whole callee, so the verb is read on its last member (`db.updateUser`, `this.repo.saveProfile`);
+  # anchored on the whole callee, the usual repository spelling never matched.
   - id: harvey-pg-mass-assignment
     languages: [javascript, typescript]
     severity: WARNING
@@ -438,7 +440,7 @@ rules:
       - pattern: $FN($ID, req.body)
       - metavariable-regex:
           metavariable: $FN
-          regex: (?i)^(update|insert|create|save|set)[A-Za-z0-9_]*$
+          regex: (?i)^(?:.*\.)?(update|insert|create|save|set)[A-Za-z0-9_]*$
 
   # #614: a privilege/role decision is taken directly from a client-supplied request field. A plain
   # Express (or any HTTP) handler reads `req.body.isAdmin` / `req.body.role` / `req.query.*` and uses
@@ -810,8 +812,9 @@ rules:
                 $V.verify(...)
                 ...
               }
-          # #586 — a bare auth-helper call (jose jwtVerify, verifyToken/verifySession/verifyJwt/
-          # requireAuth/decodeToken helpers) inside the handler.
+          # #586 — an auth-helper call (jose jwtVerify, verifyToken/verifySession/verifyJwt/
+          # requireAuth/decodeToken helpers) inside the handler. GitLab #2156: read on the callee's last
+          # member, so `jose.jwtVerify(...)` and `auth.verifyToken(...)` establish a session too.
           - patterns:
               - pattern-inside: |
                   export async function $M($REQ) {
@@ -821,7 +824,7 @@ rules:
                   }
               - metavariable-regex:
                   metavariable: $AUTHFN
-                  regex: ^(jwtVerify|verifyJwt|verifyJWT|verifyToken|verifyAccessToken|verifySession|verifyAuth|requireAuth|decodeToken)$
+                  regex: ^(?:.*\.)?(jwtVerify|verifyJwt|verifyJWT|verifyToken|verifyAccessToken|verifySession|verifyAuth|requireAuth|decodeToken)$
       # #1093: same LINE_PREFIX block-comment hole as harvey-route-noauth above, and the same fix —
       # this rule now matches unconditionally and `partitionGuardTokenSuppressed`
       # (src/scan/semgrep.ts) re-derives the role/permission-gate check on a comment/string-

@@ -1731,9 +1731,11 @@ rules:
               - pattern: axios.get($URL, ...)
               - pattern: axios.post($URL, ...)
               - pattern: request($URL, ...)
+              # GitLab #2156: the helper name is read on the callee's last member, so a wrapper called as
+              # a method (`client.fetchRemote(url)`, `this.http.proxyFetch(url)`) is a sink too.
               - patterns:
                   - pattern: $FN($URL, ...)
                   - metavariable-regex:
                       metavariable: $FN
-                      regex: (?i)^(fetchRemote|fetchUrl|fetchExternal|proxyFetch)$
+                      regex: (?i)^(?:.*\.)?(fetchRemote|fetchUrl|fetchExternal|proxyFetch)$
           - focus-metavariable: $URL
