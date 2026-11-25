@@ -46,7 +46,7 @@ export type RouteTreeEvidenceSource = Pick<MechanicalScanContext, "readAdmittedT
 
 type Framework = "vercel" | "pages" | "sveltekit" | "remix" | "nuxt" | "node-server" | "next" | "astro";
 type Found = { by: string } | { problem: string } | undefined;
-type Manifest = { deps: ReadonlySet<string>; runtime: ReadonlySet<string>; scripts: readonly string[]; main?: string; bin: readonly string[]; start?: string; serve?: string };
+type Manifest = { deps: ReadonlySet<string>; runtime: ReadonlySet<string>; scripts: readonly string[]; scriptNames: ReadonlySet<string>; main?: string; bin: readonly string[]; start?: string; serve?: string };
 // `scope`: for an Express-style server, the package folder whose declared production entries are the roots.
 type Evidence = { established: true; framework: Framework; by: string; scope?: string } | { established: false; why: string };
 
@@ -150,9 +150,10 @@ const NOTE_LIMIT = 3;
 // bundler, watcher, test runner, package-manager indirection (`npm run serve:prod`) or anything else the
 // parser does not recognise names no entry, so the folder keeps main's Low.
 const RUNTIMES = new Set(["node", "nodejs", "tsx", "ts-node", "ts-node-esm", "bun", "deno", "pm2", "pm2-runtime"]);
-const OPTIONS_WITH_VALUE = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--title", "--env-file", "--config", "-c", "-P", "--project", "--tsconfig", "-O", "--compiler-options", "--name", "-n", "--instances", "--cwd", "--interpreter"]);
+const OPTIONS_WITH_VALUE = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--title", "--env-file", "--config", "-c", "-P", "--project", "--tsconfig", "-O", "--compiler-options", "--name", "-n", "-i", "--instances", "--cwd", "--interpreter"]);
 // Options that make the runtime run no script file, or run it as a watcher or a test runner.
-const OPTIONS_WITHOUT_ENTRY = new Set(["-e", "--eval", "-p", "--print", "--test", "--watch", "--watch-path", "-w", "--check", "-v", "--version", "-h", "--help"]);
+// `--run` runs a package.json script by name (Node 22+), an indirection like `npm run` (GitLab !339 339-R4-1).
+const OPTIONS_WITHOUT_ENTRY = new Set(["-e", "--eval", "-p", "--print", "--run", "--test", "--watch", "--watch-path", "-w", "--check", "-v", "--version", "-h", "--help"]);
 // Subcommands that watch, test, build or install instead of running a script.
 const NON_RUNNING_SUBCOMMANDS = new Set(["tsx watch", "bun test", "bun build", "bun install", "bun add", "bun x", "bun dev", "bun create", "bun pm"]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -186,8 +187,13 @@ function commandWords(command: string): string[] | undefined {
   return words;
 }
 
-/** The script a runtime runs in `words`, or undefined when the words are not a runtime running one script. */
-function runtimeScript(words: readonly string[]): string | undefined {
+/**
+ * The script a runtime runs in `words`, or undefined when the words are not a runtime running one script.
+ * GitLab !339 339-R4-1: the operand must be a file by its shape, a path with a `/` or a name with a source
+ * extension, and not a package.json script name (`scripts`). A bare word in that position is a task name
+ * (`bun run server`, `bun server`), a subcommand or a process-manager argument, so it names no entry.
+ */
+function runtimeScript(words: readonly string[], scripts: ReadonlySet<string>): string | undefined {
   let at = 0;
   for (;;) {
     const word = words[at];
@@ -201,15 +207,16 @@ function runtimeScript(words: readonly string[]): string | undefined {
   if (program === "deno" || program === "pm2") {
     if (words[at] !== (program === "deno" ? "run" : "start")) return undefined;
     at += 1;
-  } else if (program === "bun" && words[at] === "run") at += 1;
+  } else if ((program === "bun" && words[at] === "run") || (program === "pm2-runtime" && words[at] === "start")) at += 1;
   else if (NON_RUNNING_SUBCOMMANDS.has(`${program} ${words[at] ?? ""}`)) return undefined;
   for (; at < words.length; at += 1) {
     const word = words[at]!;
-    if (word === "--") return words[at + 1];
-    if (!word.startsWith("-")) {
-      const name = fileName(word);
-      if (word === "." || word.includes("*") || /^ecosystem\b|\.config\.[cm]?js$/.test(name)) return undefined;
-      return word;
+    if (word === "--" || !word.startsWith("-")) {
+      const operand = word === "--" ? words[at + 1] : word;
+      if (operand === undefined || scripts.has(operand.replace(/^\.\//, ""))) return undefined;
+      const name = fileName(operand);
+      if (!(operand.includes("/") || SOURCE.test(operand)) || operand.includes("*") || /^ecosystem\b|\.config\.[cm]?js$/.test(name)) return undefined;
+      return operand;
     }
     const flag = word.includes("=") ? word.slice(0, word.indexOf("=")) : word;
     if (OPTIONS_WITHOUT_ENTRY.has(flag)) return undefined;
@@ -286,6 +293,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
           deps: names(["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]),
           runtime: names(["dependencies", "optionalDependencies"]),
           scripts: Object.values(scripts).filter((v): v is string => typeof v === "string"),
+          scriptNames: new Set(Object.keys(scripts)),
           main: typeof pkg.main === "string" ? pkg.main : undefined,
           bin: typeof pkg.bin === "string" ? [pkg.bin] : isRecord(pkg.bin) ? Object.values(pkg.bin).filter((v): v is string => typeof v === "string") : [],
           start: script("start"),
@@ -472,6 +480,10 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
     const cached = entriesByPackage.get(pkg);
     if (cached !== undefined) return cached;
     const result: Entries = { entries: [], notes: [], facts: [], exhausted: false };
+    // GitLab !339 339-S4-1: each kind of fact once, however many lines repeat it, so the reason has a fixed length.
+    const fact = (text: string): void => {
+      if (!result.facts.includes(text)) result.facts.push(text);
+    };
     if (spent >= budget) {
       result.exhausted = true;
       entriesByPackage.set(pkg, result);
@@ -495,25 +507,26 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
     const command = (text: string, how: EntryHow, from: string, what: string): void => {
       spend(1 + Math.floor(text.length / 4096));
       const words = commandWords(text);
-      const script = words === undefined ? undefined : runtimeScript(words);
-      if (script === undefined) result.facts.push(`its ${what} is not a single command that runs a source file with ${RUNTIME_LIST}`);
+      const script = words === undefined ? undefined : runtimeScript(words, scriptNames);
+      if (script === undefined) fact(`its ${what} is not a single command that runs a source file with ${RUNTIME_LIST}`);
       else add(script, how, from, what);
     };
     const meta = manifest(pkg);
     const pkgJson = `${pkg}package.json`;
+    const scriptNames: ReadonlySet<string> = meta !== undefined && "scriptNames" in meta ? meta.scriptNames : new Set();
     if (meta !== undefined && "deps" in meta) {
-      if (meta.main === undefined && meta.bin.length === 0) result.facts.push(`${pkgJson} has no main or bin field`);
+      if (meta.main === undefined && meta.bin.length === 0) fact(`${pkgJson} has no main or bin field`);
       if (meta.main !== undefined) add(meta.main, "package.json main", pkgJson, "main");
       for (const bin of meta.bin) add(bin, "package.json bin", pkgJson, "bin");
       if (meta.start !== undefined) command(meta.start, "package.json start script", pkgJson, "start script");
       else if (files().texts.has(`${pkg}server.js`)) add("server.js", "npm's default start, server.js", pkgJson, "default start");
-      else result.facts.push(`${pkgJson} has no start script and there is no server.js for npm's default start`);
+      else fact(`${pkgJson} has no start script and there is no server.js for npm's default start`);
       if (meta.serve !== undefined) command(meta.serve, "package.json serve script", pkgJson, "serve script");
     }
     const dockerPath = `${pkg}Dockerfile`;
     const docker = read(dockerPath);
-    if (docker === undefined) result.facts.push(`there is no Dockerfile in ${where(pkg)}`);
-    else if ("problem" in docker) result.facts.push(docker.problem);
+    if (docker === undefined) fact(`there is no Dockerfile in ${where(pkg)}`);
+    else if ("problem" in docker) fact(docker.problem);
     else {
       spend(1 + Math.floor(docker.text.length / 4096));
       const final = finalStageCommands(docker.text);
@@ -525,21 +538,21 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
           : !entrypoint.exec ? entrypoint.words
             : final.cmd === undefined ? entrypoint.words
               : cmd?.exec === true ? [...entrypoint.words, ...cmd.words] : undefined;
-      const script = words === undefined ? undefined : runtimeScript(words);
-      if (final.name !== undefined && NON_PRODUCTION_STAGE.test(final.name)) result.facts.push(`the final stage of ${dockerPath} (${final.name}) reads as a test or development stage`);
-      else if (final.cmd === undefined && final.entrypoint === undefined) result.facts.push(`the final stage of ${dockerPath} sets no CMD or ENTRYPOINT`);
-      else if (script === undefined) result.facts.push(`the final-stage command of ${dockerPath} is not a single command that runs a source file with ${RUNTIME_LIST}`);
+      const script = words === undefined ? undefined : runtimeScript(words, scriptNames);
+      if (final.name !== undefined && NON_PRODUCTION_STAGE.test(final.name)) fact(`the final stage of ${dockerPath} is named like a test or development stage`);
+      else if (final.cmd === undefined && final.entrypoint === undefined) fact(`the final stage of ${dockerPath} sets no CMD or ENTRYPOINT`);
+      else if (script === undefined) fact(`the final-stage command of ${dockerPath} is not a single command that runs a source file with ${RUNTIME_LIST}`);
       else add(script, final.entrypoint === undefined ? "Dockerfile CMD" : "Dockerfile ENTRYPOINT", dockerPath, "final-stage command");
     }
     const procPath = `${pkg}Procfile`;
     const procfile = read(procPath);
-    if (procfile === undefined) result.facts.push(`there is no Procfile in ${where(pkg)}`);
-    else if ("problem" in procfile) result.facts.push(procfile.problem);
+    if (procfile === undefined) fact(`there is no Procfile in ${where(pkg)}`);
+    else if ("problem" in procfile) fact(procfile.problem);
     else {
       const lines = procfile.text.split("\n");
       spend(lines.length);
       const web = lines.filter((line) => line.trimStart().startsWith("web:"));
-      if (web.length === 0) result.facts.push(`${procPath} has no web line`);
+      if (web.length === 0) fact(`${procPath} has no web line`);
       for (const line of web) command(line.trimStart().slice(4), "Procfile web process", procPath, "web process");
     }
     entriesByPackage.set(pkg, result);

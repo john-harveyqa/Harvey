@@ -485,7 +485,7 @@ describe("declared production entries are what production runs (GitLab !339 339-
   });
   it("D2: a final stage named like tests is not production, and the reason says so", () => {
     const why = low({ "package.json": pkg(), Dockerfile: "FROM node:20 AS base\nCOPY . .\nCMD [\"node\", \"dist/index.js\"]\nFROM base AS e2e\nCMD [\"node\", \"run-e2e.js\"]\n", "src/index.ts": "", "run-e2e.js": "" }, "run-e2e.js");
-    expect(why).toContain("the final stage of Dockerfile (e2e) reads as a test or development stage");
+    expect(why).toContain("the final stage of Dockerfile is named like a test or development stage");
   });
   it("D3: a HEALTHCHECK continued onto a CMD line is not an entry", () => {
     low({ "package.json": pkg({ scripts: { start: "node dist/index.js" } }), Dockerfile: "FROM node:20\nHEALTHCHECK --interval=30s \\\n  CMD node probe.js\nCMD [\"node\", \"dist/index.js\"]\n", "src/index.ts": "", "probe.js": "" }, "probe.js");
@@ -577,5 +577,63 @@ describe("route-tree evidence charges imports followed and declarations read (Gi
     const capped = routeTreeFramework(source(tree), undefined, 100);
     expect(downgradesAsNonShipping("src/server/test/key.ts", false, capped)).toBe(true);
     expect(frameworkNotEstablished("src/server/test/key.ts", false, capped)).toContain("the scan's budget for this evidence (100 steps");
+  });
+});
+
+// GitLab !339 fix round 4. 339-R4-1: an operand is a script file only when its shape proves it: a path with a
+// `/` or a name with a source extension, and not a package.json script name. Runners (`node --run`), task names
+// (`bun run server`, `bun server`) and process-manager arguments (`pm2-runtime start …`, `pm2 -i max`) name no
+// entry. The twins are the reviewer's (scratchpad mr339-r4-defect/probe-r4-real.mts): each keeps main's Low.
+describe("a runner, task name or process-manager argument is not a script file (GitLab !339 339-R4-1)", () => {
+  const FIXTURE = "server/fixtures/users.ts";
+  const tree = (scripts: Record<string, string>, extra: Record<string, string>, importer: string): Tree => ({
+    files: { "package.json": JSON.stringify({ name: "app", scripts, dependencies: { express: "4.19.2" } }), [FIXTURE]: CRED, ...extra },
+    imports: { [importer]: [FIXTURE] },
+  });
+  it("keeps Low for node --run, bun run, a bare bun task and pm2-runtime start with an ecosystem file", () => {
+    const cases: [string, Tree][] = [
+      ["node --run server", tree({ start: "node --run server", server: "vite" }, { "server/index.ts": "" }, "server/index.ts")],
+      ["node --run=server", tree({ start: "node --run=server", server: "vite" }, { "server/index.ts": "" }, "server/index.ts")],
+      // --run always names a package.json script, even when the name looks like a file.
+      ["node --run src/serve.ts", tree({ start: "node --run src/serve.ts" }, { "src/serve.ts": "" }, "src/serve.ts")],
+      ["bun run server", tree({ start: "bun run server", server: "bun --watch server/index.ts" }, { "server/index.ts": "" }, "server/index.ts")],
+      ["bun server", tree({ start: "bun server" }, { "server/index.ts": "" }, "server/index.ts")],
+      ["node server", tree({ start: "node server" }, { "server/index.ts": "" }, "server/index.ts")],
+      ["pm2-runtime start ecosystem.config.js", tree({ start: "pm2-runtime start ecosystem.config.js" }, { "start.ts": "", "ecosystem.config.js": "" }, "start.ts")],
+      ["pm2 start npm -- start", tree({ start: "pm2 start npm -- start" }, { "npm.ts": "", "start.ts": "" }, "start.ts")],
+      // bun runs a package.json script of that name before a file, even a file-shaped name.
+      ["bun run server.ts (a script name)", tree({ start: "bun run server.ts", "server.ts": "vite" }, { "server.ts": "" }, "server.ts")],
+    ];
+    for (const [label, t] of cases) {
+      expect(answer(t, FIXTURE), label).toBe("LOW");
+      expect(frameworkNotEstablished(FIXTURE, false, routeTreeFramework(source(t))), label).toContain("its start script is not a single command that runs a source file");
+    }
+  });
+  it("still raises on a file-shaped operand, and reads pm2's -i value as a value", () => {
+    expect(answer(tree({ start: "bun run ./server/index.ts" }, { "server/index.ts": "" }, "server/index.ts"), FIXTURE)).toBe("FULL");
+    expect(answer(tree({ start: "node dist/index.js" }, { "src/index.ts": "" }, "src/index.ts"), FIXTURE)).toBe("FULL");
+    const pm2 = tree({ start: "pm2 start -i max server/index.js" }, { "server/index.js": "", "max.ts": "" }, "server/index.js");
+    expect(answer(pm2, FIXTURE)).toBe("FULL");
+    expect(shippingDespitePath(FIXTURE, false, routeTreeFramework(source(pm2)))).toContain("server/index.js, the package's production entry (package.json start script)");
+    expect(answer({ ...pm2, imports: { "max.ts": [FIXTURE] } }, FIXTURE)).toBe("LOW");
+  });
+});
+
+// 339-S4-1: the Low reason quotes no target-chosen text at unbounded length and no Docker stage name at all.
+describe("the Low reason has a fixed length and quotes no target-chosen names (GitLab !339 339-S4-1)", () => {
+  const base = { "package.json": JSON.stringify({ name: "app", dependencies: { express: "4.19.2" } }), "server/test/key.ts": CRED };
+  const why = (files: Record<string, string>): string => frameworkNotEstablished("server/test/key.ts", false, routeTreeFramework(source({ files: { ...base, ...files } }))) ?? "";
+  it("states one fact for any number of unrecognised Procfile web lines", () => {
+    const reason = why({ Procfile: "web: x\n".repeat(Math.floor((CONFIG_READ_MAX_BYTES - 64) / 7)) });
+    expect(reason.length).toBeLessThan(1500);
+    expect(reason.split("its web process is not a single command").length - 1).toBe(1);
+  });
+  it("never prints a Docker stage name, however long or token-shaped", () => {
+    for (const name of ["ghp_fakestagetoken0123456789abcdefghijkl-dev", `${"a".repeat(250_000)}-dev`, "x\u001b[31m\u0007<script>alert(1)</script>/users/someone/.ssh/id_rsa-dev"]) {
+      const reason = why({ Dockerfile: `FROM node:20 AS ${name}\nCMD ["node", "dev.js"]\n` });
+      expect(reason).toContain("the final stage of Dockerfile is named like a test or development stage");
+      expect(reason.length).toBeLessThan(1500);
+      for (const piece of ["ghp_", "aaaaaaaaaa", "\u001b", "\u0007", "<script>", "/users/someone"]) expect(reason, JSON.stringify(name.slice(0, 40))).not.toContain(piece);
+    }
   });
 });
