@@ -1043,6 +1043,7 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["G8 a helper called without its data default", `fmt(req.body.ids);`, "function fmt(x, sep = \",\") { return x.join(sep); }\n"],
     ["G9 a mapper with a data default", `const s = req.body.ids.map((x, i, a, p = "id-") => p + x);\ns.join(",");`, ""],
     ["G10 a destructured query default", `const { page = 1 } = req.query;\nString(page);`, ""],
+    ["G11 JSON.parse with a reviver that returns data", `const s = JSON.parse(req.body.raw, (k, v) => v);\ns.a.toString();`, ""],
   ])("clears %s before the guard (MR !337, 337-R1-1)", (_label, pre, top) => {
     expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
   });
@@ -1078,5 +1079,77 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["D25 a holder written through a comma object", `const a = {};\n(0, a).y = req;\na.y.x = resetDatabase;\nreq.x();`],
   ])("reports a function planted through %s (MR !337, 337-R1-2)", (_label, pre) => {
     expect(reported(H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !337 fix round 2, 337-R2-1 and 337-S2-3 (GitLab #2185 criterion 1): a trusted value holds plain
+  // data only, so a call that returns or holds an argument is data only when every argument is, and a
+  // function handed to a call returns plain data unless the callee ignores what it returns.
+  it.each([
+    ["E1 Object.assign with a function source", `const q = Object.assign({ get: () => SERVICES.a }, req.query);\nawait q.get().restart();`, ""],
+    ["E2 Object.freeze", `await Object.freeze({ get: () => SERVICES.a }).get().restart();`, ""],
+    ["E3 Array.of", `await Array.of({ get: () => SERVICES.a })[0].get().restart();`, ""],
+    ["E4 concat", `await req.body.ids.concat([{ get: () => SERVICES.a }]).at(-1).get().restart();`, ""],
+    ["E5 new Map", `await new Map([["k", { get: () => SERVICES.a }]]).get("k").get().restart();`, ""],
+    ["E6 a reduce initial value", `await req.body.ids.reduce((a) => a, { get: () => SERVICES.a }).get().restart();`, ""],
+    ["E7 Object.values feeding forEach", `Object.values({ a: { get: () => SERVICES.a } }).forEach((o) => o.get().restart());`, ""],
+    ["E8 Array.from feeding its callback", `Array.from([{ get: () => SERVICES.a }], (o) => o.get().restart());`, ""],
+    ["E9 a named function under a Symbol key", `await req.query.a.match({ [Symbol.match]: g }).a.restart();`, "function g() { return SERVICES; }\n"],
+    ["E10 then returning a thenable", `await req.json().then(() => SERVICES.thenable);`, ""],
+    ["E11 a sort comparator returning an object", `req.body.ids.sort(() => SERVICES.cmp);`, ""],
+    ["E12 an iterator handed to fromEntries", `Object.fromEntries({ [Symbol.iterator]: () => SERVICES.it });`, ""],
+    ["E13 a toJSON that res.json serialises", `res.json({ toJSON: () => SERVICES.a });`, ""],
+    ["E14 an iterator method handed to fromEntries", `Object.fromEntries({ [Symbol.iterator]() { return SERVICES.it; } });`, ""],
+  ])("reports %s before the guard (MR !337, 337-R2-1)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !337 fix round 2, 337-R2-2 and 337-S2-1 (GitLab #2183 criterion 2): a call that may write its
+  // arguments onto an object is unproven unless it hands over plain data.
+  it.each([
+    ["W1 Object.assign onto res, then a header call", `Object.assign(res, { setHeader: () => SERVICES.a });\nawait res.setHeader("a", "b").restart();`],
+    ["W2 an alias of Object", `const O = Object;\nO.assign(res, { setHeader: () => SERVICES.a });\nawait res.setHeader("a", "b").restart();`],
+    ["W3 a default o = Object in a helper", `function h(o = Object) { o.assign(res, { setHeader: () => SERVICES.a }); }\nh();\nawait res.setHeader("a", "b").restart();`],
+    ["W4 Object.assign.call", `Object.assign.call(null, res, { setHeader: () => SERVICES.a });\nawait res.setHeader("a", "b").restart();`],
+    ["W5 Object.assign.apply", `Object.assign.apply(null, [res, { setHeader: () => SERVICES.a }]);\nawait res.setHeader("a", "b").restart();`],
+    ["W6 [].push.call onto request data", `[].push.call(req.body.list, { get: () => SERVICES.a });\nawait req.body.list.at(-1).get().restart();`],
+    ["W7 push onto request data", `req.body.list.push({ get: () => SERVICES.a });\nawait req.body.list.at(-1).get().restart();`],
+    ["W8 Object.assign of status onto res", `Object.assign(res, { status: () => SERVICES.a });\nawait res.status(200).restart();`],
+    ["W9 request data assigned onto res, then a header call (fail-closed: the file-wide plant reads a value by its syntax)", `Object.assign(res, req.body);\nres.setHeader("a", "b");`],
+  ])("reports %s (MR !337, 337-R2-2)", (_label, pre) => {
+    expect(reported(SERVICE_IMPORTS + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !337 fix round 2, 337-R2-3 and 337-S2-2: a write onto a prototype or a global built-in makes
+  // every value of that type run code of the file's choosing, so nothing is pure in that file.
+  it.each([
+    ["P1 RegExp.prototype.test", `/x/.test(req.query.a);`, "RegExp.prototype.test = resetDatabase;\n"],
+    ["P2 RegExp.prototype[Symbol.replace]", `req.query.a.replace(/x/, "");`, "RegExp.prototype[Symbol.replace] = resetDatabase;\n"],
+    ["P3 String.prototype.trim", `req.query.a.trim();`, "String.prototype.trim = resetDatabase;\n"],
+    ["P4 __proto__ of a literal", `req.query.a.trim();`, "\"\".__proto__.trim = resetDatabase;\n"],
+    ["P5 getPrototypeOf of a literal", `req.query.a.trim();`, "Object.getPrototypeOf(\"\").trim = resetDatabase;\n"],
+    ["P6 Object.prototype.toString", `req.query.toString();`, "Object.prototype.toString = resetDatabase;\n"],
+    ["P7 an alias of a prototype", `req.query.a.trim();`, "const P = String.prototype;\nP.trim = resetDatabase;\n"],
+    ["P8 Reflect.set on a prototype", `req.query.a.trim();`, "Reflect.set(String.prototype, \"trim\", resetDatabase);\n"],
+    ["P9 defineProperty on a prototype", `/x/.test(req.query.a);`, "Object.defineProperty(RegExp.prototype, \"test\", { value: resetDatabase });\n"],
+    ["P10 constructor.prototype of a literal", `req.query.a.trim();`, "\"\".constructor.prototype.trim = resetDatabase;\n"],
+    ["P11 a built-in replaced through globalThis", `const n = Math.random();\nn.toFixed();`, "globalThis.Math = { random: resetDatabase };\n"],
+  ])("reports %s (MR !337, 337-R2-3)", (_label, pre, top) => {
+    expect(reported(top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["K1 a globalThis client singleton", `req.query.a.trim();`, "globalThis.prisma = globalThis.prisma || db;\n"],
+    ["K2 data written onto a prototype", `req.query.a.trim();`, "String.prototype.tag = \"x\";\n"],
+    ["K3 push of request data", `const out = [];\nfor (const x of req.body.ids) out.push(Number(x));\nout.join(",");`, ""],
+    ["K4 a forEach body returning an imported value (the return is ignored)", `req.body.ids.forEach((x) => SERVICES);`, ""],
+    ["K5 plain data assigned onto res, then a header", `Object.assign(res, { statusMessage: "ok" });\nres.writeHead(200).end();`, ""],
+    ["K6 an Object.assign copy with a literal", `const q = Object.assign({}, req.query, { page: 1 });\nq.page.toFixed();`, ""],
+    ["K7 a sort comparator returning a number", `const s = req.body.ids.sort((a, b) => a - b);\ns.join(",");`, ""],
+    ["K8 a map callback returning a function holder, result unused", `req.body.ids.map((x) => ({ f: () => x }));`, ""],
+    ["K9 an event listener returning an imported value", `res.on("finish", () => SERVICES.a);`, ""],
+    ["K10 a helper that never calls the function it is handed", `keep(() => SERVICES.a);`, "function keep(f) { return typeof f; }\n"],
+    ["K11 a function written onto a value a built-in call returned", `const s = "a".trim();\ns.length.toFixed();`, "const keys = Object.keys({});\nkeys.cb = () => 1;\n"],
+  ])("clears %s (MR !337, fix round 2)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
   });
 });
