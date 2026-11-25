@@ -28,7 +28,7 @@ import { parseBundleAnalyzerStats, parseBundleStats, parseViteBundleStats } from
 import { detectHandrolledFindings } from "../detectors/handrolled.js";
 import { detectHookDepFindings } from "../detectors/hook-deps.js";
 import { CONFIG_FILE, isTestSourcePath, loadMarkupFiles, loadSourceInventory, loadSourcesScreened, loadStyleSheets, loadUnreadClassBearingPaths, NON_PRODUCT, unwalkableUnion } from "../detectors/load-sources.js";
-import { detectUnwalkableSourceFindings } from "../scan/walk-depth.js";
+import { detectUnwalkableSourceFindings, type UnwalkableSource } from "../scan/walk-depth.js";
 import { PATH_SCOPE_CLASS_GROUPS, pathScopeNotAssessedRows } from "../scan/path-scope.js";
 import { detectM1ExceptionFlowFindings, detectM5ExceptionFlowFindings } from "../detectors/m5-exception-flow.js";
 import { detectM5HardcodedDeploymentFindings } from "../detectors/m5-hardcoded-deployment.js";
@@ -42,6 +42,7 @@ import { detectVitestIntentFindings } from "../detectors/vitest-intent.js";
 import { detectOrm, detectTargetFramework, isViteTooling, nonNextWorkspaces } from "../scan/framework-detect.js";
 import { scanPrismaAppPerf } from "../scan/prisma-app-perf.js";
 import { scanPrismaSchemaPerf } from "../scan/prisma-schema-perf.js";
+import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import { resolveScanScope } from "../scan/scan-scope.js";
 import { checkUnreadSourceExtensions } from "../scan/ext-coverage.js";
 import { importGraphNotAssessedRows } from "../scan/import-graph-scope.js";
@@ -68,7 +69,10 @@ if (!targetArg) {
 }
 
 const targetDir = resolve(targetArg);
-const { scanDir, cleanup } = resolveScanScope(targetDir);
+// GitLab #2152: a file or directory the audit may not read is skipped, not fatal, so M5-M9 still deliver for every
+// readable file. This run names the skip in its own row: the M1 capture (quick-scan) writes M1-UNREAD-00, and the M9
+// collector takes every unowned detect-static row, so reusing that id would deliver the same row twice.
+const { scanDir, cleanup, unreadablePaths } = resolveScanScope(targetDir, { skipUnreadable: true });
 try {
   // The scratch tree has its own compiler inputs; reuse its inventory only across these
   // synchronous readers, after the original-target scope has been copied and filtered.
@@ -140,6 +144,10 @@ try {
     return a === "--stats" && next ? [resolve(next)] : [];
   });
 
+  // GitLab #2203: the Prisma app-code pass walks the tree itself, outside the screened loader, so it screens its own
+  // population and the files it leaves out join this run's deep-nesting row.
+  const prismaUnwalkable: UnwalkableSource[] = [];
+  const prismaFindings = orm === "prisma" ? [...scanPrismaSchemaPerf(scanDir), ...scanPrismaAppPerf(scanDir, prismaUnwalkable)] : [];
   const findings: Finding[] = [
     ...detectAppRouterFindings(sources, framework, nonNextWs, orm),
     ...detectPerfCodeFindings(sources, framework),
@@ -161,7 +169,8 @@ try {
     ...detectTestIntentFindings(allSources), // M8 free tier (#372) — needs the test files too
     ...detectVitestIntentFindings(allSources), // M8 vitest-specific (#629) — runner-gated
     ...detectM8VacuousAssertionFindings(identifiedSources),
-    ...detectUnwalkableSourceFindings(unwalkableUnion(unwalkable, inventoryUnwalkable), "MECH-DEEP-NESTING-STATIC-00"),
+    ...detectUnwalkableSourceFindings(unwalkableUnion(unwalkable, inventoryUnwalkable, prismaUnwalkable), "MECH-DEEP-NESTING-STATIC-00"),
+    ...checkUnreadablePaths(unreadablePaths, "M1-UNREAD-STATIC-00"),
     // This entry point invokes the src/detectors owners above, but not the scan-only M1 owners.
     ...pathScopeNotAssessedRows(allSources, { framework, identifiedSourceFiles: identifiedSources, styleSheetFiles: styleSheets },
       PATH_SCOPE_CLASS_GROUPS.filter((group) => group.ownerFile.startsWith("src/detectors/")).flatMap((group) => group.classes)),
@@ -174,7 +183,7 @@ try {
     // "unindexed foreign keys" advisor — static schema.prisma parse, no live DB needed.
     // #793 (the #761 remainder): the two app-code cross-referencing heuristics — N+1 query
     // pattern and a `where` filter with no covering index — schema.prisma alone can't see either.
-    ...(orm === "prisma" ? [...scanPrismaSchemaPerf(scanDir), ...scanPrismaAppPerf(scanDir)] : []),
+    ...prismaFindings,
     // #919 — .svelte/.vue/.astro source is invisible to every detector call above (all load
     // sources via loadSources, JS/TS only); disclose it rather than let a SvelteKit/
     // Nuxt/Astro target's M5/M6/M7/M9 rows read as a clean scan of a codebase barely read.

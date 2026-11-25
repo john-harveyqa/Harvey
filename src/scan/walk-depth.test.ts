@@ -15,6 +15,7 @@ import { assembleEngagementDocument } from "../audit-report.js";
 import { conservationLedger } from "../conservation-ledger.js";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { loadSources, loadSourcesScreened } from "../detectors/load-sources.js";
+import { productSourceInventoryForTarget } from "../source-inventory.js";
 import { detectPerfCodeFindings } from "../detectors/perf-code.js";
 import { detectSlopFindings } from "../detectors/slop.js";
 import { ProducerReplay } from "../fix/detector-rerun.js";
@@ -165,7 +166,7 @@ describe("the source loader screens its population (324-R1-1, path B)", () => {
 
   // GitLab !324 324-R2-1: CONFIG_FILE entries are parsed too (app-router parses every loaded source; the
   // path-alias reader parses jsconfig/tsconfig), so a deep JS config and a deep JSON config are screened like
-  // any source. A deep package.json or tsconfig.json fails earlier, outside the loader (GitLab #2205).
+  // any source. A deep package.json or tsconfig.json used to fail earlier, outside the loader (GitLab #2205, below).
   const DEEP_JSON = `{"x":${"[".repeat(3000)}${"]".repeat(3000)}}\n`;
   const CONFIG_ROWS: Record<string, string> = {
     "next.config.js": `module.exports = { env: { T: String(${MULTI_LINE_SUM.replace("export const total =\n", "").replace(/;\n$/, "")}) } };\n`,
@@ -206,6 +207,28 @@ describe("the source loader screens its population (324-R1-1, path B)", () => {
       expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-STATIC-00")).toMatchObject({ location: deep, evidence: expect.stringContaining("M7, M8 and M9") });
     });
   }
+
+  // GitLab #2203: on a Prisma target detect-static's Prisma app-code pass walked the tree itself, outside the screened
+  // loader, and the same multi-line file ended the run with RangeError and no output.
+  it("detect-static on a Prisma target completes, keeps the Prisma findings and names the deep file (GitLab #2203)", async () => {
+    const root = target({
+      "prisma/schema.prisma": "model Task {\n  id String @id\n  status String\n}\n",
+      "src/lib/tasks.ts": "import { prisma } from \"./db\";\nexport async function load(ids: string[]) {\n  for (const id of ids) await prisma.task.findUnique({ where: { id } });\n}\n",
+      "src/lib/db.ts": "export const prisma: any = {};\n",
+      "src/lib/concat.ts": MULTI_LINE_SUM,
+      "package.json": "{\"name\":\"deep\",\"dependencies\":{\"@prisma/client\":\"5.0.0\"}}\n",
+    });
+    const out = join(root, "..", `${root.split("/").pop()}-static.json`);
+    roots.push(out);
+    await promisify(execFile)(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src", "cli", "static-detect.ts"), root, "--out", out], {
+      cwd: REPO_ROOT,
+      timeout: 30_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    const findings = JSON.parse(readFileSync(out, "utf8")) as { id: string; location: string; evidence: string }[];
+    expect(findings.find((f) => f.id === "MECH-DEEP-NESTING-STATIC-00")?.location).toBe("src/lib/concat.ts");
+    expect(findings.some((f) => f.id.startsWith("PRISMA-M7-N1-task-"))).toBe(true);
+  });
 
   // GitLab !324 324-R3-1: the polyglot inventory (loadSourceInventory) is case-insensitive and reaches files the
   // JS/TS loader does not. Its screen leaves a deep one out, and detect-static now names it in the same row:
@@ -282,6 +305,55 @@ describe("the stack-overflow backstop at the per-detector boundary (324-R1-1, st
       expect(() => second.run(throwing(new TypeError("boom")).find((d) => d.id === "counter-race")!)).toThrow("boom");
     } finally {
       second.dispose();
+    }
+  });
+});
+
+// GitLab #2205: a deep tsconfig.json threw out of the source inventory's TypeScript configuration parse, and a deep
+// package.json out of the scan context's recursive freeze of the workspace manifests, both before any screen ran.
+describe("a deeply nested tsconfig.json or package.json (GitLab #2205)", () => {
+  const deepJson = `{"name":"deep","x":${"{\"a\":".repeat(3000)}1${"}".repeat(3000)}}\n`;
+  for (const manifest of ["tsconfig.json", "package.json"]) {
+    it(`${manifest}: the inventory and the context complete, the registry names it in MECH-DEEP-NESTING-00 and delivers the route finding`, () => {
+      const root = target({ "app/api/tasks/[id]/route.ts": ROUTE, "package.json": "{\"name\":\"deep\"}\n", [manifest]: deepJson });
+      const inventory = productSourceInventoryForTarget(root);
+      if (manifest === "tsconfig.json") {
+        expect(inventory.unresolvedConfigurations.map((gap) => `${gap.path}: ${gap.reason}`).join("\n")).toContain("tsconfig.json: TypeScript effective configuration is incomplete: not read, because it nests more than 200 levels deep");
+      }
+      expect(loadSourcesScreened(root).unwalkable.map((file) => file.path)).toEqual([manifest]);
+      const context = new MechanicalScanContext(root);
+      try {
+        expect(context.unwalkableSources.map((file) => file.path)).toEqual([manifest]);
+        const { findings } = runRegisteredMechanicalDetectors(context);
+        const row = findings.find((f) => f.id === "MECH-DEEP-NESTING-00");
+        expect(row?.location).toBe(manifest);
+        expect(row?.evidence).toContain(`${manifest} (it nests more than 200 levels deep`);
+        expect(findings.some((f) => f.id.startsWith("AUTH-prisma-tenant-scope-") && f.location.startsWith("app/api/tasks/[id]/route.ts:"))).toBe(true);
+      } finally {
+        context.dispose();
+      }
+    });
+  }
+
+  // Between the two limits: 600 levels is past what TypeScript's configuration parser survives (MEASURED: 500 threw)
+  // but under the source walks' 1000-level screen, so only the JSON screen leaves it out.
+  it("a tsconfig.json nested 600 levels deep is left out by the loader's JSON screen, not only by the source screen", () => {
+    const root = target({ "app/api/tasks/[id]/route.ts": ROUTE, "package.json": "{\"name\":\"deep\"}\n", "tsconfig.json": `{"x":${"{\"a\":".repeat(600)}1${"}".repeat(600)}}\n` });
+    const { unwalkable } = loadSourcesScreened(root);
+    expect(unwalkable.map((file) => `${file.path}: ${file.reason}`)).toEqual(["tsconfig.json: it nests more than 200 levels deep, past what the TypeScript configuration parser (which recurses once per level) is measured to survive"]);
+  });
+
+  it("a manifest at the limit is read, and the context's freeze still makes it immutable", () => {
+    const atLimit = `{"name":"ok","x":${"{\"a\":".repeat(199)}1${"}".repeat(199)}}\n`;
+    const root = target({ "app/api/tasks/[id]/route.ts": ROUTE, "package.json": atLimit, "tsconfig.json": atLimit });
+    expect(productSourceInventoryForTarget(root).unresolvedConfigurations).toEqual([]);
+    const context = new MechanicalScanContext(root);
+    try {
+      expect(context.unwalkableSources).toEqual([]);
+      expect(Object.isFrozen(context.workspace.manifests)).toBe(true);
+      expect(Object.isFrozen(context.workspace.manifests[0])).toBe(true);
+    } finally {
+      context.dispose();
     }
   });
 });

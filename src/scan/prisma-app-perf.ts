@@ -23,13 +23,15 @@ import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { devToolingModules } from "../detectors/perf-code.js";
 import { readEntriesSafe } from "../fs-walk.js";
 import { mechanicalFinding, walkSourceFiles } from "./common.js";
+import { unwalkableReason, type UnwalkableSource } from "./walk-depth.js";
+import { stripTrailingComment } from "../line-rest.js";
 
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 
 function stripLineComments(text: string): string {
   return text
     .split("\n")
-    .map((line) => line.replace(/\/\/.*$/, ""))
+    .map((line) => stripTrailingComment(line, "//"))
     .join("\n");
 }
 
@@ -343,11 +345,19 @@ export function detectPrismaAppPerfFindings(files: SourceInput[], schema: string
 
 /** Locates the target's schema.prisma (same conventional paths as scanPrismaSchemaPerf) and walks
  * its source tree, cross-referencing app code against the schema's index set. Empty when no
- * schema.prisma is found (nothing to cross-reference against). */
-export function scanPrismaAppPerf(dir: string): Finding[] {
+ * schema.prisma is found (nothing to cross-reference against). A source file too deeply nested for the
+ * tree walks below is left out and pushed onto `unwalkable` for the caller's MECH-DEEP-NESTING row: this walk
+ * builds its own population, outside the screened loader, and one such file ended detect-static with
+ * RangeError (GitLab #2203). */
+export function scanPrismaAppPerf(dir: string, unwalkable: UnwalkableSource[] = []): Finding[] {
   const schema = readSchema(dir);
   if (!schema) return [];
+  const sources = walkSourceFiles(dir).filter((file) => {
+    const reason = unwalkableReason(file);
+    if (reason !== undefined) unwalkable.push({ path: file.path, text: file.text, reason });
+    return reason === undefined;
+  });
   // The manifests come along because the dev-tooling gate reads `scripts`/`bin`/`prisma.seed` to
   // recognise a file the project runs as a script (#1476); walkSourceFiles is source-only.
-  return detectPrismaAppPerfFindings([...walkSourceFiles(dir), ...loadManifests(dir)], schema);
+  return detectPrismaAppPerfFindings([...sources, ...loadManifests(dir)], schema);
 }
