@@ -1541,7 +1541,8 @@ rules:
   # Router form is harvey-isr-revalidate-nosecret; this reads an App Router Route Handler. Taint: a request
   # query parameter or a request JSON/form body reaching `revalidatePath` or `revalidateTag`. The sink is
   # dropped when its enclosing function calls something that reads as an authentication, secret or
-  # validation check, reads a request header or a cookie, or compares against process.env. Review tier: the
+  # validation check, reads a request header or a cookie, or compares a request value against process.env
+# (GitLab #2160). Review tier: the
   # check could live in middleware or a wrapper this rule does not read.
   - id: harvey-route-revalidate-no-caller-check
     languages: [javascript, typescript]
@@ -1561,8 +1562,11 @@ rules:
       SCOPE OF THIS CHECK: it reads a request query parameter (searchParams.get), or a JSON or form body, that
       reaches the call inside one handler function, and stays silent when that function calls an
       authentication, token, secret or validation helper (a plain call or a member call such as
-      `supabase.auth.getUser` or `crypto.timingSafeEqual`), reads a header or a cookie, or reads process.env,
-      directly or through a secret bound from process.env at module scope that the handler tests in an `if`. A check that lives in middleware or in a function that wraps the handler is not seen, and neither is a
+      `supabase.auth.getUser` or `crypto.timingSafeEqual`), reads a header or a cookie, or compares a query,
+      body, header or cookie value with process.env (or with a constant bound from process.env at module
+      scope) in an `if` or a bound comparison ahead of the call. A process.env value the handler does not
+      compare with request input, such as a NODE_ENV flag or a client built from process.env, is not a
+      caller check. A check that lives in middleware or in a function that wraps the handler is not seen, and neither is a
       target that reaches the call through another module, so confirm none applies before treating the
       endpoint as open.
     paths:
@@ -1620,29 +1624,111 @@ rules:
                         ($A, ...) => { ... <... $RX.test(...) ...>; ... }
                     - pattern: |
                         async ($A, ...) => { ... <... $RX.test(...) ...>; ... }
-          # A secret bound once at module scope from process.env that the handler tests in an `if` (a bare env const the handler never compares does not count).
+          # GitLab #2160: process.env is a caller check only where the handler compares it (`===`, `!==`, `==`,
+          # `!=`, either side) with a value read from the request, in an `if` or a bound comparison
+          # (`const ok = a === b`) ahead of the call; the call may sit in the `if` body. The env side is
+          # `process.env.X` (inside a template literal too) or a const bound from it at module scope. The
+          # request side is a query, body, header or cookie read, directly or through a local bound from one
+          # (`const s = searchParams.get(..)`, `const { secret } = await req.json()`, `body.secret`). A flag
+          # test (`if (process.env.NODE_ENV === "production")`, `if (IS_PROD)`) or a client bound from
+          # process.env (`if (!supabase)`) compares no caller input, so it does not silence the rule.
+          # Four arms: env inline or module-bound, by request value read directly or through a local.
+          - pattern-not-inside:
+              patterns:
+                - pattern-either: &revalidate_env_comparison_site
+                    - pattern-inside: |
+                        if ($C) $BODY;
+                        ...
+                    - pattern-inside: |
+                        $OK = $C;
+                        ...
+                - metavariable-pattern:
+                    metavariable: $C
+                    patterns:
+                      - pattern-either: &revalidate_env_comparisons
+                          - pattern: <... $L === $E ...>
+                          - pattern: <... $E === $L ...>
+                          - pattern: <... $L !== $E ...>
+                          - pattern: <... $E !== $L ...>
+                          - pattern: <... $L == $E ...>
+                          - pattern: <... $E == $L ...>
+                          - pattern: <... $L != $E ...>
+                          - pattern: <... $E != $L ...>
+                      - metavariable-pattern:
+                          metavariable: $E
+                          pattern: <... process.env.$V ...>
+                      - metavariable-pattern:
+                          metavariable: $L
+                          pattern-either: &revalidate_request_reads
+                            - pattern: <... searchParams.get(...) ...>
+                            - pattern: <... $U.searchParams.get(...) ...>
+                            - pattern: <... $R.headers.get(...) ...>
+                            - pattern: <... $R.cookies.get(...) ...>
+                            - pattern: <... cookies().get(...) ...>
+                            - pattern: <... headers().get(...) ...>
+                            - pattern: <... $R.json() ...>
+                            - pattern: <... $R.formData() ...>
+                            - pattern: <... $R.query ...>
+                            - pattern: <... $R.body ...>
+          - pattern-not-inside:
+              patterns:
+                - pattern-either: &revalidate_request_local
+                    - pattern-inside: |
+                        $REQVAL = $INIT;
+                        ...
+                    - pattern-inside: |
+                        const { ..., $REQVAL, ... } = $INIT;
+                        ...
+                - metavariable-pattern:
+                    metavariable: $INIT
+                    pattern-either: *revalidate_request_reads
+                - pattern-either: *revalidate_env_comparison_site
+                - metavariable-pattern:
+                    metavariable: $C
+                    patterns:
+                      - pattern-either: *revalidate_env_comparisons
+                      - metavariable-pattern:
+                          metavariable: $E
+                          pattern: <... process.env.$V ...>
+                      - metavariable-pattern:
+                          metavariable: $L
+                          pattern-either: &revalidate_request_local_uses
+                            - pattern: $REQVAL
+                            - pattern: $REQVAL.$K
+                            - pattern: $REQVAL.get(...)
           - pattern-not-inside:
               patterns:
                 - pattern-inside: |
                     const $S = <... process.env.$V ...>;
                     ...
-                - pattern-either:
-                    - pattern-inside: |
-                        function $F(...) { ... if (<... $S ...>) $BODY; ... }
-                    - pattern-inside: |
-                        async function $F(...) { ... if (<... $S ...>) $BODY; ... }
-                    - pattern-inside: |
-                        ($A, ...) => { ... if (<... $S ...>) $BODY; ... }
-                    - pattern-inside: |
-                        async ($A, ...) => { ... if (<... $S ...>) $BODY; ... }
+                - pattern-either: *revalidate_env_comparison_site
+                - metavariable-pattern:
+                    metavariable: $C
+                    patterns:
+                      - pattern-either: *revalidate_env_comparisons
+                      - metavariable-pattern:
+                          metavariable: $E
+                          pattern: $S
+                      - metavariable-pattern:
+                          metavariable: $L
+                          pattern-either: *revalidate_request_reads
           - pattern-not-inside:
               patterns:
-                - pattern-either:
-                    - pattern: |
-                        function $F(...) { ... <... process.env.$V ...>; ... }
-                    - pattern: |
-                        async function $F(...) { ... <... process.env.$V ...>; ... }
-                    - pattern: |
-                        ($A, ...) => { ... <... process.env.$V ...>; ... }
-                    - pattern: |
-                        async ($A, ...) => { ... <... process.env.$V ...>; ... }
+                - pattern-inside: |
+                    const $S = <... process.env.$V ...>;
+                    ...
+                - pattern-either: *revalidate_request_local
+                - metavariable-pattern:
+                    metavariable: $INIT
+                    pattern-either: *revalidate_request_reads
+                - pattern-either: *revalidate_env_comparison_site
+                - metavariable-pattern:
+                    metavariable: $C
+                    patterns:
+                      - pattern-either: *revalidate_env_comparisons
+                      - metavariable-pattern:
+                          metavariable: $E
+                          pattern: $S
+                      - metavariable-pattern:
+                          metavariable: $L
+                          pattern-either: *revalidate_request_local_uses
