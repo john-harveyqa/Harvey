@@ -622,9 +622,24 @@ function credentialValue(fn: FnTokens, i: number): boolean {
   return before === "," && fn.norm[i - 2] === "LIT" && (fn.raw[i - 3] === "(" || fn.raw[i - 3] === "[") && named(i - 2);
 }
 
+// GitLab #2178: a regular expression's drift is often in its syntax (`/^[a-z0-9-]+$/` against
+// `/[a-z0-9-]+/` dropped both anchors), which the word rule hid along with the letters beside it
+// (`/^[[…]/`). Its syntax, escapes and flags print; each run of letters and digits in its pattern is
+// a word under the known-name test evidenceWord applies to a name's segments.
+const REGEX_PART = /\\.|[\p{L}\p{N}_]+/gu;
+function regexEvidence(r: string, known: Set<string>): string {
+  const [, pattern = r, flags = ""] = /^([\s\S]*\/)([dgimsuvy]*)$/.exec(r) ?? [];
+  return pattern.replace(REGEX_PART, (part) => {
+    if (part.startsWith("\\")) return part;
+    const segments = segmentsOf(part);
+    return segments.filter((seg) => /^\d/.test(seg)).length <= 1 && segments.every((seg) => knownSegment(known, seg)) ? part : EVIDENCE_PLACEHOLDER;
+  }) + flags;
+}
+
 function evidencePair(ra: string, rb: string, identifier: boolean, known: () => Set<string>): string {
   if (identifier) return `${ra} ↔ ${rb}`;
   const hidden = redactSecrets(ra) !== ra || redactSecrets(rb) !== rb;
+  if (!hidden && ra.startsWith("/") && rb.startsWith("/")) return `${regexEvidence(ra, known())} ↔ ${regexEvidence(rb, known())}`;
   const word = (w: string): string => (!hidden ? evidenceWord(w, known()) : w === "" ? w : EVIDENCE_PLACEHOLDER);
   const ea = TEXT_EDGES.exec(ra)!;
   const eb = TEXT_EDGES.exec(rb)!;

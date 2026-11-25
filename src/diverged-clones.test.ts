@@ -932,6 +932,8 @@ export function summarizeOrders(orders: { total: number }[]): number {
     const row = findings.find((f) => f.location === "lib/lib-guarded-reader.js:6-9 ↔ lib/lib-guarded-runner.js:10-13 ↔ lib/lib-unanchored-runner.js:7-10");
     expect(row?.id).toMatch(/^M4-DIVW-\d+$/);
     expect(row?.evidence).toContain("Worst pair: runInline (lib/lib-guarded-runner.js) and runReport (lib/lib-unanchored-runner.js) are structurally IDENTICAL but disagree at 1 token position(s)");
+    // The dropped anchors print; the letters of a character range are not known names.
+    expect(row?.evidence).toContain(`/^[${EVIDENCE_PLACEHOLDER}-${EVIDENCE_PLACEHOLDER}-9-]+$/ ↔ /[${EVIDENCE_PLACEHOLDER}-${EVIDENCE_PLACEHOLDER}-9-]+/`);
   });
 
   it("compares a regex guard with its copy that added a statement, whose token counts sit outside the length window", () => {
@@ -953,6 +955,12 @@ export function summarizeOrders(orders: { total: number }[]): number {
     const guard = (fnName: string, re: string, extra: string): string => `export function ${fnName}(name) {\n  ${extra}\n  if (!${re}.test(name)) return null;\n  return execSync(\`/usr/local/bin/report \${name}\`).toString();\n}\n`;
     const findings = wholeRepoDivergedCloneFindings([{ path: "a.js", source: guard("runA", "/^[a-z0-9-]+$/", "") }, { path: "b.js", source: guard("runB", "/x/", 'logger.info("run", name);') }]);
     expect(findings).toEqual([]);
+  });
+
+  it("prints a regex flag that differs (the multiline flag that lets a line through)", () => {
+    const guard = (fnName: string, re: string): string => `export function ${fnName}(name) {\n  if (!${re}.test(name)) return null;\n  return execSync(\`/usr/local/bin/report \${name}\`).toString();\n}\n`;
+    const [row] = wholeRepoDivergedCloneFindings([{ path: "a.js", source: guard("runReport", "/^[a-z0-9-]+$/") }, { path: "b.js", source: guard("runInline", "/^[a-z0-9-]+$/m") }]);
+    expect(row?.evidence).toContain(`/^[${EVIDENCE_PLACEHOLDER}-${EVIDENCE_PLACEHOLDER}-9-]+$/ ↔ /^[${EVIDENCE_PLACEHOLDER}-${EVIDENCE_PLACEHOLDER}-9-]+$/m`);
   });
 
   it("still skips a short function whose regex is short", () => {
@@ -1436,6 +1444,9 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     ["a mixed-case key shared and reused by one copy", (v) => `void cache.set("hJkLmNoPqRsTuV");\n  void cache.get("${v}");`, "hJkLmNoPqRsTuV", "pQrStUvWxYzAbC"],
     ["an app password shared by smtp.login and reused by imap.login", (v) => `void smtp.login("ops@example.com", "qmzv-hxkp-lrtw");\n  void imap.login("ops@example.com", "${v}");`, "qmzv-hxkp-lrtw", "wdfj-plkz-rqtx"],
     ["a key prefix reused beside a shared key with a long digit run", (v) => `void cache.set("qmzvhxkp4829");\n  void cache.get("${v}");`, "qmzvhxkp", "wdfjplkz"],
+    // GitLab #2178: a regex prints its syntax, and only known names of its letters.
+    ["a key inside a regular expression", (v) => `void /^${v}$/.test(customerId);`, "qmzvhxkplrtwnbcy", "wdfjplkzrqtxmbvn"],
+    ["a dot-grouped key inside a regular expression", (v) => `void /^${v}$/.test(customerId);`, "qmzv\\.hxkp\\.lrtw", "wdfj\\.plkz\\.rqtx"],
   ];
 
   it.each(statementCases)("prints no part of %s in any finding", (_label, stmt, a, b) => {
@@ -1506,6 +1517,15 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     const source = call("chargeLive", stmt(a)) + call("chargeBackup", stmt(b));
     const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
     expect(finding!.evidence).toContain(`"${a}" ↔ "${b}"`);
+  });
+
+  // GitLab #2178: the regex path keeps the whole-literal redaction: a known-name password beside a
+  // credential word in the pattern prints as the placeholder.
+  it("still blanks a known-name value that redactSecrets reads as a credential inside a regex", () => {
+    const source = call("chargeLive", "void /^password=admin$/.test(customerId);") + call("chargeBackup", "void /^password=member$/.test(customerId);");
+    const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
+    expect(finding!.evidence).toContain(EVIDENCE_PLACEHOLDER);
+    expect(finding!.evidence).not.toMatch(/=admin|=member/);
   });
 
   it("still prints dotted, route and hyphenated names", () => {
