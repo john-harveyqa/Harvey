@@ -104,9 +104,10 @@ interface FnTokens {
   locals: Set<string>;
   /** #1804: token index range [from, to) of the function's own parameter list. */
   params: [number, number];
-  /** GitLab #2178: per-token weight, index-aligned with norm, when the function holds a regex
-   *  (regexWeight); absent, every token weighs 1. `mass` is their sum. */
-  weights?: Uint16Array;
+  /** GitLab #2178: the token sequence of each regular expression in the function (regexTokens),
+   *  keyed by its index in norm; absent when it holds none. A regex weighs its sequence's length,
+   *  every other token 1, and `mass` is the sum. */
+  regexes?: Map<number, string[]>;
   mass: number;
 }
 
@@ -152,19 +153,21 @@ interface ReScans {
 }
 
 // GitLab #2178 (decision recorded on the issue): a regular expression weighs as the tokens a plain
-// scanner reads in its text, which is what it weighed before GitLab #1802 read it as one token. Its
-// pattern is behaviour (`/[a-z0-9-]+/` against `/^[a-z0-9-]+$/` is a dropped anchor), and a copied
-// pattern is copied code, so a guard that is mostly a regex keeps the mass it had: in the
-// MIN_FN_TOKENS floor, the MIN_LENGTH_RATIO prefilter and the MIN_SIMILARITY score. Alignment and
-// evidence still read the regex as one token, so nothing after it is swallowed.
-function regexWeight(text: string): number {
+// scanner reads in its text, which is what it weighed before GitLab #1802 read it as one token, and
+// two aligned regexes match as far as those tokens do. Its pattern is behaviour (`/[a-z0-9-]+/`
+// against `/^[a-z0-9-]+$/` is a dropped anchor), and a copied pattern is copied code, so a guard that
+// is mostly a regex keeps the mass it had, and two one-line predicates over unrelated patterns are
+// not one shape: in the MIN_FN_TOKENS floor, the MIN_LENGTH_RATIO prefilter and the MIN_SIMILARITY
+// score, for both the aligned and the structural branch. Alignment and evidence still read the regex
+// as one token, so nothing after it is swallowed.
+function regexTokens(text: string): string[] {
   const scanner = ts.createScanner(ts.ScriptTarget.Latest, /* skipTrivia */ true, ts.LanguageVariant.Standard, text);
-  let count = 0;
-  while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) count++;
-  return count;
+  const tokens: string[] = [];
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) tokens.push(kind === ts.SyntaxKind.Identifier ? "ID" : LITERAL_KINDS.has(kind) ? "LIT" : String(kind));
+  return tokens;
 }
 
-function tokenize(text: string, tsx: boolean, reScans: ReScans): { norm: string[]; raw: string[]; starts: number[]; jsxText: Set<number>; regexWeights: Map<number, number> } {
+function tokenize(text: string, tsx: boolean, reScans: ReScans): { norm: string[]; raw: string[]; starts: number[]; jsxText: Set<number>; regexes: Map<number, string[]> } {
   const scanner = ts.createScanner(
     ts.ScriptTarget.Latest,
     /* skipTrivia */ true,
@@ -175,7 +178,7 @@ function tokenize(text: string, tsx: boolean, reScans: ReScans): { norm: string[
   const raw: string[] = [];
   const starts: number[] = [];
   const jsxText = new Set<number>();
-  const regexWeights = new Map<number, number>();
+  const regexes = new Map<number, string[]>();
   // #1443: a bare scanner reads every `}` as a block close, including one that closes a template `${`; the parser
   // tells it to re-scan. Without that, the rest of the template and every token up to the next
   // backtick came back as ONE literal, so the code in it was compared as a string. `true` marks an
@@ -206,10 +209,10 @@ function tokenize(text: string, tsx: boolean, reScans: ReScans): { norm: string[
     } else {
       raw.push(scanner.getTokenText());
     }
-    if (kind === ts.SyntaxKind.RegularExpressionLiteral) regexWeights.set(norm.length - 1, regexWeight(scanner.getTokenText()));
+    if (kind === ts.SyntaxKind.RegularExpressionLiteral) regexes.set(norm.length - 1, regexTokens(scanner.getTokenText()));
     starts.push(scanner.getTokenStart());
   }
-  return { norm, raw, starts, jsxText, regexWeights };
+  return { norm, raw, starts, jsxText, regexes };
 }
 
 // #1400: per-source-position TYPE_SYNTAX / NESTED_BODY bits over `node`'s full span (index 0 is
@@ -402,16 +405,9 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
 
   const record = (name: string, node: ts.Node): void => {
     const compared = comparedText(node);
-    const { norm, raw, starts, jsxText, regexWeights } = tokenize(compared.text, tsx, reScansOf(node, compared.toCompared));
-    let weights: Uint16Array | undefined;
+    const { norm, raw, starts, jsxText, regexes } = tokenize(compared.text, tsx, reScansOf(node, compared.toCompared));
     let mass = norm.length;
-    if (regexWeights.size > 0) {
-      weights = new Uint16Array(norm.length).fill(1);
-      for (const [i, w] of regexWeights) {
-        weights[i] = w;
-        mass += w - 1;
-      }
-    }
+    for (const tokens of regexes.values()) mass += tokens.length - 1;
     if (mass < MIN_FN_TOKENS) return;
     const sourceMarks = tokenMarks(node, sf);
     const marks = new Uint8Array(norm.length);
@@ -436,7 +432,7 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
       marks,
       locals: boundNames(node),
       params: paramFrom < 0 ? [0, 0] : [paramFrom, paramTo < 0 ? norm.length : paramTo],
-      weights,
+      regexes: regexes.size > 0 ? regexes : undefined,
       mass,
     });
   };
@@ -461,20 +457,41 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
 
 // Token-level LCS length, two-row DP. Function token counts are small (hundreds) and the caller
 // prefilters on length ratio, so O(n*m) is fine at this scope.
-// GitLab #2178: a matched pair of tokens scores the lighter of their two weights, so two regexes
-// matched as LIT score the smaller one's mass.
-function lcsLength(fa: FnTokens, fb: FnTokens): number {
-  const { norm: a, weights: wa } = fa;
-  const { norm: b, weights: wb } = fb;
+function lcsLength(a: string[], b: string[]): number {
   let prev = new Array<number>(b.length + 1).fill(0);
   let curr = new Array<number>(b.length + 1).fill(0);
   for (let i = 1; i <= a.length; i++) {
     for (let j = 1; j <= b.length; j++) {
-      curr[j] = a[i - 1] === b[j - 1] ? prev[j - 1]! + Math.min(wa?.[i - 1] ?? 1, wb?.[j - 1] ?? 1) : Math.max(prev[j]!, curr[j - 1]!);
+      curr[j] = a[i - 1] === b[j - 1] ? prev[j - 1]! + 1 : Math.max(prev[j]!, curr[j - 1]!);
     }
     [prev, curr] = [curr, prev];
   }
   return prev[b.length]!;
+}
+
+// GitLab #2178: what two tokens of the same kind score when aligned. A token weighs 1 and a regex its
+// token count (regexTokens); an identical regex scores its weight, two different regexes the length
+// of their own token LCS, and a regex aligned with a string 1.
+function tokenScore(a: FnTokens, i: number, b: FnTokens, j: number): number {
+  const ra = a.regexes?.get(i);
+  const rb = b.regexes?.get(j);
+  if (!ra || !rb) return 1;
+  return a.raw[i] === b.raw[j] ? ra.length : lcsLength(ra, rb);
+}
+
+// lcsLength over two functions' norm sequences, each aligned pair scored by tokenScore. Without a
+// regex on either side it is lcsLength itself.
+function weightedLcsLength(a: FnTokens, b: FnTokens): number {
+  if (!a.regexes && !b.regexes) return lcsLength(a.norm, b.norm);
+  let prev = new Array<number>(b.norm.length + 1).fill(0);
+  let curr = new Array<number>(b.norm.length + 1).fill(0);
+  for (let i = 1; i <= a.norm.length; i++) {
+    for (let j = 1; j <= b.norm.length; j++) {
+      curr[j] = a.norm[i - 1] === b.norm[j - 1] ? prev[j - 1]! + (a.norm[i - 1] === "LIT" ? tokenScore(a, i - 1, b, j - 1) : 1) : Math.max(prev[j]!, curr[j - 1]!);
+    }
+    [prev, curr] = [curr, prev];
+  }
+  return prev[b.norm.length]!;
 }
 
 interface Divergence {
@@ -1373,12 +1390,19 @@ function compare(a: FnTokens, b: FnTokens): Divergence | null {
   if (a.rawJoined === b.rawJoined) return null; // Type-1 exact — jscpd's job
   let divergence: Divergence | null;
   if (a.normJoined === b.normJoined) {
+    // GitLab #2178: one structure, but two regexes that share little are not one shape (`return
+    // /…/.test(input)` over two unrelated patterns).
+    if (a.regexes || b.regexes) {
+      let score = 0;
+      for (let i = 0; i < a.norm.length; i++) score += tokenScore(a, i, b, i);
+      if ((2 * score) / (a.mass + b.mass) < MIN_SIMILARITY) return null;
+    }
     const diffs = alignedDivergence(a, b);
     if (!diffs) return null; // consistent Type-2 rename, skip
     divergence = explainedVariation(a, b, a.norm.map((_, i) => [i, i])) ? null : { a, b, diffs };
   } else {
     if (Math.min(a.mass, b.mass) / Math.max(a.mass, b.mass) < MIN_LENGTH_RATIO) return null;
-    const similarity = (2 * lcsLength(a, b)) / (a.mass + b.mass);
+    const similarity = (2 * weightedLcsLength(a, b)) / (a.mass + b.mass);
     if (similarity < MIN_SIMILARITY) return null;
     divergence = explainedVariation(a, b, lcsAlignment(a.norm, b.norm)) ? null : { a, b, similarity };
   }

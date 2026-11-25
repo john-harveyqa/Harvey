@@ -928,8 +928,11 @@ export function summarizeOrders(orders: { total: number }[]): number {
   // carries the same anchored guard: a regex weighs as the tokens of its text.
   it("compares the calibration guard functions whose bodies are mostly a regex (lib-guarded-*)", () => {
     const lib = (name: string): SecurityPathFile => ({ path: `lib/${name}`, source: readFileSync(join(fixtureDir, "..", "..", "lib", name), "utf8") });
-    const findings = wholeRepoDivergedCloneFindings([lib("lib-guarded-reader.js"), lib("lib-guarded-runner.js"), lib("lib-unanchored-runner.js")]);
+    // lib-denylist-runner.js is the same guard with a negated class: its pattern shares 7 of 13 tokens,
+    // below the similarity floor, so it stays out of the row as it did before MR !311.
+    const findings = wholeRepoDivergedCloneFindings(["lib-denylist-runner.js", "lib-guarded-reader.js", "lib-guarded-runner.js", "lib-unanchored-runner.js"].map(lib));
     const row = findings.find((f) => f.location === "lib/lib-guarded-reader.js:6-9 ↔ lib/lib-guarded-runner.js:10-13 ↔ lib/lib-unanchored-runner.js:7-10");
+    expect(findings.filter((f) => f.id.startsWith("M4-DIVW"))).toHaveLength(1);
     expect(row?.id).toMatch(/^M4-DIVW-\d+$/);
     expect(row?.evidence).toContain("Worst pair: runInline (lib/lib-guarded-runner.js) and runReport (lib/lib-unanchored-runner.js) are structurally IDENTICAL but disagree at 1 token position(s)");
     // The dropped anchors print; the letters of a character range are not known names.
@@ -949,8 +952,8 @@ export function summarizeOrders(orders: { total: number }[]): number {
     expect(wholeRepoDivergedCloneFindings([{ path: "a.js", source: isStamp }, { path: "b.js", source: stampYear }])).toEqual([]);
   });
 
-  // Two different regexes align as one literal; the pair scores the lighter one, so a long pattern
-  // cannot vouch for a short one (the heavier weight would put this pair above 100% similar).
+  // Two different regexes align as one literal and score as far as their own tokens match, so a long
+  // pattern cannot vouch for a short one (the heavier weight would put this pair above 100% similar).
   it("does not let a long regex vouch for a short one it is aligned with", () => {
     const guard = (fnName: string, re: string, extra: string): string => `export function ${fnName}(name) {\n  ${extra}\n  if (!${re}.test(name)) return null;\n  return execSync(\`/usr/local/bin/report \${name}\`).toString();\n}\n`;
     const findings = wholeRepoDivergedCloneFindings([{ path: "a.js", source: guard("runA", "/^[a-z0-9-]+$/", "") }, { path: "b.js", source: guard("runB", "/x/", 'logger.info("run", name);') }]);
@@ -961,6 +964,15 @@ export function summarizeOrders(orders: { total: number }[]): number {
     const guard = (fnName: string, re: string): string => `export function ${fnName}(name) {\n  if (!${re}.test(name)) return null;\n  return execSync(\`/usr/local/bin/report \${name}\`).toString();\n}\n`;
     const [row] = wholeRepoDivergedCloneFindings([{ path: "a.js", source: guard("runReport", "/^[a-z0-9-]+$/") }, { path: "b.js", source: guard("runInline", "/^[a-z0-9-]+$/m") }]);
     expect(row?.evidence).toContain(`/^[${EVIDENCE_PLACEHOLDER}-${EVIDENCE_PLACEHOLDER}-9-]+$/ ↔ /^[${EVIDENCE_PLACEHOLDER}-${EVIDENCE_PLACEHOLDER}-9-]+$/m`);
+  });
+
+  it("does not flag two one-line predicates over unrelated patterns (tanstack-com application-starter.ts)", () => {
+    const predicate = (fnName: string, re: string): string => `export function ${fnName}(input) {\n  return ${re}.test(\n    input,\n  )\n}\n`;
+    const findings = wholeRepoDivergedCloneFindings([
+      { path: "a.ts", source: predicate("hasAuthOverlapConstraint", String.raw`/\bavoid\s+adding\s+auth\s+and\s+api\s+key\s+providers?\s+that\s+overlap\s+in\s+purpose\b/i`) },
+      { path: "b.ts", source: predicate("isMinimalRequest", String.raw`/\bblank\b|\bminimal\b|\bminimum\b|\bbarebones\b|\bfrom scratch\b|\bempty\b/i`) },
+    ]);
+    expect(findings).toEqual([]);
   });
 
   it("still skips a short function whose regex is short", () => {
