@@ -455,10 +455,10 @@ const WRITE_METHOD = /^(?:insert|update|delete|upsert|rpc|remove|destroy|create|
 const PURE_BUILTIN = new Set(["JSON", "Math", "Number", "String", "Boolean", "Array", "Date", "URL", "URLSearchParams", "Headers", "Response", "NextResponse", "Object", "Error", "TypeError", "Map", "Set", "console", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent", "undefined", "NaN", "Infinity"]);
 // The response methods that only answer the caller: none of them calls an argument.
 const ANSWER_METHOD = new Set(["status", "json", "send", "sendStatus", "redirect", "type"]);
-// GitLab #2183: the response methods that set the answer's status or headers. Their names start
-// with a write verb (`set`, `remove`, `write`), but on the handler's own response they answer the
-// caller, so the verb test does not apply there; their arguments are still read strictly. `set` on
-// any other object, and Express's `res.set`, still count as a write.
+// GitLab #2183: the response methods that set the answer's status or headers. Most names start with
+// a write verb (`set`, `remove`, `write`), but on the handler's own response they answer the caller,
+// so the verb test does not apply there (`appendHeader` and `status` pass it anyway); their arguments
+// are still read strictly. `set` on any other object, and Express's `res.set`, still count as a write.
 const RESPONSE_HEADER_METHOD = new Set(["setHeader", "appendHeader", "removeHeader", "writeHead", "status"]);
 // The console methods, which print their arguments and never call them.
 const CONSOLE_METHOD = new Set(["log", "error", "warn", "info", "debug"]);
@@ -491,6 +491,137 @@ function chainBase(expr: ts.Expression): ts.Expression {
   let e: ts.Expression = expr;
   while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) || ts.isCallExpression(e) || ts.isNewExpression(e) || ts.isNonNullExpression(e) || ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isAwaitExpression(e)) e = e.expression;
   return e;
+}
+
+// GitLab #2185: a call's result is read off its receiver only when the call is known to return data.
+// Reviewed list: on a pure value (request data, a literal, a pure built-in or a value read off one)
+// these return a string, number, boolean, date, a member or slice of the receiver, a URL or header
+// read, or the parsed request body. Their arguments are read by the call check like any other.
+const DATA_METHOD = new Set([
+  // strings and numbers
+  "toString", "toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase", "trim", "trimStart", "trimEnd", "split", "substring", "substr", "padStart", "padEnd",
+  "replace", "replaceAll", "startsWith", "endsWith", "charAt", "charCodeAt", "codePointAt", "repeat", "match", "matchAll", "search", "normalize", "localeCompare", "valueOf",
+  "toFixed", "toPrecision", "toLocaleString",
+  // arrays: members, slices, tests and joins of the receiver
+  "filter", "find", "findLast", "findIndex", "findLastIndex", "some", "every", "includes", "indexOf", "lastIndexOf", "join", "slice", "concat", "at", "flat", "reverse",
+  "sort", "toSorted", "toReversed", "forEach", "entries", "keys", "values", "fill", "with",
+  // Object, JSON, Array, Number, Math and Date statics
+  "fromEntries", "parse", "stringify", "isArray", "isInteger", "isFinite", "isNaN", "parseInt", "parseFloat", "max", "min", "floor", "ceil", "round", "abs", "trunc", "now", "of",
+  // dates
+  "getTime", "toISOString", "toJSON", "toDateString", "toUTCString", "toLocaleDateString", "toLocaleTimeString", "getFullYear", "getMonth", "getDate", "getDay", "getHours",
+  "getMinutes", "getSeconds", "getMilliseconds",
+  // request, URL, URLSearchParams, Headers and cookie reads, and the parsed body
+  "get", "getAll", "has", "header", "param", "is", "accepts", "json", "text", "formData", "arrayBuffer", "finally",
+]);
+// Calls whose result is what a function they are handed returns, by that function's argument
+// position: data only when each such function provably returns data (returnsDataFunction).
+const MAPPING_METHOD = new Map<string, readonly number[]>([["map", [0]], ["flatMap", [0]], ["reduce", [0]], ["reduceRight", [0]], ["from", [1]], ["then", [0, 1]], ["catch", [0]]]);
+// The built-in functions that return a primitive.
+const DATA_FUNCTION = new Set(["Number", "String", "Boolean", "parseInt", "parseFloat", "isNaN", "encodeURIComponent", "decodeURIComponent"]);
+
+// What an expression's value is read off, walking through a call only when returnsData shows it
+// returns data or the receiver itself. A chain that stops at a call is not pure.
+function dataBase(file: GuardFile, expr: ts.Expression, scope: Scope, depth: number): ts.Expression {
+  let e: ts.Expression = expr;
+  for (;;) {
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) || ts.isNewExpression(e) || ts.isNonNullExpression(e) || ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isAwaitExpression(e)) e = e.expression;
+    else if (ts.isCallExpression(e) && returnsData(file, e, scope, depth)) e = e.expression;
+    else return e;
+  }
+}
+
+function returnsData(file: GuardFile, call: ts.CallExpression, scope: Scope, depth: number): boolean {
+  const callee = call.expression;
+  // The walk goes on to the name, which must then be the built-in itself.
+  if (ts.isIdentifier(callee)) return DATA_FUNCTION.has(callee.text);
+  if (!ts.isPropertyAccessExpression(callee)) return false;
+  const method = callee.name.text;
+  // `res.status(405)` hands back the handler's own response (a rebound `res` then fails pureBase).
+  if (ts.isIdentifier(callee.expression) && scope.answer.has(callee.expression.text) && (ANSWER_METHOD.has(method) || RESPONSE_HEADER_METHOD.has(method))) return true;
+  if (DATA_METHOD.has(method)) return true;
+  const functions = MAPPING_METHOD.get(method);
+  if (functions === undefined) return false;
+  // A reducer's initial value is an argument, which the call check reads strictly.
+  return functions.every((i) => call.arguments[i] === undefined || returnsDataFunction(file, call.arguments[i]!, scope, depth));
+}
+
+// A function handed to a mapping call returns data when it is an inline function, a function of this
+// file or a built-in of DATA_FUNCTION, and every value it returns is a pureValue, its parameters being
+// pure (members of a pure receiver). A name bound below the body's own statement list is unknown.
+function returnsDataFunction(file: GuardFile, arg: ts.Expression, scope: Scope, depth: number): boolean {
+  if (depth >= MAX_HELPER_DEPTH) return false;
+  const a = unwrap(arg);
+  let fn: ts.FunctionLikeDeclaration | undefined;
+  if (ts.isArrowFunction(a) || ts.isFunctionExpression(a)) fn = a;
+  else if (ts.isIdentifier(a) && !file.unstable(a)) {
+    if (DATA_FUNCTION.has(a.text) && pureBase(file, a, scope)) return true;
+    fn = scope.locals.has(a.text) ? scope.locals.get(a.text) : file.functions.get(a.text);
+  }
+  if (fn?.body === undefined) return false;
+  const inner: Scope = [...file.functions.values()].includes(fn) ? emptyScope() : childScope(file.declaredIn.get(fn) ?? scope);
+  for (const p of fn.parameters) {
+    const names = new Set<string>();
+    bindingNames(p.name, names);
+    for (const name of names) {
+      bindUnknown(inner, name);
+      inner.roots.add(name);
+    }
+  }
+  if (!ts.isBlock(fn.body)) return pureValue(file, fn.body, inner, depth + 1);
+  const stmts = fn.body.statements;
+  hoist(file, stmts, inner);
+  const below = new Set<string>();
+  const collect = (n: ts.Node): void => {
+    if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) && n.name) below.add(n.name.text);
+    if (ts.isVariableDeclaration(n)) bindingNames(n.name, below);
+    if (!ts.isFunctionLike(n) && !ts.isClassLike(n)) ts.forEachChild(n, collect);
+  };
+  for (const stmt of stmts) {
+    if (ts.isClassDeclaration(stmt) && stmt.name) bindUnknown(inner, stmt.name.text);
+    if (ts.isVariableStatement(stmt)) {
+      for (const d of stmt.declarationList.declarations) if (d.initializer) collect(d.initializer);
+    } else if (!ts.isFunctionDeclaration(stmt)) ts.forEachChild(stmt, collect);
+  }
+  for (const stmt of stmts) {
+    const nested = childScope(inner);
+    for (const name of below) bindUnknown(nested, name);
+    let pure = true;
+    const visit = (n: ts.Node): void => {
+      if (!pure || ts.isFunctionLike(n) || ts.isClassLike(n)) return;
+      if (ts.isReturnStatement(n) && n.expression !== undefined && !pureValue(file, n.expression, n === stmt ? inner : nested, depth + 1)) pure = false;
+      ts.forEachChild(n, visit);
+    };
+    visit(stmt);
+    if (!pure) return false;
+    if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) declare(file, d, inner, depth + 1);
+  }
+  return true;
+}
+
+// A value that holds no function the scan has not read: a primitive, a value read off a pure root
+// (through dataBase), or an array, object or choice built only from these.
+function pureValue(file: GuardFile, expr: ts.Expression, scope: Scope, depth: number): boolean {
+  const e = ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr) || ts.isAwaitExpression(expr) ? expr.expression : expr;
+  if (e !== expr) return pureValue(file, e, scope, depth);
+  if (isLiteral(e) || ts.isPrefixUnaryExpression(e) || ts.isPostfixUnaryExpression(e) || ts.isTypeOfExpression(e) || ts.isVoidExpression(e) || ts.isDeleteExpression(e)) return true;
+  if (ts.isConditionalExpression(e)) return pureValue(file, e.whenTrue, scope, depth) && pureValue(file, e.whenFalse, scope, depth);
+  if (ts.isBinaryExpression(e)) {
+    const op = e.operatorToken.kind;
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken) return pureValue(file, e.left, scope, depth) && pureValue(file, e.right, scope, depth);
+    if (op === ts.SyntaxKind.CommaToken) return pureValue(file, e.right, scope, depth);
+    return !isAssignment(op);
+  }
+  if (ts.isArrayLiteralExpression(e)) return e.elements.every((el) => ts.isOmittedExpression(el) || pureValue(file, ts.isSpreadElement(el) ? el.expression : el, scope, depth));
+  if (ts.isObjectLiteralExpression(e)) {
+    return e.properties.every((p) => {
+      if (ts.isPropertyAssignment(p)) return pureValue(file, p.initializer, scope, depth);
+      if (ts.isShorthandPropertyAssignment(p)) return pureValue(file, p.name, scope, depth);
+      if (ts.isSpreadAssignment(p)) return pureValue(file, p.expression, scope, depth);
+      return false;
+    });
+  }
+  if (ts.isArrowFunction(e) || ts.isFunctionExpression(e) || ts.isClassExpression(e)) return false;
+  return pureBase(file, dataBase(file, e, scope, depth), scope);
 }
 
 // A literal holds no function of its own, so a method of it (`["GET"].includes(m)`, `"a".split(",")`)
@@ -527,7 +658,7 @@ function callLabel(callee: ts.Expression): string {
 // not shown free of side effects, labelled for the row's evidence; undefined when there is none.
 function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: number, seen: Set<ts.Node>): string | undefined {
   let found: string | undefined;
-  const isPureBase = (expr: ts.Expression): boolean => pureBase(file, chainBase(expr), scope);
+  const isPureBase = (expr: ts.Expression): boolean => pureBase(file, dataBase(file, expr, scope, depth), scope);
   // The function a name calls: the function being read binds it, or the file defines it at top level.
   const resolve = (id: ts.Identifier): ts.FunctionLikeDeclaration | undefined => (file.unstable(id) ? undefined : scope.locals.has(id.text) ? scope.locals.get(id.text) : file.functions.get(id.text));
   // A function's body runs when the call runs it. A function declared inside the one being read sees
@@ -582,7 +713,7 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if (ts.isPrefixUnaryExpression(e) || ts.isTypeOfExpression(e) || ts.isVoidExpression(e)) return true;
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind;
-      return op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken ? safe(e.left) && safe(e.right) : op !== ts.SyntaxKind.CommaToken && op !== ts.SyntaxKind.EqualsToken;
+      return op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken ? safe(e.left) && safe(e.right) : op !== ts.SyntaxKind.CommaToken && !STORING_ASSIGNMENT.has(op);
     }
     return lenient || isPureBase(e);
   };
@@ -597,9 +728,10 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if ((base.text !== "NextResponse" && base.text !== "Response") || !isPureBase(base)) return false;
     return ts.isIdentifier(callee) || (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && (callee.name.text === "json" || callee.name.text === "redirect"));
   };
-  // `res.setHeader(…)` and its kin, called directly on the handler's own response (GitLab #2183).
+  // `res.setHeader(…)` and its kin, called directly on the handler's own response (GitLab #2183); a
+  // rebound `res` is refused by isPureBase.
   const responseHeaderCall = (callee: ts.PropertyAccessExpression): boolean =>
-    ts.isIdentifier(callee.expression) && !file.unstable(callee.expression) && scope.answer.has(callee.expression.text) && RESPONSE_HEADER_METHOD.has(callee.name.text);
+    ts.isIdentifier(callee.expression) && scope.answer.has(callee.expression.text) && RESPONSE_HEADER_METHOD.has(callee.name.text);
   const check = (callee: ts.Expression, args: readonly ts.Expression[]): string | undefined => {
     const label = callLabel(callee);
     const lenient = answering(callee);
@@ -665,17 +797,17 @@ function unprovenStatements(file: GuardFile, stmts: readonly ts.Node[], scope: S
   for (const stmt of stmts) {
     const why = unprovenCall(file, stmt, scope, depth, seen);
     if (why !== undefined) return why;
-    if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) declare(file, d, scope);
+    if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) declare(file, d, scope, depth);
   }
   return undefined;
 }
 
-function declare(file: GuardFile, d: ts.VariableDeclaration, scope: Scope): void {
+function declare(file: GuardFile, d: ts.VariableDeclaration, scope: Scope, depth = 0): void {
   const names = new Set<string>();
   bindingNames(d.name, names);
   const init = d.initializer === undefined ? undefined : unwrap(d.initializer);
   const fn = init !== undefined && ts.isIdentifier(d.name) && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) ? init : undefined;
-  const pure = d.initializer !== undefined && fn === undefined && pureBase(file, chainBase(d.initializer), scope);
+  const pure = d.initializer !== undefined && fn === undefined && pureBase(file, dataBase(file, d.initializer, scope, depth), scope);
   if (fn !== undefined) file.declaredIn.set(fn, scope);
   for (const name of names) {
     bindUnknown(scope, name);
@@ -719,6 +851,8 @@ function dataValue(e: ts.Expression, global: (id: ts.Identifier) => boolean): bo
   if (ts.isBinaryExpression(e)) {
     const op = e.operatorToken.kind;
     if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken) return dataValue(e.left, global) && dataValue(e.right, global);
+    // GitLab #2185: `y ||= v` and `y ??= v` may yield `y` itself, which may be a function.
+    if (op === ts.SyntaxKind.BarBarEqualsToken || op === ts.SyntaxKind.QuestionQuestionEqualsToken) return false;
     if (op === ts.SyntaxKind.CommaToken || isAssignment(op)) return dataValue(e.right, global);
     return true;
   }
@@ -801,6 +935,11 @@ function targetIds(target: ts.Node, into: ts.Identifier[]): void {
   visit(e);
 }
 
+// The built-in calls that install properties, getters included, on their first argument: a getter
+// runs on a plain property read and hands back whatever it returns.
+const OBJECT_WRITER = new Map<string, ReadonlySet<string>>([
+  ["Object", new Set(["defineProperty", "defineProperties"])],
+]);
 // The assignments that store their right-hand value; the others (`+=`, `|=`, …) store a primitive.
 const STORING_ASSIGNMENT = new Set([ts.SyntaxKind.EqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken]);
 const isFunctionBody = (node: ts.Node): boolean => ts.isBlock(node) && ts.isFunctionLike(node.parent);
@@ -860,6 +999,15 @@ function unstableNames(sf: ts.SourceFile): (reference: ts.Identifier) => boolean
       calls.push(n);
       const receiver = ts.isPropertyAccessExpression(n.expression) || ts.isElementAccessExpression(n.expression) ? chainBase(n.expression) : undefined;
       if (receiver !== undefined && ts.isIdentifier(receiver)) for (const arg of n.arguments ?? []) link([receiver], arg);
+      // GitLab #2185: `Object.defineProperty(req, "h", { get: () => f })` and `defineProperties` write
+      // onto their first argument like an assignment does.
+      const [target, ...values] = n.arguments ?? [];
+      if (target !== undefined && ts.isPropertyAccessExpression(n.expression) && ts.isIdentifier(n.expression.expression) && global(n.expression.expression) && OBJECT_WRITER.get(n.expression.expression.text)?.has(n.expression.name.text) && values.some((v) => !dataValue(v, global))) {
+        const roots: ts.Identifier[] = [];
+        valueRoots(target, roots);
+        ids.push(...roots);
+        planted.push(...roots);
+      }
     }
     ts.forEachChild(n, visit);
   };
@@ -1060,7 +1208,7 @@ function serviceGuardGap(path: string, content: string, authModule: AuthModuleCh
     const who = handlers.length > 1 ? `${h.name} ` : "";
     if (result.problem !== undefined) return `${who}${result.problem}`;
     const later = result.unproven === undefined ? undefined : laterGuard(file, result.unproven.rest, request);
-    if (later !== undefined) return `${who}${later} would guard the handler, but ${result.unproven!.call} runs before it and the scan has not shown that call to be free of side effects, so it runs for every caller, signed in or not (a call before the guard counts as harmless only when it reads the request, answers the caller, is a JavaScript built-in, or is a function of this file that makes only such calls; a function handed to a call counts only when the scan reads it the same way, and a name the file assigns anywhere counts as unknown)`;
+    if (later !== undefined) return `${who}${later} would guard the handler, but ${result.unproven!.call} runs before it and the scan has not shown that call to be free of side effects, so it runs for every caller, signed in or not (a call before the guard counts as harmless only when it reads the request, answers the caller, is a JavaScript built-in, or is a function of this file that makes only such calls; a function handed to a call counts only when the scan reads it the same way; a value a call returns counts as data only when the call is one the scan knows returns data; and a binding counts as unknown when the file assigns it anywhere, or writes a value that may be a function onto it or onto an alias of it)`;
     const nested = nestedGuardName(h.fn);
     if (nested !== undefined) return `${who}${nested} appears, but not as a top-level check whose denial ends the handler before any write (its answer is ignored, it runs after a write, a catch swallows it, or it sits in a branch or nested function)`;
     if (handlers.length > 1 && handlers.some((other) => other !== h && nestedGuardName(other.fn) !== undefined)) return `${h.name} has no auth guard of its own; a guard in another handler of this file does not cover it`;

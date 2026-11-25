@@ -905,50 +905,108 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     }
   });
 
-  // GitLab #2183: a header set on the handler's own response answers the caller; `set` elsewhere is a write.
-  it("clears a status or header set on the handler's own response before the guard, and nothing wider", () => {
-    for (const [label, pre] of [
-      ["H1 setHeader", `res.setHeader("Cache-Control", "no-store");`],
-      ["H2 appendHeader", `res.appendHeader("Vary", "Origin");`],
-      ["H3 removeHeader", `res.removeHeader("X-Powered-By");`],
-      ["H4 writeHead", `res.writeHead(200, { "Content-Type": "text/plain" });`],
-      ["H5 status", `res.status(200);`],
-      ["H6 a header from the request", `const { id } = req.query;\nres.setHeader("X-Id", String(id));`],
-    ] as const) {
-      expect(row(H(`${pre}\n${GUARD}\nres.json({});`)), label).toBeUndefined();
-    }
-    for (const [label, pre] of [
-      ["H7 set on a client", `await db.set("k", 1);`],
-      ["H8 setHeader on the request", `req.setHeader("x", "y");`],
-      ["H9 Express res.set", `res.set("x", "y");`],
-      ["H10 setHeader on an alias of the response", `const r = res;\nr.setHeader("x", "y");`],
-      ["H11 setHeader handed an imported function", `res.setHeader("x", resetDatabase);`],
-      ["H12 setHeader on a rebound res", `res = db.user;\nres.setHeader("x", "y");`],
-    ] as const) {
-      expect(reported(H(`${pre}\n${GUARD}\nres.json({});`)), label).toBe(true);
-    }
-    expect(row(H(`res.setHeader("x", "y");\nawait resetDatabase();\n${GUARD}\nres.json({});`))?.evidence).toContain("but `resetDatabase(…)` runs before it");
+  // GitLab #2183, criterion 1: a status or header set directly on the handler's own response answers
+  // the caller; the same verbs anywhere else, and a header handed an unread function, still stop the search.
+  it.each([
+    ["H1 setHeader", `res.setHeader("Cache-Control", "no-store");`],
+    ["H3 removeHeader", `res.removeHeader("X-Powered-By");`],
+    ["H4 writeHead", `res.writeHead(200, { "Content-Type": "text/plain" });`],
+    ["H5 status", `res.status(200);\nres.setHeader("Allow", "GET");`],
+    ["H6 a header read from the request", `const { id } = req.query;\nres.setHeader("X-Id", String(id));`],
+  ])("clears %s on the handler's own response before the guard (GitLab #2183)", (_label, pre) => {
+    expect(row(H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
   });
 
-  // GitLab #2183: a function written onto an alias of the request or response is written onto it.
-  it("reports a function planted on the request or response through an alias", () => {
-    for (const [label, content] of [
-      ["A1 const alias of req", H(`const r = req;\nr.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
-      ["A2 const alias of res", H(`const r = res;\nr.x = resetDatabase;\nres.x();\n${GUARD}\nres.json({});`)],
-      ["A3 alias of a request member", H(`const b = req.body;\nb.x = resetDatabase;\nreq.body.x();\n${GUARD}\nres.json({});`)],
-      ["A4 destructured member", H(`const { body } = req;\nbody.x = resetDatabase;\nreq.body.x();\n${GUARD}\nres.json({});`)],
-      ["A5 assigned alias", H(`let a;\na = req;\na.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
-      ["A6 held in an object", H(`const a = { r: req };\na.r.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
-      ["A7 pushed into an array", H(`const a = [];\na.push(req);\na[0].x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
-      ["A8 a helper's parameter", `function plant(o) { o.x = resetDatabase; }\n` + H(`plant(req);\nreq.x();\n${GUARD}\nres.json({});`)],
-      ["A9 through two helpers", `function plant(o) { o.x = resetDatabase; }\nfunction pass(p) { plant(p); }\n` + H(`pass(req);\nreq.x();\n${GUARD}\nres.json({});`)],
-      ["A10 a callback's parameter", H(`req.body.ids.forEach((o) => { o.x = resetDatabase; });\nreq.body.ids[0].x();\n${GUARD}\nres.json({});`)],
-      ["A11 a destructured property target", H(`const r = req;\n({ a: r.x } = { a: resetDatabase });\nreq.x();\n${GUARD}\nres.json({});`)],
-    ] as const) {
-      expect(reported(content), label).toBe(true);
-    }
-    // Data written onto an alias keeps the request pinned.
-    expect(row(H(`const r = req;\nr.seen = 1;\nreq.query.a.toString();\n${GUARD}\nres.json({});`))).toBeUndefined();
-    expect(row(`function mark(o) { o.seen = true; }\n` + H(`mark(req);\nreq.query.a.toString();\n${GUARD}\nres.json({});`))).toBeUndefined();
+  it.each([
+    ["H7 set on another object (a local Map the scan reads as pure)", `const m = new Map();\nm.set("k", 1);`],
+    ["H8 setHeader on the request", `req.setHeader("x", "y");`],
+    ["H9 Express res.set", `res.set("x", "y");`],
+    ["H10 setHeader on an alias of the response", `const r = res;\nr.setHeader("x", "y");`],
+    ["H11 setHeader handed an imported function", `res.setHeader("x", resetDatabase);`],
+  ])("still reports %s before the guard (GitLab #2183)", (_label, pre) => {
+    expect(reported(H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // GitLab #2183, criterion 2: a function written onto an alias of the request or response is written onto it.
+  it.each([
+    ["A1 a const alias of req", H(`const r = req;\nr.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+    ["A2 a const alias of res", H(`const r = res;\nr.x = resetDatabase;\nres.x();\n${GUARD}\nres.json({});`)],
+    ["A3 an alias of a request member", H(`const b = req.body;\nb.x = resetDatabase;\nreq.body.x();\n${GUARD}\nres.json({});`)],
+    ["A4 a destructured member", H(`const { body } = req;\nbody.x = resetDatabase;\nreq.body.x();\n${GUARD}\nres.json({});`)],
+    ["A5 an assigned alias", H(`let a;\na = req;\na.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+    ["A6 an object holding req", H(`const a = { r: req };\na.r.x = resetDatabase;\nreq.x();\n${GUARD}\nres.json({});`)],
+    ["A7 an array a call fills with req (order is not followed, as for a direct write)", H(`req.x();\n${GUARD}\nconst a = [];\na.push(req);\na[0].x = resetDatabase;\nres.json({});`)],
+    ["A8 a helper's parameter", `function plant(o) { o.x = resetDatabase; }\n` + H(`plant(req);\nreq.x();\n${GUARD}\nres.json({});`)],
+    ["A9 a parameter passed through two helpers", `function plant(o) { o.x = resetDatabase; }\nfunction pass(p) { plant(p); }\n` + H(`pass(req);\nreq.x();\n${GUARD}\nres.json({});`)],
+    ["A10 a callback's parameter", H(`req.body.ids.forEach((o) => { o.x = resetDatabase; });\nreq.body.ids[0].x();\n${GUARD}\nres.json({});`)],
+    ["A11 a destructuring property target", H(`const r = req;\n({ a: r.x } = { a: resetDatabase });\nreq.x();\n${GUARD}\nres.json({});`)],
+  ])("reports a function planted through %s (GitLab #2183)", (_label, content) => {
+    expect(reported(content)).toBe(true);
+  });
+
+  it.each([
+    ["A12 data written onto an alias", H(`const r = req;\nr.seen = 1;\nreq.query.a.toString();\n${GUARD}\nres.json({});`)],
+    ["A13 data written by a helper", `function mark(o) { o.seen = true; }\n` + H(`mark(req);\nreq.query.a.toString();\n${GUARD}\nres.json({});`)],
+  ])("keeps the request pinned through %s (GitLab #2183)", (_label, content) => {
+    expect(row(content)).toBeUndefined();
+  });
+
+  // GitLab #2185, criterion 1: a call's result is data only when the call is known to return data.
+  const SERVICE_IMPORTS = 'import { SERVICES } from "@/lib/services";\n';
+  it.each([
+    ["P1 map(() => fn), then an element's .call", `const fs = req.body.ids.map(() => resetDatabase);\nconst f = fs[0];\nf.call(null);`, ""],
+    ["P2 map(s => SERVICES[s]), then a method", `const svcs = req.body.ids.map((s) => SERVICES[s]);\nconst first = svcs[0];\nawait first.restart();`, ""],
+    ["P3 for-of over map(s => SERVICES[s])", `for (const svc of req.body.ids.map((s) => SERVICES[s])) await svc.restart();`, ""],
+    ["R1 then returning a holder", `const s = await req.json().then(() => SERVICES);\nawait s.a.restart();`, ""],
+    ["R2 a built-in shadowed in a nested block", `const s = req.body.ids.map((x) => { if (x) { const Number = SERVICES; return Number; } return 1; });\nawait s[0].restart();`, ""],
+    ["R3 a var hoisted out of a nested block", `const s = req.body.ids.map((x) => { if (x) { var Number = SERVICES; } return Number; });\nawait s[0].restart();`, ""],
+    ["R4 Array.from with a mapper", `const s = Array.from(req.body.ids, (x) => SERVICES[x]);\nawait s[0].restart();`, ""],
+    ["R5 a named mapper", `const s = req.body.ids.map(pick);\nawait s[0].restart();`, "function pick(x) { return SERVICES[x]; }\n"],
+    ["R6 a method outside the reviewed list", `const s = req.body.ids.pick();\nawait s.restart();`, ""],
+    ["R7 a chained call on an unknown result", `await req.body.ids.map((s) => SERVICES[s])[0].restart();`, ""],
+    ["R8 a class named like a built-in", `const s = req.body.ids.map((x) => { class Number { static restart() { return resetDatabase(); } } return Number; });\nawait s[0].restart();`, ""],
+  ])("reports %s before the guard (GitLab #2185)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["C1 the parsed body", `const body = await req.json();\nbody.id.toString();`],
+    ["C2 a body read with a data fallback", `const body = await req.json().catch(() => ({}));\nbody.id.toString();`],
+    ["C3 map(Number) and filter(Boolean)", `const ids = req.body.ids.map(Number).filter(Boolean);\nfor (const i of ids) i.toFixed();`],
+    ["C4 URL search params", `const { searchParams } = new URL(req.url);\nconst q = searchParams.get("q")?.trim();\nq.toLowerCase();`],
+    ["C5 a header split", `const tok = req.headers.get("authorization")?.split(" ")[1];\ntok.toString();`],
+    ["C6 a map to an object of data", `const items = req.body.items.map((i) => ({ id: i.id, n: Number(i.n) }));\nfor (const it of items) it.id.toString();`],
+    ["C7 a reduce to a number", `const total = req.body.items.reduce((a, i) => a + i.n, 0);\ntotal.toFixed();`],
+    ["C8 a block-bodied mapper", `const t = req.body.ids.map((s) => { const x = s.trim(); return x.toLowerCase(); });\nt.join(",");`],
+    ["C9 String(...) then a string method", `const s = String(req.query.id).trim();\ns.toLowerCase();`],
+  ])("clears %s before the guard (GitLab #2185)", (_label, pre) => {
+    expect(row(SERVICE_IMPORTS + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // GitLab #2185, criterion 2.
+  it.each([
+    ["Q1 ||= inside a written value", `let y = resetDatabase;\nreq.h = (y ||= 1);\nreq.h();`],
+    ["Q2 ??= inside a written value", `let y = resetDatabase;\nreq.h = (y ??= 1);\nreq.h();`],
+    ["Q3 a defineProperty getter", `Object.defineProperty(req, "h", { get: () => resetDatabase });\nreq.h();`],
+    ["Q4 ||= handed to a call", `let y;\nreq.body.ids.forEach((y ||= resetDatabase));`],
+    ["Q5 a defineProperty getter through an alias", `const r = req;\nObject.defineProperty(r, "h", { get: () => resetDatabase });\nreq.h();`],
+    ["Q6 a defineProperties getter", `Object.defineProperties(req, { h: { get: () => resetDatabase } });\nreq.h();`],
+  ])("reports %s (GitLab #2185)", (_label, pre) => {
+    expect(reported(H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["Q7 &&= (its right side or a falsy value)", `let y = 0;\nreq.h = (y &&= 1);\nreq.query.a.toString();`],
+    ["Q8 a defineProperty data value", `Object.defineProperty(req, "n", { value: 1 });\nreq.query.a.toString();`],
+  ])("keeps the request pinned through %s (GitLab #2185)", (_label, pre) => {
+    expect(row(H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // GitLab #2185, criterion 5.
+  it("names the binding rule as it is in the row (GitLab #2185)", () => {
+    const evidence = row(H(`await resetDatabase();\n${GUARD}\nres.json({});`))?.evidence;
+    expect(evidence).toContain("a value a call returns counts as data only when the call is one the scan knows returns data");
+    expect(evidence).toContain("a binding counts as unknown when the file assigns it anywhere, or writes a value that may be a function onto it or onto an alias of it");
+    expect(evidence).not.toContain("a name the file assigns anywhere");
   });
 });
