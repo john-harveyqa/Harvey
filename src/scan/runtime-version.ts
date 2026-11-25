@@ -17,6 +17,7 @@
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { statSafe } from "../fs-walk.js";
+import { lineRest, stripTrailingComment } from "../line-rest.js";
 import type { Finding, Severity } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 
@@ -445,7 +446,7 @@ function readSmall(scanDir: string, path: string): string | undefined {
 }
 
 function firstLine(text: string): string {
-  return text.split(/\r?\n/).map((line) => line.replace(/#.*$/, "").trim()).find(Boolean) ?? "";
+  return text.split(/\r?\n/).map((line) => stripTrailingComment(line, "#").trim()).find(Boolean) ?? "";
 }
 
 function jsonObject(text: string): Record<string, unknown> | undefined {
@@ -477,7 +478,7 @@ function globalArgDefaults(lines: readonly string[]): Map<string, string> {
   const defaults = new Map<string, string>();
   for (const raw of lines) {
     if (/^\s*FROM\s/i.test(raw)) break;
-    const declared = /^\s*ARG\s+(.+?)\s*$/i.exec(raw)?.[1];
+    const declared = lineRest(raw, /^\s*ARG(?=\s)/i, true)?.value;
     if (!declared) continue;
     for (const match of declared.matchAll(/([A-Za-z_]\w*)(?:=(?:"([^"]*)"|'([^']*)'|(\S*)))?/g)) {
       const value = match[2] ?? match[3] ?? match[4];
@@ -521,7 +522,7 @@ function discoverPins(scanDir: string, files: readonly string[]): Discovery {
       else pin("node", file, "", value);
     } else if (name === ".tool-versions") {
       text.split(/\r?\n/).forEach((raw, index) => {
-        const [tool, version] = raw.replace(/#.*$/, "").trim().split(/\s+/);
+        const [tool, version] = stripTrailingComment(raw, "#").trim().split(/\s+/);
         if (!tool || !version) return;
         if (tool === "php") pin("php", file, `line ${index + 1}: php`, version);
         else if (tool === "nodejs" || tool === "node") pin("node", file, `line ${index + 1}: ${tool}`, version);

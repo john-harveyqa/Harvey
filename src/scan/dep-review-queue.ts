@@ -23,6 +23,7 @@ import { parse as parseYaml } from "yaml";
 import { FUNCTION_DATA_SOURCES, type DependencyReviewQueueEvidence, type Finding, type FunctionDataSource } from "../findings.js";
 import type { SourceFile } from "./dep-reachability.js";
 import { curatedAdvisoryIds } from "./dependencies.js";
+import { stripTrailingComment } from "../line-rest.js";
 
 export type Scope = "production" | "build" | "test";
 type ScopeState = "proven-reachable" | "proven-out-of-scope" | "unresolved";
@@ -199,7 +200,8 @@ function fixCompatibility(version: string, boundaries: string[]): string {
 
 // --- lockfile dev-only proof ---------------------------------------------------------------------
 
-const stripPeers = (version: string): string => version.replace(/\(.*$/, "");
+// The peer suffix cut where its first `(` is: `/\(.*$/` retried every `(` of a long run (GitLab #2179).
+const stripPeers = (version: string): string => stripTrailingComment(version, "(");
 
 // The `name@version` identities a lockfile proves are reachable ONLY through devDependencies.
 // `undefined` = this lockfile does not prove it (unsupported format, or an unresolvable edge in the

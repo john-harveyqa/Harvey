@@ -6,16 +6,23 @@
 // TITLE (not the item number) because Harvey renumbers — a reworded or added class in the target
 // is exactly the drift we want to surface.
 
-const CLASS_HEADER = /^#{2,3}\s+\d+\.\s+(.+?)\s*$/gm;
+// The target's catalog is client text. The title's trailing blanks are trimmed in code: `(.+?)\s*$`, an
+// unanchored `\s*\(...\)\s*$` and `[.\s]+$` each rescanned a long blank run from every start (GitLab #2179).
+const CLASS_HEADER = /^#{2,3}\s+\d+\.\s+(.+)$/gm;
+
+/** `raw` without a trailing `(…#nnn…)` issue-reference parenthetical and the blanks before it. */
+function dropIssueRefParenthetical(raw: string): string {
+  const text = raw.trimEnd();
+  if (!text.endsWith(")")) return raw;
+  const open = text.indexOf("(", text.lastIndexOf(")", text.length - 2) + 1);
+  return open !== -1 && /#\d/.test(text.slice(open + 1, -1)) ? text.slice(0, open).trimEnd() : raw;
+}
 
 function normalizeTitle(raw: string): string {
-  return raw
-    .replace(/\s*\([^)]*#\d[^)]*\)\s*$/, "") // drop a trailing (…#nnn…) issue-ref parenthetical
-    .replace(/[`*_]/g, "") // strip markdown emphasis
-    .toLowerCase()
-    .replace(/[.\s]+$/, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const text = dropIssueRefParenthetical(raw).replace(/[`*_]/g, "").toLowerCase();
+  let end = text.length;
+  while (end > 0 && /[.\s]/.test(text[end - 1]!)) end--;
+  return text.slice(0, end).replace(/\s+/g, " ").trim();
 }
 
 function parseCatalogClasses(md: string): string[] {

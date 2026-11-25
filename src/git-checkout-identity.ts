@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { statSafe } from "./fs-walk.js";
+import { lineRest } from "./line-rest.js";
 
 interface GitCheckoutIdentity {
   repo: string;
@@ -69,7 +70,7 @@ function readOrigin(commonDir: string, gitDir: string): string {
       continue;
     }
     if (!inOrigin) continue;
-    const url = /^\s*url\s*=\s*(.+?)\s*$/i.exec(line)?.[1];
+    const url = lineRest(line, /^\s*url\s*=/i, true)?.value;
     if (url) return url;
   }
   throw new Error(`Git remote origin URL is missing from ${configPath}`);
