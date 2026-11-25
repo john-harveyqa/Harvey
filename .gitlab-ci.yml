@@ -171,7 +171,7 @@ light:verify:
       ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &
       sampler=$!
       status=0
-      pnpm verify || status=$?
+      pnpm verify </dev/null || status=$?
       kill "$sampler" || true
       ci/gitlab/cgroup-memory-readout.sh report light:verify "$peak_file" "$status"
       exit "$status"
@@ -354,16 +354,15 @@ dependency:renovate:
     # with ERR_PNPM_LOCKFILE_CONFIG_MISMATCH (!136).
     # GitLab #2216: on 2026-11-23 the root lockfile update was killed ("Killed", no other word), Renovate opened
     # !315 with package.json and no pnpm-lock.yaml, logged it as a WARN artifactErrors block and exited 0, so the
-    # schedule read green. The run's output is kept and read back: the container's memory figures print after it
+    # schedule read green. The run's output streams to the job log as it runs and is kept in a file to read back (`set -o pipefail` below keeps Renovate's own status through the pipe): the container's memory figures print after it
     # (ci/gitlab/cgroup-memory-readout.sh, as light:site-build does) and a run that reports artifactErrors fails.
     - renovate_log=$(mktemp)
     - peak_file=$(mktemp)
     - ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &
     - sampler=$!
     - status=0
-    - renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=required --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true --allow-scripts=true > "$renovate_log" 2>&1 || status=$?
+    - set -o pipefail; renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=required --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true --allow-scripts=true 2>&1 | tee "$renovate_log" || status=$?
     - kill "$sampler" || true
-    - cat "$renovate_log"
     - ci/gitlab/cgroup-memory-readout.sh report dependency:renovate "$peak_file" "$status"
     - test "$status" -eq 0 || exit "$status"
     - 'if grep -q artifactErrors "$renovate_log"; then echo "dependency:renovate: Renovate reported artifactErrors (see the WARN block above), so a merge request may carry package.json without its lockfile (GitLab #2216); failing the job so the schedule does not read green"; exit 1; fi'

@@ -76,9 +76,14 @@ job container holds 3 GiB (`memory = "3g"` in the runner's config, MEASURED by r
 machine also runs the build-only 4g runner and the ATC isolation runner, so its three runner limits add up to
 more than the machine has. light:verify and dependency:renovate both run there. light:verify now prints the
 same container-memory readout as light:site-build after `pnpm verify` and returns verify's own exit status. On
-main the full run traces the suite (src/cli/test-deps.ts); when that run ends in SIGKILL (exit 137) with no failed
-test, test-deps says it was a memory kill, retries the whole run once on one vitest worker from an empty trace,
-and says so in the log. A 137 that repeats, or any other status with no failed test, still fails the job. Why a
+main the full run traces the suite (src/cli/test-deps.ts); when that run ends in SIGKILL (exit 137) or loses a
+worker (the kernel ends the largest process, so a worker death shows as vitest exit 1 with `Channel closed`, which
+vitest.infrastructure-errors.ts reports and leaves a marker for) and no test failed, test-deps says it was a memory
+kill, retries the whole run once on one vitest worker from an empty trace, and says so in the log. A kill that
+repeats, or any other status with no failed test, still fails the job. light:verify gives `pnpm verify` its own
+stdin (`</dev/null`), because the job body is read from that stdin and a step that drained it would end the body
+early and exit 0 on a red verify. dependency:renovate streams Renovate's output to the job log while it keeps a
+copy to read back. Why a
 kill is read as a memory kill: a container-limit kill seen in the machine's own kernel log on 2026-11-25 (07:41:33
 UTC, in the window of schedule:coverage-light) had the vitest main process and its two workers at about 0.94, 0.95
 and 1.04 GiB of anonymous memory against the 3 GiB limit. Renovate: its root lockfile update needs more than 3 GiB

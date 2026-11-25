@@ -232,7 +232,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
   // The fixture test ends the vitest main process itself with `signal` on every run `killOn` names, and the fixture's
   // vitest config, which vitest evaluates in that main process, writes the command line of each run, so the retry's
   // one-worker pool is read back from the run, not from the code.
-  function killFixture(signal: "SIGKILL" | "SIGTERM", killOn: "first" | "every") {
+  function killFixture(signal: "SIGKILL" | "SIGTERM", killOn: "first" | "every", victim: "main" | "worker" = "main") {
     const fixture = signalFixture();
     const log = join(fixture.root, "runs.log");
     writeFileSync(join(fixture.root, "a.test.ts"), [
@@ -241,7 +241,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
       'it("is ended from outside", () => {',
       `  appendFileSync(${JSON.stringify(log)}, "ran\\n");`,
       `  const runs = readFileSync(${JSON.stringify(log)}, "utf8").split("\\n").filter(Boolean).length;`,
-      `  if (${killOn === "every" ? "true" : "runs === 1"}) process.kill(process.ppid, ${JSON.stringify(signal)});`,
+      `  if (${killOn === "every" ? "true" : "runs === 1"}) process.kill(${victim === "worker" ? "process.pid" : "process.ppid"}, ${JSON.stringify(signal)});`,
       "});",
       "",
     ].join("\n"));
@@ -250,6 +250,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
     writeFileSync(join(fixture.root, "tools", "test-deps.vitest.config.ts"), [
       'import { appendFileSync } from "node:fs";',
       `appendFileSync(${JSON.stringify(argvLog)}, process.argv.includes("--poolOptions.forks.maxForks=1") ? "one-worker\\n" : "default\\n");`,
+      // No reporters here: traceRun names the worker-death reporter itself, because its --reporter flags replace a config list.
       `export default { test: { testTimeout: 120000, setupFiles: [${JSON.stringify(join(ROOT, "tools", "test-deps-trace-setup.ts"))}] } };`,
       "",
     ].join("\n"));
@@ -270,12 +271,33 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(run.stderr).not.toContain("without naming a failed file");
   });
 
+  // GitLab #2145 (defect review 341-R1-1): the kernel ends the largest process, which is often a worker. vitest then
+  // exits 1 on `Channel closed` and writes no report, so the exit status alone shows an ordinary failure.
+  it("a worker killed from outside, with vitest exiting 1 and no failed test, is retried once on one worker", () => {
+    const { run, runs, pools } = killFixture("SIGKILL", "first", "worker");
+    expect(run.stdout + run.stderr).toContain("Channel closed");
+    expect(run.stdout).toContain("lost a worker (exit 1 with `Channel closed`");
+    expect(run.stdout).toContain("this is a memory kill and not a test result");
+    expect(runs, run.stdout + run.stderr).toHaveLength(2);
+    expect(pools).toEqual(["default", "one-worker"]);
+    expect(run.stderr).toContain("fails its controls, so nothing was written");
+    expect(run.stderr).not.toContain("without naming a failed file");
+  });
+
+  it("a worker kill that repeats fails naming the memory kill after exactly one retry", () => {
+    const { run, runs, manifest } = killFixture("SIGKILL", "every", "worker");
+    expect(run.code, run.stdout + run.stderr).toBe(1);
+    expect(runs).toHaveLength(2);
+    expect(run.stderr).toContain("exited 1 (a memory kill, again after the one-worker retry) without naming a failed file");
+    expect(existsSync(manifest)).toBe(false);
+  });
+
   it("a SIGKILL that repeats on the retry fails naming the memory kill, after exactly one retry", () => {
     const { run, runs, pools, manifest } = killFixture("SIGKILL", "every");
     expect(run.code, run.stdout + run.stderr).toBe(1);
     expect(runs).toHaveLength(2);
     expect(pools).toEqual(["default", "one-worker"]);
-    expect(run.stderr).toContain("exited 137 (SIGKILL: a memory kill, again after the one-worker retry) without naming a failed file");
+    expect(run.stderr).toContain("exited 137 (a memory kill, again after the one-worker retry) without naming a failed file");
     expect(existsSync(manifest)).toBe(false);
   });
 

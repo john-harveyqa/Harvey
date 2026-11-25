@@ -346,7 +346,7 @@ test("actual shell proves early success suppresses a failing production command"
     writeFileSync(join(cgroup, "memory.stat"), "anon 3000000000\nfile 1\n");
     writeFileSync(join(cgroup, "memory.events"), "low 0\nhigh 0\nmax 5\noom 1\noom_kill 1\n");
     const pnpm = join(bin, "pnpm");
-    writeFileSync(pnpm, '#!/usr/bin/env bash\nif [[ "$*" == "verify" ]]; then touch "$GATE_MARKER"; exit 37; fi\n'); chmodSync(pnpm, 0o755);
+    writeFileSync(pnpm, '#!/usr/bin/env bash\nif [[ "$*" == "verify" ]]; then touch "$GATE_MARKER"; [[ -n "${VERIFY_DRAINS_STDIN:-}" ]] && cat > /dev/null; exit 37; fi\n'); chmodSync(pnpm, 0o755);
     const corepack = join(bin, "corepack"); writeFileSync(corepack, "#!/usr/bin/env bash\nexit 0\n"); chmodSync(corepack, 0o755);
     const yarn = join(bin, "yarn"); writeFileSync(yarn, "#!/usr/bin/env bash\nprintf '1.22.22\\n'\n"); chmodSync(yarn, 0o755);
     const realpath = join(bin, "realpath"); writeFileSync(realpath, "#!/usr/bin/env bash\nprintf '/opt/yarn-v1.22.22/bin/yarn\\n'\n"); chmodSync(realpath, 0o755);
@@ -357,6 +357,12 @@ test("actual shell proves early success suppresses a failing production command"
     // GitLab #2145: verify's status survives, and the memory line and the kill verdict were printed after it ran.
     assert.match(good.stdout, /light:verify: container memory limit 3072 MiB/);
     assert.match(good.stdout, /light:verify: this job reached its own memory limit and the kernel ended 1 process\(es\) of it; the command exited 37\./);
+    rmSync(marker);
+    // GitLab #2145 (security review 341-S1-1): bash reads this body from the heredoc on stdin, so a verify step that
+    // drained stdin would swallow the lines after it and the job would exit 0 on a red verify.
+    const drained = spawnSync("bash", ["-e", "-c", normal], { cwd: temporary, env: { ...env, VERIFY_DRAINS_STDIN: "1" }, encoding: "utf8", timeout: 20000, killSignal: "SIGKILL" });
+    assert.equal(drained.status, 37, "a verify that reads stdin must not eat the rest of the job body: " + drained.stderr);
+    assert.match(drained.stdout, /light:verify: container memory limit 3072 MiB/);
     rmSync(marker);
     const bypass = ["exit 0", ...original["light:verify"].script].join("\n");
     const bad = spawnSync("bash", ["-e", "-c", bypass], { cwd: temporary, env, encoding: "utf8" });
@@ -380,7 +386,7 @@ test("actual shell: the Renovate job fails on artifactErrors, keeps Renovate's o
     const warn = join(temporary, "warn.txt"); writeFileSync(warn, ' INFO: PR created\n WARN: artifactErrors (repository=x)\n       "artifactErrors": [{"fileName": "pnpm-lock.yaml", "stderr": "Killed"}]\n');
     const clean = join(temporary, "clean.txt"); writeFileSync(clean, " INFO: PR created\n INFO: Repository finished\n");
     const script = original["dependency:renovate"].script.join("\n");
-    const run = (output, status = "0") => spawnSync("bash", ["-eo", "pipefail", "-c", script], { cwd: temporary, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RENOVATE_TOKEN: "t", CI_PROJECT_PATH: "g/p", CI_API_V4_URL: "https://example.invalid", RENOVATE_STUB_OUTPUT: output, RENOVATE_STUB_STATUS: status, HARVEY_CGROUP_DIR: join(temporary, "none") } });
+    const run = (output, status = "0") => spawnSync("bash", ["-e", "-c", script], { cwd: temporary, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RENOVATE_TOKEN: "t", CI_PROJECT_PATH: "g/p", CI_API_V4_URL: "https://example.invalid", RENOVATE_STUB_OUTPUT: output, RENOVATE_STUB_STATUS: status, HARVEY_CGROUP_DIR: join(temporary, "none") } });
     const bad = run(warn);
     assert.equal(bad.status, 1, bad.stdout + bad.stderr);
     assert.match(bad.stdout, /WARN: artifactErrors/, "Renovate's own log is still printed");
@@ -390,6 +396,11 @@ test("actual shell: the Renovate job fails on artifactErrors, keeps Renovate's o
     assert.match(ok.stdout, /Repository finished/);
     assert.doesNotMatch(ok.stdout, /Renovate reported artifactErrors/);
     assert.equal(run(clean, "7").status, 7, "a Renovate failure keeps its own status");
+    // GitLab #2145 (defect review 341-R1-2): Renovate's output reaches the job log while it runs, so a job ended
+    // mid-run (timeout, cancel) still shows it. The stub prints one line and then outlives the job shell's kill.
+    writeFileSync(renovate, '#!/usr/bin/env bash\necho STREAMED-BEFORE-KILL\nsleep 4\n'); chmodSync(renovate, 0o755);
+    const killed = spawnSync("bash", ["-e", "-c", script], { cwd: temporary, encoding: "utf8", timeout: 1500, killSignal: "SIGKILL", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RENOVATE_TOKEN: "t", CI_PROJECT_PATH: "g/p", CI_API_V4_URL: "https://example.invalid", HARVEY_CGROUP_DIR: join(temporary, "none") } });
+    assert.match(killed.stdout, /STREAMED-BEFORE-KILL/, "output printed before the job was killed is in the job log");
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
 

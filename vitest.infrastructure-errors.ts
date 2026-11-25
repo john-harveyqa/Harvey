@@ -1,4 +1,4 @@
-import { writeSync } from "node:fs";
+import { writeFileSync, writeSync } from "node:fs";
 import { relative } from "node:path";
 import type { Reporter, TestModule } from "vitest/node";
 
@@ -107,6 +107,9 @@ export default class InfrastructureErrorReporter implements Reporter {
       if (this.runEnded) return;
       const lines = workerDeathVerdict([...this.inFlight], this.lastError);
       if (lines) writeSync(2, `\n${lines.map((line) => `  ${line}`).join("\n")}\n\n`);
+      // GitLab #2145: src/cli/test-deps.ts reads this back, because vitest's exit status is 1 here and names nothing.
+      const marker = process.env.HARVEY_WORKER_DEATH_MARKER;
+      if (lines && marker) writeFileSync(marker, lines.join("\n"));
     });
   }
 
