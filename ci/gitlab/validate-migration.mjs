@@ -17,7 +17,17 @@ const exactScripts = new Map([
     "gate migration-contract-tests node --test ci/gitlab/validate-migration.test.mjs",
     "gates_verdict migration-contract migration-contract-tests",
   ]],
-  ["light:verify", ["pnpm verify"]],
+  // GitLab #2145: verify's own exit status is kept and returned, and the container's memory figures print between.
+  ["light:verify", [
+    "peak_file=$(mktemp)",
+    'ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &',
+    "sampler=$!",
+    "status=0",
+    "pnpm verify </dev/null || status=$?",
+    'kill "$sampler" || true',
+    'ci/gitlab/cgroup-memory-readout.sh report light:verify "$peak_file" "$status"',
+    'exit "$status"',
+  ]],
   ["light:delivery", [
     "source ci/gitlab/independent-gates.sh",
     // GitLab #1346: real-PostgreSQL (PGlite) drift controls, out of light:verify for their WASM memory.
@@ -135,7 +145,17 @@ const exactScripts = new Map([
     'test -n "$RENOVATE_TOKEN"',
     'git config --global url."https://oauth2:${RENOVATE_TOKEN}@gitlab.com/".insteadOf "https://gitlab.com/"',
     'git ls-remote https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git HEAD >/dev/null 2>&1 || { echo "RENOVATE_TOKEN cannot read the private ci-infrastructure dependency"; exit 1; }',
-    'renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=required --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true --allow-scripts=true',
+    // GitLab #2216: the run's output is kept, the container's memory figures print after it, and a run that reports artifactErrors fails.
+    "renovate_log=$(mktemp)",
+    "peak_file=$(mktemp)",
+    'ci/gitlab/cgroup-memory-readout.sh sample "$peak_file" &',
+    "sampler=$!",
+    "status=0",
+    'set -o pipefail; renovate "$CI_PROJECT_PATH" --platform=gitlab --endpoint="$CI_API_V4_URL" --token="$RENOVATE_TOKEN" --require-config=required --onboarding=false --autodiscover=false --automerge=false --dependency-dashboard=true --allow-scripts=true 2>&1 | tee "$renovate_log" || status=$?',
+    'kill "$sampler" || true',
+    'ci/gitlab/cgroup-memory-readout.sh report dependency:renovate "$peak_file" "$status"',
+    'test "$status" -eq 0 || exit "$status"',
+    'if grep -q artifactErrors "$renovate_log"; then echo "dependency:renovate: Renovate reported artifactErrors (see the WARN block above), so a merge request may carry package.json without its lockfile (GitLab #2216); failing the job so the schedule does not read green"; exit 1; fi',
   ]],
   ["macos:arm64-capability-preflight", ["ci/gitlab/macos-arm64-preflight.sh"]],
   ["deploy:production", ["ci/gitlab/deploy-production.sh"]],

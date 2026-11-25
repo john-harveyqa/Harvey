@@ -1,4 +1,4 @@
-import { writeSync } from "node:fs";
+import { writeFileSync, writeSync } from "node:fs";
 import { relative } from "node:path";
 import type { Reporter, TestModule } from "vitest/node";
 
@@ -98,6 +98,10 @@ export default class InfrastructureErrorReporter implements Reporter {
   private lastError: unknown = undefined;
 
   onInit(): void {
+    // GitLab #2145: read once and removed before any worker starts, so the marker belongs to the vitest process
+    // test-deps started and a vitest a test runs on purpose (its own worker killed) cannot write the outer run's.
+    const marker = process.env.HARVEY_WORKER_DEATH_MARKER;
+    delete process.env.HARVEY_WORKER_DEATH_MARKER;
     // Prepended so it records the error before vitest's own listener calls process.exit(). It only
     // observes: vitest's listener still decides the exit.
     process.prependListener("unhandledRejection", (reason) => { this.lastError ??= reason; });
@@ -107,6 +111,8 @@ export default class InfrastructureErrorReporter implements Reporter {
       if (this.runEnded) return;
       const lines = workerDeathVerdict([...this.inFlight], this.lastError);
       if (lines) writeSync(2, `\n${lines.map((line) => `  ${line}`).join("\n")}\n\n`);
+      // GitLab #2145: src/cli/test-deps.ts reads this back, because vitest's exit status is 1 here and names nothing.
+      if (lines && marker) writeFileSync(marker, lines.join("\n"));
     });
   }
 
