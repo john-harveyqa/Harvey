@@ -23,18 +23,18 @@
 //     `<root>/src/routes/`, Remix or React Router for `<root>/app/routes/`. Only `+` and `route.*`
 //     files are routed, so another module is raised when such a file of the same tree imports it.
 //   - server: Nuxt (`nuxt.config.*` or the nuxt dependency, beside server/ or beside its src/) serves
-//     `server/api|routes|middleware|plugins` by path; an Express-style server (a SERVER_PACKAGES
-//     dependency in the nearest package.json at or above server/) serves what a file of that package
-//     that starts the server imports.
+//     `server/api|routes|middleware|plugins` by path; an Express-style server (a SERVER_PACKAGES runtime
+//     dependency in the nearest package.json at or above server/) serves what the package's declared
+//     production entry imports: package.json main, bin, start or serve script, npm's default server.js, a
+//     Dockerfile CMD or ENTRYPOINT, or a Procfile web line. A file merely calling listen() is not an entry.
 //   - app-router: Next.js (`next.config.*` or the next dependency); a module is raised when an App
 //     Router convention file of the same tree imports it.
 //   - nested-pages: Next.js, or Astro for `<root>/src/pages/`; every page file is routed (Astro leaves
 //     out a `_`-prefixed one).
 // In every shape a file the tree's served files import, directly or through other modules, is raised
-// too. "Imports" is the context's import graph, which follows `import` statements, tsconfig paths and
+// too, within EVIDENCE_WORK_BUDGET for the whole scan. "Imports" is the context's import graph, which follows `import` statements, tsconfig paths and
 // workspace packages; a `require`, a dynamic `import()` and a re-export are not edges in it.
 
-import type { SourceInput } from "../detectors/common.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
 import { isNonShippingPath, isTestPath, routeTreeSites, type RouteTreeAnswer, type RouteTreeFramework, type RouteTreeSite } from "./shipping-path.js";
 
@@ -45,8 +45,8 @@ export type RouteTreeEvidenceSource = Pick<MechanicalScanContext, "readAdmittedT
 
 type Framework = "vercel" | "pages" | "sveltekit" | "remix" | "nuxt" | "node-server" | "next" | "astro";
 type Found = { by: string } | { problem: string } | undefined;
-type Manifest = { deps: ReadonlySet<string>; runtime: ReadonlySet<string>; scripts: readonly string[] };
-// `scope`: for an Express-style server, the package folder whose server-starting files are the roots.
+type Manifest = { deps: ReadonlySet<string>; runtime: ReadonlySet<string>; scripts: readonly string[]; main?: string; bin: readonly string[]; start?: string; serve?: string };
+// `scope`: for an Express-style server, the package folder whose declared production entries are the roots.
 type Evidence = { established: true; framework: Framework; by: string; scope?: string } | { established: false; why: string };
 
 const JS_CONFIG = ["js", "mjs", "cjs", "ts", "mts", "cts"] as const;
@@ -58,7 +58,6 @@ const PAGE_FILE = /\.(?:[cm]?[jt]sx?|astro|mdx?)$/;
 const APP_ROUTER_FILE = /^(?:page|route|layout|template|default|loading|error|global-error|not-found|forbidden|unauthorized|opengraph-image|twitter-image|icon|apple-icon|sitemap|robots|manifest)\.(?:[cm]?[jt]sx?|mdx?)$/;
 const ROUTES_CONVENTION_FILE = /^(?:\+|route\.[cm]?[jt]sx?$)/;
 const NITRO_SERVED = /^(?:api|routes|middleware|plugins)\//;
-const STARTS_A_SERVER = /\bcreateServer\s*\(|\.listen\s*\(/;
 // GitLab !339 339-S1-1: every pattern here runs on scanned-target text, so each is linear: a run of
 // whitespace is matched only right after a literal, never by a `^\s*` under the m flag (which restarts at
 // every line of a blank-line run), and the `export { ... }` list is found by exportsOnRequest below.
@@ -119,16 +118,47 @@ function jsonObject(text: string): Record<string, unknown> | undefined {
   }
 }
 
+/** Called as the evidence pass works: once per site decided, and once per file it examines or walks. */
+interface RouteTreeObserver {
+  site?(site: RouteTreeSite): void;
+  visit?(path: string): void;
+}
+
 /**
- * Build the evidence for one scan. Nothing is read until a path in one of the shapes asks, nothing twice, and
- * each site's evidence is decided once. `observe` is called each time a site's evidence is decided.
+ * GitLab !339 339-S2-1: the most files the whole evidence pass examines or walks in one scan, counted once per
+ * file examined as a candidate root, once per file the import walk visits, and once per 4 KiB of source text
+ * read for a handler export. A site decided after it is spent keeps main's Low and says so.
  */
-export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: (site: RouteTreeSite) => void): RouteTreeFramework {
+const EVIDENCE_WORK_BUDGET = 1_000_000;
+
+type EntryHow = "package.json main" | "package.json bin" | "package.json start script" | "package.json serve script" | "npm's default start, server.js" | "Dockerfile CMD" | "Dockerfile ENTRYPOINT" | "Procfile web process";
+interface Entries { entries: { path: string; how: EntryHow }[]; notes: string[] }
+interface Walk { reached: Map<string, string>; notes: string[]; exhausted: boolean }
+
+const BUILD_OUTPUT = /^(?:dist|build|out|lib)\//;
+const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"] as const;
+const SERVER_SEGMENT = /(?<![^/])server\//;
+const COMMAND_SEPARATORS = /[\s"'`,;&|()[\]=]+/;
+const NOTE_LIMIT = 3;
+
+/**
+ * Build the evidence for one scan. Nothing is read until a path in one of the shapes asks, nothing twice, each
+ * site's evidence is decided once, each import walk runs once (once per package for an Express-style server),
+ * and the whole pass stays within `budget` units of work.
+ */
+export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: RouteTreeObserver, budget = EVIDENCE_WORK_BUDGET): RouteTreeFramework {
   const reads = new Map<string, { text: string } | { problem: string } | undefined>();
   const manifests = new Map<string, Manifest | { problem: string } | undefined>();
   const evidenceBySite = new Map<string, Evidence>();
-  const reachable = new Map<string, Map<string, string>>();
+  const walks = new Map<string, Walk>();
+  const entriesByPackage = new Map<string, Entries>();
+  const handlers = new Map<string, "yes" | "no" | "oversize">();
   const answers = new Map<string, RouteTreeAnswer | undefined>();
+  let spent = 0;
+  const charge = (path: string, units = 1): void => {
+    spent += units;
+    observe?.visit?.(path);
+  };
 
   const read = (path: string): { text: string } | { problem: string } | undefined => {
     if (!reads.has(path)) {
@@ -152,11 +182,16 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: (s
       else if (pkg === undefined) manifests.set(owner, { problem: `${path} did not parse as a JSON object` });
       else {
         const names = (keys: readonly string[]): Set<string> => new Set(keys.flatMap((key) => (isRecord(pkg[key]) ? Object.keys(pkg[key]) : [])));
-        const scripts = isRecord(pkg.scripts) ? Object.values(pkg.scripts).filter((v): v is string => typeof v === "string") : [];
+        const scripts = isRecord(pkg.scripts) ? pkg.scripts : {};
+        const script = (name: string): string | undefined => (typeof scripts[name] === "string" ? scripts[name] : undefined);
         manifests.set(owner, {
           deps: names(["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]),
           runtime: names(["dependencies", "optionalDependencies"]),
-          scripts,
+          scripts: Object.values(scripts).filter((v): v is string => typeof v === "string"),
+          main: typeof pkg.main === "string" ? pkg.main : undefined,
+          bin: typeof pkg.bin === "string" ? [pkg.bin] : isRecord(pkg.bin) ? Object.values(pkg.bin).filter((v): v is string => typeof v === "string") : [],
+          start: script("start"),
+          serve: script("serve"),
         });
       }
     }
@@ -205,7 +240,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: (s
     const key = `${site.shape}\0${site.owner}\0${site.tree}\0${site.router ?? ""}\0${site.srcPages === true}`;
     let found = evidenceBySite.get(key);
     if (found === undefined) {
-      observe?.(site);
+      observe?.site?.(site);
       found = decideSite(site);
       evidenceBySite.set(key, found);
     }
@@ -270,12 +305,37 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: (s
     }
   };
 
-  // Source text a pattern reads, or undefined above SOURCE_SCAN_MAX_CHARS (GitLab !339 339-S1-1): an oversized
-  // file is neither a Pages handler nor a server entry, the conservative answer.
-  let texts: ReadonlyMap<string, string> | undefined;
-  const textOf = (path: string): string | undefined => {
-    const text = (texts ??= new Map(source.envSourceFiles.map((file) => [file.path, file.text]))).get(path);
-    return text !== undefined && text.length <= SOURCE_SCAN_MAX_CHARS ? text : undefined;
+  // The scan's source files once, sorted, so a tree's candidate roots are found by range instead of a full pass.
+  let index: { texts: ReadonlyMap<string, string>; sorted: readonly string[] } | undefined;
+  const files = (): { texts: ReadonlyMap<string, string>; sorted: readonly string[] } =>
+    (index ??= { texts: new Map(source.envSourceFiles.map((file) => [file.path, file.text])), sorted: source.envSourceFiles.map((file) => file.path).sort() });
+  const under = (prefix: string): readonly string[] => {
+    const { sorted } = files();
+    let low = 0;
+    let high = sorted.length;
+    while (low < high) {
+      const mid = (low + high) >>> 1;
+      if (sorted[mid]! < prefix) low = mid + 1;
+      else high = mid;
+    }
+    let end = low;
+    while (end < sorted.length && sorted[end]!.startsWith(prefix)) end += 1;
+    return sorted.slice(low, end);
+  };
+
+  // A Pages handler export, read once per file; above SOURCE_SCAN_MAX_CHARS the file is not read (GitLab !339 339-S1-1).
+  const handler = (path: string): "yes" | "no" | "oversize" => {
+    let answer = handlers.get(path);
+    if (answer === undefined) {
+      const text = files().texts.get(path) ?? "";
+      if (text.length > SOURCE_SCAN_MAX_CHARS) answer = "oversize";
+      else {
+        charge(path, 1 + Math.floor(text.length / 4096));
+        answer = exportsOnRequest(text) ? "yes" : "no";
+      }
+      handlers.set(path, answer);
+    }
+    return answer;
   };
 
   // Is this file served by its path once the framework is established?
@@ -283,7 +343,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: (s
     const inside = path.slice(site.tree.length);
     switch (site.shape) {
       case "vercel-api": return VERCEL_FUNCTION.test(path) && !inside.split("/").some((part) => part.startsWith("_") || part.startsWith("."));
-      case "pages-functions": return PAGES_FUNCTION.test(path) && exportsOnRequest(textOf(path) ?? "");
+      case "pages-functions": return PAGES_FUNCTION.test(path) && handler(path) === "yes";
       case "routes": return ROUTES_CONVENTION_FILE.test(fileName(path));
       case "server": return framework === "nuxt" && NITRO_SERVED.test(inside) && SOURCE.test(path);
       case "app-router": return APP_ROUTER_FILE.test(fileName(path));
@@ -291,40 +351,143 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: (s
     }
   };
 
-  // Every file the tree's served files reach through the import graph, mapped to the served file that reached it first.
-  const reached = (site: RouteTreeSite, framework: Framework, scope = site.owner): Map<string, string> => {
-    const key = `${site.shape}\0${site.tree}\0${framework}\0${scope}`;
-    const cached = reachable.get(key);
+  // A source file a declared command names, resolved inside the package: as written, with a source extension
+  // when it has none, or, for build output (dist/, build/, out/, lib/), the same path under src/ with any source
+  // extension (the TypeScript outDir convention), when that file is in the scan.
+  const resolveEntry = (pkg: string, token: string): string | undefined => {
+    const relative = token.replace(/^\.\//, "");
+    if (relative === "" || relative.startsWith("/") || relative.split("/").includes("..")) return undefined;
+    const { texts } = files();
+    const stem = relative.replace(/\.[cm]?[jt]sx?$/, "");
+    const candidates = [relative, ...SOURCE_EXTENSIONS.map((ext) => `${stem}${ext}`), ...SOURCE_EXTENSIONS.map((ext) => `${stem}/index${ext}`)];
+    if (BUILD_OUTPUT.test(relative)) candidates.push(...SOURCE_EXTENSIONS.map((ext) => `src/${stem.replace(BUILD_OUTPUT, "")}${ext}`));
+    return candidates.map((candidate) => `${pkg}${candidate}`).find((candidate) => texts.has(candidate));
+  };
+
+  // GitLab !339 339-R1-1 round 2: what the package declares it runs in production, and nothing else: package.json
+  // `main` and `bin`, its `start` and `serve` scripts (or npm's default `node server.js` when there is no start
+  // script), a Dockerfile CMD or ENTRYPOINT and a Procfile `web:` line in the package folder. A test setup file,
+  // a mock or dev server, or any other file that calls listen() is not an entry. Commands are split on
+  // whitespace and quoting, never matched by a backtracking pattern, and their text never reaches a reason.
+  const declaredEntries = (pkg: string): Entries => {
+    const cached = entriesByPackage.get(pkg);
     if (cached !== undefined) return cached;
-    const map = new Map<string, string>();
-    const queue: string[] = [];
-    // A server entry is the deployed application's only when its own path is shipping code: a dev, mock or
-    // benchmark server under scripts/, playground/, benchmarks/, seeds/ or a test folder is not (GitLab !339
-    // 339-R1-1). A file the framework serves by its path is a root wherever it sits in the tree
-    // (`functions/test/hook.ts` is served at /test/hook), unless it is test-named.
-    const isRoot = framework === "node-server"
-      ? (file: SourceInput): boolean => file.path.startsWith(scope) && !isNonShippingPath(file.path) && STARTS_A_SERVER.test(textOf(file.path) ?? "")
-      : (file: SourceInput): boolean => file.path.startsWith(site.tree) && !isTestPath(fileName(file.path)) && servedByPath(site, framework, file.path);
-    for (const file of source.envSourceFiles) {
-      if (!isRoot(file)) continue;
-      map.set(file.path, file.path);
-      queue.push(file.path);
+    const named: { token: string; how: EntryHow; from: string }[] = [];
+    const commandFiles = (command: string, how: EntryHow, from: string): void => {
+      for (const token of command.split(COMMAND_SEPARATORS)) if (SOURCE.test(token)) named.push({ token, how, from });
+    };
+    const meta = manifest(pkg);
+    if (meta !== undefined && "deps" in meta) {
+      if (meta.main !== undefined) named.push({ token: meta.main, how: "package.json main", from: `${pkg}package.json` });
+      for (const bin of meta.bin) named.push({ token: bin, how: "package.json bin", from: `${pkg}package.json` });
+      if (meta.start !== undefined) commandFiles(meta.start, "package.json start script", `${pkg}package.json`);
+      else named.push({ token: "server.js", how: "npm's default start, server.js", from: `${pkg}package.json` });
+      if (meta.serve !== undefined) commandFiles(meta.serve, "package.json serve script", `${pkg}package.json`);
     }
-    const graph = queue.length > 0 ? source.importGraph : undefined;
-    for (let at = 0; at < queue.length; at += 1) {
-      const next = queue[at]!;
-      for (const imported of graph?.get(next) ?? []) {
-        if (map.has(imported)) continue;
-        map.set(imported, map.get(next)!);
-        queue.push(imported);
+    const docker = read(`${pkg}Dockerfile`);
+    if (docker !== undefined && "text" in docker) {
+      for (const line of docker.text.split("\n")) {
+        const instruction = line.trimStart().slice(0, 10).toUpperCase();
+        if (instruction.startsWith("CMD")) commandFiles(line.trimStart().slice(3), "Dockerfile CMD", `${pkg}Dockerfile`);
+        else if (instruction.startsWith("ENTRYPOINT")) commandFiles(line.trimStart().slice(10), "Dockerfile ENTRYPOINT", `${pkg}Dockerfile`);
       }
     }
-    reachable.set(key, map);
-    return map;
+    const procfile = read(`${pkg}Procfile`);
+    if (procfile !== undefined && "text" in procfile) {
+      for (const line of procfile.text.split("\n")) if (line.trimStart().startsWith("web:")) commandFiles(line.trimStart().slice(4), "Procfile web process", `${pkg}Procfile`);
+    }
+    const entries: Entries["entries"] = [];
+    const notes: string[] = [];
+    for (const { token, how, from } of named) {
+      // npm runs `node server.js` only for that exact file.
+      const path = how === "npm's default start, server.js" ? (files().texts.has(`${pkg}server.js`) ? `${pkg}server.js` : undefined) : resolveEntry(pkg, token);
+      if (path === undefined) {
+        if (how !== "npm's default start, server.js") notes.push(`the file ${from} names as its ${how.replace(/^(?:package\.json|Dockerfile|Procfile) /, "")} is not a source file in the scan (build output with no matching src/ file, or outside the package)`);
+      } else if (isNonShippingPath(path)) notes.push(`${path}, named by ${from} as its ${how.replace(/^(?:package\.json|Dockerfile|Procfile) /, "")}, is under a test or tooling folder and was not followed`);
+      else if (!entries.some((entry) => entry.path === path)) entries.push({ path, how });
+    }
+    const result = { entries, notes };
+    entriesByPackage.set(pkg, result);
+    return result;
   };
+
+  // One breadth-first walk from `roots`, keeping only the reached files a later lookup can ask about (`keep`),
+  // each mapped to the root that reached it first. Every file examined or visited is charged to the budget.
+  const walk = (roots: readonly string[], keep: (path: string) => boolean): Walk => {
+    const reached = new Map<string, string>();
+    const seen = new Set<string>(roots);
+    const queue = roots.map((root) => ({ path: root, root }));
+    let exhausted = false;
+    for (let at = 0; at < queue.length; at += 1) {
+      if (spent >= budget) {
+        exhausted = true;
+        break;
+      }
+      const { path, root } = queue[at]!;
+      charge(path);
+      if (keep(path)) reached.set(path, root);
+      for (const imported of source.importGraph.get(path) ?? []) {
+        if (seen.has(imported)) continue;
+        seen.add(imported);
+        queue.push({ path: imported, root });
+      }
+    }
+    return { reached, notes: [], exhausted };
+  };
+
+  // The tree's files the framework serves by path are the roots (`functions/test/hook.ts` is served at
+  // /test/hook), unless test-named; one walk per tree, keeping only the tree's own files.
+  const treeWalk = (site: RouteTreeSite, framework: Framework): Walk => {
+    const key = `${site.shape}\0${site.tree}\0${framework}`;
+    const cached = walks.get(key);
+    if (cached !== undefined) return cached;
+    const roots: string[] = [];
+    let oversize = 0;
+    let exhausted = false;
+    for (const path of under(site.tree)) {
+      if (spent >= budget) {
+        exhausted = true;
+        break;
+      }
+      charge(path);
+      if (isTestPath(fileName(path))) continue;
+      if (servedByPath(site, framework, path)) roots.push(path);
+      else if (site.shape === "pages-functions" && handler(path) === "oversize") oversize += 1;
+    }
+    const result = exhausted ? { reached: new Map<string, string>(), notes: [], exhausted } : walk(roots, (path) => path.startsWith(site.tree));
+    if (oversize > 0) result.notes.push(`${oversize} file(s) in ${site.tree} were not read for an onRequest export because each is larger than the ${SOURCE_SCAN_MAX_CHARS / 1024} Ki-character bound`);
+    walks.set(key, result);
+    return result;
+  };
+
+  // An Express-style server: one walk per package from its declared production entries, whichever server/
+  // folder asks; it keeps only files under a server/ folder of the package.
+  const packageWalk = (pkg: string): Walk & { entries: Entries } => {
+    const key = `node-server\0${pkg}`;
+    const declared = declaredEntries(pkg);
+    let result = walks.get(key);
+    if (result === undefined) {
+      result = walk(declared.entries.map((entry) => entry.path), (path) => path.startsWith(pkg) && SERVER_SEGMENT.test(path));
+      walks.set(key, result);
+    }
+    return { ...result, entries: declared };
+  };
+
+  const graph = "the scan's import graph, which follows import statements and not require calls, dynamic imports or re-exports";
+  const budgetNote = `the scan's budget for this evidence (${budget.toLocaleString("en-US")} files examined or followed) was spent before this folder was decided`;
+  const listed = (items: readonly string[]): string => (items.length <= NOTE_LIMIT ? items.join("; ") : `${items.slice(0, NOTE_LIMIT).join("; ")}; and ${items.length - NOTE_LIMIT} more`);
 
   const servedReason = (site: RouteTreeSite, found: { framework: Framework; by: string; scope?: string }, path: string): string | undefined => {
     const { framework, by, scope } = found;
+    if (framework === "node-server") {
+      const pkgWalk = packageWalk(scope ?? site.owner);
+      const entry = pkgWalk.entries.entries.find((candidate) => candidate.path === path);
+      if (entry !== undefined) return `is the package's declared production entry (${entry.how}), and ${by} declares the server framework`;
+      const importer = pkgWalk.reached.get(path);
+      if (importer === undefined) return undefined;
+      const how = pkgWalk.entries.entries.find((candidate) => candidate.path === importer)?.how;
+      return `ships with the deployed server: ${importer}, the package's production entry (${how}), imports it (directly or through other modules), and ${by} declares the server framework`;
+    }
     if (servedByPath(site, framework, path)) {
       switch (site.shape) {
         case "vercel-api": return `is a Vercel function: Vercel deploys every source file under ${site.tree} as a function, and ${by} configures ${where(site.owner)} as a Vercel project`;
@@ -334,21 +497,35 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: (s
         default: break;
       }
     }
-    const importer = reached(site, framework, scope).get(path);
+    const importer = treeWalk(site, framework).reached.get(path);
     if (importer === undefined || importer === path) return undefined;
-    return framework === "node-server"
-      ? `ships with the deployed server: ${importer} starts the server and imports this file (directly or through other modules), and ${by} declares the server framework`
-      : `ships with the deployed application: the served file ${importer} imports it (directly or through other modules), and ${by} configures the framework`;
+    return `ships with the deployed application: the served file ${importer} imports it (directly or through other modules), and ${by} configures the framework`;
   };
 
-  const notServedWhy = (site: RouteTreeSite, found: { framework: Framework; by: string }): string => {
-    const { framework, by } = found;
-    const graph = "the scan's import graph, which follows import statements and not require calls, dynamic imports or re-exports";
-    if (site.shape === "routes") return `${by} establishes the framework, but only + files and route files are routed, and none in ${site.tree} imports this file through ${graph}`;
-    if (site.shape === "app-router") return `${by} establishes Next.js, but this is not an App Router route, page or layout file, and none in ${site.tree} imports it through ${graph}`;
+  const notServedWhy = (site: RouteTreeSite, found: { framework: Framework; by: string; scope?: string }, path: string): string => {
+    const { framework, by, scope } = found;
+    if (framework === "node-server") {
+      const pkg = scope ?? site.owner;
+      const pkgWalk = packageWalk(pkg);
+      const { entries, notes } = pkgWalk.entries;
+      const extra = notes.length > 0 ? `; ${listed(notes)}` : "";
+      if (pkgWalk.exhausted) return `${by} declares a server framework, but ${budgetNote}${extra}`;
+      if (entries.length === 0) {
+        return `${by} declares a server framework, but the package's production entry could not be established: ${pkg}package.json names no main, bin, start or serve script source file, there is no server.js, and no Dockerfile CMD or ENTRYPOINT or Procfile web line in ${where(pkg)} names one${extra}`;
+      }
+      return `${by} declares a server framework, but no declared production entry (${listed(entries.map((entry) => `${entry.path}, ${entry.how}`))}) imports this file through ${graph}${extra}`;
+    }
+    const tree = framework === "nuxt" ? undefined : treeWalk(site, framework);
+    if (tree?.exhausted) return `${by} establishes the framework, but ${budgetNote}`;
+    const self = site.shape === "pages-functions" && PAGES_FUNCTION.test(path) && handler(path) === "oversize"
+      ? [`${path} was not read for an onRequest export because it is larger than the ${SOURCE_SCAN_MAX_CHARS / 1024} Ki-character bound`]
+      : [];
+    const notes = [...self, ...(tree?.notes ?? [])];
+    const extra = notes.length > 0 ? `; ${listed(notes)}` : "";
+    if (site.shape === "routes") return `${by} establishes the framework, but only + files and route files are routed, and none in ${site.tree} imports this file through ${graph}${extra}`;
+    if (site.shape === "app-router") return `${by} establishes Next.js, but this is not an App Router route, page or layout file, and none in ${site.tree} imports it through ${graph}${extra}`;
     if (framework === "nuxt") return `${by} establishes Nuxt, but Nitro serves only server/api, server/routes, server/middleware and server/plugins, and no file there imports this one through ${graph}`;
-    if (framework === "node-server") return `${by} declares a server framework, but no other file that starts the server imports this one through ${graph}`;
-    return `${by} establishes the framework, but it does not serve this file by its name, and no served file in ${site.tree} imports it through ${graph}`;
+    return `${by} establishes the framework, but it does not serve this file by its name, and no served file in ${site.tree} imports it through ${graph}${extra}`;
   };
 
   return (path: string): RouteTreeAnswer | undefined => {
@@ -362,7 +539,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: (s
         answer = { served: true, reason: served };
         break;
       }
-      innermost = `The file sits in a ${LABEL[site.shape]} tree (${site.tree}), but whether the framework serves it could not be established: ${found.established ? notServedWhy(site, found) : found.why}`;
+      innermost = `The file sits in a ${LABEL[site.shape]} tree (${site.tree}), but whether the framework serves it could not be established: ${found.established ? notServedWhy(site, found, path) : found.why}`;
     }
     answer ??= innermost === undefined ? undefined : { served: false, reason: innermost };
     answers.set(path, answer);

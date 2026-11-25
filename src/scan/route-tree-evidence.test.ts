@@ -142,15 +142,15 @@ describe("route-tree framework evidence (GitLab #1993)", () => {
     expect(answer({ files: { "sites/marketing/web/astro.config.mjs": "", "sites/marketing/web/pages/scripts/x.ts": CRED } }, "sites/marketing/web/pages/scripts/x.ts")).toBe("LOW");
   });
 
-  it("decides the server/ shape for Express only through a server entry that imports the file", () => {
-    const files = { "package.json": "{\"dependencies\":{\"express\":\"4.19.2\"}}", "server/scripts/keys.ts": CRED, "server/index.ts": "import { url } from './scripts/keys';\napp.listen(3000);\n" };
+  it("decides the server/ shape for Express only through the declared production entry that imports the file", () => {
+    const files = { "package.json": "{\"main\":\"server/index.ts\",\"dependencies\":{\"express\":\"4.19.2\"}}", "server/scripts/keys.ts": CRED, "server/index.ts": "import { url } from './scripts/keys';\napp.listen(3000);\n" };
     expect(answer({ files, imports: { "server/index.ts": ["server/scripts/keys.ts"] } }, "server/scripts/keys.ts")).toBe("FULL");
-    expect(shippingDespitePath("server/scripts/keys.ts", false, routeTreeFramework(source({ files, imports: { "server/index.ts": ["server/scripts/keys.ts"] } })))).toContain("server/index.ts starts the server and imports this file");
+    expect(shippingDespitePath("server/scripts/keys.ts", false, routeTreeFramework(source({ files, imports: { "server/index.ts": ["server/scripts/keys.ts"] } })))).toContain("ships with the deployed server: server/index.ts, the package's production entry (package.json main), imports it");
     expect(answer({ files, imports: {} }, "server/scripts/keys.ts")).toBe("LOW");
-    // A test harness that starts a server is not a root.
+    // A test harness that starts a server is not an entry.
     expect(answer({ files: { ...files, "server/index.ts": "", "test/harness.ts": "app.listen(0);\n" }, imports: { "test/harness.ts": ["server/scripts/keys.ts"] } }, "server/scripts/keys.ts")).toBe("LOW");
     // The nearest package.json at or above server/ decides: an Express package whose server/ sits under src/.
-    const nested = { "apps/api/package.json": "{\"dependencies\":{\"koa\":\"2.15.0\"}}", "apps/api/src/server/test/token.ts": CRED, "apps/api/src/main.ts": "server.listen(8080);\n" };
+    const nested = { "apps/api/package.json": "{\"scripts\":{\"start\":\"ts-node src/main.ts\"},\"dependencies\":{\"koa\":\"2.15.0\"}}", "apps/api/src/server/test/token.ts": CRED, "apps/api/src/main.ts": "server.listen(8080);\n" };
     expect(answer({ files: nested, imports: { "apps/api/src/main.ts": ["apps/api/src/server/test/token.ts"] } }, "apps/api/src/server/test/token.ts")).toBe("FULL");
     expect(frameworkNotEstablished("apps/api/src/server/test/token.ts", false, routeTreeFramework(source({ files: { ...nested, "apps/api/package.json": "{}" } })))).toContain("no server framework runtime dependency (express, koa, fastify, hono, @hapi/hapi, restify, polka in dependencies or optionalDependencies) in apps/api/package.json");
     // Nuxt serves api/routes/middleware/plugins only, and its configuration may sit beside a src/ that holds server/.
@@ -254,7 +254,7 @@ describe("Express server/ evidence comes from the deployed application only (Git
     const files = { "package.json": EXPRESS, "server/fixtures/creds.ts": CRED, "scripts/mock-server.ts": "import { url } from '../server/fixtures/creds';\nexpress().listen(4000);\n" };
     const tree = { files, imports: { "scripts/mock-server.ts": ["server/fixtures/creds.ts"] } };
     expect(answer(tree, "server/fixtures/creds.ts")).toBe("LOW");
-    expect(frameworkNotEstablished("server/fixtures/creds.ts", false, routeTreeFramework(source(tree)))).toContain("no other file that starts the server imports this one");
+    expect(frameworkNotEstablished("server/fixtures/creds.ts", false, routeTreeFramework(source(tree)))).toContain("the package's production entry could not be established: package.json names no main, bin, start or serve script source file");
   });
   it("keeps a playground/ server Low although playground/ has no package.json of its own", () => {
     const files = { "package.json": EXPRESS, "playground/server/db.ts": CRED, "playground/index.ts": "import { url } from './server/db';\napp.listen(3000);\n" };
@@ -264,14 +264,16 @@ describe("Express server/ evidence comes from the deployed application only (Git
   });
   it("keeps a seed Low when only a benchmarks/ harness imports it, and raises it when the real entry does", () => {
     const files = { "package.json": "{\"dependencies\":{\"fastify\":\"4.28.0\"}}", "src/server/seeds/data.ts": CRED, "benchmarks/bench-server.ts": "import { url } from '../src/server/seeds/data';\nserver.listen({ port: 0 });\n", "src/index.ts": "fastify.listen({ port: 8080 });\n" };
+    // The real entry raises only through what the package declares; here its start script runs the build output.
+    files["package.json"] = "{\"scripts\":{\"start\":\"node dist/index.js\"},\"dependencies\":{\"fastify\":\"4.28.0\"}}";
     expect(answer({ files, imports: { "benchmarks/bench-server.ts": ["src/server/seeds/data.ts"] } }, "src/server/seeds/data.ts")).toBe("LOW");
     expect(answer({ files, imports: { "src/index.ts": ["src/server/seeds/data.ts"] } }, "src/server/seeds/data.ts")).toBe("FULL");
   });
   it("needs the server framework as a runtime dependency: a devDependency-only express keeps Low", () => {
-    const files = { "package.json": "{\"devDependencies\":{\"express\":\"4.19.2\"}}", "src/server/scripts/db.ts": CRED, "src/index.ts": "app.listen(3000);\n" };
+    const files = { "package.json": "{\"main\":\"src/index.ts\",\"devDependencies\":{\"express\":\"4.19.2\"}}", "src/server/scripts/db.ts": CRED, "src/index.ts": "app.listen(3000);\n" };
     const tree = { files, imports: { "src/index.ts": ["src/server/scripts/db.ts"] } };
     expect(answer(tree, "src/server/scripts/db.ts")).toBe("LOW");
-    expect(answer({ ...tree, files: { ...files, "package.json": EXPRESS } }, "src/server/scripts/db.ts")).toBe("FULL");
+    expect(answer({ ...tree, files: { ...files, "package.json": "{\"main\":\"src/index.ts\",\"dependencies\":{\"express\":\"4.19.2\"}}" } }, "src/server/scripts/db.ts")).toBe("FULL");
   });
 });
 
@@ -300,7 +302,7 @@ describe("route-tree evidence does bounded, linear work (GitLab !339 339-S1-1)",
       files[`api/scripts/a${i}.ts`] = CRED;
     }
     const decided: string[] = [];
-    const framework = routeTreeFramework(source({ files }), (site) => decided.push(`${site.shape} ${site.tree}`));
+    const framework = routeTreeFramework(source({ files }), { site: (site) => decided.push(`${site.shape} ${site.tree}`) });
     for (const path of paths) expect(downgradesAsNonShipping(path, false, framework), path).toBe(false);
     expect(decided.sort()).toEqual(["pages-functions functions/", "vercel-api api/"]);
   });
@@ -333,5 +335,128 @@ describe("route-tree evidence does bounded, linear work (GitLab !339 339-S1-1)",
     expect(answer(pages("const onRequestGet = () => new Response(url);\nexport {\n  onRequestGet,\n};\n"), "functions/test/x.ts")).toBe("FULL");
     expect(answer(pages("export { url as xonRequest };\nexport { other };\nconst onRequest = 1;\n"), "functions/test/x.ts")).toBe("LOW");
     expect(answer(pages(`${" ".repeat(SOURCE_SCAN_MAX_CHARS)}\nexport async function onRequest() { return new Response(url); }\n`), "functions/test/x.ts")).toBe("LOW");
+  });
+});
+
+// GitLab !339 fix round 2, 339-R1-1: an Express-style server/ folder is served only through what the package
+// declares it runs in production. A file that merely calls listen() (an msw test server, a jest global setup,
+// a dev or mock server) is not an entry, wherever it sits. The two benign twins are the reviewer's real-context
+// reproductions (scratchpad mr339-r2-defect/probe-real.mts).
+describe("Express server/ evidence comes from the package's declared production entry (GitLab !339 339-R1-1, round 2)", () => {
+  const EXPRESS = "{\"dependencies\":{\"express\":\"4.19.2\"}}";
+  it("keeps a fixture Low when only an msw setup file's server.listen() reaches it", () => {
+    const files = { "package.json": EXPRESS, "src/server/__fixtures__/users.ts": CRED, "src/mocks/handlers.ts": "import { users } from '../server/__fixtures__/users';\n", "vitest.setup.ts": "import { setupServer } from 'msw/node';\nimport { handlers } from './src/mocks/handlers';\nconst server = setupServer(...handlers);\nbeforeAll(() => server.listen());\n" };
+    const tree = { files, imports: { "vitest.setup.ts": ["src/mocks/handlers.ts"], "src/mocks/handlers.ts": ["src/server/__fixtures__/users.ts"] } };
+    expect(answer(tree, "src/server/__fixtures__/users.ts")).toBe("LOW");
+    expect(frameworkNotEstablished("src/server/__fixtures__/users.ts", false, routeTreeFramework(source(tree)))).toContain("the package's production entry could not be established");
+  });
+  it("keeps a seed Low when only a jest global setup starts the app and imports it, also beside a declared entry", () => {
+    const files = { "package.json": EXPRESS, "src/server/seeds/seed.ts": CRED, "src/app.ts": "export const app = express();\n", "global-setup.ts": "import { app } from './src/app';\nimport { seed } from './src/server/seeds/seed';\nexport default async () => { await seed(); app.listen(4001); };\n" };
+    const imports = { "global-setup.ts": ["src/app.ts", "src/server/seeds/seed.ts"] };
+    expect(answer({ files, imports }, "src/server/seeds/seed.ts")).toBe("LOW");
+    const declared = { ...files, "package.json": "{\"main\":\"src/app.ts\",\"dependencies\":{\"express\":\"4.19.2\"}}" };
+    expect(answer({ files: declared, imports }, "src/server/seeds/seed.ts")).toBe("LOW");
+    expect(frameworkNotEstablished("src/server/seeds/seed.ts", false, routeTreeFramework(source({ files: declared, imports })))).toContain("no declared production entry (src/app.ts, package.json main) imports this file");
+  });
+
+  it("reads each declared entry form: main, bin, start and serve scripts, npm's default server.js, Dockerfile and Procfile", () => {
+    const base = { "src/server/test/key.ts": CRED };
+    const reach = (entry: string): Record<string, string[]> => ({ [entry]: ["src/server/test/key.ts"] });
+    const pkg = (fields: string): string => `{${fields}${fields === "" ? "" : ","}"dependencies":{"express":"4.19.2"}}`;
+    const cases: [string, Record<string, string>, string, string][] = [
+      ["main", { "package.json": pkg("\"main\":\"./src/main.ts\""), "src/main.ts": "" }, "src/main.ts", "package.json main"],
+      ["bin", { "package.json": pkg("\"bin\":{\"api\":\"src/cli.ts\"}"), "src/cli.ts": "" }, "src/cli.ts", "package.json bin"],
+      ["start", { "package.json": pkg("\"scripts\":{\"start\":\"NODE_ENV=production node dist/server.js\"}"), "src/server.ts": "" }, "src/server.ts", "package.json start script"],
+      ["serve", { "package.json": pkg("\"scripts\":{\"start\":\"next start\",\"serve\":\"tsx src/serve.ts\"}"), "src/serve.ts": "" }, "src/serve.ts", "package.json serve script"],
+      ["npm default", { "package.json": pkg(""), "server.js": "" }, "server.js", "npm's default start, server.js"],
+      ["Dockerfile exec form", { "package.json": pkg("\"scripts\":{\"start\":\"vite\"}"), Dockerfile: "FROM node:20\nCMD [\"node\", \"dist/main.js\"]\n", "src/main.ts": "" }, "src/main.ts", "Dockerfile CMD"],
+      ["Dockerfile entrypoint", { "package.json": pkg("\"scripts\":{\"start\":\"vite\"}"), Dockerfile: "FROM node:20\n  entrypoint node build/app.js\n", "src/app.ts": "" }, "src/app.ts", "Dockerfile ENTRYPOINT"],
+      ["Procfile", { "package.json": pkg("\"scripts\":{\"start\":\"vite\"}"), Procfile: "release: node migrate.js\nweb: node lib/web.js\n", "src/web.ts": "" }, "src/web.ts", "Procfile web process"],
+    ];
+    for (const [label, files, entry, how] of cases) {
+      const tree = { files: { ...base, ...files }, imports: reach(entry) };
+      expect(answer(tree, "src/server/test/key.ts"), label).toBe("FULL");
+      expect(shippingDespitePath("src/server/test/key.ts", false, routeTreeFramework(source(tree))), label).toContain(`ships with the deployed server: ${entry}, the package's production entry (${how}), imports it`);
+    }
+    // npm's default is server.js itself, never server.ts.
+    expect(answer({ files: { ...base, "package.json": pkg(""), "server.ts": "" }, imports: reach("server.ts") }, "src/server/test/key.ts")).toBe("LOW");
+  });
+
+  it("says why a declared entry was not followed, and never quotes the command", () => {
+    const tooling = { "package.json": "{\"scripts\":{\"start\":\"node --api-key=Zq9sk3cr3t scripts/start.js\"},\"dependencies\":{\"express\":\"4.19.2\"}}", "scripts/start.js": "", "src/server/test/key.ts": CRED };
+    const why = frameworkNotEstablished("src/server/test/key.ts", false, routeTreeFramework(source({ files: tooling, imports: { "scripts/start.js": ["src/server/test/key.ts"] } })));
+    expect(why).toContain("scripts/start.js, named by package.json as its start script, is under a test or tooling folder and was not followed");
+    expect(why).not.toContain("Zq9sk3cr3t");
+    expect(why).not.toContain("--api-key");
+    const missing = { "package.json": "{\"main\":\"dist/index.js\",\"dependencies\":{\"express\":\"4.19.2\"}}", "src/server/test/key.ts": CRED };
+    expect(frameworkNotEstablished("src/server/test/key.ts", false, routeTreeFramework(source({ files: missing })))).toContain("the file package.json names as its main is not a source file in the scan");
+  });
+});
+
+// Round-2 defect advisory: an over-size Pages file is named in the Low row's reason.
+describe("an over-size Pages handler is named in the reason (GitLab !339 round-2 advisory)", () => {
+  it("says the file was not read for an onRequest export, for the asked file and for a skipped candidate root", () => {
+    const big = `${" ".repeat(SOURCE_SCAN_MAX_CHARS)}\nexport async function onRequest() { return new Response(url); }\n`;
+    const files = { "wrangler.toml": "pages_build_output_dir = \"d\"\n", "functions/test/x.ts": `${CRED}${big}`, "functions/test/helper.ts": CRED, "functions/test/big.ts": big };
+    const framework = routeTreeFramework(source({ files, imports: { "functions/test/big.ts": ["functions/test/helper.ts"] } }));
+    expect(frameworkNotEstablished("functions/test/x.ts", false, framework)).toContain("functions/test/x.ts was not read for an onRequest export because it is larger than the 512 Ki-character bound");
+    expect(frameworkNotEstablished("functions/test/helper.ts", false, framework)).toContain("2 file(s) in functions/ were not read for an onRequest export");
+  });
+});
+
+// GitLab !339 339-S2-1: total work is bounded. An Express-style package is walked once, whichever server/
+// folders ask, and the whole pass stops at its budget with the reason disclosed.
+describe("route-tree evidence total work does not grow with the folder count (GitLab !339 339-S2-1)", () => {
+  const serverPackage = (folders: number): { tree: Tree; paths: string[] } => {
+    const files: Record<string, string> = { "package.json": "{\"main\":\"src/index.ts\",\"dependencies\":{\"express\":\"4.19.2\"}}", "src/index.ts": "", "lib/hub.ts": "" };
+    const hub: string[] = [];
+    for (let i = 0; i < 200; i += 1) {
+      files[`lib/m${i}.ts`] = "";
+      hub.push(`lib/m${i}.ts`);
+    }
+    const paths: string[] = [];
+    for (let i = 0; i < folders; i += 1) {
+      const path = `p${i}/server/test/x.ts`;
+      files[path] = CRED;
+      hub.push(path);
+      paths.push(path);
+    }
+    return { tree: { files, imports: { "src/index.ts": ["lib/hub.ts"], "lib/hub.ts": hub } }, paths };
+  };
+  const work = (folders: number): { visited: number; served: number } => {
+    const { tree, paths } = serverPackage(folders);
+    let visited = 0;
+    const framework = routeTreeFramework(source(tree), { visit: () => (visited += 1) });
+    const served = paths.filter((path) => !downgradesAsNonShipping(path, false, framework)).length;
+    return { visited, served };
+  };
+
+  it("walks an Express package once, however many server/ folders ask", () => {
+    const ten = work(10);
+    const hundred = work(100);
+    expect([ten.served, hundred.served]).toEqual([10, 100]);
+    // The one walk visits every file of the graph once: the entry, the hub, 200 modules and the asked folders.
+    expect(ten.visited).toBe(1 + 1 + 200 + 10);
+    expect(hundred.visited).toBe(1 + 1 + 200 + 100);
+  });
+
+  it("stops at its budget, keeps the rest at main's Low and says so", () => {
+    const files: Record<string, string> = {};
+    const imports: Record<string, string[]> = {};
+    const paths: string[] = [];
+    for (let i = 0; i < 40; i += 1) {
+      files[`p${i}/next.config.js`] = "";
+      files[`p${i}/app/page.tsx`] = "";
+      files[`p${i}/app/scripts/x.ts`] = CRED;
+      imports[`p${i}/app/page.tsx`] = [`p${i}/app/scripts/x.ts`];
+      paths.push(`p${i}/app/scripts/x.ts`);
+    }
+    let visited = 0;
+    const framework = routeTreeFramework(source({ files, imports }), { visit: () => (visited += 1) }, 50);
+    const answers = paths.map((path) => downgradesAsNonShipping(path, false, framework));
+    expect(answers.slice(0, 5)).toEqual([false, false, false, false, false]);
+    expect(answers.at(-1)).toBe(true);
+    expect(frameworkNotEstablished(paths.at(-1)!, false, framework)).toContain("the scan's budget for this evidence (50 files examined or followed) was spent before this folder was decided");
+    expect(visited).toBeLessThanOrEqual(50 + 1);
   });
 });
