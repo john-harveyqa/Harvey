@@ -4,15 +4,14 @@
 // seconds against the old regex's minutes: it separates linear from quadratic without a tight wall-clock cut.
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import { diffCatalog } from "../brief-freshness.js";
 import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
 import { readGitCheckoutIdentity } from "../git-checkout-identity.js";
 import { buildSbom } from "../sbom.js";
-import { productSourceInventory, productSourceInventoryForScope } from "../source-inventory.js";
-import { targetRelativeText } from "../fs-walk.js";
+import { productSourceInventory, productSourceInventoryForScope, productSourceInventoryForTarget } from "../source-inventory.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { curatedAdvisoryIds, inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
 import { devOnlyIdentities } from "./dep-review-queue.js";
@@ -236,55 +235,142 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     }
   });
 
-  // GitLab !335 335-S1-1: a refusal or read error reached the client's SBOM note and the inventory gap reasons the
-  // scorecard renders with the operator's absolute paths in it. Neither spelling of the target root may appear.
-  // GitLab !335 335-R2-2: the helper replaced the root as a raw substring, so a sibling sharing its leading characters
-  // read as inside (`.-shared/...`) and a root of `/` turned every slash into `.`. GitLab #2223: a path above the root
-  // stayed absolute.
-  it("targetRelativeText rewrites whole absolute paths only, from either spelling of the root", () => {
+  // GitLab !335 335-S1-1: a refusal or read error reached the client's SBOM note, the inventory gap reasons the
+  // scorecard renders and the workspace declaration error with the operator's absolute paths in it. Three rounds of
+  // rewriting the finished message each lost a family of paths (src/client-path-text.test.ts holds every family as a
+  // row); these tests run the same families through the real entry points. The directory names are the ones round 3's
+  // tokenizer split a path at (335-R3-2, 335-S3-1).
+  const ODD = "Client Work, (old) John's ö";
+  const gapLines = (inventory: { unresolvedConfigurations: readonly { path: string; reason: string }[] }): string[] => inventory.unresolvedConfigurations.map((gap) => `${gap.path}: ${gap.reason}`);
+  const sbomNote = (dir: string): string => {
+    const { bom } = buildSbom(dir, { targetName: "t", timestamp: "t" }) as { bom: { metadata: { properties: { name: string; value: string }[] } } };
+    return bom.metadata.properties.find((property) => property.name === "harvey:note")?.value ?? "";
+  };
+  const INCOMPLETE = "TypeScript effective configuration is incomplete";
+  const OUTSIDE = "<outside the scanned target>";
+
+  it("names a file target-relative under a root with spaces, quotes, commas, parentheses and non-ASCII, in either spelling of the root", () => {
     const base = scratch();
-    const app = join(base, "app");
-    mkdirSync(app);
-    const real = realpathSync(app);
-    expect(targetRelativeText(`File '${base}/app-shared/tsconfig.base.json' not found.`, app)).toBe("File '../app-shared/tsconfig.base.json' not found.");
-    expect(targetRelativeText(`EACCES: permission denied, open '${app}/package.json'`, app)).toBe("EACCES: permission denied, open 'package.json'");
-    expect(targetRelativeText(`File '${real}/x.json' not found.`, app)).toBe("File 'x.json' not found.");
-    expect(targetRelativeText(`Cannot read file '${app}'.`, app)).toBe("Cannot read file '.'.");
-    expect(targetRelativeText(`open ${base}/tsconfig.base.json.`, app)).toBe("open ../tsconfig.base.json.");
-    expect(targetRelativeText("EACCES: permission denied, open '/package.json'", "/")).toBe("EACCES: permission denied, open 'package.json'");
-    expect(targetRelativeText("Unexpected token / in JSON at position 3 (see a/b), https://example.com/x", "/")).toBe("Unexpected token / in JSON at position 3 (see a/b), https://example.com/x");
-    expect(targetRelativeText("File '/opt/elsewhere/lib.d.ts' not found.", app)).toBe("File '<outside the scanned target>/lib.d.ts' not found.");
+    const target = join(base, ODD, "acme");
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, "tsconfig.json"), JSON.stringify({ extends: "./missing-base.json" }));
+    const link = join(base, "rootlink");
+    symlinkSync(target, link);
+    for (const root of [target, realpathSync(target), link]) {
+      expect(gapLines(productSourceInventory(root)), root).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file 'missing-base.json'.`]);
+    }
   });
 
-  it("a scoped inventory lists one gap per configuration and cause, and a config above the target prints relative (335-R2-1, #2223)", () => {
-    const root = scratch();
-    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "r", private: true, workspaces: ["pkg"] }));
-    writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ files: [], references: [{ path: "./pkg" }] }));
-    mkdirSync(join(root, "pkg"));
-    writeFileSync(join(root, "pkg", "package.json"), JSON.stringify({ name: "p" }));
-    writeFileSync(join(root, "pkg", "tsconfig.json"), "{ \"extends\": \"./missing-base.json\" }\n");
-    const rootInventory = productSourceInventory(root);
-    const scoped = productSourceInventoryForScope(root, join(root, "pkg"), rootInventory).unresolvedConfigurations;
-    const memberGaps = scoped.filter((gap) => gap.path === "tsconfig.json").map((gap) => gap.reason);
-    expect(memberGaps).toEqual(["TypeScript effective configuration is incomplete: Cannot read file 'pkg/missing-base.json'."]);
+  it.skipIf(process.getuid?.() === 0)("rebuilds a permission refusal with the target-relative name in the gap reasons, the SBOM note and the workspace error", () => {
+    const target = join(scratch(), ODD, "acme");
+    mkdirSync(target, { recursive: true });
+    for (const [name, content] of [["package.json", "{\"name\":\"c\",\"dependencies\":{\"a\":\"1\"}}\n"], ["tsconfig.json", "{}\n"], ["package-lock.json", "{}\n"], ["pnpm-workspace.yaml", "packages: []\n"]] as const) {
+      writeFileSync(join(target, name), content);
+    }
+    const lock = (name: string): void => chmodSync(join(target, name), 0);
+    lock("tsconfig.json");
+    expect(gapLines(productSourceInventory(target))).toEqual([
+      "tsconfig.json: TypeScript configuration is not statically readable: EACCES: permission denied, open 'tsconfig.json'",
+      `tsconfig.json: ${INCOMPLETE}: Cannot read file 'tsconfig.json'.`,
+    ]);
+    lock("package-lock.json");
+    expect(sbomNote(target)).toContain("could not extract components from it (EACCES: permission denied, open 'package-lock.json'). ");
+    lock("package.json");
+    const note = sbomNote(target);
+    expect(note).toContain("package.json is not valid JSON (EACCES: permission denied, open 'package.json'), so NO dependency inventory");
+    lock("pnpm-workspace.yaml");
+    const observations = discoverWorkspaceInventory(target).observations;
+    expect(observations).toContainEqual(expect.objectContaining({ reason: "pnpm-workspace.yaml could not be parsed: EACCES: permission denied, open 'pnpm-workspace.yaml'" }));
+    for (const text of [note, JSON.stringify(observations)]) {
+      for (const operatorName of ["Client Work", "John's", "acme"]) expect(text).not.toContain(operatorName);
+    }
+  });
 
-    const member = join(scratch(), "repo", "packages", "web");
-    mkdirSync(member, { recursive: true });
-    writeFileSync(join(member, "package.json"), "{\"name\":\"web\"}\n");
-    writeFileSync(join(member, "tsconfig.json"), JSON.stringify({ extends: "../../tsconfig.base.json", references: [{ path: "../shared" }] }));
-    const reasons = productSourceInventory(member).unresolvedConfigurations.map((gap) => gap.reason).join("\n");
-    expect(reasons).toContain("'../../tsconfig.base.json'");
-    expect(reasons).toContain("../shared");
-    expect(reasons).not.toMatch(/'\//);
-    for (const spelling of [member, realpathSync(member), dirname(dirname(member))]) expect(reasons).not.toContain(spelling);
+  // 335-R3-1: round 3 wrote a member's reasons relative to the repository root, so `packages/web/missing-base.json`
+  // sat under a member-relative gap path and a file two folders above the member read as inside it. 335-R2-1: round 2
+  // wrote them relative to whichever inventory found them, so the merge kept each cause twice. GitLab #2223 criterion 3:
+  // a config between the scope and the repository root.
+  it("writes a workspace member's reasons for the member, once each, as the target and as a scope of the root", () => {
+    const repo = join(scratch(), ODD, "repo");
+    const web = join(repo, "packages", "web");
+    const api = join(repo, "packages", "api");
+    mkdirSync(web, { recursive: true });
+    mkdirSync(api, { recursive: true });
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "r", private: true, workspaces: ["packages/*"] }));
+    writeFileSync(join(repo, "packages", "tsconfig.json"), JSON.stringify({ extends: "../tsconfig.missing.json" }));
+    writeFileSync(join(web, "package.json"), "{\"name\":\"web\"}\n");
+    writeFileSync(join(web, "tsconfig.json"), JSON.stringify({ extends: "./missing-base.json" }));
+    writeFileSync(join(api, "package.json"), "{\"name\":\"api\"}\n");
+    writeFileSync(join(api, "tsconfig.json"), JSON.stringify({ extends: "../../tsconfig.base.json", references: [{ path: "../../../above-repo" }] }));
+    const rootInventory = productSourceInventory(repo);
+    expect(gapLines(rootInventory)).toEqual([
+      `../above-repo/tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/tsconfig.json'.`,
+      `packages/api/tsconfig.json: ${INCOMPLETE}: Cannot read file 'tsconfig.base.json'.; File '${OUTSIDE}/above-repo' not found.`,
+      `packages/tsconfig.json: ${INCOMPLETE}: Cannot read file 'tsconfig.missing.json'.`,
+      `packages/web/tsconfig.json: ${INCOMPLETE}: Cannot read file 'packages/web/missing-base.json'.`,
+    ]);
+    const webLines = [
+      `../tsconfig.json: ${INCOMPLETE}: Cannot read file '../../tsconfig.missing.json'.`,
+      `tsconfig.json: ${INCOMPLETE}: Cannot read file 'missing-base.json'.`,
+    ];
+    expect(gapLines(productSourceInventoryForTarget(web))).toEqual(webLines);
+    expect(gapLines(productSourceInventoryForScope(repo, web, rootInventory))).toEqual(webLines);
+    const apiLines = [
+      `../../../above-repo/tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/tsconfig.json'.`,
+      `../tsconfig.json: ${INCOMPLETE}: Cannot read file '../../tsconfig.missing.json'.`,
+      `tsconfig.json: ${INCOMPLETE}: Cannot read file '../../tsconfig.base.json'.; File '${OUTSIDE}/above-repo' not found.`,
+    ];
+    expect(gapLines(productSourceInventoryForTarget(api))).toEqual(apiLines);
+    expect(gapLines(productSourceInventoryForScope(repo, api, rootInventory))).toEqual(apiLines);
+  });
+
+  // GitLab #2223 criteria 1 and 2: a package handed over alone, whose tsconfig extends and references files above it.
+  // Nothing above a plain target is known to be the client's, so those files are named without a directory; a sibling
+  // sharing the target's leading characters is one of them (335-R2-2 printed it as `.-shared/...`).
+  it("names a file above a plain target without any directory", () => {
+    const base = scratch();
+    const alone = join(base, ODD, "handover", "packages", "web");
+    mkdirSync(alone, { recursive: true });
+    writeFileSync(join(alone, "package.json"), "{\"name\":\"web\"}\n");
+    writeFileSync(join(alone, "tsconfig.json"), JSON.stringify({ extends: "../../tsconfig.base.json", references: [{ path: "../shared" }] }));
+    const aloneLines = [
+      `../shared/tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/tsconfig.json'.`,
+      `tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/tsconfig.base.json'.; File '${OUTSIDE}/shared' not found.`,
+    ];
+    expect(gapLines(productSourceInventory(alone))).toEqual(aloneLines);
+    expect(gapLines(productSourceInventoryForTarget(alone))).toEqual(aloneLines);
+    const app = join(base, "sib", "app");
+    mkdirSync(app, { recursive: true });
+    mkdirSync(join(base, "sib", "app-shared"));
+    writeFileSync(join(app, "package.json"), "{}\n");
+    writeFileSync(join(app, "tsconfig.json"), JSON.stringify({ extends: "../app-shared/tsconfig.base.json" }));
+    expect(gapLines(productSourceInventory(app))).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/tsconfig.base.json'.`]);
+  });
+
+  // Round 3's tokenizer rewrote the client's own content as if it were an operator path (`packages:
+  // <outside the scanned target>/x`). A parser sees only the file's text, so its message is left as written; a
+  // TypeScript argument that is not itself a path is withheld whole rather than edited.
+  it("leaves a parser's echo of the client's file alone and withholds a compiler message it has no structure for", () => {
+    const target = scratch();
+    writeFileSync(join(target, "package.json"), "{\"a\": /api/users }");
+    expect(sbomNote(target)).toContain("package.json is not valid JSON (Unexpected token '/', \"{\"a\": /api/users }\" is not valid JSON)");
+    writeFileSync(join(target, "package.json"), "{\"name\":\"l\",\"dependencies\":{\"a\":\"1\"}}\n");
+    writeFileSync(join(target, "package-lock.json"), "{\"packages\": /srv/app }");
+    expect(sbomNote(target)).toContain("\"ackages\": /srv/app }");
+    writeFileSync(join(target, "pnpm-workspace.yaml"), "packages: /x: [");
+    expect(JSON.stringify(discoverWorkspaceInventory(target).observations)).toContain("packages: /x: [");
+    const config = scratch();
+    writeFileSync(join(config, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(config, "tsconfig.json"), JSON.stringify({ include: ["src /Users/elsewhere/**"] }));
+    const lines = gapLines(productSourceInventory(config));
+    expect(lines).toEqual([expect.stringMatching(/^tsconfig\.json: TypeScript effective configuration is incomplete: TS\d+: detail withheld, because /)]);
+    expect(lines.join("\n")).not.toContain("elsewhere");
   });
 
   it("names no operator path in the SBOM note or the inventory gap reasons for a refused or unreadable input", () => {
     const rootSpellings = (dir: string): string[] => [dir, realpathSync(dir)];
-    const note = (dir: string): string => {
-      const { bom } = buildSbom(dir, { targetName: "t", timestamp: "t" }) as { bom: { metadata: { properties: { name: string; value: string }[] } } };
-      return bom.metadata.properties.find((property) => property.name === "harvey:note")?.value ?? "";
-    };
+    const note = sbomNote;
     const outside = scratch();
     writeFileSync(join(outside, "package-lock.json"), `${JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "x" }, "node_modules/left-pad": { version: "1.3.0" } } })}\n`);
     const linked = scratch();

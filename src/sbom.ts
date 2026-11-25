@@ -34,7 +34,8 @@ import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
-import { readFileInside, RefusedTargetFileError, targetRelativeText } from "./fs-walk.js";
+import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
+import { readFileInside, RefusedTargetFileError } from "./fs-walk.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
@@ -743,14 +744,21 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
   const path = join(dir, "package.json");
   if (!existsSync(path)) return { components: [] };
   let pkg: Record<string, unknown>;
+  // The SBOM note is client text. The read and the parse fail apart: a read error names the operator's absolute path
+  // and is rebuilt from its fields, while the parser saw only the file's text (GitLab !335 335-S1-1).
+  let text: string;
   try {
-    const parsed: unknown = JSON.parse(readFileInside(dir, path));
+    text = readFileInside(dir, path);
+  } catch (err) {
+    if (err instanceof RefusedTargetFileError) return { components: [], unreadable: `package.json was ${err.message} (GitLab #2174)` };
+    return { components: [], unreadable: `package.json is not valid JSON (${renderClientText(errorCause(err), reportFrame(dir))})` };
+  }
+  try {
+    const parsed: unknown = JSON.parse(text);
     if (!isRecord(parsed)) return { components: [], unreadable: "package.json is valid JSON but not an object" };
     pkg = parsed;
   } catch (err) {
-    if (err instanceof RefusedTargetFileError) return { components: [], unreadable: `package.json was ${err.message} (GitLab #2174)` };
-    // The message is a Node error naming the operator's absolute path; the SBOM note is client text (GitLab !335 335-S1-1).
-    return { components: [], unreadable: `package.json is not valid JSON (${targetRelativeText((err as Error).message, dir)})` };
+    return { components: [], unreadable: `package.json is not valid JSON (${renderClientText([(err as Error).message], reportFrame(dir))})` };
   }
   // A section that is not an object of string ranges contributes nothing rather than a non-string "version".
   const declared = (section: unknown): [string, string][] =>
@@ -777,10 +785,18 @@ export function collectDependencies(dir: string): DependencySource {
     let parseError: string | undefined;
     let ranges = unreadRangeSource(file, file === "package-lock.json" ? "package-lock" : file === "pnpm-lock.yaml" ? "pnpm" : "yarn",
       `${file} is present but could not be parsed; its declaration ranges are not assessed.`);
+    let text: string | undefined;
     try {
-      ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges } = parse(readFileInside(dir, path)));
+      text = readFileInside(dir, path);
     } catch (err) {
-      parseError = targetRelativeText((err as Error).message, dir);
+      parseError = renderClientText(errorCause(err), reportFrame(dir));
+    }
+    if (text !== undefined) {
+      try {
+        ({ components, installations, licenseOrigins, unresolvedLockAliases, unmatched, ranges } = parse(text));
+      } catch (err) {
+        parseError = renderClientText([(err as Error).message], reportFrame(dir));
+      }
     }
     const rangeScopes = [ranges, ...unselectedRangeSources(dir, file)];
     if (components.length > 0 || installations.length > 0) {

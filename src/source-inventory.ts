@@ -3,10 +3,11 @@
 // `vendor` are not evidence by themselves: a product can legitimately author code below each.
 
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, extname, join, normalize, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import type * as TS from "typescript";
-import { isPermissionError, readEntriesSafe, readRegularFileText, RefusedTargetFileError, targetRelativeText } from "./fs-walk.js";
+import { errorCause, foreignText, renderClientText, reportFrame, type ClientText, type ReportFrame } from "./client-path-text.js";
+import { isPermissionError, readEntriesSafe, readRegularFileText, RefusedTargetFileError } from "./fs-walk.js";
 import { isStackOverflow, jsonNestingReason } from "./json-nesting.js";
 import { lineRest } from "./line-rest.js";
 import { discoverWorkspaceInventory } from "./workspaces.js";
@@ -35,6 +36,15 @@ export interface SourceInventoryGap {
   reason: string;
 }
 
+// A gap as the inventory holds it: the reason's paths are still values, so one cause is one RawGap whichever
+// inventory found it, and it is written for a directory only when an inventory is returned (GitLab !335 335-R2-1,
+// 335-R3-1).
+interface RawGap {
+  kind?: SourceInventoryGap["kind"];
+  path: string;
+  cause: ClientText;
+}
+
 export interface ProductSourceInventory {
   excludedDirectories: readonly SourceExclusion[];
   unresolvedConfigurations: readonly SourceInventoryGap[];
@@ -61,19 +71,92 @@ function posix(path: string): string {
   return normalize(path).split(sep).join("/").replace(/^\.\//, "").replace(/\/$/, "");
 }
 
-function readJsonc(path: string): { value?: Record<string, unknown>; error?: string } {
+// TypeScript keeps no arguments on a diagnostic, only the finished message, and a message names absolute paths
+// (TS5083 quotes the operator's full path to the file it did not read). The compiler does hold the template each
+// code's message was built from, so the arguments are read back with it and a path argument is taken whole, whatever
+// characters it holds (GitLab !335 335-R3-2, GitLab #2223). The table is compiler-internal: a message with no
+// template, or one its template does not fit, is treated as text nothing is known about.
+const diagnosticTemplates: { byCode?: Map<number, string> } = {};
+function diagnosticTemplate(code: number): string | undefined {
+  if (!diagnosticTemplates.byCode) {
+    const table = (typescript() as unknown as { Diagnostics?: Record<string, { code?: unknown; message?: unknown } | undefined> }).Diagnostics ?? {};
+    diagnosticTemplates.byCode = new Map(Object.values(table).flatMap((entry): [number, string][] => {
+      return typeof entry?.code === "number" && typeof entry.message === "string" ? [[entry.code, entry.message]] : [];
+    }));
+  }
+  return diagnosticTemplates.byCode.get(code);
+}
+
+// One left-to-right pass with indexOf: an include list or a path is client-sized text, and a backtracking pattern
+// over several arguments would not be linear in it.
+function messageArguments(template: string, message: string): { literals: string[]; values: string[] } | undefined {
+  const literals = template.split(/\{\d+\}/);
+  if (!message.startsWith(literals[0]!)) return undefined;
+  const values: string[] = [];
+  let position = literals[0]!.length;
+  for (let index = 1; index < literals.length; index++) {
+    const literal = literals[index]!;
+    const last = index === literals.length - 1;
+    const at = last ? message.length - literal.length : literal === "" ? -1 : message.indexOf(literal, position);
+    if (at < position || !message.startsWith(literal, at)) return undefined;
+    values.push(message.slice(position, at));
+    position = at + literal.length;
+  }
+  return position === message.length ? { literals, values } : undefined;
+}
+
+function messageCause(code: number, message: string): ClientText {
+  const source = `TS${code}`;
+  const template = diagnosticTemplate(code);
+  const parsed = template === undefined ? undefined : messageArguments(template, message);
+  if (!parsed) return [foreignText(message, source)];
+  const cause: (string | { absolutePath: string })[] = [parsed.literals[0]!];
+  for (const [index, value] of parsed.values.entries()) {
+    if (isAbsolute(value)) {
+      cause.push({ absolutePath: value });
+    } else {
+      // TS5012 carries the operating system's own sentence as an argument, path and all.
+      const shown = foreignText(value, source);
+      if (shown !== value) return [shown];
+      cause.push(value);
+    }
+    cause.push(parsed.literals[index + 1]!);
+  }
+  return cause;
+}
+
+/** A diagnostic as flattenDiagnosticMessageText(messageText, " ") lays it out, each message read with its own code. */
+function diagnosticCause(diagnostic: Pick<TS.Diagnostic, "code" | "messageText">): ClientText {
+  const chained = (chain: TS.DiagnosticMessageChain, indent: number): ClientText => [
+    ...(indent ? [` ${"  ".repeat(indent)}`] : []),
+    ...messageCause(chain.code, chain.messageText),
+    ...(chain.next ?? []).flatMap((next) => chained(next, indent + 1)),
+  ];
+  return typeof diagnostic.messageText === "string" ? messageCause(diagnostic.code, diagnostic.messageText) : chained(diagnostic.messageText, 0);
+}
+
+function diagnosticCauses(diagnostics: readonly TS.Diagnostic[]): ClientText {
+  return diagnostics.flatMap((diagnostic, index) => [...(index ? ["; "] : []), ...diagnosticCause(diagnostic)]);
+}
+
+function readJsonc(path: string): { value?: Record<string, unknown>; cause?: ClientText } {
+  let text: string;
   try {
     // Read before touching `ts`: an absent file (most ancestor package.json probes) must not load the compiler.
-    const text = readRegularFileText(path);
-    const deep = jsonNestingReason(text);
-    if (deep) return { error: `not read, because ${deep}` };
+    text = readRegularFileText(path);
+  } catch (err) {
+    return { cause: errorCause(err) };
+  }
+  const deep = jsonNestingReason(text);
+  if (deep) return { cause: [`not read, because ${deep}`] };
+  try {
     const parsed = typescript().parseConfigFileTextToJson(path, text);
-    if (parsed.error) return { error: typescript().flattenDiagnosticMessageText(parsed.error.messageText, " ") };
+    if (parsed.error) return { cause: diagnosticCause(parsed.error) };
     return typeof parsed.config === "object" && parsed.config !== null
       ? { value: parsed.config as Record<string, unknown> }
-      : { error: "configuration root is not an object" };
+      : { cause: ["configuration root is not an object"] };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { cause: errorCause(err) };
   }
 }
 
@@ -131,9 +214,15 @@ function staticValue(node: TS.Expression): unknown | undefined {
 }
 
 /** Read only a literal exported object. Imports, spreads, identifiers and computed values stay unresolved. */
-function readConfigExportExpression(path: string): { expression?: TS.Expression; error?: string; executable?: boolean } {
+function readConfigExportExpression(path: string): { expression?: TS.Expression; cause?: ClientText; executable?: boolean } {
+  let text: string;
   try {
-    const source = typescript().createSourceFile(path, readFileSync(path, "utf8"), typescript().ScriptTarget.Latest, true,
+    text = readFileSync(path, "utf8");
+  } catch (err) {
+    return { cause: errorCause(err) };
+  }
+  try {
+    const source = typescript().createSourceFile(path, text, typescript().ScriptTarget.Latest, true,
       path.endsWith(".ts") || path.endsWith(".mts") || path.endsWith(".cts") ? typescript().ScriptKind.TS : typescript().ScriptKind.JS);
     let expression: TS.Expression | undefined;
     let executable = false;
@@ -156,24 +245,30 @@ function readConfigExportExpression(path: string): { expression?: TS.Expression;
       // serializing the literal object and silently dropping the import.
       if (!(typescript().isImportDeclaration(statement) && statement.importClause?.isTypeOnly)) executable = true;
     }
-    return expression ? { expression, executable } : { error: "no static default/module.exports object" };
+    return expression ? { expression, executable } : { cause: ["no static default/module.exports object"] };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { cause: errorCause(err) };
   }
 }
 
-export function readStaticConfigObject(path: string): { value?: Record<string, unknown>; error?: string; executable?: boolean } {
+function staticConfigObject(path: string): { value?: Record<string, unknown>; cause?: ClientText; executable?: boolean } {
   if ([".json", ".jsonc"].includes(extname(path))) return { ...readJsonc(path), executable: false };
   const parsed = readConfigExportExpression(path);
-  if (!parsed.expression) return parsed;
+  if (!parsed.expression) return { cause: parsed.cause };
   try {
     const value = staticValue(parsed.expression);
     return typeof value === "object" && value !== null && !Array.isArray(value)
       ? { value: value as Record<string, unknown>, executable: parsed.executable }
-      : { error: "export is not a fully static object" };
+      : { cause: ["export is not a fully static object"] };
   } catch (err) {
-    return { error: err instanceof Error ? err.message : String(err) };
+    return { cause: errorCause(err) };
   }
+}
+
+/** A caller names the configuration file itself, so an error names it relative to its own directory. */
+export function readStaticConfigObject(path: string): { value?: Record<string, unknown>; error?: string; executable?: boolean } {
+  const { cause, ...parsed } = staticConfigObject(path);
+  return cause ? { ...parsed, error: renderClientText(cause, reportFrame(dirname(path))) } : parsed;
 }
 
 function objectProperty(expression: TS.Expression, name: string): { expression?: TS.Expression; unresolved?: boolean } {
@@ -204,19 +299,19 @@ function objectProperty(expression: TS.Expression, name: string): { expression?:
 // Vite's output remains `dist` when unrelated config fields are dynamic. Reading the whole object
 // would conflate an executable lib-entry/plugin expression with an unknown output boundary and
 // make quality-scan reject findings that Knip produced successfully.
-function readViteOutputDirectory(path: string): { output?: string; error?: string } {
+function readViteOutputDirectory(path: string): { output?: string; cause?: ClientText } {
   const parsed = readConfigExportExpression(path);
-  if (!parsed.expression) return { error: parsed.error };
+  if (!parsed.expression) return { cause: parsed.cause };
   const build = objectProperty(parsed.expression, "build");
-  if (build.unresolved) return { error: "Vite build output is obscured by a spread or computed property" };
+  if (build.unresolved) return { cause: ["Vite build output is obscured by a spread or computed property"] };
   if (!build.expression) return { output: "dist" };
   const outDir = objectProperty(build.expression, "outDir");
-  if (outDir.unresolved) return { error: "Vite build.outDir is obscured by a spread or computed property" };
+  if (outDir.unresolved) return { cause: ["Vite build.outDir is obscured by a spread or computed property"] };
   if (!outDir.expression) return { output: "dist" };
   const value = staticValue(outDir.expression);
   return typeof value === "string"
     ? { output: value }
-    : { error: "Vite build.outDir is not a static string" };
+    : { cause: ["Vite build.outDir is not a static string"] };
 }
 
 function hasDependency(pkg: Record<string, unknown> | undefined, name: string): boolean {
@@ -257,7 +352,7 @@ interface TypeScriptOutputPlan {
   emittedFiles: readonly string[];
   referencedConfigs: readonly string[];
   emissionDisabled?: string;
-  error?: string;
+  cause?: ClientText;
 }
 
 // Plans contain only filenames and diagnostics. They live for one synchronous inventory
@@ -302,8 +397,8 @@ function pathIsInside(parent: string, child: string): boolean {
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !rel.startsWith("/"));
 }
 
-function unresolvedPlan(configPath: string, error: string): TypeScriptOutputPlan {
-  return { configPath, outputDirectories: [], inputFiles: [], emittedFiles: [], referencedConfigs: [], error };
+function unresolvedPlan(configPath: string, cause: ClientText): TypeScriptOutputPlan {
+  return { configPath, outputDirectories: [], inputFiles: [], emittedFiles: [], referencedConfigs: [], cause };
 }
 
 // GitLab #2205: a tsconfig nested past what TypeScript's recursive configuration parser survives ended the whole
@@ -316,14 +411,14 @@ function typescriptOutputPlan(configPath: string): TypeScriptOutputPlan {
     text = readRegularFileText(configPath);
   } catch (error) {
     // A FIFO would block TypeScript's own read (GitLab #2174). Unreadable or absent: that read reports it below.
-    if (error instanceof RefusedTargetFileError) return unresolvedPlan(configPath, error.message);
+    if (error instanceof RefusedTargetFileError) return unresolvedPlan(configPath, [error.message]);
   }
   const deep = text === undefined ? undefined : jsonNestingReason(text);
-  if (deep) return unresolvedPlan(configPath, `not read, because ${deep}`);
+  if (deep) return unresolvedPlan(configPath, [`not read, because ${deep}`]);
   try {
     return typescriptOutputPlanUnscreened(configPath);
   } catch (error) {
-    if (isStackOverflow(error)) return unresolvedPlan(configPath, "not read, because TypeScript overflowed the call stack on the nesting of this configuration or one it extends or references");
+    if (isStackOverflow(error)) return unresolvedPlan(configPath, ["not read, because TypeScript overflowed the call stack on the nesting of this configuration or one it extends or references"]);
     throw error;
   }
 }
@@ -336,8 +431,8 @@ function typescriptOutputPlanUnscreened(configPath: string): TypeScriptOutputPla
   });
   if (!parsed) {
     return unresolvedPlan(configPath, diagnostics.length > 0
-      ? diagnostics.map((diagnostic) => typescript().flattenDiagnosticMessageText(diagnostic.messageText, " ")).join("; ")
-      : "TypeScript could not resolve the effective configuration");
+      ? diagnosticCauses(diagnostics)
+      : ["TypeScript could not resolve the effective configuration"]);
   }
   // TS18002/TS18003 describe an empty project population, not an unreadable output boundary.
   // They are common in solution configs and must not turn an otherwise exact inventory partial.
@@ -370,9 +465,7 @@ function typescriptOutputPlanUnscreened(configPath: string): TypeScriptOutputPla
     referencedConfigs: (parsed.projectReferences ?? []).map(typescript().resolveProjectReferencePath),
     ...(parsed.options.noEmit ? { emissionDisabled: "noEmit is enabled" }
       : emission.emitSkipped && emittedFiles.length === 0 ? { emissionDisabled: "the compiler blocked emission" } : {}),
-    ...(errors.length > 0 ? {
-      error: errors.map((diagnostic) => typescript().flattenDiagnosticMessageText(diagnostic.messageText, " ")).join("; "),
-    } : {}),
+    ...(errors.length > 0 ? { cause: diagnosticCauses(errors) } : {}),
   };
 }
 
@@ -394,7 +487,7 @@ interface ConfiguredSourceBoundaries {
   sourceFiles: string[];
   directories: Record<string, string>;
   files: Record<string, string>;
-  gaps: SourceInventoryGap[];
+  gaps: RawGap[];
   compilerInputs: readonly string[];
 }
 
@@ -541,7 +634,7 @@ function configuredInactiveOverlays(root: string, sourceFiles: readonly string[]
 function configuredOutputDirectories(root: string, pkg: Record<string, unknown> | undefined, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans): ConfiguredSourceBoundaries {
   const exclusions: Record<string, string> = {};
   const exactFiles: Record<string, string> = {};
-  const gaps: SourceInventoryGap[] = [];
+  const gaps: RawGap[] = [];
   const pnpm = existsSync(join(root, "pnpm-lock.yaml")) || existsSync(join(root, "pnpm-workspace.yaml"))
     || (typeof pkg?.packageManager === "string" && pkg.packageManager.startsWith("pnpm@"));
   if (pnpm) {
@@ -649,7 +742,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   };
   for (const plan of tsPlans) {
     const configLabel = posix(relative(root, plan.configPath));
-    if (plan.error) gaps.push({ path: configLabel, reason: `TypeScript effective configuration is incomplete: ${plan.error}` });
+    if (plan.cause) gaps.push({ path: configLabel, cause: ["TypeScript effective configuration is incomplete: ", ...plan.cause] });
     const declaredAt = plan.outputDeclaredAt ? posix(relative(root, plan.outputDeclaredAt)) : configLabel;
     const reason = `TypeScript compiler output declared by ${declaredAt}`;
     for (const emitted of plan.emittedFiles) {
@@ -661,7 +754,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       if (!pathIsInside(root, outputDirectory)) continue;
       const outputPath = posix(relative(root, outputDirectory));
       const overlappingInputs = inputsWithin(outputDirectory);
-      if (!plan.emissionDisabled && !plan.error && overlappingInputs.length === 0) {
+      if (!plan.emissionDisabled && !plan.cause && overlappingInputs.length === 0) {
         addRelativeDirectory(exclusions, outputPath, reason);
         continue;
       }
@@ -669,9 +762,9 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       // Disabled emission leaves output-shaped filenames without generated-artifact provenance.
       gaps.push({
         path: configLabel,
-        reason: overlappingInputs.length > 0
+        cause: [overlappingInputs.length > 0
           ? `TypeScript output ${outputPath} overlaps ${overlappingInputs.length} effective compiler input file(s); ${plan.emissionDisabled ? `${plan.emissionDisabled}, so no emitted artifacts are excluded` : "exact emitted artifacts that are not compiler inputs are excluded"} and other paths are retained as candidate source`
-          : `TypeScript output ${outputPath} cannot establish an exclusion because ${plan.emissionDisabled ?? "the effective configuration is incomplete"}; candidate source is retained`,
+          : `TypeScript output ${outputPath} cannot establish an exclusion because ${plan.emissionDisabled ?? "the effective configuration is incomplete"}; candidate source is retained`],
       });
     }
   }
@@ -767,10 +860,10 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     const overlappingInputs = inputsWithin(absolute);
     if (overlappingInputs.length === 0) continue;
     delete exclusions[path];
-    const alreadyDisclosed = gaps.some((gap) => gap.reason.includes(`output ${path} overlaps`));
+    const alreadyDisclosed = gaps.some((gap) => gap.cause.some((part) => typeof part === "string" && part.includes(`output ${path} overlaps`)));
     if (!alreadyDisclosed) gaps.push({
       path,
-      reason: `Configured output ${path} overlaps ${overlappingInputs.length} effective TypeScript compiler input file(s); the ambiguous directory is retained as candidate source`,
+      cause: [`Configured output ${path} overlaps ${overlappingInputs.length} effective TypeScript compiler input file(s); the ambiguous directory is retained as candidate source`],
     });
   }
   let aliasesByIdentity: Map<string, string[]> | undefined;
@@ -800,7 +893,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
     gaps.push({
       path,
-      reason: `Staged install overlay ${path} overlaps ${liveFiles.length} effective TypeScript compiler input file(s); those live inputs are retained and ${inactiveFiles.length} inactive staged file(s) are excluded individually. Installer evidence: ${reason}`,
+      cause: [`Staged install overlay ${path} overlaps ${liveFiles.length} effective TypeScript compiler input file(s); those live inputs are retained and ${inactiveFiles.length} inactive staged file(s) are excluded individually. Installer evidence: ${reason}`],
     });
   }
   for (const alias of sourceAliases) {
@@ -809,10 +902,10 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (dependency) continue;
     if (alias.directory) exclusions[alias.path] = alias.reason;
     else exactFiles[alias.path] = alias.reason;
-    gaps.push({ kind: "source-alias", path: alias.path, reason: alias.reason });
+    gaps.push({ kind: "source-alias", path: alias.path, cause: [alias.reason] });
   }
   for (const path of unreadableDirectories) {
-    gaps.push({ kind: "unreadable", path, reason: "the audit was not permitted to list this directory, so no configuration or source file beneath it was read and the inventory used its defaults for whatever it holds" });
+    gaps.push({ kind: "unreadable", path, cause: ["the audit was not permitted to list this directory, so no configuration or source file beneath it was read and the inventory used its defaults for whatever it holds"] });
   }
   const canonicalExclusions: SourceExclusion[] = [
     ...FIXED_BOUNDARIES,
@@ -834,29 +927,37 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   return { directories: exclusions, files: exactFiles, gaps, compilerInputs, sourceFiles };
 }
 
-function configurationGaps(root: string, sourceFiles: readonly string[], configuredGaps: readonly SourceInventoryGap[]): SourceInventoryGap[] {
-  const gaps: SourceInventoryGap[] = [];
+// One gap per configuration and cause. The key is the cause with its paths as values, the same text for the
+// repository root's inventory and a member's (GitLab !335 335-R2-1).
+function uniqueGaps(gaps: readonly RawGap[]): RawGap[] {
+  const keyed = gaps.map((gap) => ({ gap, key: `${gap.path}\0${JSON.stringify(gap.cause)}` }));
+  return [...new Map(keyed.map(({ gap, key }) => [key, { gap, key }])).values()]
+    .sort((a, b) => a.gap.path.localeCompare(b.gap.path) || a.key.localeCompare(b.key))
+    .map(({ gap }) => gap);
+}
+
+function configurationGaps(root: string, sourceFiles: readonly string[], configuredGaps: readonly RawGap[]): RawGap[] {
+  const gaps: RawGap[] = [];
   for (const rel of sourceFiles) {
     const entry = { path: join(root, rel), name: basename(rel) };
     if (VITE_CONFIG_NAMES.includes(entry.name) || STRYKER_CONFIG_NAMES.includes(entry.name)) {
       if (VITE_CONFIG_NAMES.includes(entry.name)) {
         const parsed = readViteOutputDirectory(entry.path);
-        if (!parsed.output) gaps.push({ path: rel, reason: `configuration output paths are unresolved: ${parsed.error}` });
+        if (!parsed.output) gaps.push({ path: rel, cause: ["configuration output paths are unresolved: ", ...(parsed.cause ?? [])] });
       } else {
-        const parsed = readStaticConfigObject(entry.path);
-        if (!parsed.value) gaps.push({ path: rel, reason: `configuration output paths are unresolved: ${parsed.error}` });
+        const parsed = staticConfigObject(entry.path);
+        if (!parsed.value) gaps.push({ path: rel, cause: ["configuration output paths are unresolved: ", ...(parsed.cause ?? [])] });
       }
     } else if (/^tsconfig(?:\.[\w.-]+)?\.json$/.test(entry.name)) {
       const parsed = readJsonc(entry.path);
-      if (!parsed.value) gaps.push({ path: rel, reason: `TypeScript configuration is not statically readable: ${parsed.error}` });
+      if (!parsed.value) gaps.push({ path: rel, cause: ["TypeScript configuration is not statically readable: ", ...(parsed.cause ?? [])] });
     } else if (entry.name === ".npmrc") {
       const text = readFileSync(entry.path, "utf8");
       const storeLine = text.split(/\r?\n/).map((line) => line.trim()).find((line) => /^(?:store-dir|storeDir)\s*=/.test(line));
-      if (storeLine && /\$\{|%[^%]+%/.test(storeLine)) gaps.push({ path: rel, reason: "pnpm store-dir contains a dynamic environment reference" });
+      if (storeLine && /\$\{|%[^%]+%/.test(storeLine)) gaps.push({ path: rel, cause: ["pnpm store-dir contains a dynamic environment reference"] });
     }
   }
-  return [...new Map([...gaps, ...configuredGaps].map((gap) => [`${gap.path}\0${gap.reason}`, gap])).values()]
-    .sort((a, b) => a.path.localeCompare(b.path) || a.reason.localeCompare(b.reason));
+  return uniqueGaps([...gaps, ...configuredGaps]);
 }
 
 function matchesExclusion(exclusion: SourceExclusion, path: string): boolean {
@@ -878,11 +979,27 @@ export function sourceExclusionGlob(exclusion: SourceExclusion): string {
   return exclusion.match === "any-depth" ? `**/${exclusion.path}/**` : `${exclusion.path}/**`;
 }
 
+// What an inventory was built from, for a scoped inventory derived from it: its gaps before any path was written for
+// a directory, and how far the client's own tree reaches around it. A holder and a function, as the compiler is
+// above: the environment census does not model a module-level `new`.
+type InventoryOrigins = WeakMap<ProductSourceInventory, { gaps: readonly RawGap[]; boundary: string }>;
+const inventoryOriginHolder: { byInventory?: InventoryOrigins } = {};
+function inventoryOrigins(): InventoryOrigins {
+  return inventoryOriginHolder.byInventory ??= new WeakMap();
+}
+
 function inventoryFrom(
   entries: readonly SourceExclusion[],
-  unresolvedConfigurations: readonly SourceInventoryGap[],
+  gaps: readonly RawGap[],
   compilerInputs: readonly string[],
+  frame: ReportFrame,
+  boundary: string,
 ): ProductSourceInventory {
+  // Each reason is written here, once, for the directory this inventory is about: the directory its gap paths are
+  // relative to (GitLab !335 335-R3-1). Two causes that read the same to a client are one line.
+  const written = gaps.map((gap): SourceInventoryGap => ({ ...(gap.kind ? { kind: gap.kind } : {}), path: gap.path, reason: renderClientText(gap.cause, frame) }));
+  const unresolvedConfigurations = [...new Map(written.map((gap) => [`${gap.path}\0${gap.reason}`, gap])).values()]
+    .sort((a, b) => a.path.localeCompare(b.path) || a.reason.localeCompare(b.reason));
   type IndexedExclusion = { entry: SourceExclusion; order: number };
   const exact = new Map<string, IndexedExclusion[]>();
   const anchored = new Map<string, IndexedExclusion[]>();
@@ -919,7 +1036,7 @@ function inventoryFrom(
     if (matches.length === 1) return [matches[0]!.entry];
     return matches.sort((left, right) => left.order - right.order).map(({ entry }) => entry);
   };
-  return {
+  const inventory: ProductSourceInventory = {
     excludedDirectories: entries,
     unresolvedConfigurations,
     compilerInputs,
@@ -927,6 +1044,8 @@ function inventoryFrom(
     excludedDirectoryFor: (path: string) => exclusionsFor(path)[0],
     jscpdIgnoreGlobs: entries.map(sourceExclusionGlob),
   };
+  inventoryOrigins().set(inventory, { gaps, boundary });
+  return inventory;
 }
 
 /** Build the explicit product boundary from package and tool configuration. */
@@ -934,10 +1053,9 @@ export function productSourceInventory(root: string, inheritedInputs: readonly s
   return buildProductSourceInventory(root, inheritedInputs, new Map());
 }
 
-// `reasonRoot` is the root a gap reason's paths are written relative to: the inventory's own root, or for a workspace
-// member the repository root whose inventory it is merged with, so one error has one text and the merge keeps one copy
-// of it (GitLab !335 335-R2-1).
-function buildProductSourceInventory(root: string, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, reasonRoot = root): ProductSourceInventory {
+// `boundary` is the outermost directory known to be the client's: this root, or the workspace root that declares it as
+// a member. A gap reason names a file above `root` by a `../` chain only inside it (GitLab #2223, 335-S3-3).
+function buildProductSourceInventory(root: string, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, boundary = root): ProductSourceInventory {
   const pkg = readJson(join(root, "package.json"));
   const configured = configuredOutputDirectories(root, pkg, inheritedInputs, plans);
   const entries: SourceExclusion[] = [
@@ -949,11 +1067,7 @@ function buildProductSourceInventory(root: string, inheritedInputs: readonly str
     })),
     ...Object.entries(configured.files).map(([path, reason]): SourceExclusion => ({ path, reason, match: "exact" })),
   ].sort((a, b) => a.path.localeCompare(b.path) || a.match.localeCompare(b.match));
-  // A gap reason quotes a Node or TypeScript error that names the operator's absolute path (`EACCES ... open
-  // '/Users/<operator>/...'`, or TypeScript's unreadable-file diagnostic); quick-scan renders these reasons to the client
-  // (GitLab !335 335-S1-1, GitLab #2223).
-  const gaps = configurationGaps(root, configured.sourceFiles, configured.gaps).map((gap) => ({ ...gap, reason: targetRelativeText(gap.reason, reasonRoot) }));
-  return inventoryFrom(entries, gaps, configured.compilerInputs);
+  return inventoryFrom(entries, configurationGaps(root, configured.sourceFiles, configured.gaps), configured.compilerInputs, reportFrame(root, boundary), boundary);
 }
 
 /** Rebase the authoritative root inventory for a workspace-scoped scanner invocation. */
@@ -981,8 +1095,10 @@ function inventoryForScope(
     throw new Error(`Source inventory scope must be inside its root: ${absoluteScope}`);
   }
 
-  // Its reasons are written relative to the repository root, as the root inventory's are, so the dedup below merges them.
-  const local = buildProductSourceInventory(absoluteScope, rootInventory.compilerInputs, plans, absoluteRoot);
+  // The root's gaps as causes, not as the text already written for the root's own directory.
+  const origin = inventoryOrigins().get(rootInventory);
+  if (!origin) throw new Error("Source inventory scope needs a root inventory built by this module");
+  const local = buildProductSourceInventory(absoluteScope, rootInventory.compilerInputs, plans, origin.boundary);
   const inherited = rootInventory.excludedDirectories.flatMap((entry): SourceExclusion[] => {
     if (entry.match === "any-depth") return [entry];
     if (entry.path === ".") return entry.match === "anchored" ? [entry] : [];
@@ -998,7 +1114,7 @@ function inventoryForScope(
   }
   const entries = [...byPath.values()].sort((a, b) => a.path.localeCompare(b.path) || a.match.localeCompare(b.match));
 
-  const rootGaps = rootInventory.unresolvedConfigurations.flatMap((gap): SourceInventoryGap[] => {
+  const rootGaps = origin.gaps.flatMap((gap): RawGap[] => {
     const absoluteGap = resolve(absoluteRoot, ...gap.path.split("/"));
     const gapRelativeToScope = relative(absoluteScope, absoluteGap);
     const scopeRelativeToConfigDir = relative(dirname(absoluteGap), absoluteScope);
@@ -1007,10 +1123,9 @@ function inventoryForScope(
     if (!gapIsInsideScope && !configCanGovernScope) return [];
     return [{ ...gap, path: posix(gapRelativeToScope) }];
   });
-  const gaps = [...new Map([...local.unresolvedConfigurations, ...rootGaps]
-    .map((gap) => [`${gap.path}\0${gap.reason}`, gap])).values()]
-    .sort((a, b) => a.path.localeCompare(b.path) || a.reason.localeCompare(b.reason));
-  return inventoryFrom(entries, gaps, [...new Set([...rootInventory.compilerInputs, ...local.compilerInputs])]);
+  // The member's own gaps and the root's are merged as causes, then written for the member (GitLab !335 335-R2-1, 335-R3-1).
+  return inventoryFrom(entries, uniqueGaps([...inventoryOrigins().get(local)!.gaps, ...rootGaps]), [...new Set([...rootInventory.compilerInputs, ...local.compilerInputs])],
+    reportFrame(absoluteScope, origin.boundary), origin.boundary);
 }
 
 /**

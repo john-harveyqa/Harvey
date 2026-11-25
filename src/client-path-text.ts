@@ -1,0 +1,143 @@
+// Error text that reaches a client names files, and the names must be the client's, not the operator's disk
+// (GitLab !335 335-S1-1, GitLab #2223). Three rounds of rewriting a finished message failed the same way: a path may
+// hold any character but NUL, so no rule for where a path ends inside prose is right for every path. A substring
+// replace mangled a sibling of the root and a root of `/` (335-R2-2); a tokenizer split a path at the first space,
+// apostrophe, comma or parenthesis (335-R3-2, 335-S3-1). And each round fixed the directory the text was relative to
+// when the text was built, before inventories were merged, so one cause either had two texts (335-R2-1) or the wrong
+// anchor (335-R3-1).
+//
+// So a cause stays data here until a report renders it. A path is a value in a ClientText, never characters inside a
+// string, and the directory it is written relative to is chosen once, when the text is rendered.
+
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { getSystemErrorMessage } from "node:util";
+import { RefusedTargetFileError } from "./fs-walk.js";
+
+/** Harvey's own words, with each path held as a value. It is the same for every report, so causes are compared on it. */
+export type ClientText = readonly (string | { readonly absolutePath: string })[];
+
+interface FrameView {
+  readonly scope: string;
+  readonly boundary: string;
+}
+
+/**
+ * The directory a report is about and how far around it the client's own tree reaches. `views` holds the pair in each
+ * spelling, as given and as its real path (a symlinked root; macOS `/tmp` is `/private/tmp`).
+ */
+export interface ReportFrame {
+  readonly views: readonly FrameView[];
+  readonly ancestorNames: ReadonlySet<string>;
+  readonly operatorDirectories: readonly string[];
+}
+
+const OUTSIDE = "<outside the scanned target>";
+const WITHHELD = "detail withheld, because the underlying message names a file-system location that is not confirmed to be inside the scanned target";
+
+function isInside(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function realPath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function folded(text: string): string {
+  return text.normalize("NFC").toLowerCase();
+}
+
+/**
+ * `scope` is the directory whose report is being produced: the scanned target, or the workspace member a scoped
+ * inventory is for. `boundary` is the outermost directory known to be the client's: the scope, or the workspace root
+ * that declares it as a member. A path is written relative to the scope while it stays inside the boundary.
+ */
+export function reportFrame(scope: string, boundary = scope): ReportFrame {
+  const logical = { scope: resolve(scope), boundary: resolve(boundary) };
+  const realScope = realPath(logical.scope);
+  const spellings = [logical, ...(realScope ? [{ scope: realScope, boundary: realPath(logical.boundary) ?? realScope }] : [])];
+  // A member linked in from elsewhere has a real path outside the repository's: that spelling stands alone.
+  const views = spellings.map((view) => (isInside(view.boundary, view.scope) ? view : { scope: view.scope, boundary: view.scope }));
+  const operatorDirectories = new Set<string>();
+  for (const start of [...views.map((view) => view.boundary), homedir()]) {
+    // `/Users` or `/tmp` alone names nobody; from two segments down a directory is the operator's own.
+    for (let dir = resolve(start); dir.split(sep).filter(Boolean).length >= 2; dir = dirname(dir)) operatorDirectories.add(folded(dir));
+  }
+  return {
+    views,
+    ancestorNames: new Set(views.flatMap((view) => view.boundary.split(sep).filter(Boolean))),
+    operatorDirectories: [...operatorDirectories],
+  };
+}
+
+/**
+ * How the report names `path`. Inside the scope: scope-relative. Above it but inside the boundary: a `../` chain,
+ * which stays inside the boundary because both ends are in it. Anywhere else the directories are the operator's
+ * (335-S3-3: `../../operator/.npmrc`), so only the file name is given, and not even that when it is the name of one
+ * of the directories leading to the target.
+ */
+function pathLabel(path: string, frame: ReportFrame): string {
+  const absolute = resolve(path);
+  const climbs = (label: string): number => label.split(sep).filter((part) => part === "..").length;
+  let best: string | undefined;
+  for (const view of frame.views) {
+    if (!isInside(view.boundary, absolute)) continue;
+    const label = relative(view.scope, absolute) || ".";
+    if (best === undefined || climbs(label) < climbs(best)) best = label;
+  }
+  if (best !== undefined) return best.split(sep).join("/");
+  const name = basename(absolute);
+  return name && !frame.ancestorNames.has(name) ? `${OUTSIDE}/${name}` : OUTSIDE;
+}
+
+// A `/` that starts a path component at the start of the text or after anything a relative path would not put before
+// it (`src/a.ts`, `app/[id]/page.tsx`, `(group)/x`, `@scope/pkg`), or a drive or UNC prefix. `/` alone, `and/or` and
+// `1/2` are not starts; `https://host` is, because `file:///Users/...` has the same shape.
+const ABSOLUTE_PATH_START = /(?:^|[^\p{L}\p{N}._\-*~@+)\]])\/(?![\s/]|$)|(?:^|[^\p{L}\p{N}])[A-Za-z]:[\\/]|\\\\[^\s\\]/u;
+
+/**
+ * Text from a program that knew file-system paths and left no structure to read them from: shown only when it holds
+ * no start of an absolute path, otherwise replaced by `source` and a fixed sentence. This decides show or withhold
+ * and never edits the text, so a wrong guess costs detail and not a path.
+ */
+export function foreignText(text: string, source: string): string {
+  return ABSOLUTE_PATH_START.test(text) ? `${source}: ${WITHHELD}` : text;
+}
+
+/**
+ * Why reading a target file, or handing it to a program that was told its path, failed: from the error's fields and
+ * not its message. A Node file-system error carries the code, the system call and the path separately, so the
+ * sentence Node prints is rebuilt with the path as a value. A refusal by readFileInside names no path. Anything else
+ * is an exception nobody planned for. A parser that was handed only the file's text is not a case for this: its
+ * message is the client's own content and is shown as it is.
+ */
+export function errorCause(error: unknown): ClientText {
+  if (error instanceof RefusedTargetFileError) return [error.message];
+  if (!(error instanceof Error)) return [foreignText(String(error), "error")];
+  const failure = error as NodeJS.ErrnoException & { dest?: unknown };
+  if (typeof failure.code !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(failure.code) || typeof failure.syscall !== "string" || !/^[a-z_]+$/i.test(failure.syscall)) {
+    return [foreignText(error.message, /^[A-Za-z]+$/.test(error.name) ? error.name : "Error")];
+  }
+  return [
+    `${failure.code}: ${typeof failure.errno === "number" ? getSystemErrorMessage(failure.errno) : "system error"}, ${failure.syscall}`,
+    ...(typeof failure.path === "string" ? [" '", { absolutePath: failure.path }, "'"] : []),
+    ...(typeof failure.dest === "string" ? [" -> '", { absolutePath: failure.dest }, "'"] : []),
+  ];
+}
+
+/**
+ * The text a client reads, with every path written for `frame`. The result is then checked for the operator's own
+ * directories as exact strings (the target's chain of ancestors and the home directory): none can be there if the
+ * parts were built as above, and if one is, the detail is withheld whole.
+ */
+export function renderClientText(cause: ClientText, frame: ReportFrame): string {
+  const text = cause.map((part) => (typeof part === "string" ? part : pathLabel(part.absolutePath, frame))).join("");
+  const comparable = folded(text);
+  return frame.operatorDirectories.some((dir) => comparable.includes(dir)) ? WITHHELD : text;
+}

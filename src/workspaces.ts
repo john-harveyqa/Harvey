@@ -16,7 +16,8 @@
 import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { readEntriesSafe, readFileInside, targetRelativeText } from "./fs-walk.js";
+import { errorCause, renderClientText, reportFrame, type ClientText } from "./client-path-text.js";
+import { readEntriesSafe, readFileInside } from "./fs-walk.js";
 
 interface WorkspaceManifest {
   /** Path relative to the target root — "package.json" for the root manifest. */
@@ -280,8 +281,22 @@ function parseWorkspaceGlobs(repoRoot: string): {
 } {
   const pnpm = join(repoRoot, "pnpm-workspace.yaml");
   if (existsSync(pnpm)) {
+    // The declaration error reaches client rows. A read error names the operator's absolute path and is rebuilt from
+    // its fields; the YAML parser saw only the file's text, so its message is the client's own (GitLab !335 335-S1-1).
+    const unparsed = (cause: ClientText): ReturnType<typeof parseWorkspaceGlobs> => ({
+      globs: [],
+      source: "pnpm-workspace.yaml",
+      sourceField: "packages",
+      declarationError: `pnpm-workspace.yaml could not be parsed: ${renderClientText(cause, reportFrame(repoRoot))}`,
+    });
+    let text: string;
     try {
-      const parsed = parseYaml(readFileInside(repoRoot, pnpm)) as { packages?: unknown } | null;
+      text = readFileInside(repoRoot, pnpm);
+    } catch (err) {
+      return unparsed(errorCause(err));
+    }
+    try {
+      const parsed = parseYaml(text) as { packages?: unknown } | null;
       if (Array.isArray(parsed?.packages) && parsed.packages.every((entry) => typeof entry === "string")) {
         return { globs: parsed.packages, source: "pnpm-workspace.yaml", sourceField: "packages" };
       }
@@ -292,13 +307,7 @@ function parseWorkspaceGlobs(repoRoot: string): {
         declarationError: "pnpm-workspace.yaml#packages must be a string array",
       };
     } catch (err) {
-      return {
-        globs: [],
-        source: "pnpm-workspace.yaml",
-        sourceField: "packages",
-        // A read error names the operator's absolute path; the declaration error reaches client rows (GitLab !335 335-S1-1).
-        declarationError: `pnpm-workspace.yaml could not be parsed: ${targetRelativeText(err instanceof Error ? err.message : String(err), repoRoot)}`,
-      };
+      return unparsed([err instanceof Error ? err.message : String(err)]);
     }
   }
   const pkgPath = join(repoRoot, "package.json");
