@@ -17,8 +17,11 @@ vi.mock("postgres", async (importOriginal) => {
   default: vi.fn((connection: string) => {
     db.opened.push(connection);
     const role = decodeURIComponent(new URL(connection).username);
-    return {
+    const client = {
       options: actual.default(connection).options,
+      // GitLab #2209: the scan's statements run inside one transaction; here it runs them on the same client.
+      begin: vi.fn(async (_mode: string, fn: (tx: unknown) => unknown) => fn(client)),
+      savepoint: vi.fn(async (fn: (savepoint: unknown) => unknown) => fn(client)),
       unsafe: vi.fn(async (query: string) => {
         if (db.refuse && role === "supabase_read_only_user") throw Object.assign(new Error("password authentication failed"), { code: "28P01" });
         if (query.includes("current_setting('default_transaction_read_only')")) return [{ defaultReadOnly: "on", readOnly: "on", role }];
@@ -31,6 +34,7 @@ vi.mock("postgres", async (importOriginal) => {
       }),
       end: vi.fn(async () => {}),
     };
+    return client;
   }),
   };
 });

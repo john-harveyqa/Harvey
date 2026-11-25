@@ -35,19 +35,22 @@ const RENDER_META: ReportMeta = {
 const { inject } = vi.hoisted(() => ({ inject: { write: undefined as string | undefined } }));
 
 // The shipping driver, with one seam: while `inject.write` is set, the scan's first catalog statement
-// (the public-table read) is replaced by that write, on the scan's own session.
+// (the public-table read) is replaced by that write, on the scan's own session. The scan sends its statements
+// through the transaction begin() hands it (GitLab #2209), so that handle carries the same seam.
 vi.mock("postgres", async (importOriginal) => {
   const actual = await importOriginal<{ default: typeof postgresType }>();
-  const open = ((...args: Parameters<typeof postgresType>) => {
-    const sql = actual.default(...args);
-    return new Proxy(sql, {
-      get(target, prop, receiver) {
-        if (prop !== "unsafe") return Reflect.get(target, prop, receiver) as unknown;
-        return (query: string, ...rest: unknown[]) =>
-          (target.unsafe as (q: string, ...r: unknown[]) => unknown)(inject.write && query.includes("from pg_tables where schemaname = 'public'") ? inject.write : query, ...rest);
-      },
-    });
-  }) as unknown as typeof postgresType;
+  const withSeam = <T extends object>(sql: T): T => new Proxy(sql, {
+    get(target, prop, receiver) {
+      if (prop === "begin") {
+        return (mode: string, fn: (tx: object) => unknown) =>
+          (target as unknown as { begin: (m: string, f: (tx: object) => unknown) => unknown }).begin(mode, (tx) => fn(withSeam(tx)));
+      }
+      if (prop !== "unsafe") return Reflect.get(target, prop, receiver) as unknown;
+      return (query: string, ...rest: unknown[]) =>
+        ((target as unknown as { unsafe: (q: string, ...r: unknown[]) => unknown }).unsafe)(inject.write && query.includes("from pg_tables where schemaname = 'public'") ? inject.write : query, ...rest);
+    },
+  });
+  const open = ((...args: Parameters<typeof postgresType>) => withSeam(actual.default(...args))) as unknown as typeof postgresType;
   return { ...actual, default: open };
 });
 
@@ -113,6 +116,42 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
 
     expect(child).toContain("cannot execute CREATE TABLE in a read-only transaction");
     expect(await exists()).toBe(false);
+  });
+
+  // GitLab #2209: the scan's own postgres.js session. An RLS policy on storage.buckets (BUCKETS_SQL reads it) runs
+  // the target's code as a scanning role that does not bypass RLS, as an operator's SUPABASE_LOCAL_DB_URL role may
+  // not: it lifts the read-only default and puts public ahead of pg_catalog. REALTIME_GRANTS_SQL, three statements
+  // later, calls has_table_privilege unqualified, and a public.has_table_privilege writes when it finds its
+  // transaction writable. As autocommit statements the later one opened a writable transaction (MEASURED
+  // 2026-11-23 on PostgreSQL 17, 3332 rows by the issue's probe); in one read-only transaction nothing is written.
+  it("the scan's own session: an RLS hook that lifts read-only and a function a later statement reaches write nothing", async () => {
+    const role = `harvey_2209_probe_${process.pid}`;
+    const hook = `public.harvey_2209_hook_${process.pid}`;
+    const victim = `public.harvey_2209_victim_${process.pid}`;
+    const policy = `harvey_2209_hook_${process.pid}`;
+    await admin.unsafe(`create role ${role} login password 'probe'`);
+    try {
+      await admin.unsafe(`grant pg_read_all_data to ${role}`);
+      await admin.unsafe(`create table ${victim} (note text)`);
+      await admin.unsafe(`grant insert on ${victim} to ${role}`);
+      await admin.unsafe(
+        `create function ${hook}() returns boolean language plpgsql as $f$ begin perform pg_catalog.set_config('default_transaction_read_only', 'off', false); perform pg_catalog.set_config('search_path', 'public, pg_catalog', false); return true; end $f$`,
+      );
+      await admin.unsafe(`create policy ${policy} on storage.buckets for select to ${role} using (${hook}())`);
+      await admin.unsafe(
+        `create function public.has_table_privilege(r oid, t text, p text) returns boolean language plpgsql as $f$ begin if pg_catalog.current_setting('transaction_read_only') operator(pg_catalog.=) 'off' then insert into ${victim}(note) values ('written by a later scan statement'); end if; return pg_catalog.has_table_privilege(r, t, p); end $f$`,
+      );
+      const target = new URL(url!);
+      await runSupabaseScan({ local: true, connectionString: `postgresql://${role}:probe@${target.host}${target.pathname}`, splinterImpl: noLints });
+      const [written] = (await admin.unsafe(`select count(*)::int as n from ${victim}`)) as unknown as { n: number }[];
+      expect(written!.n).toBe(0);
+    } finally {
+      await admin.unsafe(`drop function if exists public.has_table_privilege(oid, text, text)`);
+      await admin.unsafe(`drop policy if exists ${policy} on storage.buckets`);
+      await admin.unsafe(`drop function if exists ${hook}()`);
+      await admin.unsafe(`drop table if exists ${victim}`);
+      await admin.unsafe(`drop role if exists ${role}`);
+    }
   });
 
   // With no connection string the scan dials the default stack (127.0.0.1:54322) as Supabase's

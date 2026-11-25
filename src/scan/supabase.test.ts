@@ -30,7 +30,10 @@ const { mockExtensions, mockDrift, mockRealtimeLocal, mockSession } = vi.hoisted
   // `options` parameter (as postgres.js reads the URL) is on. `dropsOptions` models a pooler that
   // discards the startup parameter. `refusedSignIn` is the SQLSTATE a stack answers the read-only
   // role's sign-in with, if it refuses it. `queries` records every statement in order.
-  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[] },
+  // GitLab #2209: `failQuery` makes the first statement containing it fail; inside a transaction that leaves it
+  // aborted, as PostgreSQL does, so every later statement fails with 25P02 until a savepoint rolls back.
+  // `abortedRefusals` counts those.
+  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[], failQuery: undefined as string | undefined, inTransaction: false, aborted: false, abortedRefusals: 0 },
   // GitLab #1609: the local-mode realtime.messages answers, per test; undefined keeps the RLS-on default.
   mockRealtimeLocal: { value: undefined as undefined | { rlsEnabled: boolean; grants: unknown } },
   mockExtensions: { value: [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }] as unknown[] },
@@ -43,9 +46,41 @@ const { mockExtensions, mockDrift, mockRealtimeLocal, mockSession } = vi.hoisted
 vi.mock("postgres", async (importOriginal) => {
   const actual = await importOriginal<{ default: (url: string, opts?: object) => { options: { user: string; database: string; connection: Record<string, string | undefined> } } }>();
   return {
-  default: vi.fn((connection: string, opts?: object) => ({
+  default: vi.fn((connection: string, opts?: object) => {
+    const client = {
     options: actual.default(connection, opts).options,
+    // GitLab #2209: the scan's statements run inside begin(); the mock records where the transaction opens and
+    // closes, and a savepoint runs its callback on the same client.
+    begin: vi.fn(async (mode: string, fn: (tx: unknown) => unknown) => {
+      mockSession.queries.push(`begin ${mode}`);
+      mockSession.inTransaction = true;
+      try {
+        const result = await fn(client);
+        mockSession.queries.push("commit");
+        return result;
+      } finally {
+        mockSession.inTransaction = false;
+        mockSession.aborted = false;
+      }
+    }),
+    savepoint: vi.fn(async (fn: (savepoint: unknown) => unknown) => {
+      try {
+        return await fn(client);
+      } catch (e) {
+        mockSession.aborted = false;
+        throw e;
+      }
+    }),
     unsafe: vi.fn(async (query: string) => {
+      if (mockSession.aborted) {
+        mockSession.abortedRefusals++;
+        throw Object.assign(new Error("current transaction is aborted, commands ignored until end of transaction block"), { code: "25P02" });
+      }
+      if (mockSession.failQuery && query.includes(mockSession.failQuery)) {
+        mockSession.failQuery = undefined;
+        if (mockSession.inTransaction) mockSession.aborted = true;
+        throw Object.assign(new Error("canceling statement due to statement timeout"), { code: "57014" });
+      }
       if (mockSession.refusedSignIn && connection.includes("//supabase_read_only_user:")) {
         throw Object.assign(new Error("password authentication failed"), { code: mockSession.refusedSignIn });
       }
@@ -77,7 +112,9 @@ vi.mock("postgres", async (importOriginal) => {
       return [];
     }),
     end: vi.fn(async () => {}),
-  })),
+    };
+    return client;
+  }),
   };
 });
 
@@ -135,6 +172,10 @@ afterEach(() => {
   mockSession.dropsOptions = false;
   mockSession.refusedSignIn = undefined;
   mockSession.queries = [];
+  mockSession.failQuery = undefined;
+  mockSession.inTransaction = false;
+  mockSession.aborted = false;
+  mockSession.abortedRefusals = 0;
   mockExtensions.value = [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }];
   mockDrift.value = undefined;
   mockRealtimeLocal.value = undefined;
@@ -618,6 +659,46 @@ describe("runSupabaseScan", () => {
       const child = "host='127.0.0.1' port='54322' dbname='scanner' user='scanner' sslmode='prefer' options='-c default_transaction_read_only=on' password='dummy-pg-env-2207'";
       expect(splinterImpl).toHaveBeenCalledWith(child, { serverStarted: MOCK_SERVER_STARTED, database: "scanner", role: "scanner" });
       expect(child).not.toContain("54322?");
+    });
+
+    // GitLab #2209: a statement that lifts the session's read-only default reaches no later statement when every
+    // scan statement shares one read-only transaction. The real-server effect is in supabase-local-read-only.pg.test.ts.
+    it("runs every scan statement and the Splinter child inside one read-only transaction opened after the read-back", async () => {
+      let splinterRanAt = -1;
+      const splinterImpl = vi.fn(() => { splinterRanAt = mockSession.queries.length; return { lints: [] }; });
+      mockDrift.value = { tables: [], columns: [] };
+      const dir = mkdtempSync(join(tmpdir(), "harvey-2209-"));
+      try {
+        writeFileSync(join(dir, "001.sql"), "create table public.widgets (id int);");
+        await runSupabaseScan({ local: true, splinterImpl, migrationsDir: dir });
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+      const begin = mockSession.queries.indexOf("begin read only");
+      expect(mockSession.queries[0]).toContain("current_setting('default_transaction_read_only')");
+      expect(begin).toBe(1);
+      expect(mockSession.queries.at(-1)).toBe("commit");
+      expect(mockSession.queries.filter((q) => q === "begin read only")).toHaveLength(1);
+      for (const marker of ["from pg_tables where schemaname = 'public'", "from storage.buckets", "catalogAccessible", "attnotnull"]) {
+        const at = mockSession.queries.findIndex((q) => q.includes(marker));
+        expect(at, marker).toBeGreaterThan(begin);
+      }
+      expect(splinterRanAt).toBeGreaterThan(begin);
+      expect(splinterRanAt).toBeLessThan(mockSession.queries.length - 1);
+    });
+
+    // A drift read that fails is disclosed on its own scope row and the scan goes on (GitLab #1346); inside one
+    // transaction that needs a savepoint per recoverable read, or the failure aborts every later statement.
+    it("keeps the transaction usable after a drift read fails: later reads run, and the failure stays on its scope row", async () => {
+      mockDrift.value = { tables: [], columns: [] };
+      mockSession.failQuery = "attnotnull";
+      const dir = mkdtempSync(join(tmpdir(), "harvey-2209-"));
+      let findings: Awaited<ReturnType<typeof runSupabaseScan>>;
+      try {
+        writeFileSync(join(dir, "001.sql"), "create table public.widgets (id int);");
+        findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }), migrationsDir: dir });
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+      expect(mockSession.abortedRefusals).toBe(0);
+      expect(mockSession.queries.some((q) => q.includes("harvey-effective-authorization"))).toBe(true);
+      expect(findings.find((f) => f.id === "SB-DRIFT-COLUMNS-00")?.evidence).toContain("column catalog query failed");
     });
 
     it("refuses to scan, before any scan statement or the Splinter child, when the server does not confirm a read-only session", async () => {

@@ -136,12 +136,15 @@ const SIGN_IN_REFUSED = new Set(["28P01", "28000"]);
 // `-c default_transaction_read_only=off` earlier in it loses. Each client still confirms its own
 // session: openReadOnlySession below, and the psql child before any Splinter query (GitLab #1997,
 // src/scan/supabase-splinter.ts#runSplinter).
-// What this does NOT prevent: the parameter is user-settable, so a statement that itself runs
-// `SET default_transaction_read_only = off` or `BEGIN READ WRITE` turns it off for its session. It
-// stops an accidental write in a scan statement, not a deliberately subverting one. Signed in as the
-// read-only role above, a statement that turns the setting off still holds no write privilege of its
-// own. Neither stops the target's own code: a SECURITY DEFINER function behind a table or view the
-// scan reads runs with its owner's rights, and can write or turn the setting off for the session.
+// The parameter is user-settable, so on its own it stops an accidental write, not a deliberately
+// subverting one: code the target runs inside a scan statement (an RLS policy, a function or operator
+// reached through search_path, a SECURITY DEFINER function with its owner's rights) can turn it off for
+// the session. What stops that reaching a write is the transaction around the statements: the scan's
+// own session runs them all in one read-only transaction (GitLab #2209, scanLocal) and so does the psql
+// child (GitLab #2208, runSplinter), and PostgreSQL refuses to make a transaction read-write once it has
+// run a query. What that does NOT prevent: a write to a temporary table, which PostgreSQL allows in a
+// read-only transaction and drops with the session, and target code that opens a connection of its own
+// (dblink, postgres_fdw) with credentials it already holds.
 const READ_ONLY_OPTION = "-c default_transaction_read_only=on";
 
 export function readOnlyLocalConnection(connectionString: string): string {
@@ -799,57 +802,68 @@ async function scanLocal(
   );
   target.onSignedIn?.(role);
   try {
-    const tables = (await sql.unsafe(TABLES_SQL)) as unknown as TableInfo[];
-    const extensions = (await sql.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
-    const buckets = (await sql.unsafe(BUCKETS_SQL)) as unknown as StorageBucket[];
-    const policyRows = (await sql.unsafe(BUCKET_POLICY_COUNTS_SQL)) as unknown as { bucket_id: string; count: number }[];
-    const realtime = (await sql.unsafe(REALTIME_MESSAGES_SQL)) as unknown as { rlsEnabled: boolean }[];
-    const realtimeGrants = (await sql.unsafe(REALTIME_GRANTS_SQL)) as unknown as unknown[];
-    const published = (await sql.unsafe(REALTIME_PUBLICATION_SQL)) as unknown as PublishedTable[];
-    const defaultAclGrants = (await sql.unsafe(DEFAULT_ACL_SQL)) as unknown as DefaultAclGrant[];
-    const columnGrants = (await sql.unsafe(COLUMN_GRANTS_SQL)) as unknown as ColumnGrant[];
+    // GitLab #2209 — every statement below runs in ONE read-only transaction. As autocommit statements on
+    // the same session, each opened its own transaction from the session default, and code the target runs
+    // inside a scan statement (an RLS policy on storage.buckets, a function or operator reached through
+    // search_path) could turn that default off for every later statement: MEASURED 2026-11-23 on PostgreSQL
+    // 17 with postgres.js 3.4.9, 3332 rows written into a table the scanning role could insert into. Once a
+    // transaction has run a query PostgreSQL refuses to make it read-write (SQLSTATE 25001), and a function
+    // body cannot end it. The drift and authorization reads each recover from their own failure, so each of
+    // their statements runs in a savepoint, which leaves the transaction usable for the next.
+    return (await sql.begin("read only", async (tx) => {
+      const recoverable = (query: string): Promise<unknown> => tx.savepoint((savepoint) => savepoint.unsafe(query));
+      const tables = (await tx.unsafe(TABLES_SQL)) as unknown as TableInfo[];
+      const extensions = (await tx.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
+      const buckets = (await tx.unsafe(BUCKETS_SQL)) as unknown as StorageBucket[];
+      const policyRows = (await tx.unsafe(BUCKET_POLICY_COUNTS_SQL)) as unknown as { bucket_id: string; count: number }[];
+      const realtime = (await tx.unsafe(REALTIME_MESSAGES_SQL)) as unknown as { rlsEnabled: boolean }[];
+      const realtimeGrants = (await tx.unsafe(REALTIME_GRANTS_SQL)) as unknown as unknown[];
+      const published = (await tx.unsafe(REALTIME_PUBLICATION_SQL)) as unknown as PublishedTable[];
+      const defaultAclGrants = (await tx.unsafe(DEFAULT_ACL_SQL)) as unknown as DefaultAclGrant[];
+      const columnGrants = (await tx.unsafe(COLUMN_GRANTS_SQL)) as unknown as ColumnGrant[];
 
-    const cronSchemaExists = ((await sql.unsafe(CRON_SCHEMA_EXISTS_SQL)) as unknown as { exists: boolean }[])[0]?.exists ?? false;
-    const cronFindings = cronSchemaExists
-      ? checkCronJobs(
-          (await sql.unsafe(CRON_JOBS_SQL)) as unknown as CronJob[],
-          ((await sql.unsafe(DEFINER_FUNCTION_NAMES_SQL)) as unknown as { name: string }[]).map((f) => f.name),
-        )
-      : [];
-
-    const drift = migrations.length > 0 ? await queryDriftCatalog((query) => sql.unsafe(query), driftSchemas) : undefined;
-
-    const splinterResponse = splinterImpl(splinterTarget, session);
-    const splinterFindings = parseAdvisorFindings(splinterResponse);
-
-    // #1494 — only attempted when a restUrl was supplied; a caller (or a unit test) that doesn't
-    // pass one keeps the pre-#1494 behaviour with no network call.
-    const restProbe = restUrl ? await probeExposedSchemas(restUrl, fetchImpl, probeLimits) : undefined;
-    const restScopeFindings =
-      restProbe && "schemas" in restProbe
-        ? [...checkExposedSchemas(restProbe.schemas), ...checkGraphqlIntrospection(hasPgGraphql(extensions), restProbe.schemas)]
+      const cronSchemaExists = ((await tx.unsafe(CRON_SCHEMA_EXISTS_SQL)) as unknown as { exists: boolean }[])[0]?.exists ?? false;
+      const cronFindings = cronSchemaExists
+        ? checkCronJobs(
+            (await tx.unsafe(CRON_JOBS_SQL)) as unknown as CronJob[],
+            ((await tx.unsafe(DEFINER_FUNCTION_NAMES_SQL)) as unknown as { name: string }[]).map((f) => f.name),
+          )
         : [];
 
-    const authorization = await loadEffectiveAuthorization((query) => sql.unsafe(query), restProbe && "schemas" in restProbe ? restProbe.schemas : undefined);
+      const drift = migrations.length > 0 ? await queryDriftCatalog(recoverable, driftSchemas) : undefined;
 
-    return [
-      ...authorization.findings,
-      ...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope),
-      ...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope),
-      ...localScopeFinding(restProbe),
-      ...restScopeFindings,
-      ...(splinterResponse.failure ? splinterFailureFinding(splinterResponse.failure, splinterResponse.failureCause) : []),
-      ...unparsedSplinterFinding(splinterResponse.unparsedRows ?? 0),
-      ...splinterFindings,
-      ...dedupeAutoExposed(splinterFindings, checkAutoExposedTables(tables, authorization.tables)),
-      ...checkDangerousExtensions(extensions),
-      ...checkPublicBucketsWithNoPolicies(buckets, bucketPolicyCounts(policyRows)),
-      ...checkRealtimeAuthorization({ exists: realtime.length > 0, rlsEnabled: realtime[0]?.rlsEnabled ?? false, grants: toRealtimeGrants(realtimeGrants) }),
-      ...checkRealtimePublicationRls(published),
-      ...checkDefaultPrivilegesToClientRoles(defaultAclGrants),
-      ...checkColumnGrantsToClientRoles(columnGrants, authorization.tables),
-      ...cronFindings,
-    ];
+      const splinterResponse = splinterImpl(splinterTarget, session);
+      const splinterFindings = parseAdvisorFindings(splinterResponse);
+
+      // #1494 — only attempted when a restUrl was supplied; a caller (or a unit test) that doesn't
+      // pass one keeps the pre-#1494 behaviour with no network call.
+      const restProbe = restUrl ? await probeExposedSchemas(restUrl, fetchImpl, probeLimits) : undefined;
+      const restScopeFindings =
+        restProbe && "schemas" in restProbe
+          ? [...checkExposedSchemas(restProbe.schemas), ...checkGraphqlIntrospection(hasPgGraphql(extensions), restProbe.schemas)]
+          : [];
+
+      const authorization = await loadEffectiveAuthorization(recoverable, restProbe && "schemas" in restProbe ? restProbe.schemas : undefined);
+
+      return [
+        ...authorization.findings,
+        ...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope),
+        ...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope),
+        ...localScopeFinding(restProbe),
+        ...restScopeFindings,
+        ...(splinterResponse.failure ? splinterFailureFinding(splinterResponse.failure, splinterResponse.failureCause) : []),
+        ...unparsedSplinterFinding(splinterResponse.unparsedRows ?? 0),
+        ...splinterFindings,
+        ...dedupeAutoExposed(splinterFindings, checkAutoExposedTables(tables, authorization.tables)),
+        ...checkDangerousExtensions(extensions),
+        ...checkPublicBucketsWithNoPolicies(buckets, bucketPolicyCounts(policyRows)),
+        ...checkRealtimeAuthorization({ exists: realtime.length > 0, rlsEnabled: realtime[0]?.rlsEnabled ?? false, grants: toRealtimeGrants(realtimeGrants) }),
+        ...checkRealtimePublicationRls(published),
+        ...checkDefaultPrivilegesToClientRoles(defaultAclGrants),
+        ...checkColumnGrantsToClientRoles(columnGrants, authorization.tables),
+        ...cronFindings,
+      ];
+    })) as Finding[];
   } finally {
     await sql.end();
   }
