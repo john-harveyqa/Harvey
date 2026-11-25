@@ -14,7 +14,7 @@
 // it is set. Everything it could create is named per process and dropped afterwards.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { connect } from "node:net";
+import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +25,7 @@ import type { Finding, FindingsDocument, ReportMeta } from "../findings.js";
 import { renderFidelityBreaches } from "../render-fidelity.js";
 import { splitPgPassword } from "../secret-argv.js";
 import { readOnlyLocalConnection, runSupabaseScan } from "./supabase.js";
-import { psqlPreflightWarning, runSplinter, SERVER_STARTED_SQL } from "./supabase-splinter.js";
+import { psqlPreflightWarning, runSplinter, SERVER_STARTED_SQL, splinterConnection } from "./supabase-splinter.js";
 
 const RENDER_META: ReportMeta = {
   client: "Acme", subtitle: "Supabase pass", date: "2026-11-23", commit: "abc1234", auditor: "Harvey",
@@ -550,5 +550,197 @@ describe.runIf(psqlPreflightWarning() === undefined)("the Splinter child present
     expect(await passwordsHeard()).toEqual([]);
     expect(result.lints).toEqual([]);
     expect(result.failure).toBeDefined();
+  });
+});
+
+// 340-R1-1, 340-S1-1 — the Splinter child must sign in exactly where, and as whom, the scan's own driver does.
+// A recording listener answers every startup packet with a cleartext password request, then refuses the
+// sign-in (SQLSTATE 28P01), and prints one JSON line per connection: TCP or Unix socket, the port, the
+// startup parameters and the password presented. It listens on 127.0.0.1 and ::1 at one port and on a Unix
+// socket in a scratch directory at the same port. Each row lets the real postgres.js driver sign in first,
+// then hands runSplinter the string splinterConnection rebuilds from that driver's options, and compares
+// the two connections. Needs only psql on PATH, no database.
+const RECORDING_LISTENER = `
+const net = require("node:net");
+const dir = process.argv[1];
+const handle = (transport) => (socket) => {
+  let buf = Buffer.alloc(0), params, recorded = false;
+  const record = (password) => {
+    if (recorded || !params) return;
+    recorded = true;
+    process.stdout.write(JSON.stringify({ transport, port: server4.address().port, params, password }) + "\\n");
+  };
+  socket.on("error", () => {});
+  socket.on("close", () => record(undefined));
+  socket.on("data", (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    for (;;) {
+      if (!params) {
+        if (buf.length < 8) return;
+        const len = buf.readInt32BE(0);
+        if (buf.length < len) return;
+        const code = buf.readInt32BE(4);
+        const body = buf.subarray(8, len);
+        buf = buf.subarray(len);
+        if (code === 80877103 || code === 80877104) { socket.write("N"); continue; }
+        if (code === ${SENTINEL_CODE}) { process.stdout.write("SENTINEL\\n"); socket.destroy(); return; }
+        const parts = body.toString("utf8").split("\\0");
+        params = {};
+        for (let i = 0; i + 1 < parts.length && parts[i] !== ""; i += 2) params[parts[i]] = parts[i + 1];
+        const auth = Buffer.alloc(9);
+        auth.write("R", 0); auth.writeInt32BE(8, 1); auth.writeInt32BE(3, 5);
+        socket.write(auth);
+        continue;
+      }
+      if (buf.length < 5) return;
+      const len = buf.readInt32BE(1);
+      if (buf.length < 1 + len) return;
+      const password = buf[0] === 0x70 ? buf.subarray(5, 1 + len).toString("utf8").replace(/\\0$/, "") : undefined;
+      record(password);
+      const fields = Buffer.from("SFATAL\\0C28P01\\0Mpassword authentication failed\\0\\0");
+      const error = Buffer.alloc(5);
+      error.write("E", 0); error.writeInt32BE(4 + fields.length, 1);
+      socket.end(Buffer.concat([error, fields]));
+      return;
+    }
+  });
+};
+const server4 = net.createServer(handle("tcp"));
+server4.listen(0, "127.0.0.1", () => {
+  const port = server4.address().port;
+  const server6 = net.createServer(handle("tcp"));
+  server6.on("error", () => process.stdout.write("V6 none\\n"));
+  server6.listen(port, "::1");
+  net.createServer(handle("unix")).listen(dir + "/.s.PGSQL." + port, () => process.stdout.write("LISTENING " + port + "\\n"));
+});
+`;
+
+interface Recorded { transport: string; port: number; params: Record<string, string>; password?: string }
+
+describe.runIf(psqlPreflightWarning() === undefined)("the Splinter child signs in where, and as whom, the scan's driver does (340-R1-1, 340-S1-1)", () => {
+  let listener: ChildProcess | undefined;
+  let heard = "";
+  let port = 0;
+  let closedPort = 0;
+  let dir = "";
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "harvey-340-"));
+    const child = spawn(process.execPath, ["-e", RECORDING_LISTENER, dir], { stdio: ["ignore", "pipe", "inherit"] });
+    listener = child;
+    child.stdout!.on("data", (chunk) => { heard += String(chunk); });
+    port = await new Promise<number>((resolve, reject) => {
+      child.once("exit", (code) => reject(new Error(`the recording listener exited with ${code}`)));
+      const poll = setInterval(() => {
+        const listening = /LISTENING (\d+)/.exec(heard);
+        if (listening) { clearInterval(poll); resolve(Number(listening[1])); }
+      }, 10);
+    });
+    // A port nothing listens on, for the first element of a host list.
+    closedPort = await new Promise<number>((resolve) => {
+      const probe = createServer().listen(0, "127.0.0.1", () => {
+        const { port: free } = probe.address() as AddressInfo;
+        probe.close(() => resolve(free));
+      });
+    });
+    heard = "";
+  });
+  afterAll(() => {
+    listener?.kill();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  // Sends the sentinel and waits for its line, so every record printed before it has arrived.
+  const recordsHeard = async (): Promise<Recorded[]> => {
+    const packet = Buffer.alloc(8);
+    packet.writeInt32BE(8, 0);
+    packet.writeInt32BE(SENTINEL_CODE, 4);
+    const socket = connect(port, "127.0.0.1", () => socket.write(packet));
+    socket.on("error", () => {});
+    const deadline = Date.now() + 10_000;
+    while (!heard.includes("SENTINEL\n")) {
+      if (Date.now() > deadline) throw new Error("the recording listener did not answer the sentinel within 10 s");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    socket.destroy();
+    const records = heard.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line) as Recorded);
+    heard = "";
+    return records;
+  };
+  const identity = (r: Recorded | undefined) => r && { transport: r.transport, port: r.port, user: r.params.user, database: r.params.database, password: r.password };
+
+  type Row = { url: () => string; env: () => Record<string, string> };
+  const rows: [string, Row][] = [
+    ["the URL authority names host, port, role and database", { url: () => `postgresql://alice:dummy-pg-340-a@127.0.0.1:${port}/appdb`, env: () => ({}) }],
+    ["a query `user` overrides the userinfo role", { url: () => `postgresql://alice:dummy-pg-340-b@127.0.0.1:${port}/appdb?user=bob`, env: () => ({}) }],
+    ["a query `database` overrides the path", { url: () => `postgresql://alice:dummy-pg-340-c@127.0.0.1:${port}/appdb?database=otherdb`, env: () => ({}) }],
+    ["host, port, role and password come from PGHOST, PGPORT, PGUSER and PGPASSWORD", { url: () => "postgresql:///appdb", env: () => ({ PGHOST: "127.0.0.1", PGPORT: String(port), PGUSER: "carol", PGPASSWORD: "dummy-pg-340-d" }) }],
+    ["the database comes from PGDATABASE when the URL has no path", { url: () => `postgresql://alice:dummy-pg-340-e@127.0.0.1:${port}`, env: () => ({ PGDATABASE: "envdb" }) }],
+    ["an empty host (PGHOST=::1, which the driver splits to empty) is TCP to localhost, not a socket", { url: () => "postgresql:///appdb", env: () => ({ PGHOST: "::1", PGPORT: String(port), PGUSER: "dave", PGPASSWORD: "dummy-pg-340-f" }) }],
+    ["a host list whose first element is empty and closed reaches the second over TCP", { url: () => `postgres://,127.0.0.1:${port}/appdb`, env: () => ({ PGPORT: String(closedPort), PGUSER: "erin", PGPASSWORD: "dummy-pg-340-g" }) }],
+    ["a socket directory in PGHOST is the same Unix socket", { url: () => "postgresql:///appdb", env: () => ({ PGHOST: dir, PGPORT: String(port), PGUSER: "frank", PGPASSWORD: "dummy-pg-340-h" }) }],
+    ["a percent-encoded password with a quote and a backslash is presented byte for byte", { url: () => `postgresql://gina:p%40ss%27w%5Cord-340@127.0.0.1:${port}/appdb`, env: () => ({}) }],
+    ["a server setting in the query reaches the child's options", { url: () => `postgresql://hal:dummy-pg-340-i@127.0.0.1:${port}/appdb?search_path=public`, env: () => ({}) }],
+  ];
+
+  const signIn = async (row: Row): Promise<{ driver: Recorded | undefined; child: Recorded | undefined; conninfo: string }> => {
+    const { default: realPostgres } = await vi.importActual<{ default: typeof postgresType }>("postgres");
+    for (const name of Object.keys(process.env)) if (name.startsWith("PG")) vi.stubEnv(name, undefined);
+    for (const [name, value] of Object.entries(row.env())) vi.stubEnv(name, value);
+    await recordsHeard();
+    const sql = realPostgres(readOnlyLocalConnection(row.url()), { max: 1, connect_timeout: 5, onnotice: () => {} });
+    const conninfo = splinterConnection(sql.options as unknown as Parameters<typeof splinterConnection>[0]);
+    await sql.unsafe("select 1").catch(() => undefined);
+    await sql.end({ timeout: 0 });
+    const driver = (await recordsHeard()).find((r) => r.params.application_name === "postgres.js");
+    runSplinter(conninfo, { serverStarted: "1999-01-01T00:00:00.000000", database: "appdb", role: "nobody" });
+    const child = (await recordsHeard()).find((r) => r.params.application_name === "psql");
+    return { driver, child, conninfo };
+  };
+
+  it.each(rows)("%s", async (_label, row) => {
+    const { driver, child } = await signIn(row);
+    expect(driver).toBeDefined();
+    expect(identity(child)).toEqual(identity(driver));
+    expect(child!.params.options?.startsWith(driver!.params.options ?? "-")).toBe(true);
+    for (const [name, value] of Object.entries(driver!.params)) {
+      if (["user", "database", "options", "application_name", "client_encoding"].includes(name)) continue;
+      expect(child!.params.options).toContain(`-c ${name}=${value}`);
+    }
+  });
+
+  it.each([
+    ["replication=database", "`replication`"],
+    ["sslrootcert=system", "`sslrootcert`"],
+  ])("refuses before any child runs a startup parameter the child would not send the same way: %s", async (query, named) => {
+    await expect(signIn({ url: () => `postgresql://ivy:dummy-pg-340-j@127.0.0.1:${port}/appdb?${query}`, env: () => ({}) })).rejects.toThrow(named);
+    expect((await recordsHeard()).filter((r) => r.params.application_name === "psql")).toEqual([]);
+  });
+
+  // The driver itself reads `[::1]` as host `[`, so the scan's own sign-in fails and the child never runs.
+  it("an IPv6 literal in the URL authority: the driver itself fails to connect, so the scan stops before any child", async () => {
+    const { default: realPostgres } = await vi.importActual<{ default: typeof postgresType }>("postgres");
+    await recordsHeard();
+    const sql = realPostgres(readOnlyLocalConnection(`postgresql://jo:dummy-pg-340-k@[::1]:${port}/appdb`), { max: 1, connect_timeout: 2, onnotice: () => {} });
+    await expect(sql.unsafe("select 1")).rejects.toBeDefined();
+    await sql.end({ timeout: 0 });
+    expect(await recordsHeard()).toEqual([]);
+  });
+
+  // ~/.pgpass would otherwise supply a password the driver never used (340-S1-1).
+  it("a password-less string: the child presents no password from ~/.pgpass", async () => {
+    const home = mkdtempSync(join(tmpdir(), "harvey-340-home-"));
+    try {
+      writeFileSync(join(home, ".pgpass"), `*:*:*:*:dummy-pg-340-pgpass\n`, { mode: 0o600 });
+      vi.stubEnv("HOME", home);
+      await recordsHeard();
+      runSplinter(`host='127.0.0.1' port='${port}' dbname='appdb' user='kim'`, { serverStarted: "1999-01-01T00:00:00.000000", database: "appdb", role: "kim" });
+      const child = (await recordsHeard()).find((r) => r.params.application_name === "psql");
+      expect(child?.params.user).toBe("kim");
+      expect(child?.password).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
