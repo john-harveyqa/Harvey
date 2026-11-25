@@ -11,7 +11,7 @@ import { diffCatalog } from "../brief-freshness.js";
 import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
 import { readGitCheckoutIdentity } from "../git-checkout-identity.js";
 import { buildSbom } from "../sbom.js";
-import { productSourceInventory, productSourceInventoryForScope, productSourceInventoryForTarget } from "../source-inventory.js";
+import { productSourceInventory, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { curatedAdvisoryIds, inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
 import { devOnlyIdentities } from "./dep-review-queue.js";
@@ -260,6 +260,9 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     for (const root of [target, realpathSync(target), link]) {
       expect(gapLines(productSourceInventory(root)), root).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file 'missing-base.json'.`]);
     }
+    // quality-scan and the mutation workspace print this error after the file's own name, so it names the file alone.
+    expect(readStaticConfigObject(join(target, "knip.json")).error).toBe("ENOENT: no such file or directory, open 'knip.json'");
+    expect(readStaticConfigObject(join(target, "config", "stryker.config.mjs")).error).toBe("ENOENT: no such file or directory, open 'stryker.config.mjs'");
   });
 
   it.skipIf(process.getuid?.() === 0)("rebuilds a permission refusal with the target-relative name in the gap reasons, the SBOM note and the workspace error", () => {
