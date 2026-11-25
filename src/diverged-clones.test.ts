@@ -935,8 +935,9 @@ export function summarizeOrders(orders: { total: number }[]): number {
     expect(findings.filter((f) => f.id.startsWith("M4-DIVW"))).toHaveLength(1);
     expect(row?.id).toMatch(/^M4-DIVW-\d+$/);
     expect(row?.evidence).toContain("Worst pair: runInline (lib/lib-guarded-runner.js) and runReport (lib/lib-unanchored-runner.js) are structurally IDENTICAL but disagree at 1 token position(s)");
-    // The dropped anchors print; the letters of a character range are not known names.
-    expect(row?.evidence).toContain(`/^[${EVIDENCE_PLACEHOLDER}-${EVIDENCE_PLACEHOLDER}-9-]+$/ ↔ /[${EVIDENCE_PLACEHOLDER}-${EVIDENCE_PLACEHOLDER}-9-]+/`);
+    // The dropped anchors print; the letters and digits of a character range are not known names.
+    const P = EVIDENCE_PLACEHOLDER;
+    expect(row?.evidence).toContain(`/^[${P}-${P}-${P}-]+$/ ↔ /[${P}-${P}-${P}-]+/`);
   });
 
   it("compares a regex guard with its copy that added a statement, whose token counts sit outside the length window", () => {
@@ -963,7 +964,8 @@ export function summarizeOrders(orders: { total: number }[]): number {
   it("prints a regex flag that differs (the multiline flag that lets a line through)", () => {
     const guard = (fnName: string, re: string): string => `export function ${fnName}(name) {\n  if (!${re}.test(name)) return null;\n  return execSync(\`/usr/local/bin/report \${name}\`).toString();\n}\n`;
     const [row] = wholeRepoDivergedCloneFindings([{ path: "a.js", source: guard("runReport", "/^[a-z0-9-]+$/") }, { path: "b.js", source: guard("runInline", "/^[a-z0-9-]+$/m") }]);
-    expect(row?.evidence).toContain(`/^[${EVIDENCE_PLACEHOLDER}-${EVIDENCE_PLACEHOLDER}-9-]+$/ ↔ /^[${EVIDENCE_PLACEHOLDER}-${EVIDENCE_PLACEHOLDER}-9-]+$/m`);
+    const P = EVIDENCE_PLACEHOLDER;
+    expect(row?.evidence).toContain(`/^[${P}-${P}-${P}-]+$/ ↔ /^[${P}-${P}-${P}-]+$/m`);
   });
 
   it("does not flag two one-line predicates over unrelated patterns (tanstack-com application-starter.ts)", () => {
@@ -1567,6 +1569,63 @@ export async function ${fn}(customerId: string, amount: number): Promise<Charge>
     const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
     expect(finding!.evidence).toContain(EVIDENCE_PLACEHOLDER);
     expect(finding!.evidence).not.toMatch(/=admin|=member/);
+  });
+
+  // MR !334 review (334-S1-1, 334-R1-2): a regex is no way around the fail-closed rule. A pattern that
+  // groups runs the way a credential is grouped prints no run, a run after a credential name does not
+  // print, and digits and letter escapes do not print in pieces. Each of these printed on the reviewed
+  // head.
+  it.each<[string, string, string, string[]]>([
+    ["user:pass", "/^admin:admin$/", "/^admin:member$/", ["admin:admin", "member"]],
+    ["user:pass@host", "/^admin:admin@host$/", "/^admin:member@host$/", ["admin:admin", "member"]],
+    ["user:pass@db", "/^admin:admin@db$/", "/^admin:member@db$/", ["admin:admin", "member"]],
+    ["an escaped DSN", "/postgres:\\/\\/admin:admin@db/", "/postgres:\\/\\/admin:editor@db/", ["admin:admin", "editor"]],
+    ["auth=value", "/^auth=admin$/", "/^auth=member$/", ["=admin", "member"]],
+    ["token=value", "/token=admin/", "/token=member/", ["=admin", "member"]],
+    ["a value after Bearer", "/^Bearer admin$/", "/^Bearer guest$/", ["admin", "guest"]],
+    ["a PIN split by a hyphen", "/^482-913$/", "/^739-104$/", ["482", "913", "739", "104"]],
+    ["PINs in an alternation", "/^(?:147|258)$/", "/^(?:369|741)$/", ["147", "258", "369", "741"]],
+    ["hex escapes", "/^\\x31\\x32\\x33$/", "/^\\x34\\x35\\x36$/", ["x31", "x34"]],
+    ["identity escapes that spell a word", "/^\\h\\u\\n\\t\\e\\r$/", "/^\\q\\u\\e\\r\\y$/", ["\\h\\u", "\\q\\u"]],
+    ["a protocol-relative host", "/^\\/\\/admin\\.internal$/", "/^\\/\\/member\\.internal$/", ["admin", "member"]],
+  ])("prints no value of %s inside a regular expression", (_label, a, b, leaks) => {
+    const source = call("chargeLive", `void ${a}.test(customerId);`) + call("chargeBackup", `void ${b}.test(customerId);`);
+    const findings = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
+    expect(findings.length).toBeGreaterThanOrEqual(1);
+    const text = findings.map((f) => f.evidence).join("\n");
+    for (const leak of leaks) expect(text).not.toContain(leak);
+    expect(text).toContain(EVIDENCE_PLACEHOLDER);
+  });
+
+  // Group and quantifier syntax is not a credential join: role drift inside `(?:…){m,n}` still prints
+  // (the counts are digit runs, which print as the placeholder like any other).
+  it("prints role drift inside a non-capturing group with a counted quantifier", () => {
+    const source = call("chargeLive", "void /^(?:admin|editor){1,2}$/.test(customerId);") + call("chargeBackup", "void /^(?:admin|viewer){1,2}$/.test(customerId);");
+    const [finding] = divergedCloneFindings([{ path: "lib/auth/charges.ts", source }]);
+    const P = EVIDENCE_PLACEHOLDER;
+    expect(finding!.evidence).toContain(`/^(?:admin|editor){${P},${P}}$/ ↔ /^(?:admin|viewer){${P},${P}}$/`);
+  });
+
+  // A JSX text child that starts with `/` is text, not a regex: it takes the string rule, as on main.
+  it("reads a JSX text child that starts with `/` by the string rule", () => {
+    const component = (fn: string, text: string, col: string) => `
+export function ${fn}({ session, tenantId }: Props) {
+  if (!session || session.tenantId !== tenantId) {
+    throw new HttpError("Forbidden", 403);
+  }
+  const rows = useRows(session.${col}, tenantId);
+  return (
+    <section className="panel">
+      <code>${text}</code>
+      <ul>{rows.map((r) => <li key={r.id}>{r.name}</li>)}</ul>
+    </section>
+  );
+}
+`;
+    const source = component("ConnectHelpA", "/connect?user=admin&pass=admin", "orgId") + component("ConnectHelpB", "/connect?user=admin&pass=member", "userId");
+    const [finding] = divergedCloneFindings([{ path: "lib/auth/connect-help.tsx", source }]);
+    expect(finding!.evidence).toContain(`/${EVIDENCE_PLACEHOLDER} ↔ /${EVIDENCE_PLACEHOLDER}`);
+    expect(finding!.evidence).not.toContain("member");
   });
 
   it("still prints dotted, route and hyphenated names", () => {

@@ -650,22 +650,35 @@ function credentialValue(fn: FnTokens, i: number): boolean {
 
 // GitLab #2178: a regular expression's drift is often in its syntax (`/^[a-z0-9-]+$/` against
 // `/[a-z0-9-]+/` dropped both anchors), which the word rule hid along with the letters beside it
-// (`/^[[…]/`). Its syntax, escapes and flags print; each run of letters and digits in its pattern is
-// a word under the known-name test evidenceWord applies to a name's segments.
+// (`/^[[…]/`). Its syntax and flags print, and so do the class escapes (`\d`, `\s`, `\.`). The rest
+// fails closed the way NAME_GRAMMAR does for any other literal (MR !334 review, 334-S1-1 and
+// 334-R1-2): a run of letters and digits prints only when every segment is a known name (no digit
+// runs, so a PIN does not print in pieces), never right after a run that names a credential
+// (`Bearer admin`), and no run prints at all when the pattern joins runs the way a credential is
+// grouped: `:` `@` `=` `&` `#` `,` outside group and quantifier syntax, or an escaped `\/\/`
+// (`/^admin:admin@db$/`, `/token=admin/`, `/postgres:\/\/admin:admin@db/`).
 const REGEX_PART = /\\.|[\p{L}\p{N}_]+/gu;
+const REGEX_SYNTAX_ESCAPE = /^\\(?:[dDwWsSbBnrtvf]|[^\p{L}\p{N}])$/u;
+const REGEX_GROUP_SYNTAX = /\(\?(?:[:=!]|<[=!]|<[\p{L}_$][\p{L}\p{N}_$]*>)|\\k<[\p{L}_$][\p{L}\p{N}_$]*>|\{\d*,?\d*\}/gu;
+const REGEX_CREDENTIAL_JOIN = /[:@=&#,]|\\\/\\\//;
 function regexEvidence(r: string, known: Set<string>): string {
   const [, pattern = r, flags = ""] = /^([\s\S]*\/)([dgimsuvy]*)$/.exec(r) ?? [];
+  const grouped = REGEX_CREDENTIAL_JOIN.test(pattern.replace(REGEX_GROUP_SYNTAX, ""));
+  let afterCredential = false;
   return pattern.replace(REGEX_PART, (part) => {
-    if (part.startsWith("\\")) return part;
-    const segments = segmentsOf(part);
-    return segments.filter((seg) => /^\d/.test(seg)).length <= 1 && segments.every((seg) => knownSegment(known, seg)) ? part : EVIDENCE_PLACEHOLDER;
+    if (part.startsWith("\\")) return REGEX_SYNTAX_ESCAPE.test(part) ? part : EVIDENCE_PLACEHOLDER;
+    const shown = !grouped && !afterCredential && segmentsOf(part).every((seg) => known.has(seg) || (seg.endsWith("s") && known.has(seg.slice(0, -1))));
+    afterCredential = credentialName(part);
+    return shown ? part : EVIDENCE_PLACEHOLDER;
   }) + flags;
 }
 
-function evidencePair(ra: string, rb: string, identifier: boolean, known: () => Set<string>): string {
+// `regex` is set only when both tokens are regular expression literals (FnTokens.regexes), never from
+// the text: a JSX text child or a string can start with `/` too (334-S1-1).
+function evidencePair(ra: string, rb: string, identifier: boolean, known: () => Set<string>, regex = false): string {
   if (identifier) return `${ra} ↔ ${rb}`;
   const hidden = redactSecrets(ra) !== ra || redactSecrets(rb) !== rb;
-  if (!hidden && ra.startsWith("/") && rb.startsWith("/")) return `${regexEvidence(ra, known())} ↔ ${regexEvidence(rb, known())}`;
+  if (!hidden && regex) return `${regexEvidence(ra, known())} ↔ ${regexEvidence(rb, known())}`;
   const word = (w: string): string => (!hidden ? evidenceWord(w, known()) : w === "" ? w : EVIDENCE_PLACEHOLDER);
   const ea = TEXT_EDGES.exec(ra)!;
   const eb = TEXT_EDGES.exec(rb)!;
@@ -694,7 +707,7 @@ function alignedDivergence(a: FnTokens, b: FnTokens): string[] | null {
     const rb = b.raw[i]!;
     if (a.norm[i] === "LIT") {
       if (ra === rb) continue;
-      diffs.push(credentialValue(a, i) || credentialValue(b, i) ? `${EVIDENCE_PLACEHOLDER} ↔ ${EVIDENCE_PLACEHOLDER}` : evidencePair(ra, rb, false, known));
+      diffs.push(credentialValue(a, i) || credentialValue(b, i) ? `${EVIDENCE_PLACEHOLDER} ↔ ${EVIDENCE_PLACEHOLDER}` : evidencePair(ra, rb, false, known, !!a.regexes?.has(i) && !!b.regexes?.has(i)));
     } else if (a.norm[i] === "ID") {
       const mappedTo = fwd.get(ra);
       const mappedFrom = rev.get(rb);
