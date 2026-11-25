@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -9,7 +9,7 @@ import { MECHANICAL_PHASES, type MechanicalPhaseCacheOptions } from "./mechanica
 import { REGISTRY_PACKS } from "./semgrep.js";
 import { toSarif } from "../sarif.js";
 
-const binary = vi.hoisted(() => ({ unavailable: false, calls: 0, tracked: undefined as string[] | undefined }));
+const binary = vi.hoisted(() => ({ unavailable: false, calls: 0, tracked: undefined as string[] | undefined, respond: undefined as ((args: string[]) => string | undefined) | undefined }));
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   execFileSync: vi.fn((file: string, args: string[]) => {
@@ -20,7 +20,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
     if (file !== "semgrep" || binary.unavailable) throw Object.assign(new Error("offline fixture"), { code: "ENOENT" });
     if (args.includes("--version")) return "1.173.0";
     binary.calls += 1;
-    return JSON.stringify({ version: "1.173.0", results: [], errors: [], skipped_rules: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } });
+    return binary.respond?.(args) ?? JSON.stringify({ version: "1.173.0", results: [], errors: [], skipped_rules: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } });
   }),
 }));
 // The regression is in scope and receipt composition. Keep the actual Semgrep command,
@@ -36,6 +36,7 @@ afterEach(() => {
   binary.unavailable = false;
   binary.calls = 0;
   binary.tracked = undefined;
+  binary.respond = undefined;
   temporary.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true }));
 });
 
@@ -249,5 +250,78 @@ describe("zero-source mechanical phase delivery (#2241)", () => {
       expect(report.grade).toBeDefined();
       expect(report.score).toBeDefined();
     }
+  });
+});
+
+// GitLab #2153: a registry pack's taint rule is traced only when the Semgrep engine hands the materialized pack files to
+// annotateSemgrepResults; dropping them left every unit test green (semgrep-evidence.test.ts calls the helper directly).
+// Through the shipping engine, with Semgrep's binary I/O replaced: the scan reports one match of a registry taint rule,
+// and the trace run prints its dataflow text only for a config that holds that rule.
+describe("a registry taint rule's trace reaches the finding through the Semgrep engine (GitLab #2153)", () => {
+  const RULE = "javascript.fixture.registry-taint";
+  const APP = "export function h(req: any, db: any) {\n  const id = req.query.id;\n  const q = \"select * from t where id=\" + id;\n  return db.query(q);\n}\n";
+  const TRACE = [
+    "    src/app.ts",
+    `    ❯❱ ${RULE}`,
+    "          ❰❰ Blocking ❱❱",
+    "          Untrusted input reaches a query.",
+    "",
+    "            4┆ return db.query(q);",
+    "",
+    "",
+    "          Taint comes from:",
+    "",
+    "            2┆ const id = req.query.id;",
+    "",
+    "",
+    "                This is how taint reaches the sink:",
+    "",
+    "            4┆ return db.query(q);",
+    "",
+  ].join("\n");
+
+  it("carries the registry rule's trace onto its finding", async () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-registry-trace-"));
+    temporary.push(root);
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "app.ts"), APP);
+    const files = REGISTRY_PACKS.map((_pack, ordinal) => {
+      const path = join(root, `registry-${ordinal}.yml`);
+      writeFileSync(path, ordinal === 0
+        ? `rules:\n  - id: ${RULE}\n    mode: taint\n    message: Untrusted input reaches a query.\n    severity: ERROR\n    languages: [typescript]\n    pattern-sources: [{ pattern: req.query.$X }]\n    pattern-sinks: [{ pattern: $DB.query(...) }]\n`
+        : `rules:\n  - id: fixture-${ordinal}\n    message: fixture\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n`);
+      return path;
+    });
+    const traceRuns: string[][] = [];
+    // Whether a `--config` this command names holds the registry rule (a family runs a config of its own rules).
+    const holdsRule = (args: string[]): boolean => args.some((arg, i) => {
+      if (args[i - 1] !== "--config") return false;
+      try {
+        return readFileSync(arg, "utf8").includes(`id: ${RULE}`);
+      } catch {
+        return false;
+      }
+    });
+    binary.respond = (args) => {
+      if (args.includes("--dataflow-traces")) {
+        traceRuns.push(args);
+        return holdsRule(args) ? TRACE : "";
+      }
+      if (!holdsRule(args)) return undefined;
+      // The scan copy Semgrep is pointed at is its last argument.
+      const app = join(args.at(-1)!, "src", "app.ts");
+      const result = { check_id: RULE, path: app, start: { line: 4, col: 3, offset: 0 }, end: { line: 4, col: 21, offset: 0 }, extra: { message: "Untrusted input reaches a query.", severity: "ERROR", metadata: {}, lines: "  return db.query(q);" } };
+      return JSON.stringify({ version: "1.173.0", results: [result], errors: [], skipped_rules: [], paths: { scanned: [app], skipped: [] }, time: { rules: [RULE], fixpoint_timeouts: [] } });
+    };
+    const cache: MechanicalPhaseCacheOptions = {
+      dir: join(root, "cache"), mode: "off", targetRevision: "registry-trace", targetTree: "registry-trace",
+      implementation: Object.fromEntries(MECHANICAL_PHASES.map((phase) => [phase, "registry-trace-fixture"])),
+      externalInputs: {}, materializedInputs: { semgrep: files },
+    };
+    const scan = await runMechanicalScanDetailed({ dir: root, skipNetworkChecks: true, skipBundleScan: true, phaseCache: cache });
+    const finding = scan.findings.find((entry) => entry.location.startsWith("src/app.ts:4") && entry.taxonomy.includes("registry-taint"));
+    expect(finding, JSON.stringify(scan.findings.filter((entry) => entry.id.startsWith("SEM")).map((entry) => [entry.id, entry.location]))).toBeDefined();
+    expect(traceRuns).toHaveLength(1);
+    expect(finding!.taintTrace).toEqual({ source: { line: 2, text: "const id = req.query.id;" }, intermediates: [], sink: { line: 4, text: "return db.query(q);" } });
   });
 });

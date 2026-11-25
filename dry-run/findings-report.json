@@ -74725,7 +74725,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The policy already constrains every exposed/accepted row to the caller's own tenant, and the column it keys on is genuinely the tenant boundary.",
-      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through."
+      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through.",
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "-- profiles: a user may read only their own row. (Correct.)",
+          "alter table public.profiles enable row level security;",
+          "create policy profiles_select_self on public.profiles",
+          "  for select using (id = auth.uid());",
+          ""
+        ]
+      }
     },
     {
       "id": "SB-RLS-POLICY-public.documents.documents_select_all",
@@ -74745,7 +74756,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The policy already constrains every exposed/accepted row to the caller's own tenant, and the column it keys on is genuinely the tenant boundary.",
-      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through."
+      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through.",
+      "sourceSnippet": {
+        "startLine": 29,
+        "highlight": 31,
+        "lines": [
+          "-- including the anon role. Cross-tenant read of all documents.",
+          "alter table public.documents enable row level security;",
+          "create policy documents_select_all on public.documents",
+          "  for select using (true);",
+          ""
+        ]
+      }
     },
     {
       "id": "SB-RLS-POLICY-public.invoices.invoices_select_authenticated",
@@ -74765,7 +74787,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The policy already constrains every exposed/accepted row to the caller's own tenant, and the column it keys on is genuinely the tenant boundary.",
-      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through."
+      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through.",
+      "sourceSnippet": {
+        "startLine": 36,
+        "highlight": 38,
+        "lines": [
+          "-- every tenant's invoices.",
+          "alter table public.invoices enable row level security;",
+          "create policy invoices_select_authenticated on public.invoices",
+          "  for select using (auth.role() = 'authenticated');",
+          ""
+        ]
+      }
     },
     {
       "id": "SB-RLS-POLICY-public.internal_notes.internal_notes_admin_read",
@@ -74785,7 +74818,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The policy already constrains every exposed/accepted row to the caller's own tenant, and the column it keys on is genuinely the tenant boundary.",
-      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through."
+      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through.",
+      "sourceSnippet": {
+        "startLine": 48,
+        "highlight": 50,
+        "lines": [
+          "",
+          "alter table public.internal_notes enable row level security;",
+          "create policy internal_notes_admin_read on public.internal_notes",
+          "  for select",
+          "  using ((auth.jwt() -> 'user_metadata' ->> 'is_admin')::boolean is true);"
+        ]
+      }
     },
     {
       "id": "SB-RLS-POLICY-storage.objects.user_files_select_authenticated",
@@ -74805,7 +74849,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The policy already constrains every exposed/accepted row to the caller's own tenant, and the column it keys on is genuinely the tenant boundary.",
-      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through."
+      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through.",
+      "sourceSnippet": {
+        "startLine": 9,
+        "highlight": 11,
+        "lines": [
+          "-- \"is the caller logged in\", not on which caller. Every signed-in user reaches every tenant's",
+          "-- file in the \"user-files\" bucket (config.toml), not just their own folder.",
+          "create policy user_files_select_authenticated on storage.objects",
+          "  for select",
+          "  using (bucket_id = 'user-files' and auth.role() = 'authenticated');"
+        ]
+      }
     },
     {
       "id": "SB-RLS-POLICY-storage.objects.user_files_insert_open",
@@ -74825,7 +74880,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The policy already constrains every exposed/accepted row to the caller's own tenant, and the column it keys on is genuinely the tenant boundary.",
-      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through."
+      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through.",
+      "sourceSnippet": {
+        "startLine": 24,
+        "highlight": 26,
+        "lines": [
+          "-- upload-limit absence is already covered by P-UPLOAD-NO-LIMIT (b14-applogic.entries.ts); this",
+          "-- is the policy-body shape.",
+          "create policy user_files_insert_open on storage.objects",
+          "  for insert",
+          "  with check (true);"
+        ]
+      }
     },
     {
       "id": "SB-RLS-POLICY-public.tautology_articles.articles_update_tautology",
@@ -74845,7 +74911,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The policy already constrains every exposed/accepted row to the caller's own tenant, and the column it keys on is genuinely the tenant boundary.",
-      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through."
+      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through.",
+      "sourceSnippet": {
+        "startLine": 17,
+        "highlight": 19,
+        "lines": [
+          "-- PLANTED BUG (P-RLS-TAUTOLOGY-STATIC, #616): the disguised always-true clause. public.tautology_articles",
+          "-- declares tenant_id (per-tenant), so usingTrueReview fires — any caller can UPDATE any tenant's article.",
+          "create policy articles_update_tautology on public.tautology_articles",
+          "  for update using (author_id is not null or author_id is null);",
+          ""
+        ]
+      }
     },
     {
       "id": "SB-RLS-POLICY-public.patient_billing.patient_billing_select_all",
@@ -74865,7 +74942,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The policy already constrains every exposed/accepted row to the caller's own tenant, and the column it keys on is genuinely the tenant boundary.",
-      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through."
+      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through.",
+      "sourceSnippet": {
+        "startLine": 29,
+        "highlight": 31,
+        "lines": [
+          "-- BUG (PLANTED) — P-RLS-USING-TRUE-REGULATED. Every tenant's billing rows are readable by anyone",
+          "-- holding the anon key, on a table the schema itself declares tenant-scoped.",
+          "create policy patient_billing_select_all on public.patient_billing",
+          "  for select",
+          "  using (true);"
+        ]
+      }
     },
     {
       "id": "SB-RLS-USING-TRUE-PII-newsletter_subscribers",
@@ -74920,7 +75008,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The policy already constrains every exposed/accepted row to the caller's own tenant, and the column it keys on is genuinely the tenant boundary.",
-      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through."
+      "notOkWhen": "The policy keys on a non-tenant column, or its WITH CHECK is weaker than its USING, so cross-tenant reads or writes slip through.",
+      "sourceSnippet": {
+        "startLine": 73,
+        "highlight": 75,
+        "lines": [
+          "-- on, so the table reads as protected, and every authenticated caller sees every tenant's invoices.",
+          "-- checkMigrationPolicySemantics → review.",
+          "create policy nocode_invoices_read on public.nocode_invoices",
+          "  for select to authenticated using (true);",
+          ""
+        ]
+      }
     },
     {
       "id": "SB-RLS-TENANCY-MODEL",
@@ -74976,7 +75075,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The body checks the caller's identity/role/tenant before the write, or the write isn't actually privileged.",
-      "notOkWhen": "Any exposed caller can trigger the privileged write without the function verifying who they are."
+      "notOkWhen": "Any exposed caller can trigger the privileged write without the function verifying who they are.",
+      "sourceSnippet": {
+        "startLine": 42,
+        "highlight": 44,
+        "lines": [
+          "-- write (promoting a user to admin) with no check on who is calling. Granted to authenticated,",
+          "-- so any signed-in user can promote any user — including themselves.",
+          "create or replace function public.promote_to_admin(target_user_id uuid)",
+          "returns void",
+          "language plpgsql"
+        ]
+      }
     },
     {
       "id": "SB-DEFINER-AUTHZ-public.issue_refund(order_id, amount)@20260710000002_dynamic_probes.sql",
@@ -74996,7 +75106,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The body checks the caller's identity/role/tenant before the write, or the write isn't actually privileged.",
-      "notOkWhen": "Any exposed caller can trigger the privileged write without the function verifying who they are."
+      "notOkWhen": "Any exposed caller can trigger the privileged write without the function verifying who they are.",
+      "sourceSnippet": {
+        "startLine": 11,
+        "highlight": 13,
+        "lines": [
+          "-- key can call POST /rest/v1/rpc/issue_refund and move money — the frontend simply not rendering",
+          "-- the button is the only \"control\".",
+          "create or replace function public.issue_refund(order_id text, amount numeric)",
+          "returns json",
+          "language sql"
+        ]
+      }
     },
     {
       "id": "SB-DEFINER-AUTHZ-public.nocode_set_role(target_user_id, new_role)@schema.sql",
@@ -75016,7 +75137,18 @@
       "mechanical": true,
       "precisionTier": "review",
       "okWhen": "The body checks the caller's identity/role/tenant before the write, or the write isn't actually privileged.",
-      "notOkWhen": "Any exposed caller can trigger the privileged write without the function verifying who they are."
+      "notOkWhen": "Any exposed caller can trigger the privileged write without the function verifying who they are.",
+      "sourceSnippet": {
+        "startLine": 95,
+        "highlight": 97,
+        "lines": [
+          "-- caller check anywhere in the body — any caller who can reach it can promote anyone.",
+          "-- checkMigrationDefinerAuthz → review.",
+          "create or replace function public.nocode_set_role(target_user_id uuid, new_role text)",
+          "returns void",
+          "language plpgsql"
+        ]
+      }
     },
     {
       "id": "SB-DEFINER-ANON-GRANT-public.get_user_by_email(p_email)",
@@ -75040,7 +75172,18 @@
       ],
       "owasp": [
         "A04:2021 - Insecure Design"
-      ]
+      ],
+      "sourceSnippet": {
+        "startLine": 64,
+        "highlight": 66,
+        "lines": [
+          "-- dump any user row. checkMigrationDefinerAuthz only flags privileged WRITES, so this data-dumping",
+          "-- reader fell through; checkMigrationDefinerAnonGrant surfaces the explicit-anon-grant signal → review.",
+          "create or replace function public.get_user_by_email(p_email text)",
+          "returns setof public.support_tickets",
+          "language plpgsql"
+        ]
+      }
     },
     {
       "id": "SB-DEFINER-ANON-GRANT-public.nocode_all_invoices()",
@@ -75064,7 +75207,18 @@
       ],
       "owasp": [
         "A04:2021 - Insecure Design"
-      ]
+      ],
+      "sourceSnippet": {
+        "startLine": 148,
+        "highlight": 150,
+        "lines": [
+          "-- with no caller check — anyone holding the anon key dumps every tenant's invoices.",
+          "-- checkMigrationDefinerAnonGrant → review.",
+          "create or replace function public.nocode_all_invoices()",
+          "returns setof public.nocode_invoices",
+          "language plpgsql"
+        ]
+      }
     },
     {
       "id": "SB-PLPGSQL-SQLI-public.search_tickets_unsafe",
@@ -75088,7 +75242,18 @@
       ],
       "owasp": [
         "A03:2021 - Injection"
-      ]
+      ],
+      "sourceSnippet": {
+        "startLine": 21,
+        "highlight": 23,
+        "lines": [
+          "-- CONCATENATING the p_query parameter into the EXECUTE string — classic CWE-89. It is SECURITY DEFINER,",
+          "-- so the injected query runs as the owner, bypassing RLS. checkMigrationDynamicSqlInjection → review.",
+          "create or replace function public.search_tickets_unsafe(p_query text)",
+          "returns table (id uuid, subject text)",
+          "language plpgsql"
+        ]
+      }
     },
     {
       "id": "SB-PLPGSQL-SQLI-public.nocode_search_invoices",
@@ -75112,7 +75277,18 @@
       ],
       "owasp": [
         "A03:2021 - Injection"
-      ]
+      ],
+      "sourceSnippet": {
+        "startLine": 123,
+        "highlight": 125,
+        "lines": [
+          "-- query string — CWE-89, and DEFINER so the injected query runs as the owner.",
+          "-- checkMigrationDynamicSqlInjection → review.",
+          "create or replace function public.nocode_search_invoices(p_filter text)",
+          "returns setof public.nocode_invoices",
+          "language plpgsql"
+        ]
+      }
     },
     {
       "id": "SB-RLS-INITPLAN-profiles-profiles_select_self",
@@ -75130,7 +75306,18 @@
       "ease": 4,
       "safety": 4,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "-- profiles: a user may read only their own row. (Correct.)",
+          "alter table public.profiles enable row level security;",
+          "create policy profiles_select_self on public.profiles",
+          "  for select using (id = auth.uid());",
+          ""
+        ]
+      }
     },
     {
       "id": "SB-RLS-INITPLAN-invoices-invoices_select_authenticated",
@@ -75148,7 +75335,18 @@
       "ease": 4,
       "safety": 4,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "sourceSnippet": {
+        "startLine": 36,
+        "highlight": 38,
+        "lines": [
+          "-- every tenant's invoices.",
+          "alter table public.invoices enable row level security;",
+          "create policy invoices_select_authenticated on public.invoices",
+          "  for select using (auth.role() = 'authenticated');",
+          ""
+        ]
+      }
     },
     {
       "id": "SB-RLS-INITPLAN-perf_orders-perf_orders_select_own",
@@ -75166,7 +75364,18 @@
       "ease": 4,
       "safety": 4,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "sourceSnippet": {
+        "startLine": 31,
+        "highlight": 33,
+        "lines": [
+          "-- once per query. A live advisor run must flag this as auth_rls_initplan. Contrast",
+          "-- M7-N-WRAPPED-RLS below, which wraps the same call in (select …).",
+          "create policy perf_orders_select_own on public.perf_orders",
+          "  for select using (tenant_id = public.current_tenant_id() and created_by = auth.uid());",
+          ""
+        ]
+      }
     },
     {
       "id": "SB-RLS-INITPLAN-internal_notes-internal_notes_admin_read",
@@ -75184,7 +75393,18 @@
       "ease": 4,
       "safety": 4,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "sourceSnippet": {
+        "startLine": 48,
+        "highlight": 50,
+        "lines": [
+          "",
+          "alter table public.internal_notes enable row level security;",
+          "create policy internal_notes_admin_read on public.internal_notes",
+          "  for select",
+          "  using ((auth.jwt() -> 'user_metadata' ->> 'is_admin')::boolean is true);"
+        ]
+      }
     },
     {
       "id": "SB-RLS-INITPLAN-objects-user_files_select_authenticated",
@@ -75202,7 +75422,18 @@
       "ease": 4,
       "safety": 4,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "sourceSnippet": {
+        "startLine": 9,
+        "highlight": 11,
+        "lines": [
+          "-- \"is the caller logged in\", not on which caller. Every signed-in user reaches every tenant's",
+          "-- file in the \"user-files\" bucket (config.toml), not just their own folder.",
+          "create policy user_files_select_authenticated on storage.objects",
+          "  for select",
+          "  using (bucket_id = 'user-files' and auth.role() = 'authenticated');"
+        ]
+      }
     },
     {
       "id": "SB-RLS-INITPLAN-objects-user_files_select_own",
@@ -75220,7 +75451,18 @@
       "ease": 4,
       "safety": 4,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "sourceSnippet": {
+        "startLine": 16,
+        "highlight": 18,
+        "lines": [
+          "-- caller's own folder via storage.foldername(name)[1] = auth.uid() (the standard Supabase",
+          "-- \"one folder per user\" ownership pattern). Contrast P-STORAGE-AUTH-NOT-OWNER above.",
+          "create policy user_files_select_own on storage.objects",
+          "  for select",
+          "  using (bucket_id = 'user-files' and (storage.foldername(name))[1] = auth.uid()::text);"
+        ]
+      }
     },
     {
       "id": "SB-RLS-INITPLAN-objects-user_files_insert_own",
@@ -75238,7 +75480,18 @@
       "ease": 4,
       "safety": 4,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "sourceSnippet": {
+        "startLine": 31,
+        "highlight": 33,
+        "lines": [
+          "-- Uploads are confined to the caller's own folder and to the bucket's allowed_mime_types",
+          "-- (config.toml), mirrored here in the check expression. Contrast P-STORAGE-UPLOAD-CHECK-TRUE.",
+          "create policy user_files_insert_own on storage.objects",
+          "  for insert",
+          "  with check ("
+        ]
+      }
     },
     {
       "id": "SB-RLS-INITPLAN-billing_subscriptions-billing_subscriptions_read_own",
@@ -75256,7 +75509,18 @@
       "ease": 4,
       "safety": 4,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "sourceSnippet": {
+        "startLine": 40,
+        "highlight": 42,
+        "lines": [
+          ");",
+          "alter table public.billing_subscriptions enable row level security;",
+          "create policy billing_subscriptions_read_own on public.billing_subscriptions",
+          "  for select using (auth.uid() = user_id);",
+          ""
+        ]
+      }
     },
     {
       "id": "SB-RLS-INITPLAN-billing_profiles-billing_profiles_read_own",
@@ -75274,7 +75538,18 @@
       "ease": 4,
       "safety": 4,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "sourceSnippet": {
+        "startLine": 50,
+        "highlight": 52,
+        "lines": [
+          ");",
+          "alter table public.billing_profiles enable row level security;",
+          "create policy billing_profiles_read_own on public.billing_profiles",
+          "  for select using (auth.uid() = id);",
+          "create policy billing_profiles_update_own on public.billing_profiles"
+        ]
+      }
     },
     {
       "id": "SB-RLS-INITPLAN-billing_profiles-billing_profiles_update_own",
@@ -75292,7 +75567,18 @@
       "ease": 4,
       "safety": 4,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "sourceSnippet": {
+        "startLine": 52,
+        "highlight": 54,
+        "lines": [
+          "create policy billing_profiles_read_own on public.billing_profiles",
+          "  for select using (auth.uid() = id);",
+          "create policy billing_profiles_update_own on public.billing_profiles",
+          "  for update using (auth.uid() = id);",
+          ""
+        ]
+      }
     },
     {
       "id": "SB-RLS-INITPLAN-nocode_invoices-nocode_invoices_own",
@@ -75310,7 +75596,18 @@
       "ease": 4,
       "safety": 4,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "sourceSnippet": {
+        "startLine": 88,
+        "highlight": 90,
+        "lines": [
+          "-- per row instead of hoisting it to an initplan. checkMigrationRlsInitplanStatic → review. The",
+          "-- scoping is what makes this a clean single-check probe rather than two findings on one policy.",
+          "create policy nocode_invoices_own on public.nocode_invoices",
+          "  for update to authenticated",
+          "  using (tenant_id = ((select auth.jwt()) ->> 'tenant_id')::uuid and owner_id = auth.uid());"
+        ]
+      }
     },
     {
       "id": "SB-STORAGE-PUBLIC-BUCKET-kyc-documents",
@@ -75439,7 +75736,18 @@
       ],
       "owasp": [
         "A01:2021 - Broken Access Control"
-      ]
+      ],
+      "sourceSnippet": {
+        "startLine": 21,
+        "highlight": 23,
+        "lines": [
+          "-- unauthenticated caller. Distinct from the public flag above: the bucket is not public, the",
+          "-- policy is.",
+          "create policy exports_read_anon on storage.objects",
+          "  for select",
+          "  to anon"
+        ]
+      }
     },
     {
       "id": "SB-STORAGE-ANON-READ-nocode_attachments_anon_read",
@@ -75463,7 +75771,18 @@
       ],
       "owasp": [
         "A01:2021 - Broken Access Control"
-      ]
+      ],
+      "sourceSnippet": {
+        "startLine": 173,
+        "highlight": 175,
+        "lines": [
+          "-- checkMigrationStorageBuckets → review. Without this pair the check's bucket-insert half (already",
+          "-- broadened by #565) made the whole check look guarded while half of it was dark.",
+          "create policy nocode_attachments_anon_read on storage.objects",
+          "  for select to anon using (bucket_id = 'nocode-attachments');",
+          ""
+        ]
+      }
     },
     {
       "id": "M1-SQL-SCOPE-00",
@@ -145750,7 +146069,7 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "54473e3fa21ca72b81a8b1bd4cad26e524f66a5b9b2597a606639701a1358f11",
+    "rawSha256": "62b8a5c2f7178838aef132f1eef99a1b45915446361ff54ad7ee577ec197bdc0",
     "targetTree": "56da34183f4a6aeb32a3008b254e4eecd04fd6e2",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"

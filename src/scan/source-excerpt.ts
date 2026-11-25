@@ -73,7 +73,10 @@ type Located =
 
 const SCOPE_LABEL = /^\[([a-z-]+)\] /;
 const HISTORY_SUFFIX = / \(commit [^)]*\)$/;
-const LINE_SUFFIX = /^(.+?):(\d+|\?)(?:-(\d+))?$/;
+// GitLab #2153: the migration-SQL producers name the object after the line (`rls.sql:6 (public.profiles.select_self)`,
+// `schema.sql:97 (public.set_role(target_user_id, new_role))`), so a trailing qualifier with one level of parentheses
+// inside it is read past.
+const LINE_SUFFIX = /^(.+?):(\d+|\?)(?:-(\d+))?(?: \((?:[^()]|\([^()]*\))*\))?$/;
 const BARE_PATH = /^[^\s()]+$/;
 const SECRET_EXPOSURE = "Secret exposure";
 
