@@ -637,3 +637,43 @@ describe("the Low reason has a fixed length and quotes no target-chosen names (G
     }
   });
 });
+
+// GitLab !339 fix round 5, 339-R5-1: an option the parser does not know may take the next word as its value,
+// so after one the operand is read only as written with a source extension (no added extension, no
+// `<dir>/index`), and bun's --filter runs a workspace's package script, never a file. The workspace case is the
+// reviewer's B2 (scratchpad mr339-r5-defect/probe-r5b.mts).
+describe("a folder after an unrecognised option is not a script, and bun --filter names none (GitLab !339 339-R5-1)", () => {
+  const FIXTURE = "server/fixtures/users.ts";
+  const app = (start: string, extra: Record<string, string>, importer: string): Tree => ({
+    files: { "package.json": JSON.stringify({ name: "app", scripts: { start }, dependencies: { express: "4.19.2" } }), [FIXTURE]: CRED, ...extra },
+    imports: { [importer]: [FIXTURE] },
+  });
+  it("B2: bun --filter ./packages/api start in a workspace keeps Low, and so does bun --filter=api with a file-shaped word", () => {
+    const workspace = (start: string): Tree => ({
+      files: {
+        "package.json": JSON.stringify({ name: "root", workspaces: ["packages/*"], scripts: { start }, dependencies: { express: "4.19.2" } }),
+        "packages/api/package.json": JSON.stringify({ name: "api", scripts: { start: "vite" } }),
+        "packages/api/index.ts": "",
+        "server/index.ts": "",
+        [FIXTURE]: CRED,
+      },
+      imports: { "packages/api/index.ts": [FIXTURE], "server/index.ts": [FIXTURE] },
+    });
+    for (const start of ["bun --filter ./packages/api start", "bun run --filter ./packages/api start", "bun --filter=api server/index.ts", "bun -F api server/index.ts"]) {
+      expect(answer(workspace(start), FIXTURE), start).toBe("LOW");
+    }
+  });
+  it("keeps Low for a folder after an unrecognised option, in each runtime family", () => {
+    const withServer = { "server/index.ts": "", "dist/app.js": "" };
+    for (const start of ["node --diagnostic-dir ./server dist/app.js", "node --env-file-if-exists ./server dist/app.js", "tsx --inspect-wait ./server", "ts-node --scope-dir ./server dist/app.js", "bun --smol ./server", "deno run --unstable-x ./server", "pm2 start --log ./server dist/app.js", "pm2-runtime --raw ./server"]) {
+      expect(answer(app(start, withServer, "server/index.ts"), FIXTURE), start).toBe("LOW");
+      expect(frameworkNotEstablished(FIXTURE, false, routeTreeFramework(source(app(start, withServer, "server/index.ts")))), start).toContain("its start script is not a single command that runs a source file");
+    }
+  });
+  it("still raises for a folder the runtime runs directly, and for a source file after an unrecognised valueless option", () => {
+    for (const start of ["node ./server", "node -- ./server", "node './server'"]) {
+      expect(answer(app(start, { "server/index.ts": "" }, "server/index.ts"), FIXTURE), start).toBe("FULL");
+    }
+    expect(answer(app("node --enable-source-maps dist/index.js", { "src/index.ts": "" }, "src/index.ts"), FIXTURE)).toBe("FULL");
+  });
+});
