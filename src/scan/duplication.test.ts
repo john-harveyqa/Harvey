@@ -169,10 +169,15 @@ describe("literal paths as jscpd ignore entries", () => {
     }
   });
 
-  // GitLab !348 348-R3-1: a client's own .jscpd.json entry is a path, not an escaped literal. Main normalised it, so
-  // `./`, `..` and backslash spellings were honoured; anchoring the raw text let the excluded code into M4 unseen. An
-  // entry that leaves the scan directory resolves outside it, as on main, and excludes nothing scanned.
+  // GitLab !348 348-R3-1 and 348-R4-1: a client's own .jscpd.json entry is a path, not an escaped literal. Main rebased
+  // it, and jscpd turned it back into a path relative to the scan directory, so `./`, `..`, backslash and bare-directory
+  // spellings were honoured; anchoring it as an absolute path let the excluded code into M4 unseen. An entry that leaves
+  // the scan directory resolves outside it, as on main, and excludes nothing scanned.
   it.each([
+    ["legacy", ["src/a.ts", "src/b.ts"]],
+    ["legacy/", ["src/a.ts", "src/b.ts"]],
+    ["./legacy/", ["src/a.ts", "src/b.ts"]],
+    ["legacy\\", ["src/a.ts", "src/b.ts"]],
     ["./legacy/**", ["src/a.ts", "src/b.ts"]],
     ["src/../legacy/**", ["src/a.ts", "src/b.ts"]],
     ["legacy\\**", ["src/a.ts", "src/b.ts"]],
