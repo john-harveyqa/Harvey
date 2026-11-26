@@ -7,6 +7,7 @@ import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe } from "./fs-walk.js";
+import { lineValue } from "./line-rest.js";
 import { detectPackageManager, installExtraCommand, npmOnlyFlags, resolvePackageManagerEvidence, withRestoredManifestAsync, type PackageManager, type PackageManagerResolution } from "./package-manager.js";
 import { describePreparationStages, matchesSelectedPackageManager, observePackageManager, selectPackageManager, type DependencyPreparationStage, type InstallInvocation, type SelectedPackageManager } from "./corpus-package-manager.js";
 import { DEFAULT_TERMINATION_GRACE_MS, boundChildTermination, describeTermination } from "./bounded-child-termination.js";
@@ -254,8 +255,10 @@ function pnpmfileShape(root: string, read: (path: string) => string | undefined,
     }
   }
   for (const line of read(".npmrc")?.split(/\r?\n/) ?? []) {
-    const match = /^\s*(pnpmfile|global-pnpmfile|globalPnpmfile)(\[\])?\s*=\s*(.*?)\s*$/.exec(line);
-    if (match) settings.push([`.npmrc ${match[1]}${match[2] ?? ""}`, match[3]]);
+    // GitLab #2220: `=\s*(.*?)\s*$` retried every split of a blank run followed by anything (MEASURED: 1.0 s at 40,000
+    // blanks); lineValue reads the same value, an empty one included, linearly.
+    const setting = lineValue(line.trimEnd(), /^\s*(pnpmfile|global-pnpmfile|globalPnpmfile)(\[\])?\s*=/);
+    if (setting) settings.push([`.npmrc ${setting.head[1]}${setting.head[2] ?? ""}`, setting.value]);
   }
   for (const [source, value] of settings) {
     for (const item of Array.isArray(value) ? value : [value]) {

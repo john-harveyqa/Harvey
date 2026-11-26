@@ -20,6 +20,18 @@ export function lineRest(line: string, head: RegExp, afterBlank: boolean): { hea
 }
 
 /**
+ * The capture `^<head>\s*(.*)$` would take from `line`: the rest after its leading blanks, an empty value included, or
+ * undefined where that pattern does not match (no head, or a line terminator in the value). That pattern retried every
+ * split of a long blank run before a line terminator (GitLab #2220). For `^<head>\s*(.*?)\s*$`, pass `line.trimEnd()`.
+ */
+export function lineValue(line: string, head: RegExp): { head: RegExpExecArray; value: string } | undefined {
+  const match = head.exec(line);
+  if (!match || match.index !== 0) return undefined;
+  const value = line.slice(match[0].length).trimStart();
+  return LINE_TERMINATOR.test(value) ? undefined : { head: match, value };
+}
+
+/**
  * `line.replace(/<marker>.*$/, "")` without its quadratic retry from every marker on a line of markers
  * that ends in `\r` or U+2028: the first marker after the last line terminator starts what is removed.
  */

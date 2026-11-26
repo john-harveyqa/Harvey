@@ -8,8 +8,11 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import { diffCatalog } from "../brief-freshness.js";
+import { inspectCorpusDependencyInputs } from "../corpus-dependency-preparation.js";
 import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
 import { readGitCheckoutIdentity } from "../git-checkout-identity.js";
+import { readTargetIdentity } from "../lighthouse-provenance.js";
+import { parseEnvExample } from "../pentest/prisma-standup.js";
 import { buildSbom } from "../sbom.js";
 import { productSourceInventory, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
@@ -21,6 +24,7 @@ import { MechanicalScanContext } from "./mechanical-context.js";
 import { checkUnassessedAliases } from "./path-identity-coverage.js";
 import { parseDataflowText } from "./semgrep-evidence.js";
 import { clip } from "./source-excerpt.js";
+import { probeExposedSchemas } from "./supabase.js";
 
 const BLANKS = 400_000;
 const BOUND_MS = 5_000;
@@ -160,6 +164,143 @@ describe("line regexes over client text are linear (GitLab #2179)", () => {
     writeFileSync(join(root, "scripts", "a.sh"), `A=a${blanks}x\n`);
     const { ms } = timed(() => productSourceInventory(root));
     expect(ms).toBeLessThan(BOUND_MS);
+  });
+});
+
+// GitLab #2220: the rest of #2179's class, each through the caller a scan uses. MEASURED on 74c32620e at 40,000 blanks:
+// 1.0 to 2.3 s each and quadratic, so 400,000 is minutes; the reverse assignment chain took 13.4 s at 8,000 lines.
+describe("the remaining line regexes and the copy-step passes are linear (GitLab #2220)", () => {
+  const blanks = " ".repeat(BLANKS);
+  const separator = String.fromCharCode(0x2028);
+  const cleanups: string[] = [];
+  afterEach(() => {
+    while (cleanups.length) rmSync(cleanups.pop()!, { recursive: true, force: true });
+  });
+  const scratch = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-2220-"));
+    cleanups.push(dir);
+    return dir;
+  };
+  const restReply = (hint: unknown) => (async () => new Response(JSON.stringify({ hint }), { status: 404, headers: { "content-type": "application/json" } })) as typeof fetch;
+
+  it("probeExposedSchemas reads a PostgREST hint with a long blank run before a line terminator", async () => {
+    const started = performance.now();
+    const refused = await probeExposedSchemas("http://rest", restReply(`Only the following schemas are exposed:${blanks}${separator}`));
+    expect(performance.now() - started).toBeLessThan(BOUND_MS);
+    expect(refused).toMatchObject({ unavailable: expect.stringContaining("without a PGRST106 schema hint") });
+  });
+
+  // The pattern the reader replaced is the oracle: on short inputs, every shape it treats specially gives the same list.
+  it("reads the schema hint exactly as the pattern it replaced did", async () => {
+    const replaced = /Only the following schemas are exposed:\s*(.+)$/;
+    const phrase = "Only the following schemas are exposed:";
+    const hints = [
+      `${phrase} public, graphql_public`, `${phrase}public`, `${phrase}   `, `${phrase}`, `${phrase} a${separator}b`, `${phrase}\n public`,
+      `${phrase} a\r${phrase} b, c`, `prefix ${phrase} x ${phrase} y`, `${phrase} \n`, `${phrase}  x  `, "no hint here", `${phrase} a\n${phrase}`,
+    ];
+    for (const hint of hints) {
+      const expected = replaced.exec(hint)?.[1];
+      const result = await probeExposedSchemas("http://rest", restReply(hint));
+      expect(result, JSON.stringify(hint)).toEqual(expected ? { schemas: expected.split(",").map((s) => s.trim()).filter(Boolean) } : { unavailable: expect.any(String) });
+    }
+  });
+
+  it("productSourceInventory reads a cd-pwd value and a store-dir with long blank runs", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    mkdirSync(join(root, "scripts"));
+    writeFileSync(join(root, "scripts", "a.sh"), `A=$(cd a${blanks}x\n`);
+    writeFileSync(join(root, ".npmrc"), `store-dir=${blanks}x${separator}y\n`);
+    const { ms } = timed(() => productSourceInventory(root));
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
+  it("readTargetIdentity reads an origin url, and readGitCheckoutIdentity a gitdir pointer, with a long blank run", () => {
+    const repo = scratch();
+    mkdirSync(join(repo, ".git"));
+    writeFileSync(join(repo, ".git", "HEAD"), `${"a".repeat(40)}\n`);
+    writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl =${blanks}x\ry\n`);
+    const identity = timed(() => readTargetIdentity(repo));
+    expect(identity.ms).toBeLessThan(BOUND_MS);
+    const pointer = scratch();
+    writeFileSync(join(pointer, ".git"), `gitdir:${blanks}x${separator}y\n`);
+    const refused = timed(() => (() => { try { readGitCheckoutIdentity(pointer); return "read"; } catch (error) { return (error as Error).message; } })());
+    expect(refused.ms).toBeLessThan(BOUND_MS);
+    expect(refused.value).toContain("is not a Git directory pointer");
+  });
+
+  it("the .env.example readers take a long blank run linearly and read a CRLF file", () => {
+    const { value, ms } = timed(() => parseEnvExample(`KEY=${blanks}x${separator}y\nOTHER=1\n`));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value).toEqual({ OTHER: "1" });
+    // MEASURED on 74c32620e: {} — the "\r" each CRLF line kept made `$` refuse it.
+    expect(parseEnvExample("NEXTAUTH_SECRET=placeholder\r\nAPP_URL=http://localhost:3000\r\n")).toEqual({ NEXTAUTH_SECRET: "placeholder", APP_URL: "http://localhost:3000" });
+  });
+
+  it("the corpus pnpmfile reader takes a long blank run linearly", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    writeFileSync(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    writeFileSync(join(root, ".npmrc"), `pnpmfile=a${blanks}x\n`);
+    const { ms } = timed(() => inspectCorpusDependencyInputs(root, "pnpm", "9.0.0"));
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
+  // The install overlay of src/source-inventory.test.ts, its overlay directory reached through 8,000 assignments
+  // written in reverse order, so the old loop needed 8,000 passes over every line.
+  it("staticCopySteps resolves a long reverse-order assignment chain and still finds the overlay", () => {
+    const count = 8_000;
+    const chain = Array.from({ length: count }, (_, i) => i === count - 1 ? `V${i}="$SCRIPT_DIR/overlay"` : `V${i}="$V${i + 1}"`);
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    for (const path of ["optional/overlay/live", "live"]) mkdirSync(join(root, path), { recursive: true });
+    for (const name of ["one", "two"]) {
+      writeFileSync(join(root, "optional", "overlay", "live", `${name}.ts`), `export const optional_${name} = true;\n`);
+      writeFileSync(join(root, "live", `${name}.ts`), `export const live_${name} = true;\n`);
+    }
+    writeFileSync(join(root, "optional", "install.sh"), [
+      'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+      'ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"',
+      'OVERLAY_DIR="$V0"',
+      ...chain,
+      'BACKUP_DIR="$ROOT_DIR/.optional-backup"',
+      'cp "$ROOT_DIR/live/one.ts" "$BACKUP_DIR/live/one.ts"',
+      'cp "$ROOT_DIR/live/two.ts" "$BACKUP_DIR/live/two.ts"',
+      'cp "$OVERLAY_DIR/live/one.ts" "$ROOT_DIR/live/one.ts"',
+      'cp "$OVERLAY_DIR/live/two.ts" "$ROOT_DIR/live/two.ts"',
+      "",
+    ].join("\n"));
+    const { value, ms } = timed(() => productSourceInventory(root));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.excludedDirectoryFor("optional/overlay/live/one.ts")?.path).toBe("optional/overlay");
+  });
+
+  // The passes' order decides which of two assignments to one name wins. Here `Z` is set in pass 2, and the line after
+  // it reads `Z` in that same pass, ahead of a later line that would set OVERLAY_DIR to a directory that is not there.
+  it("staticCopySteps keeps the passes' order: a variable set in a pass serves later lines in that pass", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    for (const path of ["optional/overlay/live", "live"]) mkdirSync(join(root, path), { recursive: true });
+    for (const name of ["one", "two"]) {
+      writeFileSync(join(root, "optional", "overlay", "live", `${name}.ts`), `export const optional_${name} = true;\n`);
+      writeFileSync(join(root, "live", `${name}.ts`), `export const live_${name} = true;\n`);
+    }
+    writeFileSync(join(root, "optional", "install.sh"), [
+      'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+      'ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"',
+      'Z="$W"',
+      'OVERLAY_DIR="$Z/overlay"',
+      'W="$SCRIPT_DIR"',
+      'OVERLAY_DIR="$LATER"',
+      'LATER="$ROOT_DIR/no-such-overlay"',
+      'BACKUP_DIR="$ROOT_DIR/.optional-backup"',
+      'cp "$ROOT_DIR/live/one.ts" "$BACKUP_DIR/live/one.ts"',
+      'cp "$ROOT_DIR/live/two.ts" "$BACKUP_DIR/live/two.ts"',
+      'cp "$OVERLAY_DIR/live/one.ts" "$ROOT_DIR/live/one.ts"',
+      'cp "$OVERLAY_DIR/live/two.ts" "$ROOT_DIR/live/two.ts"',
+      "",
+    ].join("\n"));
+    expect(productSourceInventory(root).excludedDirectoryFor("optional/overlay/live/one.ts")?.path).toBe("optional/overlay");
   });
 });
 

@@ -579,9 +579,11 @@ function npmrcStoreDir(path: string, read: (path: string) => string): string | u
     for (const raw of read(path).split(/\r?\n/)) {
       const line = raw.trim();
       if (!line || line.startsWith("#") || line.startsWith(";")) continue;
-      const match = /^(?:store-dir|storeDir)\s*=\s*(.+)$/.exec(line);
-      if (!match) continue;
-      const value = match[1]!.trim().replace(/^['"]|['"]$/g, "");
+      // GitLab #2220: `\s*=\s*(.+)$` retried every split of a blank run before a line terminator (MEASURED: 2.3 s at
+      // 40,000 blanks); lineRest reads the same value linearly.
+      const stored = lineRest(line, /^(?:store-dir|storeDir)\s*=/, true);
+      if (!stored) continue;
+      const value = stored.value.replace(/^['"]|['"]$/g, "");
       return /\$\{|%[^%]+%/.test(value) ? undefined : value;
     }
   } catch { /* unreadable configuration remains unresolved */ }
@@ -602,16 +604,74 @@ interface StaticCopyStep {
   order: number;
 }
 
+// A value longer than any path a filesystem accepts (PATH_MAX is 4,096 bytes on Linux) names nothing, so it stays
+// unresolved. The bound also stops a client script that grows a variable by a segment per line, or repeats one
+// reference across a line, from building values quadratic in its length (GitLab #2220: MEASURED, a 20,000-line chain of
+// `V<i>=$V<i+1>/d` ran the inventory out of memory).
+const SHELL_PATH_MAX = 4096;
+
 function staticShellPath(token: string, variables: ReadonlyMap<string, string>): string | undefined {
   let value = token.trim();
   if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
     value = value.slice(1, -1);
   }
+  let substituted = 0;
   value = value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_match, braced: string | undefined, plain: string | undefined) => {
-    return variables.get(braced ?? plain ?? "") ?? "\0";
+    const resolved = variables.get(braced ?? plain ?? "") ?? "\0";
+    substituted += resolved.length;
+    return substituted > SHELL_PATH_MAX ? "\0" : resolved;
   });
-  if (value.includes("\0") || /[$`*?{}[\]]/.test(value)) return undefined;
+  if (value.includes("\0") || value.length > SHELL_PATH_MAX || /[$`*?{}[\]]/.test(value)) return undefined;
   return resolve(value);
+}
+
+// The directory operand of `$(cd <dir> && pwd)`, the capture `^\$\(cd\s+["']?(.+?)["']?\s+&&\s+pwd\)$` takes, read with
+// string operations (GitLab #2220): that pattern retried every split of a long blank run in a client script's value,
+// quadratic in its length (MEASURED: 1.3 s at 40,000 blanks).
+function physicalDirOperand(expression: string): string | undefined {
+  const PWD = "pwd)";
+  if (!expression.startsWith("$(cd") || !expression.endsWith(PWD)) return undefined;
+  const and = expression.lastIndexOf("&&", expression.length - PWD.length - 3);
+  if (and === -1 || !/^\s+$/.test(expression.slice(and + 2, -PWD.length))) return undefined;
+  const head = expression.slice("$(cd".length, and);
+  if (!/^\s/.test(head) || !/\s$/.test(head)) return undefined;
+  let operand = head.trim();
+  if (operand.length > 1 && `"'`.includes(operand[0]!)) operand = operand.slice(1);
+  if (operand.length > 1 && `"'`.includes(operand.at(-1)!)) operand = operand.slice(0, -1);
+  return operand !== "" && !/[\n\r\u2028\u2029]/.test(operand) ? operand : undefined;
+}
+
+/** A binary min-heap of numbers, for the (pass, line) order staticCopySteps reads assignments in. */
+function numberHeap(initial: readonly number[]): { push(value: number): void; pop(): number | undefined } {
+  const items: number[] = [];
+  const push = (value: number): void => {
+    let at = items.push(value) - 1;
+    while (at > 0 && items[(at - 1) >> 1]! > value) {
+      items[at] = items[(at - 1) >> 1]!;
+      at = (at - 1) >> 1;
+    }
+    items[at] = value;
+  };
+  for (const value of initial) push(value);
+  return {
+    push,
+    pop: () => {
+      const top = items[0];
+      const last = items.pop();
+      if (items.length === 0 || last === undefined) return top;
+      let at = 0;
+      for (;;) {
+        const child = 2 * at + 1;
+        if (child >= items.length) break;
+        const least = child + 1 < items.length && items[child + 1]! < items[child]! ? child + 1 : child;
+        if (items[least]! >= last) break;
+        items[at] = items[least]!;
+        at = least;
+      }
+      items[at] = last;
+      return top;
+    },
+  };
 }
 
 // Read only the narrow shell shape needed to prove that a committed tree is an install-time
@@ -630,28 +690,44 @@ function staticCopySteps(scriptPath: string, read: (path: string) => string): St
   const lines = text.split(/\r?\n/);
   const variables = new Map<string, string>();
   const scriptDir = dirname(scriptPath);
-  for (let pass = 0; pass < lines.length; pass += 1) {
-    let changed = false;
-    for (const line of lines) {
-      const assignment = lineRest(line, /^\s*([A-Za-z_][A-Za-z0-9_]*)=/, false);
-      if (!assignment || variables.has(assignment.head[1]!)) continue;
-      const name = assignment.head[1];
-      const rawValue = assignment.value;
-      if (/dirname\s+["']?\$\{?BASH_SOURCE\[0\]\}?/.test(rawValue!)) {
-        variables.set(name!, scriptDir);
-        changed = true;
-        continue;
-      }
-      let expression = rawValue!.trim();
-      if (expression.startsWith('"') && expression.endsWith('"')) expression = expression.slice(1, -1);
-      const physicalDir = /^\$\(cd\s+["']?(.+?)["']?\s+&&\s+pwd\)$/.exec(expression);
-      const resolved = staticShellPath(physicalDir?.[1] ?? expression, variables);
-      if (resolved) {
-        variables.set(name!, resolved);
-        changed = true;
-      }
+  const assignments = lines.flatMap((line) => {
+    const assignment = lineRest(line, /^\s*([A-Za-z_][A-Za-z0-9_]*)=/, false);
+    if (!assignment) return [];
+    let expression = assignment.value.trim();
+    if (expression.startsWith('"') && expression.endsWith('"')) expression = expression.slice(1, -1);
+    const operand = physicalDirOperand(expression) ?? expression;
+    return [{
+      name: assignment.head[1]!,
+      bashSource: /dirname\s+["']?\$\{?BASH_SOURCE\[0\]\}?/.test(assignment.value),
+      operand,
+      references: [...new Set([...operand.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g)].map((match) => match[1] ?? match[2]!))],
+    }];
+  });
+  // GitLab #2220: the passes this replaces read every line again until one resolved nothing, so N assignments chained in
+  // reverse order took N passes over N lines (MEASURED: 4.5 s at N = 4,000). The result is unchanged: assignments are
+  // still read in (pass, line) order, where a variable set at a line serves every later line in the same pass and the
+  // earlier ones in the next, but only an assignment whose variables were set since it was last read is read again.
+  const dependents = new Map<string, number[]>();
+  for (const [index, { references }] of assignments.entries()) {
+    for (const reference of references) {
+      const list = dependents.get(reference);
+      if (list) list.push(index);
+      else dependents.set(reference, [index]);
     }
-    if (!changed) break;
+  }
+  const count = assignments.length;
+  const queue = numberHeap(assignments.map((_, index) => index));
+  for (let key = queue.pop(); key !== undefined; key = queue.pop()) {
+    const pass = Math.floor(key / count);
+    const index = key % count;
+    const { name, bashSource, operand } = assignments[index]!;
+    if (variables.has(name)) continue;
+    const resolved = bashSource ? scriptDir : staticShellPath(operand, variables);
+    if (!resolved) continue;
+    variables.set(name, resolved);
+    for (const dependent of dependents.get(name) ?? []) {
+      if (!variables.has(assignments[dependent]!.name)) queue.push((dependent > index ? pass : pass + 1) * count + dependent);
+    }
   }
 
   const steps: StaticCopyStep[] = [];

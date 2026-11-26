@@ -407,7 +407,28 @@ export function parseExposedSchemas(config: PostgrestConfig): string[] {
 // token hosted mode needs for the same question. (#1428's validate-connected.ts scores this same
 // probe against the live corpus; this is the product scan path it exists to score.)
 const REST_PROBE_SCHEMA = "harvey_probe_no_such_schema";
-const PGRST_SCHEMA_HINT = /Only the following schemas are exposed:\s*(.+)$/;
+const PGRST_SCHEMA_PHRASE = "Only the following schemas are exposed:";
+
+// GitLab #2220: the capture `/Only the following schemas are exposed:\s*(.+)$/` takes, read without that pattern. Over
+// the target's hint text it retried every split of a long blank run followed by a line terminator (MEASURED: 1.3 s at
+// 40,000 blanks, quadratic). The pattern matches at the first phrase whose value, once its leading blanks are
+// dropped, holds no line terminator to the end of the text; this finds the same phrase in one pass.
+function exposedSchemaHint(hint: string): string | undefined {
+  let lastTerminator = -1;
+  for (let index = hint.length - 1; index >= 0 && lastTerminator === -1; index--) if (/[\n\r\u2028\u2029]/.test(hint[index]!)) lastTerminator = index;
+  for (let at = hint.indexOf(PGRST_SCHEMA_PHRASE); at !== -1; at = hint.indexOf(PGRST_SCHEMA_PHRASE, at + PGRST_SCHEMA_PHRASE.length)) {
+    let start = at + PGRST_SCHEMA_PHRASE.length;
+    while (start < hint.length && /\s/.test(hint[start]!)) start++;
+    if (start < hint.length) {
+      if (start > lastTerminator) return hint.slice(start);
+      continue;
+    }
+    // Blanks to the end: the pattern backs off one blank for `.+`, which it can take only if it ends the text unbroken.
+    const last = hint.length - 1;
+    return last >= at + PGRST_SCHEMA_PHRASE.length && last > lastTerminator ? hint[last] : undefined;
+  }
+  return undefined;
+}
 
 // GitLab #1780 — the response body and its headers are the target's content and can carry anything,
 // and the unavailable reason is printed into SB-SCOPE-00's client-facing evidence. So a reason
@@ -443,9 +464,9 @@ export async function probeExposedSchemas(restUrl: string, fetchImpl: typeof fet
   }
   // Valid JSON of another shape (`null`, a list, a non-string hint) is a response without the hint.
   const hintText = parsed !== null && typeof parsed === "object" && typeof (parsed as { hint?: unknown }).hint === "string" ? (parsed as { hint: string }).hint : "";
-  const hint = PGRST_SCHEMA_HINT.exec(hintText);
-  if (!hint?.[1]) return { unavailable: `${restUrl} answered without a PGRST106 schema hint (${facts})` };
-  return { schemas: hint[1].split(",").map((s) => s.trim()).filter(Boolean) };
+  const hint = exposedSchemaHint(hintText);
+  if (!hint) return { unavailable: `${restUrl} answered without a PGRST106 schema hint (${facts})` };
+  return { schemas: hint.split(",").map((s) => s.trim()).filter(Boolean) };
 }
 
 // The authoritative pg_graphql signal: it's in `pg_extension` (installed extensions only) WITH a

@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { isDirectorySafe } from "./fs-walk.js";
+import { lineRest } from "./line-rest.js";
 import { parseUrl, whatwgNormalForm } from "./secret-redact.js";
 
 export interface SavedLhr {
@@ -213,8 +214,10 @@ function readOriginUrl(gitDir: string): string | undefined {
   for (const line of config.split("\n")) {
     if (/^\s*\[/.test(line)) inOrigin = /^\s*\[remote "origin"\]/.test(line);
     else if (inOrigin) {
-      const m = /^\s*url\s*=\s*(.+)$/.exec(line);
-      if (m) return redactGitRemote(m[1]!);
+      // GitLab #2220: `^\s*url\s*=\s*(.+)$` retried every split of a blank run before a carriage return (MEASURED:
+      // 1.1 s at 40,000 blanks); lineRest reads the value linearly, as its twin in git-checkout-identity.ts does.
+      const url = lineRest(line, /^\s*url\s*=/, true)?.value;
+      if (url) return redactGitRemote(url);
     }
   }
   return undefined;
