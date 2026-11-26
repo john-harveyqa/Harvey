@@ -651,6 +651,18 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     ]);
   });
 
+  // The held compiler host opened a file above the target with TypeScript's own blocking read, so a tsconfig whose
+  // `extends` names a FIFO there hung the inventory (on the reverted code this test hangs rather than fails).
+  it("does not block on a FIFO a tsconfig extends from above the target", () => {
+    const container = scratch();
+    execFileSync("mkfifo", [join(container, "base.json")]);
+    const root = join(container, "app");
+    mkdirSync(root);
+    writeFileSync(join(root, "package.json"), "{\"name\":\"f\"}\n");
+    writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ extends: "../base.json", files: [] }));
+    expect(gapLines(productSourceInventory(root))).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/base.json'.`]);
+  });
+
   // MEASURED on 74c32620e: a mode-000 .npmrc threw EACCES, with the operator's absolute path, out of the whole inventory.
   it.skipIf(process.getuid?.() === 0)("names a mode-000 .npmrc as a gap instead of ending the inventory", () => {
     const root = scratch();

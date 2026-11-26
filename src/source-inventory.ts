@@ -7,7 +7,7 @@ import { basename, dirname, extname, isAbsolute, join, normalize, relative, reso
 import { createRequire } from "node:module";
 import type * as TS from "typescript";
 import { errorCause, foreignText, renderClientText, reportFrame, type ClientText, type ReportFrame } from "./client-path-text.js";
-import { isPermissionError, readBytesInside, readEntriesSafe, readFileInside, readRegularFileText, RefusedTargetFileError } from "./fs-walk.js";
+import { isPermissionError, readBytesInside, readEntriesSafe, readFileInside, readRegularFileBytes, readRegularFileText, RefusedTargetFileError } from "./fs-walk.js";
 import { isStackOverflow, jsonNestingReason } from "./json-nesting.js";
 import { lineRest } from "./line-rest.js";
 import { discoverWorkspaceInventory } from "./workspaces.js";
@@ -224,9 +224,10 @@ function heldCompilerReads(reads: TargetReads): Pick<TS.System, "readFile" | "fi
   const sys = typescript().sys;
   return {
     readFile: (path) => {
-      if (!reads.inside(path)) return sys.readFile(path);
       try {
-        return compilerText(reads.insideBytes(path));
+        // Above the boundary (an `extends` the client names, the compiler's own lib files) a file is still opened
+        // without blocking: TypeScript's own read hung the inventory on a FIFO there.
+        return compilerText(reads.inside(path) ? reads.insideBytes(path) : readRegularFileBytes(path));
       } catch {
         return undefined;
       }
@@ -1340,8 +1341,8 @@ function inventoryForTarget(scope: string, plans: TypeScriptOutputPlans): Produc
   if (existsSync(join(absoluteScope, ".git"))) return buildProductSourceInventory(absoluteScope, [], plans);
   let candidate = dirname(absoluteScope);
   for (;;) {
-    // The ancestor package.json probes (GitLab #2219): each sits above the scope, so the scope cannot hold it, and it is
-    // held to its own directory instead. One that is a link out of that directory, or not a regular file, declares no
+    // The ancestor package.json probes (GitLab #2219): each sits above the scope, outside what the scope bounds, so each
+    // is held to its own directory instead. One that is a link out of that directory, or not a regular file, declares no
     // workspace; the workspace root it would have named is then not found, and the scope is inventoried alone.
     const hasWorkspaceDeclaration = existsSync(join(candidate, "pnpm-workspace.yaml"))
       || existsSync(join(candidate, "pnpm-workspace.yml"))

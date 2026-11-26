@@ -268,7 +268,7 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
       rmSync(probe, { recursive: true, force: true });
     }
   })();
-  it.skipIf(!realVitals || readsModeZero)("completes over a mode-000 tracked file and directory, with and without Git, and names each in M3-UNREAD-00", () => {
+  it.skipIf(!realVitals || readsModeZero)("completes over a mode-000 tracked file, tsconfig.json and directory, with and without Git, and names each in M3-UNREAD-00", () => {
     const branchy = (name: string) => `export function ${name}(a: number, b: number) {\n  if (a > 1) {\n    for (let i = 0; i < b; i++) {\n      if (i % 2) { a += i; } else { a -= 1; }\n    }\n    return a * 2;\n  }\n  return a;\n}\n`;
     for (const withGit of [true, false]) {
       const target = mkdtempSync(join(tmpdir(), "harvey-hotspot-unreadable-"));
@@ -279,6 +279,7 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
       for (const name of ["one", "two", "three"]) writeFileSync(join(target, "src", `${name}.ts`), branchy(name));
       writeFileSync(join(target, "src", "secret.ts"), branchy("secret"));
       writeFileSync(join(target, "locked", "hidden.ts"), branchy("hidden"));
+      writeFileSync(join(target, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "dist" } }));
       if (withGit) {
         const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: target, stdio: "ignore" });
         git("init", "-q");
@@ -289,6 +290,7 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
         git("commit", "-qm", "two");
       }
       chmodSync(join(target, "src", "secret.ts"), 0);
+      chmodSync(join(target, "tsconfig.json"), 0);
       chmodSync(join(target, "locked"), 0);
       try {
         const outPath = join(cache, "M3.json");
@@ -299,10 +301,12 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
         expect(rows, `git=${withGit}`).toHaveLength(1);
         expect(rows[0]!.evidence).toContain("locked/ (a directory the audit was not permitted to list or search");
         expect(rows[0]!.evidence).toContain("src/secret.ts");
+        expect(rows[0]!.evidence).toContain("tsconfig.json (its compiler options");
         // Neither the unread file nor HEAD's copy of it is scored as if it were the current file.
         expect(artifact.hotspots.map((row) => row.file_path).sort()).toEqual(["src/one.ts", "src/three.ts", "src/two.ts"]);
       } finally {
         chmodSync(join(target, "src", "secret.ts"), 0o644);
+        chmodSync(join(target, "tsconfig.json"), 0o644);
         chmodSync(join(target, "locked"), 0o755);
       }
     }

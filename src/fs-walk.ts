@@ -146,7 +146,12 @@ export function readBytesInside(root: string, path: string): Buffer {
  * RefusedTargetFileError instead of hanging the read (GitLab #2174).
  */
 export function readRegularFileText(path: string): string {
-  return readOpenedRegularFile(path, 0).toString("utf8");
+  return readRegularFileBytes(path).toString("utf8");
+}
+
+/** readRegularFileText's bytes, for a caller that decodes them itself. */
+export function readRegularFileBytes(path: string): Buffer {
+  return readOpenedRegularFile(path, 0);
 }
 
 function readOpenedRegularFile(openPath: string, extraFlags: number): Buffer {
