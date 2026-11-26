@@ -452,6 +452,73 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     }
   });
 
+  // GitLab #2219: the source inventory read package.json, an `extends` base, a referenced project and stryker.config.json
+  // through a link out of the target and applied the exclusions they declare (MEASURED on 74c32620e: `coverage`, `dist`,
+  // `.pnpm`, `.pnpm-store`, `base-out`, `ref/ref-out` and `stryker-tmp` came from outside). A tsconfig.json linked out
+  // directly was already skipped by the inventory's own walk; it is held here so that stays true.
+  it("applies nothing a configuration linked out of the root declares, and the scan names each link in M1-ALIAS-00", () => {
+    const outside = scratch();
+    writeFileSync(join(outside, "package.json"), JSON.stringify({ name: "o", workspaces: ["packages/*"], packageManager: "pnpm@9.0.0", scripts: { test: "vitest --coverage" }, devDependencies: { vite: "5.0.0" } }));
+    writeFileSync(join(outside, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "direct-out" }, files: [] }));
+    writeFileSync(join(outside, "base.json"), JSON.stringify({ compilerOptions: { outDir: "base-out" } }));
+    mkdirSync(join(outside, "ref"));
+    writeFileSync(join(outside, "ref", "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "ref-out", composite: true }, files: [] }));
+    writeFileSync(join(outside, "stryker.config.json"), JSON.stringify({ tempDirName: "stryker-tmp" }));
+    const root = scratch();
+    symlinkSync(join(outside, "package.json"), join(root, "package.json"));
+    symlinkSync(join(outside, "stryker.config.json"), join(root, "stryker.config.json"));
+    symlinkSync(join(outside, "base.json"), join(root, "base.json"));
+    symlinkSync(join(outside, "ref"), join(root, "ref"));
+    mkdirSync(join(root, "app"));
+    writeFileSync(join(root, "app", "tsconfig.json"), JSON.stringify({ extends: "../base.json", files: [], references: [{ path: "../ref" }] }));
+    mkdirSync(join(root, "direct"));
+    symlinkSync(join(outside, "tsconfig.json"), join(root, "direct", "tsconfig.json"));
+    const inventory = productSourceInventory(root);
+    // Each link is excluded as a source alias, and nothing it declares is.
+    expect(inventory.excludedDirectories.map((entry) => entry.path).sort()).toEqual([".git", "base.json", "direct/tsconfig.json", "node_modules", "package.json", "ref", "stryker.config.json"]);
+    expect(gapLines(inventory)).toEqual([
+      `app/tsconfig.json: ${INCOMPLETE}: Cannot read file 'base.json'.; File 'ref' not found.`,
+      "base.json: Source alias base.json resolves outside the selected source tree; its external population is not assessed",
+      "direct/tsconfig.json: Source alias direct/tsconfig.json resolves outside the selected source tree; its external population is not assessed",
+      "package.json: Source alias package.json resolves outside the selected source tree; its external population is not assessed",
+      "ref: Source alias ref resolves outside the selected source tree; its external population is not assessed",
+      `ref/tsconfig.json: ${INCOMPLETE}: not read: it resolves outside the scanned target`,
+      "stryker.config.json: Source alias stryker.config.json resolves outside the selected source tree; its external population is not assessed",
+    ]);
+    const context = new MechanicalScanContext(root);
+    try {
+      const [row] = checkUnassessedAliases(context.unassessedAliases);
+      expect(row!.id).toBe("M1-ALIAS-00");
+      for (const path of ["base.json", "direct/tsconfig.json", "package.json", "ref", "stryker.config.json"]) {
+        expect(row!.evidence).toContain(`${path} (symbolic link resolves outside the scanned tree)`);
+      }
+    } finally {
+      context.dispose();
+    }
+  });
+
+  // Found under GitLab #2219: the inventory opened a shell script, an .npmrc and a Vite config with a blocking read, so
+  // a FIFO of any of them hung it (on the reverted code this test hangs rather than fails, as the lockfile test above).
+  it("does not block on a FIFO shell script, .npmrc or Vite config, and names the configurations it could not read", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{\"name\":\"f\"}\n");
+    mkdirSync(join(root, "scripts"));
+    for (const name of ["scripts/install.sh", ".npmrc", "vite.config.ts"]) execFileSync("mkfifo", [join(root, name)]);
+    expect(gapLines(productSourceInventory(root))).toEqual([
+      ".npmrc: pnpm configuration is not statically readable: not read: it is not a regular file (a FIFO, socket or device)",
+      "vite.config.ts: configuration output paths are unresolved: not read: it is not a regular file (a FIFO, socket or device)",
+    ]);
+  });
+
+  // MEASURED on 74c32620e: a mode-000 .npmrc threw EACCES, with the operator's absolute path, out of the whole inventory.
+  it.skipIf(process.getuid?.() === 0)("names a mode-000 .npmrc as a gap instead of ending the inventory", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{\"name\":\"n\"}\n");
+    writeFileSync(join(root, ".npmrc"), "store-dir=x\n");
+    chmodSync(join(root, ".npmrc"), 0);
+    expect(gapLines(productSourceInventory(root))).toEqual([".npmrc: pnpm configuration is not statically readable: EACCES: permission denied, open '.npmrc'"]);
+  });
+
   it("keeps a symlink that stays inside the root and a link-free target reports nothing", () => {
     const root = scratch();
     writeFileSync(join(root, "real.json"), "{}\n");

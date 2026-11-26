@@ -2,12 +2,12 @@
 // dependency stores and configured build output. Directory names such as `reports`, `dist`, and
 // `vendor` are not evidence by themselves: a product can legitimately author code below each.
 
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import type * as TS from "typescript";
 import { errorCause, foreignText, renderClientText, reportFrame, type ClientText, type ReportFrame } from "./client-path-text.js";
-import { isPermissionError, readEntriesSafe, readRegularFileText, RefusedTargetFileError } from "./fs-walk.js";
+import { isPermissionError, readBytesInside, readEntriesSafe, readFileInside, readRegularFileText, RefusedTargetFileError } from "./fs-walk.js";
 import { isStackOverflow, jsonNestingReason } from "./json-nesting.js";
 import { lineRest } from "./line-rest.js";
 import { discoverWorkspaceInventory } from "./workspaces.js";
@@ -139,11 +139,99 @@ function diagnosticCauses(diagnostics: readonly TS.Diagnostic[]): ClientText {
   return diagnostics.flatMap((diagnostic, index) => [...(index ? ["; "] : []), ...diagnosticCause(diagnostic)]);
 }
 
-function readJsonc(path: string): { value?: Record<string, unknown>; cause?: ClientText } {
+/**
+ * The inventory's reads of a target file (GitLab #2219). A file inside `boundary` (the target, or the workspace root
+ * that declares it a member) is opened by readBytesInside, so a link out of the boundary, a FIFO or a device is refused
+ * where it is opened. A path above the boundary is not the target's: it is a file the client's own configuration names
+ * (`extends: "../../tsconfig.base.json"`) or an ancestor package.json productSourceInventoryForTarget probes, and is
+ * read as a regular file with no root to hold it to; a gap reason names it as outside the target.
+ */
+interface TargetReads {
+  text(path: string): string;
+  /** Bytes of a file inside the boundary, for TypeScript's decoding. */
+  insideBytes(path: string): Buffer;
+  inside(path: string): boolean;
+  /** Inside the boundary by its spelling, outside it once its links are resolved. */
+  leaves(path: string): boolean;
+}
+
+function targetReads(boundary: string): TargetReads {
+  const root = resolve(boundary);
+  // The native form for both sides of `leaves`: on a case-insensitive volume it spells a path as the disk does, and a
+  // root given in another case must not make every file in it look outside.
+  let realRoot = root;
+  try {
+    realRoot = realpathSync.native(root);
+  } catch { /* an absent root: every read below reports it */ }
+  const inside = (path: string): boolean => {
+    const absolute = resolve(path);
+    return pathIsInside(root, absolute) || pathIsInside(realRoot, absolute);
+  };
+  // TypeScript asks whether a file exists many times per module it resolves, so each answer is kept for the build.
+  const leaving = new Map<string, boolean>();
+  return {
+    insideBytes: (path) => readBytesInside(boundary, path),
+    text: (path) => inside(path) ? readFileInside(boundary, path) : readRegularFileText(path),
+    inside,
+    leaves: (path) => {
+      if (!inside(path)) return false;
+      let answer = leaving.get(path);
+      if (answer === undefined) {
+        let real: string | undefined;
+        try {
+          real = realpathSync.native(path);
+        } catch { /* absent or unreadable: nothing to follow */ }
+        answer = real !== undefined && !pathIsInside(realRoot, real);
+        leaving.set(path, answer);
+      }
+      return answer;
+    },
+  };
+}
+
+// TypeScript's own sys.readFile decoding (byte-order marks for UTF-16 and UTF-8), for the bytes a held read returns.
+function compilerText(buffer: Buffer): string {
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const swapped = Buffer.from(buffer.subarray(0, buffer.length & ~1));
+    swapped.swap16();
+    return swapped.toString("utf16le", 2);
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) return buffer.toString("utf16le", 2);
+  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) return buffer.toString("utf8", 3);
+  return buffer.toString("utf8");
+}
+
+/**
+ * TypeScript's file reads for one configuration, held to the boundary (GitLab #2219): before, the compiler followed an
+ * `extends` or a `references` entry through a link out of the target and applied that file's outDir. A file inside the
+ * boundary is read through readBytesInside; one that leaves it is absent to the compiler (it is named by the
+ * inventory's source-alias gap instead), and the compiler's realpath does not move a path out of the boundary.
+ */
+function heldCompilerReads(reads: TargetReads): Pick<TS.System, "readFile" | "fileExists" | "readDirectory" | "realpath"> {
+  const sys = typescript().sys;
+  return {
+    readFile: (path) => {
+      if (!reads.inside(path)) return sys.readFile(path);
+      try {
+        return compilerText(reads.insideBytes(path));
+      } catch {
+        return undefined;
+      }
+    },
+    fileExists: (path) => sys.fileExists(path) && !reads.leaves(path),
+    readDirectory: (...args) => sys.readDirectory(...args).filter((path) => !reads.leaves(path)),
+    realpath: (path) => {
+      const real = sys.realpath ? sys.realpath(path) : path;
+      return reads.inside(path) && !reads.inside(real) ? path : real;
+    },
+  };
+}
+
+function readJsonc(path: string, read: (path: string) => string): { value?: Record<string, unknown>; cause?: ClientText } {
   let text: string;
   try {
     // Read before touching `ts`: an absent file (most ancestor package.json probes) must not load the compiler.
-    text = readRegularFileText(path);
+    text = read(path);
   } catch (err) {
     return { cause: errorCause(err) };
   }
@@ -160,8 +248,8 @@ function readJsonc(path: string): { value?: Record<string, unknown>; cause?: Cli
   }
 }
 
-function readJson(path: string): Record<string, unknown> | undefined {
-  return readJsonc(path).value;
+function readJson(path: string, read: (path: string) => string): Record<string, unknown> | undefined {
+  return readJsonc(path, read).value;
 }
 
 function unwrapExpression(node: TS.Expression): TS.Expression {
@@ -214,10 +302,10 @@ function staticValue(node: TS.Expression): unknown | undefined {
 }
 
 /** Read only a literal exported object. Imports, spreads, identifiers and computed values stay unresolved. */
-function readConfigExportExpression(path: string): { expression?: TS.Expression; cause?: ClientText; executable?: boolean } {
+function readConfigExportExpression(path: string, read: (path: string) => string = readRegularFileText): { expression?: TS.Expression; cause?: ClientText; executable?: boolean } {
   let text: string;
   try {
-    text = readFileSync(path, "utf8");
+    text = read(path);
   } catch (err) {
     return { cause: errorCause(err) };
   }
@@ -251,9 +339,9 @@ function readConfigExportExpression(path: string): { expression?: TS.Expression;
   }
 }
 
-function staticConfigObject(path: string): { value?: Record<string, unknown>; cause?: ClientText; executable?: boolean } {
-  if ([".json", ".jsonc"].includes(extname(path))) return { ...readJsonc(path), executable: false };
-  const parsed = readConfigExportExpression(path);
+function staticConfigObject(path: string, read: (path: string) => string = readRegularFileText): { value?: Record<string, unknown>; cause?: ClientText; executable?: boolean } {
+  if ([".json", ".jsonc"].includes(extname(path))) return { ...readJsonc(path, read), executable: false };
+  const parsed = readConfigExportExpression(path, read);
   if (!parsed.expression) return { cause: parsed.cause };
   try {
     const value = staticValue(parsed.expression);
@@ -299,8 +387,8 @@ function objectProperty(expression: TS.Expression, name: string): { expression?:
 // Vite's output remains `dist` when unrelated config fields are dynamic. Reading the whole object
 // would conflate an executable lib-entry/plugin expression with an unknown output boundary and
 // make quality-scan reject findings that Knip produced successfully.
-function readViteOutputDirectory(path: string): { output?: string; cause?: ClientText } {
-  const parsed = readConfigExportExpression(path);
+function readViteOutputDirectory(path: string, read: (path: string) => string): { output?: string; cause?: ClientText } {
+  const parsed = readConfigExportExpression(path, read);
   if (!parsed.expression) return { cause: parsed.cause };
   const build = objectProperty(parsed.expression, "build");
   if (build.unresolved) return { cause: ["Vite build output is obscured by a spread or computed property"] };
@@ -329,11 +417,11 @@ function addRelativeDirectory(exclusions: Record<string, string>, value: unknown
   exclusions[normalized] = reason;
 }
 
-function resolveTsOutput(configPath: string, seen = new Set<string>()): { output?: string; declaredAt?: string } {
+function resolveTsOutput(configPath: string, read: (path: string) => string, seen = new Set<string>()): { output?: string; declaredAt?: string } {
   const absolute = resolve(configPath);
   if (seen.has(absolute)) return {};
   seen.add(absolute);
-  const config = readJson(absolute);
+  const config = readJson(absolute, read);
   const compiler = config?.compilerOptions;
   const output = typeof compiler === "object" && compiler !== null ? (compiler as Record<string, unknown>).outDir : undefined;
   if (typeof output === "string") return { output, declaredAt: absolute };
@@ -341,7 +429,7 @@ function resolveTsOutput(configPath: string, seen = new Set<string>()): { output
   if (typeof inherited !== "string" || (!inherited.startsWith(".") && !inherited.startsWith("/"))) return {};
   let parent = resolve(dirname(absolute), inherited);
   if (!extname(parent)) parent += ".json";
-  return existsSync(parent) ? resolveTsOutput(parent, seen) : {};
+  return existsSync(parent) ? resolveTsOutput(parent, read, seen) : {};
 }
 
 interface TypeScriptOutputPlan {
@@ -405,28 +493,31 @@ function unresolvedPlan(configPath: string, cause: ClientText): TypeScriptOutput
 // scan with RangeError before any depth screen ran. It is screened before the parse and, for an `extends` or
 // `references` chain the screen did not read, caught: either way the inventory records it as an unresolved
 // configuration and runs with its defaults for that input.
-function typescriptOutputPlan(configPath: string): TypeScriptOutputPlan {
+function typescriptOutputPlan(configPath: string, reads: TargetReads): TypeScriptOutputPlan {
   let text: string | undefined;
   try {
-    text = readRegularFileText(configPath);
+    text = reads.text(configPath);
   } catch (error) {
-    // A FIFO would block TypeScript's own read (GitLab #2174). Unreadable or absent: that read reports it below.
+    // A FIFO would block TypeScript's own read (GitLab #2174), and a link out of the target is not read (GitLab
+    // #2219). Unreadable or absent: that read reports it below.
     if (error instanceof RefusedTargetFileError) return unresolvedPlan(configPath, [error.message]);
   }
   const deep = text === undefined ? undefined : jsonNestingReason(text);
   if (deep) return unresolvedPlan(configPath, [`not read, because ${deep}`]);
   try {
-    return typescriptOutputPlanUnscreened(configPath);
+    return typescriptOutputPlanUnscreened(configPath, reads);
   } catch (error) {
     if (isStackOverflow(error)) return unresolvedPlan(configPath, ["not read, because TypeScript overflowed the call stack on the nesting of this configuration or one it extends or references"]);
     throw error;
   }
 }
 
-function typescriptOutputPlanUnscreened(configPath: string): TypeScriptOutputPlan {
+function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads): TypeScriptOutputPlan {
   const diagnostics: TS.Diagnostic[] = [];
+  const held = heldCompilerReads(reads);
   const parsed = typescript().getParsedCommandLineOfConfigFile(configPath, {}, {
     ...typescript().sys,
+    ...held,
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
   });
   if (!parsed) {
@@ -437,11 +528,12 @@ function typescriptOutputPlanUnscreened(configPath: string): TypeScriptOutputPla
   // TS18002/TS18003 describe an empty project population, not an unreadable output boundary.
   // They are common in solution configs and must not turn an otherwise exact inventory partial.
   const errors = [...diagnostics, ...parsed.errors.filter((diagnostic) => ![18002, 18003].includes(diagnostic.code))];
-  const declared = resolveTsOutput(configPath);
+  const declared = resolveTsOutput(configPath, reads.text);
   const emittedFiles: string[] = [];
   // Config fileNames are entry points, not the compiler's complete input population. Resolve
   // imports, triple-slash references and project references before classifying any output path.
-  const program = typescript().createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences });
+  const host = Object.assign(typescript().createCompilerHost(parsed.options), held);
+  const program = typescript().createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences, host });
   const inputFiles = program.getSourceFiles()
     .filter((file) => !program.isSourceFileDefaultLibrary(file))
     .map((file) => resolve(file.fileName));
@@ -469,9 +561,9 @@ function typescriptOutputPlanUnscreened(configPath: string): TypeScriptOutputPla
   };
 }
 
-function npmrcStoreDir(path: string): string | undefined {
+function npmrcStoreDir(path: string, read: (path: string) => string): string | undefined {
   try {
-    for (const raw of readFileSync(path, "utf8").split(/\r?\n/)) {
+    for (const raw of read(path).split(/\r?\n/)) {
       const line = raw.trim();
       if (!line || line.startsWith("#") || line.startsWith(";")) continue;
       const match = /^(?:store-dir|storeDir)\s*=\s*(.+)$/.exec(line);
@@ -512,8 +604,17 @@ function staticShellPath(token: string, variables: ReadonlyMap<string, string>):
 // Read only the narrow shell shape needed to prove that a committed tree is an install-time
 // overlay: static `cp source destination` commands plus literal path variables. The script is never
 // executed. An arbitrary directory name (including `patches`) is not evidence on its own.
-function staticCopySteps(scriptPath: string): StaticCopyStep[] {
-  const lines = readFileSync(scriptPath, "utf8").split(/\r?\n/);
+function staticCopySteps(scriptPath: string, read: (path: string) => string): StaticCopyStep[] {
+  let text: string;
+  try {
+    text = read(scriptPath);
+  } catch {
+    // A script the inventory may not open proves no overlay. The scan names the file itself: M1-UNREAD-00 for one it
+    // may not read, M1-ALIAS-00 for a FIFO or a link out of the target (GitLab #2219), which before hung or ended
+    // the inventory.
+    return [];
+  }
+  const lines = text.split(/\r?\n/);
   const variables = new Map<string, string>();
   const scriptDir = dirname(scriptPath);
   for (let pass = 0; pass < lines.length; pass += 1) {
@@ -578,12 +679,12 @@ function canonicalPathIsInside(parent: string, child: string): boolean {
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !rel.startsWith("/"));
 }
 
-function configuredInactiveOverlays(root: string, sourceFiles: readonly string[]): Record<string, string> {
+function configuredInactiveOverlays(root: string, sourceFiles: readonly string[], read: (path: string) => string): Record<string, string> {
   const scripts = sourceFiles.filter((path) => path.endsWith(".sh")).map((path) => join(root, path));
 
   const exclusions: Record<string, string> = {};
   for (const scriptPath of scripts) {
-    const steps = staticCopySteps(scriptPath);
+    const steps = staticCopySteps(scriptPath, read);
     const overlayDestinations = new Map<string, Set<string>>();
     for (const step of steps) {
       const source = relativeInside(root, step.source);
@@ -631,7 +732,7 @@ function configuredInactiveOverlays(root: string, sourceFiles: readonly string[]
   return exclusions;
 }
 
-function configuredOutputDirectories(root: string, pkg: Record<string, unknown> | undefined, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans): ConfiguredSourceBoundaries {
+function configuredOutputDirectories(root: string, pkg: Record<string, unknown> | undefined, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, reads: TargetReads): ConfiguredSourceBoundaries {
   const exclusions: Record<string, string> = {};
   const exactFiles: Record<string, string> = {};
   const gaps: RawGap[] = [];
@@ -657,7 +758,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   if (viteConfig || hasDependency(pkg, "vite")) {
     let output: string | undefined = "dist";
     if (viteConfig) {
-      output = readViteOutputDirectory(viteConfig).output;
+      output = readViteOutputDirectory(viteConfig, reads.text).output;
     }
     addRelativeDirectory(exclusions, output, "Vite build output declared by Vite configuration");
   }
@@ -724,7 +825,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     const configPath = resolve(tsconfigs[index]!);
     if (seenConfigs.has(configPath)) continue;
     seenConfigs.add(configPath);
-    const plan = plans.get(configPath) ?? typescriptOutputPlan(configPath);
+    const plan = plans.get(configPath) ?? typescriptOutputPlan(configPath, reads);
     plans.set(configPath, plan);
     tsPlans.push(plan);
     tsconfigs.push(...plan.referencedConfigs);
@@ -778,7 +879,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     addRelativeDirectory(exclusions, join(base, "vendor"), `Go dependency vendor directory declared by ${relative(root, configPath).split(sep).join("/")}`);
   }
   for (const configPath of npmrcConfigs) {
-    const configuredStore = npmrcStoreDir(configPath);
+    const configuredStore = npmrcStoreDir(configPath, reads.text);
     if (configuredStore) addRelativeDirectory(exclusions, join(relative(root, dirname(configPath)), configuredStore), `pnpm store-dir declared by ${relative(root, configPath).split(sep).join("/")}`);
   }
 
@@ -786,7 +887,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   // same evidence rules at each manifest rather than treating a root-level package.json as the
   // entire product configuration.
   for (const packagePath of packages) {
-    const workspacePkg = readJson(packagePath);
+    const workspacePkg = readJson(packagePath, reads.text);
     if (!workspacePkg) continue;
     const packageDir = dirname(packagePath);
     const base = relative(root, packageDir);
@@ -798,7 +899,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       addRelativeDirectory(exclusions, `${prefix}.pnpm`, `pnpm package store declared by ${base === "" ? "package.json" : `${base}/package.json`}`);
     }
     const npmrc = join(packageDir, ".npmrc");
-    const configuredStore = existsSync(npmrc) ? npmrcStoreDir(npmrc) : undefined;
+    const configuredStore = existsSync(npmrc) ? npmrcStoreDir(npmrc, reads.text) : undefined;
     if (configuredStore) addRelativeDirectory(exclusions, join(base, configuredStore), `pnpm store-dir declared by ${base === "" ? ".npmrc" : `${base}/.npmrc`}`);
     if (existsSync(join(packageDir, "composer.json"))) addRelativeDirectory(exclusions, `${prefix}vendor`, `Composer dependency directory declared by ${base === "" ? "composer.json" : `${base}/composer.json`}`);
     if (existsSync(join(packageDir, "go.mod"))) addRelativeDirectory(exclusions, `${prefix}vendor`, `Go dependency vendor directory declared by ${base === "" ? "go.mod" : `${base}/go.mod`}`);
@@ -815,7 +916,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (workspaceViteConfig || hasDependency(workspacePkg, "vite")) {
       let output: string | undefined = "dist";
       if (workspaceViteConfig) {
-        output = readViteOutputDirectory(workspaceViteConfig).output;
+        output = readViteOutputDirectory(workspaceViteConfig, reads.text).output;
       }
       if (output) {
         const source = workspaceViteConfig
@@ -826,7 +927,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
   }
 
-  const stryker = readJson(join(root, "stryker.config.json"));
+  const stryker = readJson(join(root, "stryker.config.json"), reads.text);
   if (stryker) {
     addRelativeDirectory(exclusions, stryker.tempDirName, "Stryker temporary directory declared by stryker.config.json");
     const reporter = stryker.jsonReporter;
@@ -839,7 +940,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     const packageDir = dirname(packagePath);
     const configPath = STRYKER_CONFIG_NAMES.map((name) => join(packageDir, name)).find(existsSync);
     if (!configPath || configPath === join(root, "stryker.config.json")) continue;
-    const config = readStaticConfigObject(configPath).value;
+    const config = staticConfigObject(configPath, reads.text).value;
     if (!config) continue;
     const base = relative(root, packageDir);
     const label = relative(root, configPath).split(sep).join("/");
@@ -868,7 +969,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   }
   let aliasesByIdentity: Map<string, string[]> | undefined;
   const sourceFiles = candidateFiles.map((path) => posix(relative(root, path)));
-  for (const [path, reason] of Object.entries(configuredInactiveOverlays(root, sourceFiles))) {
+  for (const [path, reason] of Object.entries(configuredInactiveOverlays(root, sourceFiles, reads.text))) {
     const population = filesBelow(sourceFiles, path);
     const liveFiles = population.filter((file) => isCompilerInput(resolve(root, file)));
     if (liveFiles.length === 0) {
@@ -936,23 +1037,29 @@ function uniqueGaps(gaps: readonly RawGap[]): RawGap[] {
     .map(({ gap }) => gap);
 }
 
-function configurationGaps(root: string, sourceFiles: readonly string[], configuredGaps: readonly RawGap[]): RawGap[] {
+function configurationGaps(root: string, sourceFiles: readonly string[], configuredGaps: readonly RawGap[], reads: TargetReads): RawGap[] {
   const gaps: RawGap[] = [];
   for (const rel of sourceFiles) {
     const entry = { path: join(root, rel), name: basename(rel) };
     if (VITE_CONFIG_NAMES.includes(entry.name) || STRYKER_CONFIG_NAMES.includes(entry.name)) {
       if (VITE_CONFIG_NAMES.includes(entry.name)) {
-        const parsed = readViteOutputDirectory(entry.path);
+        const parsed = readViteOutputDirectory(entry.path, reads.text);
         if (!parsed.output) gaps.push({ path: rel, cause: ["configuration output paths are unresolved: ", ...(parsed.cause ?? [])] });
       } else {
-        const parsed = staticConfigObject(entry.path);
+        const parsed = staticConfigObject(entry.path, reads.text);
         if (!parsed.value) gaps.push({ path: rel, cause: ["configuration output paths are unresolved: ", ...(parsed.cause ?? [])] });
       }
     } else if (/^tsconfig(?:\.[\w.-]+)?\.json$/.test(entry.name)) {
-      const parsed = readJsonc(entry.path);
+      const parsed = readJsonc(entry.path, reads.text);
       if (!parsed.value) gaps.push({ path: rel, cause: ["TypeScript configuration is not statically readable: ", ...(parsed.cause ?? [])] });
     } else if (entry.name === ".npmrc") {
-      const text = readFileSync(entry.path, "utf8");
+      let text: string;
+      try {
+        text = reads.text(entry.path);
+      } catch (error) {
+        gaps.push({ path: rel, cause: ["pnpm configuration is not statically readable: ", ...errorCause(error)] });
+        continue;
+      }
       const storeLine = text.split(/\r?\n/).map((line) => line.trim()).find((line) => /^(?:store-dir|storeDir)\s*=/.test(line));
       if (storeLine && /\$\{|%[^%]+%/.test(storeLine)) gaps.push({ path: rel, cause: ["pnpm store-dir contains a dynamic environment reference"] });
     }
@@ -1054,10 +1161,12 @@ export function productSourceInventory(root: string, inheritedInputs: readonly s
 }
 
 // `boundary` is the outermost directory known to be the client's: this root, or the workspace root that declares it as
-// a member. A gap reason names a file above `root` by a `../` chain only inside it (GitLab #2223, 335-S3-3).
+// a member. A gap reason names a file above `root` by a `../` chain only inside it (GitLab #2223, 335-S3-3). Every
+// read of a file inside it is held to it (GitLab #2219).
 function buildProductSourceInventory(root: string, inheritedInputs: readonly string[], plans: TypeScriptOutputPlans, boundary = root): ProductSourceInventory {
-  const pkg = readJson(join(root, "package.json"));
-  const configured = configuredOutputDirectories(root, pkg, inheritedInputs, plans);
+  const reads = targetReads(boundary);
+  const pkg = readJson(join(root, "package.json"), reads.text);
+  const configured = configuredOutputDirectories(root, pkg, inheritedInputs, plans, reads);
   const entries: SourceExclusion[] = [
     ...FIXED_BOUNDARIES,
     ...Object.entries(configured.directories).map(([path, reason]): SourceExclusion => ({
@@ -1067,7 +1176,7 @@ function buildProductSourceInventory(root: string, inheritedInputs: readonly str
     })),
     ...Object.entries(configured.files).map(([path, reason]): SourceExclusion => ({ path, reason, match: "exact" })),
   ].sort((a, b) => a.path.localeCompare(b.path) || a.match.localeCompare(b.match));
-  return inventoryFrom(entries, configurationGaps(root, configured.sourceFiles, configured.gaps), configured.compilerInputs, reportFrame(root, boundary), boundary);
+  return inventoryFrom(entries, configurationGaps(root, configured.sourceFiles, configured.gaps, reads), configured.compilerInputs, reportFrame(root, boundary), boundary);
 }
 
 /** Rebase the authoritative root inventory for a workspace-scoped scanner invocation. */
@@ -1142,10 +1251,13 @@ function inventoryForTarget(scope: string, plans: TypeScriptOutputPlans): Produc
   if (existsSync(join(absoluteScope, ".git"))) return buildProductSourceInventory(absoluteScope, [], plans);
   let candidate = dirname(absoluteScope);
   for (;;) {
+    // The ancestor package.json probes (GitLab #2219): each sits above the scope, so the scope cannot hold it, and it is
+    // held to its own directory instead. One that is a link out of that directory, or not a regular file, declares no
+    // workspace; the workspace root it would have named is then not found, and the scope is inventoried alone.
     const hasWorkspaceDeclaration = existsSync(join(candidate, "pnpm-workspace.yaml"))
       || existsSync(join(candidate, "pnpm-workspace.yml"))
       || (() => {
-        const pkg = readJson(join(candidate, "package.json"));
+        const pkg = readJson(join(candidate, "package.json"), targetReads(candidate).text);
         return pkg?.workspaces !== undefined;
       })();
     if (hasWorkspaceDeclaration) {
