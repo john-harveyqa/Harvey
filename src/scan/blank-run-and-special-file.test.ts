@@ -639,7 +639,7 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     // Each link is excluded as a source alias, and nothing it declares is.
     expect(inventory.excludedDirectories.map((entry) => entry.path).sort()).toEqual([".git", "base.json", "direct/tsconfig.json", "node_modules", "package.json", "ref", "stryker.config.json"]);
     expect(gapLines(inventory)).toEqual([
-      // GitLab !348 348-R1-1: the cause names each link, not TypeScript's "cannot read" and "not found" for it.
+      // GitLab !348 348-R1-1: the cause names each link, not TypeScript's missing-file diagnostics (TS5083, TS6053) for it.
       `app/tsconfig.json: ${INCOMPLETE}: it reaches base.json, a symbolic link out of the target, which was not followed; it reaches ref, a symbolic link out of the target, which was not followed`,
       "base.json: Source alias base.json resolves outside the selected source tree; its external population is not assessed",
       "direct/tsconfig.json: Source alias direct/tsconfig.json resolves outside the selected source tree; its external population is not assessed",

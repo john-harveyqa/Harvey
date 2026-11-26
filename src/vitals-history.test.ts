@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { readEntriesSafe } from "./fs-walk.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -103,9 +104,8 @@ describe("prepareVitalsRun source boundary", () => {
 // cleanup of a mode-000 child removed the link target's files recursively. The victim is a temp directory.
 describe("prepareVitalsRun never writes or removes through a link in the scratch clone", () => {
   const snapshot = (dir: string): string => JSON.stringify(readRecursive(dir));
-  const readRecursive = (dir: string, prefix = ""): [string, string][] => readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry): [string, string][] => {
-    const path = join(dir, entry.name);
-    return entry.isDirectory() ? [[`${prefix}${entry.name}/`, ""], ...readRecursive(path, `${prefix}${entry.name}/`)] : [[`${prefix}${entry.name}`, readFileSync(path, "utf8")]];
+  const readRecursive = (dir: string, prefix = ""): [string, string][] => readEntriesSafe(dir).entries.sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry): [string, string][] => {
+    return entry.isDirectory ? [[`${prefix}${entry.name}/`, ""], ...readRecursive(entry.path, `${prefix}${entry.name}/`)] : [[`${prefix}${entry.name}`, readFileSync(entry.path, "utf8")]];
   });
 
   it.skipIf(process.getuid?.() === 0)("leaves a directory a committed link points to byte-for-byte unchanged", () => {

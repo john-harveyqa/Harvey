@@ -579,7 +579,8 @@ function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads):
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
   });
   // A file the configuration reaches through a link out is absent to the compiler, which then reports it missing. The
-  // link is the cause, so TypeScript's "not found" and "cannot read" for it give way to a sentence naming the link.
+  // link is the cause, so TypeScript's missing-file diagnostics for it (TS5058, TS5083, TS6053) give way to a sentence
+  // naming the link.
   const withoutMissing = (found: readonly TS.Diagnostic[]): TS.Diagnostic[] => refusedLinks.size === 0 ? [...found] : found.filter((diagnostic) => ![5058, 5083, 6053].includes(diagnostic.code));
   const causeOf = (found: readonly TS.Diagnostic[]): ClientText | undefined => {
     const kept = withoutMissing(found);
