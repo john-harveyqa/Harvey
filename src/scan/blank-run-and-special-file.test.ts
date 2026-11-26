@@ -618,7 +618,8 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     // Each link is excluded as a source alias, and nothing it declares is.
     expect(inventory.excludedDirectories.map((entry) => entry.path).sort()).toEqual([".git", "base.json", "direct/tsconfig.json", "node_modules", "package.json", "ref", "stryker.config.json"]);
     expect(gapLines(inventory)).toEqual([
-      `app/tsconfig.json: ${INCOMPLETE}: Cannot read file 'base.json'.; File 'ref' not found.`,
+      // GitLab !348 348-R1-1: the cause names each link, not TypeScript's "cannot read" and "not found" for it.
+      `app/tsconfig.json: ${INCOMPLETE}: it reaches base.json, a symbolic link out of the target, which was not followed; it reaches ref, a symbolic link out of the target, which was not followed`,
       "base.json: Source alias base.json resolves outside the selected source tree; its external population is not assessed",
       "direct/tsconfig.json: Source alias direct/tsconfig.json resolves outside the selected source tree; its external population is not assessed",
       "package.json: Source alias package.json resolves outside the selected source tree; its external population is not assessed",
@@ -685,6 +686,65 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     const inventory = productSourceInventory(root);
     expect(gapLines(inventory)).toEqual([]);
     expect(inventory.excludedDirectories.map((entry) => entry.path)).toContain("built");
+  });
+
+  // GitLab !348 348-R1-1. The rule: a path whose first component leaving the target is a package entry under
+  // node_modules (`node_modules/<name>`, `node_modules/@scope/<name>`: npm link, a `file:` dependency, a store outside the
+  // root) is a dependency and is read as main read it. node_modules itself linked out, or a link above it, is the
+  // target's own tree and stays held. A `../` spelling leaves the target before any segment is looked at, so it is the
+  // read #2257 records, and a node_modules segment in it changes nothing.
+  describe("a tsconfig that extends through node_modules", () => {
+    const sharedConfig = (outDir: string): string => {
+      const shared = scratch();
+      writeFileSync(join(shared, "base.json"), JSON.stringify({ compilerOptions: { outDir } }));
+      writeFileSync(join(shared, "package.json"), JSON.stringify({ name: "@acme/tsconfig", version: "1.0.0" }));
+      return shared;
+    };
+    const target = (tsconfig: object): string => {
+      const root = scratch();
+      writeFileSync(join(root, "package.json"), "{\"name\":\"t\"}\n");
+      writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ files: [], ...tsconfig }));
+      return root;
+    };
+
+    it("reads a linked package's base config as a dependency: no gap, its outDir kept", () => {
+      const root = target({ extends: "@acme/tsconfig/base.json" });
+      mkdirSync(join(root, "node_modules", "@acme"), { recursive: true });
+      // A shared config names its output for the project that extends it; a bare outDir would sit beside the package.
+      symlinkSync(sharedConfig("${configDir}/built"), join(root, "node_modules", "@acme", "tsconfig"));
+      const inventory = productSourceInventory(root);
+      expect(gapLines(inventory)).toEqual([]);
+      expect(inventory.excludedDirectories.map((entry) => entry.path)).toContain("built");
+    });
+
+    it("holds a node_modules that is itself a link out, and names the link instead of a missing file", () => {
+      const home = scratch();
+      mkdirSync(join(home, "x"));
+      writeFileSync(join(home, "x", "base.json"), JSON.stringify({ compilerOptions: { outDir: "taken-from-home" } }));
+      const root = target({ extends: "x/base.json" });
+      symlinkSync(home, join(root, "node_modules"));
+      const inventory = productSourceInventory(root);
+      const lines = gapLines(inventory);
+      expect(inventory.excludedDirectories.map((entry) => entry.path)).not.toContain("taken-from-home");
+      expect(lines.join("\n")).not.toMatch(/not found|Cannot read file/);
+      expect(lines).toContain("node_modules: Source alias node_modules resolves outside the selected source tree; its external population is not assessed");
+      expect(lines).toContain(`tsconfig.json: ${INCOMPLETE}: it reaches node_modules, a symbolic link out of the target, which was not followed`);
+    });
+
+    it("gives a ../ spelling through node_modules exactly the result of the same file named without it", () => {
+      const container = scratch();
+      const results = ["./node_modules/x/../../../outside/base.json", "../outside/base.json"].map((spelling, index) => {
+        mkdirSync(join(container, `app${index}`, "outside"), { recursive: true });
+        writeFileSync(join(container, `app${index}`, "outside", "base.json"), JSON.stringify({ compilerOptions: { outDir: "above" } }));
+        const root = join(container, `app${index}`, "app");
+        mkdirSync(join(root, "node_modules", "x"), { recursive: true });
+        writeFileSync(join(root, "package.json"), "{\"name\":\"t\"}\n");
+        writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ files: [], extends: spelling }));
+        const inventory = productSourceInventory(root);
+        return { gaps: gapLines(inventory), excluded: inventory.excludedDirectories.map((entry) => entry.path) };
+      });
+      expect(results[0]).toEqual(results[1]);
+    });
   });
 
   it("keeps a symlink that stays inside the root and a link-free target reports nothing", () => {

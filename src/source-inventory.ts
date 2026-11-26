@@ -146,16 +146,27 @@ function diagnosticCauses(diagnostics: readonly TS.Diagnostic[]): ClientText {
  * (`extends: "../../tsconfig.base.json"`) or an ancestor package.json productSourceInventoryForTarget probes, and is
  * read as a regular file with no root to hold it to; a gap reason names it as outside the target.
  */
+/**
+ * What a path is to the compiler's reads:
+ * - `outside`: spelled outside the boundary; read as a regular file (#2257 records whether it should be read at all);
+ * - `inside`: the target's own file, read through readBytesInside;
+ * - `dependency`: inside by its spelling, and the first component that leaves the boundary is a package entry,
+ *   `node_modules/<name>` or `node_modules/@scope/<name>` (npm link, a `file:` dependency, a store outside the root).
+ *   Read as a regular file, as main read it (GitLab !348 348-R1-1). node_modules itself, or a directory above it, is
+ *   never that entry, so a node_modules linked to somewhere else is not a way to read out of the target;
+ * - `link`: inside by its spelling, leaving through any other link; absent to the compiler, and the link is named;
+ * - `unreadable`: inside, and the audit may not read it (GitLab #2218); absent, named by M1-UNREAD-00.
+ */
+type CompilerPathKind = "outside" | "inside" | "dependency" | "link" | "unreadable";
+
 interface TargetReads {
   text(path: string): string;
   /** Bytes of a file inside the boundary, for TypeScript's decoding. */
   insideBytes(path: string): Buffer;
   inside(path: string): boolean;
-  /**
-   * Inside the boundary by its spelling, and either outside it once its links are resolved or not permitted to be read.
-   * The scan names each in M1-ALIAS-00 or M1-UNREAD-00, so the compiler treats it as absent (GitLab #2219, #2218).
-   */
-  withheld(path: string): boolean;
+  classify(path: string): CompilerPathKind;
+  /** The first component of `path` that is a link out of the boundary, if any. */
+  escapingLink(path: string): string | undefined;
 }
 
 function targetReads(boundary: string): TargetReads {
@@ -170,8 +181,6 @@ function targetReads(boundary: string): TargetReads {
     const absolute = resolve(path);
     return pathIsInside(root, absolute) || pathIsInside(realRoot, absolute);
   };
-  // TypeScript asks whether a file exists many times per module it resolves, so each answer is kept for the build.
-  const withholding = new Map<string, boolean>();
   const unreadable = (path: string): boolean => {
     try {
       accessSync(path, fsConstants.R_OK);
@@ -180,23 +189,47 @@ function targetReads(boundary: string): TargetReads {
       return isPermissionError(error);
     }
   };
+  // TypeScript asks whether a file exists many times per module it resolves, so each component's answer is kept.
+  const leavesBoundary = new Map<string, boolean>();
+  const escapingLink = (path: string): string | undefined => {
+    const absolute = resolve(path);
+    const base = pathIsInside(root, absolute) ? root : realRoot;
+    let current = base;
+    for (const part of relative(base, absolute).split(sep).filter(Boolean)) {
+      current = join(current, part);
+      let leaves = leavesBoundary.get(current);
+      if (leaves === undefined) {
+        leaves = false;
+        try {
+          if (lstatSync(current).isSymbolicLink()) leaves = !pathIsInside(realRoot, realpathSync.native(current));
+        } catch { /* absent, or beneath a directory the audit may not search */ }
+        leavesBoundary.set(current, leaves);
+      }
+      if (leaves) return current;
+    }
+    return undefined;
+  };
+  const packageEntry = (link: string): boolean => {
+    const parent = dirname(link);
+    return basename(parent) === "node_modules" || (basename(parent).startsWith("@") && basename(dirname(parent)) === "node_modules");
+  };
+  const kinds = new Map<string, CompilerPathKind>();
+  const classify = (path: string): CompilerPathKind => {
+    let kind = kinds.get(path);
+    if (kind === undefined) {
+      const link = inside(path) ? escapingLink(path) : undefined;
+      kind = !inside(path) ? "outside" : link ? (packageEntry(link) ? "dependency" : "link") : unreadable(path) ? "unreadable" : "inside";
+      kinds.set(path, kind);
+    }
+    return kind;
+  };
   return {
     insideBytes: (path) => readBytesInside(boundary, path),
-    text: (path) => inside(path) ? readFileInside(boundary, path) : readRegularFileText(path),
+    // A link out of the target that is not a package entry stays refused by readFileInside, which names why.
+    text: (path) => ["outside", "dependency"].includes(classify(path)) ? readRegularFileText(path) : readFileInside(boundary, path),
     inside,
-    withheld: (path) => {
-      if (!inside(path)) return false;
-      let answer = withholding.get(path);
-      if (answer === undefined) {
-        let real: string | undefined;
-        try {
-          real = realpathSync.native(path);
-        } catch { /* absent, or beneath a directory it may not search: the access check below says which */ }
-        answer = (real !== undefined && !pathIsInside(realRoot, real)) || unreadable(path);
-        withholding.set(path, answer);
-      }
-      return answer;
-    },
+    escapingLink,
+    classify,
   };
 }
 
@@ -220,23 +253,32 @@ function compilerText(buffer: Buffer): string {
  * source file the audit may not read is absent too (GitLab #2218): before, the compiler listed it, failed to read it
  * and called the whole configuration incomplete, which left M4 ungraded over one file M1-UNREAD-00 already names.
  */
-function heldCompilerReads(reads: TargetReads): Pick<TS.System, "readFile" | "fileExists" | "readDirectory" | "realpath"> {
+function heldCompilerReads(reads: TargetReads, refusedLinks?: Set<string>, records: (path: string) => boolean = () => true): Pick<TS.System, "readFile" | "fileExists" | "readDirectory" | "realpath"> {
   const sys = typescript().sys;
+  // A link a configuration reaches (`extends`, `references`) is recorded so its gap names it. A source file the program
+  // imports through a link is not: it is no configuration, and the inventory's source-alias gap names a link in the
+  // tree (GitLab !348 348-R1-1).
+  const absent = (path: string): boolean => {
+    const kind = reads.classify(path);
+    if (kind === "link" && records(path)) refusedLinks?.add(reads.escapingLink(path)!);
+    return kind === "link" || kind === "unreadable";
+  };
   return {
     readFile: (path) => {
+      if (absent(path)) return undefined;
       try {
-        // Above the boundary (an `extends` the client names, the compiler's own lib files) a file is still opened
-        // without blocking: TypeScript's own read hung the inventory on a FIFO there.
-        return compilerText(reads.inside(path) ? reads.insideBytes(path) : readRegularFileBytes(path));
+        // Above the boundary (an `extends` the client names, the compiler's own lib files) and beneath a linked package a
+        // file is still opened without blocking: TypeScript's own read hung the inventory on a FIFO there.
+        return compilerText(reads.classify(path) === "inside" ? reads.insideBytes(path) : readRegularFileBytes(path));
       } catch {
         return undefined;
       }
     },
-    fileExists: (path) => sys.fileExists(path) && !reads.withheld(path),
-    readDirectory: (...args) => sys.readDirectory(...args).filter((path) => !reads.withheld(path)),
+    fileExists: (path) => sys.fileExists(path) && !absent(path),
+    readDirectory: (...args) => sys.readDirectory(...args).filter((path) => !["link", "unreadable"].includes(reads.classify(path))),
     realpath: (path) => {
       const real = sys.realpath ? sys.realpath(path) : path;
-      return reads.inside(path) && !reads.inside(real) ? path : real;
+      return reads.classify(path) !== "dependency" && reads.inside(path) && !reads.inside(real) ? path : real;
     },
   };
 }
@@ -455,6 +497,8 @@ interface TypeScriptOutputPlan {
   referencedConfigs: readonly string[];
   emissionDisabled?: string;
   cause?: ClientText;
+  /** Links out of the boundary the configuration itself reaches, each named in a source-alias gap (GitLab !348 348-R1-1). */
+  refusedLinks?: readonly string[];
 }
 
 // Plans contain only filenames and diagnostics. They live for one synchronous inventory
@@ -528,25 +572,35 @@ function typescriptOutputPlan(configPath: string, reads: TargetReads): TypeScrip
 
 function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads): TypeScriptOutputPlan {
   const diagnostics: TS.Diagnostic[] = [];
-  const held = heldCompilerReads(reads);
+  const refusedLinks = new Set<string>();
   const parsed = typescript().getParsedCommandLineOfConfigFile(configPath, {}, {
     ...typescript().sys,
-    ...held,
+    ...heldCompilerReads(reads, refusedLinks),
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => diagnostics.push(diagnostic),
   });
+  // A file the configuration reaches through a link out is absent to the compiler, which then reports it missing. The
+  // link is the cause, so TypeScript's "not found" and "cannot read" for it give way to a sentence naming the link.
+  const withoutMissing = (found: readonly TS.Diagnostic[]): TS.Diagnostic[] => refusedLinks.size === 0 ? [...found] : found.filter((diagnostic) => ![5058, 5083, 6053].includes(diagnostic.code));
+  const causeOf = (found: readonly TS.Diagnostic[]): ClientText | undefined => {
+    const kept = withoutMissing(found);
+    const linkCause: ClientText = [...refusedLinks].sort().flatMap((link, index) => [
+      ...(index ? ["; "] : []), "it reaches ", { absolutePath: link }, ", a symbolic link out of the target, which was not followed",
+    ]);
+    const parts = [...(kept.length > 0 ? [diagnosticCauses(kept)] : []), ...(linkCause.length > 0 ? [linkCause] : [])];
+    return parts.length === 0 ? undefined : parts.flatMap((part, index) => [...(index ? ["; "] : []), ...part]);
+  };
+  const linksOf = (): { refusedLinks?: string[] } => refusedLinks.size ? { refusedLinks: [...refusedLinks].sort() } : {};
   if (!parsed) {
-    return unresolvedPlan(configPath, diagnostics.length > 0
-      ? diagnosticCauses(diagnostics)
-      : ["TypeScript could not resolve the effective configuration"]);
+    return { ...unresolvedPlan(configPath, causeOf(diagnostics) ?? ["TypeScript could not resolve the effective configuration"]), ...linksOf() };
   }
   // TS18002/TS18003 describe an empty project population, not an unreadable output boundary.
   // They are common in solution configs and must not turn an otherwise exact inventory partial.
-  const errors = [...diagnostics, ...parsed.errors.filter((diagnostic) => ![18002, 18003].includes(diagnostic.code))];
+  const errors = withoutMissing([...diagnostics, ...parsed.errors.filter((diagnostic) => ![18002, 18003].includes(diagnostic.code))]);
   const declared = resolveTsOutput(configPath, reads.text);
   const emittedFiles: string[] = [];
   // Config fileNames are entry points, not the compiler's complete input population. Resolve
   // imports, triple-slash references and project references before classifying any output path.
-  const host = Object.assign(typescript().createCompilerHost(parsed.options), held);
+  const host = Object.assign(typescript().createCompilerHost(parsed.options), heldCompilerReads(reads, refusedLinks, (file) => /\.json$/i.test(file)));
   const program = typescript().createProgram({ rootNames: parsed.fileNames, options: parsed.options, projectReferences: parsed.projectReferences, host });
   const inputFiles = program.getSourceFiles()
     .filter((file) => !program.isSourceFileDefaultLibrary(file))
@@ -571,7 +625,8 @@ function typescriptOutputPlanUnscreened(configPath: string, reads: TargetReads):
     referencedConfigs: (parsed.projectReferences ?? []).map(typescript().resolveProjectReferencePath),
     ...(parsed.options.noEmit ? { emissionDisabled: "noEmit is enabled" }
       : emission.emitSkipped && emittedFiles.length === 0 ? { emissionDisabled: "the compiler blocked emission" } : {}),
-    ...(errors.length > 0 ? { cause: diagnosticCauses(errors) } : {}),
+    ...(causeOf(errors) ? { cause: causeOf(errors) } : {}),
+    ...linksOf(),
   };
 }
 
@@ -934,6 +989,10 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   for (const plan of tsPlans) {
     const configLabel = posix(relative(root, plan.configPath));
     if (plan.cause) gaps.push({ path: configLabel, cause: ["TypeScript effective configuration is incomplete: ", ...plan.cause] });
+    for (const link of plan.refusedLinks ?? []) {
+      const linkLabel = posix(relative(root, link));
+      gaps.push({ kind: "source-alias", path: linkLabel, cause: [`Source alias ${linkLabel} resolves outside the selected source tree; its external population is not assessed`] });
+    }
     const declaredAt = plan.outputDeclaredAt ? posix(relative(root, plan.outputDeclaredAt)) : configLabel;
     const reason = `TypeScript compiler output declared by ${declaredAt}`;
     for (const emitted of plan.emittedFiles) {
