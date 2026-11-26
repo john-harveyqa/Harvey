@@ -156,9 +156,23 @@ function redactGitRemote(raw: string): string {
     const close = v.indexOf(quote, 1);
     v = close > 0 ? v.slice(1, close) : v.slice(1);
   } else {
-    v = v.replace(/\s+[;#].*$/, "");
+    v = beforeInlineComment(v);
   }
   return redactUrl(v);
+}
+
+// What `v.replace(/\s+[;#].*$/, "")` kept, found in one pass (GitLab !348 348-S1-2): that pattern retried a blank run in
+// the target's url value from each of its starts (MEASURED: 770 ms at 40,000 blanks). The value is one config line,
+// so `.*$` always reached its end; the cut is at the start of the first blank run followed by `;` or `#`.
+function beforeInlineComment(v: string): string {
+  for (let index = 1; index < v.length; index++) {
+    if ((v[index] === ";" || v[index] === "#") && /\s/.test(v[index - 1]!)) {
+      let start = index - 1;
+      while (start > 0 && /\s/.test(v[start - 1]!)) start--;
+      return v.slice(0, start);
+    }
+  }
+  return v;
 }
 
 // URLs quoted inside free text (a failure reason can embed the base it failed on). A URL normally
@@ -207,6 +221,11 @@ export function redactUrlsInText(text: string): string {
 
 // The "origin" remote's url, read line by line: a regex that stops at the next "[" truncates an IPv6
 // host's brackets and loses the identity.
+// ASSUMED bound, not a git limit: browsers and hosting services cap a URL near 2,000 characters, so a remote longer than
+// this is not one a client clones from. MEASURED 2026-11-26: redactUrl on a 2,048-character value that is all blanks
+// inside the url took at most 3.3 ms over 20 runs.
+const GIT_REMOTE_URL_MAX = 2048;
+
 function readOriginUrl(gitDir: string): string | undefined {
   const config = readText(join(gitDir, "config"));
   if (!config) return undefined;
@@ -217,6 +236,10 @@ function readOriginUrl(gitDir: string): string | undefined {
       // GitLab #2220: `^\s*url\s*=\s*(.+)$` retried every split of a blank run before a carriage return (MEASURED:
       // 1.1 s at 40,000 blanks); lineRest reads the value linearly, as its twin in git-checkout-identity.ts does.
       const url = lineRest(line, /^\s*url\s*=/, true)?.value;
+      // GitLab !348 348-S1-2: redactUrl, shared with the Lighthouse CLI's client text, is quadratic in a blank run inside
+      // the value (MEASURED: 598 ms at 40,000 blanks). It is bounded here rather than changed: no remote a host serves
+      // is anywhere near this long, and a longer one is named as not read, never cut, so no password prefix is kept.
+      if (url && url.length > GIT_REMOTE_URL_MAX) return `[remote url not read: longer than ${GIT_REMOTE_URL_MAX} characters]`;
       if (url) return redactGitRemote(url);
     }
   }

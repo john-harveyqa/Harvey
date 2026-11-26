@@ -11,7 +11,7 @@ import { diffCatalog } from "../brief-freshness.js";
 import { inspectCorpusDependencyInputs } from "../corpus-dependency-preparation.js";
 import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
 import { readGitCheckoutIdentity } from "../git-checkout-identity.js";
-import { readTargetIdentity } from "../lighthouse-provenance.js";
+import { readTargetIdentity, redactUrl } from "../lighthouse-provenance.js";
 import { parseEnvExample } from "../pentest/prisma-standup.js";
 import { buildSbom } from "../sbom.js";
 import { productSourceInventory, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
@@ -222,11 +222,32 @@ describe("the remaining line regexes and the copy-step passes are linear (GitLab
     writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl =${blanks}x\ry\n`);
     const identity = timed(() => readTargetIdentity(repo));
     expect(identity.ms).toBeLessThan(BOUND_MS);
+    // GitLab !348 348-S1-2: the run INSIDE the value, where the comment strip and redactUrl both met it (MEASURED on
+    // e7ca36c18: 103 / 434 / 1522 ms at 10k / 20k / 40k). Past the bound the remote is named as not read, never cut.
+    writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl = https://h/x${blanks}b\n`);
+    const inside = timed(() => readTargetIdentity(repo));
+    expect(inside.ms).toBeLessThan(BOUND_MS);
+    expect(inside.value.gitRemote).toBe("[remote url not read: longer than 2048 characters]");
     const pointer = scratch();
     writeFileSync(join(pointer, ".git"), `gitdir:${blanks}x${separator}y\n`);
     const refused = timed(() => (() => { try { readGitCheckoutIdentity(pointer); return "read"; } catch (error) { return (error as Error).message; } })());
     expect(refused.ms).toBeLessThan(BOUND_MS);
     expect(refused.value).toContain("is not a Git directory pointer");
+  });
+
+  // The inline-comment strip it replaced is the oracle, on values under the bound.
+  it("strips a git-config inline comment exactly as the pattern it replaced did", () => {
+    const repo = scratch();
+    mkdirSync(join(repo, ".git"));
+    writeFileSync(join(repo, ".git", "HEAD"), `${"a".repeat(40)}\n`);
+    const values = [
+      "https://h/o/r.git ; comment", "https://h/o/r.git # c", "https://h/o/r.git;c", "https://h/o/r.git  \t; a ; b", "https://h/a#b ; c",
+      `https://h/x${" ".repeat(1000)};c`, `https://h/x${" ".repeat(1000)}b`, "https://u:pa ;ss@h/o", "git@h:o/r.git", "https://h/o/r.git",
+    ];
+    for (const value of values) {
+      writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl = ${value}\n`);
+      expect(readTargetIdentity(repo).gitRemote, JSON.stringify(value)).toBe(redactUrl(value.trim().replace(/\s+[;#].*$/, "")));
+    }
   });
 
   it("the .env.example readers take a long blank run linearly and read a CRLF file", () => {
