@@ -1265,6 +1265,15 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
   });
 
+  // GitLab #2236: the OBJECT_WRITER entry for defineProperty and defineProperties, which plants a
+  // getter on a module-level constant (no other rule reports these two rows).
+  it.each([
+    ["defineProperty", `CFG.h();`, "const CFG = {};\nObject.defineProperty(CFG, \"h\", { get: () => resetDatabase });\n"],
+    ["defineProperties", `CFG.h();`, "const CFG = {};\nObject.defineProperties(CFG, { h: { get: () => resetDatabase } });\n"],
+  ])("reports a getter planted on a module constant by Object.%s (GitLab #2236)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not
   // timed: every Map lookup the whole scan makes (the parse, the binder, the purity memo), for a nesting
   // depth and for twice that depth; linear work doubles, the walk it replaced grew about eightfold.
