@@ -2,8 +2,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { productSourceInventory } from "../source-inventory.js";
-import { runJscpd } from "./duplication.js";
+import { productSourceInventory, sourceExclusionGlob } from "../source-inventory.js";
+import { literalIgnoreGlobs, runJscpd } from "./duplication.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -107,6 +107,42 @@ fs.writeFileSync(path.join(output, "jscpd-report.json"), JSON.stringify({ statis
       sourceFileCount: () => 2,
       jscpdBin: "/must/not/be/invoked",
     })).toThrow(/Invalid jscpd ignore configuration/);
+  });
+});
+
+// GitLab !348 348-R1-3: quick-scan passed each unreadable path to jscpd as a raw ignore glob, so one under a Next.js
+// route directory (parentheses, brackets, `@`) matched nothing, jscpd opened it and failed, and M4 went ungraded with
+// the operator's checkout path in its reason (#2253). Real jscpd; each locked file is one of the route shapes.
+describe("literal paths as jscpd ignore entries", () => {
+  const block = (name: string) => `export function ${name}(values: number[]) {
+  let subtotal = 0;
+  for (const value of values) subtotal += value;
+  const doubled = subtotal * 2;
+  const rounded = Math.round(doubled * 100) / 100;
+  return { subtotal, doubled, rounded, count: values.length };
+}
+`;
+  const routes = ["app/(marketing)/page.tsx", "app/[...slug]/page.tsx", "app/[[...opt]]/page.tsx", "app/@modal/(.)photo/page.tsx"];
+
+  it.skipIf(process.getuid?.() === 0)("skips a mode-000 file under each Next.js route shape instead of failing on it", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-jscpd-routes-"));
+    dirs.push(root);
+    for (const path of ["src/a.ts", "src/b.ts", ...routes]) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), block("summarize"));
+    }
+    for (const path of routes) chmodSync(join(root, path), 0);
+    try {
+      const report = runJscpd(root, { timeoutMs: 30_000, sourceFileCount: () => 2, ignoreGlobs: literalIgnoreGlobs(routes) });
+      expect(report.duplicates.some((duplicate) => duplicate.firstFile.name.startsWith("src/") && duplicate.secondFile.name.startsWith("src/"))).toBe(true);
+    } finally {
+      for (const path of routes) chmodSync(join(root, path), 0o644);
+    }
+  });
+
+  it("matches a route-shaped exact exclusion as the literal path", () => {
+    expect(sourceExclusionGlob({ path: "app/[...slug]/page.js", reason: "r", match: "exact" })).toBe("app/?...slug?/page.js");
+    expect(sourceExclusionGlob({ path: "app/(marketing)/out", reason: "r", match: "anchored" })).toBe("app/?marketing?/out/**");
   });
 });
 

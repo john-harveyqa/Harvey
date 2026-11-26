@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
+import { literalGlob } from "../source-inventory.js";
 
 // node_modules/.bin shim (not require.resolve — jscpd's package.json "exports" map doesn't expose
 // its bin script as an importable subpath).
@@ -25,6 +26,11 @@ interface JscpdRunOptions {
   jscpdBin?: string;
   /** Context-derived output/store paths in addition to the stable file-level exclusions. */
   ignoreGlobs?: readonly string[];
+}
+
+/** Target-relative literal paths (a directory with a trailing `/`) as ignore entries that match only themselves. */
+export function literalIgnoreGlobs(paths: readonly string[]): string[] {
+  return paths.map((path) => path.endsWith("/") ? `${literalGlob(path.slice(0, -1))}/**` : literalGlob(path));
 }
 
 function ignoreRelativeToTemporaryConfig(configDir: string, targetDir: string, pattern: string): string {

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -674,6 +674,8 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     writeFileSync(join(repo, "src", "main.ts"), body("main"));
     writeFileSync(join(repo, "src", "secret.ts"), body("secret"));
     writeFileSync(join(repo, "locked", "hidden.ts"), body("hidden"));
+    // GitLab !348 348-R1-2: the locked directory again, through an in-target directory link the passes follow.
+    symlinkSync("../locked", join(repo, "src", "lib"));
     const locked = [join(repo, "tsconfig.json"), join(repo, "src", "secret.ts"), join(repo, "locked")];
     if (git) {
       const gitIn = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
@@ -702,6 +704,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     // A Git target's copy names the tracked file beneath the directory; a non-Git one names the directory.
     expect(evidence).toContain(git ? "locked/hidden.ts" : "locked/ (a directory the audit was not permitted to list or search");
     if (git) expect(evidence).toContain("pgdata/ (a directory");
+    expect(evidence).toContain("src/lib/ (a directory");
     const report = JSON.parse(readFileSync(jsonOut, "utf8")) as { scorecard: { dimensions: Array<{ module: string; status: string; scope: string }> } };
     expect(report.scorecard.dimensions.map((row) => row.module)).toEqual(["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"]);
     for (const module of ["M5", "M7", "M9"]) {

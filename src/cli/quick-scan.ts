@@ -42,7 +42,7 @@ import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-clas
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { isPermissionError, readEntriesLstatSafe, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
-import { runJscpd } from "../scan/duplication.js";
+import { literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
 import { runMechanicalScanDetailed, type MechanicalSourcePopulation } from "../scan/mechanical.js";
 import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
@@ -622,7 +622,15 @@ async function main(): Promise<void> {
     const parts = path.replace(/\/$/, "").split("/");
     return [path, ...parts.slice(0, -1).map((_, index) => `${parts.slice(0, index + 1).join("/")}/`)];
   });
-  const outsideScope = unreadableOutsideScanScope(absDir, new Set(withDirectories(mechanical.unreadablePaths)));
+  const sourceInventory = productSourceInventoryForTarget(absDir);
+  const scopeDisclosed = new Set(withDirectories(mechanical.unreadablePaths));
+  // GitLab !348 348-R1-2: a directory the audit may not list, reached through an in-target directory link
+  // (`src/lib -> ../locked`), is a spelling the scope copy never used, and the passes below follow the link. The
+  // inventory's walk follows it too and records it as an unreadable gap, so that spelling is disclosed as well.
+  const linkedUnreadable = sourceInventory.unresolvedConfigurations
+    .filter((gap) => gap.kind === "unreadable" && !gap.path.startsWith("../") && !scopeDisclosed.has(gap.path))
+    .map((gap) => gap.path);
+  const outsideScope = [...new Set([...unreadableOutsideScanScope(absDir, scopeDisclosed), ...linkedUnreadable])];
   const disclosedUnreadable: Disclosed = new Set(withDirectories([...mechanical.unreadablePaths, ...outsideScope]));
   // The report passes' extra paths join the mechanical scan's in its one M1-UNREAD-00 row.
   const unreadablePaths = [...new Set([...mechanical.unreadablePaths, ...outsideScope])].sort();
@@ -634,7 +642,6 @@ async function main(): Promise<void> {
     })),
     ...unreadableRow,
   ];
-  const sourceInventory = productSourceInventoryForTarget(absDir);
   const sourceScope = { root: absDir, inventory: sourceInventory, disclosedUnreadable };
   const size = measureCodebaseSize(absDir, sourceInventory, disclosedUnreadable);
   const configuredExclusions = sourceInventory.excludedDirectories.filter((entry) => ![".git", "node_modules"].includes(entry.path));
@@ -706,7 +713,7 @@ async function main(): Promise<void> {
     ...(inventoryGap
       ? { duplicationGap: `Product-source configuration is unresolved: ${inventoryGap}. M4 was not graded because configured output cannot be separated from authored source without guessing.` }
       // The named paths only: `disclosedUnreadable` also holds each one's parent directories, which are readable.
-      : measureDuplication(absDir, size.files, [...sourceInventory.jscpdIgnoreGlobs, ...unreadablePaths.map((path) => path.endsWith("/") ? `${path}**` : path)])),
+      : measureDuplication(absDir, size.files, [...sourceInventory.jscpdIgnoreGlobs, ...literalIgnoreGlobs(unreadablePaths)])),
     handrolledClasses: report.handrolled.length,
     handrolledTotal: report.handrolled.reduce((sum, c) => sum + c.total, 0),
     testRunnerDeclared: declaresTestScript(absDir),
