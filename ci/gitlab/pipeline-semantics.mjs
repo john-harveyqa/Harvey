@@ -99,7 +99,7 @@ const extras = {
   // GitLab #1121: every coverage artifact (raw map, summary, LCOV, HTML, receipt, ratchet report) under a head-named archive.
   "schedule:coverage-light": { timeout: "60m", artifacts: { name: "coverage-light-$CI_COMMIT_SHORT_SHA", ...artifact("30 days", ["coverage/"]) } },
   "schedule:semgrep-fixture-drift": { timeout: "20m" },
-  "dependency:renovate": { image: "renovate/renovate:44.88.0", before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
+  "dependency:renovate": { image: "renovate/renovate:44.88.0", tags: ["owned-build-4g"], before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
   "macos:arm64-capability-preflight": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [] },
   "deploy:production": {
     image: undefined, tags: ["harvey-production"], before_script: [], cache: [], resource_group: "harvey-production",

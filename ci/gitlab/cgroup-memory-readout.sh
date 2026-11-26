@@ -4,6 +4,8 @@
 #   cgroup-memory-readout.sh sample <file>                 run in the background beside the command; every
 #                                                          0.25 s keeps the highest unreclaimable figure in <file>
 #   cgroup-memory-readout.sh report <label> <file> [exit]  after the command: print the figures and what they mean
+#   cgroup-memory-readout.sh oom-kills <label>             exit 1 (and say so) when the kernel ended any process of
+#                                                          this container for memory; exit 0 otherwise
 #
 # A container that reaches its memory limit loses its largest process to the kernel's out-of-memory
 # killer. The job log then holds only `Killed` and exit code 137: nothing says how close to the limit the
@@ -17,8 +19,10 @@
 # headroom a job has. `anon` is memory no reclaim can return, the part a kill is made of; the kernel keeps no
 # high-water mark for it, so it is sampled, and a sample can only under-read the true peak.
 #
-# It reads the container's cgroup files only and prints no environment and no process list. It never
-# fails: a readout that ends the job would hide the command's own exit status.
+# It reads the container's cgroup files only and prints no environment and no process list. `sample` and
+# `report` never fail: a readout that ends the job would hide the command's own exit status. `oom-kills` is the
+# one mode that does, for a command (Renovate, GitLab #2216) that exits 0 after a process of it was killed;
+# a caller runs it after `report` and after it has kept the command's own status.
 set -u
 
 mode=${1:-}
@@ -95,8 +99,19 @@ case $mode in
       printf '%s: the command exited 137 (killed) with no out-of-memory kill counted in this container, so it was not an out-of-memory kill of this container (a kill of the build by something else, or an out-of-memory kill the container did not count).\n' "$label"
     fi
     ;;
+  oom-kills)
+    label=${2:-memory}
+    oom_kill=
+    while read -r key value; do
+      [[ $key == oom_kill ]] && oom_kill=$value
+    done < "$cg/memory.events" 2>/dev/null
+    if [[ $oom_kill =~ ^[0-9]+$ && $oom_kill -gt 0 ]]; then
+      printf '%s: the kernel ended %s process(es) of this container for memory (oom_kill %s), so the command may have exited 0 with part of its work undone; failing the job (GitLab #2216).\n' "$label" "$oom_kill" "$oom_kill"
+      exit 1
+    fi
+    ;;
   *)
-    printf 'usage: cgroup-memory-readout.sh sample FILE, or: cgroup-memory-readout.sh report LABEL FILE [EXIT-STATUS]\n' >&2
+    printf 'usage: cgroup-memory-readout.sh sample FILE, or: cgroup-memory-readout.sh report LABEL FILE [EXIT-STATUS], or: cgroup-memory-readout.sh oom-kills LABEL\n' >&2
     ;;
 esac
 exit 0

@@ -156,6 +156,7 @@ const exactScripts = new Map([
     'ci/gitlab/cgroup-memory-readout.sh report dependency:renovate "$peak_file" "$status"',
     'test "$status" -eq 0 || exit "$status"',
     'if grep -q artifactErrors "$renovate_log"; then echo "dependency:renovate: Renovate reported artifactErrors (see the WARN block above), so a merge request may carry package.json without its lockfile (GitLab #2216); failing the job so the schedule does not read green"; exit 1; fi',
+    'ci/gitlab/cgroup-memory-readout.sh oom-kills dependency:renovate',
   ]],
   ["macos:arm64-capability-preflight", ["ci/gitlab/macos-arm64-preflight.sh"]],
   ["deploy:production", ["ci/gitlab/deploy-production.sh"]],

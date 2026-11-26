@@ -324,6 +324,10 @@ test("actual shell proves a failing gate no longer skips its siblings (#1042)", 
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
 mutation("Renovate drops --allow-scripts and so loses the pnpmfileChecksum", (c) => { c["dependency:renovate"].script = c["dependency:renovate"].script.map((l) => l.replace(" --allow-scripts=true", "")); }, /dependency:renovate/);
+// GitLab #2216: the root lockfile update peaks at 3470 MiB, over the 3 GiB owned-linux container.
+mutation("Renovate falls back to the 3 GiB owned-linux runner", (c) => { delete c["dependency:renovate"].tags; }, /dependency:renovate.tags/);
+mutation("Renovate moves to the owned-light runner", (c) => { c["dependency:renovate"].tags = ["owned-light"]; }, /dependency:renovate.tags/);
+mutation("Renovate stops failing on a counted out-of-memory kill", (c) => { c["dependency:renovate"].script = c["dependency:renovate"].script.filter((l) => !l.includes("oom-kills")); }, /dependency:renovate/);
 mutation("Renovate becomes a deployment action", (c) => { c["dependency:renovate"].environment.action = "start"; }, /dependency:renovate.environment/);
 
 test("actual shell proves early success suppresses a failing production command", async () => {
@@ -396,6 +400,16 @@ test("actual shell: the Renovate job fails on artifactErrors, keeps Renovate's o
     assert.match(ok.stdout, /Repository finished/);
     assert.doesNotMatch(ok.stdout, /Renovate reported artifactErrors/);
     assert.equal(run(clean, "7").status, 7, "a Renovate failure keeps its own status");
+    // GitLab #2216: a run the kernel killed a process of, with exit 0 and no artifactErrors, must still fail.
+    const cg = join(temporary, "cg"); mkdirSync(cg);
+    writeFileSync(join(cg, "memory.max"), "4294967296\n"); writeFileSync(join(cg, "memory.stat"), "anon 1048576\n");
+    const runWithEvents = (events) => { writeFileSync(join(cg, "memory.events"), events); return spawnSync("bash", ["-e", "-c", script], { cwd: temporary, encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RENOVATE_TOKEN: "t", CI_PROJECT_PATH: "g/p", CI_API_V4_URL: "https://example.invalid", RENOVATE_STUB_OUTPUT: clean, RENOVATE_STUB_STATUS: "0", HARVEY_CGROUP_DIR: cg } }); };
+    const killedRun = runWithEvents("oom 1\noom_kill 1\n");
+    assert.equal(killedRun.status, 1, killedRun.stdout + killedRun.stderr);
+    assert.match(killedRun.stdout, /dependency:renovate: the kernel ended 1 process\(es\) of this container for memory/);
+    const healthyRun = runWithEvents("oom 0\noom_kill 0\n");
+    assert.equal(healthyRun.status, 0, healthyRun.stdout + healthyRun.stderr);
+    assert.doesNotMatch(healthyRun.stdout, /failing the job/);
     // GitLab #2145 (defect review 341-R1-2): Renovate's output reaches the job log while it runs, so a job ended
     // mid-run (timeout, cancel) still shows it. The stub prints one line and then outlives the job shell's kill.
     writeFileSync(renovate, '#!/usr/bin/env bash\necho STREAMED-BEFORE-KILL\nsleep 4\n'); chmodSync(renovate, 0o755);

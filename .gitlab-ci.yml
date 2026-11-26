@@ -332,9 +332,14 @@ security:semgrep-ast:
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "semgrep-ast"'
 
+# GitLab #2216: the root lockfile update peaks at 3470 MiB (replayed 2026-11-25), over the 3 GiB owned-linux
+# container, so this job runs on the build-only runner (4 GiB container, `memory = "4g"`), selected by its unique
+# `owned-build-4g` tag. That runner pins `allowed_images`; it must list this image (README.txt, "Memory on the owned-linux runner").
 dependency:renovate:
   extends: .manual-controlled-compute
   stage: campaign
+  tags:
+    - owned-build-4g
   image: renovate/renovate:44.88.0
   environment:
     name: dependency-maintenance
@@ -366,6 +371,8 @@ dependency:renovate:
     - ci/gitlab/cgroup-memory-readout.sh report dependency:renovate "$peak_file" "$status"
     - test "$status" -eq 0 || exit "$status"
     - 'if grep -q artifactErrors "$renovate_log"; then echo "dependency:renovate: Renovate reported artifactErrors (see the WARN block above), so a merge request may carry package.json without its lockfile (GitLab #2216); failing the job so the schedule does not read green"; exit 1; fi'
+    # Renovate can also exit 0 with no artifactErrors after the kernel ended one of its processes (replayed 2026-11-25 at 3 GiB: oom_kill 1, exit 0), so a counted kill fails the job too.
+    - ci/gitlab/cgroup-memory-readout.sh oom-kills dependency:renovate
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "renovate"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'
