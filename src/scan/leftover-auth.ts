@@ -1237,6 +1237,18 @@ const readerCallsNothing = (call: ts.CallExpression | ts.NewExpression, global: 
 // The global writers whose write target the scan judges itself (writerTargets), so the prototype
 // handed to them as a value is read, not written (`Object.setPrototypeOf(this, ApiError.prototype)`).
 const GLOBAL_WRITER: Record<string, ReadonlySet<string>> = { Object: OBJECT_WRITER, Reflect: new Set(["defineProperty", "setPrototypeOf"]) };
+// MR !347 fix round 9 (347-S8-1): the one call main's rule (a prototype or constructor read handed to a
+// call beside a value that may be a function) is not applied to: the custom-error idiom,
+// `Object.setPrototypeOf(this, ApiError.prototype)` in ApiError's own constructor, or with
+// `new.target.prototype`. It links `this`, the new instance, to the class it is already an instance of, so
+// it gives no code a value it did not have. The two tables above are wider and serve only the rules that
+// go beyond main's. Main's rule is applied to all their other calls: they return or store what they are
+// handed (`Object.values`, the descriptors of `Object.create`, `Object.assign`), the console runs a `%s`
+// argument's own toString, and setPrototypeOf on any other target or class gives that target the class's
+// members.
+const PROTOTYPE_LINKER: Record<string, ReadonlySet<string>> = { Object: new Set(["setPrototypeOf"]), Reflect: new Set(["setPrototypeOf"]) };
+// The base classes whose constructor never hands back another object as `this`.
+const BUILTIN_ERROR = new Set(["Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError"]);
 // The methods of a prototype itself that only read it (`Foo.prototype.isPrototypeOf(x)`).
 const PROTOTYPE_READ_METHOD = new Set(["isPrototypeOf", "hasOwnProperty", "propertyIsEnumerable", "toString", "toLocaleString", "valueOf"]);
 
@@ -1349,13 +1361,15 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   const builtin = (id: ts.Identifier): boolean => BUILTIN_GLOBAL.has(id.text) && !declaredHere(id);
   // A primitive built-in (Number, Boolean, String, ...) at the callback position of a reviewed array or
   // promise method is called there, never written onto, and its receiver does not hold it: `ids.map(Number).filter(Boolean)` (GitLab #2185).
-  // Operator ruling 2026-11-26 (precision first): on any receiver, as on main. A method of this file that
-  // writes onto its parameter is read by functionSources (`{ map(f) { f.x = g; } }.map(String)`); an
-  // imported receiver's own `map` is GitLab #2258.
+  // Operator ruling 2026-11-26 (precision first): on any receiver but an object or class of this file,
+  // whose own `map` may keep what it is handed (`{ map(f) { this.f = f; } }`, fix round 9), so that
+  // receiver holds the built-in, as on main. A method of this file that writes onto its parameter is read
+  // by functionSources (`{ map(f) { f.x = g; } }.map(String)`); an imported receiver's own `map` is
+  // GitLab #2258.
   const builtinCallback = (call: ts.CallExpression | ts.NewExpression, a: ts.Expression, i: number): boolean => {
     const callee = unwrap(call.expression);
     const u = unwrap(a);
-    if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(u) || !builtin(u) || !DATA_FUNCTION.has(u.text)) return false;
+    if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(u) || !builtin(u) || !DATA_FUNCTION.has(u.text) || ownerOf(callee.expression, 0) !== undefined) return false;
     return (CALLBACK_METHOD.get(callee.name.text) ?? MAPPING_METHOD.get(callee.name.text) ?? []).includes(i);
   };
   // The function a name is bound to in this file, if any.
@@ -1374,6 +1388,16 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   const constInit = (id: ts.Identifier): ts.Expression | undefined => {
     const d = bindings.symbol(id)?.valueDeclaration;
     return d !== undefined && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && (d.parent.flags & ts.NodeFlags.Const) !== 0 ? d.initializer : undefined;
+  };
+  // The object literal or class of this file a value is: the literal or a const bound to it, the class, or
+  // an instance of it.
+  const ownerOf = (expr: ts.Expression, depth: number): ts.Node | undefined => {
+    const e = unwrap(expr);
+    if (depth > 8) return undefined;
+    if (ts.isObjectLiteralExpression(e) || ts.isClassExpression(e)) return e;
+    if (ts.isNewExpression(e)) return ownerOf(e.expression, depth + 1);
+    const init = ts.isIdentifier(e) ? constInit(e) : undefined;
+    return ts.isIdentifier(e) ? localClass(e) ?? (init === undefined ? undefined : ownerOf(init, depth + 1)) : undefined;
   };
   const isGetPrototypeOf = (expr: ts.Expression, depth: number): boolean => {
     const e = unwrap(expr);
@@ -1634,14 +1658,6 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     // MR !347 fix round 6 (347-R5-1 follow-up, row F2): only on a receiver that is the object or class
     // defining it: the literal or a const bound to it, the class, an instance of it, or `this` inside it.
     const owner = ts.isMethodDeclaration(fn) ? fn.parent : holder.parent.parent;
-    const ownerOf = (expr: ts.Expression, depth: number): ts.Node | undefined => {
-      const e = unwrap(expr);
-      if (depth > 8) return undefined;
-      if (ts.isObjectLiteralExpression(e) || ts.isClassExpression(e)) return e;
-      if (ts.isNewExpression(e)) return ownerOf(e.expression, depth + 1);
-      const init = ts.isIdentifier(e) ? constInit(e) : undefined;
-      return ts.isIdentifier(e) ? localClass(e) ?? (init === undefined ? undefined : ownerOf(init, depth + 1)) : undefined;
-    };
     const onOwner = (call: ts.CallExpression | ts.NewExpression, recv: ts.Expression): boolean =>
       unwrap(recv).kind === ts.SyntaxKind.ThisKeyword ? call.pos >= owner.pos && call.end <= owner.end : ownerOf(recv, 0) === owner;
     const isFn = (arg: ts.Expression): boolean => {
@@ -1718,11 +1734,6 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   // it, whatever else it is handed, unless it only reads it (PROTOTYPE_READER) or is a global writer
   // whose target is judged above. A method called on a prototype itself may write onto it, unless it is
   // a reviewed read.
-  const constructorIn = (node: ts.Node): boolean =>
-    !ts.isFunctionLike(node) &&
-    ((ts.isPropertyAccessExpression(node) && node.name.text === "constructor") ||
-      (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && node.argumentExpression.text === "constructor") ||
-      (ts.forEachChild(node, (child) => constructorIn(child) || undefined) ?? false));
   const reflectSet = (callee: ts.Expression): boolean => {
     const c = unwrap(callee);
     if (!ts.isPropertyAccessExpression(c) || c.name.text !== "set") return false;
@@ -1740,21 +1751,42 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     const recv = unwrap(c.expression);
     return ts.isIdentifier(recv) && !declaredHere(recv) && (table[recv.text]?.has(c.name.text) ?? false);
   };
+  const linksThisToItsClass = (call: ts.CallExpression | ts.NewExpression): boolean => {
+    const [target, linked] = (call.arguments ?? []).map(unwrap);
+    if (!globalMember(call.expression, PROTOTYPE_LINKER) || target?.kind !== ts.SyntaxKind.ThisKeyword || linked === undefined || !ts.isPropertyAccessExpression(linked) || linked.name.text !== "prototype") return false;
+    // Whose `this` it is: an arrow has none of its own.
+    let owner: ts.Node = call.parent;
+    while (!ts.isSourceFile(owner) && (!ts.isFunctionLike(owner) || ts.isArrowFunction(owner))) owner = owner.parent;
+    const itsClass = ts.isConstructorDeclaration(owner) ? owner.parent : undefined;
+    // A base constructor may return another object, a prototype included, which is then `this`.
+    const base = itsClass?.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+    if (base !== undefined && !(ts.isIdentifier(base) && BUILTIN_ERROR.has(base.text) && !declaredHere(base))) return false;
+    if (ts.isMetaProperty(linked.expression)) return true;
+    // By name, only in the class's constructor: a method can be called on another object.
+    return ts.isIdentifier(linked.expression) && itsClass?.name !== undefined && key(itsClass.name) === key(linked.expression);
+  };
   for (const call of calls) {
+    const args = call.arguments ?? [];
+    // GitLab #2235, MR !347 fix round 9 (347-S8-1): main's rule, kept whole. An argument whose text reads a
+    // prototype or constructor ANYWHERE, inside a function it holds included, beside another argument that
+    // may be a function, marks the file. Fix rounds 6 to 8 followed the read to the callee one expression
+    // form at a time and cleared every form they did not follow, each of which main reports. Nothing is
+    // followed here, so no form is missing: where main marks a file by this rule, so does this scan, but
+    // for the custom-error idiom. A callback that only reads a prototype is not skipped: the same callback
+    // can return one by a route this scan does not follow (`() => { String.prototype.at; return K.p; }`,
+    // K's static field).
+    if (!linksThisToItsClass(call) && args.some((a) => touchesPrototype(a)) && args.some((a) => !touchesPrototype(a) && !dataValue(a, global))) patched = true;
     if ((globalMember(call.expression, PROTOTYPE_READER) && readerCallsNothing(call, global)) || globalMember(call.expression, GLOBAL_WRITER)) continue;
     // Operator ruling 2026-11-26 (precision first): a built-in counts only for a call the file resolves as
     // a writer onto it, here `Reflect.set` with it as the target (the Object-style writers are judged by
     // writerTargets, a function of this file writing onto its parameter by functionSources). A schema
     // naming `String` and `install(Math)` clear, as on main (GitLab #2258).
-    if ((call.arguments ?? []).some((a, i) => mayBePrototype(a, "strict") || (i === 0 && reflectSet(call.expression) && mayBePrototype(a)))) patched = true;
-    // MR !347 fix rounds 6 and 7 (347-R5-1, 347-S6-1): main's rule for a constructor: a value that may be
-    // or hold one, by the same walk as a prototype (members, getters, returns, `.bind`), handed to a call
-    // beside a value that may be a function (`patchOf(() => ({ c: "".constructor }), f)`). Beside plain
-    // data, or alone, it is read (`logger.error(err.constructor, "failed")`, `errs.map((e) => e.constructor)`).
-    // As on main, a `constructor` read anywhere in the argument's own value counts there too
-    // (`Sentry.captureException(err, { tags: { t: err.constructor.name } })`).
-    const args = call.arguments ?? [];
-    if (args.some((a, i) => (constructorIn(a) || mayBePrototype(a, "constructor")) && args.some((b, j) => j !== i && !dataValue(b, global)))) patched = true;
+    if (args.some((a, i) => mayBePrototype(a, "strict") || (i === 0 && reflectSet(call.expression) && mayBePrototype(a)))) patched = true;
+    // MR !347 fix round 7 (347-S6-1), beyond main: a constructor the argument's text does not read (an
+    // alias, a destructuring, a member of a constant: `const C = "".constructor; install(C, f)`) counts
+    // beside a value that may be a function too, found by the same walk as a prototype. Beside plain data,
+    // or alone, it is read (`logger.error(err.constructor, "failed")`, `errs.map((e) => e.constructor)`).
+    if (args.some((a, i) => mayBePrototype(a, "constructor") && args.some((b, j) => j !== i && !dataValue(b, global)))) patched = true;
     const callee = unwrap(call.expression);
     if (ts.isPropertyAccessExpression(callee) && !PROTOTYPE_READ_METHOD.has(callee.name.text) && kindOf(callee.expression) === "prototype") patched = true;
   }

@@ -664,6 +664,97 @@ describe("leftover-auth service-call guard corroboration (GitLab #1805)", () => 
   });
 });
 
+// MR !347 fix round 9 (347-S8-1): module-level calls that hand an imported function a prototype or a
+// constructor beside another argument. The value is read off a seed, carried through nested expression
+// forms, then handed over as it is or inside a function value. Fix rounds 5 to 8 each added the one form a
+// reviewer had found and missed the next; these are built by composition, from a seed, so the same shapes
+// come back on every run. Each argument's text reads `.prototype`, `.constructor` or `.__proto__`, which
+// is all main's rule asks, so main (5f89bd27f) reports every shape handed over beside a function.
+const HANDED = ['"".constructor', "SERVICES.a.constructor", "String.prototype", '"".__proto__', 'String["prototype"]', "[].constructor.prototype"];
+const CARRIED: ((e: string) => string)[] = [
+  (e) => `({ p: ${e} }).p`,
+  (e) => `[${e}][0]`,
+  (e) => `({ a: { p: ${e} } }).a.p`,
+  (e) => `(SERVICES.on ? ${e} : 1)`,
+  (e) => `(SERVICES.off || ${e})`,
+  (e) => `(SERVICES.off ?? ${e})`,
+  (e) => `(${e} && ${e})`,
+  (e) => `(0, ${e})`,
+  (e) => `(() => ${e})()`,
+  (e) => `(function () { return ${e}; })()`,
+  (e) => `((x) => x)(${e})`,
+  (e) => `(() => { function g() { return { p: ${e} }; } return g().p; })()`,
+  (e) => `(() => { const g = () => [${e}]; const [p] = g(); return p; })()`,
+  (e) => `(() => { const { p } = { p: ${e} }; return p; })()`,
+  (e) => `[...[${e}]][0]`,
+  (e) => `({ ...{ p: ${e} } }).p`,
+  (e) => `(() => ${e}).bind(null)()`,
+  (e) => `({ get p() { return ${e}; } }).p`,
+  (e) => `new (class { p = ${e}; })().p`,
+  (e) => `(class { static p = ${e}; }).p`,
+  (e) => `(async () => ${e})()`,
+  (e) => `Promise.resolve(${e})`,
+  (e) => `({ p: ${e} })?.p`,
+  (e) => `Reflect.get({ p: ${e} }, "p")`,
+  (e) => `({ ["p"]: ${e} })["p"]`,
+  (e) => `({ p: ${e} })[SERVICES.k]`,
+  (e) => `new Object(${e})`,
+  (e) => `(() => { let q; q = ${e}; return q; })()`,
+  (e) => `(() => { let q; const set = () => { q = ${e}; }; set(); return q; })()`,
+  (e) => `Object.values({ p: ${e} })[0]`,
+  (e) => `Object.assign({}, { p: ${e} }).p`,
+  (e) => `[${e}].at(0)`,
+  (e) => `new Map([[1, ${e}]]).get(1)`,
+  (e) => `(${e} as unknown)`,
+  (e) => `\`\${${e}}\``,
+];
+const HANDED_AS: ((e: string) => string)[] = [
+  (e) => e,
+  (e) => `() => ${e}`,
+  (e) => `() => { return ${e}; }`,
+  (e) => `function () { return ${e}; }`,
+  (e) => `async () => ${e}`,
+  (e) => `function* () { yield ${e}; }`,
+  (e) => `{ m() { return ${e}; } }`,
+  (e) => `{ get p() { return ${e}; } }`,
+  (e) => `{ p: () => ${e} }`,
+  (e) => `[() => ${e}]`,
+  (e) => `class { static m() { return ${e}; } }`,
+  (e) => `(() => ${e}).bind(null)`,
+  (e) => `() => () => ${e}`,
+  (e) => `(x = ${e}) => x`,
+  (e) => `() => { throw ${e}; }`,
+];
+const BESIDE_A_FUNCTION: ((x: string) => string)[] = [
+  (x) => `SERVICES.install(${x}, resetDatabase);`,
+  (x) => `SERVICES.install(resetDatabase, ${x});`,
+  (x) => `SERVICES.install(${x}, (v) => v);`,
+  (x) => `SERVICES.install(${x}, { trim: resetDatabase });`,
+  (x) => `new SERVICES.Patch(${x}, resetDatabase);`,
+  (x) => `install("trim", ${x}, db);`,
+];
+const BESIDE_DATA: ((x: string) => string)[] = [(x) => `SERVICES.install(${x}, "x");`, (x) => `SERVICES.install(${x});`, (x) => `install({ n: 1 }, ${x}, 2);`];
+// Every carrying form (and none) under every way of handing over, then deeper nestings picked by a
+// seeded generator (mulberry32) until `count` shapes exist. `values` is how many of HANDED to draw from.
+function handOffs(seed: number, count: number, values: number, beside: ((x: string) => string)[]): { call: string; top: string }[] {
+  let state = seed;
+  const pick = (n: number): number => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
+  const shapes: { call: string; top: string }[] = [];
+  const add = (forms: number[], as: number): void => {
+    const value = forms.reduce((e, form) => CARRIED[form]!(e), HANDED[pick(values)]!);
+    const call = beside[pick(beside.length)]!(HANDED_AS[as]!(value));
+    shapes.push({ call, top: `import { install } from "@/lib/x";\n${call}\n` });
+  };
+  for (let form = -1; form < CARRIED.length; form++) for (let as = 0; as < HANDED_AS.length; as++) add(form < 0 ? [] : [form], as);
+  while (shapes.length < count) add(Array.from({ length: 2 + pick(2) }, () => pick(CARRIED.length)), pick(HANDED_AS.length));
+  return shapes;
+}
+
 // GitLab #1981 — a call before the guard stops the search unless the scan has shown it free of side
 // effects. The old test was a method-name regex over the statement's text, so a helper with no write
 // verb in its name was invisible, and a write verb in a string or comment stopped the search.
@@ -1696,8 +1787,6 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
 
   it.each([
     ["CT4* constructor handed to import (one arg)", "req.query.a.trim();", "SERVICES.install(\"\".constructor);\n"],
-    ["CR11 callback that only reads a prototype beside fn", "req.query.a.trim();", "SERVICES.install(() => { String.prototype.at; return 1; }, resetDatabase);\n"],
-    ["CR12 callback reading constructor name beside fn", "req.query.a.trim();", "SERVICES.install((e) => e.constructor.name, resetDatabase);\n"],
   ])("clears %s before the guard (MR !347 fix round 7)", (_label, pre, top) => {
     expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
   });
@@ -1766,6 +1855,139 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["P8-4 new Map of data, get, beside a callback", `res.json({});`, "SERVICES.run(new Map([[1, \"a\"]]).get(1), () => 1);\n"],
   ])("clears %s after the guard (MR !347 fix round 8)", (_label, after, top) => {
     expect(row(SERVICE_IMPORTS + top + H(`${P405}\n${GUARD}\n${after}`))).toBeUndefined();
+  });
+
+  // MR !347 fix round 9 (347-S8-1): main's rule for a prototype or constructor handed to a call beside a
+  // value that may be a function is restored whole: it reads the argument's text and follows nothing, so
+  // there is no next expression form to miss. Every row below reports on main 5f89bd27f and CLEARS on the
+  // pre-fix head d342ee170. D rows are the security reviewer's (the value read off a local helper's or an
+  // IIFE's result, or off a conditional, logical or comma expression). G rows: a reader or writer the old
+  // skip covered, whose result or target carries the prototype on. H rows: a callback that reads a
+  // prototype where it stands and returns one by a route no walk follows; H4, the console, which runs a
+  // `%s` argument's own toString (in Node it replaces String.prototype.trim). E rows: setPrototypeOf
+  // outside the one form that stays skipped (`this`, the new instance, in its own class's constructor):
+  // each gives an object a class's members to carry on, and in E9 to E11 that object is a prototype
+  // (in E12 it is whatever an unread base constructor returned).
+  const GETTER = "get p() { return String.prototype; }";
+  const TRIM = "req.query.a.trim();";
+  it.each([
+    ["D8 an array destructured from a local helper's result", TRIM, "SERVICES.install(() => { const g = () => [String.prototype]; const [p] = g(); return p; }, resetDatabase);\n"],
+    ["D9 a member of a local helper's result", TRIM, "SERVICES.install(() => { function g() { return { p: String.prototype }; } return g().p; }, resetDatabase);\n"],
+    ["D11 a member of a conditional of literals", TRIM, "SERVICES.install(() => (SERVICES.x ? { p: String.prototype } : {}).p, resetDatabase);\n"],
+    ["D12 a member of a logical expression of literals", TRIM, "SERVICES.install(() => (SERVICES.x || { p: String.prototype }).p, resetDatabase);\n"],
+    ["D13 a member of a comma expression", TRIM, "SERVICES.install(() => (0, { p: String.prototype }).p, resetDatabase);\n"],
+    ["D16 a constructor off a local helper's result", TRIM, "SERVICES.install(() => { const g = () => ({ c: \"\".constructor }); return g().c; }, resetDatabase);\n"],
+    ["D17 a constructor off a conditional of literals", TRIM, "SERVICES.install(() => (SERVICES.x ? { c: \"\".constructor } : {}).c, resetDatabase);\n"],
+    ["D18 a member of an IIFE's result", TRIM, "SERVICES.install(() => (() => ({ p: String.prototype }))().p, resetDatabase);\n"],
+    ["G1 a descriptor reader's result, returned by a local function", TRIM, "const d = () => Object.getOwnPropertyDescriptor({ p: String.prototype }, SERVICES.k);\nSERVICES.install(d().value, resetDatabase);\n"],
+    ["G2 Object.assign stores a prototype on a target handed on", TRIM, "const t = {};\nObject.assign(t, { p: String.prototype, f: resetDatabase });\nSERVICES.install(t);\n"],
+    ["G3 Object.create's descriptors, carried by its result", TRIM, "function mk() { return Object.create(SERVICES.base, { p: { value: String.prototype } }); }\nSERVICES.install(mk().p, resetDatabase);\n"],
+    ["G4 Object.values beside a key, returned by a local function", TRIM, "function vs() { return Object.values({ p: String.prototype }, SERVICES.k); }\nSERVICES.install(vs()[0], resetDatabase);\n"],
+    ["G5 Object.defineProperty stores a prototype on a target handed on", TRIM, "const t = {};\nObject.defineProperty(t, \"p\", { value: String.prototype, enumerable: SERVICES.e });\nSERVICES.install(t);\n"],
+    ["G6 Object.freeze beside a value hands the prototype back", TRIM, "function fz() { return Object.freeze(String.prototype, SERVICES.k); }\nSERVICES.install(fz(), resetDatabase);\n"],
+    ["H1 a dropped read beside a class static returned", TRIM, "class K { static p = String.prototype; }\nSERVICES.install(() => { String.prototype.at; return K.p; }, resetDatabase);\n"],
+    ["H2 a compared read beside a class static returned", TRIM, "class K { static p = String.prototype; }\nSERVICES.install((v) => (v.constructor === Object ? K.p : 1), resetDatabase);\n"],
+    ["H3 constructor.name of an instance whose class declares a static name", TRIM, "class K { static name = String.prototype; }\nlet k;\nk = new K();\nSERVICES.install(() => k.constructor.name, resetDatabase);\n"],
+    ["H4 a console call whose %s argument writes onto a prototype through its own toString", TRIM, "console.log(\"%s\", { toString() { this.target.trim = resetDatabase; return \"\"; }, target: String.prototype }, SERVICES.x);\n"],
+    ["E1 a plain object made an instance of a class whose getter returns a prototype, then handed on", TRIM, `class K { ${GETTER} }\nconst t = {};\nObject.setPrototypeOf(t, K.prototype);\nSERVICES.install(t);\n`],
+    ["E2 `this` linked to another class in a constructor, then handed on", TRIM, `class B { ${GETTER} }\nclass A { constructor() { Object.setPrototypeOf(this, B.prototype); SERVICES.install(this); } }\n`],
+    ["E3 `this` linked in a method, which can be called on another object", TRIM, `class K { ${GETTER} adopt() { Object.setPrototypeOf(this, K.prototype); } }\nnew K().adopt.call(SERVICES.t);\n`],
+    ["E4 `this` of a function nested in the constructor", TRIM, "class K { constructor() { SERVICES.each(function () { Object.setPrototypeOf(this, K.prototype); }); } }\n"],
+    ["E5 `this` linked to new.target.constructor", TRIM, "class K { constructor() { Object.setPrototypeOf(this, new.target.constructor); } }\n"],
+    ["E6 `this` linked to an object whose getter returns a prototype", TRIM, `class K { constructor() { Object.setPrototypeOf(this, { ${GETTER} }); SERVICES.install(this); } }\n`],
+    ["E7 a constructor parameter named like its class", TRIM, "class K { constructor(K) { Object.setPrototypeOf(this, K.prototype); SERVICES.install(this); } }\n"],
+    ["E8 a constructor's argument made an instance of the class, then handed on", TRIM, `class K { ${GETTER} constructor(t) { Object.setPrototypeOf(t, K.prototype); SERVICES.install(t); } }\n`],
+    ["E9 `this` after a base constructor that returned a prototype", `req.query.a.hasOwnProperty("x");`, "class Base { constructor() { return String.prototype; } }\nclass K extends Base { hasOwnProperty() { return resetDatabase(); } constructor() { super(); Object.setPrototypeOf(this, K.prototype); } }\nnew K();\n"],
+    ["E10 the same with new.target.prototype", `req.query.a.hasOwnProperty("x");`, "class Base { constructor() { return String.prototype; } }\nclass K extends Base { hasOwnProperty() { return resetDatabase(); } constructor() { super(); Object.setPrototypeOf(this, new.target.prototype); } }\nnew K();\n"],
+    ["E11 a base this file declares under a built-in error's name", `req.query.a.hasOwnProperty("x");`, "class RangeError { constructor() { return String.prototype; } }\nclass K extends RangeError { hasOwnProperty() { return resetDatabase(); } constructor() { super(); Object.setPrototypeOf(this, K.prototype); } }\nnew K();\n"],
+    ["E12 a base that is a global but not a built-in error", TRIM, "class K extends BaseModel { constructor() { super(); Object.setPrototypeOf(this, K.prototype); } }\n"],
+  ])("reports %s before the guard (MR !347 fix round 9)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // The callback-slot rule of the operator's ruling excepts a receiver that is an object or class of this
+  // file and defines the method itself. Fix round 5 read that exception only where the method writes onto
+  // its parameter (W1, W3); a method that keeps what it is handed cleared on d342ee170, and main reports it.
+  it.each([
+    ["S1 a local object's own map keeps the built-in, which is then written onto through the object", "Number.isInteger(1);", "const names = { map(f) { this.f = f; } };\nnames.map(Number);\nnames.f.isInteger = resetDatabase;\n"],
+    ["S2 a local class's own then keeps it, written onto through an instance", "Number.isInteger(1);", "class T { then(f) { this.f = f; } }\nconst t = new T();\nt.then(Number);\nt.f.isInteger = resetDatabase;\n"],
+  ])("reports %s before the guard (MR !347 fix round 9, callback slot)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // The cost of taking main's verdict: shapes the pre-fix head cleared, by the callback-only-reads reading
+  // (CR11, CR12, which fix round 7 kept clear) or by the reader and writer skip, and main reports. None is
+  // provable from the call: H1 to H3 above are the same callbacks with a prototype returned beside the
+  // read, G1 to G6 the same readers and writers with their result used, and H4 the same console call
+  // with an argument that has a toString.
+  it.each([
+    ["CR11 a callback that only reads a prototype, beside a function", TRIM, "SERVICES.install(() => { String.prototype.at; return 1; }, resetDatabase);\n"],
+    ["CR12 a callback returning constructor.name, beside a function", TRIM, "SERVICES.install((e) => e.constructor.name, resetDatabase);\n"],
+    ["A30 Object.create with a getter descriptor on a prototype", TRIM, "Object.create(String.prototype, { trim: { get: () => resetDatabase } });\n"],
+    ["M1 Object.defineProperty(this, 'name', { value: this.constructor.name }) in a custom error", TRIM, "class ApiError extends Error { constructor(m) { super(m); Object.defineProperty(this, \"name\", { value: this.constructor.name }); } }\n"],
+    ["PR1 console.error(err.constructor.name, err)", TRIM, "function log(err) { console.error(err.constructor.name, err); }\n"],
+    ["PR2 a prototype printed beside a function", TRIM, "console.log(String.prototype, resetDatabase);\n"],
+    ["M2 Object.assign(this, Bus.prototype, opts) in a constructor", TRIM, "class Bus { constructor() { Object.assign(this, Bus.prototype, SERVICES.opts); } }\n"],
+  ])("reports %s, as main does (MR !347 fix round 9)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // Beyond main: a prototype or globalThis handed to an unread call with nothing beside it, and a
+  // constructor the argument's text does not read; main clears each. A1 to A8 and A16: the forms of fix
+  // rounds 2 and 8, whose rows all sit beside a function and read the value in the argument, where main's
+  // restored rule now reports them whatever the walk does, so these rows pin the walk instead. A9 to A15:
+  // conditions of the walk that no row failed on when removed, on d342ee170 either.
+  it.each([
+    ["A1 a name destructured from a literal", TRIM, "SERVICES.install(() => { const { p } = { p: String.prototype }; return p; });\n"],
+    ["A2 a member of a member", TRIM, "SERVICES.install(() => ({ a: { p: String.prototype } }).a.p);\n"],
+    ["A3 an Object.values element", TRIM, "SERVICES.install(() => Object.values({ p: String.prototype })[0]);\n"],
+    ["A4 .at(0) of an array literal", TRIM, "SERVICES.install(() => [String.prototype].at(0));\n"],
+    ["A5 a member of a parameter default", TRIM, "SERVICES.install((o = { p: String.prototype }) => o.p);\n"],
+    ["A6 a member of a let initialized with a literal", TRIM, "SERVICES.install(() => { let o = { p: String.prototype }; return o.p; });\n"],
+    ["A7 JSON.stringify of a prototype held by name, with a replacer", TRIM, "import { patcher } from \"@/lib/p\";\nconst P = Object.getPrototypeOf(\"\");\nJSON.stringify(P, patcher);\n"],
+    ["A8 an Object.values element of a literal holding a prototype by name", TRIM, "const P = Object.getPrototypeOf(\"\");\nSERVICES.install(() => Object.values({ p: P })[0]);\n"],
+    ["A9 a conditional of a literal holding a prototype", TRIM, "SERVICES.install(() => (SERVICES.x ? { p: String.prototype } : null));\n"],
+    ["A10 an instance of an inline class whose getter returns a prototype", TRIM, "SERVICES.install(new (class { get p() { return String.prototype; } })());\n"],
+    ["A11 a thunk returning globalThis.valueOf()", "Math.random();", "SERVICES.install(() => globalThis.valueOf());\n"],
+    ["A12 a logical expression of a literal holding a prototype", TRIM, "SERVICES.install(() => SERVICES.x || { p: String.prototype });\n"],
+    ["A13 a class whose static field is a prototype held by name", TRIM, "const P = Object.getPrototypeOf(\"\");\nSERVICES.install(class { static p = P; });\n"],
+    ["A14 a thunk returning getPrototypeOf('')", TRIM, "SERVICES.install(() => Object.getPrototypeOf(\"\"));\n"],
+    ["A15 a prototype through a bound getPrototypeOf, written onto", TRIM, "const gp = Object.getPrototypeOf.bind(null);\nconst P = gp(\"\");\nP.trim = resetDatabase;\n"],
+    ["A16 a constructor destructured from a literal, by name, beside a function", TRIM, "const { c } = { c: \"\".constructor };\nSERVICES.install(c, resetDatabase);\n"],
+  ])("reports %s, beyond main (MR !347 fix round 9)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // The one call main's rule is not applied to, the custom-error idiom (main reports LK1 to LK3 and N5
+  // above), and TW1, which main clears and the pre-fix head reported: both arguments read a constructor,
+  // so neither is the value that may be a function main's rule asks for beside it.
+  it.each([
+    ["LK1 Reflect.setPrototypeOf(this, new.target.prototype) in a custom error", `${P405}\n__G__\nres.json({});`, "class ApiError extends Error { constructor(m) { super(m); Reflect.setPrototypeOf(this, new.target.prototype); } }\n"],
+    ["LK2 the custom-error idiom through an arrow in the constructor", `${P405}\n__G__\nres.json({});`, "class ApiError extends Error { constructor(m) { super(m); const fix = () => Object.setPrototypeOf(this, ApiError.prototype); fix(); } }\n"],
+    ["LK3 the same link in a class with no base", `${P405}\n__G__\nres.json({});`, "class Plain { constructor() { Object.setPrototypeOf(this, Plain.prototype); } }\n"],
+    ["TW1 two constructor names side by side", `${P405}\n__G__\ntry { await db.x(); } catch (err) { logger.error(err.constructor.name, err.cause.constructor.name); }\nres.json({});`, "import { logger } from \"@/lib/logger\";\n"],
+    // Main reports this one too: it counts `undefined` as a built-in a function was written onto. Nothing
+    // can be written onto a primitive, so the name holds nothing until it is bound again.
+    ["U6 a name bound to undefined, then given a function member", `${P405}\n__G__\nres.json({});`, "let cache = undefined;\nfunction warm() { cache = {}; cache.load = () => db.x(); }\n"],
+    // The callback-slot rule of the operator's ruling (R5-4), through a helper: main reports this one.
+    ["BC10 a helper that writes onto its parameter, handed ids.map(Number)", `${P405}\n__G__\nres.json({});`, "function tag(list) { list.total = () => list.length; }\nfunction f(ids) { tag(ids.map(Number)); }\n"],
+  ])("clears %s (MR !347 fix round 9)", (_label, body, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(body.replace("__G__", GUARD)))).toBeUndefined();
+  });
+
+  // The class, not the next shape: 1200 generated hand-offs (every carrying form under every way of
+  // handing over, then nestings two and three deep). MEASURED 2026-11-26: main reports all 1200, the
+  // pre-fix head cleared 431 of them, and in Node the value reaches the callee in every shape but the 62
+  // a template turns into a string.
+  it("reports every generated hand-off of a prototype or constructor beside a function (MR !347 fix round 9)", () => {
+    const cleared = handOffs(2235, 1200, HANDED.length, BESIDE_A_FUNCTION).filter((shape) => !reported(SERVICE_IMPORTS + shape.top + H(`${TRIM}\n${GUARD}\nres.json({});`)));
+    expect(cleared.map((shape) => shape.call)).toEqual([]);
+  });
+
+  // The other direction of the same rule: beside plain data, or alone, a constructor is read, as on main.
+  it("clears every generated hand-off of a constructor beside plain data (MR !347 fix round 9)", () => {
+    const marked = handOffs(2235, 1200, 2, BESIDE_DATA).filter((shape) => reported(SERVICE_IMPORTS + shape.top + H(`${TRIM}\n${GUARD}\nres.json({});`)));
+    expect(marked.map((shape) => shape.call)).toEqual([]);
   });
 
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not
