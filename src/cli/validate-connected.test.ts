@@ -29,7 +29,7 @@ vi.mock("postgres", async (importOriginal) => {
           const buckets = [{ id: "avatars", name: "avatars", public: true }, { id: "exports", name: "exports", public: true }];
           return db.shrink && role === "supabase_read_only_user" ? buckets.slice(0, 1) : buckets;
         }
-        if (query.includes("nspname = 'cron'")) return [{ exists: false }];
+        if (query.includes("'cron') as exists")) return [{ exists: false }];
         return [];
       }),
       end: vi.fn(async () => {}),

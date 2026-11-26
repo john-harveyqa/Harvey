@@ -195,9 +195,34 @@ export function psqlPreflightWarning(pathEnv: string | undefined = process.env.P
 // One transaction also makes splinter.sql's own `set local search_path = ''` take effect (it warned and
 // did nothing under autocommit, GitLab #2206), and its transaction-local `splinter.public_buckets`
 // setting now reaches lint 0025, public_bucket_allows_listing, which local scans never reported before.
-// The check still pins search_path to pg_catalog before splinter.sql's own setting; a hook can reset
-// either for the rest of the transaction, so the pin and that setting decide which function or operator
-// answers a lint, not whether anything can be written.
+// The check still pins search_path to pg_catalog before splinter.sql's own setting.
+// GitLab #2229 — splinter.sql's DO block reads storage.buckets, the one table of the audited database it reads,
+// and code the target attaches to that read can reset search_path before the lint query, choosing which
+// function or operator answers a lint and so hiding the target's own lints (MEASURED 2026-11-25 for an RLS
+// policy; MEASURED by !349's security review, 349-S1-1, for a cast from a composite `id` type and for a view).
+// So the read is proven to run no such code before splinter.sql starts:
+// - row_security is off for the transaction, so no RLS policy runs; PostgreSQL refuses the read for a role
+//   subject to RLS (SQLSTATE 42501), reported as cause "row-security". Both default roles have BYPASSRLS.
+// - a second DO block locks storage.buckets (ACCESS SHARE: no ALTER TABLE, DROP or RENAME of it lands before
+//   splinter.sql reads it) and refuses, as cause "storage-buckets-unproven", unless it is a table or a
+//   partitioned table with no ON SELECT rule and no child tables or partitions, whose id, name and public
+//   columns are stored columns of pg_catalog's text, text and boolean. That excludes a view, a foreign table,
+//   a child table read through the parent, a column of a domain or composite type (a cast function or domain
+//   check), and a virtual generated column (PostgreSQL 18 computes it on read).
+// - the planner runs code too when it plans that read: it simplifies index expressions and partial-index
+//   predicates, extended-statistics expressions, partition-key expressions and, with constraint_exclusion on
+//   (a database or role default the target sets), CHECK constraints, and an IMMUTABLE function with constant
+//   arguments there is called (MEASURED by !349's security review, 349-S2-1, for the first three). So the check
+//   also refuses any of them on storage.buckets, and a server older than PostgreSQL 14, whose catalog has no
+//   pg_statistic_ext.stxexprs to read; Supabase runs PostgreSQL 15 and later.
+//   What the read then runs is PostgreSQL's own: no cast is applied to a text column (`id::text`), `=` on
+//   boolean, the text sort order of `order by id` (a collation runs no user function), plain column indexes and
+//   statistics, and the table's access method and the jsonb functions, which are C code only a superuser
+//   installs. Column defaults and stored generated columns run on write, not on read.
+// Not closed here (GitLab #2264): ACCESS SHARE does not block CREATE INDEX, CREATE STATISTICS, ATTACH PARTITION
+// or CREATE TABLE ... INHERITS, so a concurrent session can add an expression index, a statistics object or a
+// child after the check passes; nor a concurrent rename of the storage schema followed by a new
+// storage.buckets, since the lock holds the table, not its name.
 // The check also proves it ran (326-R1-1): it prints `HARVEY-SPLINTER-SESSION-CONFIRMED <nonce>`, the
 // nonce fresh per run and carried in stdin only, and an exit-0 run is accepted only when that exact line
 // precedes the first lint row. A psql that skipped stdin (one older than 9.6 keeps only the last -f),
@@ -214,7 +239,9 @@ export interface SplinterSession {
 export const SERVER_STARTED_SQL = `pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
 const SESSION_UNCONFIRMED = "HARVEY-SPLINTER-SESSION-UNCONFIRMED";
 const SESSION_CONFIRMED = "HARVEY-SPLINTER-SESSION-CONFIRMED";
+const BUCKETS_UNPROVEN = "HARVEY-SPLINTER-BUCKETS-UNPROVEN";
 const sessionGuardSql = (nonce: string): string => `set search_path = pg_catalog;
+set local row_security = off;
 set local harvey.expected_server_started = :'harvey_server_started';
 set local harvey.expected_database = :'harvey_database';
 set local harvey.expected_role = :'harvey_role';
@@ -240,6 +267,55 @@ begin
   end if;
 end
 $harvey_guard$;
+do $harvey_buckets$
+declare
+  problems pg_catalog.text[] := '{}';
+  buckets pg_catalog.oid;
+  kind pg_catalog."char";
+  wanted pg_catalog.text[] := array['id', 'name', 'public'];
+  types pg_catalog.oid[] := array['pg_catalog.text'::pg_catalog.regtype, 'pg_catalog.text'::pg_catalog.regtype, 'pg_catalog.bool'::pg_catalog.regtype]::pg_catalog.oid[];
+  i pg_catalog.int4;
+begin
+  if to_regclass('storage.buckets') is null then
+    return;
+  end if;
+  if current_setting('server_version_num')::pg_catalog.int4 < 140000 then
+    raise exception '${BUCKETS_UNPROVEN}: the server is older than PostgreSQL 14, so its statistics catalog does not show whether storage.buckets carries expressions';
+  end if;
+  lock table storage.buckets in access share mode;
+  buckets := to_regclass('storage.buckets');
+  select c.relkind into kind from pg_catalog.pg_class c where c.oid = buckets;
+  if kind not in ('r', 'p') then
+    problems := problems || format('storage.buckets is not a table (relkind %s)', kind);
+  end if;
+  if exists (select 1 from pg_catalog.pg_rewrite r where r.ev_class = buckets and r.ev_type = '1') then
+    problems := problems || 'storage.buckets has an ON SELECT rule'::pg_catalog.text;
+  end if;
+  if exists (select 1 from pg_catalog.pg_inherits h where h.inhparent = buckets) then
+    problems := problems || 'storage.buckets has child tables or partitions'::pg_catalog.text;
+  end if;
+  if exists (select 1 from pg_catalog.pg_index x where x.indrelid = buckets and (x.indexprs is not null or x.indpred is not null)) then
+    problems := problems || 'storage.buckets has an index on an expression or with a WHERE clause'::pg_catalog.text;
+  end if;
+  if exists (select 1 from pg_catalog.pg_statistic_ext s where s.stxrelid = buckets and s.stxexprs is not null) then
+    problems := problems || 'storage.buckets has an extended statistics object on an expression'::pg_catalog.text;
+  end if;
+  if exists (select 1 from pg_catalog.pg_partitioned_table p where p.partrelid = buckets and p.partexprs is not null) then
+    problems := problems || 'storage.buckets is partitioned by an expression'::pg_catalog.text;
+  end if;
+  if exists (select 1 from pg_catalog.pg_constraint k where k.conrelid = buckets and k.contype = 'c') then
+    problems := problems || 'storage.buckets has a CHECK constraint'::pg_catalog.text;
+  end if;
+  for i in 1 .. 3 loop
+    if not exists (select 1 from pg_catalog.pg_attribute a where a.attrelid = buckets and a.attname = wanted[i] and not a.attisdropped and a.atttypid = types[i] and a.attgenerated = '') then
+      problems := problems || format('column %s of storage.buckets is not a stored column of type %s', wanted[i], types[i]::pg_catalog.regtype);
+    end if;
+  end loop;
+  if cardinality(problems) > 0 then
+    raise exception '${BUCKETS_UNPROVEN}: %', array_to_string(problems, '; ');
+  end if;
+end
+$harvey_buckets$;
 select '${SESSION_CONFIRMED} ${nonce}';
 `;
 
@@ -254,9 +330,15 @@ select '${SESSION_CONFIRMED} ${nonce}';
 // - it connects to options.path when set (a Unix socket, `<dir>/.s.PGSQL.<port>`), and otherwise over TCP
 //   to each host in turn, where Node reads an empty host as `localhost` and libpq would read it as its
 //   socket directory;
-// - every other startup parameter is either a libpq connection keyword (which the server refuses as a
-//   setting, so the scan's own sign-in fails on it first), a startup-only key such as `replication`, or a
-//   server setting, which the child gets in `options` as `-c name=value`.
+// - every other startup parameter is a server setting, which the child gets in `options` as `-c name=value`, or
+//   is refused here before any connection. What is forwarded is a name with a setting's shape that libpq does not
+//   read as a connection keyword, plus client_encoding and tcp_user_timeout, the two libpq keywords that are
+//   also session settings (GitLab #2231). Refused: every other libpq 18 keyword (secret-valued ones such as
+//   sslpassword among them, so their value never reaches argv), `replication`, `_pq_.` protocol options and any
+//   name without a setting's shape. A name libpq adds later, and this list lacks, is still stopped before the
+//   child runs unless the server knows it as a setting: the driver's sign-in sends it as a startup setting and
+//   PostgreSQL refuses an unknown name without a dot (MEASURED 2026-11-26: `?sslpassword=` and
+//   `?harvey_unknown_name=` both ended the scan's own sign-in with "unrecognized configuration parameter").
 // Every value is single-quoted, so no character in it can start another keyword.
 export interface ResolvedPgTarget {
   host: readonly string[];
@@ -277,8 +359,14 @@ const optionsWord = (value: string): string => value.replace(/[\\\s]/g, (c) => `
 const SETTING_NAME = /^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*)*$/;
 const SOCKET_SUFFIX = /\/\.s\.PGSQL\.(\d+)$/;
 
-// libpq's own keyword list decides what is a connection keyword: splitPgPassword accepts exactly those.
+// GitLab #2231 — libpq's connection keywords are the ones splitPgPassword accepts (its PostgreSQL 18 vocabulary) and
+// the ones it refuses: the four secret-valued ones and the deprecated requiressl. MEASURED 2026-11-26 against libpq
+// 18.4 (Homebrew): every lower-case string in libpq.5.dylib was tried as `<name>=x` in a psql connection string, and
+// exactly 51 names were not "invalid connection option", the 46 splitPgPassword accepts and these five. Before this,
+// the refused five read as "not a keyword" and were forwarded, value and all, as `-c` settings.
+const REFUSED_LIBPQ_KEYWORDS = new Set(["sslpassword", "oauth_client_secret", "scram_client_key", "scram_server_key", "requiressl"]);
 function isLibpqKeyword(name: string): boolean {
+  if (REFUSED_LIBPQ_KEYWORDS.has(name)) return true;
   if (!/^[a-z_]+$/.test(name)) return false;
   try {
     splitPgPassword(`${name}=x`);
@@ -287,12 +375,19 @@ function isLibpqKeyword(name: string): boolean {
     return false;
   }
 }
+// GitLab #2231 — the two libpq keywords that are also session settings on the server. The driver sends them as
+// startup settings and the server applies them, so the child gets them the same way (operator ruling 2026-11-26).
+const SERVER_SETTING_KEYWORDS = new Set(["client_encoding", "tcp_user_timeout"]);
+// libpq's sslmode values, weakest first.
+const SSLMODES = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"];
+// A port as libpq writes it into a socket file name: decimal, no leading zero, 1 to 65535.
+const canonicalPort = (digits: string): boolean => /^[1-9][0-9]{0,4}$/.test(digits) && Number(digits) <= 65535;
 
-function refuse(why: string): never {
-  throw new Error(`Refusing to run the local Supabase scan: ${why}, so the Supabase Advisor (Splinter) session would not sign in where the scan's own session does (GitLab #2207). Remove it from the connection string and re-run.`);
+function refuse(why: string, remedy = "Remove it from the connection string and re-run."): never {
+  throw new Error(`Refusing to run the local Supabase scan: ${why}, so the Supabase Advisor (Splinter) session would not sign in where the scan's own session does (GitLab #2207). ${remedy}`);
 }
 
-export function splinterConnection(target: ResolvedPgTarget): string {
+export function splinterConnection(target: ResolvedPgTarget, env: NodeJS.ProcessEnv = process.env): string {
   const sent: Record<string, unknown> = { user: target.user, database: target.database, ...target.connection };
   const named = (key: string): string => (SETTING_NAME.test(key) ? `\`${key}\`` : "a parameter whose name is not a PostgreSQL setting name");
   const settings: string[] = [];
@@ -301,7 +396,7 @@ export function splinterConnection(target: ResolvedPgTarget): string {
     if (!value || name === "user" || name === "database" || name === "options" || name === "application_name") continue;
     if (name === "replication") refuse("the connection string asks for a replication connection (`replication`)");
     if (name.startsWith("_pq_.")) refuse(`the connection string carries a protocol option (${named(name)})`);
-    if (isLibpqKeyword(name)) refuse(`the connection string's ${named(name)} parameter is a PostgreSQL client connection setting that the scan's database driver sends to the server as a server setting`);
+    if (isLibpqKeyword(name) && !SERVER_SETTING_KEYWORDS.has(name)) refuse(`the connection string's ${named(name)} parameter is a PostgreSQL client connection setting that the scan's database driver sends to the server as a server setting`);
     if (!SETTING_NAME.test(name)) refuse(`the connection string carries ${named(name)}`);
     settings.push(`-c ${optionsWord(`${name}=${String(value)}`)}`);
   }
@@ -314,6 +409,9 @@ export function splinterConnection(target: ResolvedPgTarget): string {
     const socket = SOCKET_SUFFIX.exec(target.path);
     const directory = socket ? target.path.slice(0, socket.index) : "";
     if (!socket || !directory.startsWith("/") || directory.includes(",")) refuse("the scan's database driver connects to a Unix socket path that does not name one socket directory");
+    // GitLab #2231: the driver names the socket file with the port text as given (PGPORT=05432 gives .s.PGSQL.05432);
+    // libpq reads the number and names .s.PGSQL.5432.
+    if (!canonicalPort(socket[1]!)) refuse("the port of the Unix socket the scan's database driver connects to is not written as a plain number from 1 to 65535 (a leading zero, for one), and the PostgreSQL command-line client would open a different socket file for it", "Write the port without leading zeros, in the connection string or PGPORT, and re-run.");
     hosts = [directory];
     ports = [socket[1]!];
   } else {
@@ -327,7 +425,20 @@ export function splinterConnection(target: ResolvedPgTarget): string {
   // `prefer`, skips certificate checks for require/allow/prefer, and verifies the certificate and host name
   // for anything else truthy. The child asks for at least that much: `prefer` where postgres.js used none,
   // libpq's own default and what the child used before it was handed a rebuilt string.
-  const sslmode = target.ssl === false || target.ssl === "prefer" ? "prefer" : target.ssl === "require" || target.ssl === "allow" ? "require" : "verify-full";
+  const driverSslmode = target.ssl === false || target.ssl === "prefer" ? "prefer" : target.ssl === "require" || target.ssl === "allow" ? "require" : "verify-full";
+  // GitLab #2230: the child drops every PG* variable (GitLab #2207), and postgres.js reads PGSSL, not PGSSLMODE, so an
+  // operator's PGSSLMODE reached neither client. It is read here, once, and the child asks for the stricter of it and
+  // what the driver used; a weaker PGSSLMODE weakens nothing. A value libpq would not accept is refused, as libpq
+  // itself refused it before. Where PGSSLMODE alone asks for certificate checks, PGSSLROOTCERT, if set, names the CA.
+  const operatorSslmode = env.PGSSLMODE ?? "";
+  if (operatorSslmode !== "" && !SSLMODES.includes(operatorSslmode)) {
+    throw new Error("Refusing to run the local Supabase scan: the PGSSLMODE environment variable is not one of disable, allow, prefer, require, verify-ca or verify-full, so the TLS the Supabase Advisor (Splinter) session must ask for is not known (GitLab #2230). Correct or unset PGSSLMODE and re-run.");
+  }
+  const sslmode = SSLMODES.indexOf(operatorSslmode) > SSLMODES.indexOf(driverSslmode) ? operatorSslmode : driverSslmode;
+  // GitLab #2231: where postgres.js verified, it checked the chain against Node's built-in public CA list, not a
+  // file; libpq's verify-full reads ~/.postgresql/root.crt unless told otherwise, so `?ssl=true` against a server
+  // with a publicly issued certificate failed in the child alone. `sslrootcert=system` is libpq's (16 and later)
+  // own public trust store, and it keeps verify-full; an older libpq reads it as a missing file and refuses.
   // The server applies startup settings after `options`; appended to it in the same order they keep that
   // precedence. application_name is left to psql's own, as before.
   const options = [String(target.connection?.options ?? ""), ...settings].filter((word) => word !== "").join(" ");
@@ -338,6 +449,8 @@ export function splinterConnection(target: ResolvedPgTarget): string {
     ["user", user],
     ["sslmode", sslmode],
   ];
+  if (driverSslmode === "verify-full") pairs.push(["sslrootcert", "system"]);
+  else if (sslmode.startsWith("verify-") && (env.PGSSLROOTCERT ?? "") !== "") pairs.push(["sslrootcert", env.PGSSLROOTCERT!]);
   if (options !== "") pairs.push(["options", options]);
   if (typeof target.target_session_attrs === "string" && target.target_session_attrs !== "") pairs.push(["target_session_attrs", target.target_session_attrs]);
   // runSplinter moves the password to PGPASSWORD and refuses an argv that still carries it.
@@ -387,7 +500,9 @@ export function runSplinter(connectionString: string, session: SplinterSession):
   const nonce = randomUUID().replaceAll("-", "");
   const expected = ["-v", `harvey_server_started=${session.serverStarted}`, "-v", `harvey_database=${session.database}`, "-v", `harvey_role=${session.role}`];
   // GitLab #2208: -1 runs both files as one transaction, read-only from its BEGIN.
-  const argv = [conninfo, "-X", "-1", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
+  // GitLab #2231: -w, so a server that asks for a password the string does not carry gets none; without it psql
+  // prompts, and with no terminal reads the prompt's answer from stdin, which holds the session check.
+  const argv = [conninfo, "-X", "-w", "-1", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
   assertNoSecretInArgv("runSplinter", argv, extractedPasswords);
   try {
     const out = execFileSync("psql", argv, {
@@ -408,6 +523,15 @@ export function runSplinter(connectionString: string, session: SplinterSession):
     const unconfirmed = e.status === 3 && typeof e.stderr === "string" ? new RegExp(`${SESSION_UNCONFIRMED}: ([^\\n]*)`).exec(e.stderr)?.[1] : undefined;
     if (unconfirmed !== undefined) {
       return { lints: [], failure: `the Advisor pass refused to run because its own database session did not match the read-only session the scan verified: ${unconfirmed}`, failureCause: "session-unconfirmed" };
+    }
+    const unprovenBuckets = e.status === 3 && typeof e.stderr === "string" ? new RegExp(`${BUCKETS_UNPROVEN}: ([^\\n]*)`).exec(e.stderr)?.[1] : undefined;
+    if (unprovenBuckets !== undefined) {
+      return { lints: [], failure: `the Advisor pass refused to run because storage.buckets, which its lint query reads, is not shown to run no code from the audited database: ${unprovenBuckets}`, failureCause: "storage-buckets-unproven" };
+    }
+    // GitLab #2229: row_security is off for the pass, and PostgreSQL refuses a read the scanning role would make through RLS.
+    const filtered = e.status === 3 && typeof e.stderr === "string" ? /ERROR: {2}query would be affected by row-level security policy for table "([^"\n]*)"/.exec(e.stderr)?.[1] : undefined;
+    if (filtered !== undefined) {
+      return { lints: [], failure: `the Advisor pass stopped at table "${filtered}", which the scanning role reads through row-level security: the pass runs with row-level security off, so that no policy code from the audited database runs inside it, and PostgreSQL refuses that read for a role without the BYPASSRLS attribute`, failureCause: "row-security" };
     }
     const how = e.signal ? `killed by signal ${e.signal}` : `exited with code ${e.status ?? "unknown"}`;
     // Never parse the caught stdout as the advisor set — under ON_ERROR_STOP a non-zero exit means

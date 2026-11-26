@@ -12,7 +12,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { splitPgPassword } from "../secret-argv.js";
 import { readOnlyLocalConnection } from "./supabase.js";
 import { runSplinter, SERVER_STARTED_SQL, type SplinterSession } from "./supabase-splinter.js";
@@ -34,6 +34,11 @@ const url = process.env.HARVEY_LOCAL_SCAN_PG_URL;
 const MARKER = "HARVEY_PSQLRC_MARKER_1991";
 
 describe.runIf(url !== undefined && url !== "")("the Advisor pass ignores the operator's psql startup files on a real server (GitLab #1991)", () => {
+  // A shell's PGSSLMODE=require would fail the probes' own psql and the child against the stack, which has no TLS
+  // (GitLab #2230). Stubbed before the probe in beforeAll, and again for each case after afterEach unstubs.
+  const noOperatorTls = (): void => { vi.stubEnv("PGSSLMODE", undefined); vi.stubEnv("PGSSLROOTCERT", undefined); };
+  beforeAll(noOperatorTls);
+  beforeEach(noOperatorTls);
   // Created in beforeAll, not while the suite is collected: vitest collects a skipped runIf suite but runs none of
   // its hooks, so files made at collection would be left behind on every run without a database (312-R1-3).
   let scratch = "", emptyHome = "", rcHome = "", homeShell = "", envShell = "", psqlrc = "", connection = "";

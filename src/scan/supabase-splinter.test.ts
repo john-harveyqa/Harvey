@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import postgres from "postgres";
 import { SecretInArgvError, splitPgPassword } from "../secret-argv.js";
 import { readOnlyLocalConnection } from "./supabase.js";
@@ -245,6 +245,15 @@ describe("runSplinter argv (#1297)", () => {
   // #1755 — a script error must surface as a non-zero exit, or a fully-failed lint pass reads as
   // "0 advisories, clean". MEASURED 2026-07-31 (psql 18.4 / Postgres 16.14): WITHOUT this flag the
   // same failure exits 0.
+  // GitLab #2231: without -w, psql prompts for a password the string does not carry, and with no terminal reads
+  // the answer from stdin. The listener run in supabase-local-read-only.pg.test.ts shows what it presents.
+  it("passes -w so psql never prompts for a password", () => {
+    vi.mocked(execFileSync).mockClear().mockReturnValue("");
+    runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    const [, argv] = vi.mocked(execFileSync).mock.calls[0] as [string, string[]];
+    expect(argv.slice(1, argv.indexOf("-f"))).toContain("-w");
+  });
+
   it("sets ON_ERROR_STOP=1 so a query error in splinter.sql cannot exit 0", () => {
     vi.mocked(execFileSync).mockReturnValue("");
     runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
@@ -284,6 +293,12 @@ describe("runSplinter argv (#1297)", () => {
     // 326-R1-2: the pin holds for the whole Advisor session, not only the check's transaction.
     expect(opts.input).toMatch(/^set search_path = pg_catalog;$/m);
     expect(opts.input).not.toContain("set local search_path");
+    // GitLab #2229: no RLS policy of the audited database runs in the pass; its real-server effect is in
+    // supabase-local-read-only.pg.test.ts.
+    expect(opts.input).toMatch(/^set local row_security = off;$/m);
+    // 349-S1-1: storage.buckets is locked and its shape checked before splinter.sql reads it.
+    expect(opts.input).toContain("lock table storage.buckets in access share mode;");
+    expect(opts.input).toContain("raise exception 'HARVEY-SPLINTER-BUCKETS-UNPROVEN: %'");
   });
 
   // GitLab #2208: the check and splinter.sql share one transaction, so a statement that lifts the
@@ -333,7 +348,10 @@ describe("runSplinter argv (#1297)", () => {
 // GitLab #2207: the Splinter child signs in with a keyword string rebuilt from what the scan's own driver
 // resolved, not with the caller's string, which libpq can read differently.
 describe("splinterConnection", () => {
-  const base = { host: ["127.0.0.1"], port: [54322], database: "postgres", user: "scanner", ssl: false, connection: { application_name: "postgres.js", options: "-c default_transaction_read_only=on" } };
+  // The operator's own TLS variables would otherwise change what these cases expect (GitLab #2230).
+  beforeEach(() => { vi.stubEnv("PGSSLMODE", ""); vi.stubEnv("PGSSLROOTCERT", ""); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+  const base ={ host: ["127.0.0.1"], port: [54322], database: "postgres", user: "scanner", ssl: false, connection: { application_name: "postgres.js", options: "-c default_transaction_read_only=on" } };
 
   it("quotes every value, so a quote, backslash or space in one starts no other keyword, and libpq's parse gives the password back", () => {
     const conninfo = splinterConnection({ ...base, host: ["db host"], database: "a'b", user: "u\\v", pass: "p w'x host=evil" });
@@ -358,7 +376,44 @@ describe("splinterConnection", () => {
     ["verify-ca", "verify-full"],
     [true, "verify-full"],
   ] as const)("asks for at least the TLS the driver used: ssl %s is sslmode %s", (ssl, sslmode) => {
-    expect(splinterConnection({ ...base, ssl })).toContain(` sslmode='${sslmode}' `);
+    const conninfo = splinterConnection({ ...base, ssl });
+    expect(conninfo).toContain(` sslmode='${sslmode}' `);
+    // GitLab #2231: where the driver verified against Node's public CA list, the child verifies against the
+    // system's, not ~/.postgresql/root.crt, which a server with a publicly issued certificate needs no copy of.
+    expect(conninfo.includes(" sslrootcert='system' ")).toBe(sslmode === "verify-full");
+  });
+
+  // GitLab #2230: an operator's PGSSLMODE reached neither client after GitLab #2207 dropped PG* from the child. The child
+  // takes the stricter of it and the driver's TLS, never a weaker one; PGSSLROOTCERT names the CA where PGSSLMODE alone
+  // asks for certificate checks.
+  it.each([
+    [false, "require", "require", undefined],
+    [false, "verify-ca", "verify-ca", undefined],
+    [false, "verify-full", "verify-full", undefined],
+    [false, "verify-full", "verify-full", "/operator/ca.pem"],
+    ["require", "verify-ca", "verify-ca", "/operator/ca.pem"],
+    ["require", "prefer", "require", undefined],
+    ["require", "disable", "require", undefined],
+    [false, "allow", "prefer", undefined],
+    [true, "require", "verify-full", "system"],
+    [true, "verify-ca", "verify-full", "system"],
+    [false, "", "prefer", undefined],
+  ] as const)("with driver ssl %s and PGSSLMODE=%s the child asks for sslmode %s, sslrootcert %s", (ssl, pgsslmode, sslmode, rootcert) => {
+    const env = { PGSSLMODE: pgsslmode, PGSSLROOTCERT: rootcert === "/operator/ca.pem" ? rootcert : "" };
+    const conninfo = splinterConnection({ ...base, ssl }, env);
+    expect(conninfo).toContain(` sslmode='${sslmode}' `);
+    if (rootcert === undefined) expect(conninfo).not.toContain("sslrootcert");
+    else expect(conninfo).toContain(` sslrootcert='${rootcert}' `);
+  });
+
+  it("reads PGSSLMODE from the process environment by default, and refuses a value libpq would not accept without echoing it", () => {
+    vi.stubEnv("PGSSLMODE", "verify-full");
+    vi.stubEnv("PGSSLROOTCERT", "");
+    expect(splinterConnection({ ...base, ssl: false })).toContain(" sslmode='verify-full' ");
+    vi.stubEnv("PGSSLMODE", "dummy-2230-strict");
+    expect(() => splinterConnection({ ...base, ssl: false })).toThrow("the PGSSLMODE environment variable is not one of disable, allow, prefer, require, verify-ca or verify-full");
+    expect(() => splinterConnection({ ...base, ssl: false })).not.toThrow("dummy-2230-strict");
+    vi.unstubAllEnvs();
   });
 
   it("appends every other startup setting the driver sends to options, after the read-only option, and leaves application_name to psql", () => {
@@ -408,7 +463,14 @@ describe("splinterConnection", () => {
       ["hostaddr=10.0.0.9", "`hostaddr`"],
       ["service=harvey", "`service`"],
       ["passfile=%2Ftmp%2Fpgpass", "`passfile`"],
-      ["client_encoding=LATIN1", "`client_encoding`"],
+      // GitLab #2231: the secret-valued libpq keywords splitPgPassword refuses, and the deprecated requiressl, were
+      // read as "not a keyword" and forwarded as `-c` settings, value and all, into psql's argv.
+      ["sslpassword=dummy-pg-2231-sslpassword", "`sslpassword`"],
+      ["oauth_client_secret=dummy-pg-2231-oauth", "`oauth_client_secret`"],
+      ["scram_client_key=dummy-pg-2231-client-key", "`scram_client_key`"],
+      ["scram_server_key=dummy-pg-2231-server-key", "`scram_server_key`"],
+      ["requiressl=1", "`requiressl`"],
+      ["ssl_min_protocol_version=TLSv1.3", "`ssl_min_protocol_version`"],
       ["_pq_.x=1", "protocol option"],
       ["bad%20name=1", "not a PostgreSQL setting name"],
     ])("refuses, naming the key and never its value, a startup parameter the child would not send the same way: %s", (query, named) => {
@@ -422,6 +484,18 @@ describe("splinterConnection", () => {
       expect(message).toContain("Refusing to run the local Supabase scan");
       expect(message).toContain(named);
       expect(message).not.toContain(decodeURIComponent(value));
+    });
+
+    // GitLab #2231, operator ruling 2026-11-26: the two libpq keywords that are also server session settings pass
+    // through as settings, as they did before !340.
+    it.each([["client_encoding=LATIN1", "-c client_encoding=LATIN1"], ["tcp_user_timeout=10000", "-c tcp_user_timeout=10000"]])("forwards %s as a server setting", (query, setting) => {
+      expect(fromDriver(`postgresql://scanner@127.0.0.1:54322/postgres?${query}`)).toContain(`options='-c default_transaction_read_only=on ${setting}'`);
+    });
+
+    // GitLab #2231: the driver names the socket file with the port text as given, libpq with the number.
+    it.each([["05432"], ["000005432"], ["70000"]])("refuses a socket port the child would read as another socket file: PGPORT=%s", (port) => {
+      expect(() => fromDriver("postgresql:///postgres", { PGHOST: "/tmp/harvey-sock", PGPORT: port, PGUSER: "scanner" })).toThrow("is not written as a plain number from 1 to 65535");
+      expect(fromDriver("postgresql:///postgres", { PGHOST: "/tmp/harvey-sock", PGPORT: String(Number(port) % 65536), PGUSER: "scanner" })).toContain(`port='${Number(port) % 65536}'`);
     });
 
     it("refuses a host libpq would read as a socket when the driver connects over TCP", () => {
@@ -494,6 +568,31 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
     expect(response.failureCause).toBe("session-unconfirmed");
     expect(response.failure).toBe("the Advisor pass refused to run because its own database session did not match the read-only session the scan verified: the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)");
+    expect(response.lints).toEqual([]);
+  });
+
+  // GitLab #2229 (349-S1-1): the check's refusal of a storage.buckets that could run the target's code is its own cause.
+  it("a storage.buckets refusal (exit 3 naming the buckets check) is a storage-buckets-unproven failure with its reason", () => {
+    vi.mocked(execFileSync).mockImplementationOnce(() => {
+      throw execError({ status: 3, stderr: "psql:<stdin>:52: ERROR:  HARVEY-SPLINTER-BUCKETS-UNPROVEN: storage.buckets is not a table (relkind v)\nCONTEXT:  PL/pgSQL function inline_code_block line 30 at RAISE\n" });
+    });
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    expect(response.failureCause).toBe("storage-buckets-unproven");
+    expect(response.failure).toBe("the Advisor pass refused to run because storage.buckets, which its lint query reads, is not shown to run no code from the audited database: storage.buckets is not a table (relkind v)");
+    expect(response.lints).toEqual([]);
+  });
+
+  // GitLab #2229: the pass runs with row_security off; PostgreSQL's refusal of a read through RLS is its own cause.
+  it("a refusal of a read through row-level security (exit 3) is a row-security failure naming the table", () => {
+    vi.mocked(execFileSync).mockImplementationOnce(() => {
+      throw execError({
+        status: 3,
+        stderr: "psql:/x/splinter.sql:42: ERROR:  query would be affected by row-level security policy for table \"buckets\"\nCONTEXT:  PL/pgSQL function inline_code_block line 6 at SQL statement\n",
+      });
+    });
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    expect(response.failureCause).toBe("row-security");
+    expect(response.failure).toContain('the Advisor pass stopped at table "buckets", which the scanning role reads through row-level security');
     expect(response.lints).toEqual([]);
   });
 

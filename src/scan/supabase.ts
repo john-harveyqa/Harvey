@@ -137,9 +137,9 @@ const SIGN_IN_REFUSED = new Set(["28P01", "28000"]);
 // session: openReadOnlySession below, and the psql child before any Splinter query (GitLab #1997,
 // src/scan/supabase-splinter.ts#runSplinter).
 // The parameter is user-settable, so on its own it stops an accidental write, not a deliberately
-// subverting one: code the target runs inside a scan statement (an RLS policy, a function or operator
-// reached through search_path, a SECURITY DEFINER function with its owner's rights) can turn it off for
-// the session. What stops that reaching a write is the transaction around the statements: the scan's
+// subverting one: code the target runs inside a scan statement (an RLS policy, a SECURITY DEFINER
+// function with its owner's rights, and before GitLab #2229 a function or operator reached through
+// search_path) can turn it off for the session. What stops that reaching a write is the transaction around the statements: the scan's
 // own session runs them all in one read-only transaction (GitLab #2209, scanLocal) and so does the psql
 // child (GitLab #2208, runSplinter), and PostgreSQL refuses to make a transaction read-write once it has
 // run a query. What that does NOT prevent: a write to a temporary table, which PostgreSQL allows in a
@@ -200,7 +200,10 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
   for (const [i, candidate] of candidates.entries()) {
     const connection = readOnlyLocalConnection(candidate);
     // Any reconnect the pool makes after idle_timeout resends the same startup parameters.
-    const sql = postgres(connection, { max: 1, idle_timeout: 5 });
+    // GitLab #2229: fetch_types off, because the driver's own array-type query compares with an unqualified `=`
+    // that the session's search_path resolves; no scan statement returns a PostgreSQL array (DEFAULT_ACL_SQL's
+    // privileges come back as jsonb).
+    const sql = postgres(connection, { max: 1, idle_timeout: 5, fetch_types: false });
     // Before the first sign-in: a string the Splinter child would not reproduce is refused with no connection made.
     let splinterTarget: string;
     try {
@@ -240,12 +243,23 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
 // to it without hardcoding the port twice.
 export const LOCAL_REST_URL = "http://127.0.0.1:54321/rest/v1";
 
-const TABLES_SQL = `select schemaname as schema, tablename as name, rowsecurity as "rlsEnabled" from pg_tables where schemaname = 'public';`;
-const EXTENSIONS_SQL = `select extname as name, extnamespace::regnamespace::text as schema, extversion as installed_version from pg_extension;`;
+// GitLab #2229 — every function, operator, type and relation the scan's own SQL names is in pg_catalog or
+// another named schema, so the session's search_path decides none of them. The target's database sets that
+// path (a role or database default, or an RLS policy calling set_config during a scan statement), and a
+// public.has_table_privilege, public.= or public.pg_tables ahead of pg_catalog's answered in its place
+// (MEASURED 2026-11-26 on the calibration stack: such a role turned 176 findings into 8 before this change).
+// Hosted scans send the same text through the Management API and get the same protection. The rule is
+// checked over every statement both scan modes send (supabase.test.ts, "names nothing through search_path").
+// The path itself is not pinned: pg_get_function_identity_arguments and pg_get_expr name a type or function
+// the path does not show with its schema, so a pin to pg_catalog moved the id of every SECURITY DEFINER
+// finding whose arguments use a public type (MEASURED 2026-11-26: one planted definer, one id moved, from
+// `...-arg%20harvey_2229_kind` to `...-arg%20public.harvey_2229_kind`, every other row byte-identical).
+const TABLES_SQL = `select schemaname as schema, tablename as name, rowsecurity as "rlsEnabled" from pg_catalog.pg_tables where schemaname operator(pg_catalog.=) 'public';`;
+const EXTENSIONS_SQL = `select extname as name, extnamespace::pg_catalog.regnamespace::pg_catalog.text as schema, extversion as installed_version from pg_catalog.pg_extension;`;
 const BUCKETS_SQL = `select id, name, public from storage.buckets;`;
-const BUCKET_POLICY_COUNTS_SQL = `select (regexp_match(qual, 'bucket_id = ''([^'']+)'''))[1] as bucket_id, count(*) from pg_policies where schemaname = 'storage' and tablename = 'objects' group by 1;`;
-const REALTIME_MESSAGES_SQL = `select rowsecurity as "rlsEnabled" from pg_tables where schemaname = 'realtime' and tablename = 'messages';`;
-const REALTIME_GRANTS_SQL = `select r.rolname as role, has_table_privilege(r.oid, 'realtime.messages', 'SELECT') as "select", has_table_privilege(r.oid, 'realtime.messages', 'INSERT') as "insert" from pg_roles r where r.rolname in ('anon', 'authenticated') and to_regclass('realtime.messages') is not null;`;
+const BUCKET_POLICY_COUNTS_SQL = `select (pg_catalog.regexp_match(qual, 'bucket_id = ''([^'']+)'''))[1] as bucket_id, pg_catalog.count(*) from pg_catalog.pg_policies where schemaname operator(pg_catalog.=) 'storage' and tablename operator(pg_catalog.=) 'objects' group by 1;`;
+const REALTIME_MESSAGES_SQL = `select rowsecurity as "rlsEnabled" from pg_catalog.pg_tables where schemaname operator(pg_catalog.=) 'realtime' and tablename operator(pg_catalog.=) 'messages';`;
+const REALTIME_GRANTS_SQL = `select r.rolname as role, pg_catalog.has_table_privilege(r.oid, 'realtime.messages', 'SELECT') as "select", pg_catalog.has_table_privilege(r.oid, 'realtime.messages', 'INSERT') as "insert" from pg_catalog.pg_roles r where r.rolname operator(pg_catalog.=) any (array['anon', 'authenticated']) and pg_catalog.to_regclass('realtime.messages') is not null;`;
 // A response that is not a list of grant rows (malformed or foreign) is "not read" (undefined), never an
 // empty list: an empty list would state a measured absence of grants that nothing measured.
 function toRealtimeGrants(rows: unknown): RealtimeGrant[] | undefined {
@@ -257,12 +271,12 @@ function toRealtimeGrants(rows: unknown): RealtimeGrant[] | undefined {
   }
   return grants;
 }
-const REALTIME_PUBLICATION_SQL = `select pt.schemaname as schema, pt.tablename as name, c.relrowsecurity as "rlsEnabled" from pg_publication_tables pt join pg_namespace n on n.nspname = pt.schemaname join pg_class c on c.relname = pt.tablename and c.relnamespace = n.oid where pt.pubname = 'supabase_realtime';`;
-const DEFAULT_ACL_SQL = `select coalesce(n.nspname, '(global)') as schema, r.rolname as role, pg_get_userbyid(d.defaclrole) as owner, case d.defaclobjtype when 'r' then 'table' when 'f' then 'function' when 'S' then 'sequence' else d.defaclobjtype::text end as "objectType", array_agg(distinct a.privilege_type order by a.privilege_type) as privileges from pg_default_acl d left join pg_namespace n on n.oid = d.defaclnamespace cross join lateral aclexplode(d.defaclacl) a join pg_roles r on (a.grantee = 0 or pg_has_role(r.oid, a.grantee, 'USAGE')) where r.rolname in ('anon', 'authenticated') group by 1, 2, 3, 4;`;
-const COLUMN_GRANTS_SQL = `select distinct n.nspname as schema, c.relname as "tableName", a.attname as "columnName", r.rolname as role, x.privilege_type as "privilegeType" from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace cross join lateral aclexplode(a.attacl) x join pg_roles r on (x.grantee = 0 or pg_has_role(r.oid, x.grantee, 'USAGE')) where a.attacl is not null and not a.attisdropped and n.nspname !~ '^pg_' and n.nspname <> 'information_schema' and r.rolname in ('anon', 'authenticated');`;
-const CRON_SCHEMA_EXISTS_SQL = `select exists (select 1 from pg_namespace where nspname = 'cron') as exists;`;
-const CRON_JOBS_SQL = `select j.jobid, j.schedule, j.command, j.nodename, j.database, j.username, j.active, coalesce(r.rolsuper, false) as "isSuperuser" from cron.job j left join pg_roles r on r.rolname = j.username;`;
-const DEFINER_FUNCTION_NAMES_SQL = `select p.proname as name from pg_proc p where p.prosecdef = true;`;
+const REALTIME_PUBLICATION_SQL = `select pt.schemaname as schema, pt.tablename as name, c.relrowsecurity as "rlsEnabled" from pg_catalog.pg_publication_tables pt join pg_catalog.pg_namespace n on n.nspname operator(pg_catalog.=) pt.schemaname join pg_catalog.pg_class c on c.relname operator(pg_catalog.=) pt.tablename and c.relnamespace operator(pg_catalog.=) n.oid where pt.pubname operator(pg_catalog.=) 'supabase_realtime';`;
+const DEFAULT_ACL_SQL = `select coalesce(n.nspname, '(global)') as schema, r.rolname as role, pg_catalog.pg_get_userbyid(d.defaclrole) as owner, case when d.defaclobjtype operator(pg_catalog.=) 'r' then 'table' when d.defaclobjtype operator(pg_catalog.=) 'f' then 'function' when d.defaclobjtype operator(pg_catalog.=) 'S' then 'sequence' else d.defaclobjtype::pg_catalog.text end as "objectType", pg_catalog.to_jsonb(pg_catalog.array_agg(distinct a.privilege_type order by a.privilege_type)) as privileges from pg_catalog.pg_default_acl d left join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) d.defaclnamespace cross join lateral pg_catalog.aclexplode(d.defaclacl) a join pg_catalog.pg_roles r on (a.grantee operator(pg_catalog.=) 0 or pg_catalog.pg_has_role(r.oid, a.grantee, 'USAGE')) where r.rolname operator(pg_catalog.=) any (array['anon', 'authenticated']) group by 1, 2, 3, 4;`;
+const COLUMN_GRANTS_SQL = `select distinct n.nspname as schema, c.relname as "tableName", a.attname as "columnName", r.rolname as role, x.privilege_type as "privilegeType" from pg_catalog.pg_attribute a join pg_catalog.pg_class c on c.oid operator(pg_catalog.=) a.attrelid join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace cross join lateral pg_catalog.aclexplode(a.attacl) x join pg_catalog.pg_roles r on (x.grantee operator(pg_catalog.=) 0 or pg_catalog.pg_has_role(r.oid, x.grantee, 'USAGE')) where a.attacl is not null and not a.attisdropped and n.nspname operator(pg_catalog.!~) '^pg_' and n.nspname operator(pg_catalog.<>) 'information_schema' and r.rolname operator(pg_catalog.=) any (array['anon', 'authenticated']);`;
+const CRON_SCHEMA_EXISTS_SQL = `select exists (select 1 from pg_catalog.pg_namespace where nspname operator(pg_catalog.=) 'cron') as exists;`;
+const CRON_JOBS_SQL = `select j.jobid, j.schedule, j.command, j.nodename, j.database, j.username, j.active, coalesce(r.rolsuper, false) as "isSuperuser" from cron.job j left join pg_catalog.pg_roles r on r.rolname operator(pg_catalog.=) j.username;`;
+const DEFINER_FUNCTION_NAMES_SQL = `select p.proname as name from pg_catalog.pg_proc p where p.prosecdef;`;
 
 // #1280 — the live half of the prod-vs-migration drift comparison (src/scan/supabase-drift.ts).
 // Read from pg_class rather than reusing TABLES_SQL because the drift pass needs one extra fact:
@@ -272,12 +286,12 @@ const DEFINER_FUNCTION_NAMES_SQL = `select p.proname as name from pg_proc p wher
 // GitLab #1346: relkind 'p' too. A partitioned parent (`create table ... partition by`) is relkind 'p',
 // not 'r' — MEASURED 2026-10-31 on PostgreSQL 18.3 (PGlite) — so reading only 'r' reported every
 // migration-created partitioned table as missing from the deployed database.
-const DRIFT_RELKINDS = `c.relkind in ('r', 'p')`;
-const driftTablesSql = (schema: string): string => `select n.nspname as schema, c.relname as name, c.relrowsecurity as "rlsEnabled", exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e') as "extensionOwned" from pg_class c join pg_namespace n on n.oid = c.relnamespace where ${DRIFT_RELKINDS} and n.nspname = '${schema}';`;
-const driftPoliciesSql = (schema: string): string => `select schemaname as schema, tablename as "table", policyname as name from pg_policies where schemaname = '${schema}';`;
+const DRIFT_RELKINDS = `c.relkind operator(pg_catalog.=) any (array['r', 'p']::pg_catalog."char"[])`;
+const driftTablesSql = (schema: string): string => `select n.nspname as schema, c.relname as name, c.relrowsecurity as "rlsEnabled", exists (select 1 from pg_catalog.pg_depend d where d.objid operator(pg_catalog.=) c.oid and d.deptype operator(pg_catalog.=) 'e') as "extensionOwned" from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace where ${DRIFT_RELKINDS} and n.nspname operator(pg_catalog.=) '${schema}';`;
+const driftPoliciesSql = (schema: string): string => `select schemaname as schema, tablename as "table", policyname as name from pg_catalog.pg_policies where schemaname operator(pg_catalog.=) '${schema}';`;
 // GitLab #1346 — the live half of the column comparison (src/scan/supabase-column-drift.ts): every
 // user column of every table in the schema, dropped columns excluded, with pg_attribute's own NOT NULL bit.
-const driftColumnsSql = (schema: string): string => `select n.nspname as schema, c.relname as "table", a.attname as name, a.attnotnull as "notNull" from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace where ${DRIFT_RELKINDS} and n.nspname = '${schema}' and a.attnum > 0 and not a.attisdropped;`;
+const driftColumnsSql = (schema: string): string => `select n.nspname as schema, c.relname as "table", a.attname as name, a.attnotnull as "notNull" from pg_catalog.pg_attribute a join pg_catalog.pg_class c on c.oid operator(pg_catalog.=) a.attrelid join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace where ${DRIFT_RELKINDS} and n.nspname operator(pg_catalog.=) '${schema}' and a.attnum operator(pg_catalog.>) 0 and not a.attisdropped;`;
 
 // Catalog failure is scoped to one schema; incomplete responses must never become empty truth. The
 // column read is scoped further: its failure leaves the schema's table/policy comparison standing and
@@ -296,7 +310,7 @@ async function queryDriftCatalog(query: (sql: string) => Promise<unknown>, schem
   };
   for (const schema of schemas) {
     try {
-      const visibility = await read(`select n.nspname as schema, has_schema_privilege(current_user, n.oid, 'USAGE') as "catalogAccessible" from pg_namespace n where n.nspname = '${schema}';`);
+      const visibility = await read(`select n.nspname as schema, pg_catalog.has_schema_privilege(current_user, n.oid, 'USAGE') as "catalogAccessible" from pg_catalog.pg_namespace n where n.nspname operator(pg_catalog.=) '${schema}';`);
       if (!Array.isArray(visibility) || visibility.length !== 1 || visibility[0]?.schema !== schema || visibility[0]?.catalogAccessible !== true) {
         scope.schemas.push({ schema, status: "unassessed", reason: "schema absent or catalog access not established for the connected role" });
         columnScope.schemas.push({ schema, status: "unassessed", reason: "schema absent or catalog access not established for the connected role" });
@@ -751,11 +765,21 @@ const SESSION_UNPROVEN_EVIDENCE =
   " Cause class: the audit operator's environment, not your database. The PostgreSQL command-line client exited normally and the Advisor lint query ran, but the session check's confirmation for this run was not seen before the lint results, so the session is not shown to be the verified read-only one; the results were discarded and none are reported. " +
   "What produces this: on the audit operator's machine, a PostgreSQL command-line client older than 9.6 (which keeps only the last of several script files and so skips the check), a wrapper around the client, or a changed command line. No action is needed from you. " +
   "Falsifier: a re-run with a PostgreSQL command-line client of version 9.6 or later prints the confirmation, and this row is absent.";
+// GitLab #2229: the pass runs with row_security off, and the scanning role reads a table through RLS.
+const ROW_SECURITY_EVIDENCE =
+  " Cause class: the role the scan signed in as, not a defect in your database (MEASURED on this pass: PostgreSQL refused the Advisor's read of the table named above because row-level security applies to that role there). The Advisor pass turns row-level security off, so that no policy function from your database runs inside it and changes which functions the lint query uses; PostgreSQL refuses such a read for a role without the BYPASSRLS attribute rather than filter it. The Advisor lint query never ran. " +
+  "Falsifier: a re-run signed in as a role with BYPASSRLS (the scan's default role, supabase_read_only_user, has it) completes the Advisor pass, and this row is absent.";
+// GitLab #2229 (349-S1-1): the pass refuses a storage.buckets whose read could run your database's code inside it.
+const BUCKETS_UNPROVEN_EVIDENCE =
+  " Cause class: the shape of storage.buckets in your database (MEASURED on this pass, before any lint query was sent). The Advisor lint query reads storage.buckets, and a view, a child table, a column of a custom or domain type, a computed column, an index on an expression or with a WHERE clause, a statistics object on an expression, an expression partition key or a CHECK constraint there can run a function from your database inside the Advisor pass and change which functions answer the lint query, which can hide lints. The pass runs only when storage.buckets is absent, or is a plain table with none of these whose id, name and public columns have PostgreSQL's own text, text and boolean types, on PostgreSQL 14 or later. The Advisor lint query never ran." +
+  "Falsifier: a re-run against a database whose storage.buckets has that shape completes the Advisor pass, and this row is absent.";
 
 function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failureCause"]): Finding[] {
   const operatorSide = cause === "operator-environment";
   const unconfirmed = cause === "session-unconfirmed";
   const unproven = cause === "session-unproven";
+  const rowSecurity = cause === "row-security";
+  const bucketsUnproven = cause === "storage-buckets-unproven";
   return [
     {
       id: "SB-SPLINTER-FAIL-00",
@@ -774,7 +798,11 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
             ? SESSION_UNCONFIRMED_EVIDENCE
             : unproven
               ? SESSION_UNPROVEN_EVIDENCE
-              : ""),
+              : rowSecurity
+                ? ROW_SECURITY_EVIDENCE
+                : bucketsUnproven
+                  ? BUCKETS_UNPROVEN_EVIDENCE
+                  : ""),
       impact: "Every rls_disabled_in_public, security_definer_view and other Advisor-sourced finding this pass would normally report is absent from this deliverable, and that absence is not evidence the underlying objects are clean.",
       fix: operatorSide
         ? "No action is needed from you. This is a gap in the audit operator's environment: the operator installs a PostgreSQL client (`psql`) and re-runs the connected scan, then confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
@@ -782,7 +810,11 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
           ? "Connect the scan to the database port directly, not through a connection pooler, by an IP address or a host name that resolves to one server, check that no login hook on the database turns `default_transaction_read_only` off, then re-run the connected scan and confirm the SB-SPLINTER-FAIL-00 row is gone."
           : unproven
             ? "No action is needed from you. This is a gap in the audit operator's environment: the operator runs the connected scan with a PostgreSQL command-line client of version 9.6 or later, unwrapped, and confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
-            : "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
+            : rowSecurity
+              ? "Re-run the connected scan signed in as a role with the BYPASSRLS attribute, such as the default `supabase_read_only_user`, and confirm the SB-SPLINTER-FAIL-00 row is gone."
+              : bucketsUnproven
+                ? "Restore storage.buckets to the plain table Supabase Storage creates (id text, name text, public boolean; no view, child table, custom column type, computed column, expression or partial index, expression statistics, expression partition key or CHECK constraint), then re-run the connected scan and confirm the SB-SPLINTER-FAIL-00 row is gone."
+                : "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
       value: 1,
       ease: 3,
       safety: 5,
@@ -826,6 +858,13 @@ async function scanLocal(
     // failure, so each of their statements runs in a savepoint, which leaves the transaction usable for the
     // next.
     const read = await sql.begin("read only", async (tx) => {
+      // GitLab #2231: the pool closes the verified connection after idle_timeout, which the REST probe above can
+      // outlast, and opens this transaction on a new one; with several hosts in the string that can be the next
+      // host. Every statement below runs on this transaction's one connection, so it is checked first.
+      const [reopened] = (await tx.unsafe(READ_ONLY_SESSION_SQL)) as unknown as { serverStarted?: unknown; database?: unknown; role?: unknown }[];
+      if (String(reopened?.serverStarted) !== session.serverStarted || String(reopened?.database) !== session.database || String(reopened?.role) !== session.role) {
+        throw new Error("Refusing to run the local Supabase scan: its catalog reads opened on a different server, database or role than the read-only session it verified. The database connection was re-opened after it went idle, and a connection string that lists several hosts can re-open on another one. Connect to a single host and re-run (GitLab #2231).");
+      }
       const recoverable = (query: string): Promise<unknown> => tx.savepoint((savepoint) => savepoint.unsafe(query));
       const tables = (await tx.unsafe(TABLES_SQL)) as unknown as TableInfo[];
       const extensions = (await tx.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];

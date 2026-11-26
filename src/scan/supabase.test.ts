@@ -33,7 +33,7 @@ const { mockExtensions, mockDrift, mockRealtimeLocal, mockSession } = vi.hoisted
   // GitLab #2209: `failQuery` makes the first statement containing it fail; inside a transaction that leaves it
   // aborted, as PostgreSQL does, so every later statement fails with 25P02 until a savepoint rolls back.
   // `abortedRefusals` counts those.
-  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[], failQuery: undefined as string | undefined, inTransaction: false, aborted: false, abortedRefusals: 0 },
+  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[], failQuery: undefined as string | undefined, inTransaction: false, aborted: false, abortedRefusals: 0, cronExists: false, serverStartedInTransaction: undefined as string | undefined },
   // GitLab #1609: the local-mode realtime.messages answers, per test; undefined keeps the RLS-on default.
   mockRealtimeLocal: { value: undefined as undefined | { rlsEnabled: boolean; grants: unknown } },
   mockExtensions: { value: [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }] as unknown[] },
@@ -92,7 +92,7 @@ vi.mock("postgres", async (importOriginal) => {
         const last = startup.default_transaction_read_only ?? [...options.matchAll(/(?:-c\s*|--)default_transaction_read_only=(\w+)/g)].map((m) => m[1]).at(-1);
         const setting = last === "on" ? "on" : "off";
         // GitLab #1997: the server, database and role the Splinter child is told to confirm.
-        return [{ defaultReadOnly: setting, readOnly: setting, role: user, serverStarted: MOCK_SERVER_STARTED, database }];
+        return [{ defaultReadOnly: setting, readOnly: setting, role: user, serverStarted: (mockSession.inTransaction ? mockSession.serverStartedInTransaction : undefined) ?? MOCK_SERVER_STARTED, database }];
       }
       if (query.includes("has_table_privilege") && mockRealtimeLocal.value) return mockRealtimeLocal.value.grants as unknown[];
       if (query.includes("realtime")) return [{ rlsEnabled: mockRealtimeLocal.value?.rlsEnabled ?? true }];
@@ -106,7 +106,7 @@ vi.mock("postgres", async (importOriginal) => {
       if (query.includes("pg_policies")) return [];
       if (query.includes("pg_default_acl")) return [];
       if (query.includes("pg_attribute")) return [];
-      if (query.includes("nspname = 'cron'")) return [{ exists: false }];
+      if (query.includes("'cron') as exists")) return [{ exists: mockSession.cronExists }];
       if (query.includes("cron.job")) return [];
       if (query.includes("prosecdef")) return [];
       return [];
@@ -153,7 +153,7 @@ function mockFetch(responses: {
       if (body.query.includes("pg_policies")) return new Response(JSON.stringify(responses.policies));
       if (body.query.includes("pg_default_acl")) return new Response(JSON.stringify(responses.defaultAcl ?? []));
       if (body.query.includes("pg_attribute")) return new Response(JSON.stringify(responses.columnGrants ?? []));
-      if (body.query.includes("nspname = 'cron'")) return new Response(JSON.stringify([{ exists: responses.cronSchemaExists ?? false }]));
+      if (body.query.includes("'cron') as exists")) return new Response(JSON.stringify([{ exists: responses.cronSchemaExists ?? false }]));
       if (body.query.includes("cron.job")) return new Response(JSON.stringify(responses.cronJobs ?? []));
       if (body.query.includes("prosecdef")) return new Response(JSON.stringify(responses.definerFunctions ?? []));
     }
@@ -168,7 +168,12 @@ function restProbeFetch(schemas: string): typeof fetch {
   return vi.fn(async () => new Response(JSON.stringify({ code: "PGRST106", hint: `Only the following schemas are exposed: ${schemas}` }), { status: 406 })) as unknown as typeof fetch;
 }
 
+// GitLab #2230: the Splinter child's sslmode takes the operator's PGSSLMODE as a floor; a shell exporting it must
+// not change what these cases expect.
+beforeEach(() => { vi.stubEnv("PGSSLMODE", undefined); vi.stubEnv("PGSSLROOTCERT", undefined); });
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   mockSession.dropsOptions = false;
   mockSession.refusedSignIn = undefined;
   mockSession.queries = [];
@@ -176,6 +181,8 @@ afterEach(() => {
   mockSession.inTransaction = false;
   mockSession.aborted = false;
   mockSession.abortedRefusals = 0;
+  mockSession.cronExists = false;
+  mockSession.serverStartedInTransaction = undefined;
   mockExtensions.value = [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }];
   mockDrift.value = undefined;
   mockRealtimeLocal.value = undefined;
@@ -332,7 +339,7 @@ describe("runSupabaseScan", () => {
             return new Response(JSON.stringify(tables), { status: 201 });
           }
           if (body.query.includes("realtime")) return new Response(JSON.stringify([{ rlsEnabled: true }]), { status: 201 });
-          if (body.query.includes("nspname = 'cron'")) return new Response(JSON.stringify([{ exists: false }]), { status: 201 });
+          if (body.query.includes("'cron') as exists")) return new Response(JSON.stringify([{ exists: false }]), { status: 201 });
           return new Response(JSON.stringify([]), { status: 201 });
         }
         return new Response("not found", { status: 404 });
@@ -687,11 +694,23 @@ describe("runSupabaseScan", () => {
       expect(begin).toBe(1);
       expect(mockSession.queries.at(-1)).toBe("commit");
       expect(mockSession.queries.filter((q) => q === "begin read only")).toHaveLength(1);
-      for (const marker of ["from pg_tables where schemaname = 'public'", "from storage.buckets", "catalogAccessible", "attnotnull"]) {
+      for (const marker of ["from pg_catalog.pg_tables where schemaname operator(pg_catalog.=) 'public'", "from storage.buckets", "catalogAccessible", "attnotnull"]) {
         const at = mockSession.queries.findIndex((q) => q.includes(marker));
         expect(at, marker).toBeGreaterThan(begin);
       }
       expect(splinterRanAt).toBe(mockSession.queries.length);
+    });
+
+    // GitLab #2231: a transaction that opens on another server (a reconnect after idle_timeout onto the next host of
+    // a multi-host string) is refused before any catalog read, and the Splinter child never runs.
+    it("refuses a transaction whose connection reached another server than the one the read-back verified", async () => {
+      mockSession.serverStartedInTransaction = "1999-01-01T00:00:00.000000";
+      let splinterRan = false;
+      await expect(runSupabaseScan({ local: true, splinterImpl: () => { splinterRan = true; return { lints: [] }; } }))
+        .rejects.toThrow("its catalog reads opened on a different server, database or role than the read-only session it verified");
+      expect(splinterRan).toBe(false);
+      expect(mockSession.queries.some((q) => q.includes("storage.buckets"))).toBe(false);
+      expect(mockSession.queries.filter((q) => q.includes("current_setting('default_transaction_read_only')"))).toHaveLength(2);
     });
 
     // A drift read that fails is disclosed on its own scope row and the scan goes on (GitLab #1346); inside one
@@ -939,7 +958,7 @@ describe("runSupabaseScan", () => {
           if (target === "drift-tables" && q.includes("extensionOwned")) return bad();
           if (target === "drift-columns" && q.includes("attnotnull as")) return bad();
           if (target === "tables" && q.includes("pg_tables")) return bad();
-          if (q.includes("nspname = 'cron'")) return new Response('[{"exists":false}]', { status: 201 });
+          if (q.includes("'cron') as exists")) return new Response('[{"exists":false}]', { status: 201 });
           return new Response("[]", { status: 201 });
         }
         if (url.endsWith("/advisors/security")) return new Response('{"lints":[]}');
@@ -1211,10 +1230,131 @@ describe("runSupabaseScan", () => {
       expect(row.fix).not.toMatch(/retry/);
     });
 
+    // GitLab #2229: a role subject to RLS on a table the pass reads is refused that read, because the pass runs with
+    // row_security off; the row names the role as the cause and the role to scan as, not a retry.
+    it("a Splinter pass stopped by row-level security reaches the rendered report with its cause class and falsifier, not the retry advice", async () => {
+      const failure = "the Advisor pass stopped at table \"buckets\", which the scanning role reads through row-level security: the pass runs with row-level security off, so that no policy code from the audited database runs inside it, and PostgreSQL refuses that read for a role without the BYPASSRLS attribute";
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [], failure, failureCause: "row-security" }) });
+      const row = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")!;
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc(failure));
+      expect(html).toContain(esc("Cause class: the role the scan signed in as, not a defect in your database"));
+      expect(html).toContain(esc("Falsifier: a re-run signed in as a role with BYPASSRLS (the scan's default role, supabase_read_only_user, has it) completes the Advisor pass, and this row is absent."));
+      expect(html).not.toContain(esc("Cause class: the audit operator's environment"));
+      expect(row.fix).toContain("BYPASSRLS");
+      expect(row.fix).not.toMatch(/retry/);
+    });
+
+    // GitLab #2229 (349-S1-1): the refusal names the table's shape as the cause and how to restore it.
+    it("a Splinter pass refused for the shape of storage.buckets reaches the rendered report with its cause class and falsifier", async () => {
+      const failure = "the Advisor pass refused to run because storage.buckets, which its lint query reads, is not shown to run no code from the audited database: storage.buckets is not a table (relkind v)";
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [], failure, failureCause: "storage-buckets-unproven" }) });
+      const row = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")!;
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc(failure));
+      expect(html).toContain(esc("Cause class: the shape of storage.buckets in your database"));
+      expect(html).toContain(esc("Falsifier: a re-run against a database whose storage.buckets has that shape completes the Advisor pass, and this row is absent."));
+      expect(row.fix).toContain("Restore storage.buckets");
+      expect(row.fix).not.toMatch(/retry/);
+    });
+
     it("stays silent when the Splinter pass completed, so the row means something when it appears", async () => {
       const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }) });
       expect(findings.some((f) => f.id === "SB-SPLINTER-FAIL-00")).toBe(false);
     });
+  });
+});
+
+// GitLab #2229 — which parts of a statement the session's search_path can answer. What is safe here is a
+// closed set: a name qualified with pg_catalog (calls, casts) or with any schema (relations), an operator
+// spelled operator(pg_catalog.X), a common table expression named in the same statement, and SQL syntax
+// that resolves nothing by name. Anything else is reported. OPERATOR_KEYWORDS is the syntax PostgreSQL's parser
+// turns into an operator looked up by name (its A_Expr kinds IN, LIKE, ILIKE, SIMILAR, BETWEEN, DISTINCT, NULLIF,
+// and ORDER BY ... USING), and a simple `case x when` is its `=`; every other operator is written with operator
+// characters, which are reported unless spelled operator(pg_catalog.X). Two forms name an object inside a string:
+// a typed literal (`text 'x'`) and a literal cast to a reg* type, which must carry its schema. What is not read:
+// a function that takes an object name as text (has_table_privilege(oid, text, text), to_regclass), whose text
+// arguments in the scan's SQL are all schema-qualified ('realtime.messages').
+const SYNTAX_BEFORE_PARENTHESIS = new Set(["as", "and", "or", "not", "on", "where", "select", "from", "join", "exists", "coalesce", "any", "when", "then", "else", "lateral", "over", "filter", "values", "array"]);
+const OPERATOR_KEYWORDS = new Set(["in", "between", "like", "ilike", "similar", "using", "nullif"]);
+// Words a string literal may follow without being a typed literal.
+const BEFORE_LITERAL = new Set(["then", "else", "when", "zone", "select"]);
+function searchPathNames(sql: string): string[] {
+  const tokens = (sql
+    .match(/\/\*[\s\S]*?\*\/|--[^\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*"|::|[A-Za-z_][A-Za-z0-9_$]*|[0-9]+|[+\-*/<>=~!@#%^&|`?]+|\S/g) ?? []).filter((t) => !t.startsWith("/*") && !t.startsWith("--"));
+  const word = (i: number): string => (tokens[i] ?? "").toLowerCase();
+  const ctes = new Set(tokens.flatMap((t, i) => (/^[a-z_]/i.test(t) && word(i + 1) === "as" && tokens[i + 2] === "(" ? [t.toLowerCase()] : [])));
+  const found: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    const w = word(i);
+    if (w === "operator" && tokens[i + 1] === "(") {
+      if (word(i + 2) !== "pg_catalog" || tokens[i + 3] !== "." || tokens[i + 5] !== ")") found.push(`operator(${tokens.slice(i + 2, i + 5).join("")})`);
+      i += 5;
+    } else if (t === "::") {
+      if (word(i + 1) !== "pg_catalog" || tokens[i + 2] !== ".") found.push(`::${tokens[i + 1] ?? ""}`);
+      else if (/^reg/.test(word(i + 3)) && tokens[i - 1]?.startsWith("'") && !tokens[i - 1]!.includes(".")) found.push(`${tokens[i - 1]}::${word(i + 3)}`);
+    } else if (t.startsWith("'")) {
+      if (/^[a-z_]/i.test(tokens[i - 1] ?? "") && !BEFORE_LITERAL.has(word(i - 1)) && !OPERATOR_KEYWORDS.has(word(i - 1))) found.push(`${tokens[i - 1]} ${t}`);
+    } else if (/^[+\-*/<>=~!@#%^&|`?]+$/.test(t)) {
+      if (!(t === "*" && (tokens[i - 1] === "." || (tokens[i - 1] === "(" && tokens[i + 1] === ")")))) found.push(t);
+    } else if (/^[a-z_]/i.test(t) && !t.startsWith("'") && !t.startsWith('"')) {
+      if (OPERATOR_KEYWORDS.has(w) || (w === "distinct" && (word(i - 1) === "is" || (word(i - 1) === "not" && word(i - 2) === "is"))) || (w === "case" && word(i + 1) !== "when")) found.push(w);
+      else if (tokens[i + 1] === "(" && tokens[i - 1] !== "." && !SYNTAX_BEFORE_PARENTHESIS.has(w) && !ctes.has(w)) found.push(`${t}(`);
+      else if (tokens[i + 1] === "(" && tokens[i - 1] === "." && word(i - 2) !== "pg_catalog") found.push(`${tokens[i - 2]}.${t}(`);
+      else if ((w === "from" || w === "join") && /^[a-z_]/i.test(tokens[i + 1] ?? "") && word(i + 1) !== "lateral" && word(i - 1) !== "distinct" && tokens[i + 2] !== "." && !ctes.has(word(i + 1))) found.push(`${w} ${tokens[i + 1]}`);
+    }
+  }
+  return found;
+}
+
+describe("the scan's own SQL names nothing through search_path (GitLab #2229)", () => {
+  it.each([
+    ["select pg_catalog.count(*) from pg_catalog.pg_tables t where t.schemaname operator(pg_catalog.=) 'public'", []],
+    ["with r as (select c.* from pg_catalog.pg_class c) select x::pg_catalog.\"char\"[] from r cross join lateral pg_catalog.unnest(r.a) u", []],
+    ["select 'a = b, lower(x)' as \"in (\" /* count(*) */", []],
+    ["select count(*) from pg_tables", ["count(", "from pg_tables"]],
+    ["select 1 where a = b and c <> d and e !~ 'f'", ["=", "<>", "!~"]],
+    ["select x::text, y::public.t", ["::text", "::public"]],
+    ["select 1 where r.rolname in ('anon')", ["in"]],
+    ["select case k when 'r' then 1 end, nullif(a, b), a is distinct from b, x between 1 and 2, y like 'z'", ["case", "nullif", "distinct", "between", "like"]],
+    ["select public.f(1), operator(public.=)", ["public.f(", "operator(public.=)"]],
+    ["select 'pg_proc'::pg_catalog.regclass, 'pg_catalog.pg_class'::pg_catalog.regclass, date '2026-11-26', x at time zone 'UTC'", ["'pg_proc'::regclass", "date '2026-11-26'"]],
+  ] as const)("reads %s", (sql, names) => {
+    expect(searchPathNames(sql)).toEqual(names);
+  });
+
+  // Every statement both scan modes send, collected from the scan itself rather than listed, with the branches
+  // that add statements turned on: pg_cron present and a migration history to compare.
+  it("holds for every statement the local and the hosted scan send", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-2229-"));
+    try {
+      writeFileSync(join(dir, "001.sql"), "create table public.widgets (id uuid primary key);");
+      mockSession.cronExists = true;
+      mockDrift.value = { tables: [], columns: [] };
+      await runSupabaseScan({ local: true, migrationsDir: dir, splinterImpl: () => ({ lints: [] }) });
+      const local = mockSession.queries.filter((q) => !/^(begin |commit$)/.test(q));
+      const hosted: string[] = [];
+      const answers = mockFetch({ advisors: { lints: [] }, authConfig: {}, tables: [], extensions: [], buckets: [], policies: [], cronSchemaExists: true });
+      const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+        const query = init?.body === undefined ? undefined : (JSON.parse(String(init.body)) as { query: string }).query;
+        if (query !== undefined) hosted.push(query);
+        if (query?.includes("catalogAccessible")) return new Response(JSON.stringify([{ schema: "public", catalogAccessible: true }]));
+        return answers(url, init);
+      }) as typeof fetch;
+      await runSupabaseScan({ projectRef: "abc123", managementApiToken: "t", fetchImpl, migrationsDir: dir });
+      for (const sent of [local, hosted]) {
+        for (const marker of ["pg_tables", "storage.buckets", "cron.job", "prosecdef", "catalogAccessible", "policyname", "attnotnull", "harvey-effective-authorization-v1"]) {
+          expect(sent.some((q) => q.includes(marker)), marker).toBe(true);
+        }
+      }
+      expect(local.some((q) => q.includes("transaction_read_only"))).toBe(true);
+      expect([...local, ...hosted].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

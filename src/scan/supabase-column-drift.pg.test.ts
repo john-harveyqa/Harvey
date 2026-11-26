@@ -61,7 +61,7 @@ function bridge(role?: string): typeof fetch {
     if (path.endsWith("/postgrest")) return Response.json({ db_schema: "public" });
     const { query, read_only } = JSON.parse(String(init?.body)) as { query: string; read_only: boolean };
     if (read_only !== true) throw new Error("drift query lost the read-only boundary");
-    if (query.includes("nspname = 'cron'")) return Response.json([{ exists: false }]);
+    if (query.includes("'cron') as exists")) return Response.json([{ exists: false }]);
     if (!DRIFT_QUERY.test(query)) return Response.json([]);
     await db.exec("begin transaction read only");
     try {

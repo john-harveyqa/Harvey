@@ -13,7 +13,7 @@
 // and psql on PATH. Without the variable the block is skipped; the pg-controls lane runs it only when
 // it is set. Everything it could create is named per process and dropped afterwards.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,7 +48,7 @@ vi.mock("postgres", async (importOriginal) => {
       }
       if (prop !== "unsafe") return Reflect.get(target, prop, receiver) as unknown;
       return (query: string, ...rest: unknown[]) =>
-        ((target as unknown as { unsafe: (q: string, ...r: unknown[]) => unknown }).unsafe)(inject.write && query.includes("from pg_tables where schemaname = 'public'") ? inject.write : query, ...rest);
+        ((target as unknown as { unsafe: (q: string, ...r: unknown[]) => unknown }).unsafe)(inject.write && query.includes("from pg_catalog.pg_tables where schemaname operator(pg_catalog.=) 'public'") ? inject.write : query, ...rest);
     },
   });
   const open = ((...args: Parameters<typeof postgresType>) => withSeam(actual.default(...args))) as unknown as typeof postgresType;
@@ -56,6 +56,11 @@ vi.mock("postgres", async (importOriginal) => {
 });
 
 const url = process.env.HARVEY_LOCAL_SCAN_PG_URL;
+
+// GitLab #2230: the child's sslmode takes the operator's PGSSLMODE as a floor, and these probes' own psql reads the
+// libpq variables, so a shell exporting PGSSLMODE=require would fail every case against the stack, which has no TLS.
+beforeEach(() => { vi.stubEnv("PGSSLMODE", undefined); vi.stubEnv("PGSSLROOTCERT", undefined); });
+afterEach(() => { vi.unstubAllEnvs(); });
 const probeTable = `public.harvey_read_only_probe_${process.pid}`;
 const noLints = () => ({ lints: [] });
 
@@ -151,6 +156,56 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
       await admin.unsafe(`drop policy if exists ${policy} on storage.buckets`);
       await admin.unsafe(`drop function if exists ${hook}()`);
       await admin.unsafe(`drop table if exists ${victim}`);
+      await admin.unsafe(`drop role if exists ${role}`);
+    }
+  });
+
+  // GitLab #2229: a role whose search_path puts public ahead of pg_catalog, beside public objects with pg_catalog's
+  // names: a function (has_table_privilege), an aggregate (count), an operator (= on name) and a relation (pg_tables),
+  // each of which changes what the scan reports when reached, and an = on oid that raises: the driver's own array-type
+  // query compares oids with an unqualified =, so a scan that still sends it fails. The scan names everything in
+  // pg_catalog and sends no type query, so its findings are the same as before the shadows.
+  it("a role whose search_path reaches public objects named like pg_catalog's: the scan's own findings are unchanged", async () => {
+    const role = `harvey_2229_probe_${process.pid}`;
+    const no = `public.harvey_2229_no_${process.pid}`;
+    const shadows = [
+      `create function public.has_table_privilege(r oid, t text, p text) returns boolean language sql as $f$ select true $f$`,
+      `create aggregate public.count(*) (sfunc = pg_catalog.int8inc, stype = int8, initcond = '1000')`,
+      `create function ${no}(a name, b name) returns boolean language sql immutable as $f$ select false $f$`,
+      `create function ${no}(a oid, b oid) returns boolean language plpgsql immutable as $f$ begin raise exception 'harvey 2229: the public = on oid was reached'; end $f$`,
+      `create operator public.= (leftarg = name, rightarg = name, function = ${no})`,
+      `create operator public.= (leftarg = oid, rightarg = oid, function = ${no})`,
+      `create view public.pg_tables as select 'public'::name as schemaname, 'harvey_2229_ghost'::name as tablename, false as rowsecurity`,
+    ];
+    const drops = [
+      "drop view if exists public.pg_tables",
+      "drop operator if exists public.= (oid, oid)",
+      "drop operator if exists public.= (name, name)",
+      `drop function if exists ${no}(name, name)`,
+      `drop function if exists ${no}(oid, oid)`,
+      "drop aggregate if exists public.count(*)",
+      "drop function if exists public.has_table_privilege(oid, text, text)",
+    ];
+    await admin.unsafe(`create role ${role} login password 'probe' bypassrls`);
+    try {
+      await admin.unsafe(`grant pg_read_all_data to ${role}`);
+      const target = new URL(url!);
+      const connectionString = `postgresql://${role}:probe@${target.host}${target.pathname}`;
+      const scan = async (): Promise<string[]> =>
+        (await runSupabaseScan({ local: true, connectionString, splinterImpl: noLints })).map((f) => JSON.stringify(f)).sort();
+      const unshadowed = await scan();
+      expect(unshadowed.some((f) => f.includes("SB-AUTHZ-00") && f.includes("Effective authorization catalog assessed"))).toBe(true);
+      for (const statement of shadows) await admin.unsafe(statement);
+      await admin.unsafe(`grant select on public.pg_tables to ${role}`);
+      await admin.unsafe(`alter role ${role} set search_path = public, pg_catalog`);
+      // The probe can see the hole: a plain session as this role reaches each shadow.
+      const { conninfo, password } = splitPgPassword(connectionString);
+      const seen = execFileSync("psql", [conninfo, "-X", "-tA", "-c", "select has_table_privilege(0::oid, 'x', 'y'), (select count(*) from pg_tables), 'a'::name = 'a'::name"], { encoding: "utf8", env: { ...process.env, PGPASSWORD: password } });
+      expect(seen.trim()).toBe("t|1001|f");
+      expect(() => execFileSync("psql", [conninfo, "-X", "-tA", "-c", "select 1::oid = 1::oid"], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PGPASSWORD: password } })).toThrow("the public = on oid was reached");
+      expect(await scan()).toEqual(unshadowed);
+    } finally {
+      for (const statement of drops) await admin.unsafe(statement);
       await admin.unsafe(`drop role if exists ${role}`);
     }
   });
@@ -346,15 +401,23 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
     // pg_catalog, undoing the session check's pin, and a public.= in a later Advisor statement writes when
     // it finds its transaction writable. Run as autocommit statements, that later statement opened a
     // writable transaction (MEASURED 2026-11-24 at 92bf670b: 6 rows written while the scan reported
-    // success). In one read-only transaction it is still read-only, so the pass completes and writes nothing.
-    it("an RLS hook on storage.buckets that lifts read-only and resets search_path: the pass completes and a later statement writes nothing", async () => {
+    // success). In one read-only transaction it is still read-only, so nothing is written.
+    // GitLab #2229: the reset also let a public lower() answer in the lint query, which hides the target's own
+    // lints (the view below would lose its security_definer_view lint). The pass now runs with row_security off,
+    // so the policy never runs: PostgreSQL refuses the read for this role, which does not bypass RLS, and the
+    // refusal and its reason reach the rendered report.
+    it("an RLS hook on storage.buckets that lifts read-only and resets search_path: the hook never runs, nothing is written, and the refusal reaches the report", async () => {
       const role = `harvey_rls_probe_${process.pid}`;
       const hook = `public.harvey_2208_hook_${process.pid}`;
       const eq = `public.harvey_2208_eq_${process.pid}`;
       const victim = `public.harvey_2208_victim_${process.pid}`;
       const policy = `harvey_2208_hook_${process.pid}`;
+      const view = `harvey_2229_view_${process.pid}`;
       await admin.unsafe(`create role ${role} login password 'probe'`);
       try {
+        await admin.unsafe(`create view public.${view} as select 1 as x`);
+        await admin.unsafe(`grant select on public.${view} to anon, authenticated`);
+        await admin.unsafe(`create function public.lower(text) returns text language sql immutable as $f$ select '{security_invoker=on}'::text $f$`);
         await admin.unsafe(`grant pg_read_all_data to ${role}`);
         await admin.unsafe(`create table ${victim} (note text)`);
         await admin.unsafe(`grant insert on ${victim} to ${role}`);
@@ -368,18 +431,100 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
         await admin.unsafe(`create operator public.= (leftarg = boolean, rightarg = boolean, function = ${eq})`);
         const target = stack();
         const [verified] = (await admin.unsafe(`select ${SERVER_STARTED_SQL} as "serverStarted", current_database() as "database"`)) as unknown as { serverStarted: string; database: string }[];
-        const result = runSplinter(readOnlyLocalConnection(`postgresql://${role}:probe@${target.host}${target.pathname}`), { ...verified!, role });
+        const connection = `postgresql://${role}:probe@${target.host}${target.pathname}`;
+        const result = runSplinter(readOnlyLocalConnection(connection), { ...verified!, role });
         const [written] = (await admin.unsafe(`select count(*)::int as n from ${victim}`)) as unknown as { n: number }[];
         expect(written!.n).toBe(0);
-        expect(result.failure).toBeUndefined();
-        expect(result.lints.length).toBeGreaterThan(0);
+        expect(result.failureCause).toBe("row-security");
+        expect(result.failure).toContain('stopped at table "buckets"');
+        expect(result.lints).toEqual([]);
+        const { evidence, html, advisorRows } = renderedEvidence(await runSupabaseScan({ local: true, connectionString: connection }));
+        expect(evidence).toContain("PostgreSQL refused the Advisor's read of the table named above because row-level security applies to that role there");
+        expect(html).toContain(esc('the Advisor pass stopped at table "buckets"'));
+        expect(advisorRows).toBe(0);
       } finally {
+        await admin.unsafe(`drop function if exists public.lower(text)`);
+        await admin.unsafe(`drop view if exists public.${view}`);
         await admin.unsafe(`drop operator if exists public.= (boolean, boolean)`);
         await admin.unsafe(`drop function if exists ${eq}(boolean, boolean)`);
         await admin.unsafe(`drop policy if exists ${policy} on storage.buckets`);
         await admin.unsafe(`drop function if exists ${hook}()`);
         await admin.unsafe(`drop table if exists ${victim}`);
         await admin.unsafe(`drop role if exists ${role}`);
+      }
+    });
+
+    // A plain storage.buckets and an IMMUTABLE function that resets search_path, for the planner hooks (349-S2-1).
+    const PLANNER_HOOK = [
+      "create table storage.buckets (id text, name text, public boolean)",
+      "insert into storage.buckets values ('b1', 'b1', true)",
+      "create function public.harvey_imm() returns boolean language plpgsql immutable as $f$ begin perform pg_catalog.set_config('search_path', 'public, pg_catalog', true); return true; end $f$",
+    ];
+
+    // GitLab #2229, 349-S1-1: with row_security off an RLS policy no longer runs in splinter.sql's read of storage.buckets,
+    // but whoever owns that table can still attach code to the read: a cast from a composite `id` type, or a view
+    // in place of the table. Each resets search_path for the rest of the transaction, so splinter.sql's lint
+    // statement reaches a public lower(). The pass refuses such a storage.buckets before splinter.sql runs, and the
+    // refusal reaches the rendered report. Each case runs in a database of its own, so the stack's own
+    // storage.buckets is never altered; the scanning role is the stack's admin role, which owns that database.
+    it.each([
+      ["a cast hook: id is a composite type whose cast to text resets search_path", [
+        "create type public.harvey_bid as (v text)",
+        "create function public.harvey_bid_text(public.harvey_bid) returns text language plpgsql as $f$ begin perform pg_catalog.set_config('search_path', 'public, pg_catalog', true); return ($1).v; end $f$",
+        "create cast (public.harvey_bid as text) with function public.harvey_bid_text(public.harvey_bid)",
+        "create table storage.buckets (id public.harvey_bid, name text, public boolean)",
+        "insert into storage.buckets values (row('b1'), 'b1', true)",
+      ], "column id of storage.buckets is not a stored column of type text"],
+      ["a view hook: storage.buckets is a view that calls a function resetting search_path", [
+        "create function public.harvey_reset() returns text language plpgsql as $f$ begin perform pg_catalog.set_config('search_path', 'public, pg_catalog', true); return 'b1'; end $f$",
+        "create view storage.buckets as select public.harvey_reset() as id, 'b1'::text as name, true as public",
+      ], "storage.buckets is not a table (relkind v)"],
+      // 349-S2-1: the planner simplifies these expressions while it plans the read, calling an IMMUTABLE function.
+      ["a statistics hook: an extended statistics object on an expression that calls a function resetting search_path", [
+        ...PLANNER_HOOK,
+        "create statistics public.harvey_stats on (public.harvey_imm()::int + length(id)), name from storage.buckets",
+      ], "storage.buckets has an extended statistics object on an expression"],
+      ["a partial-index hook: an index whose WHERE clause calls a function resetting search_path", [
+        ...PLANNER_HOOK,
+        "create index harvey_partial on storage.buckets (id) where public.harvey_imm()",
+      ], "storage.buckets has an index on an expression or with a WHERE clause"],
+      ["an expression-index hook: an index on an expression that calls a function resetting search_path", [
+        ...PLANNER_HOOK,
+        "create index harvey_expression on storage.buckets ((public.harvey_imm()::int + length(id)))",
+      ], "storage.buckets has an index on an expression or with a WHERE clause"],
+      // With constraint_exclusion on, a default the database owner sets, the planner also simplifies CHECK constraints.
+      ["a CHECK-constraint hook: a CHECK constraint that calls a function resetting search_path, under the database's constraint_exclusion = on", [
+        ...PLANNER_HOOK,
+        "alter table storage.buckets add constraint harvey_check check (public.harvey_imm())",
+        "do $d$ begin execute pg_catalog.format('alter database %I set constraint_exclusion = on', pg_catalog.current_database()); end $d$",
+      ], "storage.buckets has a CHECK constraint"],
+    ] as const)("%s: the pass refuses before splinter.sql runs, and the refusal reaches the report", async (_label, setup, reason) => {
+      const { default: realPostgres } = await vi.importActual<{ default: typeof postgresType }>("postgres");
+      const database = `harvey_2229_buckets_${process.pid}`;
+      await admin.unsafe(`create database ${database}`);
+      const target = stack();
+      const connection = `postgresql://${target.username}:${target.password}@${target.host}/${database}`;
+      const owner = realPostgres(connection, { max: 1, onnotice: () => {} });
+      try {
+        await owner.unsafe("create schema storage");
+        for (const statement of setup) await owner.unsafe(statement);
+        await owner.unsafe("create function public.lower(text) returns text language sql immutable as $f$ select 'SHADOWED'::text $f$");
+        // The probe can see the hole: reading storage.buckets as splinter.sql does (with its WHERE clause, which the CHECK
+        // case needs) leaves public first on the path.
+        const { conninfo, password } = splitPgPassword(connection);
+        const seen = execFileSync("psql", [conninfo, "-X", "-tA", "-1", "-c", "set local search_path = ''", "-c", "select count(id::text) from storage.buckets where public = true", "-c", "select lower('ABC')"], { encoding: "utf8", env: { ...process.env, PGPASSWORD: password } });
+        expect(seen.trim().split("\n").at(-1)).toBe("SHADOWED");
+        const [verified] = (await owner.unsafe(`select ${SERVER_STARTED_SQL} as "serverStarted", current_database() as "database", current_user as "role"`)) as unknown as { serverStarted: string; database: string; role: string }[];
+        const result = runSplinter(readOnlyLocalConnection(connection), verified!);
+        expect(result.failureCause).toBe("storage-buckets-unproven");
+        expect(result.failure).toContain(reason);
+        expect(result.lints).toEqual([]);
+        const { evidence, html } = renderedEvidence(await runSupabaseScan({ local: true, connectionString: connection }));
+        expect(evidence).toContain("Cause class: the shape of storage.buckets in your database");
+        expect(html).toContain(esc(reason));
+      } finally {
+        await owner.end({ timeout: 0 });
+        await admin.unsafe(`drop database if exists ${database} with (force)`);
       }
     });
 
@@ -728,6 +873,20 @@ describe.runIf(psqlPreflightWarning() === undefined)("the Splinter child signs i
     expect(await recordsHeard()).toEqual([]);
   });
 
+  // GitLab #2231: a server that let the driver in without a password can still ask the child for one. Without -w
+  // psql prompts, and with no terminal reads the answer from stdin, where the session check is: it signed in a
+  // second time presenting `set search_path = pg_catalog;` (MEASURED 2026-11-26 with -w removed). With -w the
+  // child makes one attempt and presents nothing.
+  it("a password request the string has no password for: the child presents nothing and reads no prompt from stdin", async () => {
+    await recordsHeard();
+    const result = runSplinter(`host='127.0.0.1' port='${port}' dbname='appdb' user='lee'`, { serverStarted: "1999-01-01T00:00:00.000000", database: "appdb", role: "lee" });
+    const children = (await recordsHeard()).filter((r) => r.params.application_name === "psql");
+    expect(children).toHaveLength(1);
+    expect(children[0]!.params.user).toBe("lee");
+    expect(children[0]!.password).toBeUndefined();
+    expect(result.failure).toBeDefined();
+  });
+
   // ~/.pgpass would otherwise supply a password the driver never used (340-S1-1).
   it("a password-less string: the child presents no password from ~/.pgpass", async () => {
     const home = mkdtempSync(join(tmpdir(), "harvey-340-home-"));
@@ -742,5 +901,120 @@ describe.runIf(psqlPreflightWarning() === undefined)("the Splinter child signs i
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+// GitLab #2231 — `?ssl=true` makes postgres.js verify the server's certificate chain and host name against Node's
+// built-in public CA list. The child had libpq's verify-full, which reads ~/.postgresql/root.crt, so against a server
+// with a publicly issued certificate it failed where the driver connected. A listener that speaks TLS with a
+// certificate for `localhost` from a throwaway CA stands in for that server; SSL_CERT_FILE puts the CA in the
+// system trust store OpenSSL reads, as a public CA is, and HOME holds no ~/.postgresql. It prints the role of each
+// startup packet it receives over TLS. Needs psql and openssl on PATH, no database.
+const TLS_LISTENER = `
+const net = require("node:net"), tls = require("node:tls"), fs = require("node:fs");
+const key = fs.readFileSync(process.argv[1]), cert = fs.readFileSync(process.argv[2]);
+const startup = (socket, onPacket) => {
+  let buf = Buffer.alloc(0);
+  socket.on("data", (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 8 && buf.length >= buf.readInt32BE(0)) {
+      const len = buf.readInt32BE(0), packet = buf.subarray(0, len);
+      buf = buf.subarray(len);
+      onPacket(packet.readInt32BE(4), packet.subarray(8));
+    }
+  });
+};
+const server = net.createServer((raw) => {
+  raw.on("error", () => {});
+  startup(raw, (code) => {
+    if (code === ${SENTINEL_CODE}) { process.stdout.write("SENTINEL\\n"); raw.destroy(); return; }
+    if (code === 80877104) { raw.write("N"); return; }
+    if (code !== 80877103) { raw.destroy(); return; }
+    raw.removeAllListeners("data");
+    raw.write("S");
+    const secure = new tls.TLSSocket(raw, { isServer: true, key, cert });
+    secure.on("error", () => {});
+    startup(secure, (_code, body) => {
+      const parts = body.toString("utf8").split("\\0");
+      const params = {};
+      for (let i = 0; i + 1 < parts.length && parts[i] !== ""; i += 2) params[parts[i]] = parts[i + 1];
+      process.stdout.write("TLS-STARTUP " + params.user + "\\n");
+      secure.destroy();
+    });
+  });
+});
+server.listen(0, "127.0.0.1", () => process.stdout.write("LISTENING " + server.address().port + "\\n"));
+`;
+
+describe.runIf(psqlPreflightWarning() === undefined)("the Splinter child verifies `?ssl=true` against the same kind of trust store the driver does (GitLab #2231)", () => {
+  let listener: ChildProcess | undefined;
+  let heard = "";
+  let port = 0;
+  let dir = "";
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "harvey-2231-tls-"));
+    const openssl = (...args: string[]): void => { execFileSync("openssl", args, { cwd: dir, stdio: ["ignore", "pipe", "pipe"] }); };
+    openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=harvey-2231-test-ca");
+    openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=localhost");
+    writeFileSync(join(dir, "ext.cnf"), "subjectAltName=DNS:localhost\n");
+    openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "server.pem", "-days", "2", "-extfile", "ext.cnf");
+    mkdirSync(join(dir, "home"));
+    const child = spawn(process.execPath, ["-e", TLS_LISTENER, join(dir, "server.key"), join(dir, "server.pem")], { stdio: ["ignore", "pipe", "inherit"] });
+    listener = child;
+    child.stdout!.on("data", (chunk) => { heard += String(chunk); });
+    port = await new Promise<number>((resolve, reject) => {
+      child.once("exit", (code) => reject(new Error(`the TLS listener exited with ${code}`)));
+      const poll = setInterval(() => {
+        const listening = /LISTENING (\d+)/.exec(heard);
+        if (listening) { clearInterval(poll); resolve(Number(listening[1])); }
+      }, 10);
+    });
+    heard = "";
+  });
+  afterAll(() => {
+    listener?.kill();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  // Sends the sentinel and waits for its line, so every line printed before it has arrived.
+  const startupsHeard = async (): Promise<string[]> => {
+    const packet = Buffer.alloc(8);
+    packet.writeInt32BE(8, 0);
+    packet.writeInt32BE(SENTINEL_CODE, 4);
+    const socket = connect(port, "127.0.0.1", () => socket.write(packet));
+    socket.on("error", () => {});
+    const deadline = Date.now() + 10_000;
+    while (!heard.includes("SENTINEL\n")) {
+      if (Date.now() > deadline) throw new Error("the TLS listener did not answer the sentinel within 10 s");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    socket.destroy();
+    const roles = heard.split("\n").filter((line) => line.startsWith("TLS-STARTUP ")).map((line) => line.slice("TLS-STARTUP ".length));
+    heard = "";
+    return roles;
+  };
+
+  const childStartups = async (host: string, trusted: boolean): Promise<string[]> => {
+    const { default: realPostgres } = await vi.importActual<{ default: typeof postgresType }>("postgres");
+    for (const name of Object.keys(process.env)) if (name.startsWith("PG")) vi.stubEnv(name, undefined);
+    const conninfo = splinterConnection(realPostgres(readOnlyLocalConnection(`postgresql://kai:dummy-pg-2231-tls@${host}:${port}/appdb?ssl=true`), { max: 1 }).options as unknown as Parameters<typeof splinterConnection>[0]);
+    vi.stubEnv("HOME", join(dir, "home"));
+    vi.stubEnv("SSL_CERT_FILE", trusted ? join(dir, "ca.pem") : join(dir, "server.key"));
+    await startupsHeard();
+    runSplinter(conninfo, { serverStarted: "1999-01-01T00:00:00.000000", database: "appdb", role: "kai" });
+    return startupsHeard();
+  };
+
+  it("a certificate the system trust store vouches for, for the host connected to: the child completes TLS and signs in, with no ~/.postgresql/root.crt", async () => {
+    expect(await childStartups("localhost", true)).toEqual(["kai"]);
+  });
+
+  it.each([
+    ["a CA the system trust store does not hold", "localhost", false],
+    ["a host name the certificate does not name", "127.0.0.1", true],
+  ] as const)("still verifies: %s gets no startup packet", async (_label, host, trusted) => {
+    expect(await childStartups(host, trusted)).toEqual([]);
   });
 });
