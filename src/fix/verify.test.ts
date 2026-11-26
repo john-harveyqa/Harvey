@@ -464,6 +464,40 @@ describe("the 50-line evidence tail reads a bounded window (GitLab #2188)", () =
     }
   });
 
+  // GitLab #2242 (342-S2-1): the marker scan looked back a fixed 1,024 characters, so a BEGIN line whose label ran longer
+  // was not seen and a window starting past its 1,024th character printed the body. The whole-capture scrub hides it.
+  it.each([
+    ["1,100 spaces before PRIVATE KEY", `${" ".repeat(1_100)}PRIVATE KEY`],
+    ["550 x 'A ' before RSA PRIVATE KEY", `${"A ".repeat(550)}RSA PRIVATE KEY`],
+    ["2,000 spaces before RSA PRIVATE KEY", `${" ".repeat(2_000)}RSA PRIVATE KEY`],
+  ])("starts no window past character 1,024 of a BEGIN line whose label is %s", (_shape, label) => {
+    const begin = `-----BEGIN ${label}-----`;
+    const block = `${begin}\n${markerBody.join("\n")}\n-----END ${label}-----`;
+    const offsets = [...Array.from({ length: Math.ceil((begin.length - 1_025) / 61) }, (_, i) => 1_025 + i * 61), begin.length - 12, begin.length - 1];
+    for (const offset of offsets) {
+      const text = aroundSpaces(block, offset);
+      expect(text.length - WINDOW - text.lastIndexOf(block)).toBe(offset);
+      const tail = redactSecretsTail(text, 50);
+      expect(tail, `offset ${offset}`).not.toContain("MIIEMadeUpMarkerBody");
+      expect(tail.endsWith("line\n"), `offset ${offset}`).toBe(true);
+    }
+    expect(offsets.length).toBeGreaterThan(2);
+    expect(scrubSecrets(aroundSpaces(block, offsets[0]!)).split("\n").slice(-50).join("\n")).not.toContain("MIIEMadeUpMarkerBody");
+  });
+
+  // Found under GitLab #2242: the key-block tracker matched the END with a pattern built from the open label, and a label
+  // of about 60,000 characters made it too large to compile, so the tail threw instead of hiding the block.
+  it("hides a block open at the window's start whose label is 70,000 characters", () => {
+    const label = `${"A ".repeat(35_000)}PRIVATE KEY`;
+    const block = `-----BEGIN ${label}-----\n${markerBody.join("\n")}\n-----END ${label}-----`;
+    const text = aroundSpaces(block, block.indexOf(markerBody[10]!));
+    expect(text.length - WINDOW).toBeGreaterThan(text.indexOf("-----BEGIN"));
+    const tail = redactSecretsTail(text, 50);
+    expect(tail).not.toContain("MIIEMadeUpMarkerBody");
+    expect(tail.startsWith("[REDACTED]\n")).toBe(true);
+    expect(tail.endsWith("line\n")).toBe(true);
+  });
+
   it("keeps a service-account key out of a one-line minified JSON dump around the window's start", () => {
     // Each body run ends in 32 letters no other run holds, so a run shown in part is seen.
     const runs = Array.from({ length: 25 }, (_, i) => `MIIEvQIBADANBgkqhkiG9w0BAQEFAASC${String.fromCharCode(65 + i).repeat(32)}`);

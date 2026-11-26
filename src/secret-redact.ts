@@ -1182,49 +1182,89 @@ interface BoundedLineRedactor {
   end(): void;
 }
 
+// Where the run of a key marker's label characters ([A-Z0-9 ], `BEGIN` and `END` among them) that ends at `end` starts.
+// The run can be the whole text, so it is read by character code.
+function labelRunStart(text: string, end: number): number {
+  let start = end;
+  while (start > 0) {
+    const code = text.charCodeAt(start - 1);
+    if (code !== 32 && (code < 48 || code > 57) && (code < 65 || code > 90)) break;
+    start--;
+  }
+  return start;
+}
+
 // GitLab #2176: the line redactor reads one line at a time, and a private-key block's body lines hold no BEGIN line, so
 // each printed. This follows the open block across lines, as PRIVATE_KEY_BLOCK reads a whole text: a BEGIN line's
 // label opens it, only an END line naming the same label closes it, and another `-----BEGIN ` inside it, or no END,
 // keeps it open to the stream's end. It is fed each piece of a line as it arrives, so a line too long to keep is still
-// read, and keeps the last KEY_MARKER_KEEP characters for a marker cut between pieces (a longer label is read only
-// when it arrives in one piece). `lineEnd` says how much of the line just ended lies inside a block that was open when
-// the line began: none (-1), up to an offset just past its END, or all of it (Infinity).
+// read, and keeps the last KEY_MARKER_KEEP characters for a marker cut between pieces. `lineEnd` says how much of the line
+// just ended lies inside a block that was open when the line began: none (-1), up to an offset just past its END, or all
+// of it (Infinity).
+//
+// Found under GitLab #2242: the END was matched by a pattern built from the open label, and a label of about 60,000
+// characters made it too large to compile, so the line redactor and redactSecretsTail threw. The END's label is now
+// read by one fixed pattern and compared. And a BEGIN line whose label ran past KEY_MARKER_KEEP when a piece ended lost
+// its first dash, so its block was never opened and its body printed. Such a piece keeps `-----BEGIN ` and the label's
+// last KEY_MARKER_KEEP characters instead; a label known only in part matches no END, so if that BEGIN line ends a key
+// label its block runs to the stream's end. An END line cut the same way is not seen, so its block stays open.
 const KEY_BLOCK_BEGIN = /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----/g;
+const KEY_BLOCK_END = /-----END ([A-Z0-9 ]*)-----|-----BEGIN /g;
 const KEY_MARKER_KEEP = 1_024;
 const TO_STREAM_END = "\u0000to-stream-end\u0000";
 function createKeyBlockTracker(): { feed(piece: string): void; lineEnd(): number; open(): string | undefined } {
   let open: string | undefined;
-  let closer: RegExp | undefined;
   let openAtLineStart: string | undefined;
   let closedAt = -1;
   let keep = "";
+  let labelCut = false;
   let fed = 0;
   let resume = 0;
   return {
     feed(piece: string): void {
       const text = keep + piece;
-      const base = fed - keep.length;
-      let from = Math.max(0, resume - base);
+      // The line offset of text[0]; a kept `-----BEGIN ` put back over a cut label is not part of the line.
+      const base = fed - keep.length + (labelCut ? "-----BEGIN ".length : 0);
+      let from = resume;
       for (;;) {
-        const pattern = open === undefined ? KEY_BLOCK_BEGIN : open === TO_STREAM_END ? undefined : closer;
+        const pattern = open === undefined ? KEY_BLOCK_BEGIN : open === TO_STREAM_END ? undefined : KEY_BLOCK_END;
         if (pattern === undefined) break;
         pattern.lastIndex = from;
         const marker = pattern.exec(text);
         if (marker === null) break;
         from = marker.index + marker[0].length;
-        resume = base + from;
         if (open === undefined) {
-          open = marker[1]!;
-          closer = new RegExp(`-----END ${open}-----|-----BEGIN `, "g");
-        } else if (marker[0].startsWith("-----END")) {
-          if (openAtLineStart !== undefined && closedAt < 0) closedAt = resume;
+          open = labelCut && marker.index === 0 ? TO_STREAM_END : marker[1]!;
+        } else if (marker[1] === undefined) {
+          open = TO_STREAM_END;
+        } else if (marker[1] === open) {
+          if (openAtLineStart !== undefined && closedAt < 0) closedAt = base + from;
           open = undefined;
         } else {
-          open = TO_STREAM_END;
+          // Another label's END: its closing dashes can begin the next marker, as PRIVATE_KEY_BLOCK reads them.
+          from -= 5;
         }
       }
       fed += piece.length;
-      keep = text.slice(-KEY_MARKER_KEEP);
+      let cut = Math.max(0, text.length - KEY_MARKER_KEEP);
+      labelCut = false;
+      if (open === undefined && cut > 0) {
+        // The piece can end inside the label or inside the four dashes that can follow it before the fifth.
+        let labelEnd = text.length;
+        while (labelEnd > text.length - 4 && text[labelEnd - 1] === "-") labelEnd--;
+        const run = labelRunStart(text, labelEnd);
+        if (run >= 5 && run - 5 < cut && text.startsWith("-----BEGIN ", run - 5)) {
+          if (run + 6 < cut) {
+            keep = `-----BEGIN ${text.slice(cut)}`;
+            labelCut = true;
+            resume = 0;
+            return;
+          }
+          cut = run - 5;
+        }
+      }
+      keep = text.slice(cut);
+      resume = Math.max(0, from - cut);
     },
     lineEnd(): number {
       const hiddenTo = openAtLineStart === undefined ? -1 : closedAt >= 0 ? closedAt : Infinity;
@@ -1314,8 +1354,14 @@ function safeWindowStart(text: string, from: number, configuredSecrets: readonly
   // 342-R1-1, 342-S1-1: a key block's BEGIN or END line holds spaces (`-----BEGIN RSA PRIVATE KEY-----`), and a window
   // that started after one saw no BEGIN, so the key's body printed. Each marker from its first dash to the end of its
   // label is read once, forward with the candidates, and no candidate inside one is taken.
+  //
+  // GitLab #2242: the scan began a fixed 1,024 characters before `from`, so a marker whose label ran longer began
+  // before it, was not seen, and a window could start inside its BEGIN line. A marker that covers `from` holds it in
+  // its run of label characters (`BEGIN` and `END` are label characters too), and its five dashes end right where that
+  // run starts, so the scan begins five characters before the run that `from` is in. Walking back over that run reads
+  // it once, as the scan forward then does.
   const marker = /-----(?:BEGIN|END) [A-Z0-9 ]*/g;
-  marker.lastIndex = Math.max(0, from - KEY_MARKER_KEEP);
+  marker.lastIndex = Math.max(0, labelRunStart(text, from) - 5);
   let inMarker = marker.exec(text);
   for (let found = runStart.exec(text); found; found = runStart.exec(text)) {
     const at = found.index;

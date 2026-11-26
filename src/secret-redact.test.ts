@@ -1506,6 +1506,39 @@ describe("the line redactor carries an open private-key block across lines (GitL
     expect(inChunks("-----BEGIN PGP PRIVATE KEY BLOCK-----\n-----BEGIN CERTIFICATE-----\nlQOYMadeUpBody\n-----END PGP PRIVATE KEY BLOCK-----\nafter\n", rand)).toBe("[REDACTED]");
   });
 
+  // Found under GitLab #2242. A BEGIN label longer than the 1,024 characters kept between pieces lost its first dash
+  // when a piece ended inside it, so the block never opened and the body printed: such a label, known only in part,
+  // now runs its block to the stream's end. And an END label of 70,000 characters made the pattern built from the open
+  // label too large to compile, so the redactor threw.
+  it("follows a block whose label passes what is kept between pieces, or is 70,000 characters", () => {
+    const long = `${"A ".repeat(700)}RSA PRIVATE KEY`;
+    const cut = `before\n-----BEGIN ${long}-----\nMIIEMadeUpPemBody0123abcdef\n-----END ${long}-----\nafter\n`;
+    expect(redactSecrets(cut)).toBe("before\n[REDACTED]\nafter\n");
+    const rand = seeded(0x2242);
+    for (let run = 0; run < 20; run++) expect(inChunks(cut, rand)).toBe("before\n[REDACTED]");
+    // In two writes, cut at every character of the BEGIN line: the block runs to the end of the stream when the cut
+    // falls inside the marker after more than 1,024 characters of its label, and to its END otherwise.
+    const beginEnd = cut.indexOf("\n", 7);
+    let toStreamEnd = 0;
+    for (let at = 7; at <= beginEnd; at++) {
+      let twice = "";
+      const redactor = createBoundedLineRedactor({ write: (chunk) => { twice += chunk; } });
+      redactor.write(cut.slice(0, at));
+      redactor.write(cut.slice(at));
+      redactor.end();
+      const labelCut = at - "before\n-----BEGIN ".length > 1_024 && at < beginEnd;
+      if (labelCut) toStreamEnd++;
+      expect(twice, `cut at ${at}`).toBe(labelCut ? "before\n[REDACTED]" : "before\n[REDACTED]\nafter\n");
+    }
+    expect(toStreamEnd).toBe(long.length + "-----".length - 1_025);
+    const huge = `${"A ".repeat(35_000)}PRIVATE KEY`;
+    let out = "";
+    const redactor = createBoundedLineRedactor({ write: (chunk) => { out += chunk; }, maxLineChars: 200_000 });
+    redactor.write(`before\n-----BEGIN ${huge}-----\nMIIEMadeUpPemBody0123abcdef\n-----END ${huge}-----\nafter\n`);
+    redactor.end();
+    expect(out).toBe("before\n[REDACTED]\nafter\n");
+  });
+
   it("follows a block through a body line too long to keep", () => {
     const long = "MIIE".repeat(40);
     const out = inChunks(`-----BEGIN RSA PRIVATE KEY-----\n${long}\nMIIEMadeUpPemBody0123abcdef\n-----END RSA PRIVATE KEY-----\nafter\n`, seeded(0x2178), 64);
