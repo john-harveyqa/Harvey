@@ -1605,6 +1605,19 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     // (`const patcher = { map(f) { f.x = g; } }; patcher.map(String)`).
     const member = ts.isMethodDeclaration(fn) ? fn.name : (ts.isPropertyAssignment(holder.parent) || ts.isPropertyDeclaration(holder.parent)) && holder.parent.initializer === holder ? holder.parent.name : undefined;
     const method = member !== undefined && (ts.isIdentifier(member) || ts.isStringLiteralLike(member)) ? member.text : undefined;
+    // MR !347 fix round 6 (347-R5-1 follow-up, row F2): only on a receiver that is the object or class
+    // defining it: the literal or a const bound to it, the class, an instance of it, or `this` inside it.
+    const owner = ts.isMethodDeclaration(fn) ? fn.parent : holder.parent.parent;
+    const ownerOf = (expr: ts.Expression, depth: number): ts.Node | undefined => {
+      const e = unwrap(expr);
+      if (depth > 8) return undefined;
+      if (ts.isObjectLiteralExpression(e) || ts.isClassExpression(e)) return e;
+      if (ts.isNewExpression(e)) return ownerOf(e.expression, depth + 1);
+      const init = ts.isIdentifier(e) ? constInit(e) : undefined;
+      return ts.isIdentifier(e) ? localClass(e) ?? (init === undefined ? undefined : ownerOf(init, depth + 1)) : undefined;
+    };
+    const onOwner = (call: ts.CallExpression | ts.NewExpression, recv: ts.Expression): boolean =>
+      unwrap(recv).kind === ts.SyntaxKind.ThisKeyword ? call.pos >= owner.pos && call.end <= owner.end : ownerOf(recv, 0) === owner;
     const isFn = (arg: ts.Expression): boolean => {
       const a = unwrap(arg);
       return a === fn || (fnKey !== undefined && ts.isIdentifier(a) && key(a) === fnKey);
@@ -1620,7 +1633,7 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     for (const call of calls) {
       const args = call.arguments ?? [];
       const callee = unwrap(call.expression);
-      if ((fnKey !== undefined && ts.isIdentifier(callee) && key(callee) === fnKey) || (method !== undefined && ts.isPropertyAccessExpression(callee) && callee.name.text === method)) {
+      if ((fnKey !== undefined && ts.isIdentifier(callee) && key(callee) === fnKey) || (method !== undefined && ts.isPropertyAccessExpression(callee) && callee.name.text === method && onOwner(call, callee.expression))) {
         const spread = args.findIndex((a) => ts.isSpreadElement(a));
         const from = index === undefined ? 0 : spread !== -1 && spread < index ? spread : index;
         const all = index === undefined || rest || (spread !== -1 && spread <= index);
@@ -1679,6 +1692,14 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   // it, whatever else it is handed, unless it only reads it (PROTOTYPE_READER) or is a global writer
   // whose target is judged above. A method called on a prototype itself may write onto it, unless it is
   // a reviewed read.
+  const isConstructorRead = (x: ts.Expression): boolean => {
+    const e = unwrap(x);
+    return (ts.isPropertyAccessExpression(e) && e.name.text === "constructor") || (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression) && e.argumentExpression.text === "constructor");
+  };
+  const constructorArgument = (a: ts.Expression): boolean => {
+    const u = unwrap(a);
+    return isConstructorRead(u) || ((ts.isArrowFunction(u) || ts.isFunctionExpression(u)) && returnedValues(u).some(isConstructorRead));
+  };
   const reflectSet = (callee: ts.Expression): boolean => {
     const c = unwrap(callee);
     if (!ts.isPropertyAccessExpression(c) || c.name.text !== "set") return false;
@@ -1703,6 +1724,11 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     // writerTargets, a function of this file writing onto its parameter by functionSources). A schema
     // naming `String` and `install(Math)` clear, as on main (GitLab #2258).
     if ((call.arguments ?? []).some((a, i) => mayBePrototype(a, false) || (i === 0 && reflectSet(call.expression) && mayBePrototype(a)))) patched = true;
+    // MR !347 fix round 6 (347-R5-1): main's rule for a constructor, which is a built-in to the rule above:
+    // `x.constructor`, or a function returning it, handed to a call beside a value that may be a function
+    // (`patchOf(() => "".constructor, { fromCharCode: f })`). Alone it is read (`errs.map((e) => e.constructor)`).
+    const args = call.arguments ?? [];
+    if (args.some((a, i) => constructorArgument(a) && args.some((b, j) => j !== i && !dataValue(b, global)))) patched = true;
     const callee = unwrap(call.expression);
     if (ts.isPropertyAccessExpression(callee) && !PROTOTYPE_READ_METHOD.has(callee.name.text) && kindOf(callee.expression) === "prototype") patched = true;
   }

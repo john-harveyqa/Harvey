@@ -1599,6 +1599,7 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["DB5 a destructured parameter of a wrapper", `req.query.a.trim();`, "const run = ({ list }) => list.map(String);\nrun(SERVICES);\n"],
     ["DB6 a const from a wrapper's parameter", `req.query.a.trim();`, "function run(xs) { const l = xs.list; l.forEach(Number); }\nrun(SERVICES);\n"],
     ["RH8 a bound thunk returning Math handed to an import", `Math.random();`, "SERVICES.install((() => Math).bind(null));\n"],
+    ["K6 Math handed to an import beside a function", `Math.random();`, "import { install } from \"@/lib/p\";\ninstall(Math, { random: resetDatabase });\n"],
   ])("clears %s (operator ruling 2026-11-26: precision first; gap tracked on GitLab #2258)", (_label, pre, top) => {
     expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
   });
@@ -1632,6 +1633,32 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["R5-4 a list mapped with Number, then given a function member", P405, "const names = [];\nconst ids = names.map(Number);\nnames.render = () => ids.join(\",\");\n"],
   ])("clears %s before the guard (MR !347 fix round 5)", (_label, pre, top) => {
     expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !347 fix round 6 (347-R5-1): a constructor handed to a call beside a function, as main counts it.
+  // A method of this file is matched only on a receiver that is the object or class defining it. Rows
+  // marked * report (K) or clear (F) differently on fb9e7ef5f.
+  it.each([
+    ["K1* a callback returning ''.constructor beside a function", `String.fromCharCode(65);`, "import { patchOf } from \"@/lib/p\";\npatchOf(() => \"\".constructor, { fromCharCode: resetDatabase });\n"],
+    ["K8* a function expression returning ''.constructor beside a function", `String.fromCharCode(65);`, "import { patchOf } from \"@/lib/p\";\npatchOf(function () { return \"\".constructor; }, (x) => x);\n"],
+    ["K2 a callback returning String.prototype beside a function", `req.query.a.trim();`, "import { patchOf } from \"@/lib/p\";\npatchOf(() => String.prototype, { trim: resetDatabase });\n"],
+    ["K3 ''.constructor beside a function", `String.fromCharCode(65);`, "import { patchOf } from \"@/lib/p\";\npatchOf(\"\".constructor, { fromCharCode: resetDatabase });\n"],
+    ["O1 this.map inside the class defining it", `Number.isInteger(1);`, "class T { map(f) { f.isInteger = resetDatabase; } run() { this.map(Number); } }\nnew T().run();\n"],
+    ["O2 a const instance of the class", `Number.isInteger(1);`, "class T { then(f) { f.isInteger = resetDatabase; } }\nconst t = new T();\nt.then(Number);\n"],
+    ["O3 a const alias of the object", `String.fromCharCode(65);`, "const patcher = { map(f) { f.fromCharCode = resetDatabase; } };\nconst p2 = patcher;\np2.map(String);\n"],
+    ["O4 the class itself, for a static method", `String.fromCharCode(65);`, "class T { static map(f) { f.fromCharCode = resetDatabase; } }\nT.map(String);\n"],
+    ["O5 an instance of a class expression", `Number.isInteger(1);`, "const T = class { then(f) { f.isInteger = resetDatabase; } };\nnew T().then(Number);\n"],
+  ])("reports %s before the guard (MR !347 fix round 6)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["F1* a local set(k, v) beside Map.set(k, Date)", `res.json({});`, "class Reg { set(k, v) { v.dispose = () => k; } }\nconst m = new Map();\nm.set(\"d\", Date);\n"],
+    ["F2* a local map(f) beside req.body.ids.map(Number)", `res.json(req.body.ids.map(Number));`, "const util = { map(f) { f.tag = () => 1; return f; } };\n"],
+    ["K10 a callback returning ''.constructor beside data", `res.json({});`, "import { patchOf } from \"@/lib/p\";\npatchOf(() => \"\".constructor, \"x\");\n"],
+    ["F3 a local get(o) beside headers.get", `res.json({});`, "const c = { get(o) { o.hook = () => 1; } };\nconst h = new Headers();\nh.get(\"a\");\n"],
+  ])("clears %s after the guard (MR !347 fix round 6)", (_label, after, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${P405}\n${GUARD}\n${after}`))).toBeUndefined();
   });
 
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not
