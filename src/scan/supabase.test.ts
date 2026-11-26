@@ -1252,11 +1252,17 @@ describe("runSupabaseScan", () => {
 // GitLab #2229 — which parts of a statement the session's search_path can answer. What is safe here is a
 // closed set: a name qualified with pg_catalog (calls, casts) or with any schema (relations), an operator
 // spelled operator(pg_catalog.X), a common table expression named in the same statement, and SQL syntax
-// that resolves nothing by name. Anything else is reported, including syntax that applies an operator
-// found by name (`in`, `between`, `like`, a simple `case x when`, `nullif`, `greatest`, `least`).
-// Comments, string literals and quoted identifiers are removed before reading.
+// that resolves nothing by name. Anything else is reported. OPERATOR_KEYWORDS is the syntax PostgreSQL's parser
+// turns into an operator looked up by name (its A_Expr kinds IN, LIKE, ILIKE, SIMILAR, BETWEEN, DISTINCT, NULLIF,
+// and ORDER BY ... USING), and a simple `case x when` is its `=`; every other operator is written with operator
+// characters, which are reported unless spelled operator(pg_catalog.X). Two forms name an object inside a string:
+// a typed literal (`text 'x'`) and a literal cast to a reg* type, which must carry its schema. What is not read:
+// a function that takes an object name as text (has_table_privilege(oid, text, text), to_regclass), whose text
+// arguments in the scan's SQL are all schema-qualified ('realtime.messages').
 const SYNTAX_BEFORE_PARENTHESIS = new Set(["as", "and", "or", "not", "on", "where", "select", "from", "join", "exists", "coalesce", "any", "when", "then", "else", "lateral", "over", "filter", "values", "array"]);
-const OPERATOR_KEYWORDS = new Set(["in", "between", "like", "ilike", "similar", "using", "nullif", "greatest", "least", "overlaps"]);
+const OPERATOR_KEYWORDS = new Set(["in", "between", "like", "ilike", "similar", "using", "nullif"]);
+// Words a string literal may follow without being a typed literal.
+const BEFORE_LITERAL = new Set(["then", "else", "when", "zone", "select"]);
 function searchPathNames(sql: string): string[] {
   const tokens = (sql
     .match(/\/\*[\s\S]*?\*\/|--[^\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*"|::|[A-Za-z_][A-Za-z0-9_$]*|[0-9]+|[+\-*/<>=~!@#%^&|`?]+|\S/g) ?? []).filter((t) => !t.startsWith("/*") && !t.startsWith("--"));
@@ -1271,6 +1277,9 @@ function searchPathNames(sql: string): string[] {
       i += 5;
     } else if (t === "::") {
       if (word(i + 1) !== "pg_catalog" || tokens[i + 2] !== ".") found.push(`::${tokens[i + 1] ?? ""}`);
+      else if (/^reg/.test(word(i + 3)) && tokens[i - 1]?.startsWith("'") && !tokens[i - 1]!.includes(".")) found.push(`${tokens[i - 1]}::${word(i + 3)}`);
+    } else if (t.startsWith("'")) {
+      if (/^[a-z_]/i.test(tokens[i - 1] ?? "") && !BEFORE_LITERAL.has(word(i - 1)) && !OPERATOR_KEYWORDS.has(word(i - 1))) found.push(`${tokens[i - 1]} ${t}`);
     } else if (/^[+\-*/<>=~!@#%^&|`?]+$/.test(t)) {
       if (!(t === "*" && (tokens[i - 1] === "." || (tokens[i - 1] === "(" && tokens[i + 1] === ")")))) found.push(t);
     } else if (/^[a-z_]/i.test(t) && !t.startsWith("'") && !t.startsWith('"')) {
@@ -1294,6 +1303,7 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
     ["select 1 where r.rolname in ('anon')", ["in"]],
     ["select case k when 'r' then 1 end, nullif(a, b), a is distinct from b, x between 1 and 2, y like 'z'", ["case", "nullif", "distinct", "between", "like"]],
     ["select public.f(1), operator(public.=)", ["public.f(", "operator(public.=)"]],
+    ["select 'pg_proc'::pg_catalog.regclass, 'pg_catalog.pg_class'::pg_catalog.regclass, date '2026-11-26', x at time zone 'UTC'", ["'pg_proc'::regclass", "date '2026-11-26'"]],
   ] as const)("reads %s", (sql, names) => {
     expect(searchPathNames(sql)).toEqual(names);
   });

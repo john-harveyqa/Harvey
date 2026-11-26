@@ -361,7 +361,9 @@ export function splinterConnection(target: ResolvedPgTarget, env: NodeJS.Process
   // what the driver used; a weaker PGSSLMODE weakens nothing. A value libpq would not accept is refused, as libpq
   // itself refused it before. Where PGSSLMODE alone asks for certificate checks, PGSSLROOTCERT, if set, names the CA.
   const operatorSslmode = env.PGSSLMODE ?? "";
-  if (operatorSslmode !== "" && !SSLMODES.includes(operatorSslmode)) refuse("the PGSSLMODE environment variable is not one of disable, allow, prefer, require, verify-ca or verify-full", "Correct or unset PGSSLMODE and re-run.");
+  if (operatorSslmode !== "" && !SSLMODES.includes(operatorSslmode)) {
+    throw new Error("Refusing to run the local Supabase scan: the PGSSLMODE environment variable is not one of disable, allow, prefer, require, verify-ca or verify-full, so the TLS the Supabase Advisor (Splinter) session must ask for is not known (GitLab #2230). Correct or unset PGSSLMODE and re-run.");
+  }
   const sslmode = SSLMODES.indexOf(operatorSslmode) > SSLMODES.indexOf(driverSslmode) ? operatorSslmode : driverSslmode;
   // GitLab #2231: where postgres.js verified, it checked the chain against Node's built-in public CA list, not a
   // file; libpq's verify-full reads ~/.postgresql/root.crt unless told otherwise, so `?ssl=true` against a server

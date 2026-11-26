@@ -57,7 +57,7 @@ const OUTSIDE_THE_CLOSURE: Record<string, string> = {
   "src/trackers/http.ts": "the issue-tracker HTTP client that files findings into the client's tracker on request, not a scan probe",
 };
 
-// GitLab #2230: source files with a module load the ratchet cannot read (see unreadLoaders), each with what it loads.
+// GitLab #2230: source files with a module load whose module the source text does not name (see unreadLoaders), each with what it loads.
 // A new one fails until it is placed here; an entry whose file no longer has one fails as stale.
 const UNREAD_LOADERS: Record<string, string> = {
   "src/cli/mutation-scan.ts": "createRequire resolves the target's @stryker-mutator/core and typescript package.json paths; nothing is loaded",
@@ -241,7 +241,7 @@ function connectedTierReadProblems(files: readonly string[], read: (path: string
   for (const file of files) {
     if (file === BOUNDED_FETCH) continue;
     const loads = unreadLoaders(file, read(file) ?? "");
-    if (loads.length > 0 && !(file in loaders)) problems.push(...loads.map((at) => `${at}: a module load the ratchet cannot read (createRequire, a computed import() or require(), and the like), not classified`));
+    if (loads.length > 0 && !(file in loaders)) problems.push(...loads.map((at) => `${at}: a module load whose module the source text does not name (createRequire, a computed import() or require(), and the like), not classified`));
     if (loads.length === 0 && file in loaders) problems.push(`${file}: classified as an unread module load, but it has none (stale)`);
     const reads = networkReads(file, read(file) ?? "");
     if (closure.has(file)) {
@@ -372,10 +372,10 @@ describe("connected-tier probes read a response only through boundedFetch (GitLa
       ["const Client = globalThis[name];", true],
       ["const fs = await import('node:fs'); const path = require('node:path'); require.resolve('x');", false],
       ["const { require } = scope; const x = globalThis['structuredClone'];", false],
-    ] as const)("counts a module load it cannot read as unclassified: %s", (source, unread) => {
+    ] as const)("counts a module load whose module the source text does not name as unclassified: %s", (source, unread) => {
       const [files, getText] = tree({ "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "", "src/x.ts": source });
       const problems = connectedTierReadProblems(files, getText, {}, {}, {});
-      expect(problems.filter((p) => p.includes("a module load the ratchet cannot read"))).toHaveLength(unread ? 1 : 0);
+      expect(problems.filter((p) => p.includes("a module load whose module the source text does not name"))).toHaveLength(unread ? 1 : 0);
       if (unread) expect(connectedTierReadProblems(files, getText, {}, {}, { "src/x.ts": "reason" }).filter((p) => p.includes("module load"))).toEqual([]);
     });
 

@@ -288,7 +288,7 @@ describe("extension capability posture through scanner, assembly and report (#22
       const { query, read_only } = JSON.parse(String(init?.body)) as { query: string; read_only: boolean };
       expect(read_only).toBe(true);
       queries.push(query);
-      if (query.includes("from pg_extension;")) return Response.json([
+      if (query.includes("from pg_catalog.pg_extension;")) return Response.json([
         { name: "pgcrypto", schema: "extensions", installed_version: "1.3" },
         ...(installed ? [
           { name: "pg_net", schema: "extensions", installed_version: "0.20.3" },
@@ -300,7 +300,7 @@ describe("extension capability posture through scanner, assembly and report (#22
     const findings = await runSupabaseScan({
       projectRef: "owned-extension-fixture", managementApiToken: "owned-fixture-token", fetchImpl,
     });
-    expect(queries.filter((query) => query.includes("from pg_extension;"))).toHaveLength(1);
+    expect(queries.filter((query) => query.includes("from pg_catalog.pg_extension;"))).toHaveLength(1);
     const document = assembleEngagementDocument([
       { module: "M1", status: "partial", detail: "Owned extension catalog examined", reason: "Fixture does not exercise callable paths" },
     ], { connected: true, dynamic: false, llm: false }, findings, meta);
