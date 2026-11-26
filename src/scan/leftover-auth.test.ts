@@ -1698,7 +1698,6 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["CT4* constructor handed to import (one arg)", "req.query.a.trim();", "SERVICES.install(\"\".constructor);\n"],
     ["CR11 callback that only reads a prototype beside fn", "req.query.a.trim();", "SERVICES.install(() => { String.prototype.at; return 1; }, resetDatabase);\n"],
     ["CR12 callback reading constructor name beside fn", "req.query.a.trim();", "SERVICES.install((e) => e.constructor.name, resetDatabase);\n"],
-    ["CT10 holder object of constructor handed with function", "req.query.a.trim();", "const H = { c: \"\".constructor };\nSERVICES.install(H.c, resetDatabase);\n"],
   ])("clears %s before the guard (MR !347 fix round 7)", (_label, pre, top) => {
     expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
   });
@@ -1724,6 +1723,49 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["L7 instanceof check err.constructor === X", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { if (err.constructor === TypeError) logger.warn(\"t\"); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
   ])("clears %s (MR !347 fix round 7)", (_label, body, top) => {
     expect(row(SERVICE_IMPORTS + top + H(body.replace("__G__", GUARD)))).toBeUndefined();
+  });
+
+  // MR !347 fix round 8 (347-S7-1): a member or element read off a literal, a call, a `new`, or a const,
+  // parameter default or destructuring bound to one, may be what that value holds. Rows marked * clear on
+  // 110885607. Main reports each except PV-o1, N12 and CT10, which this branch counts as a prototype or a
+  // constructor handed out.
+  it.each([
+    ["CW-o* a thunk returning a member of a returned literal", `req.query.a.trim();`, "SERVICES.install(() => ({ c: \"\".constructor }).c, resetDatabase);\n"],
+    ["CW-p* a thunk returning an element of an array literal", `req.query.a.trim();`, "SERVICES.install(() => [\"\".constructor][0], resetDatabase);\n"],
+    ["CW-q* a thunk returning a member of a local const", `req.query.a.trim();`, "SERVICES.install(() => { const o = { c: \"\".constructor }; return o.c; }, resetDatabase);\n"],
+    ["CW-r* a thunk returning an Object.values element", `req.query.a.trim();`, "SERVICES.install(() => Object.values({ c: \"\".constructor })[0], resetDatabase);\n"],
+    ["PV-o* a thunk returning a member of a literal holding a prototype", `req.query.a.trim();`, "SERVICES.install(() => ({ p: String.prototype }).p, resetDatabase);\n"],
+    ["PV-p* a thunk returning an element of an array of a prototype", `req.query.a.trim();`, "SERVICES.install(() => [String.prototype][0], resetDatabase);\n"],
+    ["PV-q* a thunk returning a member of a local const holding a prototype", `req.query.a.trim();`, "SERVICES.install(() => { const o = { p: String.prototype }; return o.p; }, resetDatabase);\n"],
+    ["PV-r* a thunk returning an Object.values element holding a prototype", `req.query.a.trim();`, "SERVICES.install(() => Object.values({ p: String.prototype })[0], resetDatabase);\n"],
+    ["N1* a name destructured from a literal", `req.query.a.trim();`, "SERVICES.install(() => { const { c } = { c: \"\".constructor }; return c; }, resetDatabase);\n"],
+    ["N2* a member of a member", `req.query.a.trim();`, "SERVICES.install(() => ({ a: { c: \"\".constructor } }).a.c, resetDatabase);\n"],
+    ["N2p* a member of a member, a prototype", `req.query.a.trim();`, "SERVICES.install(() => ({ a: { p: String.prototype } }).a.p, resetDatabase);\n"],
+    ["N3* an element of a spread", `req.query.a.trim();`, "SERVICES.install(() => [...[\"\".constructor]][0], resetDatabase);\n"],
+    ["N4* an element of a concat", `req.query.a.trim();`, "SERVICES.install(() => [].concat([\"\".constructor])[0], resetDatabase);\n"],
+    ["N5* Object.entries(...)[0][1]", `req.query.a.trim();`, "SERVICES.install(() => Object.entries({ c: \"\".constructor })[0][1], resetDatabase);\n"],
+    ["N6* .at(0) of an array literal", `req.query.a.trim();`, "SERVICES.install(() => [\"\".constructor].at(0), resetDatabase);\n"],
+    ["N6p* .at(0) of an array of a prototype", `req.query.a.trim();`, "SERVICES.install(() => [String.prototype].at(0), resetDatabase);\n"],
+    ["N7* .find(Boolean) of an array literal", `req.query.a.trim();`, "SERVICES.install(() => [\"\".constructor].find(Boolean), resetDatabase);\n"],
+    ["N8* new Map(...).get(1)", `req.query.a.trim();`, "SERVICES.install(() => new Map([[1, \"\".constructor]]).get(1), resetDatabase);\n"],
+    ["N9* a member of a parameter default", `req.query.a.trim();`, "SERVICES.install((o = { c: \"\".constructor }) => o.c, resetDatabase);\n"],
+    ["N11* an element of a local const array, by name", `req.query.a.trim();`, "SERVICES.install(() => { const a = [\"\".constructor]; return a[0]; }, resetDatabase);\n"],
+    ["CT10* a member of a const literal holding a constructor, beside a function", "req.query.a.trim();", "const H = { c: \"\".constructor };\nSERVICES.install(H.c, resetDatabase);\n"],
+    ["PV-o1* the same alone (a prototype handed out; main clears)", `req.query.a.trim();`, "SERVICES.install(() => ({ p: String.prototype }).p);\n"],
+    ["N13* a member of a let initialized with a literal holding a prototype", `req.query.a.trim();`, "SERVICES.install(() => { let o = { p: String.prototype }; return o.p; }, resetDatabase);\n"],
+    ["N12* a member of a module const literal holding a prototype (main clears)", `req.query.a.trim();`, "const M = { p: String.prototype };\nSERVICES.install(() => M.p, resetDatabase);\n"],
+  ])("reports %s before the guard (MR !347 fix round 8)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // A literal holding only plain data holds nothing.
+  it.each([
+    ["P8-1 logger.error(MESSAGES[err.code], err)", `try { await db.x(); } catch (err) { logger.error(MESSAGES[err.code], err); }\nres.json({});`, "import { logger } from \"@/lib/logger\";\nconst MESSAGES = { 404: \"not found\", 500: \"error\" };\n"],
+    ["P8-2 a member of a data constant beside a callback", `res.json({});`, "const CONFIG = { items: [{ a: 1 }] };\nSERVICES.run(CONFIG.items[0], () => 1);\n"],
+    ["P8-3 Object.entries of a data constant, mapped, beside a callback", `res.json({});`, "const MAP = { a: 1 };\nSERVICES.run(Object.entries(MAP).map(([k]) => k), () => 1);\n"],
+    ["P8-4 new Map of data, get, beside a callback", `res.json({});`, "SERVICES.run(new Map([[1, \"a\"]]).get(1), () => 1);\n"],
+  ])("clears %s after the guard (MR !347 fix round 8)", (_label, after, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${P405}\n${GUARD}\n${after}`))).toBeUndefined();
   });
 
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not

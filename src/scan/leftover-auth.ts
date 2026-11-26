@@ -1529,6 +1529,20 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     ts.forEachChild(n, visit);
   };
   visit(sf);
+  // MR !347 fix round 8 (347-S7-1): the literal, call or `new` a value is read off: itself, through members,
+  // or through a variable, a parameter default or a destructuring initialized with one. A name bound to anything
+  // else (`const globalForDb = globalThis`) has none, and is left to kindOf.
+  const readSource = (x: ts.Expression, depth: number): ts.Expression | undefined => {
+    const b = unwrap(x);
+    if (depth > 8) return undefined;
+    if (ts.isObjectLiteralExpression(b) || ts.isArrayLiteralExpression(b) || ts.isCallExpression(b) || ts.isNewExpression(b)) return b;
+    if (ts.isPropertyAccessExpression(b) || ts.isElementAccessExpression(b)) return readSource(b.expression, depth + 1) === undefined ? undefined : b;
+    let d: ts.Node | undefined = ts.isIdentifier(b) ? bindings.symbol(b)?.valueDeclaration : undefined;
+    if (d === undefined || d.getSourceFile() !== sf) return undefined;
+    while (ts.isBindingElement(d) || ts.isObjectBindingPattern(d) || ts.isArrayBindingPattern(d)) d = d.parent;
+    const init = ts.isVariableDeclaration(d) || ts.isParameter(d) ? d.initializer : undefined;
+    return init === undefined ? undefined : readSource(init, depth + 1);
+  };
   // Whether a value may be or hold a holder, along the links valueRoots follows, memoized per node so a
   // deeply nested argument is walked once. `mode`: "strict" counts a prototype or a namespace; "builtins"
   // also a built-in or a constructor, for a call that writes onto what it is handed; "constructor" also a
@@ -1546,10 +1560,13 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     let answer = false;
     if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       // A name or a member is what kindOf reads it to be (a holder, a global built-in, a `const`
-      // initializer): `globalForDb.conn` is not globalThis, `Math` inside `[Math]` is Math.
+      // initializer): `globalForDb.conn` is not globalThis, `Math` inside `[Math]` is Math. MR !347 fix
+      // round 8 (347-S7-1): a name or a member read off a literal, a call or a `new` (readSource) may also
+      // be anything that holds: `({ c: "".constructor }).c`, `[String.prototype][0]`.
       const kind = kindOf(e);
       const fn = ts.isIdentifier(e) ? localFunction(e) ?? localClass(e) : undefined;
-      answer = holderKind(kind, mode) || (fn !== undefined && returnsHolder(fn, mode));
+      const source = readSource(ts.isIdentifier(e) ? e : e.expression, 0);
+      answer = holderKind(kind, mode) || (fn !== undefined && returnsHolder(fn, mode)) || (source !== undefined && source !== e && holdsHolder(source, mode));
     } else if (ts.isCallExpression(e) || ts.isNewExpression(e)) {
       // A call may hand back what it is handed, or the prototype or namespace it is called on; calling a
       // built-in (`Number(x)`, `new URL(u)`) hands back a fresh value, except `X.valueOf()`. A built-in at
@@ -1559,7 +1576,9 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
       const receiver = ts.isCallExpression(e) && ts.isPropertyAccessExpression(callee) ? kindOf(callee.expression) : undefined;
       const made = ts.isNewExpression(e) ? (ts.isClassExpression(callee) ? callee : ts.isIdentifier(callee) ? localClass(callee) : undefined) : undefined;
       const bound = ts.isCallExpression(e) && ts.isPropertyAccessExpression(callee) && callee.name.text === "bind" && holdsHolder(callee.expression, mode);
-      answer = (e.arguments ?? []).some((a, i) => holdsHolder(a, mode) && !builtinCallback(e, a, i)) || receiver === "prototype" || receiver === "namespace" || (mode === "builtins" && receiver === "builtin" && ts.isPropertyAccessExpression(callee) && callee.name.text === "valueOf") || (made !== undefined && returnsHolder(made, mode)) || bound;
+      // Fix round 8: a method of a value read off a literal may hand back what it holds (`[x].at(0)`).
+      const read = ts.isCallExpression(e) && ts.isPropertyAccessExpression(callee) ? readSource(callee.expression, 0) : undefined;
+      answer = (e.arguments ?? []).some((a, i) => holdsHolder(a, mode) && !builtinCallback(e, a, i)) || receiver === "prototype" || receiver === "namespace" || (mode === "builtins" && receiver === "builtin" && ts.isPropertyAccessExpression(callee) && callee.name.text === "valueOf") || (made !== undefined && returnsHolder(made, mode)) || bound || (read !== undefined && holdsHolder(read, mode));
     }
     else if (ts.isConditionalExpression(e)) answer = holdsHolder(e.whenTrue, mode) || holdsHolder(e.whenFalse, mode);
     else if (ts.isBinaryExpression(e)) {
