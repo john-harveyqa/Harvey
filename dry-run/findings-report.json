@@ -3,7 +3,7 @@
     "client": "Calibration target (internal dry run — GitLab #31)",
     "subtitle": "PARTIAL — mechanical scan + M1 detect-deeper only; no live DB/Docker in this pass",
     "date": "Undated calibration snapshot",
-    "commit": "Retained target tree 297937d5375e1a0e5cbec4b3a205637679c5080b",
+    "commit": "Retained target tree 14772bd2ed13747fedf754032bb039fa162ca700",
     "auditor": "Harvey dry-run harness (src/cli/dry-run.ts)",
     "confidential": false,
     "overallHealth": 0,
@@ -421,6 +421,40 @@
       "confidence": "Confirmed",
       "category": "Secret exposure",
       "taxonomy": "Committed credential",
+      "location": "[source] app/scripts/helper.ts:6",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 59 chars]. Kept at full severity (GitLab #1993): although a folder name reads as test or tooling code, app/scripts/helper.ts ships with the deployed application: the served file app/scripts/route.ts imports it (directly or through other modules), and next.config.js configures the framework.",
+      "impact": "An unambiguous committed credential; treat it as live until proven otherwise.",
+      "fix": "Rotate the credential if live, remove from source/history, and add to .gitignore.",
+      "value": 5,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "// although `scripts/` reads as dev tooling. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-13",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Critical",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential",
       "location": "[source] app/scripts/route.ts:6",
       "status": "Open",
       "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 63 chars]. Kept at full severity (GitLab #1871): although a folder or file name reads as test or tooling code, app/scripts/route.ts is a framework convention file that its route tree serves by its path.",
@@ -442,7 +476,7 @@
         "highlight": 6,
         "lines": [
           "// ships with the application and must read at full severity, not the non-shipping Low. FAKE value.",
-          "",
+          "import { AUDIT_DATABASE_URL } from \"./helper\"; // GitLab #1993: bundles app/scripts/helper.ts (P-SECRET-ROUTE-CONFIG-APP-ROUTER-MODULE)",
           "[withheld: this line carries a credential reported as its own finding]",
           "",
           "export async function GET() {"
@@ -450,7 +484,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-13",
+      "id": "SEC-GL-source-14",
       "title": "Identified a Private Key, which may compromise cryptographic security and sensitive data encryption. (private-key)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -483,7 +517,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-14",
+      "id": "SEC-GL-source-15",
       "title": "Supabase service_role JWT (decoded role claim) (supabase-service-role-jwt)",
       "severity": "Low",
       "confidence": "Confirmed",
@@ -507,7 +541,7 @@
       ]
     },
     {
-      "id": "SEC-GL-source-15",
+      "id": "SEC-GL-source-16",
       "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
       "severity": "Low",
       "confidence": "Confirmed",
@@ -531,7 +565,7 @@
       ]
     },
     {
-      "id": "SEC-GL-source-16",
+      "id": "SEC-GL-source-17",
       "title": "NEXT_PUBLIC_ env var whose name implies a secret/key/token/service credential (supabase-next-public-secret-leak)",
       "severity": "High",
       "confidence": "Review",
@@ -555,7 +589,7 @@
       ]
     },
     {
-      "id": "SEC-GL-source-17",
+      "id": "SEC-GL-source-18",
       "title": "Supabase service_role JWT (decoded role claim) (supabase-service-role-jwt)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -590,7 +624,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-18",
+      "id": "SEC-GL-source-19",
       "title": "Uncovered a JSON Web Token, which may lead to unauthorized access to web applications and sensitive user data. (jwt)",
       "severity": "High",
       "confidence": "Review",
@@ -625,7 +659,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-19",
+      "id": "SEC-GL-source-20",
       "title": "Supabase service_role JWT (decoded role claim) (supabase-service-role-jwt)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -660,7 +694,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-20",
+      "id": "SEC-GL-source-21",
       "title": "Identified an Anthropic API Key, which may compromise AI assistant integrations and expose sensitive data to unauthorized access. (anthropic-api-key)",
       "severity": "High",
       "confidence": "Review",
@@ -695,7 +729,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-21",
+      "id": "SEC-GL-source-22",
       "title": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations. (generic-api-key)",
       "severity": "High",
       "confidence": "Review",
@@ -730,7 +764,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-22",
+      "id": "SEC-GL-source-23",
       "title": "Supabase new-format secret key (sb_secret_...) (supabase-secret-key)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -765,7 +799,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-23",
+      "id": "SEC-GL-source-24",
       "title": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations. (generic-api-key)",
       "severity": "High",
       "confidence": "Review",
@@ -800,7 +834,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-24",
+      "id": "SEC-GL-source-25",
       "title": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations. (generic-api-key)",
       "severity": "High",
       "confidence": "Review",
@@ -835,7 +869,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-25",
+      "id": "SEC-GL-source-26",
       "title": "Non-database service URI with an inline password (smtp/ftp/http) (harvey-uri-credentials)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -870,7 +904,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-26",
+      "id": "SEC-GL-source-27",
       "title": "Google API key (AIza prefix) (harvey-gcp-api-key)",
       "severity": "High",
       "confidence": "Review",
@@ -905,7 +939,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-27",
+      "id": "SEC-GL-source-28",
       "title": "Discovered a Slack Webhook, which could lead to unauthorized message posting and data leakage in Slack channels. (slack-webhook-url)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -940,7 +974,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-28",
+      "id": "SEC-GL-source-29",
       "title": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations. (generic-api-key)",
       "severity": "High",
       "confidence": "Review",
@@ -975,7 +1009,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-29",
+      "id": "SEC-GL-source-30",
       "title": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations. (generic-api-key)",
       "severity": "High",
       "confidence": "Review",
@@ -1010,7 +1044,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-30",
+      "id": "SEC-GL-source-31",
       "title": "Uncovered a JSON Web Token, which may lead to unauthorized access to web applications and sensitive user data. (jwt)",
       "severity": "High",
       "confidence": "Review",
@@ -1045,7 +1079,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-31",
+      "id": "SEC-GL-source-32",
       "title": "Supabase service_role JWT (decoded role claim) (supabase-service-role-jwt)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -1080,7 +1114,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-32",
+      "id": "SEC-GL-source-33",
       "title": "Uncovered a JSON Web Token, which may lead to unauthorized access to web applications and sensitive user data. (jwt)",
       "severity": "High",
       "confidence": "Review",
@@ -1114,7 +1148,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-33",
+      "id": "SEC-GL-source-34",
       "title": "Supabase service_role JWT (decoded role claim) (supabase-service-role-jwt)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -1148,7 +1182,388 @@
       }
     },
     {
-      "id": "SEC-GL-source-34",
+      "id": "SEC-GL-source-35",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Critical",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential",
+      "location": "[source] route-tree-config/nuxt-site/server/api/test/token.ts:5",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 60 chars]. Kept at full severity (GitLab #1993): although a folder name reads as test or tooling code, route-tree-config/nuxt-site/server/api/test/token.ts is a Nuxt server handler: Nitro serves every file under route-tree-config/nuxt-site/server/api/, and route-tree-config/nuxt-site/nuxt.config.ts configures route-tree-config/nuxt-site as a Nuxt project.",
+      "impact": "An unambiguous committed credential; treat it as live until proven otherwise.",
+      "fix": "Rotate the credential if live, remove from source/history, and add to .gitignore.",
+      "value": 5,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 3,
+        "highlight": 5,
+        "lines": [
+          "// although `test/` reads as test code. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          "",
+          "export default function handler(): { configured: boolean } {"
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-36",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential — test, dev-tooling or marked-placeholder context",
+      "location": "[source] route-tree-config/nuxt-twin/server/api/test/token.ts:6",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 60 chars]. Reclassified from Critical (GitLab #1715): route-tree-config/nuxt-twin/server/api/test/token.ts is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that. The file sits in a folder named like a Nuxt or Express server/ tree (route-tree-config/nuxt-twin/server/), but whether a framework serves it could not be established: no nuxt.config file, no nuxt dependency, and no server framework runtime dependency (express, koa, fastify, hono, @hapi/hapi, restify, polka in dependencies or optionalDependencies) in package.json (GitLab #1993).",
+      "impact": "A credential-shaped value in test or dev-tooling code, or one its own line marks as a placeholder. Not graded as a live secret. A real credential committed here is still readable by anyone with repository access, and a marked default is deployed by whoever does not replace it, so confirm which this is.",
+      "fix": "If this is a real credential, rotate it and remove it; if it is the intended placeholder, keep an obviously-fake value and a rotate-me instruction next to it.",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "// not be established. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          "",
+          "export default function handler(): { configured: boolean } {"
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-37",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential — test, dev-tooling or marked-placeholder context",
+      "location": "[source] route-tree-config/packages/web/lib/pages/scripts/x.ts:6",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 57 chars]. Reclassified from Critical (GitLab #1715): route-tree-config/packages/web/lib/pages/scripts/x.ts is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that. The file sits in a folder named like a Next.js or Astro pages/ tree (route-tree-config/packages/web/lib/pages/), but whether a framework serves it could not be established: no next.config file and no next runtime dependency (dependencies or optionalDependencies) in route-tree-config/packages/web/lib (GitLab #1993).",
+      "impact": "A credential-shaped value in test or dev-tooling code, or one its own line marks as a placeholder. Not graded as a live secret. A real credential committed here is still readable by anyone with repository access, and a marked default is deployed by whoever does not replace it, so confirm which this is.",
+      "fix": "If this is a real credential, rotate it and remove it; if it is the intended placeholder, keep an obviously-fake value and a rotate-me instruction next to it.",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "// and the row says the framework could not be established. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-38",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Critical",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential",
+      "location": "[source] route-tree-config/pages-site/functions/test/hook.ts:5",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 58 chars]. Kept at full severity (GitLab #1993): although a folder name reads as test or tooling code, route-tree-config/pages-site/functions/test/hook.ts is a Cloudflare Pages Function: Pages routes every file under route-tree-config/pages-site/functions/ that exports an onRequest handler, as this one does, and route-tree-config/pages-site/wrangler.toml configures route-tree-config/pages-site as a Pages project.",
+      "impact": "An unambiguous committed credential; treat it as live until proven otherwise.",
+      "fix": "Rotate the credential if live, remove from source/history, and add to .gitignore.",
+      "value": 5,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 3,
+        "highlight": 5,
+        "lines": [
+          "// under functions/: this one is served at /test/hook although `test/` reads as test code. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          "",
+          "export async function onRequest(): Promise<Response> {"
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-39",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential — test, dev-tooling or marked-placeholder context",
+      "location": "[source] route-tree-config/plain-site/api/scripts/cron.ts:6",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 57 chars]. Reclassified from Critical (GitLab #1715): route-tree-config/plain-site/api/scripts/cron.ts is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that. The file sits in a folder named like a Vercel api/ tree (route-tree-config/plain-site/api/), but whether a framework serves it could not be established: no vercel.json or .vercel/project.json in route-tree-config/plain-site (GitLab #1993).",
+      "impact": "A credential-shaped value in test or dev-tooling code, or one its own line marks as a placeholder. Not graded as a live secret. A real credential committed here is still readable by anyone with repository access, and a marked default is deployed by whoever does not replace it, so confirm which this is.",
+      "fix": "If this is a real credential, rotate it and remove it; if it is the intended placeholder, keep an obviously-fake value and a rotate-me instruction next to it.",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "// established. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          "",
+          "export default {"
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-40",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential — test, dev-tooling or marked-placeholder context",
+      "location": "[source] route-tree-config/rails-app/app/scripts/helper.ts:7",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 59 chars]. Reclassified from Critical (GitLab #1715): route-tree-config/rails-app/app/scripts/helper.ts is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that. The file sits in a folder named like a Next.js App Router app/ tree (route-tree-config/rails-app/app/), but whether a framework serves it could not be established: no next.config file and no next runtime dependency (dependencies or optionalDependencies) in route-tree-config/rails-app (GitLab #1993).",
+      "impact": "A credential-shaped value in test or dev-tooling code, or one its own line marks as a placeholder. Not graded as a live secret. A real credential committed here is still readable by anyone with repository access, and a marked default is deployed by whoever does not replace it, so confirm which this is.",
+      "fix": "If this is a real credential, rotate it and remove it; if it is the intended placeholder, keep an obviously-fake value and a rotate-me instruction next to it.",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 5,
+        "highlight": 7,
+        "lines": [
+          "// non-shipping Low, and the row says the framework could not be established. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-41",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Critical",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential",
+      "location": "[source] route-tree-config/sites/marketing/src/pages/scripts/sign.ts:6",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 57 chars]. Kept at full severity (GitLab #1993): although a folder name reads as test or tooling code, route-tree-config/sites/marketing/src/pages/scripts/sign.ts is a page of the Astro router rooted at route-tree-config/sites/marketing/src/pages, which route-tree-config/sites/marketing/astro.config.mjs configures.",
+      "impact": "An unambiguous committed credential; treat it as live until proven otherwise.",
+      "fix": "Rotate the credential if live, remove from source/history, and add to .gitignore.",
+      "value": 5,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "// `scripts/` reads as dev tooling. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          "",
+          "export async function GET(): Promise<Response> {"
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-42",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Critical",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential",
+      "location": "[source] route-tree-config/svelte-site/src/routes/scripts/sign.ts:5",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 55 chars]. Kept at full severity (GitLab #1993): although a folder name reads as test or tooling code, route-tree-config/svelte-site/src/routes/scripts/sign.ts ships with the deployed application: the served file route-tree-config/svelte-site/src/routes/scripts/+server.ts imports it (directly or through other modules), and route-tree-config/svelte-site/svelte.config.js configures the framework.",
+      "impact": "An unambiguous committed credential; treat it as live until proven otherwise.",
+      "fix": "Rotate the credential if live, remove from source/history, and add to .gitignore.",
+      "value": 5,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 3,
+        "highlight": 5,
+        "lines": [
+          "// it with the /scripts endpoint although `scripts/` reads as dev tooling. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-43",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential — test, dev-tooling or marked-placeholder context",
+      "location": "[source] route-tree-config/svelte-twin/src/routes/scripts/sign.ts:6",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 55 chars]. Reclassified from Critical (GitLab #1715): route-tree-config/svelte-twin/src/routes/scripts/sign.ts is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that. The file sits in a folder named like a SvelteKit or Remix routes/ tree (route-tree-config/svelte-twin/src/routes/), but whether a framework serves it could not be established: no svelte.config file and no @sveltejs/kit dependency in route-tree-config/svelte-twin (GitLab #1993).",
+      "impact": "A credential-shaped value in test or dev-tooling code, or one its own line marks as a placeholder. Not graded as a live secret. A real credential committed here is still readable by anyone with repository access, and a marked default is deployed by whoever does not replace it, so confirm which this is.",
+      "fix": "If this is a real credential, rotate it and remove it; if it is the intended placeholder, keep an obviously-fake value and a rotate-me instruction next to it.",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "// not be established. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-44",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Critical",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential",
+      "location": "[source] route-tree-config/vercel-site/api/scripts/cron.ts:5",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 57 chars]. Kept at full severity (GitLab #1993): although a folder name reads as test or tooling code, route-tree-config/vercel-site/api/scripts/cron.ts is a Vercel function: Vercel deploys every source file under route-tree-config/vercel-site/api/ as a function, and route-tree-config/vercel-site/vercel.json configures route-tree-config/vercel-site as a Vercel project.",
+      "impact": "An unambiguous committed credential; treat it as live until proven otherwise.",
+      "fix": "Rotate the credential if live, remove from source/history, and add to .gitignore.",
+      "value": 5,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 3,
+        "highlight": 5,
+        "lines": [
+          "// file is served at /api/scripts/cron although `scripts/` reads as dev tooling. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          "",
+          "export default {"
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-45",
+      "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential — test, dev-tooling or marked-placeholder context",
+      "location": "[source] route-tree-config/worker-site/functions/test/hook.ts:6",
+      "status": "Open",
+      "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgresql:/…[redacted, 58 chars]. Reclassified from Critical (GitLab #1715): route-tree-config/worker-site/functions/test/hook.ts is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that. The file sits in a folder named like a Cloudflare Pages functions/ tree (route-tree-config/worker-site/functions/), but whether a framework serves it could not be established: no Cloudflare Pages configuration (a wrangler file with pages_build_output_dir, or a wrangler pages script) in route-tree-config/worker-site (GitLab #1993).",
+      "impact": "A credential-shaped value in test or dev-tooling code, or one its own line marks as a placeholder. Not graded as a live secret. A real credential committed here is still readable by anyone with repository access, and a marked default is deployed by whoever does not replace it, so confirm which this is.",
+      "fix": "If this is a real credential, rotate it and remove it; if it is the intended placeholder, keep an obviously-fake value and a rotate-me instruction next to it.",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "// the framework could not be established. FAKE value.",
+          "",
+          "[withheld: this line carries a credential reported as its own finding]",
+          "",
+          "export async function onRequest(): Promise<Response> {"
+        ]
+      }
+    },
+    {
+      "id": "SEC-GL-source-46",
       "title": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations. (generic-api-key)",
       "severity": "Low",
       "confidence": "Review",
@@ -1183,7 +1598,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-35",
+      "id": "SEC-GL-source-47",
       "title": "Uncovered a GitHub Personal Access Token, potentially leading to unauthorized repository access and sensitive content exposure. (github-pat)",
       "severity": "Low",
       "confidence": "Review",
@@ -1218,7 +1633,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-36",
+      "id": "SEC-GL-source-48",
       "title": "Identified a Private Key, which may compromise cryptographic security and sensitive data encryption. (private-key)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -1253,7 +1668,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-37",
+      "id": "SEC-GL-source-49",
       "title": "Uncovered a JSON Web Token, which may lead to unauthorized access to web applications and sensitive user data. (jwt)",
       "severity": "High",
       "confidence": "Review",
@@ -1288,7 +1703,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-38",
+      "id": "SEC-GL-source-50",
       "title": "Supabase service_role JWT (decoded role claim) (supabase-service-role-jwt)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -1323,7 +1738,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-39",
+      "id": "SEC-GL-source-51",
       "title": "Uncovered a JSON Web Token, which may lead to unauthorized access to web applications and sensitive user data. (jwt)",
       "severity": "High",
       "confidence": "Review",
@@ -1357,7 +1772,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-40",
+      "id": "SEC-GL-source-52",
       "title": "Supabase service_role JWT (decoded role claim) (supabase-service-role-jwt)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -1391,7 +1806,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-41",
+      "id": "SEC-GL-source-53",
       "title": "Self-hosted Supabase default JWT secret (unrotated docker default) (supabase-default-jwt-secret)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -1426,7 +1841,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-42",
+      "id": "SEC-GL-source-54",
       "title": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations. (generic-api-key)",
       "severity": "High",
       "confidence": "Review",
@@ -1460,7 +1875,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-43",
+      "id": "SEC-GL-source-55",
       "title": "Hardcoded HTTP Authorization Bearer token literal (harvey-http-authorization-bearer)",
       "severity": "Critical",
       "confidence": "Confirmed",
@@ -1495,7 +1910,7 @@
       }
     },
     {
-      "id": "SEC-GL-source-44",
+      "id": "SEC-GL-source-56",
       "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
       "severity": "Low",
       "confidence": "Confirmed",
@@ -74024,7 +74439,7 @@
         "sourceScope": "current",
         "reason": "Rule language selection is unresolved for: js, ts."
       },
-      "evidence": "Rule language selection is unresolved for: js, ts. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1053 candidate path(s) for 73 owned rule(s) with unresolved language selector(s): js, ts. Candidate paths: .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, app/actions-svc-insert.ts, app/actions.ts, app/admin/page-safe.tsx, app/admin/page.tsx, app/api/admin/audit/route.ts, app/api/admin/metrics-getuser/route.ts, app/api/admin/metrics-open/route.ts, app/api/admin/pricing/route.ts, app/api/admin/revenue-block-comment-guard/route.ts, app/api/admin/revenue-comment-guard/route.ts, app/api/admin/revenue-guarded/route.ts, app/api/admin/revenue/route.ts, app/api/admin/svc-multi-method-safe/route.ts, and 1028 more. Population SHA-256 c032cafe057a02b1233c2007a0c055a8e0a2105af81c753368809499ce7864e4; config SHA-256 748fb27492cb92530b495047b5d97efbe8ff557d062946ebd4180969659536e0. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
+      "evidence": "Rule language selection is unresolved for: js, ts. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1071 candidate path(s) for 73 owned rule(s) with unresolved language selector(s): js, ts. Candidate paths: .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, app/actions-svc-insert.ts, app/actions.ts, app/admin/page-safe.tsx, app/admin/page.tsx, app/api/admin/audit/route.ts, app/api/admin/metrics-getuser/route.ts, app/api/admin/metrics-open/route.ts, app/api/admin/pricing/route.ts, app/api/admin/revenue-block-comment-guard/route.ts, app/api/admin/revenue-comment-guard/route.ts, app/api/admin/revenue-guarded/route.ts, app/api/admin/revenue/route.ts, app/api/admin/svc-multi-method-safe/route.ts, and 1046 more. Population SHA-256 a73245bbddbedbb36ecb982c08cbb7bab321eefe086d1f01d4c0d46a2374359a; config SHA-256 748fb27492cb92530b495047b5d97efbe8ff557d062946ebd4180969659536e0. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
       "impact": "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
       "fix": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
       "okWhen": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
@@ -74102,7 +74517,7 @@
         "sourceScope": "current",
         "reason": "Rule language selection is unresolved for: c#, clojure, hcl, kt."
       },
-      "evidence": "Rule language selection is unresolved for: c#, clojure, hcl, kt. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1205 candidate path(s) for 489 owned rule(s) with unresolved language selector(s): c#, clojure, hcl, kt. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1180 more. Population SHA-256 01b9512d34b904539440512c9c5d278b2a1e08d5f864343e1a15f017e4da7ca7; config SHA-256 37047aaef7a087443f86654403f7b9586ce94b3c53ceb8e81d8fb7924d2ede86. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
+      "evidence": "Rule language selection is unresolved for: c#, clojure, hcl, kt. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1225 candidate path(s) for 489 owned rule(s) with unresolved language selector(s): c#, clojure, hcl, kt. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1200 more. Population SHA-256 33949b63dba5bd93c336f86b3faf65431b808ed65377e08576db15c027d5df4b; config SHA-256 37047aaef7a087443f86654403f7b9586ce94b3c53ceb8e81d8fb7924d2ede86. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
       "impact": "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
       "fix": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
       "okWhen": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
@@ -74128,7 +74543,7 @@
         "sourceScope": "current",
         "reason": "Rule language selection is unresolved for: hcl."
       },
-      "evidence": "Rule language selection is unresolved for: hcl. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1205 candidate path(s) for 130 owned rule(s) with unresolved language selector(s): hcl. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1180 more. Population SHA-256 01cdafeee4ad903faf69e6b6df8c1fce40ca125f6878f7b1126b53778040fb05; config SHA-256 295a5bb502754a5a3749970ab26a7d2116332aaded70e56434d27b67943c1a29. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
+      "evidence": "Rule language selection is unresolved for: hcl. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1225 candidate path(s) for 130 owned rule(s) with unresolved language selector(s): hcl. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1200 more. Population SHA-256 4f2e333cd4c72d71d2e107dc72e183c9ff84bb0f3862d9a10464fc58ead53ee6; config SHA-256 295a5bb502754a5a3749970ab26a7d2116332aaded70e56434d27b67943c1a29. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
       "impact": "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
       "fix": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
       "okWhen": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
@@ -75953,7 +76368,7 @@
       "taxonomy": "Coverage — single-file-component (.svelte/.vue/.astro) source not analysed",
       "location": "(repo-wide)",
       "status": "Open",
-      "evidence": "Source files in formats no Harvey static/AST pass reads were found in the target: Vue (1 file, e.g. src/m5-unused-css/components/Card.vue); Astro (1 file, e.g. src/m5-unused-css/components/Nav.astro); Svelte (1 file, e.g. src/m5-unused-css/components/Pill.svelte). — M5/M6/M7/M9 and the M1 AST detectors analysed 1054 of 1057 source files (100%). The shared source loader (src/detectors/load-sources.ts) and every detector module's own file-extension filter recognise only JavaScript/TypeScript source — none parse Svelte/Vue/Astro single-file components.",
+      "evidence": "Source files in formats no Harvey static/AST pass reads were found in the target: Vue (1 file, e.g. src/m5-unused-css/components/Card.vue); Astro (1 file, e.g. src/m5-unused-css/components/Nav.astro); Svelte (1 file, e.g. src/m5-unused-css/components/Pill.svelte). — M5/M6/M7/M9 and the M1 AST detectors analysed 1072 of 1075 source files (100%). The shared source loader (src/detectors/load-sources.ts) and every detector module's own file-extension filter recognise only JavaScript/TypeScript source — none parse Svelte/Vue/Astro single-file components.",
       "impact": "On a SvelteKit/Nuxt/Astro app whose logic lives mostly in these files, M5 (dead code), M6 (hand-rolled indicators), M7 (code-tier performance), M9 (App Router boundaries), and the TypeScript-side M1 tenant-scope/BOLA detectors report status having read almost none of the actual codebase. Recorded here so that absence reads as 'not assessed', not 'assessed and clean' — the same failure Harvey's coverage disclosures exist to prevent for other gaps (GitLab #494).",
       "fix": "Review these files by hand for the same classes Harvey's static passes check in .ts/.tsx (dead code, duplication, perf anti-patterns, auth/tenant scoping) until SFC parsing support lands (tracked separately, GitLab #533).",
       "value": 1,
@@ -126082,7 +126497,7 @@
       "taxonomy": "M5 — Unused CSS selector",
       "location": "src/m5-unused-css/styles/app.css:6",
       "status": "Open",
-      "evidence": "Rule `.dead-banner` defines `.dead-banner`; this name (nor the camelCase form `deadBanner`) appears as a whole identifier in the 1067 source file(s), 6 markup/SFC/template file(s) and the composes/@extend values of 9 stylesheet(s) searched, and none of the 3 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
+      "evidence": "Rule `.dead-banner` defines `.dead-banner`; this name (nor the camelCase form `deadBanner`) appears as a whole identifier in the 1085 source file(s), 6 markup/SFC/template file(s) and the composes/@extend values of 9 stylesheet(s) searched, and none of the 3 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
       "impact": "Dead stylesheet rules ship bytes and parse time to every page that loads the sheet and hide which styles are live. M7 — Lighthouse opportunity: Unused CSS measures the runtime byte cost per rendered page when a live run exists; this is the static source-level owner of the same class, correlated with that evidence rather than duplicating it.",
       "fix": "Delete the rule, or add the literal class/id reference the markup actually needs. If the name is produced at runtime from a fragment this scan did not record, add a literal reference or a documented safelist entry beside the rule so the next scan can see it.",
       "value": 2,
@@ -126111,7 +126526,7 @@
       "taxonomy": "M5 — Unused CSS selector",
       "location": "src/m5-unused-css/styles/app.css:10",
       "status": "Open",
-      "evidence": "Rule `#dead-anchor` defines `#dead-anchor`; this name (nor the camelCase form `deadAnchor`) appears as a whole identifier in the 1067 source file(s), 6 markup/SFC/template file(s) and the composes/@extend values of 9 stylesheet(s) searched, and none of the 3 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
+      "evidence": "Rule `#dead-anchor` defines `#dead-anchor`; this name (nor the camelCase form `deadAnchor`) appears as a whole identifier in the 1085 source file(s), 6 markup/SFC/template file(s) and the composes/@extend values of 9 stylesheet(s) searched, and none of the 3 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
       "impact": "Dead stylesheet rules ship bytes and parse time to every page that loads the sheet and hide which styles are live. M7 — Lighthouse opportunity: Unused CSS measures the runtime byte cost per rendered page when a live run exists; this is the static source-level owner of the same class, correlated with that evidence rather than duplicating it.",
       "fix": "Delete the rule, or add the literal class/id reference the markup actually needs. If the name is produced at runtime from a fragment this scan did not record, add a literal reference or a documented safelist entry beside the rule so the next scan can see it.",
       "value": 2,
@@ -126140,7 +126555,7 @@
       "taxonomy": "M5 — Unused CSS selector",
       "location": "src/m5-unused-css/styles/dead.module.css:3",
       "status": "Open",
-      "evidence": "Rule `.module-dead` defines `.module-dead`; this name (nor the camelCase form `moduleDead`) appears as a whole identifier in the 1067 source file(s), 6 markup/SFC/template file(s) and the composes/@extend values of 9 stylesheet(s) searched, and none of the 3 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces. This is a CSS Module, so a local class is referenced through the imported styles object; both its own name and its camelCase form were searched.",
+      "evidence": "Rule `.module-dead` defines `.module-dead`; this name (nor the camelCase form `moduleDead`) appears as a whole identifier in the 1085 source file(s), 6 markup/SFC/template file(s) and the composes/@extend values of 9 stylesheet(s) searched, and none of the 3 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces. This is a CSS Module, so a local class is referenced through the imported styles object; both its own name and its camelCase form were searched.",
       "impact": "Dead stylesheet rules ship bytes and parse time to every page that loads the sheet and hide which styles are live. M7 — Lighthouse opportunity: Unused CSS measures the runtime byte cost per rendered page when a live run exists; this is the static source-level owner of the same class, correlated with that evidence rather than duplicating it.",
       "fix": "Delete the rule, or add the literal class/id reference the markup actually needs. If the name is produced at runtime from a fragment this scan did not record, add a literal reference or a documented safelist entry beside the rule so the next scan can see it.",
       "value": 2,
@@ -126169,7 +126584,7 @@
       "taxonomy": "M5 — Unused CSS selector",
       "location": "src/m5-unused-css/styles/utility.css:11",
       "status": "Open",
-      "evidence": "Rule `.utility-dead` defines `.utility-dead`; this name (nor the camelCase form `utilityDead`) appears as a whole identifier in the 1067 source file(s), 6 markup/SFC/template file(s) and the composes/@extend values of 9 stylesheet(s) searched, and none of the 3 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
+      "evidence": "Rule `.utility-dead` defines `.utility-dead`; this name (nor the camelCase form `utilityDead`) appears as a whole identifier in the 1085 source file(s), 6 markup/SFC/template file(s) and the composes/@extend values of 9 stylesheet(s) searched, and none of the 3 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
       "impact": "Dead stylesheet rules ship bytes and parse time to every page that loads the sheet and hide which styles are live. M7 — Lighthouse opportunity: Unused CSS measures the runtime byte cost per rendered page when a live run exists; this is the static source-level owner of the same class, correlated with that evidence rather than duplicating it.",
       "fix": "Delete the rule, or add the literal class/id reference the markup actually needs. If the name is produced at runtime from a fragment this scan did not record, add a literal reference or a documented safelist entry beside the rule so the next scan can see it.",
       "value": 2,
@@ -126198,7 +126613,7 @@
       "taxonomy": "M5 — Unused CSS selector coverage bounded",
       "location": "(repo-wide)",
       "status": "Open",
-      "evidence": "Admitted 7 plain CSS stylesheet(s) (path-set digest f4ff5c4b4cb075534c59738fb25505419532491083fa1d056cc745665f3a9684) and searched 1067 source file(s), 6 markup/SFC/template file(s) and the composes/@extend values of 9 stylesheet(s) on a next target. Bounded, not assessed: 1 preprocessor stylesheet(s) (.scss/.sass/.less/.styl) not parsed [src/m5-unused-css/styles/theme.scss]; 1 vendor/build-path stylesheet(s) excluded [src/m5-unused-css/vendor/normalize.css]; 0 generated/minified stylesheet(s) excluded; 0 stylesheet(s) failed to parse; 1 escaped selector(s) that cannot be token-matched; 1 selector(s) suppressed because a recorded dynamic class fragment covers the name (1 of 3 recorded fragment(s) applied: btn-${…}); 1 single-file component(s) carry <style> blocks whose selectors were not parsed; 0 file(s) of a type no reference inventory reads carry a class attribute (class=/className=). A utility CSS framework is in use (1 config file(s) [src/m5-unused-css/tailwind.config.ts]; 1 stylesheet(s) with framework directives [src/m5-unused-css/styles/utility.css]): its build-generated utility classes are not source selectors and sit outside this population; authored @layer/@apply rules remain in scope. Known bounds on this model: a class whose name also occurs as an unrelated identifier is treated as referenced (a recall cost, never a false report); a class name computed entirely at runtime with no literal fragment cannot be modelled, so a selector matching only such a name would be reported and must be triaged; a class referenced only from a file type outside the markup extensions read (.html, .htm, .vue, .svelte, .astro, .mdx, .hbs, .handlebars, .mustache, .ejs, .pug, .jade, .njk, .liquid, .twig, .erb, .haml, .slim, .jinja, .jinja2, .j2, .tmpl, .gohtml, .tpl, .heex, .eex, .cshtml, .razor, .jsp, .marko, .php, .phtml, .xhtml, .ftl, .vm, .cfm, .mako) is not seen either, so its selector would also be reported and must be triaged — the unread class-bearing count above measures that population on this target; template-syntax fragments (`{`, `<?`, `<%`, `#{`, `$v`, `@v`, PHP `.`/Twig `~` concatenation) are recorded from markup and template files outside element text, so in a template without tag delimiters (Pug, HAML, Slim, plain MDX text) or inside a template code block incidental text that happens to open with a dead selector's name still hides it (a recall cost); printf (`%s`, `%d`, `%(name)s`) and interpolated-string (Python f\"\", C# $\"\") fragments in other source are recorded only from a single-line string literal in a class attribute or class-helper argument (class=, className=, cn(), clsx() …) or made only of the fragment and names the admitted stylesheets define, so a literal that is exactly such a fragment, like a log line \"user-%s\", still hides a dead selector (a recall cost), and a class assembled from such a literal outside those shapes is not recorded, so its selector would be reported and must be triaged. Provenance: MEASURED by src/detectors/m5-unused-css.ts over the shared stylesheet, markup and source inventories of this scan. Falsifier: compile preprocessor sources to tracked CSS, replace escaped or dynamically built class names with literal references, and add each counted unread class-bearing file type to MARKUP_EXTENSIONS (src/detectors/load-sources.ts), then rerun — the bounded counts above, the unread class-bearing count included, must fall to zero.",
+      "evidence": "Admitted 7 plain CSS stylesheet(s) (path-set digest f4ff5c4b4cb075534c59738fb25505419532491083fa1d056cc745665f3a9684) and searched 1085 source file(s), 6 markup/SFC/template file(s) and the composes/@extend values of 9 stylesheet(s) on a next target. Bounded, not assessed: 1 preprocessor stylesheet(s) (.scss/.sass/.less/.styl) not parsed [src/m5-unused-css/styles/theme.scss]; 1 vendor/build-path stylesheet(s) excluded [src/m5-unused-css/vendor/normalize.css]; 0 generated/minified stylesheet(s) excluded; 0 stylesheet(s) failed to parse; 1 escaped selector(s) that cannot be token-matched; 1 selector(s) suppressed because a recorded dynamic class fragment covers the name (1 of 3 recorded fragment(s) applied: btn-${…}); 1 single-file component(s) carry <style> blocks whose selectors were not parsed; 0 file(s) of a type no reference inventory reads carry a class attribute (class=/className=). A utility CSS framework is in use (1 config file(s) [src/m5-unused-css/tailwind.config.ts]; 1 stylesheet(s) with framework directives [src/m5-unused-css/styles/utility.css]): its build-generated utility classes are not source selectors and sit outside this population; authored @layer/@apply rules remain in scope. Known bounds on this model: a class whose name also occurs as an unrelated identifier is treated as referenced (a recall cost, never a false report); a class name computed entirely at runtime with no literal fragment cannot be modelled, so a selector matching only such a name would be reported and must be triaged; a class referenced only from a file type outside the markup extensions read (.html, .htm, .vue, .svelte, .astro, .mdx, .hbs, .handlebars, .mustache, .ejs, .pug, .jade, .njk, .liquid, .twig, .erb, .haml, .slim, .jinja, .jinja2, .j2, .tmpl, .gohtml, .tpl, .heex, .eex, .cshtml, .razor, .jsp, .marko, .php, .phtml, .xhtml, .ftl, .vm, .cfm, .mako) is not seen either, so its selector would also be reported and must be triaged — the unread class-bearing count above measures that population on this target; template-syntax fragments (`{`, `<?`, `<%`, `#{`, `$v`, `@v`, PHP `.`/Twig `~` concatenation) are recorded from markup and template files outside element text, so in a template without tag delimiters (Pug, HAML, Slim, plain MDX text) or inside a template code block incidental text that happens to open with a dead selector's name still hides it (a recall cost); printf (`%s`, `%d`, `%(name)s`) and interpolated-string (Python f\"\", C# $\"\") fragments in other source are recorded only from a single-line string literal in a class attribute or class-helper argument (class=, className=, cn(), clsx() …) or made only of the fragment and names the admitted stylesheets define, so a literal that is exactly such a fragment, like a log line \"user-%s\", still hides a dead selector (a recall cost), and a class assembled from such a literal outside those shapes is not recorded, so its selector would be reported and must be triaged. Provenance: MEASURED by src/detectors/m5-unused-css.ts over the shared stylesheet, markup and source inventories of this scan. Falsifier: compile preprocessor sources to tracked CSS, replace escaped or dynamically built class names with literal references, and add each counted unread class-bearing file type to MARKUP_EXTENSIONS (src/detectors/load-sources.ts), then rerun — the bounded counts above, the unread class-bearing count included, must fall to zero.",
       "impact": "Unused-CSS findings cover only the admitted plain CSS population; the counted populations above received no clean-coverage credit.",
       "fix": "Review the bounded populations by hand or move them into the admitted population (compiled CSS, literal class references) so the next scan reaches them.",
       "value": 1,
@@ -146069,8 +146484,8 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "b58cbab180e075cb014567931d18f5c5d1413df0b0b1a0085be8ea741dea416b",
-    "targetTree": "297937d5375e1a0e5cbec4b3a205637679c5080b",
+    "rawSha256": "1f1ca8979828d667d5fa2720d9e912a88cd835adbac942933de8f58f06fe0281",
+    "targetTree": "14772bd2ed13747fedf754032bb039fa162ca700",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"
   }
