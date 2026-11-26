@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -60,6 +60,40 @@ describe("prepareVitalsRun source boundary", () => {
       expect(digest(join(repo, ".git", "index"))).toBe(before);
     } finally {
       prepared.cleanup();
+    }
+  });
+
+  // GitLab #2218: a mode-000 file or directory made the copy throw and M3 fail with "Vitals scratch preflight failed".
+  // Each is left out and returned for M3-UNREAD-00, and a Git target's HEAD copy of it is not scored as current.
+  it.skipIf(process.getuid?.() === 0).each([true, false])("leaves out and names a mode-000 file and directory (Git checkout: %s)", (withGit) => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-vitals-unreadable-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-vitals-cache-"));
+    roots.push(repo, cache);
+    mkdirSync(join(repo, "src"));
+    mkdirSync(join(repo, "locked"));
+    writeFileSync(join(repo, "src", "kept.ts"), "export const kept = 1;\n");
+    writeFileSync(join(repo, "src", "secret.ts"), "export const secret = 1;\n");
+    writeFileSync(join(repo, "locked", "hidden.ts"), "export const hidden = 1;\n");
+    if (withGit) {
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
+      git("init", "-q");
+      git("add", ".");
+      git("commit", "-qm", "fixture");
+    }
+    chmodSync(join(repo, "src", "secret.ts"), 0);
+    chmodSync(join(repo, "locked"), 0);
+    try {
+      const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(prepared.unreadablePaths).toEqual(["locked/", "src/secret.ts"]);
+        expect(readFileSync(join(prepared.targetDir, "src", "kept.ts"), "utf8")).toContain("kept");
+        expect(existsSync(join(prepared.targetDir, "src", "secret.ts"))).toBe(false);
+        expect(existsSync(join(prepared.targetDir, "locked"))).toBe(false);
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      chmodSync(join(repo, "locked"), 0o755);
     }
   });
 });

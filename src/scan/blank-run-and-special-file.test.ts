@@ -519,6 +519,21 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     expect(gapLines(productSourceInventory(root))).toEqual([".npmrc: pnpm configuration is not statically readable: EACCES: permission denied, open '.npmrc'"]);
   });
 
+  // GitLab #2218: TypeScript listed a mode-000 source file, failed to read it and called the whole configuration
+  // incomplete, so quick-scan left M4 ungraded and the configured outDir unexcluded over one file M1-UNREAD-00 names.
+  it.skipIf(process.getuid?.() === 0)("treats a source file the audit may not read as absent to the compiler, not as an incomplete configuration", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{\"name\":\"u\"}\n");
+    writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "built" } }));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(root, "src", "secret.ts"), "export const s = 1;\n");
+    chmodSync(join(root, "src", "secret.ts"), 0);
+    const inventory = productSourceInventory(root);
+    expect(gapLines(inventory)).toEqual([]);
+    expect(inventory.excludedDirectories.map((entry) => entry.path)).toContain("built");
+  });
+
   it("keeps a symlink that stays inside the root and a link-free target reports nothing", () => {
     const root = scratch();
     writeFileSync(join(root, "real.json"), "{}\n");

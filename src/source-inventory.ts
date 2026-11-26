@@ -2,7 +2,7 @@
 // dependency stores and configured build output. Directory names such as `reports`, `dist`, and
 // `vendor` are not evidence by themselves: a product can legitimately author code below each.
 
-import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { createRequire } from "node:module";
 import type * as TS from "typescript";
@@ -151,8 +151,11 @@ interface TargetReads {
   /** Bytes of a file inside the boundary, for TypeScript's decoding. */
   insideBytes(path: string): Buffer;
   inside(path: string): boolean;
-  /** Inside the boundary by its spelling, outside it once its links are resolved. */
-  leaves(path: string): boolean;
+  /**
+   * Inside the boundary by its spelling, and either outside it once its links are resolved or not permitted to be read.
+   * The scan names each in M1-ALIAS-00 or M1-UNREAD-00, so the compiler treats it as absent (GitLab #2219, #2218).
+   */
+  withheld(path: string): boolean;
 }
 
 function targetReads(boundary: string): TargetReads {
@@ -168,21 +171,29 @@ function targetReads(boundary: string): TargetReads {
     return pathIsInside(root, absolute) || pathIsInside(realRoot, absolute);
   };
   // TypeScript asks whether a file exists many times per module it resolves, so each answer is kept for the build.
-  const leaving = new Map<string, boolean>();
+  const withholding = new Map<string, boolean>();
+  const unreadable = (path: string): boolean => {
+    try {
+      accessSync(path, fsConstants.R_OK);
+      return false;
+    } catch (error) {
+      return isPermissionError(error);
+    }
+  };
   return {
     insideBytes: (path) => readBytesInside(boundary, path),
     text: (path) => inside(path) ? readFileInside(boundary, path) : readRegularFileText(path),
     inside,
-    leaves: (path) => {
+    withheld: (path) => {
       if (!inside(path)) return false;
-      let answer = leaving.get(path);
+      let answer = withholding.get(path);
       if (answer === undefined) {
         let real: string | undefined;
         try {
           real = realpathSync.native(path);
-        } catch { /* absent or unreadable: nothing to follow */ }
-        answer = real !== undefined && !pathIsInside(realRoot, real);
-        leaving.set(path, answer);
+        } catch { /* absent, or beneath a directory it may not search: the access check below says which */ }
+        answer = (real !== undefined && !pathIsInside(realRoot, real)) || unreadable(path);
+        withholding.set(path, answer);
       }
       return answer;
     },
@@ -205,7 +216,9 @@ function compilerText(buffer: Buffer): string {
  * TypeScript's file reads for one configuration, held to the boundary (GitLab #2219): before, the compiler followed an
  * `extends` or a `references` entry through a link out of the target and applied that file's outDir. A file inside the
  * boundary is read through readBytesInside; one that leaves it is absent to the compiler (it is named by the
- * inventory's source-alias gap instead), and the compiler's realpath does not move a path out of the boundary.
+ * inventory's source-alias gap instead), and the compiler's realpath does not move a path out of the boundary. A
+ * source file the audit may not read is absent too (GitLab #2218): before, the compiler listed it, failed to read it
+ * and called the whole configuration incomplete, which left M4 ungraded over one file M1-UNREAD-00 already names.
  */
 function heldCompilerReads(reads: TargetReads): Pick<TS.System, "readFile" | "fileExists" | "readDirectory" | "realpath"> {
   const sys = typescript().sys;
@@ -218,8 +231,8 @@ function heldCompilerReads(reads: TargetReads): Pick<TS.System, "readFile" | "fi
         return undefined;
       }
     },
-    fileExists: (path) => sys.fileExists(path) && !reads.leaves(path),
-    readDirectory: (...args) => sys.readDirectory(...args).filter((path) => !reads.leaves(path)),
+    fileExists: (path) => sys.fileExists(path) && !reads.withheld(path),
+    readDirectory: (...args) => sys.readDirectory(...args).filter((path) => !reads.withheld(path)),
     realpath: (path) => {
       const real = sys.realpath ? sys.realpath(path) : path;
       return reads.inside(path) && !reads.inside(real) ? path : real;

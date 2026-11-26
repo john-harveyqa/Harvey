@@ -37,6 +37,7 @@ import type { Finding } from "./findings.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import type { SourceInput } from "./detectors/common.js";
 import { FRAMEWORK_LABELS, type TargetFramework, type WorkspaceFramework } from "./scan/framework-detect.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
@@ -465,6 +466,8 @@ export interface ScorecardInput {
   m5SourceAssessment?: SourceDimensionAssessment;
   /** JS/TS files the source loader left out as too deeply nested to walk (GitLab #2020, !324 324-R1-1). */
   unwalkableSources?: readonly { path: string; reason: string }[];
+  /** Paths the audit was not permitted to read, a directory with a trailing `/` (GitLab #2218). */
+  unreadablePaths?: readonly string[];
 }
 
 // GitLab !324 324-R1-1: the M5, M7 and M9 rows walk the loaded sources, which leave out a file too deeply
@@ -732,6 +735,14 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   if (input.unwalkableSources && input.unwalkableSources.length > 0) {
     const note = unwalkableScope(input.unwalkableSources);
     for (const dimension of dimensions) if (UNWALKABLE_ROW_MODULES.has(dimension.module)) dimension.scope += note;
+  }
+  // GitLab #2218: no module read a path the operating system refused, so every row that assessed something says so;
+  // before, a free scan graded the rest of the tree and the report never named the file it skipped.
+  if (input.unreadablePaths && input.unreadablePaths.length > 0) {
+    const paths = input.unreadablePaths;
+    const shown = paths.slice(0, 5).map(encodedTargetPath).join(", ") + (paths.length > 5 ? `, and ${paths.length - 5} more` : "");
+    const note = ` Not read by this row: ${paths.length} path(s) the audit was not permitted to read (${shown}); M1-UNREAD-00 names each, and an absence of findings in them is not assessed.`;
+    for (const dimension of dimensions) if (dimension.status !== "not-assessed") dimension.scope += note;
   }
 
   const graded = dimensions.filter((d) => d.status === "graded");

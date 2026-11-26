@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
+  constants as fsConstants,
   copyFileSync,
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -16,6 +19,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { Finding } from "./findings.js";
+import { isPermissionError } from "./fs-walk.js";
 import { vitalsScope, type VitalsReport } from "./hotspot-scan.js";
 
 type VitalsAvailabilityStatus = "examined" | "not-assessed" | "failed";
@@ -58,6 +62,8 @@ export interface VitalsHistoryBinding {
 
 export interface PreparedVitalsRun {
   targetDir: string;
+  /** Target-relative paths left out of the scratch copy because the audit may not read them (GitLab #2218). */
+  unreadablePaths: readonly string[];
   historyDbPath: string;
   cacheDbPath: string;
   binding: VitalsHistoryBinding;
@@ -165,7 +171,11 @@ function knowledgePopulations(repoRoot: string, report: VitalsReport): Pick<Vita
   }
 }
 
-function copyCurrentCheckout(sourceRoot: string, scratchRoot: string): void {
+// GitLab #2218: one file the audit may not read (mode 000), or one directory it may not list or search, ended M3
+// with "Vitals scratch preflight failed: EACCES". Such a path is left out of the copy and returned (a directory with a
+// trailing `/`), so the caller removes any committed copy of it and names it in M3-UNREAD-00.
+function copyCurrentCheckout(sourceRoot: string, scratchRoot: string): string[] {
+  const unreadable: string[] = [];
   cpSync(sourceRoot, scratchRoot, {
     recursive: true,
     force: true,
@@ -173,9 +183,21 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string): void {
       const rel = relative(sourceRoot, source);
       if (!rel) return true;
       const first = rel.split(sep)[0];
-      return first !== ".git" && first !== ".vitals" && first !== "node_modules";
+      if (first === ".git" || first === ".vitals" || first === "node_modules") return false;
+      const entry = lstatSync(source);
+      // A link is copied as a link, so nothing behind it is read here.
+      if (entry.isSymbolicLink()) return true;
+      try {
+        accessSync(source, entry.isDirectory() ? fsConstants.R_OK | fsConstants.X_OK : fsConstants.R_OK);
+        return true;
+      } catch (error) {
+        if (!isPermissionError(error)) throw error;
+        unreadable.push(`${rel.split(sep).join("/")}${entry.isDirectory() ? "/" : ""}`);
+        return false;
+      }
     },
   });
+  return unreadable;
 }
 
 /**
@@ -214,6 +236,7 @@ export function prepareVitalsRun(input: {
   // literally with git's resolved toplevel, so hand it the canonical path from the start.
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "harvey-vitals-")));
   const scratchRepo = join(scratch, "checkout");
+  let unreadable: string[] = [];
   try {
     if (gitRootText) {
       execFileSync("git", ["clone", "--quiet", "--no-hardlinks", sourceRoot, scratchRepo], {
@@ -221,7 +244,10 @@ export function prepareVitalsRun(input: {
         stdio: ["ignore", "pipe", "pipe"],
         env: noGitLocks,
       });
-      copyCurrentCheckout(sourceRoot, scratchRepo);
+      unreadable = copyCurrentCheckout(sourceRoot, scratchRepo);
+      // The clone holds HEAD's bytes for a path the checkout would not let the audit read. Those are not the current
+      // file, so they are removed rather than scored as if they were.
+      for (const path of unreadable) rmSync(join(scratchRepo, path), { recursive: true, force: true });
       // Overlaying additions/modifications onto a HEAD clone is insufficient: a tracked file
       // deleted in the live checkout otherwise survives from HEAD and is audited as current code.
       // diff-index avoids porcelain diff refreshing cached stat data in the client index.
@@ -232,7 +258,7 @@ export function prepareVitalsRun(input: {
       }
     } else {
       mkdirSync(scratchRepo, { recursive: true });
-      copyCurrentCheckout(sourceRoot, scratchRepo);
+      unreadable = copyCurrentCheckout(sourceRoot, scratchRepo);
     }
     const probe = join(scratch, ".write-probe");
     writeFileSync(probe, "ok");
@@ -243,6 +269,9 @@ export function prepareVitalsRun(input: {
   }
 
   const scratchTarget = targetRelative ? join(scratchRepo, targetRelative) : scratchRepo;
+  // Named relative to the target. One outside a target that is a subdirectory of its repository is not the target's.
+  const targetPrefix = targetRelative ? `${targetRelative.split(sep).join("/")}/` : "";
+  const unreadablePaths = unreadable.filter((path) => path.startsWith(targetPrefix)).map((path) => path.slice(targetPrefix.length)).sort();
   const scratchVitals = join(scratchRepo, ".vitals");
   const scratchDb = join(scratchVitals, "store.db");
   mkdirSync(scratchVitals, { recursive: true });
@@ -282,6 +311,7 @@ export function prepareVitalsRun(input: {
 
   return {
     targetDir: scratchTarget,
+    unreadablePaths,
     historyDbPath: scratchDb,
     cacheDbPath,
     binding,

@@ -44,7 +44,10 @@ export function copyFilteredSourceTree(
       real = realpathSync(src);
     } catch (error) {
       if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
-      throw error;
+      // GitLab #2218: a link whose target sits under a directory the audit may not search is named and skipped, as
+      // that target is; before, its EACCES ended the whole copy.
+      skipUnreadable(path, () => { throw error; });
+      return undefined;
     }
     if (!inside(root, real)) throw new SourceCopyError(`Cannot stage source alias ${path}: its target is outside the selected source tree`);
     return real;

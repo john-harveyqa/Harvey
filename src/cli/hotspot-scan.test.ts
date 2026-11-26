@@ -9,7 +9,7 @@
 
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -249,6 +249,63 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     expect(readFileSync(cachePath)).toEqual(successfulHistory);
     expect(readFileSync(outPath)).toEqual(successfulArtifact);
     expect(readFileSync(join(cache, "M3.pass.json"))).toEqual(successfulPass);
+  });
+
+  // GitLab #2218: the real chain, real Vitals. A mode-000 tracked file or directory made the scratch copy throw, and M3
+  // failed with "Vitals scratch preflight failed: EACCES". It skips where Vitals is not installed where the CLI looks
+  // first, and where this process can read a mode-000 file (root), since the fixture would then prove nothing.
+  const realVitals = existsSync(join(homedir(), ".claude", "plugins", "marketplaces", "vitals", "scripts", "vitals_cli.py"));
+  const readsModeZero = (() => {
+    const probe = mkdtempSync(join(tmpdir(), "harvey-mode-zero-"));
+    try {
+      writeFileSync(join(probe, "f"), "x");
+      chmodSync(join(probe, "f"), 0);
+      readFileSync(join(probe, "f"));
+      return true;
+    } catch {
+      return false;
+    } finally {
+      rmSync(probe, { recursive: true, force: true });
+    }
+  })();
+  it.skipIf(!realVitals || readsModeZero)("completes over a mode-000 tracked file and directory, with and without Git, and names each in M3-UNREAD-00", () => {
+    const branchy = (name: string) => `export function ${name}(a: number, b: number) {\n  if (a > 1) {\n    for (let i = 0; i < b; i++) {\n      if (i % 2) { a += i; } else { a -= 1; }\n    }\n    return a * 2;\n  }\n  return a;\n}\n`;
+    for (const withGit of [true, false]) {
+      const target = mkdtempSync(join(tmpdir(), "harvey-hotspot-unreadable-"));
+      const cache = mkdtempSync(join(tmpdir(), "harvey-hotspot-unreadable-cache-"));
+      dirs.push(target, cache);
+      mkdirSync(join(target, "src"));
+      mkdirSync(join(target, "locked"));
+      for (const name of ["one", "two", "three"]) writeFileSync(join(target, "src", `${name}.ts`), branchy(name));
+      writeFileSync(join(target, "src", "secret.ts"), branchy("secret"));
+      writeFileSync(join(target, "locked", "hidden.ts"), branchy("hidden"));
+      if (withGit) {
+        const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: target, stdio: "ignore" });
+        git("init", "-q");
+        git("add", ".");
+        git("commit", "-qm", "one");
+        for (const name of ["one", "two", "three", "secret"]) writeFileSync(join(target, "src", `${name}.ts`), `${branchy(name)}// edited\n`);
+        git("add", ".");
+        git("commit", "-qm", "two");
+      }
+      chmodSync(join(target, "src", "secret.ts"), 0);
+      chmodSync(join(target, "locked"), 0);
+      try {
+        const outPath = join(cache, "M3.json");
+        // execFileSync throws on a non-zero exit, which is what the reverted code does here.
+        execFileSync("node_modules/.bin/tsx", [CLI, target, "--out", outPath, "--history-cache", cache], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        const artifact = JSON.parse(readFileSync(outPath, "utf8")) as M3Artifact & { hotspots: Array<{ file_path: string }> };
+        const rows = artifact.findings.filter((finding) => finding.id === "M3-UNREAD-00");
+        expect(rows, `git=${withGit}`).toHaveLength(1);
+        expect(rows[0]!.evidence).toContain("locked/ (a directory the audit was not permitted to list or search");
+        expect(rows[0]!.evidence).toContain("src/secret.ts");
+        // Neither the unread file nor HEAD's copy of it is scored as if it were the current file.
+        expect(artifact.hotspots.map((row) => row.file_path).sort()).toEqual(["src/one.ts", "src/three.ts", "src/two.ts"]);
+      } finally {
+        chmodSync(join(target, "src", "secret.ts"), 0o644);
+        chmodSync(join(target, "locked"), 0o755);
+      }
+    }
   });
 
   it("fails cache writability preflight before invoking the Vitals report", () => {

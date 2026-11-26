@@ -123,6 +123,11 @@ interface MechanicalScanResult {
   detectors: DetectorExecutionRecord[];
   context: MechanicalContextMetrics;
   sourcePopulation: MechanicalSourcePopulation;
+  /**
+   * Target-relative paths this scan named in M1-UNREAD-00 (a directory with a trailing `/`), for a caller that reads
+   * the original target afterwards and must leave the same paths out (GitLab #2218).
+   */
+  unreadablePaths: readonly string[];
   semgrepDiagnostics: SemgrepDiagnosticEvidence;
   /** Compatibility success-only view; absent for a partial family outcome. */
   semgrepExecution?: SemgrepExecutionPlanReceipt;
@@ -413,6 +418,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
       detectors: detectorRecords,
       context: context.metrics(),
       sourcePopulation,
+      unreadablePaths: context.unreadablePaths,
       semgrepDiagnostics,
       ...(semgrepOutcome ? { semgrepOutcome } : {}),
       ...(semgrepOutcome?.status === "succeeded" ? { semgrepExecution: semgrepOutcome } : {}),
