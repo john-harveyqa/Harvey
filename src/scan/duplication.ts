@@ -8,7 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
@@ -39,6 +39,16 @@ export function literalIgnoreGlobs(paths: readonly string[]): string[] {
 function anchoredIgnore(targetDir: string, pattern: string): string {
   if (isAbsolute(pattern) || pattern.startsWith("**/")) return pattern;
   return `${literalGlob(targetDir)}/${pattern}`;
+}
+
+// A client's own .jscpd.json entry is a path as the client wrote it, not one of Harvey's escaped literals: main ran it
+// through path.join and turned every backslash into `/`, so `./legacy/**`, `src/../legacy/**` and `legacy\**` were
+// honoured (GitLab !348 348-R3-1). Same here. An entry that leaves the scan directory (`../x/**`) resolves where main's
+// did, outside it, so it excludes nothing that jscpd scans.
+function clientIgnore(targetDir: string, pattern: string): string {
+  if (isAbsolute(pattern) || pattern.startsWith("**/")) return pattern;
+  const resolved = posix.join(targetDir, pattern.split("\\").join("/"));
+  return resolved.startsWith(`${targetDir}/`) ? anchoredIgnore(targetDir, resolved.slice(targetDir.length + 1)) : resolved;
 }
 
 function readJscpdConfig(dir: string): Record<string, unknown> {
@@ -86,10 +96,12 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdReport {
       ...targetConfig,
       // jscpd first resolves non-** ignore entries relative to the CONFIG FILE, which lives in our
       // temporary report directory, so a target-relative entry is anchored at the scan directory
-      // (anchoredIgnore). Absolute and leading-** patterns already carry their own coordinate/any-depth
-      // semantics.
-      ignore: [...new Set([...targetIgnore, ...JSCPD_IGNORE_GLOBS, ...(opts.ignoreGlobs ?? [])])]
-        .map((glob) => anchoredIgnore(scanDir, glob)),
+      // (anchoredIgnore; a client entry is normalised first, clientIgnore). Absolute and leading-** patterns
+      // already carry their own coordinate/any-depth semantics.
+      ignore: [...new Set([
+        ...targetIgnore.map((glob) => clientIgnore(scanDir, glob)),
+        ...[...JSCPD_IGNORE_GLOBS, ...(opts.ignoreGlobs ?? [])].map((glob) => anchoredIgnore(scanDir, glob)),
+      ])],
     }));
     // --threshold 100 overrides any client .jscpd.json so the scan never exits
     // non-zero on us — we want the raw report, not jscpd's own pass/fail gate.

@@ -169,6 +169,28 @@ describe("literal paths as jscpd ignore entries", () => {
     }
   });
 
+  // GitLab !348 348-R3-1: a client's own .jscpd.json entry is a path, not an escaped literal. Main normalised it, so
+  // `./`, `..` and backslash spellings were honoured; anchoring the raw text let the excluded code into M4 unseen. An
+  // entry that leaves the scan directory resolves outside it, as on main, and excludes nothing scanned.
+  it.each([
+    ["./legacy/**", ["src/a.ts", "src/b.ts"]],
+    ["src/../legacy/**", ["src/a.ts", "src/b.ts"]],
+    ["legacy\\**", ["src/a.ts", "src/b.ts"]],
+    ["legacy/**", ["src/a.ts", "src/b.ts"]],
+    ["**/legacy/**", ["src/a.ts", "src/b.ts"]],
+    ["../legacy/**", ["legacy/c.ts", "legacy/d.ts", "src/a.ts", "src/b.ts"]],
+  ])("honours the client jscpd ignore %j as main did", (entry, expected) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-client-ignore-")));
+    dirs.push(root);
+    for (const [index, path] of ["src/a.ts", "src/b.ts", "legacy/c.ts", "legacy/d.ts"].entries()) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), block(`f${index}`));
+    }
+    writeFileSync(join(root, ".jscpd.json"), JSON.stringify({ ignore: [entry] }));
+    const report = runJscpd(root, { timeoutMs: 30_000, sourceFileCount: () => expected.length });
+    expect(analysedBy(root, report)).toEqual(expected);
+  });
+
   it("writes a route-shaped exclusion escaped, and Harvey's own matcher reads it as the literal path", () => {
     const exact = sourceExclusionGlob({ path: "app/[a]/page.js", reason: "r", match: "exact" });
     expect(exact).toBe("app/\\[a\\]/page.js");
