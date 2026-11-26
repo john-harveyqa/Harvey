@@ -690,4 +690,21 @@ describe("the Nuxt reason names the folder of the configuration it cites (GitLab
     const rootLayout = shippingDespitePath("server/api/test/x.ts", false, routeTreeFramework(source({ files: { "nuxt.config.ts": "", "server/api/test/x.ts": CRED } })));
     expect(rootLayout).toBe("Kept at full severity (GitLab #1993): although a folder name reads as test or tooling code, server/api/test/x.ts is a Nuxt server handler: Nitro serves every file under server/api/, and nuxt.config.ts configures the scan root as a Nuxt project.");
   });
+
+  // GitLab !339 339-R7-1: the folder comes from where the evidence was found, not from cutting the evidence
+  // text at its first space, which split a folder named with a space.
+  it("names a folder whose name holds a space whole", () => {
+    const spaced = shippingDespitePath("my app/server/api/test/x.ts", false, routeTreeFramework(source({ files: { "my app/nuxt.config.ts": "", "my app/server/api/test/x.ts": CRED } })));
+    expect(spaced).toContain("Nitro serves every file under my app/server/api/, and my app/nuxt.config.ts configures my app as a Nuxt project.");
+  });
+
+  it("names a nested folder whose name holds a space whole", () => {
+    const nested = shippingDespitePath("apps/my site/server/api/test/x.ts", false, routeTreeFramework(source({ files: { "apps/my site/nuxt.config.ts": "", "apps/my site/server/api/test/x.ts": CRED } })));
+    expect(nested).toContain("and apps/my site/nuxt.config.ts configures apps/my site as a Nuxt project.");
+  });
+
+  it("names a spaced folder whole when a nuxt dependency is the evidence", () => {
+    const dependency = shippingDespitePath("my app/server/api/test/x.ts", false, routeTreeFramework(source({ files: { "my app/package.json": JSON.stringify({ dependencies: { nuxt: "3.0.0" } }), "my app/server/api/test/x.ts": CRED } })));
+    expect(dependency).toContain("and my app/package.json (dependency nuxt) configures my app as a Nuxt project.");
+  });
 });

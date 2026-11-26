@@ -45,10 +45,11 @@ export const CONFIG_READ_MAX_BYTES = 256 * 1024;
 export type RouteTreeEvidenceSource = Pick<MechanicalScanContext, "readAdmittedText" | "admittedFileSize" | "importGraph" | "envSourceFiles">;
 
 type Framework = "vercel" | "pages" | "sveltekit" | "remix" | "nuxt" | "node-server" | "next" | "astro";
-type Found = { by: string } | { problem: string } | undefined;
+// `folder`: the folder whose configuration or package.json `by` names, ending in `/` or empty for the scan root.
+type Found = { by: string; folder: string } | { problem: string } | undefined;
 type Manifest = { deps: ReadonlySet<string>; runtime: ReadonlySet<string>; scripts: readonly string[]; scriptNames: ReadonlySet<string>; main?: string; bin: readonly string[]; start?: string; serve?: string };
 // `scope`: for an Express-style server, the package folder whose declared production entries are the roots.
-type Evidence = { established: true; framework: Framework; by: string; scope?: string } | { established: false; why: string };
+type Evidence = { established: true; framework: Framework; by: string; folder: string; scope?: string } | { established: false; why: string };
 
 const JS_CONFIG = ["js", "mjs", "cjs", "ts", "mts", "cts"] as const;
 const configNames = (stem: string): string[] => JS_CONFIG.map((ext) => `${stem}.${ext}`);
@@ -108,11 +109,6 @@ const LABEL: Record<RouteTreeSite["shape"], string> = {
 
 const where = (owner: string): string => (owner === "" ? "the scan root" : owner.slice(0, -1));
 const fileName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
-// The folder of the file an evidence string names first (`src/nuxt.config.ts`, `package.json (dependency nuxt)`), ending in `/` or empty.
-const folderOf = (by: string): string => {
-  const file = by.split(" ")[0] ?? "";
-  return file.slice(0, file.lastIndexOf("/") + 1);
-};
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function jsonObject(text: string): Record<string, unknown> | undefined {
@@ -324,7 +320,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
       const file = read(path);
       if (file === undefined) continue;
       const refused = "problem" in file ? file.problem : check(file.text, path);
-      if (refused === undefined) return { by: path };
+      if (refused === undefined) return { by: path, folder: owner };
       problem ??= refused;
     }
     return problem === undefined ? undefined : { problem };
@@ -337,13 +333,13 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
     const pkg = manifest(owner);
     if (pkg === undefined || "problem" in pkg) return pkg;
     const name = names.find((candidate) => (runtime ? pkg.runtime : pkg.deps).has(candidate));
-    return name === undefined ? undefined : { by: `${owner}package.json (${runtime ? "runtime dependency" : "dependency"} ${name})` };
+    return name === undefined ? undefined : { by: `${owner}package.json (${runtime ? "runtime dependency" : "dependency"} ${name})`, folder: owner };
   };
 
   // The first source that establishes the framework wins; a problem is reported only when none does.
   const decide = (framework: Framework, owner: string, found: readonly Found[], missing: string): Evidence => {
     if (isNonShippingPath(owner)) return { established: false, why: `the folder that would hold its configuration, ${where(owner)}, is itself test or tooling code` };
-    for (const entry of found) if (entry !== undefined && "by" in entry) return { established: true, framework, by: entry.by };
+    for (const entry of found) if (entry !== undefined && "by" in entry) return { established: true, framework, by: entry.by, folder: entry.folder };
     const problem = found.find((entry): entry is { problem: string } => entry !== undefined && "problem" in entry);
     return { established: false, why: problem?.problem ?? missing };
   };
@@ -380,7 +376,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
       case "pages-functions": {
         const pkg = manifest(owner);
         const script: Found = pkg !== undefined && "scripts" in pkg
-          ? (pkg.scripts.some((s) => /\bwrangler\s+pages\b/.test(s)) ? { by: `${owner}package.json (a wrangler pages script)` } : undefined)
+          ? (pkg.scripts.some((s) => /\bwrangler\s+pages\b/.test(s)) ? { by: `${owner}package.json (a wrangler pages script)`, folder: owner } : undefined)
           : pkg;
         return decide("pages", owner, [config(owner, WRANGLER_FILES, (text, path) => (PAGES_OUTPUT_DIR.test(text) ? undefined : `${path} declares no pages_build_output_dir, so it configures a Worker, not a Pages project`)), script],
           `no Cloudflare Pages configuration (a wrangler file with pages_build_output_dir, or a wrangler pages script) in ${where(owner)}`);
@@ -659,8 +655,8 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
   const budgetNote = `the scan's budget for this evidence (${budget.toLocaleString("en-US")} steps: files examined, imports followed and declarations read) was spent before this folder was decided`;
   const listed = (items: readonly string[]): string => (items.length <= NOTE_LIMIT ? items.join("; ") : `${items.slice(0, NOTE_LIMIT).join("; ")}; and ${items.length - NOTE_LIMIT} more`);
 
-  const servedReason = (site: RouteTreeSite, found: { framework: Framework; by: string; scope?: string }, path: string): string | undefined => {
-    const { framework, by, scope } = found;
+  const servedReason = (site: RouteTreeSite, found: { framework: Framework; by: string; folder: string; scope?: string }, path: string): string | undefined => {
+    const { framework, by, folder, scope } = found;
     if (framework === "node-server") {
       const pkgWalk = packageWalk(scope ?? site.owner);
       const entry = pkgWalk.entries.entries.find((candidate) => candidate.path === path);
@@ -674,7 +670,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
       switch (site.shape) {
         case "vercel-api": return `is a Vercel function: Vercel deploys every source file under ${site.tree} as a function, and ${by} configures ${where(site.owner)} as a Vercel project`;
         case "pages-functions": return `is a Cloudflare Pages Function: Pages routes every file under ${site.tree} that exports an onRequest handler, as this one does, and ${by} configures ${where(site.owner)} as a Pages project`;
-        case "server": return `is a Nuxt server handler: Nitro serves every file under ${site.tree}${path.slice(site.tree.length).split("/")[0]}/, and ${by} configures ${where(folderOf(by))} as a Nuxt project`;
+        case "server": return `is a Nuxt server handler: Nitro serves every file under ${site.tree}${path.slice(site.tree.length).split("/")[0]}/, and ${by} configures ${where(folder)} as a Nuxt project`;
         case "nested-pages": return `is a page of the ${framework === "astro" ? "Astro" : "Next.js"} router rooted at ${site.tree.slice(0, -1)}, which ${by} configures`;
         default: break;
       }
