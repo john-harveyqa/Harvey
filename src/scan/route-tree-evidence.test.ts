@@ -677,3 +677,17 @@ describe("a folder after an unrecognised option is not a script, and bun --filte
     expect(answer(app("node --enable-source-maps dist/index.js", { "src/index.ts": "" }, "src/index.ts"), FIXTURE)).toBe("FULL");
   });
 });
+
+// GitLab !339 final round (operator-approved wording): the Nuxt reason names the folder that holds the
+// configuration it cites, not the folder that holds server/ (the acceptance verifier's [nuxt-src] probe).
+describe("the Nuxt reason names the folder of the configuration it cites (GitLab !339)", () => {
+  it("says the scan root for a root nuxt.config.ts with the code under src/, and keeps the text where the two folders agree", () => {
+    const srcLayout = shippingDespitePath("src/server/api/test/x.ts", false, routeTreeFramework(source({ files: { "nuxt.config.ts": "", "src/server/api/test/x.ts": CRED } })));
+    expect(srcLayout).toContain("Nitro serves every file under src/server/api/, and nuxt.config.ts configures the scan root as a Nuxt project.");
+    expect(srcLayout).not.toContain("configures src as");
+    const srcConfig = shippingDespitePath("src/server/api/test/x.ts", false, routeTreeFramework(source({ files: { "src/nuxt.config.ts": "", "src/server/api/test/x.ts": CRED } })));
+    expect(srcConfig).toContain("and src/nuxt.config.ts configures src as a Nuxt project.");
+    const rootLayout = shippingDespitePath("server/api/test/x.ts", false, routeTreeFramework(source({ files: { "nuxt.config.ts": "", "server/api/test/x.ts": CRED } })));
+    expect(rootLayout).toBe("Kept at full severity (GitLab #1993): although a folder name reads as test or tooling code, server/api/test/x.ts is a Nuxt server handler: Nitro serves every file under server/api/, and nuxt.config.ts configures the scan root as a Nuxt project.");
+  });
+});

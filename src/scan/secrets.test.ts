@@ -736,7 +736,7 @@ describe("non-shipping downgrade refusals in the secrets producer (GitLab #1871)
         const twin = row("twin/app/scripts/helper.ts");
         expect(twin?.severity).toBe("Low");
         expect(twin?.taxonomy).toBe(NON_SHIPPING_CREDENTIAL_TAXONOMY);
-        expect(twin?.evidence).toContain("The file sits in a Next.js App Router app/ tree (twin/app/), but whether the framework serves it could not be established: no next.config file and no next runtime dependency (dependencies or optionalDependencies) in twin (GitLab #1993).");
+        expect(twin?.evidence).toContain("The file sits in a folder named like a Next.js App Router app/ tree (twin/app/), but whether a framework serves it could not be established: no next.config file and no next runtime dependency (dependencies or optionalDependencies) in twin (GitLab #1993).");
         expect(twin?.evidence).not.toContain(root);
         // Without the evidence (a parse with no scan context), main's Low and no #1993 sentence.
         const bare = parseGitleaksFindings([hit(join(root, "app/scripts/helper.ts"))], "source", root)[0];

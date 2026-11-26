@@ -108,6 +108,11 @@ const LABEL: Record<RouteTreeSite["shape"], string> = {
 
 const where = (owner: string): string => (owner === "" ? "the scan root" : owner.slice(0, -1));
 const fileName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+// The folder of the file an evidence string names first (`src/nuxt.config.ts`, `package.json (dependency nuxt)`), ending in `/` or empty.
+const folderOf = (by: string): string => {
+  const file = by.split(" ")[0] ?? "";
+  return file.slice(0, file.lastIndexOf("/") + 1);
+};
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
 function jsonObject(text: string): Record<string, unknown> | undefined {
@@ -669,7 +674,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
       switch (site.shape) {
         case "vercel-api": return `is a Vercel function: Vercel deploys every source file under ${site.tree} as a function, and ${by} configures ${where(site.owner)} as a Vercel project`;
         case "pages-functions": return `is a Cloudflare Pages Function: Pages routes every file under ${site.tree} that exports an onRequest handler, as this one does, and ${by} configures ${where(site.owner)} as a Pages project`;
-        case "server": return `is a Nuxt server handler: Nitro serves every file under ${site.tree}${path.slice(site.tree.length).split("/")[0]}/, and ${by} configures ${where(site.owner)} as a Nuxt project`;
+        case "server": return `is a Nuxt server handler: Nitro serves every file under ${site.tree}${path.slice(site.tree.length).split("/")[0]}/, and ${by} configures ${where(folderOf(by))} as a Nuxt project`;
         case "nested-pages": return `is a page of the ${framework === "astro" ? "Astro" : "Next.js"} router rooted at ${site.tree.slice(0, -1)}, which ${by} configures`;
         default: break;
       }
@@ -714,7 +719,7 @@ export function routeTreeFramework(source: RouteTreeEvidenceSource, observe?: Ro
         answer = { served: true, reason: served };
         break;
       }
-      innermost = `The file sits in a ${LABEL[site.shape]} tree (${site.tree}), but whether the framework serves it could not be established: ${found.established ? notServedWhy(site, found, path) : found.why}`;
+      innermost = `The file sits in a folder named like a ${LABEL[site.shape]} tree (${site.tree}), but whether a framework serves it could not be established: ${found.established ? notServedWhy(site, found, path) : found.why}`;
     }
     answer ??= innermost === undefined ? undefined : { served: false, reason: innermost };
     answers.set(path, answer);

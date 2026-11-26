@@ -95,7 +95,7 @@ describe("route-tree framework evidence reaches the delivered report (GitLab #19
     await renderReport(document, { htmlPath });
     const html = readFileSync(htmlPath, "utf8");
     expect(html).toContain("is a Vercel function: Vercel deploys every source file under site/api/ as a function");
-    expect(html).toContain("whether the framework serves it could not be established: no vercel.json or .vercel/project.json in twin");
+    expect(html).toContain("whether a framework serves it could not be established: no vercel.json or .vercel/project.json in twin");
     expect(html).not.toContain(scope.scanDir);
     expect(html).not.toMatch(/sitePw|twinPw/);
   });
