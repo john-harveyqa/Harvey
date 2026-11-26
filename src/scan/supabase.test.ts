@@ -33,7 +33,7 @@ const { mockExtensions, mockDrift, mockRealtimeLocal, mockSession } = vi.hoisted
   // GitLab #2209: `failQuery` makes the first statement containing it fail; inside a transaction that leaves it
   // aborted, as PostgreSQL does, so every later statement fails with 25P02 until a savepoint rolls back.
   // `abortedRefusals` counts those.
-  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[], failQuery: undefined as string | undefined, inTransaction: false, aborted: false, abortedRefusals: 0, cronExists: false },
+  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[], failQuery: undefined as string | undefined, inTransaction: false, aborted: false, abortedRefusals: 0, cronExists: false, serverStartedInTransaction: undefined as string | undefined },
   // GitLab #1609: the local-mode realtime.messages answers, per test; undefined keeps the RLS-on default.
   mockRealtimeLocal: { value: undefined as undefined | { rlsEnabled: boolean; grants: unknown } },
   mockExtensions: { value: [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }] as unknown[] },
@@ -92,7 +92,7 @@ vi.mock("postgres", async (importOriginal) => {
         const last = startup.default_transaction_read_only ?? [...options.matchAll(/(?:-c\s*|--)default_transaction_read_only=(\w+)/g)].map((m) => m[1]).at(-1);
         const setting = last === "on" ? "on" : "off";
         // GitLab #1997: the server, database and role the Splinter child is told to confirm.
-        return [{ defaultReadOnly: setting, readOnly: setting, role: user, serverStarted: MOCK_SERVER_STARTED, database }];
+        return [{ defaultReadOnly: setting, readOnly: setting, role: user, serverStarted: (mockSession.inTransaction ? mockSession.serverStartedInTransaction : undefined) ?? MOCK_SERVER_STARTED, database }];
       }
       if (query.includes("has_table_privilege") && mockRealtimeLocal.value) return mockRealtimeLocal.value.grants as unknown[];
       if (query.includes("realtime")) return [{ rlsEnabled: mockRealtimeLocal.value?.rlsEnabled ?? true }];
@@ -177,6 +177,7 @@ afterEach(() => {
   mockSession.aborted = false;
   mockSession.abortedRefusals = 0;
   mockSession.cronExists = false;
+  mockSession.serverStartedInTransaction = undefined;
   mockExtensions.value = [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }];
   mockDrift.value = undefined;
   mockRealtimeLocal.value = undefined;
@@ -693,6 +694,18 @@ describe("runSupabaseScan", () => {
         expect(at, marker).toBeGreaterThan(begin);
       }
       expect(splinterRanAt).toBe(mockSession.queries.length);
+    });
+
+    // GitLab #2231: a transaction that opens on another server (a reconnect after idle_timeout onto the next host of
+    // a multi-host string) is refused before any catalog read, and the Splinter child never runs.
+    it("refuses a transaction whose connection reached another server than the one the read-back verified", async () => {
+      mockSession.serverStartedInTransaction = "1999-01-01T00:00:00.000000";
+      let splinterRan = false;
+      await expect(runSupabaseScan({ local: true, splinterImpl: () => { splinterRan = true; return { lints: [] }; } }))
+        .rejects.toThrow("its catalog reads opened on a different server, database or role than the read-only session it verified");
+      expect(splinterRan).toBe(false);
+      expect(mockSession.queries.some((q) => q.includes("storage.buckets"))).toBe(false);
+      expect(mockSession.queries.filter((q) => q.includes("current_setting('default_transaction_read_only')"))).toHaveLength(2);
     });
 
     // A drift read that fails is disclosed on its own scope row and the scan goes on (GitLab #1346); inside one

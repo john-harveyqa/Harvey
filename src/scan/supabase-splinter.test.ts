@@ -245,6 +245,15 @@ describe("runSplinter argv (#1297)", () => {
   // #1755 — a script error must surface as a non-zero exit, or a fully-failed lint pass reads as
   // "0 advisories, clean". MEASURED 2026-07-31 (psql 18.4 / Postgres 16.14): WITHOUT this flag the
   // same failure exits 0.
+  // GitLab #2231: without -w, psql prompts for a password the string does not carry, and with no terminal reads
+  // the answer from stdin. The listener run in supabase-local-read-only.pg.test.ts shows what it presents.
+  it("passes -w so psql never prompts for a password", () => {
+    vi.mocked(execFileSync).mockClear().mockReturnValue("");
+    runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    const [, argv] = vi.mocked(execFileSync).mock.calls[0] as [string, string[]];
+    expect(argv.slice(1, argv.indexOf("-f"))).toContain("-w");
+  });
+
   it("sets ON_ERROR_STOP=1 so a query error in splinter.sql cannot exit 0", () => {
     vi.mocked(execFileSync).mockReturnValue("");
     runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
@@ -361,7 +370,11 @@ describe("splinterConnection", () => {
     ["verify-ca", "verify-full"],
     [true, "verify-full"],
   ] as const)("asks for at least the TLS the driver used: ssl %s is sslmode %s", (ssl, sslmode) => {
-    expect(splinterConnection({ ...base, ssl })).toContain(` sslmode='${sslmode}' `);
+    const conninfo = splinterConnection({ ...base, ssl });
+    expect(conninfo).toContain(` sslmode='${sslmode}' `);
+    // GitLab #2231: where the driver verified against Node's public CA list, the child verifies against the
+    // system's, not ~/.postgresql/root.crt, which a server with a publicly issued certificate needs no copy of.
+    expect(conninfo.includes(" sslrootcert='system' ")).toBe(sslmode === "verify-full");
   });
 
   it("appends every other startup setting the driver sends to options, after the read-only option, and leaves application_name to psql", () => {
@@ -411,7 +424,14 @@ describe("splinterConnection", () => {
       ["hostaddr=10.0.0.9", "`hostaddr`"],
       ["service=harvey", "`service`"],
       ["passfile=%2Ftmp%2Fpgpass", "`passfile`"],
-      ["client_encoding=LATIN1", "`client_encoding`"],
+      // GitLab #2231: the secret-valued libpq keywords splitPgPassword refuses, and the deprecated requiressl, were
+      // read as "not a keyword" and forwarded as `-c` settings, value and all, into psql's argv.
+      ["sslpassword=dummy-pg-2231-sslpassword", "`sslpassword`"],
+      ["oauth_client_secret=dummy-pg-2231-oauth", "`oauth_client_secret`"],
+      ["scram_client_key=dummy-pg-2231-client-key", "`scram_client_key`"],
+      ["scram_server_key=dummy-pg-2231-server-key", "`scram_server_key`"],
+      ["requiressl=1", "`requiressl`"],
+      ["ssl_min_protocol_version=TLSv1.3", "`ssl_min_protocol_version`"],
       ["_pq_.x=1", "protocol option"],
       ["bad%20name=1", "not a PostgreSQL setting name"],
     ])("refuses, naming the key and never its value, a startup parameter the child would not send the same way: %s", (query, named) => {
@@ -425,6 +445,18 @@ describe("splinterConnection", () => {
       expect(message).toContain("Refusing to run the local Supabase scan");
       expect(message).toContain(named);
       expect(message).not.toContain(decodeURIComponent(value));
+    });
+
+    // GitLab #2231, operator ruling 2026-11-26: the two libpq keywords that are also server session settings pass
+    // through as settings, as they did before !340.
+    it.each([["client_encoding=LATIN1", "-c client_encoding=LATIN1"], ["tcp_user_timeout=10000", "-c tcp_user_timeout=10000"]])("forwards %s as a server setting", (query, setting) => {
+      expect(fromDriver(`postgresql://scanner@127.0.0.1:54322/postgres?${query}`)).toContain(`options='-c default_transaction_read_only=on ${setting}'`);
+    });
+
+    // GitLab #2231: the driver names the socket file with the port text as given, libpq with the number.
+    it.each([["05432"], ["000005432"], ["70000"]])("refuses a socket port the child would read as another socket file: PGPORT=%s", (port) => {
+      expect(() => fromDriver("postgresql:///postgres", { PGHOST: "/tmp/harvey-sock", PGPORT: port, PGUSER: "scanner" })).toThrow("is not written as a plain number from 1 to 65535");
+      expect(fromDriver("postgresql:///postgres", { PGHOST: "/tmp/harvey-sock", PGPORT: String(Number(port) % 65536), PGUSER: "scanner" })).toContain(`port='${Number(port) % 65536}'`);
     });
 
     it("refuses a host libpq would read as a socket when the driver connects over TCP", () => {

@@ -39,7 +39,7 @@ import { statSafe } from "../fs-walk.js";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { assertNoSecretInArgv, splitPgPassword } from "../secret-argv.js";
+import { assertNoSecretInArgv, isLibpqKeyword, splitPgPassword } from "../secret-argv.js";
 import type { AdvisorLint, AdvisorsResponse } from "./supabase-advisors.js";
 
 const SPLINTER_SQL_PATH = fileURLToPath(new URL("./rules/splinter.sql", import.meta.url));
@@ -260,9 +260,15 @@ select '${SESSION_CONFIRMED} ${nonce}';
 // - it connects to options.path when set (a Unix socket, `<dir>/.s.PGSQL.<port>`), and otherwise over TCP
 //   to each host in turn, where Node reads an empty host as `localhost` and libpq would read it as its
 //   socket directory;
-// - every other startup parameter is either a libpq connection keyword (which the server refuses as a
-//   setting, so the scan's own sign-in fails on it first), a startup-only key such as `replication`, or a
-//   server setting, which the child gets in `options` as `-c name=value`.
+// - every other startup parameter is a server setting, which the child gets in `options` as `-c name=value`, or
+//   is refused here before any connection. What is forwarded is a name with a setting's shape that libpq does not
+//   read as a connection keyword, plus client_encoding and tcp_user_timeout, the two libpq keywords that are
+//   also session settings (GitLab #2231). Refused: every other libpq 18 keyword (secret-valued ones such as
+//   sslpassword among them, so their value never reaches argv), `replication`, `_pq_.` protocol options and any
+//   name without a setting's shape. A name libpq adds later, and this list lacks, is still stopped before the
+//   child runs unless the server knows it as a setting: the driver's sign-in sends it as a startup setting and
+//   PostgreSQL refuses an unknown name without a dot (MEASURED 2026-11-26: `?sslpassword=` and
+//   `?harvey_unknown_name=` both ended the scan's own sign-in with "unrecognized configuration parameter").
 // Every value is single-quoted, so no character in it can start another keyword.
 export interface ResolvedPgTarget {
   host: readonly string[];
@@ -283,19 +289,14 @@ const optionsWord = (value: string): string => value.replace(/[\\\s]/g, (c) => `
 const SETTING_NAME = /^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*)*$/;
 const SOCKET_SUFFIX = /\/\.s\.PGSQL\.(\d+)$/;
 
-// libpq's own keyword list decides what is a connection keyword: splitPgPassword accepts exactly those.
-function isLibpqKeyword(name: string): boolean {
-  if (!/^[a-z_]+$/.test(name)) return false;
-  try {
-    splitPgPassword(`${name}=x`);
-    return true;
-  } catch {
-    return false;
-  }
-}
+// GitLab #2231 — the two libpq keywords that are also session settings on the server. The driver sends them as
+// startup settings and the server applies them, so the child gets them the same way (operator ruling 2026-11-26).
+const SERVER_SETTING_KEYWORDS = new Set(["client_encoding", "tcp_user_timeout"]);
+// A port as libpq writes it into a socket file name: decimal, no leading zero, 1 to 65535.
+const canonicalPort = (digits: string): boolean => /^[1-9][0-9]{0,4}$/.test(digits) && Number(digits) <= 65535;
 
-function refuse(why: string): never {
-  throw new Error(`Refusing to run the local Supabase scan: ${why}, so the Supabase Advisor (Splinter) session would not sign in where the scan's own session does (GitLab #2207). Remove it from the connection string and re-run.`);
+function refuse(why: string, remedy = "Remove it from the connection string and re-run."): never {
+  throw new Error(`Refusing to run the local Supabase scan: ${why}, so the Supabase Advisor (Splinter) session would not sign in where the scan's own session does (GitLab #2207). ${remedy}`);
 }
 
 export function splinterConnection(target: ResolvedPgTarget): string {
@@ -307,7 +308,7 @@ export function splinterConnection(target: ResolvedPgTarget): string {
     if (!value || name === "user" || name === "database" || name === "options" || name === "application_name") continue;
     if (name === "replication") refuse("the connection string asks for a replication connection (`replication`)");
     if (name.startsWith("_pq_.")) refuse(`the connection string carries a protocol option (${named(name)})`);
-    if (isLibpqKeyword(name)) refuse(`the connection string's ${named(name)} parameter is a PostgreSQL client connection setting that the scan's database driver sends to the server as a server setting`);
+    if (isLibpqKeyword(name) && !SERVER_SETTING_KEYWORDS.has(name)) refuse(`the connection string's ${named(name)} parameter is a PostgreSQL client connection setting that the scan's database driver sends to the server as a server setting`);
     if (!SETTING_NAME.test(name)) refuse(`the connection string carries ${named(name)}`);
     settings.push(`-c ${optionsWord(`${name}=${String(value)}`)}`);
   }
@@ -320,6 +321,9 @@ export function splinterConnection(target: ResolvedPgTarget): string {
     const socket = SOCKET_SUFFIX.exec(target.path);
     const directory = socket ? target.path.slice(0, socket.index) : "";
     if (!socket || !directory.startsWith("/") || directory.includes(",")) refuse("the scan's database driver connects to a Unix socket path that does not name one socket directory");
+    // GitLab #2231: the driver names the socket file with the port text as given (PGPORT=05432 gives .s.PGSQL.05432);
+    // libpq reads the number and names .s.PGSQL.5432.
+    if (!canonicalPort(socket[1]!)) refuse("the port of the Unix socket the scan's database driver connects to is not written as a plain number from 1 to 65535 (a leading zero, for one), and the PostgreSQL command-line client would open a different socket file for it", "Write the port without leading zeros, in the connection string or PGPORT, and re-run.");
     hosts = [directory];
     ports = [socket[1]!];
   } else {
@@ -334,6 +338,10 @@ export function splinterConnection(target: ResolvedPgTarget): string {
   // for anything else truthy. The child asks for at least that much: `prefer` where postgres.js used none,
   // libpq's own default and what the child used before it was handed a rebuilt string.
   const sslmode = target.ssl === false || target.ssl === "prefer" ? "prefer" : target.ssl === "require" || target.ssl === "allow" ? "require" : "verify-full";
+  // GitLab #2231: where postgres.js verified, it checked the chain against Node's built-in public CA list, not a
+  // file; libpq's verify-full reads ~/.postgresql/root.crt unless told otherwise, so `?ssl=true` against a server
+  // with a publicly issued certificate failed in the child alone. `sslrootcert=system` is libpq's (16 and later)
+  // own public trust store, and it keeps verify-full; an older libpq reads it as a missing file and refuses.
   // The server applies startup settings after `options`; appended to it in the same order they keep that
   // precedence. application_name is left to psql's own, as before.
   const options = [String(target.connection?.options ?? ""), ...settings].filter((word) => word !== "").join(" ");
@@ -344,6 +352,7 @@ export function splinterConnection(target: ResolvedPgTarget): string {
     ["user", user],
     ["sslmode", sslmode],
   ];
+  if (sslmode === "verify-full") pairs.push(["sslrootcert", "system"]);
   if (options !== "") pairs.push(["options", options]);
   if (typeof target.target_session_attrs === "string" && target.target_session_attrs !== "") pairs.push(["target_session_attrs", target.target_session_attrs]);
   // runSplinter moves the password to PGPASSWORD and refuses an argv that still carries it.
@@ -393,7 +402,9 @@ export function runSplinter(connectionString: string, session: SplinterSession):
   const nonce = randomUUID().replaceAll("-", "");
   const expected = ["-v", `harvey_server_started=${session.serverStarted}`, "-v", `harvey_database=${session.database}`, "-v", `harvey_role=${session.role}`];
   // GitLab #2208: -1 runs both files as one transaction, read-only from its BEGIN.
-  const argv = [conninfo, "-X", "-1", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
+  // GitLab #2231: -w, so a server that asks for a password the string does not carry gets none; without it psql
+  // prompts, and with no terminal reads the prompt's answer from stdin, which holds the session check.
+  const argv = [conninfo, "-X", "-w", "-1", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
   assertNoSecretInArgv("runSplinter", argv, extractedPasswords);
   try {
     const out = execFileSync("psql", argv, {

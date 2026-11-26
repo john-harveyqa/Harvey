@@ -849,6 +849,13 @@ async function scanLocal(
     // failure, so each of their statements runs in a savepoint, which leaves the transaction usable for the
     // next.
     const read = await sql.begin("read only", async (tx) => {
+      // GitLab #2231: the pool closes the verified connection after idle_timeout, which the REST probe above can
+      // outlast, and opens this transaction on a new one; with several hosts in the string that can be the next
+      // host. Every statement below runs on this transaction's one connection, so it is checked first.
+      const [reopened] = (await tx.unsafe(READ_ONLY_SESSION_SQL)) as unknown as { serverStarted?: unknown; database?: unknown; role?: unknown }[];
+      if (String(reopened?.serverStarted) !== session.serverStarted || String(reopened?.database) !== session.database || String(reopened?.role) !== session.role) {
+        throw new Error("Refusing to run the local Supabase scan: its catalog reads opened on a different server, database or role than the read-only session it verified. The database connection was re-opened after it went idle, and a connection string that lists several hosts can re-open on another one. Connect to a single host and re-run (GitLab #2231).");
+      }
       const recoverable = (query: string): Promise<unknown> => tx.savepoint((savepoint) => savepoint.unsafe(query));
       const tables = (await tx.unsafe(TABLES_SQL)) as unknown as TableInfo[];
       const extensions = (await tx.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];

@@ -13,7 +13,7 @@
 // and psql on PATH. Without the variable the block is skipped; the pg-controls lane runs it only when
 // it is set. Everything it could create is named per process and dropped afterwards.
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -794,6 +794,20 @@ describe.runIf(psqlPreflightWarning() === undefined)("the Splinter child signs i
     expect(await recordsHeard()).toEqual([]);
   });
 
+  // GitLab #2231: a server that let the driver in without a password can still ask the child for one. Without -w
+  // psql prompts, and with no terminal reads the answer from stdin, where the session check is: it signed in a
+  // second time presenting `set search_path = pg_catalog;` (MEASURED 2026-11-26 with -w removed). With -w the
+  // child makes one attempt and presents nothing.
+  it("a password request the string has no password for: the child presents nothing and reads no prompt from stdin", async () => {
+    await recordsHeard();
+    const result = runSplinter(`host='127.0.0.1' port='${port}' dbname='appdb' user='lee'`, { serverStarted: "1999-01-01T00:00:00.000000", database: "appdb", role: "lee" });
+    const children = (await recordsHeard()).filter((r) => r.params.application_name === "psql");
+    expect(children).toHaveLength(1);
+    expect(children[0]!.params.user).toBe("lee");
+    expect(children[0]!.password).toBeUndefined();
+    expect(result.failure).toBeDefined();
+  });
+
   // ~/.pgpass would otherwise supply a password the driver never used (340-S1-1).
   it("a password-less string: the child presents no password from ~/.pgpass", async () => {
     const home = mkdtempSync(join(tmpdir(), "harvey-340-home-"));
@@ -808,5 +822,120 @@ describe.runIf(psqlPreflightWarning() === undefined)("the Splinter child signs i
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+// GitLab #2231 — `?ssl=true` makes postgres.js verify the server's certificate chain and host name against Node's
+// built-in public CA list. The child had libpq's verify-full, which reads ~/.postgresql/root.crt, so against a server
+// with a publicly issued certificate it failed where the driver connected. A listener that speaks TLS with a
+// certificate for `localhost` from a throwaway CA stands in for that server; SSL_CERT_FILE puts the CA in the
+// system trust store OpenSSL reads, as a public CA is, and HOME holds no ~/.postgresql. It prints the role of each
+// startup packet it receives over TLS. Needs psql and openssl on PATH, no database.
+const TLS_LISTENER = `
+const net = require("node:net"), tls = require("node:tls"), fs = require("node:fs");
+const key = fs.readFileSync(process.argv[1]), cert = fs.readFileSync(process.argv[2]);
+const startup = (socket, onPacket) => {
+  let buf = Buffer.alloc(0);
+  socket.on("data", (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 8 && buf.length >= buf.readInt32BE(0)) {
+      const len = buf.readInt32BE(0), packet = buf.subarray(0, len);
+      buf = buf.subarray(len);
+      onPacket(packet.readInt32BE(4), packet.subarray(8));
+    }
+  });
+};
+const server = net.createServer((raw) => {
+  raw.on("error", () => {});
+  startup(raw, (code) => {
+    if (code === ${SENTINEL_CODE}) { process.stdout.write("SENTINEL\\n"); raw.destroy(); return; }
+    if (code === 80877104) { raw.write("N"); return; }
+    if (code !== 80877103) { raw.destroy(); return; }
+    raw.removeAllListeners("data");
+    raw.write("S");
+    const secure = new tls.TLSSocket(raw, { isServer: true, key, cert });
+    secure.on("error", () => {});
+    startup(secure, (_code, body) => {
+      const parts = body.toString("utf8").split("\\0");
+      const params = {};
+      for (let i = 0; i + 1 < parts.length && parts[i] !== ""; i += 2) params[parts[i]] = parts[i + 1];
+      process.stdout.write("TLS-STARTUP " + params.user + "\\n");
+      secure.destroy();
+    });
+  });
+});
+server.listen(0, "127.0.0.1", () => process.stdout.write("LISTENING " + server.address().port + "\\n"));
+`;
+
+describe.runIf(psqlPreflightWarning() === undefined)("the Splinter child verifies `?ssl=true` against the same kind of trust store the driver does (GitLab #2231)", () => {
+  let listener: ChildProcess | undefined;
+  let heard = "";
+  let port = 0;
+  let dir = "";
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), "harvey-2231-tls-"));
+    const openssl = (...args: string[]): void => { execFileSync("openssl", args, { cwd: dir, stdio: ["ignore", "pipe", "pipe"] }); };
+    openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2", "-subj", "/CN=harvey-2231-test-ca");
+    openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=localhost");
+    writeFileSync(join(dir, "ext.cnf"), "subjectAltName=DNS:localhost\n");
+    openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "server.pem", "-days", "2", "-extfile", "ext.cnf");
+    mkdirSync(join(dir, "home"));
+    const child = spawn(process.execPath, ["-e", TLS_LISTENER, join(dir, "server.key"), join(dir, "server.pem")], { stdio: ["ignore", "pipe", "inherit"] });
+    listener = child;
+    child.stdout!.on("data", (chunk) => { heard += String(chunk); });
+    port = await new Promise<number>((resolve, reject) => {
+      child.once("exit", (code) => reject(new Error(`the TLS listener exited with ${code}`)));
+      const poll = setInterval(() => {
+        const listening = /LISTENING (\d+)/.exec(heard);
+        if (listening) { clearInterval(poll); resolve(Number(listening[1])); }
+      }, 10);
+    });
+    heard = "";
+  });
+  afterAll(() => {
+    listener?.kill();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  // Sends the sentinel and waits for its line, so every line printed before it has arrived.
+  const startupsHeard = async (): Promise<string[]> => {
+    const packet = Buffer.alloc(8);
+    packet.writeInt32BE(8, 0);
+    packet.writeInt32BE(SENTINEL_CODE, 4);
+    const socket = connect(port, "127.0.0.1", () => socket.write(packet));
+    socket.on("error", () => {});
+    const deadline = Date.now() + 10_000;
+    while (!heard.includes("SENTINEL\n")) {
+      if (Date.now() > deadline) throw new Error("the TLS listener did not answer the sentinel within 10 s");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    socket.destroy();
+    const roles = heard.split("\n").filter((line) => line.startsWith("TLS-STARTUP ")).map((line) => line.slice("TLS-STARTUP ".length));
+    heard = "";
+    return roles;
+  };
+
+  const childStartups = async (host: string, trusted: boolean): Promise<string[]> => {
+    const { default: realPostgres } = await vi.importActual<{ default: typeof postgresType }>("postgres");
+    for (const name of Object.keys(process.env)) if (name.startsWith("PG")) vi.stubEnv(name, undefined);
+    const conninfo = splinterConnection(realPostgres(readOnlyLocalConnection(`postgresql://kai:dummy-pg-2231-tls@${host}:${port}/appdb?ssl=true`), { max: 1 }).options as unknown as Parameters<typeof splinterConnection>[0]);
+    vi.stubEnv("HOME", join(dir, "home"));
+    vi.stubEnv("SSL_CERT_FILE", trusted ? join(dir, "ca.pem") : join(dir, "server.key"));
+    await startupsHeard();
+    runSplinter(conninfo, { serverStarted: "1999-01-01T00:00:00.000000", database: "appdb", role: "kai" });
+    return startupsHeard();
+  };
+
+  it("a certificate the system trust store vouches for, for the host connected to: the child completes TLS and signs in, with no ~/.postgresql/root.crt", async () => {
+    expect(await childStartups("localhost", true)).toEqual(["kai"]);
+  });
+
+  it.each([
+    ["a CA the system trust store does not hold", "localhost", false],
+    ["a host name the certificate does not name", "127.0.0.1", true],
+  ] as const)("still verifies: %s gets no startup packet", async (_label, host, trusted) => {
+    expect(await childStartups(host, trusted)).toEqual([]);
   });
 });

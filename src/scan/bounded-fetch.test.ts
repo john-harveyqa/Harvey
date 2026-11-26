@@ -159,7 +159,7 @@ function importClosure(entries: readonly string[], read: (path: string) => strin
           : undefined;
       if (specifier && ts.isStringLiteralLike(specifier) && specifier.text.startsWith(".")) {
         const base = posix.join(posix.dirname(file), specifier.text);
-        for (const candidate of [base.replace(/\.js$/, ".ts"), base.replace(/\.js$/, ".tsx"), base.replace(/\.mjs$/, ".mts"), base]) {
+        for (const candidate of [base.replace(/\.js$/, ".ts"), base.replace(/\.js$/, ".tsx"), base.replace(/\.mjs$/, ".mts"), base.replace(/\.cjs$/, ".cts"), base]) {
           if (read(candidate) !== undefined) { pending.push(candidate); break; }
         }
       }
@@ -191,9 +191,12 @@ function connectedTierReadProblems(files: readonly string[], read: (path: string
   return problems;
 }
 
+/** A tracked file the ratchet reads: TypeScript or JavaScript in any module flavour, not a test, a declaration or a fixture. */
+const isRatchetSource = (f: string): boolean =>
+  /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(f) && !/\.test\.[cm]?[jt]sx?$/.test(f) && !/\.d\.[cm]?ts$/.test(f) && !f.includes("/__fixtures__/");
+
 function trackedSources(): string[] {
-  return execFileSync("git", ["ls-files", "--", "src"], { cwd: ROOT, encoding: "utf8" }).split("\n")
-    .filter((f) => /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(f) && !/\.test\.[cm]?[jt]sx?$/.test(f) && !f.endsWith(".d.ts") && !f.endsWith(".d.mts") && !f.includes("/__fixtures__/"));
+  return execFileSync("git", ["ls-files", "--", "src"], { cwd: ROOT, encoding: "utf8" }).split("\n").filter(isRatchetSource);
 }
 
 const readTracked = (path: string): string | undefined => {
@@ -275,6 +278,21 @@ describe("connected-tier probes read a response only through boundedFetch (GitLa
     ] as const)("counts a connection-opening import of a raw client module, or a network constructor, as a network read: %s", (source, read) => {
       const [files, getText] = tree({ "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "", "src/x.ts": source });
       expect(connectedTierReadProblems(files, getText, {}, {})).toHaveLength(read ? 1 : 0);
+    });
+
+    // GitLab #2231 item 7: the source set covers every TypeScript and JavaScript module flavour, so a read in a .js,
+    // .jsx, .cjs or .cts file is held like one in a .ts file; tests, declarations and fixtures are not sources.
+    it.each([
+      ["src/a.ts", true], ["src/a.tsx", true], ["src/a.mts", true], ["src/a.cts", true],
+      ["src/a.js", true], ["src/a.jsx", true], ["src/a.mjs", true], ["src/a.cjs", true],
+      ["src/a.test.ts", false], ["src/a.test.cjs", false], ["src/a.d.ts", false], ["src/a.d.cts", false], ["src/scan/__fixtures__/a.ts", false], ["src/a.json", false],
+    ] as const)("reads %s as a source: %s", (path, source) => {
+      expect(isRatchetSource(path)).toBe(source);
+    });
+
+    it("follows a .cjs specifier to its .cts source, as a .js one to its .ts", () => {
+      const [, read] = tree({ "src/scan/supabase.ts": "import { x } from './helper.cjs'; export const y = x;", "src/scan/helper.cts": "export const x = 1;", "src/cli/perf-scan.ts": "" });
+      expect(importClosure(CONNECTED_TIER_ENTRIES, read)).toContain("src/scan/helper.cts");
     });
 
     it("reports a stale classification", () => {
