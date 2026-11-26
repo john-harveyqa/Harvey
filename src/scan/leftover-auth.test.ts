@@ -1274,6 +1274,118 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
   });
 
+  // MR !347 fix round 1: the reviewers' rows against the round-1 rules. Each report row clears on the
+  // round-1 head b55095383 except 5-let, which pins the namespace route this round rewrote (the 347-S1-1
+  // rows R-1, R-2 and R-8 also report on main): the rules are now written as what is proven safe,
+  // everything else unknown.
+  it.each([
+    // 347-S1-1: a prototype handed to a call that may write, whatever else it is handed.
+    ["R-1 extend(String.prototype, getPrototypeOf(import))", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nextend(String.prototype, Object.getPrototypeOf(SERVICES.a));\n"],
+    ["R-2 extend(String.prototype, getPrototypeOf(local))", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nclass Ext { trim() { return resetDatabase(); } }\nextend(String.prototype, Object.getPrototypeOf(new Ext()));\n"],
+    ["R-7 extend(String.prototype, { trim: f, p: X.prototype })", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nextend(String.prototype, { trim: resetDatabase, p: Array.prototype });\n"],
+    ["R-8 extend(String.prototype, { trim: f, p: getPrototypeOf('') })", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nextend(String.prototype, { trim: resetDatabase, p: Object.getPrototypeOf(\"\") });\n"],
+    ["R-10 extend({ trim: f, p: getPrototypeOf('') })", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nextend({ trim: resetDatabase, p: Object.getPrototypeOf(\"\") });\n"],
+    ["H-1 a let holder of a prototype inside an argument", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nlet P;\nP = Object.getPrototypeOf(\"\");\nextend({ p: P });\n"],
+    ["P-recv a method called on a prototype", `req.query.a.trim();`, "String.prototype.__defineGetter__(\"trim\", resetDatabase);\n"],
+    ["N5c setPrototypeOf(this) in a plain function", `req.query.a.trim();`, "function p() { Object.setPrototypeOf(this, { trim: resetDatabase }); }\np.call(String.prototype);\n"],
+    // 347-R1-1, 347-S1-2: every operand a syntax converts.
+    ["S1 a String.raw tag", "String.raw`${SERVICES.a}`;", ""],
+    ["2-n15 a Math.max tag", "Math.max`${SERVICES.a}`;", ""],
+    ["S2 postfix ++ in an answer", `res.status(400).json({ e: SERVICES.a++ });`, ""],
+    ["S3 a computed key on a constant", `Math.max(CFG[SERVICES.a]);`, "const CFG = { a: 1 };\n"],
+    ["S3b a computed key on a literal", `Math.max("abc"[SERVICES.a]);`, ""],
+    ["S3c a computed key in an answer", `res.status(400).json({ e: CFG[SERVICES.a] });`, "const CFG = { a: 1 };\n"],
+    ["S3d a computed key, then a method", `CFG[SERVICES.a].toString();`, "const CFG = { a: \"x\" };\n"],
+    ["2-n1 a computed key into request data", `Math.max(req.query[SERVICES.a]);`, ""],
+    ["2-n2 a computed property name", `JSON.stringify({ [SERVICES.a]: 1 });`, ""],
+    ["2-n3 a computed property name in an answer", `res.status(400).json({ [SERVICES.a]: 1 });`, ""],
+    ["2-n6 typeof of a computed key", `Math.max(typeof req.query[SERVICES.a]);`, ""],
+    ["2-n7 === on a computed key", `Math.max(req.query[SERVICES.a] === 1);`, ""],
+    ["2-t1 a template of typeof on a computed key", "`${typeof req.query[SERVICES.a]}`.trim();", ""],
+    ["2-t2 a template of an object with a computed name", "`${{ [SERVICES.a]: 1 }}`.trim();", ""],
+    ["2-n16 a template key", "Math.max(req.query[`${SERVICES.a}`]);", ""],
+    // 347-R1-2, 347-S1-3: a module constant is pinned only while every use of it is a reviewed read.
+    ["3-n1 L['push'](f)", `L[0].call();`, "const L = [];\nL[\"push\"](resetDatabase);\n"],
+    ["3-n2 an aliased push.call", `L[0].call();`, "const L = [];\nconst p = [].push;\np.call(L, resetDatabase);\n"],
+    ["3-n3 a destructured push", `L[0].call();`, "const L = [];\nconst { push } = Array.prototype;\npush.call(L, resetDatabase);\n"],
+    ["3-n4 push.bind(L)(f)", `L[0].call();`, "const L = [];\nL.push.bind(L)(resetDatabase);\n"],
+    ["3-n5 Reflect.apply of an aliased push", `L[0].call();`, "const L = [];\nconst p = [].push;\nReflect.apply(p, L, [resetDatabase]);\n"],
+    ["3-n6 Array.prototype['push'].call", `L[0].call();`, "const L = [];\nArray.prototype[\"push\"].call(L, resetDatabase);\n"],
+    ["3-n7 globalThis.Reflect.set", `await CFG.get().restart();`, "const CFG = {};\nglobalThis.Reflect.set(CFG, \"get\", () => SERVICES.a);\n"],
+    ["3-n8 Reflect['set']", `await CFG.get().restart();`, "const CFG = {};\nReflect[\"set\"](CFG, \"get\", () => SERVICES.a);\n"],
+    ["3-n9 a destructured assign", `await CFG.get().restart();`, "const CFG = {};\nconst { assign } = Object;\nassign(CFG, { get: () => SERVICES.a });\n"],
+    ["3-n10 Function.prototype.call.call", `L[0].call();`, "const L = [];\nFunction.prototype.call.call([].push, L, resetDatabase);\n"],
+    ["3-n11 an aliased splice", `L[0].call();`, "const L = [];\nconst sp = L.splice;\nsp.apply(L, [0, 0, resetDatabase]);\n"],
+    ["3-n13 a method named by a constant key", `L[0].call();`, "const L = [];\nconst m = \"push\";\nL[m](resetDatabase);\n"],
+    ["3-n14 forEach(L.push, L)", `L[0].call();`, "const L = [];\n[resetDatabase].forEach(L.push, L);\n"],
+    ["G3c [].push.bind(L)", `L[0].call();`, "const L = [];\n[].push.bind(L)(resetDatabase);\n"],
+    ["G3d Object['assign']", `CFG.h();`, "const CFG = {};\nObject[\"assign\"](CFG, { h: resetDatabase });\n"],
+    ["6-n1 a thenable pushed through a computed push", `await req.json().then(() => L[0]);`, "const L = [];\nL[\"push\"]({ then: (r) => r(resetDatabase()) });\n"],
+    ["6-n2 a getter pushed through a bound push", `String(L[0].a);`, "const L = [];\nL.push.bind(L)({ get a() { return resetDatabase(); } });\n"],
+    ["CB a read method handed an imported callback", `CFG.list[0].h();`, "import { register } from \"@/lib/x\";\nconst CFG = { list: [{}] };\nCFG.list.forEach(register);\n"],
+    ["EX an exported constant", `L[0].call();`, "export const L = [];\n"],
+    // 347-R1-2, 347-S1-4: a write target is a prototype, a built-in or a namespace by any route the file shows.
+    ["G5a an aliased getPrototypeOf", `req.query.a.trim();`, "const gp = Object.getPrototypeOf;\nconst P = gp(\"\");\nP.trim = resetDatabase;\n"],
+    ["G5b a computed __proto__ key", `req.query.a.trim();`, "const k = \"__proto__\";\n\"\"[k].trim = resetDatabase;\n"],
+    ["G5c getPrototypeOf.call", `req.query.a.trim();`, "const P = Object.getPrototypeOf.call(null, \"\");\nP.trim = resetDatabase;\n"],
+    ["5-n2 a function returning a prototype", `req.query.a.trim();`, "function proto() { return String.prototype; }\nproto().trim = resetDatabase;\n"],
+    ["5-n3 a function's prototype bound to a name", `req.query.a.trim();`, "function proto() { return String.prototype; }\nconst P = proto();\nP.trim = resetDatabase;\n"],
+    ["5-n4 globalThis.Math bound to a name", `Math.random();`, "const M = globalThis.Math;\nM.random = resetDatabase;\n"],
+    ["5-n5 Math destructured from globalThis", `Math.random();`, "const { Math: M } = globalThis;\nM.random = resetDatabase;\n"],
+    ["5-n6 JSON through a namespace alias", `JSON.parse(req.body);`, "const g = globalThis;\nconst J = g.JSON;\nJ.parse = resetDatabase;\n"],
+    ["5-n7 String[k] bound to a name", `req.query.a.trim();`, "const k = \"prototype\";\nconst P = String[k];\nP.trim = resetDatabase;\n"],
+    ["5-n11 a function returning globalThis", `Math.random();`, "function g() { return globalThis; }\ng().Math = { random: resetDatabase };\n"],
+    ["5-n12 a namespace member handed to a helper", `Math.random();`, "function patch(m) { m.random = resetDatabase; }\npatch(globalThis.Math);\n"],
+    ["5-n13 a built key (0)['__pro' + 'to__']", `(1).toFixed();`, "const P = (0)[\"__pro\" + \"to__\"];\nP.toFixed = resetDatabase;\n"],
+    ["5-let Math written through a let alias of globalThis", `Math.random();`, "let g;\ng = globalThis;\ng.Math = { random: resetDatabase };\n"],
+    ["K-order an alias declared before its prototype source, handed to a call", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nfunction setup() { const Q = P; extend(Q); }\nconst P = Object.getPrototypeOf(\"\");\nsetup();\n"],
+    ["W-k1 Object.defineProperty onto a function's returned prototype", `req.query.a.trim();`, "function proto() { return String.prototype; }\nObject.defineProperty(proto(), \"trim\", { value: resetDatabase });\n"],
+  ])("reports %s before the guard (MR !347 fix round 1)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    // 347-R1-3: reading a prototype is not writing one.
+    ["N3 the error-clone idiom", `if (req.method !== "POST") return res.status(405).json({ error: "x" });`, "function clone(e) { return Object.create(Object.getPrototypeOf(e), Object.getOwnPropertyDescriptors(e)); }\n"],
+    ["N4 a prototype logged beside a value", `if (req.method !== "POST") return res.status(405).json({ error: "x" });`, "function dbg(e) { console.log(Object.getPrototypeOf(e), e); }\n"],
+    ["N5 the custom-error idiom", `if (req.method !== "POST") return res.status(405).json({ error: "x" });`, "class ApiError extends Error { constructor(m) { super(m); Object.setPrototypeOf(this, ApiError.prototype); } }\n"],
+    // The benign twins of the conversion rows.
+    ["K-key1 request-data keys off a pure base", `const k = String(req.query.k);\nMath.max(req.body.items[k]);\nreq.body.ids[0].toString();`, ""],
+    ["K-tag1 String.raw of request data", "String.raw`${req.query.a}`;", ""],
+    ["S12 typeof of an import in an answer", `res.status(400).json({ e: typeof SERVICES.a });`, ""],
+    ["N1 process.env in a logged template", "console.log(`[admin] ${process.env.NODE_ENV}`);", ""],
+    ["N2 process.env in an answered template", "if (req.method !== \"POST\") return res.status(405).json({ error: `no ${process.env.NODE_ENV}` });", ""],
+    // The benign twins of the constant rows: reviewed reads.
+    ["K-c1 a constant list's includes", `if (!ALLOWED.includes(req.method)) return res.status(405).end();`, "const ALLOWED = [\"GET\", \"POST\"];\n"],
+    ["K-c3 a constant object answered", `if (req.method !== "POST") return res.status(405).json(ERRORS.method);`, "const ERRORS = { method: { error: \"x\" } };\n"],
+    ["K-c4 a constant mapped by an inline function", `ROLES.map((r) => r.toUpperCase()).join(",");`, "const ROLES = [\"a\", \"b\"];\n"],
+    ["K-c5 a constant copied into a Set", `if (!new Set(METHODS).has(req.method)) return res.status(405).end();`, "const METHODS = [\"GET\"];\n"],
+    ["K-c6 a constant's keys", `Object.keys(CFG).join(",");`, "const CFG = { a: 1 };\n"],
+    ["K-c8 a constant with a const alias that only reads", `if (!CFG.list.includes(req.method)) return res.status(405).end();`, "const CFG = { list: [\"GET\"] };\nconst l = CFG.list;\nconsole.log(l.join(\",\"));\n"],
+    ["K-c10 a constant's boolean read bound by let", `let ok = ALLOWED.includes(req.method);\nif (!ok) return res.status(405).end();`, "const ALLOWED = [\"GET\"];\n"],
+    ["K-c11 a data value defined onto a constant", `String(CFG.n).trim();`, "const CFG = {};\nObject.defineProperty(CFG, \"n\", { value: 1 });\n"],
+    ["K-c9 an exported primitive constant handed to a call", `new URL(req.url, BASE).searchParams.get("a");`, "export const BASE = \"https://x\";\n"],
+    // The benign twins of the prototype rows.
+    ["K-p1 the prisma singleton through an alias of globalThis", `req.query.a.trim();`, "const g = globalThis;\ng.prisma = g.prisma || db;\n"],
+    ["K-p2 map(String)", `req.query.a.trim();`, "const xs = [1].map(String);\n"],
+    ["K-p3 a function written onto an unknown call's result", `req.query.a.trim();`, "import { load } from \"@/lib/x\";\nconst c = load();\nc.handler = () => 1;\n"],
+    ["K-p4 Object.assign(this, opts) in a class method", `req.query.a.trim();`, "class Store { set(opts) { Object.assign(this, opts); } }\n"],
+  ])("clears %s before the guard (MR !347 fix round 1)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !347 fix round 1: the precision the inverted rules cost, stated and pinned. Each reports on this
+  // head; the per-handler differential over 324 real handlers moved none of them.
+  it.each([
+    ["a `let` loop counter as a key (a reassigned binding is unknown)", `for (let i = 0; i < 2; i++) String(req.body.ids[i]);`, ""],
+    ["a member a middleware attached to the request", `req.log.info("admin hit");`, ""],
+    ["a response method outside the answering set", `await res.revalidate("/");`, ""],
+    ["the request's socket", `const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress);\nip.split(",");`, ""],
+    ["a module list handed to any other call", `L.includes(req.query.a);`, "import { seed } from \"@/lib/x\";\nconst L = [];\nseed(L);\n"],
+  ])("reports %s (MR !347 fix round 1, accepted cost)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not
   // timed: every Map lookup the whole scan makes (the parse, the binder, the purity memo), for a nesting
   // depth and for twice that depth; linear work doubles, the walk it replaced grew about eightfold.
