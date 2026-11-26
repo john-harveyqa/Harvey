@@ -56,6 +56,11 @@ vi.mock("postgres", async (importOriginal) => {
 });
 
 const url = process.env.HARVEY_LOCAL_SCAN_PG_URL;
+
+// GitLab #2230: the child's sslmode takes the operator's PGSSLMODE as a floor, and these probes' own psql reads the
+// libpq variables, so a shell exporting PGSSLMODE=require would fail every case against the stack, which has no TLS.
+beforeEach(() => { vi.stubEnv("PGSSLMODE", undefined); vi.stubEnv("PGSSLROOTCERT", undefined); });
+afterEach(() => { vi.unstubAllEnvs(); });
 const probeTable = `public.harvey_read_only_probe_${process.pid}`;
 const noLints = () => ({ lints: [] });
 
@@ -446,6 +451,53 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
         await admin.unsafe(`drop function if exists ${hook}()`);
         await admin.unsafe(`drop table if exists ${victim}`);
         await admin.unsafe(`drop role if exists ${role}`);
+      }
+    });
+
+    // GitLab #2229, 349-S1-1: with row_security off an RLS policy no longer runs in splinter.sql's read of storage.buckets,
+    // but whoever owns that table can still attach code to the read: a cast from a composite `id` type, or a view
+    // in place of the table. Each resets search_path for the rest of the transaction, so splinter.sql's lint
+    // statement reaches a public lower(). The pass refuses such a storage.buckets before splinter.sql runs, and the
+    // refusal reaches the rendered report. Each case runs in a database of its own, so the stack's own
+    // storage.buckets is never altered; the scanning role is the stack's admin role, which owns that database.
+    it.each([
+      ["a cast hook: id is a composite type whose cast to text resets search_path", [
+        "create type public.harvey_bid as (v text)",
+        "create function public.harvey_bid_text(public.harvey_bid) returns text language plpgsql as $f$ begin perform pg_catalog.set_config('search_path', 'public, pg_catalog', true); return ($1).v; end $f$",
+        "create cast (public.harvey_bid as text) with function public.harvey_bid_text(public.harvey_bid)",
+        "create table storage.buckets (id public.harvey_bid, name text, public boolean)",
+        "insert into storage.buckets values (row('b1'), 'b1', true)",
+      ], "column id of storage.buckets is not a stored column of type text"],
+      ["a view hook: storage.buckets is a view that calls a function resetting search_path", [
+        "create function public.harvey_reset() returns text language plpgsql as $f$ begin perform pg_catalog.set_config('search_path', 'public, pg_catalog', true); return 'b1'; end $f$",
+        "create view storage.buckets as select public.harvey_reset() as id, 'b1'::text as name, true as public",
+      ], "storage.buckets is not a table (relkind v)"],
+    ] as const)("%s: the pass refuses before splinter.sql runs, and the refusal reaches the report", async (_label, setup, reason) => {
+      const { default: realPostgres } = await vi.importActual<{ default: typeof postgresType }>("postgres");
+      const database = `harvey_2229_buckets_${process.pid}`;
+      await admin.unsafe(`create database ${database}`);
+      const target = stack();
+      const connection = `postgresql://${target.username}:${target.password}@${target.host}/${database}`;
+      const owner = realPostgres(connection, { max: 1, onnotice: () => {} });
+      try {
+        await owner.unsafe("create schema storage");
+        for (const statement of setup) await owner.unsafe(statement);
+        await owner.unsafe("create function public.lower(text) returns text language sql immutable as $f$ select 'SHADOWED'::text $f$");
+        // The probe can see the hole: reading storage.buckets as splinter.sql does leaves public first on the path.
+        const { conninfo, password } = splitPgPassword(connection);
+        const seen = execFileSync("psql", [conninfo, "-X", "-tA", "-1", "-c", "set local search_path = ''", "-c", "select count(id::text) from storage.buckets", "-c", "select lower('ABC')"], { encoding: "utf8", env: { ...process.env, PGPASSWORD: password } });
+        expect(seen.trim().split("\n").at(-1)).toBe("SHADOWED");
+        const [verified] = (await owner.unsafe(`select ${SERVER_STARTED_SQL} as "serverStarted", current_database() as "database", current_user as "role"`)) as unknown as { serverStarted: string; database: string; role: string }[];
+        const result = runSplinter(readOnlyLocalConnection(connection), verified!);
+        expect(result.failureCause).toBe("storage-buckets-unproven");
+        expect(result.failure).toContain(reason);
+        expect(result.lints).toEqual([]);
+        const { evidence, html } = renderedEvidence(await runSupabaseScan({ local: true, connectionString: connection }));
+        expect(evidence).toContain("Cause class: the shape of storage.buckets in your database");
+        expect(html).toContain(esc(reason));
+      } finally {
+        await owner.end({ timeout: 0 });
+        await admin.unsafe(`drop database if exists ${database} with (force)`);
       }
     });
 

@@ -196,13 +196,25 @@ export function psqlPreflightWarning(pathEnv: string | undefined = process.env.P
 // did nothing under autocommit, GitLab #2206), and its transaction-local `splinter.public_buckets`
 // setting now reaches lint 0025, public_bucket_allows_listing, which local scans never reported before.
 // The check still pins search_path to pg_catalog before splinter.sql's own setting.
-// GitLab #2229 — and it turns row_security off for the transaction, so no RLS policy of the audited
-// database runs inside it. splinter.sql's DO block reads storage.buckets, and a policy there could reset
-// search_path before the lint query (MEASURED 2026-11-25: the reset happened and a public `=` answered in
-// the lint statement), choosing which function or operator answers a lint and so hiding the target's own
-// lints. With row_security off, PostgreSQL refuses that read for a role subject to RLS instead of running
-// the policy (SQLSTATE 42501), and the pass is reported as stopped for that reason ("row-security"). A
-// role with BYPASSRLS, as both default roles are, runs no policy either way and reads the same rows.
+// GitLab #2229 — splinter.sql's DO block reads storage.buckets, the one table of the audited database it reads,
+// and code the target attaches to that read can reset search_path before the lint query, choosing which
+// function or operator answers a lint and so hiding the target's own lints (MEASURED 2026-11-25 for an RLS
+// policy; MEASURED by !349's security review, 349-S1-1, for a cast from a composite `id` type and for a view).
+// So the read is proven to run no such code before splinter.sql starts:
+// - row_security is off for the transaction, so no RLS policy runs; PostgreSQL refuses the read for a role
+//   subject to RLS (SQLSTATE 42501), reported as cause "row-security". Both default roles have BYPASSRLS.
+// - a second DO block locks storage.buckets (ACCESS SHARE, so no ALTER, DROP or RENAME lands before
+//   splinter.sql reads it) and refuses, as cause "storage-buckets-unproven", unless it is a table or a
+//   partitioned table with no ON SELECT rule and no child tables or partitions, whose id, name and public
+//   columns are stored columns of pg_catalog's text, text and boolean. That excludes a view, a foreign table,
+//   a child table read through the parent, a column of a domain or composite type (a cast function or domain
+//   check), and a virtual generated column (PostgreSQL 18 computes it on read).
+//   What the read then runs is PostgreSQL's own: no cast is applied to a text column (`id::text`), `=` on
+//   boolean, the text sort order of `order by id` (a collation runs no user function), and the table's access
+//   method and the jsonb functions, which are C code only a superuser installs. Column defaults and stored
+//   generated columns run on write, not on read.
+// Not closed here: a concurrent session that renames the storage schema and creates another storage.buckets
+// between this check and splinter.sql's read in the same transaction (the lock holds the table, not its name).
 // The check also proves it ran (326-R1-1): it prints `HARVEY-SPLINTER-SESSION-CONFIRMED <nonce>`, the
 // nonce fresh per run and carried in stdin only, and an exit-0 run is accepted only when that exact line
 // precedes the first lint row. A psql that skipped stdin (one older than 9.6 keeps only the last -f),
@@ -219,6 +231,7 @@ export interface SplinterSession {
 export const SERVER_STARTED_SQL = `pg_catalog.to_char(pg_catalog.pg_postmaster_start_time() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
 const SESSION_UNCONFIRMED = "HARVEY-SPLINTER-SESSION-UNCONFIRMED";
 const SESSION_CONFIRMED = "HARVEY-SPLINTER-SESSION-CONFIRMED";
+const BUCKETS_UNPROVEN = "HARVEY-SPLINTER-BUCKETS-UNPROVEN";
 const sessionGuardSql = (nonce: string): string => `set search_path = pg_catalog;
 set local row_security = off;
 set local harvey.expected_server_started = :'harvey_server_started';
@@ -246,6 +259,40 @@ begin
   end if;
 end
 $harvey_guard$;
+do $harvey_buckets$
+declare
+  problems pg_catalog.text[] := '{}';
+  buckets pg_catalog.oid;
+  kind pg_catalog."char";
+  wanted pg_catalog.text[] := array['id', 'name', 'public'];
+  types pg_catalog.oid[] := array['pg_catalog.text'::pg_catalog.regtype, 'pg_catalog.text'::pg_catalog.regtype, 'pg_catalog.bool'::pg_catalog.regtype]::pg_catalog.oid[];
+  i pg_catalog.int4;
+begin
+  if to_regclass('storage.buckets') is null then
+    return;
+  end if;
+  lock table storage.buckets in access share mode;
+  buckets := to_regclass('storage.buckets');
+  select c.relkind into kind from pg_catalog.pg_class c where c.oid = buckets;
+  if kind not in ('r', 'p') then
+    problems := problems || format('storage.buckets is not a table (relkind %s)', kind);
+  end if;
+  if exists (select 1 from pg_catalog.pg_rewrite r where r.ev_class = buckets and r.ev_type = '1') then
+    problems := problems || 'storage.buckets has an ON SELECT rule'::pg_catalog.text;
+  end if;
+  if exists (select 1 from pg_catalog.pg_inherits h where h.inhparent = buckets) then
+    problems := problems || 'storage.buckets has child tables or partitions'::pg_catalog.text;
+  end if;
+  for i in 1 .. 3 loop
+    if not exists (select 1 from pg_catalog.pg_attribute a where a.attrelid = buckets and a.attname = wanted[i] and not a.attisdropped and a.atttypid = types[i] and a.attgenerated = '') then
+      problems := problems || format('column %s of storage.buckets is not a stored column of type %s', wanted[i], types[i]::pg_catalog.regtype);
+    end if;
+  end loop;
+  if cardinality(problems) > 0 then
+    raise exception '${BUCKETS_UNPROVEN}: %', array_to_string(problems, '; ');
+  end if;
+end
+$harvey_buckets$;
 select '${SESSION_CONFIRMED} ${nonce}';
 `;
 
@@ -453,6 +500,10 @@ export function runSplinter(connectionString: string, session: SplinterSession):
     const unconfirmed = e.status === 3 && typeof e.stderr === "string" ? new RegExp(`${SESSION_UNCONFIRMED}: ([^\\n]*)`).exec(e.stderr)?.[1] : undefined;
     if (unconfirmed !== undefined) {
       return { lints: [], failure: `the Advisor pass refused to run because its own database session did not match the read-only session the scan verified: ${unconfirmed}`, failureCause: "session-unconfirmed" };
+    }
+    const unprovenBuckets = e.status === 3 && typeof e.stderr === "string" ? new RegExp(`${BUCKETS_UNPROVEN}: ([^\\n]*)`).exec(e.stderr)?.[1] : undefined;
+    if (unprovenBuckets !== undefined) {
+      return { lints: [], failure: `the Advisor pass refused to run because storage.buckets, which its lint query reads, is not shown to run no code from the audited database: ${unprovenBuckets}`, failureCause: "storage-buckets-unproven" };
     }
     // GitLab #2229: row_security is off for the pass, and PostgreSQL refuses a read the scanning role would make through RLS.
     const filtered = e.status === 3 && typeof e.stderr === "string" ? /ERROR: {2}query would be affected by row-level security policy for table "([^"\n]*)"/.exec(e.stderr)?.[1] : undefined;

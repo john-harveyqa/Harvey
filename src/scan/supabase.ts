@@ -769,12 +769,17 @@ const SESSION_UNPROVEN_EVIDENCE =
 const ROW_SECURITY_EVIDENCE =
   " Cause class: the role the scan signed in as, not a defect in your database (MEASURED on this pass: PostgreSQL refused the Advisor's read of the table named above because row-level security applies to that role there). The Advisor pass turns row-level security off, so that no policy function from your database runs inside it and changes which functions the lint query uses; PostgreSQL refuses such a read for a role without the BYPASSRLS attribute rather than filter it. The Advisor lint query never ran. " +
   "Falsifier: a re-run signed in as a role with BYPASSRLS (the scan's default role, supabase_read_only_user, has it) completes the Advisor pass, and this row is absent.";
+// GitLab #2229 (349-S1-1): the pass refuses a storage.buckets whose read could run your database's code inside it.
+const BUCKETS_UNPROVEN_EVIDENCE =
+  " Cause class: the shape of storage.buckets in your database (MEASURED on this pass, before any lint query was sent). The Advisor lint query reads storage.buckets, and a view, a child table, a column of a custom or domain type, or a computed column there can run a function from your database inside the Advisor pass and change which functions answer the lint query, which can hide lints. The pass runs only when storage.buckets is absent, or is a plain table with no child tables whose id, name and public columns have PostgreSQL's own text, text and boolean types. The Advisor lint query never ran. " +
+  "Falsifier: a re-run against a database whose storage.buckets has that shape completes the Advisor pass, and this row is absent.";
 
 function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failureCause"]): Finding[] {
   const operatorSide = cause === "operator-environment";
   const unconfirmed = cause === "session-unconfirmed";
   const unproven = cause === "session-unproven";
   const rowSecurity = cause === "row-security";
+  const bucketsUnproven = cause === "storage-buckets-unproven";
   return [
     {
       id: "SB-SPLINTER-FAIL-00",
@@ -795,7 +800,9 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
               ? SESSION_UNPROVEN_EVIDENCE
               : rowSecurity
                 ? ROW_SECURITY_EVIDENCE
-                : ""),
+                : bucketsUnproven
+                  ? BUCKETS_UNPROVEN_EVIDENCE
+                  : ""),
       impact: "Every rls_disabled_in_public, security_definer_view and other Advisor-sourced finding this pass would normally report is absent from this deliverable, and that absence is not evidence the underlying objects are clean.",
       fix: operatorSide
         ? "No action is needed from you. This is a gap in the audit operator's environment: the operator installs a PostgreSQL client (`psql`) and re-runs the connected scan, then confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
@@ -805,7 +812,9 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
             ? "No action is needed from you. This is a gap in the audit operator's environment: the operator runs the connected scan with a PostgreSQL command-line client of version 9.6 or later, unwrapped, and confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
             : rowSecurity
               ? "Re-run the connected scan signed in as a role with the BYPASSRLS attribute, such as the default `supabase_read_only_user`, and confirm the SB-SPLINTER-FAIL-00 row is gone."
-              : "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
+              : bucketsUnproven
+                ? "Restore storage.buckets to the plain table Supabase Storage creates (id text, name text, public boolean; no view, child table, custom column type or computed column), then re-run the connected scan and confirm the SB-SPLINTER-FAIL-00 row is gone."
+                : "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
       value: 1,
       ease: 3,
       safety: 5,

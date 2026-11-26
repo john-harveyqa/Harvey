@@ -168,7 +168,12 @@ function restProbeFetch(schemas: string): typeof fetch {
   return vi.fn(async () => new Response(JSON.stringify({ code: "PGRST106", hint: `Only the following schemas are exposed: ${schemas}` }), { status: 406 })) as unknown as typeof fetch;
 }
 
+// GitLab #2230: the Splinter child's sslmode takes the operator's PGSSLMODE as a floor; a shell exporting it must
+// not change what these cases expect.
+beforeEach(() => { vi.stubEnv("PGSSLMODE", undefined); vi.stubEnv("PGSSLROOTCERT", undefined); });
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   mockSession.dropsOptions = false;
   mockSession.refusedSignIn = undefined;
   mockSession.queries = [];
@@ -1239,6 +1244,21 @@ describe("runSupabaseScan", () => {
       expect(html).toContain(esc("Falsifier: a re-run signed in as a role with BYPASSRLS (the scan's default role, supabase_read_only_user, has it) completes the Advisor pass, and this row is absent."));
       expect(html).not.toContain(esc("Cause class: the audit operator's environment"));
       expect(row.fix).toContain("BYPASSRLS");
+      expect(row.fix).not.toMatch(/retry/);
+    });
+
+    // GitLab #2229 (349-S1-1): the refusal names the table's shape as the cause and how to restore it.
+    it("a Splinter pass refused for the shape of storage.buckets reaches the rendered report with its cause class and falsifier", async () => {
+      const failure = "the Advisor pass refused to run because storage.buckets, which its lint query reads, is not shown to run no code from the audited database: storage.buckets is not a table (relkind v)";
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [], failure, failureCause: "storage-buckets-unproven" }) });
+      const row = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")!;
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc(failure));
+      expect(html).toContain(esc("Cause class: the shape of storage.buckets in your database"));
+      expect(html).toContain(esc("Falsifier: a re-run against a database whose storage.buckets has that shape completes the Advisor pass, and this row is absent."));
+      expect(row.fix).toContain("Restore storage.buckets");
       expect(row.fix).not.toMatch(/retry/);
     });
 

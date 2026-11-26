@@ -296,6 +296,9 @@ describe("runSplinter argv (#1297)", () => {
     // GitLab #2229: no RLS policy of the audited database runs in the pass; its real-server effect is in
     // supabase-local-read-only.pg.test.ts.
     expect(opts.input).toMatch(/^set local row_security = off;$/m);
+    // 349-S1-1: storage.buckets is locked and its shape checked before splinter.sql reads it.
+    expect(opts.input).toContain("lock table storage.buckets in access share mode;");
+    expect(opts.input).toContain("raise exception 'HARVEY-SPLINTER-BUCKETS-UNPROVEN: %'");
   });
 
   // GitLab #2208: the check and splinter.sql share one transaction, so a statement that lifts the
@@ -565,6 +568,17 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
     expect(response.failureCause).toBe("session-unconfirmed");
     expect(response.failure).toBe("the Advisor pass refused to run because its own database session did not match the read-only session the scan verified: the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)");
+    expect(response.lints).toEqual([]);
+  });
+
+  // GitLab #2229 (349-S1-1): the check's refusal of a storage.buckets that could run the target's code is its own cause.
+  it("a storage.buckets refusal (exit 3 naming the buckets check) is a storage-buckets-unproven failure with its reason", () => {
+    vi.mocked(execFileSync).mockImplementationOnce(() => {
+      throw execError({ status: 3, stderr: "psql:<stdin>:52: ERROR:  HARVEY-SPLINTER-BUCKETS-UNPROVEN: storage.buckets is not a table (relkind v)\nCONTEXT:  PL/pgSQL function inline_code_block line 30 at RAISE\n" });
+    });
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    expect(response.failureCause).toBe("storage-buckets-unproven");
+    expect(response.failure).toBe("the Advisor pass refused to run because storage.buckets, which its lint query reads, is not shown to run no code from the audited database: storage.buckets is not a table (relkind v)");
     expect(response.lints).toEqual([]);
   });
 
