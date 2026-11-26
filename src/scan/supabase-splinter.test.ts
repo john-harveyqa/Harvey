@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import postgres from "postgres";
 import { SecretInArgvError, splitPgPassword } from "../secret-argv.js";
 import { readOnlyLocalConnection } from "./supabase.js";
@@ -345,7 +345,10 @@ describe("runSplinter argv (#1297)", () => {
 // GitLab #2207: the Splinter child signs in with a keyword string rebuilt from what the scan's own driver
 // resolved, not with the caller's string, which libpq can read differently.
 describe("splinterConnection", () => {
-  const base = { host: ["127.0.0.1"], port: [54322], database: "postgres", user: "scanner", ssl: false, connection: { application_name: "postgres.js", options: "-c default_transaction_read_only=on" } };
+  // The operator's own TLS variables would otherwise change what these cases expect (GitLab #2230).
+  beforeEach(() => { vi.stubEnv("PGSSLMODE", ""); vi.stubEnv("PGSSLROOTCERT", ""); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+  const base ={ host: ["127.0.0.1"], port: [54322], database: "postgres", user: "scanner", ssl: false, connection: { application_name: "postgres.js", options: "-c default_transaction_read_only=on" } };
 
   it("quotes every value, so a quote, backslash or space in one starts no other keyword, and libpq's parse gives the password back", () => {
     const conninfo = splinterConnection({ ...base, host: ["db host"], database: "a'b", user: "u\\v", pass: "p w'x host=evil" });
@@ -375,6 +378,39 @@ describe("splinterConnection", () => {
     // GitLab #2231: where the driver verified against Node's public CA list, the child verifies against the
     // system's, not ~/.postgresql/root.crt, which a server with a publicly issued certificate needs no copy of.
     expect(conninfo.includes(" sslrootcert='system' ")).toBe(sslmode === "verify-full");
+  });
+
+  // GitLab #2230: an operator's PGSSLMODE reached neither client after GitLab #2207 dropped PG* from the child. The child
+  // takes the stricter of it and the driver's TLS, never a weaker one; PGSSLROOTCERT names the CA where PGSSLMODE alone
+  // asks for certificate checks.
+  it.each([
+    [false, "require", "require", undefined],
+    [false, "verify-ca", "verify-ca", undefined],
+    [false, "verify-full", "verify-full", undefined],
+    [false, "verify-full", "verify-full", "/operator/ca.pem"],
+    ["require", "verify-ca", "verify-ca", "/operator/ca.pem"],
+    ["require", "prefer", "require", undefined],
+    ["require", "disable", "require", undefined],
+    [false, "allow", "prefer", undefined],
+    [true, "require", "verify-full", "system"],
+    [true, "verify-ca", "verify-full", "system"],
+    [false, "", "prefer", undefined],
+  ] as const)("with driver ssl %s and PGSSLMODE=%s the child asks for sslmode %s, sslrootcert %s", (ssl, pgsslmode, sslmode, rootcert) => {
+    const env = { PGSSLMODE: pgsslmode, PGSSLROOTCERT: rootcert === "/operator/ca.pem" ? rootcert : "" };
+    const conninfo = splinterConnection({ ...base, ssl }, env);
+    expect(conninfo).toContain(` sslmode='${sslmode}' `);
+    if (rootcert === undefined) expect(conninfo).not.toContain("sslrootcert");
+    else expect(conninfo).toContain(` sslrootcert='${rootcert}' `);
+  });
+
+  it("reads PGSSLMODE from the process environment by default, and refuses a value libpq would not accept without echoing it", () => {
+    vi.stubEnv("PGSSLMODE", "verify-full");
+    vi.stubEnv("PGSSLROOTCERT", "");
+    expect(splinterConnection({ ...base, ssl: false })).toContain(" sslmode='verify-full' ");
+    vi.stubEnv("PGSSLMODE", "dummy-2230-strict");
+    expect(() => splinterConnection({ ...base, ssl: false })).toThrow("the PGSSLMODE environment variable is not one of disable, allow, prefer, require, verify-ca or verify-full");
+    expect(() => splinterConnection({ ...base, ssl: false })).not.toThrow("dummy-2230-strict");
+    vi.unstubAllEnvs();
   });
 
   it("appends every other startup setting the driver sends to options, after the read-only option, and leaves application_name to psql", () => {

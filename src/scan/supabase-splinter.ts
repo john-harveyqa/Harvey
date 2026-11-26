@@ -292,6 +292,8 @@ const SOCKET_SUFFIX = /\/\.s\.PGSQL\.(\d+)$/;
 // GitLab #2231 — the two libpq keywords that are also session settings on the server. The driver sends them as
 // startup settings and the server applies them, so the child gets them the same way (operator ruling 2026-11-26).
 const SERVER_SETTING_KEYWORDS = new Set(["client_encoding", "tcp_user_timeout"]);
+// libpq's sslmode values, weakest first.
+const SSLMODES = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"];
 // A port as libpq writes it into a socket file name: decimal, no leading zero, 1 to 65535.
 const canonicalPort = (digits: string): boolean => /^[1-9][0-9]{0,4}$/.test(digits) && Number(digits) <= 65535;
 
@@ -299,7 +301,7 @@ function refuse(why: string, remedy = "Remove it from the connection string and 
   throw new Error(`Refusing to run the local Supabase scan: ${why}, so the Supabase Advisor (Splinter) session would not sign in where the scan's own session does (GitLab #2207). ${remedy}`);
 }
 
-export function splinterConnection(target: ResolvedPgTarget): string {
+export function splinterConnection(target: ResolvedPgTarget, env: NodeJS.ProcessEnv = process.env): string {
   const sent: Record<string, unknown> = { user: target.user, database: target.database, ...target.connection };
   const named = (key: string): string => (SETTING_NAME.test(key) ? `\`${key}\`` : "a parameter whose name is not a PostgreSQL setting name");
   const settings: string[] = [];
@@ -337,7 +339,14 @@ export function splinterConnection(target: ResolvedPgTarget): string {
   // `prefer`, skips certificate checks for require/allow/prefer, and verifies the certificate and host name
   // for anything else truthy. The child asks for at least that much: `prefer` where postgres.js used none,
   // libpq's own default and what the child used before it was handed a rebuilt string.
-  const sslmode = target.ssl === false || target.ssl === "prefer" ? "prefer" : target.ssl === "require" || target.ssl === "allow" ? "require" : "verify-full";
+  const driverSslmode = target.ssl === false || target.ssl === "prefer" ? "prefer" : target.ssl === "require" || target.ssl === "allow" ? "require" : "verify-full";
+  // GitLab #2230: the child drops every PG* variable (GitLab #2207), and postgres.js reads PGSSL, not PGSSLMODE, so an
+  // operator's PGSSLMODE reached neither client. It is read here, once, and the child asks for the stricter of it and
+  // what the driver used; a weaker PGSSLMODE weakens nothing. A value libpq would not accept is refused, as libpq
+  // itself refused it before. Where PGSSLMODE alone asks for certificate checks, PGSSLROOTCERT, if set, names the CA.
+  const operatorSslmode = env.PGSSLMODE ?? "";
+  if (operatorSslmode !== "" && !SSLMODES.includes(operatorSslmode)) refuse("the PGSSLMODE environment variable is not one of disable, allow, prefer, require, verify-ca or verify-full", "Correct or unset PGSSLMODE and re-run.");
+  const sslmode = SSLMODES.indexOf(operatorSslmode) > SSLMODES.indexOf(driverSslmode) ? operatorSslmode : driverSslmode;
   // GitLab #2231: where postgres.js verified, it checked the chain against Node's built-in public CA list, not a
   // file; libpq's verify-full reads ~/.postgresql/root.crt unless told otherwise, so `?ssl=true` against a server
   // with a publicly issued certificate failed in the child alone. `sslrootcert=system` is libpq's (16 and later)
@@ -352,7 +361,8 @@ export function splinterConnection(target: ResolvedPgTarget): string {
     ["user", user],
     ["sslmode", sslmode],
   ];
-  if (sslmode === "verify-full") pairs.push(["sslrootcert", "system"]);
+  if (driverSslmode === "verify-full") pairs.push(["sslrootcert", "system"]);
+  else if (sslmode.startsWith("verify-") && (env.PGSSLROOTCERT ?? "") !== "") pairs.push(["sslrootcert", env.PGSSLROOTCERT!]);
   if (options !== "") pairs.push(["options", options]);
   if (typeof target.target_session_attrs === "string" && target.target_session_attrs !== "") pairs.push(["target_session_attrs", target.target_session_attrs]);
   // runSplinter moves the password to PGPASSWORD and refuses an argv that still carries it.

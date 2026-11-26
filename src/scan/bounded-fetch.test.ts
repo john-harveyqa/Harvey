@@ -16,11 +16,20 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CONNECTED_TIER_ENTRIES = ["src/scan/supabase.ts", "src/cli/perf-scan.ts"];
 const BOUNDED_FETCH = "src/scan/bounded-fetch.ts";
 const FETCH_NAMES = new Set(["fetch", "fetchImpl"]);
-// Modules that open a connection without fetch, and the exports that do it.
-const RAW_CLIENT_MODULES = new Set(["http", "https", "http2", "net", "tls", "dgram", "undici"].flatMap((m) => [m, `node:${m}`]));
+// Modules that open a connection without fetch. dns, ws and supabase-js joined with GitLab #2230; none is imported
+// by a tracked source today.
+const RAW_CLIENT_MODULES = new Set(["http", "https", "http2", "net", "tls", "dgram", "undici", "dns", "dns/promises", "ws", "@supabase/supabase-js"].flatMap((m) => [m, `node:${m}`]));
 // Globals that open a connection when constructed.
 const NETWORK_CONSTRUCTORS = new Set(["WebSocket", "EventSource", "XMLHttpRequest"]);
-const CLIENT_EXPORTS = new Set(["request", "get", "connect", "createSocket", "createConnection", "Socket", "TLSSocket", "Agent", "fetch", "Client", "Pool", "stream", "pipeline", "Dispatcher"]);
+// GitLab #2230: what is proven not to open a connection, rather than a list of what does. A value import of any
+// other export of a module above is a read until it is added here (ClientRequest, globalAgent, ProxyAgent,
+// BalancedPool, upgrade and the rest were missed by the old list of client exports).
+const NON_CONNECTING_EXPORTS = new Set(["createServer", "isIP", "isIPv4", "isIPv6"]);
+// GitLab #2230: a load whose module the source text does not name: createRequire, a computed import() or
+// require(), `require` passed around as a value, process.binding and its relatives, a Worker, and a global looked
+// up by a computed name. Each file that has one is classified in UNREAD_LOADERS with what it loads.
+const PROCESS_LOADERS = new Set(["binding", "_linkedBinding", "dlopen"]);
+const GLOBAL_OBJECTS = new Set(["globalThis", "global", "self", "window"]);
 
 // Files in the closure whose network read is not a read of the target, each with why.
 const CLOSURE_EXCEPTIONS: Record<string, string> = {
@@ -46,6 +55,22 @@ const OUTSIDE_THE_CLOSURE: Record<string, string> = {
   "src/scan/manifest-osv.ts": "queries the OSV vulnerability database (a third party) for lockfile packages, under a per-request timeout",
   "src/scan/supply-chain.ts": "queries public package registries (third parties) for supply-chain metadata",
   "src/trackers/http.ts": "the issue-tracker HTTP client that files findings into the client's tracker on request, not a scan probe",
+};
+
+// GitLab #2230: source files with a module load the ratchet cannot read (see unreadLoaders), each with what it loads.
+// A new one fails until it is placed here; an entry whose file no longer has one fails as stale.
+const UNREAD_LOADERS: Record<string, string> = {
+  "src/cli/mutation-scan.ts": "createRequire resolves the target's @stryker-mutator/core and typescript package.json paths; nothing is loaded",
+  "src/cli/quality-scan.ts": "createRequire loads Harvey's own installed knip internals (dist/util/glob.js, picomatch) from node_modules",
+  "src/corpus-dependency-preparation.ts": "createRequire resolves Harvey's own installed knip directory; nothing is loaded",
+  "src/coverage-census.ts": "createRequire loads Harvey's own installed typescript",
+  "src/guard-mutation-shards.ts": "createRequire resolves package.json paths of Harvey's own Stryker, vitest and typescript; nothing is loaded",
+  "src/journey-reporters/wdio-reporter.cjs": "createRequire loads @wdio/reporter from the journey workspace's own node_modules, inside a WebdriverIO run",
+  "src/mutation-workspace-runner.ts": "createRequire resolves a workspace's package.json paths and Harvey's own tsx loader path; nothing is loaded",
+  "src/scan/scan-scope.ts": "createRequire resolves Harvey's own tsx loader path for a child command; nothing is loaded",
+  "src/source-inventory.ts": "createRequire loads Harvey's own installed typescript",
+  "src/cli/site-smoke.ts": "import() of Harvey's own site/app/sitemap.ts and site/next.config.mjs, by paths built from import.meta.url",
+  "src/entries-header-drift.ts": "import() of a repository source file named on its command line, to read its exported rows",
 };
 
 /** The callee is `fetch`/`fetchImpl` or an alias of one, however it is reached: member access, element
@@ -114,6 +139,11 @@ export function bareFetchCalls(path: string, text: string): string[] {
  *  `connect`, `Socket`...), a default or namespace import of one, a require/dynamic import of one, or a
  *  `new WebSocket`/`EventSource`/`XMLHttpRequest`, as `path:line`. A type-only import, and a server-only
  *  one such as createServer or isIP, is not a read. */
+/** A call that loads a module by its argument: import(), require(), or a `.require` method such as module.require. */
+const loaderCall = (node: ts.CallExpression): boolean =>
+  node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require")
+  || (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "require");
+
 function rawClientImports(path: string, text: string): string[] {
   const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const found: string[] = [];
@@ -123,11 +153,14 @@ function rawClientImports(path: string, text: string): string[] {
       const clause = node.importClause;
       const bindings = clause?.namedBindings;
       const opens = clause !== undefined && !clause.isTypeOnly && (clause.name !== undefined || (bindings !== undefined && ts.isNamespaceImport(bindings))
-        || (bindings !== undefined && ts.isNamedImports(bindings) && bindings.elements.some((e) => !e.isTypeOnly && CLIENT_EXPORTS.has((e.propertyName ?? e.name).text))));
+        || (bindings !== undefined && ts.isNamedImports(bindings) && bindings.elements.some((e) => !e.isTypeOnly && !NON_CONNECTING_EXPORTS.has((e.propertyName ?? e.name).text))));
       if (opens) found.push(at(node));
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier) && RAW_CLIENT_MODULES.has(node.moduleSpecifier.text) && !node.isTypeOnly) {
       found.push(at(node));
-    } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(node.expression) && node.expression.text === "require"))) {
+    } else if (ts.isImportEqualsDeclaration(node) && !node.isTypeOnly && ts.isExternalModuleReference(node.moduleReference)
+      && ts.isStringLiteralLike(node.moduleReference.expression) && RAW_CLIENT_MODULES.has(node.moduleReference.expression.text)) {
+      found.push(at(node));
+    } else if (ts.isCallExpression(node) && loaderCall(node)) {
       const specifier = node.arguments[0];
       if (specifier && ts.isStringLiteralLike(specifier) && RAW_CLIENT_MODULES.has(specifier.text)) found.push(at(node));
     } else if (ts.isNewExpression(node)) {
@@ -141,6 +174,37 @@ function rawClientImports(path: string, text: string): string[] {
 }
 
 const networkReads = (path: string, text: string): string[] => [...bareFetchCalls(path, text), ...rawClientImports(path, text)];
+
+/** Module loads whose module the source text does not name (GitLab #2230), as `path:line`. */
+function unreadLoaders(path: string, text: string): string[] {
+  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const found: string[] = [];
+  const at = (node: ts.Node): string => `${path}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const specifier = node.arguments[0];
+      if (loaderCall(node) && !(specifier && ts.isStringLiteralLike(specifier))) found.push(at(node));
+      else if ((ts.isIdentifier(callee) && callee.text === "createRequire") || (ts.isPropertyAccessExpression(callee) && callee.name.text === "createRequire")) found.push(at(node));
+      else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && callee.expression.text === "process" && PROCESS_LOADERS.has(callee.name.text)) found.push(at(node));
+    } else if (ts.isNewExpression(node) && ((ts.isIdentifier(node.expression) && node.expression.text === "Worker") || (ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "Worker"))) {
+      found.push(at(node));
+    } else if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression) && GLOBAL_OBJECTS.has(node.expression.text) && !ts.isStringLiteralLike(node.argumentExpression)) {
+      found.push(at(node));
+    } else if (ts.isIdentifier(node) && node.text === "require") {
+      // `require` as a value (`const load = require`) loads whatever its alias is later called with. Calling it, naming a
+      // declaration `require`, and `require.resolve` load nothing unread.
+      const parent = node.parent;
+      const called = ts.isCallExpression(parent) && parent.expression === node;
+      const declared = (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent)) && parent.name === node;
+      const member = ts.isPropertyAccessExpression(parent) && (parent.name === node || (parent.expression === node && parent.name.text === "resolve"));
+      if (!called && !declared && !member) found.push(at(node));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
+}
 
 /** The relative-import closure of `entries`, static and dynamic imports and re-exports alike. */
 function importClosure(entries: readonly string[], read: (path: string) => string | undefined): string[] {
@@ -171,11 +235,14 @@ function importClosure(entries: readonly string[], read: (path: string) => strin
 }
 
 /** What the guard reports for a tree: bare reads in the closure, unclassified reads outside it, and stale entries. */
-function connectedTierReadProblems(files: readonly string[], read: (path: string) => string | undefined, outside: Record<string, string> = OUTSIDE_THE_CLOSURE, closureExceptions: Record<string, string> = CLOSURE_EXCEPTIONS): string[] {
+function connectedTierReadProblems(files: readonly string[], read: (path: string) => string | undefined, outside: Record<string, string> = OUTSIDE_THE_CLOSURE, closureExceptions: Record<string, string> = CLOSURE_EXCEPTIONS, loaders: Record<string, string> = UNREAD_LOADERS): string[] {
   const closure = new Set(importClosure(CONNECTED_TIER_ENTRIES, read));
   const problems: string[] = [];
   for (const file of files) {
     if (file === BOUNDED_FETCH) continue;
+    const loads = unreadLoaders(file, read(file) ?? "");
+    if (loads.length > 0 && !(file in loaders)) problems.push(...loads.map((at) => `${at}: a module load the ratchet cannot read (createRequire, a computed import() or require(), and the like), not classified`));
+    if (loads.length === 0 && file in loaders) problems.push(`${file}: classified as an unread module load, but it has none (stale)`);
     const reads = networkReads(file, read(file) ?? "");
     if (closure.has(file)) {
       if (reads.length > 0 && !(file in closureExceptions)) problems.push(...reads.map((at) => `${at}: a network read in the connected-tier closure that does not go through boundedFetch`));
@@ -187,6 +254,7 @@ function connectedTierReadProblems(files: readonly string[], read: (path: string
     }
   }
   for (const file of Object.keys(closureExceptions)) if (!closure.has(file)) problems.push(`${file}: a closure exception for a file the closure no longer reaches (stale)`);
+  for (const file of Object.keys(loaders)) if (!files.includes(file)) problems.push(`${file}: classified as an unread module load, but it is not a tracked source (stale)`);
   for (const file of Object.keys(outside)) if (closure.has(file)) problems.push(`${file}: classified outside the connected tier, but the closure reaches it`);
   return problems;
 }
@@ -252,13 +320,13 @@ describe("connected-tier probes read a response only through boundedFetch (GitLa
 
     it("reports a direct read in a file the connected-tier scan imports, whatever its name", () => {
       const [files, read] = tree({ "src/scan/supabase.ts": entry, "src/scan/supabase-new-probe.ts": "export async function probeNew(opts: { fetchImpl: typeof fetch }) { return opts.fetchImpl('u'); }", "src/cli/perf-scan.ts": "" });
-      expect(connectedTierReadProblems(files, read, {}, {})).toEqual(["src/scan/supabase-new-probe.ts:1: a network read in the connected-tier closure that does not go through boundedFetch"]);
+      expect(connectedTierReadProblems(files, read, {}, {}, {})).toEqual(["src/scan/supabase-new-probe.ts:1: a network read in the connected-tier closure that does not go through boundedFetch"]);
     });
 
     it("reports a network read in a new file outside the closure until it is classified", () => {
       const [files, read] = tree({ "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "", "src/scan/other-probe.ts": "import { request } from 'node:https'; export const r = request;" });
-      expect(connectedTierReadProblems(files, read, {}, {})).toEqual(["src/scan/other-probe.ts:1: a network read in a file neither in the connected-tier closure nor classified outside it"]);
-      expect(connectedTierReadProblems(files, read, { "src/scan/other-probe.ts": "reason" }, {})).toEqual([]);
+      expect(connectedTierReadProblems(files, read, {}, {}, {})).toEqual(["src/scan/other-probe.ts:1: a network read in a file neither in the connected-tier closure nor classified outside it"]);
+      expect(connectedTierReadProblems(files, read, { "src/scan/other-probe.ts": "reason" }, {}, {})).toEqual([]);
     });
 
     it.each([
@@ -275,9 +343,48 @@ describe("connected-tier probes read a response only through boundedFetch (GitLa
       ["import { createServer } from 'node:http';", false],
       ["const socket = new WebSocket('wss://target.invalid');", true],
       ["const events = new globalThis.EventSource('https://target.invalid');", true],
+      // GitLab #2230: any value export outside the proven-non-connecting set, and the require forms the old reader missed.
+      ["import { ClientRequest } from 'node:http';", true],
+      ["import { globalAgent } from 'node:https';", true],
+      ["import { ProxyAgent, BalancedPool, upgrade } from 'undici';", true],
+      ["import { lookup } from 'node:dns';", true],
+      ["import WebSocketClient from 'ws';", true],
+      ["import { createClient } from '@supabase/supabase-js';", true],
+      ["const https = module.require('node:https');", true],
+      ["import https = require('node:https');", true],
     ] as const)("counts a connection-opening import of a raw client module, or a network constructor, as a network read: %s", (source, read) => {
       const [files, getText] = tree({ "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "", "src/x.ts": source });
-      expect(connectedTierReadProblems(files, getText, {}, {})).toHaveLength(read ? 1 : 0);
+      expect(connectedTierReadProblems(files, getText, {}, {}, {})).toHaveLength(read ? 1 : 0);
+    });
+
+    // GitLab #2230 criterion 1: a load the source text does not name is reported until the file is classified, wherever
+    // the file is, and a classification for a file without one is stale.
+    it.each([
+      ["const load = createRequire(import.meta.url); load('node:https');", true],
+      ["import { createRequire } from 'node:module'; createRequire(import.meta.url)('node:https');", true],
+      ["const https = await import(name);", true],
+      ["const https = await import(`node:${name}`);", true],
+      ["const https = require(name);", true],
+      ["const https = module.require(name);", true],
+      ["const load = require; load('node:https');", true],
+      ["process.binding('tcp_wrap');", true],
+      ["new Worker(source, { eval: true });", true],
+      ["const Client = globalThis[name];", true],
+      ["const fs = await import('node:fs'); const path = require('node:path'); require.resolve('x');", false],
+      ["const { require } = scope; const x = globalThis['structuredClone'];", false],
+    ] as const)("counts a module load it cannot read as unclassified: %s", (source, unread) => {
+      const [files, getText] = tree({ "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "", "src/x.ts": source });
+      const problems = connectedTierReadProblems(files, getText, {}, {}, {});
+      expect(problems.filter((p) => p.includes("a module load the ratchet cannot read"))).toHaveLength(unread ? 1 : 0);
+      if (unread) expect(connectedTierReadProblems(files, getText, {}, {}, { "src/x.ts": "reason" }).filter((p) => p.includes("module load"))).toEqual([]);
+    });
+
+    it("reports a stale unread-load classification", () => {
+      const [files, read] = tree({ "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "", "src/quiet.ts": "export const x = 1;" });
+      expect(connectedTierReadProblems(files, read, {}, {}, { "src/quiet.ts": "reason", "src/gone.ts": "reason" })).toEqual([
+        "src/quiet.ts: classified as an unread module load, but it has none (stale)",
+        "src/gone.ts: classified as an unread module load, but it is not a tracked source (stale)",
+      ]);
     });
 
     // GitLab #2231 item 7: the source set covers every TypeScript and JavaScript module flavour, so a read in a .js,
@@ -297,7 +404,7 @@ describe("connected-tier probes read a response only through boundedFetch (GitLa
 
     it("reports a stale classification", () => {
       const [files, read] = tree({ "src/scan/supabase.ts": "", "src/cli/perf-scan.ts": "", "src/quiet.ts": "export const x = 1;" });
-      expect(connectedTierReadProblems(files, read, { "src/quiet.ts": "reason" }, {})).toEqual(["src/quiet.ts: classified as a network read outside the connected tier, but it makes none (stale)"]);
+      expect(connectedTierReadProblems(files, read, { "src/quiet.ts": "reason" }, {}, {})).toEqual(["src/quiet.ts: classified as a network read outside the connected tier, but it makes none (stale)"]);
     });
   });
 
