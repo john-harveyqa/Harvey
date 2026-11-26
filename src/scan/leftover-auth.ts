@@ -1590,7 +1590,7 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
 
 // MR !347 fix round 1 (347-R1-2, 347-S1-3): a module-level `const` built only from literals stays
 // trusted only while every use of it, and of every `const` alias of it, is a reviewed read. A use reads
-// when it reaches a primitive member (strings and numbers cannot hold a function), compares, converts,
+// when it reaches a primitive member (a string or a number holds no function), compares, converts,
 // tests or iterates the value, calls a read-only method of it (CONSTANT_READ_METHOD, whose callback is
 // inline or a function of this file), calls any method of it with plain data only, or hands it to a
 // reader that copies or prints it (CONSTANT_READER). Anything else (handing it to any other call, a
