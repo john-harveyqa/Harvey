@@ -1323,7 +1323,7 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
         }
       }
       expect(local.some((q) => q.includes("transaction_read_only"))).toBe(true);
-      expect([...local, ...hosted].map((q) => [q, searchPathNames(q)]).filter(([, names]) => names.length > 0)).toEqual([]);
+      expect([...local, ...hosted].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
