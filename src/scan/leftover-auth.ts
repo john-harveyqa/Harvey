@@ -1242,9 +1242,11 @@ const PROTOTYPE_READ_METHOD = new Set(["isPrototypeOf", "hasOwnProperty", "prope
 
 // What a value may be, for the writes that reach every value of a type: a prototype, a global built-in,
 // a global namespace (globalThis), or a primitive (a computed member of one may be its prototype).
-type ValueKind = "prototype" | "builtin" | "namespace" | "primitive" | undefined;
+type ValueKind = "prototype" | "builtin" | "constructor" | "namespace" | "primitive" | undefined;
 function memberKind(base: ValueKind, name: string | undefined): ValueKind {
-  if (name === "constructor") return "builtin";
+  // MR !347 fix round 7 (347-R6-1, 347-S6-1): a constructor is its own kind: `x.constructor.prototype` is a
+  // prototype, `x.constructor.name` holds nothing.
+  if (name === "constructor") return "constructor";
   if (name !== undefined && PROTOTYPE_NAME.has(name)) return "prototype";
   if (name === undefined) return base === undefined ? undefined : "prototype";
   if (base === "namespace") return BUILTIN_GLOBAL.has(name) ? "builtin" : GLOBAL_NAMESPACE.has(name) ? "namespace" : undefined;
@@ -1268,6 +1270,9 @@ function touchesPrototype(node: ts.Node): boolean {
 // as well; a getPrototypeOf call counts in both.
 const ownPrototypeMemo = new WeakMap<ts.Node, boolean>();
 const anyPrototypeMemo = new WeakMap<ts.Node, boolean>();
+// MR !347 fix round 7 (347-R6-1): the own-value search leaves a `constructor` read to kindOf, so
+// `logger.error(err.constructor.name)` is a string handed out, not a prototype.
+const prototypeName = (name: string, own: boolean): boolean => PROTOTYPE_NAME.has(name) && !(own && name === "constructor");
 function prototypeIn(node: ts.Node, own: boolean): boolean {
   if (own && ts.isFunctionLike(node)) return false;
   const memo = own ? ownPrototypeMemo : anyPrototypeMemo;
@@ -1275,8 +1280,8 @@ function prototypeIn(node: ts.Node, own: boolean): boolean {
   if (known !== undefined) return known;
   const callee = ts.isCallExpression(node) ? unwrap(node.expression) : undefined;
   const answer =
-    (ts.isPropertyAccessExpression(node) && PROTOTYPE_NAME.has(node.name.text)) ||
-    (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && PROTOTYPE_NAME.has(node.argumentExpression.text)) ||
+    (ts.isPropertyAccessExpression(node) && prototypeName(node.name.text, own)) ||
+    (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && prototypeName(node.argumentExpression.text, own)) ||
     (callee !== undefined && ((ts.isPropertyAccessExpression(callee) && callee.name.text === "getPrototypeOf") || (ts.isIdentifier(callee) && callee.text === "getPrototypeOf"))) ||
     (ts.forEachChild(node, (child) => prototypeIn(child, own) || undefined) ?? false);
   memo.set(node, answer);
@@ -1524,14 +1529,17 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     ts.forEachChild(n, visit);
   };
   visit(sf);
-  // Whether a value may be or hold a prototype or namespace holder (and, with `builtins`, a global
-  // built-in), along the links valueRoots follows, memoized per node so a deeply nested argument is
-  // walked once.
-  const holderKind = (kind: ValueKind, builtins: boolean): boolean => kind === "prototype" || kind === "namespace" || (builtins && kind === "builtin");
-  const holdsMemo = { true: new WeakMap<ts.Node, boolean>(), false: new WeakMap<ts.Node, boolean>() };
-  const holdsHolder = (expr: ts.Expression, builtins = true): boolean => {
+  // Whether a value may be or hold a holder, along the links valueRoots follows, memoized per node so a
+  // deeply nested argument is walked once. `mode`: "strict" counts a prototype or a namespace; "builtins"
+  // also a built-in or a constructor, for a call that writes onto what it is handed; "constructor" also a
+  // constructor (fix round 7).
+  type HolderMode = "strict" | "builtins" | "constructor";
+  const holderKind = (kind: ValueKind, mode: HolderMode): boolean =>
+    kind === "prototype" || kind === "namespace" || (mode === "builtins" && kind === "builtin") || (mode !== "strict" && kind === "constructor");
+  const holdsMemo = { strict: new WeakMap<ts.Node, boolean>(), builtins: new WeakMap<ts.Node, boolean>(), constructor: new WeakMap<ts.Node, boolean>() };
+  const holdsHolder = (expr: ts.Expression, mode: HolderMode = "builtins"): boolean => {
     const e = ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr) || ts.isAwaitExpression(expr) || ts.isSpreadElement(expr) ? expr.expression : expr;
-    const memo = holdsMemo[`${builtins}`];
+    const memo = holdsMemo[mode];
     const known = memo.get(e);
     if (known !== undefined) return known;
     memo.set(e, false);
@@ -1541,7 +1549,7 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
       // initializer): `globalForDb.conn` is not globalThis, `Math` inside `[Math]` is Math.
       const kind = kindOf(e);
       const fn = ts.isIdentifier(e) ? localFunction(e) ?? localClass(e) : undefined;
-      answer = holderKind(kind, builtins) || (fn !== undefined && returnsHolder(fn, builtins));
+      answer = holderKind(kind, mode) || (fn !== undefined && returnsHolder(fn, mode));
     } else if (ts.isCallExpression(e) || ts.isNewExpression(e)) {
       // A call may hand back what it is handed, or the prototype or namespace it is called on; calling a
       // built-in (`Number(x)`, `new URL(u)`) hands back a fresh value, except `X.valueOf()`. A built-in at
@@ -1550,42 +1558,41 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
       const callee = unwrap(e.expression);
       const receiver = ts.isCallExpression(e) && ts.isPropertyAccessExpression(callee) ? kindOf(callee.expression) : undefined;
       const made = ts.isNewExpression(e) ? (ts.isClassExpression(callee) ? callee : ts.isIdentifier(callee) ? localClass(callee) : undefined) : undefined;
-      const bound = ts.isCallExpression(e) && ts.isPropertyAccessExpression(callee) && callee.name.text === "bind" && holdsHolder(callee.expression, builtins);
-      answer = (e.arguments ?? []).some((a, i) => holdsHolder(a, builtins) && !builtinCallback(e, a, i)) || receiver === "prototype" || receiver === "namespace" || (builtins && receiver === "builtin" && ts.isPropertyAccessExpression(callee) && callee.name.text === "valueOf") || (made !== undefined && returnsHolder(made, builtins)) || bound;
+      const bound = ts.isCallExpression(e) && ts.isPropertyAccessExpression(callee) && callee.name.text === "bind" && holdsHolder(callee.expression, mode);
+      answer = (e.arguments ?? []).some((a, i) => holdsHolder(a, mode) && !builtinCallback(e, a, i)) || receiver === "prototype" || receiver === "namespace" || (mode === "builtins" && receiver === "builtin" && ts.isPropertyAccessExpression(callee) && callee.name.text === "valueOf") || (made !== undefined && returnsHolder(made, mode)) || bound;
     }
-    else if (ts.isConditionalExpression(e)) answer = holdsHolder(e.whenTrue, builtins) || holdsHolder(e.whenFalse, builtins);
+    else if (ts.isConditionalExpression(e)) answer = holdsHolder(e.whenTrue, mode) || holdsHolder(e.whenFalse, mode);
     else if (ts.isBinaryExpression(e)) {
       // MR !347 fix round 4: a comparison or arithmetic yields a boolean, number or string, so only a
       // logical operator, a comma or a storing assignment hands back an operand (`v.constructor === Object`).
       const op = e.operatorToken.kind;
       const logical = op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken;
-      answer = ((logical || op === ts.SyntaxKind.CommaToken || STORING_ASSIGNMENT.has(op)) && holdsHolder(e.right, builtins)) || (logical && holdsHolder(e.left, builtins));
+      answer = ((logical || op === ts.SyntaxKind.CommaToken || STORING_ASSIGNMENT.has(op)) && holdsHolder(e.right, mode)) || (logical && holdsHolder(e.left, mode));
     }
-    else if (ts.isArrayLiteralExpression(e)) answer = e.elements.some((el) => !ts.isOmittedExpression(el) && holdsHolder(el, builtins));
+    else if (ts.isArrayLiteralExpression(e)) answer = e.elements.some((el) => !ts.isOmittedExpression(el) && holdsHolder(el, mode));
     else if (ts.isObjectLiteralExpression(e)) {
       // MR !347 fix round 4 (347-S3-2): a getter or method hands back what it returns.
-      answer = e.properties.some((p) => (ts.isPropertyAssignment(p) ? holdsHolder(p.initializer, builtins) : ts.isShorthandPropertyAssignment(p) ? holdsHolder(p.name, builtins) : ts.isSpreadAssignment(p) ? holdsHolder(p.expression, builtins) : returnsHolder(p, builtins)));
+      answer = e.properties.some((p) => (ts.isPropertyAssignment(p) ? holdsHolder(p.initializer, mode) : ts.isShorthandPropertyAssignment(p) ? holdsHolder(p.name, mode) : ts.isSpreadAssignment(p) ? holdsHolder(p.expression, mode) : returnsHolder(p, mode)));
     }
     // MR !347 fix round 4 (347-S3-2): a function hands its callee what it returns (`() => String.prototype`),
     // and so does a class's member; a name bound to a function of this file is that function (above).
-    else if (ts.isArrowFunction(e) || ts.isFunctionExpression(e) || ts.isClassExpression(e)) answer = returnsHolder(e, builtins);
+    else if (ts.isArrowFunction(e) || ts.isFunctionExpression(e) || ts.isClassExpression(e)) answer = returnsHolder(e, mode);
     memo.set(e, answer);
     return answer;
   };
   // The returned value's own kind, not what the function's body mentions: `(e) => e.constructor.name`
   // returns a string (347-R2-2), `() => Math` returns Math (347-S3-2). A class hands back what its
   // members return and its fields hold.
-  const returnsHolder = (fn: ts.Node, builtins: boolean): boolean => {
-    if (ts.isClassLike(fn)) return fn.members.some((m) => (ts.isPropertyDeclaration(m) ? m.initializer !== undefined && holdsHolder(m.initializer, builtins) : returnsHolder(m, builtins)));
-    return returnedValues(fn).some((r) => holderKind(kindOf(r), builtins) || holdsHolder(r, builtins));
+  const returnsHolder = (fn: ts.Node, mode: HolderMode): boolean => {
+    if (ts.isClassLike(fn)) return fn.members.some((m) => (ts.isPropertyDeclaration(m) ? m.initializer !== undefined && holdsHolder(m.initializer, mode) : returnsHolder(m, mode)));
+    return returnedValues(fn).some((r) => holderKind(kindOf(r), mode) || holdsHolder(r, mode));
   };
   // MR !347 fix round 2 (347-R2-2, 347-S2-4): the argument's own value, not the body of a function it
   // is (a callback's own writes are judged by the write rules), though what a function returns counts
-  // (holdsHolder); with `builtins`, a built-in counts beside a prototype and a namespace, for a callee
-  // that writes onto what it is handed.
-  const mayBePrototype = (a: ts.Expression, builtins = true): boolean => {
+  // (holdsHolder); the mode says which kinds count beside a prototype and a namespace.
+  const mayBePrototype = (a: ts.Expression, mode: HolderMode = "builtins"): boolean => {
     const kind = prototypeIn(a, true) ? "prototype" : kindOf(a);
-    return holderKind(kind, builtins) || holdsHolder(a, builtins);
+    return holderKind(kind, mode) || holdsHolder(a, mode);
   };
   // The values a planted parameter may be: what each call of its function hands it, and, for a
   // function handed to a call, that call's receiver and other arguments.
@@ -1674,7 +1681,7 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   if (ids.some(builtin)) patched = true;
   follow(planted, (_id, k) => {
     const held = holders.get(k);
-    if (held === "prototype" || held === "builtin" || prototypeSources.has(k)) patched = true;
+    if (held === "prototype" || held === "builtin" || held === "constructor" || prototypeSources.has(k)) patched = true;
     unstable.add(k);
   });
   // MR !347 fix round 1 (347-S1-4): a member written onto a prototype or a built-in, or a built-in
@@ -1682,24 +1689,21 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   // `const M = globalThis.Math; M.random = f`), and the target of an Object.assign-style writer.
   for (const w of writes) {
     const kind = kindOf(w.object);
-    if (kind === "prototype" || kind === "builtin" || (kind === "namespace" && (w.name === undefined || BUILTIN_GLOBAL.has(w.name) || GLOBAL_NAMESPACE.has(w.name)))) patched = true;
+    if (kind === "prototype" || kind === "builtin" || kind === "constructor" || (kind === "namespace" && (w.name === undefined || BUILTIN_GLOBAL.has(w.name) || GLOBAL_NAMESPACE.has(w.name)))) patched = true;
   }
   for (const t of writerTargets) {
     const kind = kindOf(t);
-    if (kind === "prototype" || kind === "builtin" || kind === "namespace") patched = true;
+    if (kind === "prototype" || kind === "builtin" || kind === "constructor" || kind === "namespace") patched = true;
   }
   // MR !347 fix round 1 (347-S1-1, 347-R1-3): a call handed a prototype or a namespace may write onto
   // it, whatever else it is handed, unless it only reads it (PROTOTYPE_READER) or is a global writer
   // whose target is judged above. A method called on a prototype itself may write onto it, unless it is
   // a reviewed read.
-  const isConstructorRead = (x: ts.Expression): boolean => {
-    const e = unwrap(x);
-    return (ts.isPropertyAccessExpression(e) && e.name.text === "constructor") || (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression) && e.argumentExpression.text === "constructor");
-  };
-  const constructorArgument = (a: ts.Expression): boolean => {
-    const u = unwrap(a);
-    return isConstructorRead(u) || ((ts.isArrowFunction(u) || ts.isFunctionExpression(u)) && returnedValues(u).some(isConstructorRead));
-  };
+  const constructorIn = (node: ts.Node): boolean =>
+    !ts.isFunctionLike(node) &&
+    ((ts.isPropertyAccessExpression(node) && node.name.text === "constructor") ||
+      (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) && node.argumentExpression.text === "constructor") ||
+      (ts.forEachChild(node, (child) => constructorIn(child) || undefined) ?? false));
   const reflectSet = (callee: ts.Expression): boolean => {
     const c = unwrap(callee);
     if (!ts.isPropertyAccessExpression(c) || c.name.text !== "set") return false;
@@ -1723,12 +1727,15 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     // a writer onto it, here `Reflect.set` with it as the target (the Object-style writers are judged by
     // writerTargets, a function of this file writing onto its parameter by functionSources). A schema
     // naming `String` and `install(Math)` clear, as on main (GitLab #2258).
-    if ((call.arguments ?? []).some((a, i) => mayBePrototype(a, false) || (i === 0 && reflectSet(call.expression) && mayBePrototype(a)))) patched = true;
-    // MR !347 fix round 6 (347-R5-1): main's rule for a constructor, which is a built-in to the rule above:
-    // `x.constructor`, or a function returning it, handed to a call beside a value that may be a function
-    // (`patchOf(() => "".constructor, { fromCharCode: f })`). Alone it is read (`errs.map((e) => e.constructor)`).
+    if ((call.arguments ?? []).some((a, i) => mayBePrototype(a, "strict") || (i === 0 && reflectSet(call.expression) && mayBePrototype(a)))) patched = true;
+    // MR !347 fix rounds 6 and 7 (347-R5-1, 347-S6-1): main's rule for a constructor: a value that may be
+    // or hold one, by the same walk as a prototype (members, getters, returns, `.bind`), handed to a call
+    // beside a value that may be a function (`patchOf(() => ({ c: "".constructor }), f)`). Beside plain
+    // data, or alone, it is read (`logger.error(err.constructor, "failed")`, `errs.map((e) => e.constructor)`).
+    // As on main, a `constructor` read anywhere in the argument's own value counts there too
+    // (`Sentry.captureException(err, { tags: { t: err.constructor.name } })`).
     const args = call.arguments ?? [];
-    if (args.some((a, i) => constructorArgument(a) && args.some((b, j) => j !== i && !dataValue(b, global)))) patched = true;
+    if (args.some((a, i) => (constructorIn(a) || mayBePrototype(a, "constructor")) && args.some((b, j) => j !== i && !dataValue(b, global)))) patched = true;
     const callee = unwrap(call.expression);
     if (ts.isPropertyAccessExpression(callee) && !PROTOTYPE_READ_METHOD.has(callee.name.text) && kindOf(callee.expression) === "prototype") patched = true;
   }

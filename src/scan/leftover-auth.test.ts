@@ -1661,6 +1661,71 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(row(SERVICE_IMPORTS + top + H(`${P405}\n${GUARD}\n${after}`))).toBeUndefined();
   });
 
+  // MR !347 fix round 7 (347-R6-1, 347-S6-1): a constructor is its own kind. Handed to a call beside a value
+  // that may be a function it marks the file, found by the holder walk (members, getters, returns, `.bind`)
+  // or read anywhere in the argument's own value, as on main; beside data or alone it is read. Rows marked *
+  // reverse their verdict on 0c06ba755. CR and CT rows are the security reviewer's, L and X the defect
+  // reviewer's (a 405 answer, then the guard, then the shape).
+  it.each([
+    ["CR2* thunk returning object holding constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => ({ c: \"\".constructor }), resetDatabase);\n"],
+    ["CR3* thunk returning array of constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => [\"\".constructor], resetDatabase);\n"],
+    ["CR4* thunk conditional constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => (SERVICES.x ? \"\".constructor : 1), resetDatabase);\n"],
+    ["CR5* bound thunk returning constructor beside fn", "req.query.a.trim();", "SERVICES.install((() => \"\".constructor).bind(null), resetDatabase);\n"],
+    ["CR8* thunk || constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => SERVICES.x || \"\".constructor, resetDatabase);\n"],
+    ["CR10* getter returning constructor in object beside fn", "req.query.a.trim();", "SERVICES.install({ get c() { return \"\".constructor; } }, resetDatabase);\n"],
+    ["CT7* destructured constructor handed to import beside a function", "req.query.a.trim();", "const { constructor: C } = \"\";\nSERVICES.install(C, resetDatabase);\n"],
+    ["CR1 K1: thunk returning constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => \"\".constructor, resetDatabase);\n"],
+    ["CR6 block thunk returning constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => { return \"\".constructor; }, resetDatabase);\n"],
+    ["CR7 thunk returning const of constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => { const c = \"\".constructor; return c; }, resetDatabase);\n"],
+    ["CR9 constructor beside fn reversed order", "req.query.a.trim();", "SERVICES.install(resetDatabase, () => \"\".constructor);\n"],
+    ["CR13 thunk returning prototype object member beside fn", "req.query.a.trim();", "SERVICES.install(() => ({ p: String.prototype }), resetDatabase);\n"],
+    ["CT5 constructor handed to import beside a function", "req.query.a.trim();", "SERVICES.install(\"\".constructor, resetDatabase);\n"],
+    ["CT6 aliased constructor handed to import beside a function", "req.query.a.trim();", "const C = \"\".constructor;\nSERVICES.install(C, resetDatabase);\n"],
+    ["CT1 const C = ''.constructor; C.prototype.trim = f", "req.query.a.trim();", "const C = \"\".constructor;\nC.prototype.trim = resetDatabase;\n"],
+    ["CT3 x.constructor.prototype through alias P", "req.query.a.trim();", "const P = \"\".constructor.prototype;\nP.trim = resetDatabase;\n"],
+    ["CT8 Object.assign(C.prototype, \u2026) with alias", "req.query.a.trim();", "const C = \"\".constructor;\nObject.assign(C.prototype, { trim: resetDatabase });\n"],
+    ["CT9 constructor static write then tagged template", "String.raw`a`;", "const C = \"\".constructor;\nC.raw = resetDatabase;\n"],
+    ["CT11 local fn takes constructor and writes prototype", "req.query.a.trim();", "function p(c) { c.prototype.trim = resetDatabase; }\np(\"\".constructor);\n"],
+    ["CT12 req-free: SERVICES.a.constructor.prototype write", "req.query.a.trim();", "SERVICES.a.constructor.prototype.trim = resetDatabase;\n"],
+    ["CW1 a constructor a local function returns, written onto", "String.raw`a`;", "function c() { return \"\".constructor; }\nc().raw = resetDatabase;\n"],
+    ["CW2 a constructor a local function returns, an Object.assign target", "String.raw`a`;", "function c() { return \"\".constructor; }\nObject.assign(c(), { raw: resetDatabase });\n"],
+    ["CW3 a constructor a local function returns, written through a destructuring", "String.raw`a`;", "function c() { return \"\".constructor; }\nconst C = c();\n[C.raw] = [resetDatabase];\n"],
+  ])("reports %s before the guard (MR !347 fix round 7)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["CT4* constructor handed to import (one arg)", "req.query.a.trim();", "SERVICES.install(\"\".constructor);\n"],
+    ["CR11 callback that only reads a prototype beside fn", "req.query.a.trim();", "SERVICES.install(() => { String.prototype.at; return 1; }, resetDatabase);\n"],
+    ["CR12 callback reading constructor name beside fn", "req.query.a.trim();", "SERVICES.install((e) => e.constructor.name, resetDatabase);\n"],
+    ["CT10 holder object of constructor handed with function", "req.query.a.trim();", "const H = { c: \"\".constructor };\nSERVICES.install(H.c, resetDatabase);\n"],
+  ])("clears %s before the guard (MR !347 fix round 7)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  it.each([
+    ["X1 custom error captureStackTrace(this, this.constructor)", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\nres.json({});", "class ApiError extends Error { constructor(m) { super(m); this.name = \"ApiError\"; Error.captureStackTrace(this, this.constructor); } }\n"],
+    ["X5 Sentry.captureException(err, { tags: { t: err.constructor.name } })", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { Sentry.captureException(err, { tags: { t: err.constructor.name } }); }\nres.json({});", "import * as Sentry from \"@sentry/nextjs\";\n"],
+  ])("reports %s, as main does (MR !347 fix round 7)", (_label, body, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(body.replace("__G__", GUARD)))).toBe(true);
+  });
+
+  it.each([
+    ["L1* logger.error(err.constructor, 'msg') in catch after guard", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.error(err.constructor, \"failed\"); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["L2* log(e.constructor, 'x') module level", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\nres.json({});", "import { log } from \"@/lib/logger\";\nfunction f(e) { log(e.constructor, \"x\"); }\n"],
+    ["L3* logger.error(err.constructor.name, 'msg')", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.error(err.constructor.name, \"failed\"); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["L5* K10-style: call(x.constructor, {a:1})", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\nres.json({});", "import { log } from \"@/lib/logger\";\nfunction f(e) { log(e.constructor, { a: 1 }); }\n"],
+    ["L6* logger.error(err.constructor) alone", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.error(err.constructor); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["L8* logger.info({ type: err.constructor }, 'x')", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.info({ type: err.constructor }, \"x\"); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["X2* logger.error(`${err.constructor.name}: x`)", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.error(`${err.constructor.name}: failed`); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["X3* logger.error({ name: err.constructor.name })", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.error({ name: err.constructor.name }); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["X4* const n = err.constructor.name; logger.error(n)", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { const n = err.constructor.name; logger.error(n); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["L4 console.error(err.constructor, 'msg')", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { console.error(err.constructor, \"failed\"); }\nres.json({});", ""],
+    ["L7 instanceof check err.constructor === X", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { if (err.constructor === TypeError) logger.warn(\"t\"); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+  ])("clears %s (MR !347 fix round 7)", (_label, body, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(body.replace("__G__", GUARD)))).toBeUndefined();
+  });
+
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not
   // timed: every Map lookup the whole scan makes (the parse, the binder, the purity memo), for a nesting
   // depth and for twice that depth; linear work doubles, the walk it replaced grew about eightfold.
