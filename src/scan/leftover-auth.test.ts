@@ -1488,6 +1488,108 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
   });
 
+  // MR !347 fix round 4: the reviewers' round-3 rows. Each report row marked * clears on the round-3
+  // head cc3497a2d; V1 to V3 report on main.
+  it.each([
+    // 347-R3-1: a name bound to a prototype obtained through an inline function, then planted.
+    ["V1* an IIFE arrow returns String.prototype", `req.query.a.trim();`, "const P = (() => String.prototype)();\nP.trim = resetDatabase;\n"],
+    ["V2* an IIFE function expression returns a prototype", `req.query.a.trim();`, "const P = (function () { return String.prototype; })();\nP.trim = resetDatabase;\n"],
+    ["V3* a map callback returns a prototype", `req.query.a.trim();`, "const P = [1].map(() => String.prototype)[0];\nP.trim = resetDatabase;\n"],
+    ["V4* an IIFE returns getPrototypeOf('')", `req.query.a.trim();`, "const P = (() => Object.getPrototypeOf(\"\"))();\nP.trim = resetDatabase;\n"],
+    ["V7* an IIFE returns Math", `Math.random();`, "const M = (() => Math)();\nM.random = resetDatabase;\n"],
+    ["V8* an IIFE returns globalThis", `Math.random();`, "const g = (() => globalThis)();\ng.Math = { random: resetDatabase };\n"],
+    ["R4-1* a map callback returns getPrototypeOf('')", `req.query.a.trim();`, "const P = [1].map(() => Object.getPrototypeOf(\"\"))[0];\nP.trim = resetDatabase;\n"],
+    ["R4-2* a let assigned an IIFE prototype", `req.query.a.trim();`, "let P;\nP = (() => String.prototype)();\nP.trim = resetDatabase;\n"],
+    ["R4-3* an IIFE prototype handed to an import", `req.query.a.trim();`, "const P = (() => String.prototype)();\nSERVICES.install(P);\n"],
+    ["R4-4* a map callback returns Math", `Math.random();`, "const M = [1].map(() => Math)[0];\nM.random = resetDatabase;\n"],
+    ["R4-5* an object getter's prototype read off it", `req.query.a.trim();`, "const P = { get p() { return String.prototype; } }.p;\nP.trim = resetDatabase;\n"],
+    ["R4-6* an object getter's getPrototypeOf('') read off it", `req.query.a.trim();`, "const P = { get p() { return Object.getPrototypeOf(\"\"); } }.p;\nP.trim = resetDatabase;\n"],
+    // 347-S3-2: a function value handed to a call hands its callee what it returns.
+    ["IIFE3* a thunk returning a prototype", `req.query.a.trim();`, "SERVICES.install(() => String.prototype);\n"],
+    ["IIFE4* an object getter returning a prototype", `req.query.a.trim();`, "SERVICES.install({ get p() { return String.prototype; } });\n"],
+    ["IIFE5* an object method returning Math", `Math.random();`, "SERVICES.install({ m() { return Math; } });\n"],
+    ["IIFE6* a thunk returning Math", `Math.random();`, "SERVICES.install(() => Math);\n"],
+    ["S4-1* an async thunk returning a prototype", `req.query.a.trim();`, "SERVICES.install(async () => String.prototype);\n"],
+    ["S4-2* a generator yielding a prototype", `req.query.a.trim();`, "SERVICES.install(function* () { yield String.prototype; });\n"],
+    ["S4-3* an object property thunk", `req.query.a.trim();`, "SERVICES.install({ p: () => String.prototype });\n"],
+    ["S4-4* a list of thunks returning Math", `Math.random();`, "SERVICES.install([() => Math]);\n"],
+    ["S4-5* a thunk returning a thunk", `Math.random();`, "SERVICES.install(() => () => Math);\n"],
+    ["S4-6* a thunk returning a const alias of Math", `Math.random();`, "SERVICES.install(() => { const m = Math; return m; });\n"],
+    ["S4-7* a class expression's static method", `req.query.a.trim();`, "SERVICES.install(class { static p() { return String.prototype; } });\n"],
+    ["S4-8* a local function returning Math, by name", `Math.random();`, "function getM() { return Math; }\nSERVICES.install(getM);\n"],
+    ["S4-9* a const arrow returning a prototype, by name", `req.query.a.trim();`, "const p = () => String.prototype;\nSERVICES.install(p);\n"],
+    ["S4-10* a thunk returning globalThis", `Math.random();`, "SERVICES.install(() => globalThis);\n"],
+    ["S4-11* a local class's static getter, by name", `req.query.a.trim();`, "class K { static get p() { return String.prototype; } }\nSERVICES.install(K);\n"],
+    ["S4-12* an instance of an inline class with a getter", `Math.random();`, "SERVICES.install(new (class { get m() { return Math; } })());\n"],
+    ["S4-13* a thunk returning a prototype on one branch", `req.query.a.trim();`, "SERVICES.install((x) => (x ? String.prototype : null));\n"],
+    // 347-S3-1: a built-in at a callback position is called by the built-in method only on data.
+    ["BC1* an imported receiver's map(String)", `req.query.a.trim();`, "SERVICES.map(String);\n"],
+    ["BC2* an imported member's forEach(String)", `req.query.a.trim();`, "SERVICES.list.forEach(String);\n"],
+    ["BC3* an imported member's then(Number)", `(1).toFixed();`, "SERVICES.ready.then(Number);\n"],
+    ["BC4* an imported parse reviver slot", `req.query.a.trim();`, "SERVICES.parse(\"{}\", String);\n"],
+    ["BC7* a named import's find(Boolean)", `(true).valueOf();`, "import { repo } from \"@/lib/repo\";\nrepo.find(Boolean);\n"],
+    ["W1* a local object's own map writes onto String", `String.fromCharCode(65);`, "const patcher = { map(f) { f.fromCharCode = resetDatabase; } };\npatcher.map(String);\n"],
+    ["W3* a local class's own then writes onto Number", `Number.isInteger(1);`, "class T { then(f) { f.isInteger = resetDatabase; } }\nnew T().then(Number);\n"],
+    ["S4-14* a const alias of an import's member", `req.query.a.trim();`, "const L = SERVICES.list;\nL.forEach(String);\n"],
+    ["S4-15* a member destructured from an import", `req.query.a.trim();`, "const { list } = SERVICES;\nlist.map(String);\n"],
+    ["S4-16* a parameter reassigned to an import", `req.query.a.trim();`, "function f(xs) { xs = SERVICES; return xs.map(String); }\n"],
+    ["S4-17* a parameter defaulting to an import", `req.query.a.trim();`, "function f(xs = SERVICES) { return xs.map(String); }\n"],
+    ["S4-18* an import's slice().map(String)", `req.query.a.trim();`, "SERVICES.list.slice().map(String);\n"],
+    ["S4-19* a let bound to data (it may be reassigned)", `req.query.a.trim();`, "let L = [\"a\"];\nL.map(String);\n"],
+    ["S4-20* a destructured name defaulting to an import", `req.query.a.trim();`, "const { l = SERVICES } = {};\nl.map(String);\n"],
+  ])("reports %s before the guard (MR !347 fix round 4)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    // 347-S3-2, the other direction: a function returning a string or a boolean hands back no prototype.
+    ["N1 an import handed a constructor.name mapper", P405, "SERVICES.install((e) => e.constructor.name);\n"],
+    ["N2 an import handed a plain-object predicate", P405, "SERVICES.install((v) => Object.getPrototypeOf(v) === Object.prototype);\n"],
+    ["N3 an import handed a hasOwnProperty predicate", P405, "SERVICES.install((o, k) => Object.prototype.hasOwnProperty.call(o, k));\n"],
+    ["N4 an import handed v.constructor === Object", P405, "SERVICES.install((v) => v && v.constructor === Object);\n"],
+    ["N5 an import handed an instanceof Date test", P405, "SERVICES.install((v) => v instanceof Date);\n"],
+    ["N6 an import handed a number-returning thunk", P405, "SERVICES.install(() => Math.random());\n"],
+    ["N7 an import handed a named helper returning a string", P405, "function label(e) { return e.constructor.name; }\nSERVICES.install(label);\n"],
+    ["N13 a nested map(Number) in a map callback", P405, "function f(rows) { return rows.map((r) => r.ids.map(Number)); }\n"],
+    ["N14 a forEach callback returning map(String) of its element", P405, "function f(ls) { ls.forEach((l) => l.map(String)); }\n"],
+    // undefined, NaN and Infinity are primitives (* reports on cc3497a2d; U3 is langfuse's
+    // pages/api/admin/bullmq/index.ts shape, which the file census moved before this rule).
+    ["U1* an import handed undefined", P405, "SERVICES.x(undefined);\n"],
+    ["U2* an import handed NaN", P405, "SERVICES.x(NaN);\n"],
+    ["U3 a map callback returning { n: NaN }", P405, "function f(qs) { return qs.map((q) => ({ q, n: NaN })); }\n"],
+    ["U4 a map callback returning undefined", P405, "function f(qs) { return qs.map((q) => (q ? q : undefined)); }\n"],
+    ["U5* an import handed Infinity", P405, "SERVICES.x(Infinity);\n"],
+    // 347-S3-1, the other direction: data receivers keep the exception.
+    ["BC0 a literal-bound const's map(Number).filter(Boolean)", `req.query.a.trim();`, "const ids = [\"1\"];\nconst n = ids.map(Number).filter(Boolean);\n"],
+    ["BC9 request data's map(Number)", `const n = req.body.ids.map(Number);\nreq.query.a.trim();`, ""],
+    ["N15 a helper parameter's filter(Boolean).map(Number)", P405, "function nums(xs) { return xs.filter(Boolean).map(Number); }\n"],
+    ["N16 an array literal's map(String)", P405, "const s = [\"a\", \"b\"].map(String);\n"],
+    ["N17 a split string's map(Number)", P405, "const n = \"1,2\".split(\",\").map(Number);\n"],
+    ["N18 a destructured request body's map(Number)", `const { ids } = req.body;\nconst n = ids.map(Number);\nn.join(",");`, ""],
+    ["N19 an awaited request json's map(Number)", `const n = (await req.json()).ids.map(Number);\nn.join(",");`, ""],
+    ["N20 a JSON.parse const's map(String)", P405, "const raw = JSON.parse(\"[1]\");\nconst s = raw.map(String);\n"],
+    ["N21 a request promise's then(Number)", `const n = await req.json().then(Number);\nn.toFixed();`, ""],
+  ])("clears %s before the guard (MR !347 fix round 4)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !347 fix round 4: the precision the round-3 and round-4 rules cost, stated and pinned. A route
+  // file whose module code hands a built-in to a call (a Mongoose schema, a zod instanceof) or calls
+  // a built-in mapper on a receiver it does not show to be data reports a correctly guarded handler.
+  it.each([
+    ["M1 a Mongoose schema naming String and Number", P405, "import mongoose from \"mongoose\";\nconst S = new mongoose.Schema({ name: String, n: { type: Number } });\n"],
+    ["M2 a zod instanceof(Date)", P405, "import { z } from \"zod\";\nconst Body = z.object({ at: z.instanceof(Date) });\n"],
+    ["Q1 new URL(..).searchParams.getAll(..).map(Number)", P405, "function ids(req) { const { searchParams } = new URL(req.url); return searchParams.getAll(\"id\").map(Number); }\n"],
+    ["Q2 Object.keys(o).map(Number)", P405, "function ks(o) { return Object.keys(o).map(Number); }\n"],
+    ["Q3 this.items.map(String) in a class", P405, "class Repo { items = []; names() { return this.items.map(String); } }\n"],
+    ["Q4 an imported client's result rows.map(String)", P405, "async function names() { const rows = await db.list(); return rows.map(String); }\n"],
+    ["Q5 a spread copy's map(String)", P405, "function f(s) { return [...s].map(String); }\n"],
+    ["Q6 Array.from(s).map(Number)", P405, "function f(s) { return Array.from(s).map(Number); }\n"],
+    ["Q7 a map callback returning e.constructor", P405, "function f(errs) { return errs.map((e) => e.constructor); }\n"],
+  ])("reports %s (MR !347 fix round 4, accepted cost)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not
   // timed: every Map lookup the whole scan makes (the parse, the binder, the purity memo), for a nesting
   // depth and for twice that depth; linear work doubles, the walk it replaced grew about eightfold.
