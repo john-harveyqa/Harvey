@@ -1539,6 +1539,24 @@ describe("the line redactor carries an open private-key block across lines (GitL
     expect(out).toBe("before\n[REDACTED]\nafter\n");
   });
 
+  // 346-R1-1: a line ending inside a BEGIN label longer than what is kept left its cut flag set for the next line, so a
+  // key block at the start of that line ran to the stream's end and every later line was dropped.
+  it("starts each line without a BEGIN label cut at the end of the line before", () => {
+    const rand = seeded(0x3461);
+    const key = "-----BEGIN RSA PRIVATE KEY-----\nMIIEMadeUpPemBody0123abcdef\n-----END RSA PRIVATE KEY-----\n";
+    for (const unterminated of [`-----BEGIN ${"A".repeat(1_100)}`, `DUMP -----BEGIN DATA ${"0A 1B ".repeat(200)}`]) {
+      const text = `start\n${unterminated}\n${key}after line one\nafter line two\n`;
+      const expected = `start\n${unterminated}\n[REDACTED]\nafter line one\nafter line two\n`;
+      expect(redactSecrets(text)).toBe(expected);
+      let once = "";
+      const redactor = createBoundedLineRedactor({ write: (chunk) => { once += chunk; } });
+      redactor.write(text);
+      redactor.end();
+      expect(once).toBe(expected);
+      for (let run = 0; run < 20; run++) expect(inChunks(text, rand)).toBe(expected);
+    }
+  });
+
   it("follows a block through a body line too long to keep", () => {
     const long = "MIIE".repeat(40);
     const out = inChunks(`-----BEGIN RSA PRIVATE KEY-----\n${long}\nMIIEMadeUpPemBody0123abcdef\n-----END RSA PRIVATE KEY-----\nafter\n`, seeded(0x2178), 64);

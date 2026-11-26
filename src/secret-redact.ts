@@ -1290,7 +1290,10 @@ function createKeyBlockTracker(): { feed(piece: string): void; lineEnd(): number
       const hiddenTo = openAtLineStart === undefined ? -1 : closedAt >= 0 ? closedAt : Infinity;
       openAtLineStart = open;
       closedAt = -1;
+      // 346-R1-1: a label cut at the end of a line is not continued by the next one; a stale flag opened the next
+      // line's first key block to the stream's end, so every later line was dropped.
       keep = "";
+      labelCut = false;
       fed = 0;
       resume = 0;
       return hiddenTo;
