@@ -521,6 +521,9 @@ describe("the 50-line evidence tail reads a bounded window (GitLab #2188)", () =
     ["a PEM key, then one body line quoted in an assertion", `-----BEGIN RSA PRIVATE KEY-----\n${pemBody.join("\n")}\n-----END RSA PRIVATE KEY-----\n`, `expected line 1 to equal ${pemBody[3]}`, [pemBody[3]!]],
     ["an Authorization: Bearer = token, then the token alone", "Authorization: Bearer = Zq9MadeUpBearerValue77\n", "retry with Zq9MadeUpBearerValue77", ["Zq9MadeUpBearerValue77"]],
     ["a credential word in a scheme tail, then its value alone", "authorization: Bearer token Zq9SchemeTailValue88\n", "retry with Zq9SchemeTailValue88", ["Zq9SchemeTailValue88"]],
+    // GitLab #2241: the scheme tail is read only when a credential word, separators and eight value characters stand in
+    // it. Here only eight do, and only once the `=` of `:=` is read as the value's first character.
+    ["a credential word in a scheme tail whose value is eight characters after `:=`", "authorization: Bearer token:=Zq9edg1\n", "retry with =Zq9edg1", ["=Zq9edg1"]],
   ])("carries hiding by value from before the window: %s", (_label, early, late, secrets) => {
     const text = `${early}${FILLER}${late}\nlast line\n`;
     expect(text.indexOf(late)).toBeGreaterThan(WINDOW / 2);
@@ -550,16 +553,53 @@ describe("the 50-line evidence tail reads a bounded window (GitLab #2188)", () =
     expect(redactSecretsTail(text, 50)).toBe("[REDACTED]");
   });
 
-  // A one-line run of `authorization: bearer token x ` gives every match a 512-character scheme tail full of credential
-  // words, the shape that took seconds whole: the read before the window stops at its deadline and the tail is hidden.
-  it("hides the whole tail when the read before the window passes its deadline", () => {
-    const text = `${"authorization: bearer token x ".repeat(1_150_000)}\nlast line\n`;
-    expect(text.length).toBeGreaterThan(32 * 1024 * 1024);
-    const started = performance.now();
-    const tail = redactSecretsTail(text, 50);
-    const took = performance.now() - started;
-    expect(tail).toBe("[REDACTED]");
-    expect(took, `${took.toFixed(0)} ms`).toBeLessThan(3_000);
+  // GitLab #2241: the read before the window is bounded by a count of the characters it reads, not by a clock. A one-line
+  // run of `authorization: bearer token x ` gives every match a 512-character scheme tail, each tested once (about 529 Mi
+  // characters at 32 MiB, past the 64 Mi budget): the tail is withheld, says why, and is the same on every run.
+  const WITHHELD = "[REDACTED: output tail withheld because the earlier output holds more credential-bearing text than Harvey's redaction budget covers]";
+  const overBudget = `${"authorization: bearer token x ".repeat(1_150_000)}\nlast line\n`;
+  it("withholds the tail, and says so, when the read before the window passes its work budget", () => {
+    expect(overBudget.length).toBeGreaterThan(32 * 1024 * 1024);
+    expect(redactSecretsTail(overBudget, 50)).toBe(WITHHELD);
+    expect(redactSecretsTail(overBudget, 50)).toBe(WITHHELD);
+  });
+
+  // Request logs the defect review of !342 measured (342-R2-1): a curl -v log whose Authorization lines hold a credential
+  // word with no value after it, and a JSON headers log with a fixed test key. Whether they print does not depend on time:
+  // the clock below says every reading of it is a second later, and both still print at 8 and 32 MiB.
+  const MiB = 1024 * 1024;
+  const requestLog = (line: (i: number) => string, size: number): string => {
+    const parts: string[] = [];
+    for (let length = 0, i = 0; length < size; i++) {
+      parts.push(line(i));
+      length += parts.at(-1)!.length;
+    }
+    return `${parts.join("")}FAIL src/reset.test.ts > resets\n[harvey] stopped waiting after 900000ms`;
+  };
+  const REQUEST_LOGS: [string, (i: number) => string, string][] = [
+    ["curl -v", (i) => `> GET /api/v1/items/${i} HTTP/1.1\n> Authorization: Bearer Zq9fixture.jwt.value; password reset flow id=${i}\n`, "Zq9fixture.jwt.value"],
+    ["JSON headers", (i) => `{"level":"debug","msg":"request","req":{"method":"GET","url":"/api/v1/items/${i}","headers":{"authorization":"Bearer Zq9test-token-fixture","x-api-key":"Zq9test_api_key_fixture","accept":"application/json"}}}\n`, "Zq9test_api_key_fixture"],
+  ];
+  it.each(REQUEST_LOGS)("prints the tail of a %s request log of 8 and 32 MiB however slow the clock says the read is", (_shape, line, secret) => {
+    let now = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => (now += 1_000));
+    try {
+      for (const size of [8 * MiB, 32 * MiB]) {
+        const tail = redactSecretsTail(requestLog(line, size), 50);
+        expect(tail.split("\n")).toHaveLength(50);
+        expect(tail.endsWith("FAIL src/reset.test.ts > resets\n[harvey] stopped waiting after 900000ms"), `${size / MiB} MiB`).toBe(true);
+        expect(tail).not.toContain(secret);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  // The residual GitLab #2250 names, pinned so a change to it is seen: a headers log whose every scheme tail differs (a
+  // request id) and holds a credential word with a value is read in full per line, so at 16 MiB it passes the budget.
+  it("withholds a request log whose scheme tails all differ, past the work budget (GitLab #2250 residual)", () => {
+    const log = requestLog((i) => `{"level":"debug","headers":{"authorization":"Bearer Zq9test-token-fixture","x-request-id":"req-${i.toString(16).padStart(8, "0")}","x-api-key":"Zq9test_api_key_fixture"}}\n`, 16 * MiB);
+    expect(redactSecretsTail(log, 50)).toBe(WITHHELD);
   });
 
   it("returns exactly the whole-text tail for a capture inside the window", () => {
@@ -580,6 +620,15 @@ describe("the 50-line evidence tail reads a bounded window (GitLab #2188)", () =
     expect(took, `${took.toFixed(0)} ms`).toBeLessThan(2_000);
     expect(tail.split("\n")).toHaveLength(50);
     expect(tail.split("\n").every((line) => line === "Authorization: Bearer [REDACTED]")).toBe(true);
+    // GitLab #2241: the two request logs above, at 32 MiB, inside the same budget.
+    for (const [shape, line] of REQUEST_LOGS) {
+      const log = requestLog(line, 32 * MiB);
+      const began = performance.now();
+      const logTail = redactSecretsTail(log, 50, environmentCredentialValues(process.env));
+      const spent = performance.now() - began;
+      expect(spent, `${shape}: ${spent.toFixed(0)} ms`).toBeLessThan(2_000);
+      expect(logTail.endsWith("[harvey] stopped waiting after 900000ms"), shape).toBe(true);
+    }
   });
 
   // The seam: a real child prints the key block of the row above; the BEGIN line is more than 1 MiB before the end.
@@ -592,6 +641,21 @@ describe("the 50-line evidence tail reads a bounded window (GitLab #2188)", () =
       expect(run.exitCode).toBe(0);
       expect(run.outputTail).not.toContain("MIIEMadeUpPemBody");
       expect(run.outputTail).toBe(redactSecretsTail(keyText, 50));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #2241, the seam: a real child prints the capture past the work budget, and the outputTail the fix evidence
+  // records says the tail was withheld.
+  it("records the withheld wording as a real child's outputTail when the read passes its work budget", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-2241-"));
+    try {
+      writeFileSync(join(dir, "out.txt"), overBudget);
+      writeFileSync(join(dir, "emit.cjs"), 'process.stdout.write(require("node:fs").readFileSync(__dirname + "/out.txt", "utf8"));\n');
+      const run = await runCommand(`${node} emit.cjs`, dir);
+      expect(run.exitCode).toBe(0);
+      expect(run.outputTail).toBe(WITHHELD);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

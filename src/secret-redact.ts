@@ -886,11 +886,9 @@ function redactCarrying(text: string, configuredSecrets: readonly string[], carr
 // or holding another BEGIN runs to the text's end) is hidden by value, the whole block and each body run of 8 or more
 // characters. Hiding by value after the passes can only add to what they hid.
 const PRIVATE_KEY_BLOCK = /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----(?:(?!-----BEGIN )[\s\S])*?(?:-----END \1-----|-----BEGIN [\s\S]*$|$)/g;
-// `tick`, when given, is called once per block, so a caller can bound the read (redactSecretsTail's pre-pass).
-function* privateKeyPieceStream(text: string, tick?: () => void): Generator<string> {
+function* privateKeyPieceStream(text: string): Generator<string> {
   if (!text.includes("PRIVATE KEY")) return;
   for (const block of text.matchAll(PRIVATE_KEY_BLOCK)) {
-    tick?.();
     yield block[0];
     const body = block[0].replace(/^-----BEGIN [^-]*-----/, "").replace(/-----END [^-]*-----$/, "");
     for (const run of body.split(/[\s"'`,;]+|\\n/)) if (run.length >= MIN_BARE_SECRET) yield run;
@@ -909,21 +907,43 @@ const privateKeyPieces = (text: string): string[] => [...new Set(privateKeyPiece
 // GitLab #2188 fix round 1: every range credentialRanges and insideRanges return starts at a match of one of the two
 // credential-word lists, and CREDENTIAL_WORD holds every word of CREDENTIAL_WORD_MAIN, so a tail holding no
 // CREDENTIAL_WORD is skipped unread: the same values, without six passes over a tail that has none (a log of distinct
-// `Authorization: Bearer <token>` lines). `tick` is called once per match.
-function* schemeCredentialStream(text: string, tick?: () => void): Generator<string> {
+// `Authorization: Bearer <token>` lines).
+//
+// GitLab #2241: every pattern of those passes that yields a range is a credential word, its separators and (looked
+// ahead to or read) eight value characters, and `secret` takes its suffix whole in each. So a tail with no such run
+// anywhere yields nothing and is skipped unread: a curl log's `Bearer <jwt>; password reset flow` holds the word, not a
+// value. `work`, when given, counts what the read costs (redactSecretsTail's pre-pass): each tail's characters once as
+// they are tested, then SCHEME_TAIL_PASSES times more if the passes read them, and the read stops once the count passes
+// `limit`. A tail the passes already read is not read again, since the same tail gives the same values.
+interface SchemeTailWork {
+  spent: number;
+  readonly limit: number;
+  readonly read: Set<string>;
+}
+function* schemeCredentialStream(text: string, work?: SchemeTailWork): Generator<string> {
   for (const match of text.matchAll(/authorization["'\s:=]+(?:basic|bearer)(\s*[=:][\s=:]*([^\s"',;]+))?/gi)) {
-    tick?.();
     if (match[2] !== undefined && match[2].length >= MIN_BARE_SECRET) yield match[2];
     const from = match.index + match[0].length - (match[1]?.length ?? 0);
     const window = text.slice(from, from + SCHEME_TAIL);
     const tail = window.split("\n", 1)[0]!;
-    if (!ANY_CREDENTIAL_WORD.test(tail)) continue;
+    if (work !== undefined) {
+      work.spent += tail.length;
+      if (work.spent > work.limit) return;
+      if (work.read.has(tail)) continue;
+    }
+    if (!CREDENTIAL_VALUE_AHEAD.test(tail)) continue;
+    if (work !== undefined) {
+      work.spent += SCHEME_TAIL_PASSES * tail.length;
+      if (work.spent > work.limit) return;
+      work.read.add(tail);
+    }
     for (const [start, end] of [...credentialRanges(tail), ...insideRanges(tail)]) if (end - start >= MIN_BARE_SECRET) yield tail.slice(start, end);
   }
 }
 const schemeCredentialValues = (text: string): string[] => [...schemeCredentialStream(text)];
 const SCHEME_TAIL = 512;
-const ANY_CREDENTIAL_WORD = new RegExp(CREDENTIAL_WORD, "i");
+const SCHEME_TAIL_PASSES = 7;
+const CREDENTIAL_VALUE_AHEAD = new RegExp(CREDENTIAL_WORD + String.raw`["'\s:=]+(?=[^\s"']{8})`, "i");
 
 // `readInside: false` is redactSecrets without the GitLab #2090 passes, for the line redactor to see which label the
 // redaction before them would have held.
@@ -1296,56 +1316,56 @@ function createKeyBlockTracker(): { feed(piece: string): void; lineEnd(): number
 // that text yields (each key block and body run, the credential after `authorization: Bearer =`, the credential words'
 // values in a scheme tail, read up to SCHEME_TAIL past the window's start) join the window's own after-pass, so a value
 // labelled before the window is hidden where it appears again inside it. The read is bounded: past COVER_BUDGET
-// characters of distinct values the whole text would be hidden anyway, and past TAIL_PREPASS_MS it stops; either way the
-// tail is hidden whole. Not carried (GitLab #2237): the values redactCredentialWords carries by text on its carried and
+// characters of distinct values the whole text would be hidden anyway, so the tail is hidden whole, as the whole-capture
+// scrub hid it. Not carried (GitLab #2237): the values redactCredentialWords carries by text on its carried and
 // fail-closed paths (`lost` pieces and carryInsideValues), which only a full read of the text before the window finds.
+//
+// GitLab #2241: the scheme tails' read was stopped by a 1 s clock, so whether a tail printed depended on the machine's
+// speed and load, and request logs of 6 to 32 MiB lost their tail. It is now bounded by TAIL_PREPASS_WORK characters read,
+// counted on the input as schemeCredentialStream says, so a capture always gives the same tail. Past the budget the tail
+// is withheld and says so (TAIL_WITHHELD), where the bare `[REDACTED]` read as "a secret was here". MEASURED 2026-11-25
+// at load 2 to 3: a curl -v or JSON headers log of 32 MiB, the capture's cap, reads about 14 Mi characters and prints;
+// a capture that reaches the budget stops after about 0.7 s.
 const TAIL_WINDOW = 1_048_576;
 const TAIL_LOOKBACK = 4_096;
-const TAIL_PREPASS_MS = 1_000;
+// 2^26, written out: the environment census models no operator in a module constant.
+const TAIL_PREPASS_WORK = 67_108_864;
+const TAIL_WITHHELD = "[REDACTED: output tail withheld because the earlier output holds more credential-bearing text than Harvey's redaction budget covers]";
 export function redactSecretsTail(text: string, lines: number, configuredSecrets: readonly string[] = []): string {
   const lastLines = (redacted: string): string => {
     const all = redacted.split("\n");
     return all.slice(Math.max(0, all.length - lines)).join("\n");
   };
   if (text.length <= TAIL_WINDOW) return lastLines(redactSecrets(text, configuredSecrets));
-  const started = performance.now();
   const start = safeWindowStart(text, text.length - TAIL_WINDOW, configuredSecrets);
   if (start === undefined) return "[REDACTED]";
   const blocks = createKeyBlockTracker();
   blocks.feed(text.slice(0, start));
   const open = blocks.open();
   if (open === TO_STREAM_END) return "[REDACTED]";
-  const carried = carriedByValue(text.slice(0, start + SCHEME_TAIL), started + TAIL_PREPASS_MS);
-  if (carried === undefined) return "[REDACTED]";
+  const carried = carriedByValue(text.slice(0, start + SCHEME_TAIL));
+  if (carried === "cover") return "[REDACTED]";
+  if (carried === "work") return TAIL_WITHHELD;
   const replay = open === undefined ? "" : `-----BEGIN ${open}-----\n`;
   return lastLines(redactCarrying(replay + text.slice(start), configuredSecrets, carried));
 }
 
-// The distinct after-pass values of `prefix`, or undefined once their length passes COVER_BUDGET (the cover would hide
-// the whole text) or the clock passes `deadline`.
-function carriedByValue(prefix: string, deadline: number): string[] | undefined {
+// The distinct after-pass values of `prefix`; "cover" once their length passes COVER_BUDGET (the cover would hide the
+// whole text), "work" once the scheme tails' read passes TAIL_PREPASS_WORK.
+function carriedByValue(prefix: string): string[] | "cover" | "work" {
   const values = new Set<string>();
   let total = 0;
-  let ticks = 0;
-  const tick = (): void => {
-    if ((++ticks & 255) === 0 && performance.now() > deadline) throw new TailPrepassStopped();
-  };
-  try {
-    for (const stream of [privateKeyPieceStream(prefix, tick), schemeCredentialStream(prefix, tick)]) {
-      for (const value of stream) {
-        if (values.has(value)) continue;
-        values.add(value);
-        total += value.length;
-        if (total > COVER_BUDGET) return undefined;
-      }
+  const work: SchemeTailWork = { spent: 0, limit: TAIL_PREPASS_WORK, read: new Set() };
+  for (const stream of [privateKeyPieceStream(prefix), schemeCredentialStream(prefix, work)]) {
+    for (const value of stream) {
+      if (values.has(value)) continue;
+      values.add(value);
+      total += value.length;
+      if (total > COVER_BUDGET) return "cover";
     }
-  } catch (error) {
-    if (error instanceof TailPrepassStopped) return undefined;
-    throw error;
   }
-  return [...values];
+  return work.spent > work.limit ? "work" : [...values];
 }
-class TailPrepassStopped extends Error {}
 
 function safeWindowStart(text: string, from: number, configuredSecrets: readonly string[]): number | undefined {
   const spaced = spacedConfiguredLength(configuredSecrets);

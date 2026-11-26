@@ -47,6 +47,11 @@
       "issue": 2146,
       "reason": "MEASURED 2026-11-22: GitLab #2146 (Introduced-by: !192, a scope no vocabulary names is still read as payload when a swapped call's literal did more than lose members) is what GitLab #1806 left open, and #1806 is the gap the acceptance verification of !192 itself found before merge. !192's description records it: 'The residual name gap is stated in the `carriesScope` comment and filed: `orgRef`, `workspaceSlug`, `accountUuid`, `project_id`, a dropped `...scope` spread, and inbox-zero's `emailAccountId` still read as payload. follow-up #1806', and !192's commit ce46761f6 writes the same trade into the carriesScope comment. The review reported it and the merge recorded it, so there is no missed catch to replay; a positive case would score a finding the review already made. Filed from the #1806 merge request so the remainder is not lost when #1806 closes.",
       "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab mr view 192 2>/dev/null) || exit 127; ! printf %s \"$out\" | grep -qF \"residual name gap is stated\""
+    },
+    {
+      "issue": 2250,
+      "reason": "MEASURED 2026-11-25: GitLab #2250 (Introduced-by: !342, Should-have-caught: defect-review, a request log whose scheme tails all differ is withheld from the evidence tail past about 13 MiB) is the part of finding 342-R2-1 that GitLab #2241's work budget leaves. The round-2 defect review of !342 reported 342-R2-1 before the merge (note 4326090497 on !342, 2026-11-25T20:46Z: the pre-read before the window loses the tail of realistic request logs), and it was merged as-is by operator ruling and filed as #2241. The review reported it, so there is no missed catch to replay; a positive case would score a finding the review already made, the same shape as the exclusion for #2089.",
+      "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab api 'projects/:id/merge_requests/342/notes?per_page=100' 2>/dev/null) || exit 127; ! printf %s \"$out\" | grep -qF '342-R2-1'"
     }
   ],
   "notReplayable": [
