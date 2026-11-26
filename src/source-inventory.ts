@@ -1231,14 +1231,15 @@ function matchesNormalizedExclusion(exclusion: SourceExclusion, normalized: stri
 }
 
 /**
- * A literal path as a glob that matches it (GitLab !348 348-R1-3). Next.js routes put glob characters in real paths
- * (`app/(marketing)`, `app/[...slug]`, `app/@modal/(.)photo`); left as they were, an ignore entry matched nothing and
- * jscpd opened the very file it was told to skip. Backslash escapes do not survive jscpd's rebasing of an entry onto an
- * absolute path (MEASURED: an escaped `app/\[id\]/page.tsx` stopped matching), so each such character becomes `?`, one
- * character other than `/`. The entry then also matches a path that differs only at those positions.
+ * A literal path as a glob that matches only it (GitLab !348 348-R1-3, 348-R2-1): each glob character backslash-escaped.
+ * Next.js routes put them in real paths (`app/(marketing)`, `app/[...slug]`, `app/@modal/(.)photo`); left as they were,
+ * an ignore entry matched nothing (jscpd then opened the very file it was told to skip) or, in knip, `[a]` matched
+ * `a` too. MEASURED with real jscpd and knip: the escaped entry matches the path and no sibling. runJscpd anchors a
+ * relative entry at the escaped scan directory, because its earlier `../` rebasing lost the escapes; Harvey's own
+ * matchesGlob reads them too.
  */
 export function literalGlob(path: string): string {
-  return path.replace(/[()[\]{}*?!\\|]/g, "?");
+  return path.replace(/[()[\]{}*?!+@|\\]/g, "\\$&");
 }
 
 export function sourceExclusionGlob(exclusion: SourceExclusion): string {

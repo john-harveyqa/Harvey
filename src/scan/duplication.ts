@@ -33,9 +33,12 @@ export function literalIgnoreGlobs(paths: readonly string[]): string[] {
   return paths.map((path) => path.endsWith("/") ? `${literalGlob(path.slice(0, -1))}/**` : literalGlob(path));
 }
 
-function ignoreRelativeToTemporaryConfig(configDir: string, targetDir: string, pattern: string): string {
+// A target-relative entry is anchored at the scan directory, itself escaped, so jscpd's resolution relative to its
+// config file leaves it where it is and fast-glob receives an anchored path. The earlier `../` rebasing turned every
+// backslash into `/`, so an escaped literal path matched nothing (GitLab !348 348-R2-1).
+function anchoredIgnore(targetDir: string, pattern: string): string {
   if (isAbsolute(pattern) || pattern.startsWith("**/")) return pattern;
-  return join(relative(configDir, targetDir), pattern).split("\\").join("/");
+  return `${literalGlob(targetDir)}/${pattern}`;
 }
 
 function readJscpdConfig(dir: string): Record<string, unknown> {
@@ -82,11 +85,11 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdReport {
     writeFileSync(configPath, JSON.stringify({
       ...targetConfig,
       // jscpd first resolves non-** ignore entries relative to the CONFIG FILE, which lives in our
-      // temporary report directory. Rebase target-relative entries into that coordinate; jscpd then
-      // resolves them back to the target cwd and fast-glob receives the intended anchored path.
-      // Absolute and leading-** patterns already carry their own coordinate/any-depth semantics.
+      // temporary report directory, so a target-relative entry is anchored at the scan directory
+      // (anchoredIgnore). Absolute and leading-** patterns already carry their own coordinate/any-depth
+      // semantics.
       ignore: [...new Set([...targetIgnore, ...JSCPD_IGNORE_GLOBS, ...(opts.ignoreGlobs ?? [])])]
-        .map((glob) => ignoreRelativeToTemporaryConfig(outDir, scanDir, glob)),
+        .map((glob) => anchoredIgnore(scanDir, glob)),
     }));
     // --threshold 100 overrides any client .jscpd.json so the scan never exits
     // non-zero on us — we want the raw report, not jscpd's own pass/fail gate.

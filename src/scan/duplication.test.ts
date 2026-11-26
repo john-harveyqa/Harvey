@@ -1,7 +1,10 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { matchesGlob } from "../quality-scan.js";
 import { productSourceInventory, sourceExclusionGlob } from "../source-inventory.js";
 import { literalIgnoreGlobs, runJscpd } from "./duplication.js";
 
@@ -140,9 +143,56 @@ describe("literal paths as jscpd ignore entries", () => {
     }
   });
 
-  it("matches a route-shaped exact exclusion as the literal path", () => {
-    expect(sourceExclusionGlob({ path: "app/[...slug]/page.js", reason: "r", match: "exact" })).toBe("app/?...slug?/page.js");
-    expect(sourceExclusionGlob({ path: "app/(marketing)/out", reason: "r", match: "anchored" })).toBe("app/?marketing?/out/**");
+  // GitLab !348 348-R2-1: the `?` spelling of round 1 also matched a readable sibling (`app/[a]` for `app/(a)`), so jscpd
+  // analysed neither and nothing named the readable one. The escaped entry, anchored at the scan directory, matches the
+  // locked file alone: not a sibling, and not a nested path with the same suffix.
+  const analysedBy = (root: string, report: ReturnType<typeof runJscpd>): string[] => {
+    const formats = (report.statistics as { formats?: Record<string, { sources?: Record<string, unknown> }> }).formats ?? {};
+    return Object.values(formats).flatMap((format) => Object.keys(format.sources ?? {})).map((path) => path.replace(`${root}/`, "")).sort();
+  };
+
+  it.skipIf(process.getuid?.() === 0)("ignores only the locked file: its glob-character sibling and a nested same-suffix file are still analysed", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-siblings-")));
+    dirs.push(root);
+    const locked = "app/(a)/page.tsx";
+    const readable = ["app/[a]/page.tsx", "app/xay/page.tsx", "packages/x/app/(a)/page.tsx", "src/x.ts"];
+    for (const [index, path] of [locked, ...readable].entries()) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), block(`f${index}`));
+    }
+    chmodSync(join(root, locked), 0);
+    try {
+      const report = runJscpd(root, { timeoutMs: 30_000, sourceFileCount: () => readable.length, ignoreGlobs: literalIgnoreGlobs([locked]) });
+      expect(analysedBy(root, report)).toEqual(readable);
+    } finally {
+      chmodSync(join(root, locked), 0o644);
+    }
+  });
+
+  it("writes a route-shaped exclusion escaped, and Harvey's own matcher reads it as the literal path", () => {
+    const exact = sourceExclusionGlob({ path: "app/[a]/page.js", reason: "r", match: "exact" });
+    expect(exact).toBe("app/\\[a\\]/page.js");
+    expect(sourceExclusionGlob({ path: "app/(marketing)/out", reason: "r", match: "anchored" })).toBe("app/\\(marketing\\)/out/**");
+    expect(["app/[a]/page.js", "app/a/page.js", "app/(a)/page.js"].filter((path) => matchesGlob(exact, path))).toEqual(["app/[a]/page.js"]);
+  });
+
+  // M5: knip's ignore matcher is not jscpd's. MEASURED: the raw entry `app/[a]/page.ts` also dropped `app/a/page.ts`.
+  it("gives knip an exclusion that ignores the literal path and no sibling", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-knip-siblings-"));
+    dirs.push(root);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "k", version: "1.0.0" }));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "index.ts"), "export const used = 1;\n");
+    for (const dir of ["(a)", "[a]", "a"]) {
+      mkdirSync(join(root, "app", dir), { recursive: true });
+      writeFileSync(join(root, "app", dir, "page.ts"), "export const page = 1;\n");
+    }
+    const ignore = sourceExclusionGlob({ path: "app/[a]/page.ts", reason: "r", match: "exact" });
+    writeFileSync(join(root, "knip.json"), JSON.stringify({ entry: ["src/index.ts"], project: ["**/*.ts"], ignore: [ignore] }));
+    const knip = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules", ".bin", "knip");
+    const run = spawnSync(knip, ["--no-progress", "--reporter", "json"], { cwd: root, encoding: "utf8", timeout: 60_000 });
+    const unused = (JSON.parse(run.stdout) as { files: string[] }).files.filter((file) => file.startsWith("app/")).sort();
+    expect(unused).toEqual(["app/(a)/page.ts", "app/a/page.ts"]);
   });
 });
 
