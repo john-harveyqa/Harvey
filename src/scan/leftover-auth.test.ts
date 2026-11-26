@@ -1178,6 +1178,93 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(reported(top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
   });
 
+  // GitLab #2235: shapes where unreviewed code ran before the guard while main cleared the route. Each
+  // row fails on main (5f89bd27f); the clear rows below are their benign twins and pass on both.
+  it.each([
+    // 1: a constructor chain reaches Function, which turns a string into code.
+    ["1-F1 new Object.constructor(code).call()", `new Object.constructor("process.exit(1)").call();`, ""],
+    ["1-F2 new Math.max.constructor(code).call()", `new Math.max.constructor(req.query.code).call();`, ""],
+    ["1-F3 new ''.constructor.constructor(code).call()", `new "".constructor.constructor(req.query.code).call();`, ""],
+    ["1-F4 a request string's constructor.constructor(code)", `req.query.a.constructor.constructor(req.query.code);`, ""],
+    ["1-F5 Object.constructor(code)", `Object.constructor(req.query.code);`, ""],
+    // 2: a template converts each substitution, running its toString; so does an operator.
+    ["2-B11 a template's method", "`${SERVICES.a}`.trim();", ""],
+    ["2-B12 a template handed to Math.max", "Math.max(`${SERVICES.a}`);", ""],
+    ["2-B13 a template in an array literal", "[`${SERVICES.a}`].join();", ""],
+    ["2-B14 a template bound, then a method", "const s = `${SERVICES.a}`;\ns.trim();", ""],
+    ["2-B15 a template in an answer", "res.status(400).json({ e: `${SERVICES.a}` });", ""],
+    ["2-B16 a concatenation handed to Math.max", `Math.max(SERVICES.a + "");`, ""],
+    ["2-B17 a unary plus handed to Math.max", `Math.max(+SERVICES.a);`, ""],
+    // 3: module-level writes onto a literal constant or list that are not assignments.
+    ["3-M1 a getter pushed onto a constant's list", `await CFG.list.at(-1).get().restart();`, "const CFG = { list: [] };\nCFG.list.push({ get: () => SERVICES.a });\n"],
+    ["3-M2 Reflect.set onto a constant", `await CFG.get().restart();`, "const CFG = {};\nReflect.set(CFG, \"get\", () => SERVICES.a);\n"],
+    ["3-M3 splice into a list", `L[0].call();`, "const L = [];\nL.splice(0, 0, resetDatabase);\n"],
+    ["3-M4 Array.prototype.push.call", `L[0].call();`, "const L = [];\nArray.prototype.push.call(L, resetDatabase);\n"],
+    ["3-C1 push, then an element's call", `L[0].call();`, "const L = [];\nL.push(resetDatabase);\n"],
+    ["3-C3 push, then at(0).call()", `L.at(0).call();`, "const L = [];\nL.push(resetDatabase);\n"],
+    ["3-C4 push, then forEach", `L.forEach((f) => f.call());`, "const L = [];\nL.push(resetDatabase);\n"],
+    ["3-C5 unshift", `L[0].call();`, "const L = [];\nL.unshift(resetDatabase);\n"],
+    ["3-C6 fill", `L[0].call();`, "const L = [0];\nL.fill(resetDatabase);\n"],
+    ["3-C7 push inside a module function", `L[0].call();`, "const L = [];\nfunction init() { L.push(resetDatabase); }\ninit();\n"],
+    ["3-C8 push through a module alias of the list", `CFG.list[0].call();`, "const CFG = { list: [] };\nconst l = CFG.list;\nl.push(resetDatabase);\n"],
+    ["3-C9 Array.prototype.push.apply", `L[0].call();`, "const L = [];\nArray.prototype.push.apply(L, [resetDatabase]);\n"],
+    ["3-C11 a helper pushing onto its parameter", `L[0].call();`, "const L = [];\nfunction add(l) { l.push(resetDatabase); }\nadd(L);\n"],
+    ["3-C12 Reflect.set through an alias of Reflect", `await CFG.get().restart();`, "const CFG = {};\nconst R = Reflect;\nR.set(CFG, \"get\", () => SERVICES.a);\n"],
+    ["3-C13 [].push.call", `L[0].call();`, "const L = [];\n[].push.call(L, resetDatabase);\n"],
+    ["3-C14 Reflect.apply of an array's push", `L[0].call();`, "const L = [];\nReflect.apply([].push, L, [resetDatabase]);\n"],
+    // 4: members of the request and response that are not request data.
+    ["4-L1 res.app.locals", `res.app.locals.svc.restart();`, ""],
+    ["4-L2 req.app.locals", `req.app.locals.services.restart();`, ""],
+    ["4-L3 app.locals through an answer's result", `res.status(200).app.locals.svc.restart();`, ""],
+    ["4-L5 res.locals", `res.locals.svc.restart();`, ""],
+    ["4-L6 req.socket", `req.socket.unref();`, ""],
+    ["4-L7 app destructured from req", `const { app } = req;\napp.locals.svc.restart();`, ""],
+    ["4-L8 req['app']", `req["app"].locals.svc.restart();`, ""],
+    ["4-L9 an alias of req", `const r = req;\nr.app.locals.svc.restart();`, ""],
+    ["4-L10 req handed to a helper", `h(req);`, "function h(r) { r.app.locals.svc.restart(); }\n"],
+    ["4-L11 req pushed into a local array", `const a = [];\na.push(req);\na[0].app.locals.svc.restart();`, ""],
+    ["4-L12 Object.values(req)", `Object.values(req).forEach((v) => v.locals.svc.restart());`, ""],
+    // 5: a prototype or a built-in reached indirectly.
+    ["5-P11 a getPrototypeOf('') const, a request string", `req.query.a.trim();`, "const P = Object.getPrototypeOf(\"\");\nP.trim = resetDatabase;\n"],
+    ["5-P11b a getPrototypeOf('') const, a string literal", `"x".trim();`, "const P = Object.getPrototypeOf(\"\");\nP.trim = resetDatabase;\n"],
+    ["5-P12 a helper patching String.prototype", `req.query.a.trim();`, "function patch(p) { p.trim = resetDatabase; }\npatch(String.prototype);\n"],
+    ["5-P13 Math replaced through an alias of globalThis", `Math.random();`, "const g = globalThis;\ng.Math = { random: resetDatabase };\n"],
+    ["5-P14 a getPrototypeOf(0) const", `(1).toFixed();`, "const P = Object.getPrototypeOf(0);\nP.toFixed = resetDatabase;\n"],
+    // 6: implicit code execution from a value the scan trusted.
+    ["6-1 a thenable on a pushed constant, adopted by then", `await req.json().then(() => L[0]);`, "const L = [];\nL.push({ then: (r) => r(resetDatabase()) });\n"],
+    ["6-2 String() of app.locals", `String(req.app.locals.svc);`, ""],
+    ["6-3 for-of over app.locals", `for (const x of res.app.locals.list) x.toString();`, ""],
+    ["6-4 a template of app.locals", "`${req.app.locals.svc}`.trim();", ""],
+    ["6-5 a spread of a pushed iterator", `Math.max(...L[0]);`, "const L = [];\nL.push({ [Symbol.iterator]: resetDatabase });\n"],
+    ["6-7 a template of a pushed toString", "`${L[0]}`.trim();", "const L = [];\nL.push({ toString: resetDatabase });\n"],
+    ["6-8 a getter on a pushed object", `String(L[0].a);`, "const L = [];\nL.push({ get a() { return resetDatabase(); } });\n"],
+  ])("reports %s before the guard (GitLab #2235)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["Z1 Math.random().toFixed()", `Math.random().toFixed();`, ""],
+    ["Z2 Object.assign({}, req.query)", `const q = Object.assign({}, req.query);\nq.a.toString();`, ""],
+    ["Z3 request data pushed into a local array", `const out = [];\nfor (const x of req.body.ids) out.push(Number(x));\nout.join(",");`, ""],
+    ["Z4 request members pushed into a local array", `const out = [];\nfor (const x of req.body.ids) out.push(x.id);\nout.join(",");`, ""],
+    ["Z5 a globalThis client singleton", `req.query.a.trim();`, "globalThis.prisma = globalThis.prisma || db;\n"],
+    ["Z6 a template of request strings and literals", "const s = `${req.query.a}-${1}-x`;\ns.trim();", ""],
+    ["Z7 a template's method", "`${req.query.a}`.trim();", ""],
+    ["Z8 a module constant list", `if (!ALLOWED.includes(req.method)) return res.status(405).end();`, "const ALLOWED = [\"GET\", \"POST\"];\n"],
+    ["Z9 a module constant object", `const u = new URL(req.url, CFG.base);\nu.searchParams.get("a");`, "const CFG = { base: \"https://x\" };\n"],
+    ["Z10 a module list pushed with data only", `ALLOWED.includes(req.query.a);`, "const ALLOWED = [];\nALLOWED.push(1, \"a\");\n"],
+    ["Z11 request data members", `const { id } = req.query;\nreq.headers["x-a"]?.toString();\nreq.cookies.a?.trim();\nreq.method.toLowerCase();\nreq.url.startsWith("/");\nString(id);`, ""],
+    ["Z12 App Router request reads", `const body = await req.json();\nreq.nextUrl.searchParams.get("a");\nreq.headers.get("x");\nbody.a?.toString();`, ""],
+    ["Z13 an answer with a template of request data", "if (req.method !== \"POST\") return res.status(405).json({ error: `bad ${req.method}` });", ""],
+    ["Z14 an answer with a concatenation of request data", `if (!req.query.id) return res.status(400).json({ error: "missing " + req.query.id });`, ""],
+    ["Z15 a helper reading the request", `if (!allowed(req)) return res.status(405).end();`, "function allowed(r) { return [\"GET\"].includes(r.method); }\n"],
+    ["Z16 the request's data destructured", `const { query, body } = req;\nString(query.id).trim();\nJSON.stringify(body);`, ""],
+    ["Z17 a string literal's method beside an unpatched prototype read", `"x".trim();`, "const P = Object.getPrototypeOf(\"\");\nconst names = Object.getOwnPropertyNames(P);\n"],
+    ["Z18 an alias of the request read for data", `const r = req;\nString(r.query.id).trim();`, ""],
+    ["Z19 a request listener reading its chunk", `req.on("data", (c) => String(c).trim());`, ""],  ])("clears %s before the guard (GitLab #2235)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not
   // timed: every Map lookup the whole scan makes (the parse, the binder, the purity memo), for a nesting
   // depth and for twice that depth; linear work doubles, the walk it replaced grew about eightfold.
