@@ -36,7 +36,7 @@ import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { gitRefusalSummary, gitRepoRootStatus } from "./git-probe.js";
 import { relativizeScanScope } from "./scan-scope.js";
-import { downgradesAsNonShipping, isNonShippingPath, shippingDespitePath } from "./shipping-path.js";
+import { downgradesAsNonShipping, frameworkNotEstablished, isNonShippingPath, shippingDespitePath, type RouteTreeFramework } from "./shipping-path.js";
 import { SourceBindings } from "./source-bindings.js";
 
 const GITLEAKS_CONFIG = new URL("./rules/gitleaks-supabase.toml", import.meta.url).pathname;
@@ -305,12 +305,13 @@ function truffleHogProvenance(r: TruffleHogResult): string {
 
 // scope labels the pass this batch of results came from (source / git-history / built bundle)
 // so the Finding location makes clear where the secret actually lives.
-export function parseTruffleHogFindings(results: TruffleHogResult[], scope: string): Finding[] {
+// `routeTrees` is the scan's framework evidence (src/scan/route-tree-evidence.ts, GitLab #1993).
+export function parseTruffleHogFindings(results: TruffleHogResult[], scope: string, routeTrees?: RouteTreeFramework): Finding[] {
   return results
     .filter((r) => r.Verified)
     .map((r, i) => {
       const file = r.SourceMetadata?.Data?.Filesystem?.file ?? r.SourceMetadata?.Data?.Git?.file;
-      const nonShipping = scope !== "bundle" && file !== undefined && downgradesAsNonShipping(relativizeScanScope(file));
+      const nonShipping = scope !== "bundle" && file !== undefined && downgradesAsNonShipping(relativizeScanScope(file), false, routeTrees);
       // #1078: TruffleHog ships a per-provider rotation procedure with the result. Harvey's
       // generic "rotate the credential" sentence was replacing the exact instructions.
       const rotationGuide = r.ExtraData?.rotation_guide;
@@ -605,7 +606,9 @@ export function gitleaksAllowlistDisclosure(suppressed: GitleaksSuppression[]): 
 }
 
 // `root` is the directory gitleaks scanned; without it the path is read through relativizeScanScope.
-export function parseGitleaksFindings(results: GitleaksResult[], scope: string, root?: string): Finding[] {
+// `routeTrees` is the scan's framework evidence for the route trees the path alone does not decide
+// (src/scan/route-tree-evidence.ts, GitLab #1993); without it those keep the non-shipping Low.
+export function parseGitleaksFindings(results: GitleaksResult[], scope: string, root?: string, routeTrees?: RouteTreeFramework): Finding[] {
   const demoKeyLocations = new Set(
     results.filter((r) => r.RuleID === "supabase-demo-key-marker").map((r) => `${r.File}:${r.StartLine ?? 0}`),
   );
@@ -630,10 +633,12 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
       const relPath = root !== undefined ? relative(root, r.File) : relativizeScanScope(r.File);
       // Docs and examples stay under #934 at every tier (its review-tier rows keep their taxonomy).
       const patchApplied = scope !== "bundle" && installTimePatch(relPath);
-      const nonShipping = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && downgradesAsNonShipping(relPath, patchApplied);
+      const nonShipping = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && downgradesAsNonShipping(relPath, patchApplied, routeTrees);
       // GitLab #1871: the folder reads as test or tooling, but the file is served, run by CI, or
       // applied on install, so the row keeps its severity and says why.
-      const keptReason = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && !nonShipping ? shippingDespitePath(relPath, patchApplied) : undefined;
+      const keptReason = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && !nonShipping ? shippingDespitePath(relPath, patchApplied, routeTrees) : undefined;
+      // GitLab #1993: a lowered row in a route tree says why the framework evidence did not raise it.
+      const frameworkNote = nonShipping ? frameworkNotEstablished(relPath, patchApplied, routeTrees) : undefined;
       const marker = !generatedPrivateKeyFixture && !docContext && !nonShipping ? placeholderMarker(matchedLine(r, lines), r.Secret ?? r.Match) : undefined;
       const contextual = nonShipping || marker !== undefined;
       const was = high ? "Critical" : "High";
@@ -654,7 +659,7 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
           : docContext
             ? `${evidence} Reclassified from Critical (GitLab #546): the file sits in documentation/example-deployment content (docs, contrib, an example/sample file, or a *.dev.yml compose), where a credential-format match is overwhelmingly a shipped placeholder/default, not an application secret.`
             : nonShipping
-            ? `${evidence} Reclassified from ${was} (GitLab #1715): ${relPath} is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that.${r.RuleID !== "private-key" ? "" : unresolvedKeyTemplate ? " The matched source contains template interpolation, but its exact generated-key provenance was not proved; confirm whether any committed credential contributes to the value." : " This is a committed private key: confirm it is a throwaway test key and rotate it if it was ever used."}`
+            ? `${evidence} Reclassified from ${was} (GitLab #1715): ${relPath} is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that.${frameworkNote !== undefined ? ` ${frameworkNote}` : ""}${r.RuleID !== "private-key" ? "" : unresolvedKeyTemplate ? " The matched source contains template interpolation, but its exact generated-key provenance was not proved; confirm whether any committed credential contributes to the value." : " This is a committed private key: confirm it is a throwaway test key and rotate it if it was ever used."}`
             : marker !== undefined
             ? `${evidence} Reclassified from ${was} (GitLab #1715): the matched line marks the value as a placeholder to replace ("${marker}"), so it is a shipped default, not an application secret.`
             : unresolvedKeyTemplate
@@ -964,7 +969,7 @@ export function scanSecrets(
   sourceDir: string,
   historyDir: string,
   bundleDir?: string,
-  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string } = {},
+  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string; routeTrees?: RouteTreeFramework } = {},
 ): Finding[] {
   const findings: Finding[] = [];
   const liveProviderVerification = (options.providerVerification ?? "live") === "live";
@@ -987,7 +992,7 @@ export function scanSecrets(
   if (liveProviderVerification) {
     const fsScan = runTruffleHogFilesystem(sourceDir);
     if (fsScan.failure) truffleHogFailure = fsScan.failure;
-    else findings.push(...parseTruffleHogFindings(fsScan.results, "source"));
+    else findings.push(...parseTruffleHogFindings(fsScan.results, "source", options.routeTrees));
   }
 
   // Reason deliberately omits historyDir itself: on a real engagement the path is just the
@@ -1012,7 +1017,7 @@ export function scanSecrets(
   if (glScan.failure) gitleaksFailure = glScan.failure;
   else {
     collectSuppressions(glScan.results);
-    findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir));
+    findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees));
   }
 
   if (bundleDir) {

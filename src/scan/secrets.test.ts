@@ -57,6 +57,8 @@ import {
   type GitleaksResult,
   type TruffleHogResult,
 } from "./secrets.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { routeTreeFramework } from "./route-tree-evidence.js";
 
 // Real `gitleaks 8.30.1` output against Harvey's OWN custom ruleset, captured from a planted-secret
 // corpus — NOT hand-written. See __fixtures__/gitleaks/PROVENANCE.md for the command, the builder,
@@ -705,6 +707,59 @@ describe("non-shipping downgrade refusals in the secrets producer (GitLab #1871)
       expect(f?.taxonomy, file).toBe(NON_SHIPPING_CREDENTIAL_TAXONOMY);
       expect(f?.evidence, file).not.toContain("GitLab #1871");
     }
+  });
+
+  // GitLab #1993: the scan context's framework evidence decides the route trees the path alone does not.
+  it("reads a route-tree credential at full severity on the scan's framework evidence, and its twin at Low saying why", () => {
+    const files = {
+      "api/scripts/cron.ts": "x",
+      "functions/test/x.ts": "export async function onRequest() { return new Response('ok'); }\n",
+      "app/scripts/helper.ts": "export const url = '';\n",
+      "app/scripts/route.ts": "import { url } from './helper';\nexport async function GET() { return new Response(url); }\n",
+      "twin/app/scripts/helper.ts": "export const url = '';\n",
+      "twin/app/scripts/route.ts": "import { url } from './helper';\nexport async function GET() { return new Response(url); }\n",
+    };
+    withTree({ ...files, "vercel.json": "{}", "package.json": JSON.stringify({ dependencies: { next: "14.2.35" } }) }, (root) => {
+      const context = new MechanicalScanContext(root);
+      try {
+        const routeTrees = routeTreeFramework(context);
+        const row = (rel: string): Finding | undefined => parseGitleaksFindings([hit(join(root, rel))], "source", root, routeTrees)[0];
+        // api/ beside vercel.json, in a project whose package.json declares next: a Next.js project's root api/ is not read as functions.
+        expect(row("api/scripts/cron.ts")?.severity).toBe("Low");
+        expect(row("api/scripts/cron.ts")?.evidence).toContain("could not be established: package.json (dependency next) makes the scan root a Next.js project");
+        const helper = row("app/scripts/helper.ts");
+        expect(helper?.severity).toBe("Critical");
+        expect(helper?.taxonomy).toBe("Committed credential");
+        expect(helper?.evidence).toContain("Kept at full severity (GitLab #1993): although a folder name reads as test or tooling code, app/scripts/helper.ts ships with the deployed application: the served file app/scripts/route.ts imports it");
+        expect(helper?.evidence).not.toContain("Pr0dPw0rd");
+        expect(helper?.evidence).not.toContain(root);
+        const twin = row("twin/app/scripts/helper.ts");
+        expect(twin?.severity).toBe("Low");
+        expect(twin?.taxonomy).toBe(NON_SHIPPING_CREDENTIAL_TAXONOMY);
+        expect(twin?.evidence).toContain("The file sits in a folder named like a Next.js App Router app/ tree (twin/app/), but whether a framework serves it could not be established: no next.config file and no next runtime dependency (dependencies or optionalDependencies) in twin (GitLab #1993).");
+        expect(twin?.evidence).not.toContain(root);
+        // Without the evidence (a parse with no scan context), main's Low and no #1993 sentence.
+        const bare = parseGitleaksFindings([hit(join(root, "app/scripts/helper.ts"))], "source", root)[0];
+        expect(bare?.severity).toBe("Low");
+        expect(bare?.evidence).not.toContain("GitLab #1993");
+        // A verified TruffleHog hit is Critical either way; the evidence drops the test-code sentence once the file is served.
+        const th = parseTruffleHogFindings([{ DetectorName: "Postgres", Verified: true, SourceMetadata: { Data: { Filesystem: { file: "app/scripts/helper.ts", line: 1 } } } }], "source", routeTrees)[0];
+        expect(th?.evidence).not.toContain("normally reported at Low");
+      } finally {
+        context.dispose();
+      }
+    });
+    withTree({ ...files, "wrangler.toml": "pages_build_output_dir = \"dist\"\n" }, (root) => {
+      const context = new MechanicalScanContext(root);
+      try {
+        const [f] = parseGitleaksFindings([hit(join(root, "functions/test/x.ts"))], "source", root, routeTreeFramework(context));
+        expect(f?.severity).toBe("Critical");
+        expect(f?.evidence).toContain("is a Cloudflare Pages Function: Pages routes every file under functions/ that exports an onRequest handler, as this one does, and wrangler.toml configures the scan root as a Pages project");
+        expect(parseGitleaksFindings([hit(join(root, "api/scripts/cron.ts"))], "source", root, routeTreeFramework(context))[0]?.evidence).toContain("no vercel.json or .vercel/project.json in the scan root");
+      } finally {
+        context.dispose();
+      }
+    });
   });
 
   it("reads .circleci/, .github/, .gitlab-ci.yml and deploy*/ in one class: full severity", () => {

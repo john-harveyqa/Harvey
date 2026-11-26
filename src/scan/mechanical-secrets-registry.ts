@@ -1,6 +1,7 @@
 import type { Finding } from "../findings.js";
 import { bundleScanSkippedFinding, resolveBundleScan, scanSecrets } from "./secrets.js";
 import { producerAssurance } from "./mechanical-registry-assurance.js";
+import { routeTreeFramework } from "./route-tree-evidence.js";
 import {
   type MechanicalExaminedUnitIdentity,
   type MechanicalProducerRecord,
@@ -26,6 +27,7 @@ export const SECRETS_ENGINES = Object.freeze([Object.freeze({
     { file: "src/scan/secrets.ts", exportName: "resolveBundleScan" },
     { file: "src/scan/secrets.ts", exportName: "bundleScanSkippedFinding" },
     { file: "src/scan/secrets.ts", exportName: "scanSecrets" },
+    { file: "src/scan/route-tree-evidence.ts", exportName: "routeTreeFramework" },
   ]),
   taxonomies: Object.freeze(["Committed credential*", "Possible committed credential", "Client-inlined secret*", "Corpus CI — deterministic secret-candidate provenance"]),
   applicableFiles: "tracked source, pinned git history, and discovered or supplied built bundle",
@@ -44,6 +46,8 @@ function runSecretsEngine(input: SecretsInput): Finding[] {
   findings.push(...scanSecrets(input.context.legacyAdapterRoot(), input.originalDir, bundle.bundleDir, {
     ...(input.secretCandidateIdentity ? { providerVerification: "deterministic-candidates" as const, candidateIdentity: input.secretCandidateIdentity } : {}),
     ...(input.scopeGitRefusal !== undefined ? { scopeGitRefusal: input.scopeGitRefusal } : {}),
+    // GitLab #1993: framework configuration for route trees, read through the context's admitted files once per scan.
+    routeTrees: routeTreeFramework(input.context),
   }));
   if (bundle.disclosure) findings.push(bundle.disclosure);
   return findings;

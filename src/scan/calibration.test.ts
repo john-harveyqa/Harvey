@@ -34,6 +34,8 @@ import { checkKnownDependencyCVEs, checkNextVersionCVEs, parseOsvFindings, type 
 import { CALIBRATION_MANIFEST_OSV_SNAPSHOT, checkManifestOsvAdvisories, committedManifestAdvisorySource } from "./manifest-osv.js";
 import { CALIBRATION_REGISTRY_INTEGRITY_SNAPSHOT, committedRegistryIntegritySource } from "./registry-integrity.js";
 import { parseGitleaksFindings, type GitleaksResult } from "./secrets.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { routeTreeFramework } from "./route-tree-evidence.js";
 import { checkPublicDirSensitive, parseSemgrepFindings, type SemgrepResult } from "./semgrep.js";
 import { checkEdgeFunctionVerifyJwt, checkMigrationDefinerAnonGrant, checkMigrationDefinerAuthz, checkMigrationDynamicSqlInjection, checkMigrationPolicySemantics, checkMigrationRlsInitplanStatic, checkMigrationRlsStatic, checkMigrationStorageBuckets, checkOpenSignupConfig } from "./supabase-static.js";
 import { m7InitplanStaticEntries } from "./calibration/m7-initplan-static.entries.js";
@@ -392,6 +394,18 @@ describe("rootOnly calibration entries match the scanned root only (#1625)", () 
     expect(relevantFindings(entry, [row(entry.location)])).toHaveLength(1);
     expect(relevantFindings(entry, [row(`fixtures/some-app/${entry.location}`)])).toHaveLength(0);
   });
+  // GitLab #1993: a secret row leads with its pass label; the root-anchored App Router plant scores the
+  // root's own helper and not the Rails twin's, whose path ends the same way.
+  it("reads a secret row's location past its pass label", () => {
+    const entry = b9SecretsEntries.find((e) => e.id === "P-SECRET-ROUTE-CONFIG-APP-ROUTER-MODULE")!;
+    expect(entry.rootOnly).toBe(true);
+    const row = (location: string): Finding => ({
+      id: "SEC-GL-source-1", title: "harvey-db-uri-credentials", severity: "Critical", confidence: "Confirmed", category: "Secret exposure", taxonomy: "Committed credential", location,
+      status: "Open", evidence: "gitleaks rule \"harvey-db-uri-credentials\" matched", impact: "", fix: "", value: 1, ease: 1, safety: 1, precisionTier: "high",
+    });
+    expect(relevantFindings(entry, [row("[source] app/scripts/helper.ts:6")])).toHaveLength(1);
+    expect(relevantFindings(entry, [row("[source] route-tree-config/rails-app/app/scripts/helper.ts:7")])).toHaveLength(0);
+  });
 });
 
 describe("Batch B2 deferred corpus (secondary manifest fixtures → real check output)", () => {
@@ -497,7 +511,22 @@ describe("Batch B9 secrets corpus (recorded gitleaks + semgrep output → tier m
     { RuleID: "harvey-db-uri-credentials", File: join(calibrationRoot, ".circleci/config.yml"), StartLine: 10, Match: db("deploy_admin", "prod-db.internal") },
     { RuleID: "harvey-db-uri-credentials", File: join(calibrationRoot, "test/fixtures/upstream-fix.patch"), StartLine: 13, Match: db("fixture_user", "fixture-db.internal") },
   ];
-  const findings = [...parseGitleaksFindings(gitleaks, "source"), ...parseGitleaksFindings(shippingDespitePath, "source", calibrationRoot), ...parseSemgrepFindings({ results: semgrep })];
+  // GitLab #1993: the route-tree plants and their twins, decided by the framework evidence the secrets
+  // engine builds from the calibration tree's own scan context.
+  const routeConfig: GitleaksResult[] = [
+    "route-tree-config/vercel-site/api/scripts/cron.ts", "route-tree-config/plain-site/api/scripts/cron.ts",
+    "route-tree-config/pages-site/functions/test/hook.ts", "route-tree-config/worker-site/functions/test/hook.ts",
+    "route-tree-config/svelte-site/src/routes/scripts/sign.ts", "route-tree-config/svelte-twin/src/routes/scripts/sign.ts",
+    "route-tree-config/nuxt-site/server/api/test/token.ts", "route-tree-config/nuxt-twin/server/api/test/token.ts",
+    "app/scripts/helper.ts", "route-tree-config/rails-app/app/scripts/helper.ts",
+    "route-tree-config/sites/marketing/src/pages/scripts/sign.ts", "route-tree-config/packages/web/lib/pages/scripts/x.ts",
+  ].map((file) => ({ RuleID: "harvey-db-uri-credentials", File: join(calibrationRoot, file), StartLine: 6, Match: db("route_tree", "route-db.internal") }));
+  const calibrationContext = new MechanicalScanContext(calibrationRoot);
+  const routeTrees = routeTreeFramework(calibrationContext);
+  // Target-relative locations, as the mechanical scan's stablePaths leaves them in the delivered rows.
+  const rooted = parseGitleaksFindings([...shippingDespitePath, ...routeConfig], "source", calibrationRoot, routeTrees).map((f) => ({ ...f, location: f.location.replace(`${calibrationRoot}/`, "") }));
+  const findings = [...parseGitleaksFindings(gitleaks, "source"), ...rooted, ...parseSemgrepFindings({ results: semgrep })];
+  calibrationContext.dispose();
 
   it("catches every B9 positive at its declared tier and clears every B9 negative", () => {
     for (const e of b9SecretsEntries) {
@@ -509,11 +538,11 @@ describe("Batch B9 secrets corpus (recorded gitleaks + semgrep output → tier m
     }
   });
 
-  it("promotes only the ~100%-precision detections to the free count (11 high, 4 review)", () => {
+  it("promotes only the ~100%-precision detections to the free count (23 high, 4 review)", () => {
     const m = buildCoverageMatrix(findings, b9SecretsEntries);
     const positives = b9SecretsEntries.filter((e) => e.kind === "positive");
     expect(m.positivesCaught).toBe(positives.length);
-    expect(m.positivesCaughtHigh).toBe(11);
+    expect(m.positivesCaughtHigh).toBe(23);
     expect(positives.filter((e) => e.expectedTier === "review")).toHaveLength(4);
     expect(m.ok).toBe(true);
   });

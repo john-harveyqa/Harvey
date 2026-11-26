@@ -40,7 +40,8 @@ export function relevantFindings(entry: CorpusEntry, findings: Finding[]): Findi
   const manifest = entry.manifest?.toLowerCase();
   return findings.filter((f) => {
     if (!f.location.toLowerCase().includes(loc)) return false;
-    if (entry.rootOnly && !normalizeLocation(f.location).toLowerCase().startsWith(loc)) return false;
+    // GitLab #1993: a secret row's location leads with its pass (`[source] app/scripts/helper.ts:6`); the root is what follows it.
+    if (entry.rootOnly && !normalizeLocation(f.location).replace(/^\[[\w-]+\]\s+/, "").toLowerCase().startsWith(loc)) return false;
     if (manifest !== undefined && manifestOf(f.location) !== manifest) return false;
     if (!keys) return true;
     const hay = haystack(f);
