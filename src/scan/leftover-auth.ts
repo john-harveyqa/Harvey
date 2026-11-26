@@ -1244,6 +1244,7 @@ const PROTOTYPE_READ_METHOD = new Set(["isPrototypeOf", "hasOwnProperty", "prope
 // a global namespace (globalThis), or a primitive (a computed member of one may be its prototype).
 type ValueKind = "prototype" | "builtin" | "namespace" | "primitive" | undefined;
 function memberKind(base: ValueKind, name: string | undefined): ValueKind {
+  if (name === "constructor") return "builtin";
   if (name !== undefined && PROTOTYPE_NAME.has(name)) return "prototype";
   if (name === undefined) return base === undefined ? undefined : "prototype";
   if (base === "namespace") return BUILTIN_GLOBAL.has(name) ? "builtin" : GLOBAL_NAMESPACE.has(name) ? "namespace" : undefined;
@@ -1343,32 +1344,14 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   const builtin = (id: ts.Identifier): boolean => BUILTIN_GLOBAL.has(id.text) && !declaredHere(id);
   // A primitive built-in (Number, Boolean, String, ...) at the callback position of a reviewed array or
   // promise method is called there, never written onto, and its receiver does not hold it: `ids.map(Number).filter(Boolean)` (GitLab #2185).
-  // MR !347 fix round 4 (347-S3-1): only when the receiver's chain starts at a binding the file shows to
-  // be data (dataBinding), so the method is the built-in one; an import, a global, or a local object or
-  // class may define a `map` or `then` of its own that writes onto what it is handed. `reassigned`, once
-  // the file is walked, withdraws a name the file assigns.
-  const builtinCallback = (call: ts.CallExpression | ts.NewExpression, a: ts.Expression, i: number, reassigned?: ReadonlySet<ts.Symbol | string>): boolean => {
+  // Operator ruling 2026-11-26 (precision first): on any receiver, as on main. A method of this file that
+  // writes onto its parameter is read by functionSources (`{ map(f) { f.x = g; } }.map(String)`); an
+  // imported receiver's own `map` is GitLab #2258.
+  const builtinCallback = (call: ts.CallExpression | ts.NewExpression, a: ts.Expression, i: number): boolean => {
     const callee = unwrap(call.expression);
     const u = unwrap(a);
     if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(u) || !builtin(u) || !DATA_FUNCTION.has(u.text)) return false;
-    return (CALLBACK_METHOD.get(callee.name.text) ?? MAPPING_METHOD.get(callee.name.text) ?? []).includes(i) && dataBinding(chainBase(callee.expression), 0, reassigned);
-  };
-  // Plain data itself (`["a"].map(String)`), a parameter (the request among them), or a `const` bound
-  // to plain data or to a chain starting at such a binding, directly or through a destructuring; with no
-  // default that is not data.
-  const dataBinding = (base: ts.Expression, depth: number, reassigned?: ReadonlySet<ts.Symbol | string>): boolean => {
-    const b = unwrap(base);
-    if (!ts.isIdentifier(b)) return dataValue(b, global);
-    if (depth > 8 || reassigned?.has(key(b))) return false;
-    let d: ts.Node | undefined = bindings.symbol(b)?.valueDeclaration;
-    if (d === undefined || d.getSourceFile() !== sf) return false;
-    while (ts.isBindingElement(d) || ts.isObjectBindingPattern(d) || ts.isArrayBindingPattern(d)) {
-      if (ts.isBindingElement(d) && d.initializer !== undefined && !dataValue(d.initializer, global)) return false;
-      d = d.parent;
-    }
-    if (ts.isParameter(d)) return d.initializer === undefined || dataValue(d.initializer, global);
-    if (!ts.isVariableDeclaration(d) || (d.parent.flags & ts.NodeFlags.Const) === 0 || d.initializer === undefined) return false;
-    return dataValue(d.initializer, global) || dataBinding(chainBase(d.initializer), depth + 1, reassigned);
+    return (CALLBACK_METHOD.get(callee.name.text) ?? MAPPING_METHOD.get(callee.name.text) ?? []).includes(i);
   };
   // The function a name is bound to in this file, if any.
   const localFunction = (id: ts.Identifier): ts.FunctionLikeDeclaration | undefined => {
@@ -1435,6 +1418,16 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     }
     return undefined;
   };
+  const returnsBuiltinMemo = new WeakMap<ts.Node, boolean>();
+  const returnsBuiltin = (node: ts.Node): boolean => {
+    const known = returnsBuiltinMemo.get(node);
+    if (known !== undefined) return known;
+    returnsBuiltinMemo.set(node, false);
+    const fn = ts.isArrowFunction(node) || ts.isFunctionExpression(node) || ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node);
+    const answer = (fn && returnedValues(node).some((r) => kindOf(r) === "builtin")) || (ts.forEachChild(node, (c) => returnsBuiltin(c) || undefined) ?? false);
+    returnsBuiltinMemo.set(node, answer);
+    return answer;
+  };
   const hold = (name: ts.Identifier, kind: ValueKind): void => {
     if (kind !== undefined && kind !== "primitive") holders.set(key(name), kind);
   };
@@ -1445,7 +1438,9 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     // the name): a value that reads a prototype anywhere, a function it holds included, may be one
     // (`[1].map(() => String.prototype)[0]`). kindOf and the call rules keep the value's own kind, so a
     // callback that only reads a prototype marks nothing (347-R2-2).
-    if (prototypeIn(value, false)) for (const name of names) prototypeSources.add(key(name));
+    // Operator ruling 2026-11-26: likewise a function it holds that returns a built-in
+    // (`[1].map(() => Math)[0]`), since a built-in now counts only where the file writes onto it.
+    if (prototypeIn(value, false) || returnsBuiltin(value)) for (const name of names) prototypeSources.add(key(name));
     const roots: ts.Identifier[] = [];
     valueRoots(value, roots);
     if (roots.length === 0) return;
@@ -1529,68 +1524,68 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     ts.forEachChild(n, visit);
   };
   visit(sf);
-  // Whether a value may be or hold a prototype or namespace holder, along the links valueRoots follows,
-  // memoized per node so a deeply nested argument is walked once.
-  const holdsMemo = new WeakMap<ts.Node, boolean>();
-  const holdsHolder = (expr: ts.Expression): boolean => {
+  // Whether a value may be or hold a prototype or namespace holder (and, with `builtins`, a global
+  // built-in), along the links valueRoots follows, memoized per node so a deeply nested argument is
+  // walked once.
+  const holderKind = (kind: ValueKind, builtins: boolean): boolean => kind === "prototype" || kind === "namespace" || (builtins && kind === "builtin");
+  const holdsMemo = { true: new WeakMap<ts.Node, boolean>(), false: new WeakMap<ts.Node, boolean>() };
+  const holdsHolder = (expr: ts.Expression, builtins = true): boolean => {
     const e = ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr) || ts.isAwaitExpression(expr) || ts.isSpreadElement(expr) ? expr.expression : expr;
-    const known = holdsMemo.get(e);
+    const memo = holdsMemo[`${builtins}`];
+    const known = memo.get(e);
     if (known !== undefined) return known;
-    holdsMemo.set(e, false);
+    memo.set(e, false);
     let answer = false;
     if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       // A name or a member is what kindOf reads it to be (a holder, a global built-in, a `const`
       // initializer): `globalForDb.conn` is not globalThis, `Math` inside `[Math]` is Math.
       const kind = kindOf(e);
       const fn = ts.isIdentifier(e) ? localFunction(e) ?? localClass(e) : undefined;
-      answer = kind === "prototype" || kind === "builtin" || kind === "namespace" || (fn !== undefined && returnsHolder(fn));
+      answer = holderKind(kind, builtins) || (fn !== undefined && returnsHolder(fn, builtins));
     } else if (ts.isCallExpression(e) || ts.isNewExpression(e)) {
       // A call may hand back what it is handed, or the prototype or namespace it is called on; calling a
       // built-in (`Number(x)`, `new URL(u)`) hands back a fresh value, except `X.valueOf()`. A built-in at
       // a reviewed callback position of data is called, not handed back (`r.ids.map(Number)`), and a
-      // class of this file hands back what its members return (347-S3-2).
+      // class of this file hands back what its members return (347-S3-2). `f.bind(…)` is `f` (347-S4-2).
       const callee = unwrap(e.expression);
       const receiver = ts.isCallExpression(e) && ts.isPropertyAccessExpression(callee) ? kindOf(callee.expression) : undefined;
       const made = ts.isNewExpression(e) ? (ts.isClassExpression(callee) ? callee : ts.isIdentifier(callee) ? localClass(callee) : undefined) : undefined;
-      answer = (e.arguments ?? []).some((a, i) => holdsHolder(a) && !builtinCallback(e, a, i)) || receiver === "prototype" || receiver === "namespace" || (receiver === "builtin" && ts.isPropertyAccessExpression(callee) && callee.name.text === "valueOf") || (made !== undefined && returnsHolder(made));
+      const bound = ts.isCallExpression(e) && ts.isPropertyAccessExpression(callee) && callee.name.text === "bind" && holdsHolder(callee.expression, builtins);
+      answer = (e.arguments ?? []).some((a, i) => holdsHolder(a, builtins) && !builtinCallback(e, a, i)) || receiver === "prototype" || receiver === "namespace" || (builtins && receiver === "builtin" && ts.isPropertyAccessExpression(callee) && callee.name.text === "valueOf") || (made !== undefined && returnsHolder(made, builtins)) || bound;
     }
-    else if (ts.isConditionalExpression(e)) answer = holdsHolder(e.whenTrue) || holdsHolder(e.whenFalse);
+    else if (ts.isConditionalExpression(e)) answer = holdsHolder(e.whenTrue, builtins) || holdsHolder(e.whenFalse, builtins);
     else if (ts.isBinaryExpression(e)) {
       // MR !347 fix round 4: a comparison or arithmetic yields a boolean, number or string, so only a
       // logical operator, a comma or a storing assignment hands back an operand (`v.constructor === Object`).
       const op = e.operatorToken.kind;
       const logical = op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken;
-      answer = ((logical || op === ts.SyntaxKind.CommaToken || STORING_ASSIGNMENT.has(op)) && holdsHolder(e.right)) || (logical && holdsHolder(e.left));
+      answer = ((logical || op === ts.SyntaxKind.CommaToken || STORING_ASSIGNMENT.has(op)) && holdsHolder(e.right, builtins)) || (logical && holdsHolder(e.left, builtins));
     }
-    else if (ts.isArrayLiteralExpression(e)) answer = e.elements.some((el) => !ts.isOmittedExpression(el) && holdsHolder(el));
+    else if (ts.isArrayLiteralExpression(e)) answer = e.elements.some((el) => !ts.isOmittedExpression(el) && holdsHolder(el, builtins));
     else if (ts.isObjectLiteralExpression(e)) {
       // MR !347 fix round 4 (347-S3-2): a getter or method hands back what it returns.
-      answer = e.properties.some((p) => (ts.isPropertyAssignment(p) ? holdsHolder(p.initializer) : ts.isShorthandPropertyAssignment(p) ? holdsHolder(p.name) : ts.isSpreadAssignment(p) ? holdsHolder(p.expression) : returnsHolder(p)));
+      answer = e.properties.some((p) => (ts.isPropertyAssignment(p) ? holdsHolder(p.initializer, builtins) : ts.isShorthandPropertyAssignment(p) ? holdsHolder(p.name, builtins) : ts.isSpreadAssignment(p) ? holdsHolder(p.expression, builtins) : returnsHolder(p, builtins)));
     }
     // MR !347 fix round 4 (347-S3-2): a function hands its callee what it returns (`() => String.prototype`),
     // and so does a class's member; a name bound to a function of this file is that function (above).
-    else if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) answer = returnsHolder(e);
-    else if (ts.isClassExpression(e)) answer = returnsHolder(e);
-    holdsMemo.set(e, answer);
+    else if (ts.isArrowFunction(e) || ts.isFunctionExpression(e) || ts.isClassExpression(e)) answer = returnsHolder(e, builtins);
+    memo.set(e, answer);
     return answer;
   };
   // The returned value's own kind, not what the function's body mentions: `(e) => e.constructor.name`
   // returns a string (347-R2-2), `() => Math` returns Math (347-S3-2). A class hands back what its
   // members return and its fields hold.
-  const returnsHolder = (fn: ts.Node): boolean => {
-    if (ts.isClassLike(fn)) return fn.members.some((m) => (ts.isPropertyDeclaration(m) ? m.initializer !== undefined && holdsHolder(m.initializer) : returnsHolder(m)));
-    return returnedValues(fn).some((r) => {
-      const kind = kindOf(r);
-      return kind === "prototype" || kind === "builtin" || kind === "namespace" || holdsHolder(r);
-    });
+  const returnsHolder = (fn: ts.Node, builtins: boolean): boolean => {
+    if (ts.isClassLike(fn)) return fn.members.some((m) => (ts.isPropertyDeclaration(m) ? m.initializer !== undefined && holdsHolder(m.initializer, builtins) : returnsHolder(m, builtins)));
+    return returnedValues(fn).some((r) => holderKind(kindOf(r), builtins) || holdsHolder(r, builtins));
   };
   // MR !347 fix round 2 (347-R2-2, 347-S2-4): the argument's own value, not the body of a function it
   // is (a callback's own writes are judged by the write rules), though what a function returns counts
-  // (holdsHolder); a built-in counts beside a prototype and a namespace, since a callee handed `Math`
-  // may write onto it.
-  const mayBePrototype = (a: ts.Expression): boolean => {
+  // (holdsHolder); with `builtins`, a built-in counts beside a prototype and a namespace, for a callee
+  // that writes onto what it is handed.
+  const mayBePrototype = (a: ts.Expression, builtins = true): boolean => {
     const kind = prototypeIn(a, true) ? "prototype" : kindOf(a);
-    return kind === "prototype" || kind === "builtin" || kind === "namespace" || holdsHolder(a);
+    return holderKind(kind, builtins) || holdsHolder(a, builtins);
   };
   // The values a planted parameter may be: what each call of its function hands it, and, for a
   // function handed to a call, that call's receiver and other arguments.
@@ -1606,6 +1601,10 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     while (ts.isParenthesizedExpression(holder.parent)) holder = holder.parent;
     const name = ts.isFunctionDeclaration(fn) ? fn.name : ts.isVariableDeclaration(holder.parent) && ts.isIdentifier(holder.parent.name) ? holder.parent.name : undefined;
     const fnKey = name === undefined ? undefined : key(name);
+    // Operator ruling 2026-11-26: a method of this file is called by its name on any receiver
+    // (`const patcher = { map(f) { f.x = g; } }; patcher.map(String)`).
+    const member = ts.isMethodDeclaration(fn) ? fn.name : (ts.isPropertyAssignment(holder.parent) || ts.isPropertyDeclaration(holder.parent)) && holder.parent.initializer === holder ? holder.parent.name : undefined;
+    const method = member !== undefined && (ts.isIdentifier(member) || ts.isStringLiteralLike(member)) ? member.text : undefined;
     const isFn = (arg: ts.Expression): boolean => {
       const a = unwrap(arg);
       return a === fn || (fnKey !== undefined && ts.isIdentifier(a) && key(a) === fnKey);
@@ -1621,7 +1620,7 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     for (const call of calls) {
       const args = call.arguments ?? [];
       const callee = unwrap(call.expression);
-      if (fnKey !== undefined && ts.isIdentifier(callee) && key(callee) === fnKey) {
+      if ((fnKey !== undefined && ts.isIdentifier(callee) && key(callee) === fnKey) || (method !== undefined && ts.isPropertyAccessExpression(callee) && callee.name.text === method)) {
         const spread = args.findIndex((a) => ts.isSpreadElement(a));
         const from = index === undefined ? 0 : spread !== -1 && spread < index ? spread : index;
         const all = index === undefined || rest || (spread !== -1 && spread <= index);
@@ -1680,6 +1679,17 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   // it, whatever else it is handed, unless it only reads it (PROTOTYPE_READER) or is a global writer
   // whose target is judged above. A method called on a prototype itself may write onto it, unless it is
   // a reviewed read.
+  const reflectSet = (callee: ts.Expression): boolean => {
+    const c = unwrap(callee);
+    if (!ts.isPropertyAccessExpression(c) || c.name.text !== "set") return false;
+    let r = unwrap(c.expression);
+    for (let depth = 0; ts.isIdentifier(r) && declaredHere(r) && depth < 8; depth++) {
+      const init = constInit(r);
+      if (init === undefined) return false;
+      r = unwrap(init);
+    }
+    return ts.isIdentifier(r) && r.text === "Reflect" && !declaredHere(r);
+  };
   const globalMember = (callee: ts.Expression, table: Record<string, ReadonlySet<string>>): boolean => {
     const c = unwrap(callee);
     if (!ts.isPropertyAccessExpression(c)) return false;
@@ -1688,7 +1698,11 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   };
   for (const call of calls) {
     if ((globalMember(call.expression, PROTOTYPE_READER) && readerCallsNothing(call, global)) || globalMember(call.expression, GLOBAL_WRITER)) continue;
-    if ((call.arguments ?? []).some((a, i) => mayBePrototype(a) && !builtinCallback(call, a, i, unstable))) patched = true;
+    // Operator ruling 2026-11-26 (precision first): a built-in counts only for a call the file resolves as
+    // a writer onto it, here `Reflect.set` with it as the target (the Object-style writers are judged by
+    // writerTargets, a function of this file writing onto its parameter by functionSources). A schema
+    // naming `String` and `install(Math)` clear, as on main (GitLab #2258).
+    if ((call.arguments ?? []).some((a, i) => mayBePrototype(a, false) || (i === 0 && reflectSet(call.expression) && mayBePrototype(a)))) patched = true;
     const callee = unwrap(call.expression);
     if (ts.isPropertyAccessExpression(callee) && !PROTOTYPE_READ_METHOD.has(callee.name.text) && kindOf(callee.expression) === "prototype") patched = true;
   }
