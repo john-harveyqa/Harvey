@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -654,5 +654,64 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     const raw = JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[];
     expect(raw.find((finding) => finding.id === "M1-UNREAD-00")?.evidence).toContain("db/schema.sql");
     expect(raw.length).toBeGreaterThan(1);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // GitLab #2218: the mechanical scan completed over these since #2152, but quick-scan's report passes (size, the
+  // scorecard's source loads, framework, schema, duplication) then read the original target and ended the scan with
+  // EACCES on a mode-000 tsconfig.json, directory or file (MEASURED on 74c32620e: exit 1 for each shape). An untracked
+  // directory in a Git checkout, which the scope copy never sees, ended it the same way after the first fix.
+  it.skipIf(process.getuid?.() === 0).each([
+    { label: "a Git target", git: true },
+    { label: "a non-Git target", git: false },
+  ])("completes the real quick-scan over a mode-000 tsconfig.json, file and directory in $label and names each in one M1-UNREAD-00", async ({ git }) => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-unreadable-shapes-"));
+    dirs.push(repo);
+    const body = (name: string) => `export function ${name}(a: number, b: number): number {\n  let total = 0;\n  for (let i = 0; i < b; i++) {\n    if (i % 2 === 0) total += a * i;\n    else total -= i;\n  }\n  return total;\n}\n`;
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, "locked"), { recursive: true });
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "x", version: "1.0.0", scripts: { test: "vitest" } }));
+    writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "dist" } }));
+    writeFileSync(join(repo, "src", "main.ts"), body("main"));
+    writeFileSync(join(repo, "src", "secret.ts"), body("secret"));
+    writeFileSync(join(repo, "locked", "hidden.ts"), body("hidden"));
+    // GitLab !348 348-R1-2: the locked directory again, through an in-target directory link the passes follow.
+    symlinkSync("../locked", join(repo, "src", "lib"));
+    const locked = [join(repo, "tsconfig.json"), join(repo, "src", "secret.ts"), join(repo, "locked")];
+    if (git) {
+      const gitIn = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
+      gitIn("init", "-q");
+      gitIn("add", ".");
+      gitIn("commit", "-qm", "fixture");
+      // Untracked, so only the report passes would walk it.
+      mkdirSync(join(repo, "pgdata"));
+      writeFileSync(join(repo, "pgdata", "volume.ts"), body("volume"));
+      locked.push(join(repo, "pgdata"));
+    }
+    for (const path of locked) chmodSync(path, 0);
+    const jsonOut = join(repo, "quick.json");
+    const findingsOut = join(repo, "raw.json");
+    try {
+      await run([CLI, "--dir", repo, "--json", "--out", jsonOut, "--findings-out", findingsOut]);
+    } finally {
+      for (const path of locked) chmodSync(path, 0o755);
+    }
+    const raw = JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[];
+    const rows = raw.filter((finding) => finding.id === "M1-UNREAD-00");
+    expect(rows).toHaveLength(1);
+    const evidence = rows[0]!.evidence;
+    expect(evidence).toContain("tsconfig.json (its compiler options");
+    expect(evidence).toContain("src/secret.ts");
+    // A Git target's copy names the tracked file beneath the directory; a non-Git one names the directory.
+    expect(evidence).toContain(git ? "locked/hidden.ts" : "locked/ (a directory the audit was not permitted to list or search");
+    if (git) expect(evidence).toContain("pgdata/ (a directory");
+    expect(evidence).toContain("src/lib/ (a directory");
+    const report = JSON.parse(readFileSync(jsonOut, "utf8")) as { scorecard: { dimensions: Array<{ module: string; status: string; scope: string }> } };
+    expect(report.scorecard.dimensions.map((row) => row.module)).toEqual(["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"]);
+    for (const module of ["M5", "M7", "M9"]) {
+      const row = report.scorecard.dimensions.find((dimension) => dimension.module === module)!;
+      expect(row.status, module).toBe("graded");
+      // The client's own report names what no row read, not only the raw feed.
+      expect(row.scope, module).toContain("src/secret.ts");
+    }
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });

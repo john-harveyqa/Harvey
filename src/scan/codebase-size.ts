@@ -21,9 +21,8 @@
 // regulated" route into Enterprise is an operator judgement this tool does not make, and the report
 // says so rather than letting a small-LOC regulated app read as a settled Small quote.
 
-import { readFileSync } from "node:fs";
 import { relative, sep } from "node:path";
-import { readEntriesSafe } from "../fs-walk.js";
+import { isPermissionError, readEntriesSafe, readFileInside, RefusedTargetFileError } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, matchesGlob } from "../quality-scan.js";
 import { productSourceInventory, type ProductSourceInventory } from "../source-inventory.js";
 
@@ -53,10 +52,16 @@ const DEFINITION =
   "a regulated app is custom-quoted regardless of size, which is an operator judgement, not this " +
   "measurement.";
 
-export function measureCodebaseSize(root: string, inventory: ProductSourceInventory = productSourceInventory(root)): CodebaseSize {
+/**
+ * `disclosedUnreadable`: paths the caller's scan already named as unreadable (a directory with a trailing `/`); they
+ * are left out instead of ending the measurement with EACCES (GitLab #2218). Any other path the audit may not read
+ * still throws.
+ */
+export function measureCodebaseSize(root: string, inventory: ProductSourceInventory = productSourceInventory(root), disclosedUnreadable: ReadonlySet<string> = new Set()): CodebaseSize {
   let loc = 0;
   let files = 0;
   let excludedFiles = 0;
+  const disclosed = (path: string, error: unknown): boolean => isPermissionError(error) && disclosedUnreadable.has(path);
 
   // `excluded` propagates down: once a directory matched a generated/vendored glob, everything under
   // it is counted as excluded rather than re-tested (and rather than silently vanishing — the count
@@ -68,7 +73,14 @@ export function measureCodebaseSize(root: string, inventory: ProductSourceInvent
   // near the END of quick-scan, so the throw discarded a completed M1 pass: 118–235 s of semgrep,
   // secrets and dependency work, and every finding it produced, on 3 of 15 wild repos.
   const walk = (dir: string, excluded: boolean): void => {
-    for (const { name: entry, path: full, isDirectory: isDir } of readEntriesSafe(dir).entries) {
+    let listing: ReturnType<typeof readEntriesSafe>;
+    try {
+      listing = readEntriesSafe(dir);
+    } catch (error) {
+      if (disclosed(`${relative(root, dir).split(sep).join("/")}/`, error)) return;
+      throw error;
+    }
+    for (const { name: entry, path: full, isDirectory: isDir } of listing.entries) {
       const rel = relative(root, full).split(sep).join("/");
       const inventoryExclusions = inventory.exclusionsFor(rel);
       // VCS metadata and installed node_modules can be skipped without opening them: they are
@@ -84,8 +96,16 @@ export function measureCodebaseSize(root: string, inventory: ProductSourceInvent
       } else if (SOURCE_FILE.test(entry)) {
         if (skip) excludedFiles += 1;
         else {
+          let text: string;
+          try {
+            // GitLab #2218: a link out of the target is not the client's code to price, and a FIFO would block.
+            text = readFileInside(root, full);
+          } catch (error) {
+            if (error instanceof RefusedTargetFileError || disclosed(rel, error)) continue;
+            throw error;
+          }
           files += 1;
-          loc += readFileSync(full, "utf8").split("\n").filter((line) => line.trim() !== "").length;
+          loc += text.split("\n").filter((line) => line.trim() !== "").length;
         }
       }
     }

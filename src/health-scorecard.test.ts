@@ -391,6 +391,20 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
   });
 });
 
+// GitLab #2218: a free scan graded the tree around a file the operating system refused it, and the report never named
+// that file. Every row that assessed something now says what it did not read; a row that assessed nothing needs no note.
+describe("paths the audit was not permitted to read", () => {
+  it("are named in the scope of every assessed row and in no not-assessed row", () => {
+    const s = buildHealthScorecard(input({ unreadablePaths: ["locked/", "src/secret.ts"] }));
+    const note = "Not read by this row: 2 path(s) the audit was not permitted to read (locked/, src/secret.ts); M1-UNREAD-00 names each";
+    const assessed = s.dimensions.filter((row) => row.status !== "not-assessed");
+    expect(assessed.length).toBeGreaterThan(0);
+    for (const row of assessed) expect(row.scope, row.module).toContain(note);
+    for (const row of s.dimensions.filter((dimension) => dimension.status === "not-assessed")) expect(row.scope, row.module).not.toContain("Not read by this row");
+    expect(buildHealthScorecard(input()).dimensions.some((row) => row.scope.includes("Not read by this row"))).toBe(false);
+  });
+});
+
 describe("the shared grade curve", () => {
   it("puts density band edges exactly on the published letter boundaries", () => {
     expect(densityScore(0, 10)).toBe(100);

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { readEntriesSafe } from "./fs-walk.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { VitalsReport } from "./hotspot-scan.js";
 import { buildRawVitalsExport, prepareVitalsRun, vitalsAvailability, type VitalsHistoryBinding } from "./vitals-history.js";
@@ -58,6 +59,130 @@ describe("prepareVitalsRun source boundary", () => {
       expect(readFileSync(join(prepared.targetDir, "src", "modified.ts"), "utf8")).toContain("= 2");
       expect(readFileSync(join(prepared.targetDir, "src", "added.ts"), "utf8")).toContain("added");
       expect(digest(join(repo, ".git", "index"))).toBe(before);
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  // GitLab #2218: a mode-000 file or directory made the copy throw and M3 fail with "Vitals scratch preflight failed".
+  // Each is left out and returned for M3-UNREAD-00, and a Git target's HEAD copy of it is not scored as current.
+  it.skipIf(process.getuid?.() === 0).each([true, false])("leaves out and names a mode-000 file and directory (Git checkout: %s)", (withGit) => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-vitals-unreadable-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-vitals-cache-"));
+    roots.push(repo, cache);
+    mkdirSync(join(repo, "src"));
+    mkdirSync(join(repo, "locked"));
+    writeFileSync(join(repo, "src", "kept.ts"), "export const kept = 1;\n");
+    writeFileSync(join(repo, "src", "secret.ts"), "export const secret = 1;\n");
+    writeFileSync(join(repo, "locked", "hidden.ts"), "export const hidden = 1;\n");
+    if (withGit) {
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
+      git("init", "-q");
+      git("add", ".");
+      git("commit", "-qm", "fixture");
+    }
+    chmodSync(join(repo, "src", "secret.ts"), 0);
+    chmodSync(join(repo, "locked"), 0);
+    try {
+      const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(prepared.unreadablePaths).toEqual(["locked/", "src/secret.ts"]);
+        expect(readFileSync(join(prepared.targetDir, "src", "kept.ts"), "utf8")).toContain("kept");
+        expect(existsSync(join(prepared.targetDir, "src", "secret.ts"))).toBe(false);
+        expect(existsSync(join(prepared.targetDir, "locked"))).toBe(false);
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      chmodSync(join(repo, "locked"), 0o755);
+    }
+  });
+});
+
+// GitLab !348 348-S1-1: HEAD can commit a path as a symbolic link to a directory outside the scratch clone while the
+// working tree holds a real directory there. The copy wrote the working tree's files through that link, and the
+// cleanup of a mode-000 child removed the link target's files recursively. The victim is a temp directory.
+describe("prepareVitalsRun never writes or removes through a link in the scratch clone", () => {
+  const snapshot = (dir: string): string => JSON.stringify(readRecursive(dir));
+  const readRecursive = (dir: string, prefix = ""): [string, string][] => readEntriesSafe(dir).entries.sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry): [string, string][] => {
+    return entry.isDirectory ? [[`${prefix}${entry.name}/`, ""], ...readRecursive(entry.path, `${prefix}${entry.name}/`)] : [[`${prefix}${entry.name}`, readFileSync(entry.path, "utf8")]];
+  });
+
+  it.skipIf(process.getuid?.() === 0)("leaves a directory a committed link points to byte-for-byte unchanged", () => {
+    const victim = mkdtempSync(join(tmpdir(), "harvey-vitals-victim-"));
+    const victimVitals = mkdtempSync(join(tmpdir(), "harvey-vitals-victim-db-"));
+    const repo = mkdtempSync(join(tmpdir(), "harvey-vitals-linked-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-vitals-cache-"));
+    roots.push(victim, victimVitals, repo, cache);
+    for (const name of ["store.db", "store.db-wal", "store.db-shm"]) writeFileSync(join(victimVitals, name), `operator ${name}\n`);
+    const beforeVitals = snapshot(victimVitals);
+    writeFileSync(join(victim, "precious.txt"), "operator data\n");
+    mkdirSync(join(victim, "sub"));
+    writeFileSync(join(victim, "sub", "keep.txt"), "operator data too\n");
+    writeFileSync(join(victim, "file.ts"), "operator original\n");
+    const before = snapshot(victim);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
+    git("init", "-q");
+    writeFileSync(join(repo, "kept.ts"), "export const kept = 1;\n");
+    symlinkSync(victim, join(repo, "a"));
+    symlinkSync(join(victim, "file.ts"), join(repo, "g.ts"));
+    // GitLab !348 348-S2-1: HEAD's .vitals is where the audit writes its history database.
+    symlinkSync(victimVitals, join(repo, ".vitals"));
+    git("add", ".");
+    git("commit", "-qm", "HEAD commits a directory and a file as links out");
+    rmSync(join(repo, "g.ts"));
+    writeFileSync(join(repo, "g.ts"), "working tree g\n");
+    // The working tree replaces the link with a real directory holding a readable file and two unreadable entries.
+    rmSync(join(repo, "a"));
+    mkdirSync(join(repo, "a"));
+    writeFileSync(join(repo, "a", "file.ts"), "working tree\n");
+    writeFileSync(join(repo, "a", "precious.txt"), "working tree\n");
+    mkdirSync(join(repo, "a", "sub"));
+    chmodSync(join(repo, "a", "precious.txt"), 0);
+    chmodSync(join(repo, "a", "sub"), 0);
+    // A prior history cache, so the run copies a history database into the scratch clone's .vitals.
+    const cacheDb = join(cache, createHash("sha256").update(realpathSync(repo)).digest("hex"), "store.db");
+    mkdirSync(dirname(cacheDb), { recursive: true });
+    execFileSync("python3", ["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('create table h(v text)'); c.commit(); c.close()", cacheDb]);
+    let prepared: ReturnType<typeof prepareVitalsRun> | undefined;
+    try {
+      prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      expect(snapshot(victim)).toBe(before);
+      expect(prepared.unreadablePaths).toEqual(["a/precious.txt", "a/sub/"]);
+      // The working tree's directory is in the scratch clone as a directory, not as HEAD's link.
+      expect(lstatSync(join(prepared.targetDir, "a")).isDirectory()).toBe(true);
+      expect(readFileSync(join(prepared.targetDir, "a", "file.ts"), "utf8")).toBe("working tree\n");
+      expect(lstatSync(join(prepared.targetDir, "g.ts")).isFile()).toBe(true);
+      expect(readFileSync(join(prepared.targetDir, "g.ts"), "utf8")).toBe("working tree g\n");
+      expect(prepared.binding.history.status).toBe("usable");
+      prepared.removeScratchHistory();
+      expect(snapshot(victimVitals)).toBe(beforeVitals);
+    } finally {
+      prepared?.cleanup();
+      chmodSync(join(repo, "a", "sub"), 0o755);
+    }
+    expect(snapshot(victim)).toBe(before);
+    expect(snapshot(victimVitals)).toBe(beforeVitals);
+  });
+
+  // GitLab !348 348-R2-2: the working tree replaced a tracked directory with a link (lib/ moved, `lib -> pkg` left in
+  // its place). Copying the link over the clone's directory failed with EEXIST and M3 with it.
+  it("copies a working-tree link over the directory HEAD has at that path", () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-vitals-dir-to-link-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-vitals-cache-"));
+    roots.push(repo, cache);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
+    git("init", "-q");
+    mkdirSync(join(repo, "lib"));
+    writeFileSync(join(repo, "lib", "x.ts"), "export const x = 1;\n");
+    git("add", ".");
+    git("commit", "-qm", "lib is a directory");
+    renameSync(join(repo, "lib"), join(repo, "pkg"));
+    symlinkSync("pkg", join(repo, "lib"));
+    const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+    try {
+      expect(lstatSync(join(prepared.targetDir, "lib")).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(prepared.targetDir, "pkg", "x.ts"), "utf8")).toBe("export const x = 1;\n");
     } finally {
       prepared.cleanup();
     }

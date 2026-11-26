@@ -4,7 +4,8 @@
 // commercial claim being backed is "generated and vendored code doesn't count" — a claim that fails
 // silently (an inflated invoice) rather than loudly if the exclusions stop matching M4's list.
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -118,5 +119,29 @@ describe("measureCodebaseSize (#1044)", () => {
     const root = fixture({ "real/lib.ts": body(4), "src/app.ts": body(10) });
     symlinkSync(join(root, "real"), join(root, "src/linked"));
     expect(measureCodebaseSize(root).loc).toBe(18); // 10 + 4 + the 4 again through the link
+  });
+
+  // GitLab #2218: the size pass read each source file with a blocking read, so a FIFO named like one hung the free scan
+  // (on the reverted code this test hangs rather than fails). A link out of the target never reached that read: the
+  // inventory excludes it as a source alias.
+  it("does not block on a FIFO named like a source file", () => {
+    const root = fixture({ "src/app.ts": body(10) });
+    execFileSync("mkfifo", [join(root, "src/pipe.ts")]);
+    expect(measureCodebaseSize(root)).toMatchObject({ loc: 10, files: 1 });
+  });
+
+  // GitLab #2218: quick-scan measured the original target after its scan, and a mode-000 file or directory ended the
+  // whole free scan with EACCES. One the caller's scan already disclosed is left out; any other still throws.
+  it.skipIf(process.getuid?.() === 0)("leaves out a disclosed unreadable file and directory and still throws on an undisclosed one", () => {
+    const root = fixture({ "src/app.ts": body(10), "src/secret.ts": body(5), "locked/hidden.ts": body(7) });
+    chmodSync(join(root, "src/secret.ts"), 0);
+    chmodSync(join(root, "locked"), 0);
+    try {
+      expect(measureCodebaseSize(root, undefined, new Set(["src/secret.ts", "locked/"]))).toMatchObject({ loc: 10, files: 1 });
+      expect(() => measureCodebaseSize(root, undefined, new Set(["locked/"]))).toThrow(/EACCES/);
+      expect(() => measureCodebaseSize(root, undefined, new Set(["src/secret.ts"]))).toThrow(/EACCES/);
+    } finally {
+      chmodSync(join(root, "locked"), 0o755);
+    }
   });
 });

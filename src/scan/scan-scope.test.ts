@@ -472,9 +472,24 @@ process.stdout.write(JSON.stringify({pid: process.pid, attacked, admitted, reaso
     } finally { clearInterval(heartbeat); }
   });
 
-  it("bounds an actual FIFO configuration read in the worker and keeps the parent responsive", async () => {
-    const root = tmp("harvey-verified-policy-fifo-");
+  // GitLab #2218/#2219: the source inventory no longer blocks on a FIFO configuration (its reads are non-blocking), so
+  // a FIFO `.npmrc` is refused at once. That was this test's hang until then; the blocking read the bound still has to
+  // end is Git's: `git ls-files` waits on a FIFO index (MEASURED 2026-11-26: killed at 8 s, rev-parse returns).
+  it("refuses a FIFO configuration at once as a special file", async () => {
+    const root = tmp("harvey-verified-policy-fifo-config-");
     execFileSync("mkfifo", [join(root, ".npmrc")]);
+    const started = performance.now();
+    await expect(resolveVerifiedScanScope(root, { policyStallMs: 5_000 })).rejects.toThrow(/source-special-file/);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  it("bounds an actual FIFO read in the worker and keeps the parent responsive", async () => {
+    const root = tmp("harvey-verified-policy-fifo-");
+    writeFileSync(join(root, "a.ts"), "export const a = 1;\n");
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    execFileSync("git", ["add", "a.ts"], { cwd: root });
+    rmSync(join(root, ".git", "index"));
+    execFileSync("mkfifo", [join(root, ".git", "index")]);
     let ticks = 0;
     const heartbeat = setInterval(() => { ticks++; }, 20);
     let failure: unknown;

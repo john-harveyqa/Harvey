@@ -6,7 +6,7 @@
 // result. Root reads mode-000 files, so these cases are skipped there; CI runs as `node`.
 // Network, secrets and Semgrep are stubbed the way scope-alias-disclosure.test.ts stubs them.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { assembleEngagementDocument } from "../audit-report.js";
 import type { ReportMeta } from "../findings.js";
+import { readEntriesSafe } from "../fs-walk.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -177,6 +178,30 @@ describe.skipIf(canReadMode000)("an unreadable configuration input or directory 
     const dir = target("git", { "tsconfig.json": "{\"compilerOptions\":{\"outDir\":\"dist\"}}\n" }, (repo) => chmodSync(join(repo, "tsconfig.json"), 0));
     const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
     expect(findings.find((finding) => finding.id === "M1-UNREAD-00")?.evidence).toContain(shapes["a mode-000 tsconfig.json"]!.consequence);
+  });
+
+  // GitLab #2218 (from the defect review of !335): a link whose target sits under a directory the audit may not search.
+  // Its EACCES ended the scope copy, and listing its directory failed whole, so its readable siblings went unread too.
+  it.each(["git", "plain"] as const)("%s target: a link into a mode-000 directory is named and skipped, and its directory is still read", async (kind) => {
+    const dir = target(kind, { "locked/hidden.ts": "export const hidden = 1;\n" }, (repo) => {
+      chmodSync(join(repo, "locked"), 0);
+      locked.push(join(repo, "locked"));
+    });
+    chmodSync(join(dir, "locked"), 0o755);
+    symlinkSync("../locked/hidden.ts", join(dir, "src", "link.ts"));
+    if (kind === "git") {
+      git(dir, "add", "src/link.ts");
+      git(dir, "commit", "-qm", "link");
+    }
+    chmodSync(join(dir, "locked"), 0);
+    const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
+    const rows = findings.filter((finding) => finding.id === "M1-UNREAD-00");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain("src/link.ts");
+    expect(rows[0]!.evidence).not.toContain("src/ (");
+    const { entries, dangling } = readEntriesSafe(join(dir, "src"));
+    expect(entries.map((entry) => entry.name)).toEqual(["ok.ts"]);
+    expect(dangling).toEqual(["link.ts"]);
   });
 
   it("a scan context built over an uncopied directory reports each unreadable path through the same row", () => {

@@ -17,9 +17,11 @@ function resolveGitDirectory(repoRoot: string): { gitDir: string; commonDir: str
   let gitDir = dotGit;
 
   if (!statSafe(dotGit)?.isDirectory()) {
-    const match = /^gitdir:\s*(.+)$/i.exec(readTrimmed(dotGit));
-    if (!match?.[1]) throw new Error(`${dotGit} is not a Git directory pointer`);
-    gitDir = isAbsolute(match[1]) ? match[1] : resolve(repoRoot, match[1]);
+    // GitLab #2220: `^gitdir:\s*(.+)$` retried every split of a blank run before a line terminator in the target's
+    // `.git` file (MEASURED: 1.0 s at 40,000 blanks); lineRest reads the same pointer linearly.
+    const pointer = lineRest(readTrimmed(dotGit), /^gitdir:/i, true)?.value;
+    if (!pointer) throw new Error(`${dotGit} is not a Git directory pointer`);
+    gitDir = isAbsolute(pointer) ? pointer : resolve(repoRoot, pointer);
   }
 
   const commonDirFile = join(gitDir, "commondir");

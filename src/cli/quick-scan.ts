@@ -34,17 +34,18 @@
 // convention instead of only inferring it from a fixed candidate-column list.
 
 import "./sync-stdio.js";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
 import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-classify.mjs";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
-import { readRecursiveSafe } from "../fs-walk.js";
+import { isPermissionError, readEntriesLstatSafe, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
-import { runJscpd } from "../scan/duplication.js";
+import { literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
 import { runMechanicalScanDetailed, type MechanicalSourcePopulation } from "../scan/mechanical.js";
+import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { CI_PIPELINE_CATEGORY } from "../scan/semgrep.js";
 import { buildSbom } from "../sbom.js";
@@ -173,14 +174,59 @@ const JSCPD_TIMEOUT_MS = 60_000;
 // Through readRecursiveSafe, not a raw readdirSync (#1451): a client repo with a committed dangling
 // symlink under supabase/migrations would otherwise throw HERE — at the very end of a free scan,
 // discarding a completed pass, which is the crash shape that guard exists to stop.
-function readSchemaSql(dir: string): string {
+function readSchemaSql(dir: string, disclosed: Disclosed): string {
   const migrations = join(dir, "supabase", "migrations");
   if (!existsSync(migrations)) return "";
-  return readRecursiveSafe(migrations)
+  const prefix = "supabase/migrations/";
+  return readRecursiveSafe(migrations, (path) => {
+    if (!disclosed.has(`${prefix}${path}`)) throw new Error(`EACCES: the audit was not permitted to list ${prefix}${path}`);
+  })
     .filter((f) => f.endsWith(".sql"))
     .sort()
-    .map((f) => readFileSync(join(migrations, f), "utf8"))
+    .flatMap((f) => readTargetText(dir, `${prefix}${f}`, disclosed) ?? [])
     .join("\n\n");
+}
+
+// GitLab #2218: the report passes below read the original target, not the scope copy the mechanical scan used, so a
+// path that scan already named in M1-UNREAD-00 (a directory with a trailing `/`) is left out of them too, as is a link
+// out of the target or a FIFO, which it named in M1-ALIAS-00. Any other path the audit may not read still fails loud.
+type Disclosed = ReadonlySet<string>;
+
+// The scope copy holds only a Git target's tracked files, where the report passes walk the whole checkout, so an
+// untracked directory or file the audit may not read (a database volume, a cache another user owns) was named by
+// nothing and ended the scan with EACCES. Each one outside `disclosed` is found here, before any pass reads, without
+// following a link (a link is the alias rows' to name). `.git` and `node_modules` are skipped, as every pass skips them.
+function unreadableOutsideScanScope(root: string, disclosed: Disclosed): string[] {
+  const found: string[] = [];
+  const refused = (path: string, check: () => void): void => {
+    try {
+      check();
+    } catch (error) {
+      if (!isPermissionError(error)) throw error;
+      if (!disclosed.has(path)) found.push(path);
+    }
+  };
+  const walk = (dir: string, prefix: string): void => {
+    let entries: ReturnType<typeof readEntriesLstatSafe> = [];
+    refused(prefix ? `${prefix}/` : "", () => { entries = readEntriesLstatSafe(dir); });
+    for (const entry of entries) {
+      if (entry.isSymbolicLink || entry.name === ".git" || entry.name === "node_modules") continue;
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory) walk(entry.path, path);
+      else if (entry.isFile) refused(path, () => accessSync(entry.path, fsConstants.R_OK));
+    }
+  };
+  walk(root, "");
+  return found;
+}
+
+function readTargetText(dir: string, path: string, disclosed: Disclosed): string | undefined {
+  try {
+    return readFileInside(dir, join(dir, path));
+  } catch (error) {
+    if (error instanceof RefusedTargetFileError || (isPermissionError(error) && disclosed.has(path))) return undefined;
+    throw error;
+  }
 }
 
 // M10's source-side inventory: which tables hold classified PII/PHI/PCI. SQL migrations first, then
@@ -195,19 +241,21 @@ function tableBands(dataMap: PiiDataMap): PiiTableBand[] {
   return Object.entries(dataMap).map(([table, e]) => ({ table, severity: e.severity, categories: e.categories, columns: e.columns.length }));
 }
 
-function classifySchema(dir: string): { tables: number; columns: number; tableBands: PiiTableBand[] } | { gap: string } {
-  const sql = readSchemaSql(dir);
+function classifySchema(dir: string, disclosed: Disclosed): { tables: number; columns: number; tableBands: PiiTableBand[] } | { gap: string } {
+  const sql = readSchemaSql(dir, disclosed);
   if (sql.trim()) {
     const { dataMap } = classifyMigrationSql(sql);
     const bands = tableBands(dataMap as PiiDataMap);
     return { tables: bands.length, columns: bands.reduce((total, band) => total + band.columns, 0), tableBands: bands };
   }
-  const prismaSchema = join(dir, "prisma", "schema.prisma");
-  if (existsSync(prismaSchema)) {
-    const { dataMap } = classifyPrismaSchema(readFileSync(prismaSchema, "utf8"));
+  const prismaPresent = existsSync(join(dir, "prisma", "schema.prisma"));
+  const prismaText = prismaPresent ? readTargetText(dir, "prisma/schema.prisma", disclosed) : undefined;
+  if (prismaText !== undefined) {
+    const { dataMap } = classifyPrismaSchema(prismaText);
     const bands = tableBands(dataMap as PiiDataMap);
     return { tables: bands.length, columns: bands.reduce((total, band) => total + band.columns, 0), tableBands: bands };
   }
+  if (prismaPresent) return { gap: "prisma/schema.prisma is present but the audit could not read it (the scan names it in M1-UNREAD-00 or M1-ALIAS-00), and no readable SQL migration was found under supabase/migrations, so there was no schema to classify." };
   return { gap: "No SQL migrations under supabase/migrations and no prisma/schema.prisma were found, so there was no schema to classify." };
 }
 
@@ -216,7 +264,7 @@ function classifySchema(dir: string): { tables: number; columns: number; tableBa
 // package.json answers "no" rather than throwing — a free scan must not die on a client's bad JSON.
 function declaresTestScript(dir: string): boolean {
   try {
-    const scripts = (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { scripts?: Record<string, string> }).scripts ?? {};
+    const scripts = (JSON.parse(readFileInside(dir, join(dir, "package.json"))) as { scripts?: Record<string, string> }).scripts ?? {};
     return Object.keys(scripts).some((name) => /^(test|tests|vitest|jest|spec)(:|$)/.test(name));
   } catch {
     return false;
@@ -566,13 +614,36 @@ async function main(): Promise<void> {
   // SARIF) — quick-scan is the client-facing free report; a per-run/per-machine scratch path in
   // front of every finding location is unreadable and looks like a leaked internal path.
   const mechanical = await runMechanicalScanDetailed({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
-  const rawFindings = mechanical.findings.map((f) => ({
-    ...f,
-    location: relativizeScanScope(f.location),
-  }));
   const absDir = resolve(dir);
+  // A Git target's scope copy names each tracked file it could not reach (`locked/a.ts`), not the directory it may not
+  // search (`locked/`), so each named path's directories count as disclosed too. One is consulted only when listing
+  // it is refused, which for a directory holding a named file is the same refusal.
+  const withDirectories = (paths: readonly string[]): string[] => paths.flatMap((path) => {
+    const parts = path.replace(/\/$/, "").split("/");
+    return [path, ...parts.slice(0, -1).map((_, index) => `${parts.slice(0, index + 1).join("/")}/`)];
+  });
   const sourceInventory = productSourceInventoryForTarget(absDir);
-  const size = measureCodebaseSize(absDir, sourceInventory);
+  const scopeDisclosed = new Set(withDirectories(mechanical.unreadablePaths));
+  // GitLab !348 348-R1-2: a directory the audit may not list, reached through an in-target directory link
+  // (`src/lib -> ../locked`), is a spelling the scope copy never used, and the passes below follow the link. The
+  // inventory's walk follows it too and records it as an unreadable gap, so that spelling is disclosed as well.
+  const linkedUnreadable = sourceInventory.unresolvedConfigurations
+    .filter((gap) => gap.kind === "unreadable" && !gap.path.startsWith("../") && !scopeDisclosed.has(gap.path))
+    .map((gap) => gap.path);
+  const outsideScope = [...new Set([...unreadableOutsideScanScope(absDir, scopeDisclosed), ...linkedUnreadable])];
+  const disclosedUnreadable: Disclosed = new Set(withDirectories([...mechanical.unreadablePaths, ...outsideScope]));
+  // The report passes' extra paths join the mechanical scan's in its one M1-UNREAD-00 row.
+  const unreadablePaths = [...new Set([...mechanical.unreadablePaths, ...outsideScope])].sort();
+  const unreadableRow = outsideScope.length > 0 ? checkUnreadablePaths(unreadablePaths) : [];
+  const rawFindings = [
+    ...mechanical.findings.filter((f) => unreadableRow.length === 0 || f.id !== "M1-UNREAD-00").map((f) => ({
+      ...f,
+      location: relativizeScanScope(f.location),
+    })),
+    ...unreadableRow,
+  ];
+  const sourceScope = { root: absDir, inventory: sourceInventory, disclosedUnreadable };
+  const size = measureCodebaseSize(absDir, sourceInventory, disclosedUnreadable);
   const configuredExclusions = sourceInventory.excludedDirectories.filter((entry) => ![".git", "node_modules"].includes(entry.path));
   const sourcePopulationGap = size.files === 0
     ? size.excludedFiles > 0
@@ -603,9 +674,9 @@ async function main(): Promise<void> {
   // reads the same tree, separately, and composes a health grade across all ten dimensions.
   // The FULL set, tests included: buildHealthScorecard splits it (product code for M5/M7/M9, test
   // files for M8's census), so the split lives in one place rather than at each call site.
-  const { sources, unwalkable } = loadSourcesScreened(absDir);
+  const { sources, unwalkable } = loadSourcesScreened(absDir, sourceScope);
   // Match the mechanical M5 producer's product population; test files are assessed by M8.
-  const identifiedInventory = loadSourceInventory(absDir);
+  const identifiedInventory = loadSourceInventory(absDir, sourceScope);
   const identifiedSources = identifiedInventory.sources.filter((source) => !isTestSourcePath(source.path));
   const unwalkableAll = unwalkableUnion(unwalkable, identifiedInventory.unwalkable);
   const m5Receipt = sourcePopulationReceipt("M5", identifiedSources);
@@ -631,17 +702,18 @@ async function main(): Promise<void> {
         .join("; ")
       + (sourcePopulationGap ? `. ${sourcePopulationGap}` : "."),
   };
-  const pii = classifySchema(absDir);
+  const pii = classifySchema(absDir, disclosedUnreadable);
   const scorecard = buildHealthScorecard({
     m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(rawFindings) },
     sources,
     kloc: size.loc / 1000,
-    framework: detectTargetFramework(absDir),
-    nonNextWorkspaces: nonNextWorkspaces(absDir),
-    orm: detectOrm(absDir),
+    framework: detectTargetFramework(absDir, sourceScope),
+    nonNextWorkspaces: nonNextWorkspaces(absDir, sourceScope),
+    orm: detectOrm(absDir, sourceScope),
     ...(inventoryGap
       ? { duplicationGap: `Product-source configuration is unresolved: ${inventoryGap}. M4 was not graded because configured output cannot be separated from authored source without guessing.` }
-      : measureDuplication(absDir, size.files, sourceInventory.jscpdIgnoreGlobs)),
+      // The named paths only: `disclosedUnreadable` also holds each one's parent directories, which are readable.
+      : measureDuplication(absDir, size.files, [...sourceInventory.jscpdIgnoreGlobs, ...literalIgnoreGlobs(unreadablePaths)])),
     handrolledClasses: report.handrolled.length,
     handrolledTotal: report.handrolled.reduce((sum, c) => sum + c.total, 0),
     testRunnerDeclared: declaresTestScript(absDir),
@@ -651,6 +723,7 @@ async function main(): Promise<void> {
     ...(m5SourceAssessment ? { m5SourceAssessment } : {}),
     ...("gap" in pii ? { piiGap: pii.gap } : { pii }),
     ...(unwalkableAll.length > 0 ? { unwalkableSources: unwalkableAll.map(({ path, reason }) => ({ path, reason })) } : {}),
+    ...(unreadablePaths.length > 0 ? { unreadablePaths } : {}),
   });
 
   const findingsOut = arg("--findings-out");

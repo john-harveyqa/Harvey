@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
+import { literalGlob } from "../source-inventory.js";
 
 // node_modules/.bin shim (not require.resolve — jscpd's package.json "exports" map doesn't expose
 // its bin script as an importable subpath).
@@ -27,6 +28,23 @@ interface JscpdRunOptions {
   ignoreGlobs?: readonly string[];
 }
 
+/** Target-relative literal paths (a directory with a trailing `/`) as ignore entries that match only themselves. */
+export function literalIgnoreGlobs(paths: readonly string[]): string[] {
+  return paths.map((path) => path.endsWith("/") ? `${literalGlob(path.slice(0, -1))}/**` : literalGlob(path));
+}
+
+// A target-relative entry is anchored at the scan directory, itself escaped, so jscpd's resolution relative to its
+// config file leaves it where it is and fast-glob receives an anchored path. The earlier `../` rebasing turned every
+// backslash into `/`, so an escaped literal path matched nothing (GitLab !348 348-R2-1).
+function anchoredIgnore(targetDir: string, pattern: string): string {
+  if (isAbsolute(pattern) || pattern.startsWith("**/")) return pattern;
+  return `${literalGlob(targetDir)}/${pattern}`;
+}
+
+// A client's own .jscpd.json entry is a path as the client wrote it, not one of Harvey's escaped literals, so it keeps
+// main's rebasing verbatim: jscpd resolves the config-relative result back to a path relative to the scan directory,
+// and every spelling (`./`, `..`, a backslash, a trailing `/`, a bare directory such as `dist`) behaves as on main
+// (GitLab !348 348-R3-1, 348-R4-1). Every backslash becomes `/`, as on main.
 function ignoreRelativeToTemporaryConfig(configDir: string, targetDir: string, pattern: string): string {
   if (isAbsolute(pattern) || pattern.startsWith("**/")) return pattern;
   return join(relative(configDir, targetDir), pattern).split("\\").join("/");
@@ -76,11 +94,14 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdReport {
     writeFileSync(configPath, JSON.stringify({
       ...targetConfig,
       // jscpd first resolves non-** ignore entries relative to the CONFIG FILE, which lives in our
-      // temporary report directory. Rebase target-relative entries into that coordinate; jscpd then
-      // resolves them back to the target cwd and fast-glob receives the intended anchored path.
-      // Absolute and leading-** patterns already carry their own coordinate/any-depth semantics.
-      ignore: [...new Set([...targetIgnore, ...JSCPD_IGNORE_GLOBS, ...(opts.ignoreGlobs ?? [])])]
-        .map((glob) => ignoreRelativeToTemporaryConfig(outDir, scanDir, glob)),
+      // temporary report directory, so a target-relative entry is anchored at the scan directory
+      // (anchoredIgnore); a client entry is rebased into the config's coordinate as on main
+      // (ignoreRelativeToTemporaryConfig). Absolute and leading-** patterns already carry their own
+      // coordinate/any-depth semantics.
+      ignore: [...new Set([
+        ...targetIgnore.map((glob) => ignoreRelativeToTemporaryConfig(outDir, scanDir, glob)),
+        ...[...JSCPD_IGNORE_GLOBS, ...(opts.ignoreGlobs ?? [])].map((glob) => anchoredIgnore(scanDir, glob)),
+      ])],
     }));
     // --threshold 100 overrides any client .jscpd.json so the scan never exits
     // non-zero on us — we want the raw report, not jscpd's own pass/fail gate.

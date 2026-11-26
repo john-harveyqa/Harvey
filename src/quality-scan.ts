@@ -172,7 +172,12 @@ function globToRegExp(glob: string): RegExp {
     suffix = "(?:/.*)?";
     g = g.slice(0, -3);
   }
-  const body = g.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*");
+  // A backslash-escaped character is literal (literalGlob in src/source-inventory.ts writes them for a path holding
+  // glob characters, GitLab !348 348-R2-1); every other character but `*` is literal already.
+  const body = g.replace(/\\(.)|\*|([.+^${}()|[\]\\?])/g, (match, escaped: string | undefined, special: string | undefined) => {
+    if (escaped !== undefined) return escaped.replace(/[.+^${}()|[\]\\?*]/, "\\$&");
+    return special !== undefined ? `\\${special}` : "[^/]*";
+  });
   return new RegExp(`^${prefix}${body}${suffix}$`);
 }
 

@@ -4,12 +4,15 @@
 // seconds against the old regex's minutes: it separates linear from quadratic without a tight wall-clock cut.
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import { diffCatalog } from "../brief-freshness.js";
+import { inspectCorpusDependencyInputs } from "../corpus-dependency-preparation.js";
 import { detectM8VacuousAssertionFindings } from "../detectors/m8-vacuous-assertion.js";
 import { readGitCheckoutIdentity } from "../git-checkout-identity.js";
+import { readTargetIdentity, redactUrl } from "../lighthouse-provenance.js";
+import { parseEnvExample } from "../pentest/prisma-standup.js";
 import { buildSbom } from "../sbom.js";
 import { productSourceInventory, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject } from "../source-inventory.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
@@ -21,6 +24,7 @@ import { MechanicalScanContext } from "./mechanical-context.js";
 import { checkUnassessedAliases } from "./path-identity-coverage.js";
 import { parseDataflowText } from "./semgrep-evidence.js";
 import { clip } from "./source-excerpt.js";
+import { probeExposedSchemas } from "./supabase.js";
 
 const BLANKS = 400_000;
 const BOUND_MS = 5_000;
@@ -160,6 +164,296 @@ describe("line regexes over client text are linear (GitLab #2179)", () => {
     writeFileSync(join(root, "scripts", "a.sh"), `A=a${blanks}x\n`);
     const { ms } = timed(() => productSourceInventory(root));
     expect(ms).toBeLessThan(BOUND_MS);
+  });
+});
+
+// GitLab #2220: the rest of #2179's class, each through the caller a scan uses. MEASURED on 74c32620e at 40,000 blanks:
+// 1.0 to 2.3 s each and quadratic, so 400,000 is minutes; the reverse assignment chain took 13.4 s at 8,000 lines.
+describe("the remaining line regexes and the copy-step passes are linear (GitLab #2220)", () => {
+  const blanks = " ".repeat(BLANKS);
+  const separator = String.fromCharCode(0x2028);
+  const cleanups: string[] = [];
+  afterEach(() => {
+    while (cleanups.length) rmSync(cleanups.pop()!, { recursive: true, force: true });
+  });
+  const scratch = (): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-2220-"));
+    cleanups.push(dir);
+    return dir;
+  };
+  const restReply = (hint: unknown) => (async () => new Response(JSON.stringify({ hint }), { status: 404, headers: { "content-type": "application/json" } })) as typeof fetch;
+
+  it("probeExposedSchemas reads a PostgREST hint with a long blank run before a line terminator", async () => {
+    const started = performance.now();
+    const refused = await probeExposedSchemas("http://rest", restReply(`Only the following schemas are exposed:${blanks}${separator}`));
+    expect(performance.now() - started).toBeLessThan(BOUND_MS);
+    expect(refused).toMatchObject({ unavailable: expect.stringContaining("without a PGRST106 schema hint") });
+  });
+
+  // The pattern the reader replaced is the oracle: on short inputs, every shape it treats specially gives the same list.
+  it("reads the schema hint exactly as the pattern it replaced did", async () => {
+    const replaced = /Only the following schemas are exposed:\s*(.+)$/;
+    const phrase = "Only the following schemas are exposed:";
+    const hints = [
+      `${phrase} public, graphql_public`, `${phrase}public`, `${phrase}   `, `${phrase}`, `${phrase} a${separator}b`, `${phrase}\n public`,
+      `${phrase} a\r${phrase} b, c`, `prefix ${phrase} x ${phrase} y`, `${phrase} \n`, `${phrase}  x  `, "no hint here", `${phrase} a\n${phrase}`,
+    ];
+    for (const hint of hints) {
+      const expected = replaced.exec(hint)?.[1];
+      const result = await probeExposedSchemas("http://rest", restReply(hint));
+      expect(result, JSON.stringify(hint)).toEqual(expected ? { schemas: expected.split(",").map((s) => s.trim()).filter(Boolean) } : { unavailable: expect.any(String) });
+    }
+  });
+
+  it("productSourceInventory reads a cd-pwd value and a store-dir with long blank runs", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    mkdirSync(join(root, "scripts"));
+    writeFileSync(join(root, "scripts", "a.sh"), `A=$(cd a${blanks}x\n`);
+    writeFileSync(join(root, ".npmrc"), `store-dir=${blanks}x${separator}y\n`);
+    const { ms } = timed(() => productSourceInventory(root));
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
+  it("readTargetIdentity reads an origin url, and readGitCheckoutIdentity a gitdir pointer, with a long blank run", () => {
+    const repo = scratch();
+    mkdirSync(join(repo, ".git"));
+    writeFileSync(join(repo, ".git", "HEAD"), `${"a".repeat(40)}\n`);
+    writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl =${blanks}x\ry\n`);
+    const identity = timed(() => readTargetIdentity(repo));
+    expect(identity.ms).toBeLessThan(BOUND_MS);
+    // GitLab !348 348-S1-2: the run INSIDE the value, where the comment strip and redactUrl both met it (MEASURED on
+    // e7ca36c18: 103 / 434 / 1522 ms at 10k / 20k / 40k). Past the bound the remote is named as not read, never cut.
+    writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl = https://h/x${blanks}b\n`);
+    const inside = timed(() => readTargetIdentity(repo));
+    expect(inside.ms).toBeLessThan(BOUND_MS);
+    expect(inside.value.gitRemote).toBe("[remote url not read: longer than 2048 characters]");
+    const pointer = scratch();
+    writeFileSync(join(pointer, ".git"), `gitdir:${blanks}x${separator}y\n`);
+    const refused = timed(() => (() => { try { readGitCheckoutIdentity(pointer); return "read"; } catch (error) { return (error as Error).message; } })());
+    expect(refused.ms).toBeLessThan(BOUND_MS);
+    expect(refused.value).toContain("is not a Git directory pointer");
+  });
+
+  // The inline-comment strip it replaced is the oracle, on values under the bound.
+  it("strips a git-config inline comment exactly as the pattern it replaced did", () => {
+    const repo = scratch();
+    mkdirSync(join(repo, ".git"));
+    writeFileSync(join(repo, ".git", "HEAD"), `${"a".repeat(40)}\n`);
+    const values = [
+      "https://h/o/r.git ; comment", "https://h/o/r.git # c", "https://h/o/r.git;c", "https://h/o/r.git  \t; a ; b", "https://h/a#b ; c",
+      `https://h/x${" ".repeat(1000)};c`, `https://h/x${" ".repeat(1000)}b`, "https://u:pa ;ss@h/o", "git@h:o/r.git", "https://h/o/r.git",
+    ];
+    for (const value of values) {
+      writeFileSync(join(repo, ".git", "config"), `[remote "origin"]\n\turl = ${value}\n`);
+      expect(readTargetIdentity(repo).gitRemote, JSON.stringify(value)).toBe(redactUrl(value.trim().replace(/\s+[;#].*$/, "")));
+    }
+  });
+
+  it("the .env.example readers take a long blank run linearly and read a CRLF file", () => {
+    const { value, ms } = timed(() => parseEnvExample(`KEY=${blanks}x${separator}y\nOTHER=1\n`));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value).toEqual({ OTHER: "1" });
+    // MEASURED on 74c32620e: {} — the "\r" each CRLF line kept made `$` refuse it.
+    expect(parseEnvExample("NEXTAUTH_SECRET=placeholder\r\nAPP_URL=http://localhost:3000\r\n")).toEqual({ NEXTAUTH_SECRET: "placeholder", APP_URL: "http://localhost:3000" });
+  });
+
+  it("the corpus pnpmfile reader takes a long blank run linearly", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    writeFileSync(join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    writeFileSync(join(root, ".npmrc"), `pnpmfile=a${blanks}x\n`);
+    const { ms } = timed(() => inspectCorpusDependencyInputs(root, "pnpm", "9.0.0"));
+    expect(ms).toBeLessThan(BOUND_MS);
+  });
+
+  // The install overlay of src/source-inventory.test.ts, its overlay directory reached through 8,000 assignments
+  // written in reverse order, so the old loop needed 8,000 passes over every line.
+  it("staticCopySteps resolves a long reverse-order assignment chain and still finds the overlay", () => {
+    const count = 8_000;
+    const chain = Array.from({ length: count }, (_, i) => i === count - 1 ? `V${i}="$SCRIPT_DIR/overlay"` : `V${i}="$V${i + 1}"`);
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    for (const path of ["optional/overlay/live", "live"]) mkdirSync(join(root, path), { recursive: true });
+    for (const name of ["one", "two"]) {
+      writeFileSync(join(root, "optional", "overlay", "live", `${name}.ts`), `export const optional_${name} = true;\n`);
+      writeFileSync(join(root, "live", `${name}.ts`), `export const live_${name} = true;\n`);
+    }
+    writeFileSync(join(root, "optional", "install.sh"), [
+      'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+      'ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"',
+      'OVERLAY_DIR="$V0"',
+      ...chain,
+      'BACKUP_DIR="$ROOT_DIR/.optional-backup"',
+      'cp "$ROOT_DIR/live/one.ts" "$BACKUP_DIR/live/one.ts"',
+      'cp "$ROOT_DIR/live/two.ts" "$BACKUP_DIR/live/two.ts"',
+      'cp "$OVERLAY_DIR/live/one.ts" "$ROOT_DIR/live/one.ts"',
+      'cp "$OVERLAY_DIR/live/two.ts" "$ROOT_DIR/live/two.ts"',
+      "",
+    ].join("\n"));
+    const { value, ms } = timed(() => productSourceInventory(root));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.excludedDirectoryFor("optional/overlay/live/one.ts")?.path).toBe("optional/overlay");
+  });
+
+  // The passes' order decides which of two assignments to one name wins. Here `Z` is set in pass 2, and the line after
+  // it reads `Z` in that same pass, ahead of a later line that would set OVERLAY_DIR to a directory that is not there.
+  it("staticCopySteps keeps the passes' order: a variable set in a pass serves later lines in that pass", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    for (const path of ["optional/overlay/live", "live"]) mkdirSync(join(root, path), { recursive: true });
+    for (const name of ["one", "two"]) {
+      writeFileSync(join(root, "optional", "overlay", "live", `${name}.ts`), `export const optional_${name} = true;\n`);
+      writeFileSync(join(root, "live", `${name}.ts`), `export const live_${name} = true;\n`);
+    }
+    writeFileSync(join(root, "optional", "install.sh"), [
+      'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+      'ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"',
+      'Z="$W"',
+      'OVERLAY_DIR="$Z/overlay"',
+      'W="$SCRIPT_DIR"',
+      'OVERLAY_DIR="$LATER"',
+      'LATER="$ROOT_DIR/no-such-overlay"',
+      'BACKUP_DIR="$ROOT_DIR/.optional-backup"',
+      'cp "$ROOT_DIR/live/one.ts" "$BACKUP_DIR/live/one.ts"',
+      'cp "$ROOT_DIR/live/two.ts" "$BACKUP_DIR/live/two.ts"',
+      'cp "$OVERLAY_DIR/live/one.ts" "$ROOT_DIR/live/one.ts"',
+      'cp "$OVERLAY_DIR/live/two.ts" "$ROOT_DIR/live/two.ts"',
+      "",
+    ].join("\n"));
+    expect(productSourceInventory(root).excludedDirectoryFor("optional/overlay/live/one.ts")?.path).toBe("optional/overlay");
+  });
+
+  // GitLab #2220 criterion 3: an assignment was requeued each time one of its references was set and re-read in full
+  // each time, so one line of k references set later cost k reads of k references. Here it never resolves (10,000 one-
+  // character values exceed SHELL_PATH_MAX), so every read paid. The overlay after it proves the rest still resolves.
+  const overlayTarget = (assignments: readonly string[], overlayDir: string): string => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    for (const path of ["optional/overlay/live", "live"]) mkdirSync(join(root, path), { recursive: true });
+    for (const name of ["one", "two"]) {
+      writeFileSync(join(root, "optional", "overlay", "live", `${name}.ts`), `export const optional_${name} = true;\n`);
+      writeFileSync(join(root, "live", `${name}.ts`), `export const live_${name} = true;\n`);
+    }
+    writeFileSync(join(root, "optional", "install.sh"), [
+      'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+      'ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"',
+      ...assignments,
+      `OVERLAY_DIR="${overlayDir}"`,
+      'cp "$ROOT_DIR/live/one.ts" "$ROOT_DIR/.optional-backup/live/one.ts"',
+      'cp "$ROOT_DIR/live/two.ts" "$ROOT_DIR/.optional-backup/live/two.ts"',
+      'cp "$OVERLAY_DIR/live/one.ts" "$ROOT_DIR/live/one.ts"',
+      'cp "$OVERLAY_DIR/live/two.ts" "$ROOT_DIR/live/two.ts"',
+      "",
+    ].join("\n"));
+    return root;
+  };
+
+  it("staticCopySteps reads an assignment of many references set later once, not once per reference", () => {
+    const count = 10_000;
+    const values = Array.from({ length: count }, (_, i) => `v${i}=/`);
+    const root = overlayTarget([`X="${values.map((_, i) => `$v${i}`).join("")}"`, ...values], "$SCRIPT_DIR/overlay");
+    const { value, ms } = timed(() => productSourceInventory(root));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.excludedDirectoryFor("optional/overlay/live/one.ts")?.path).toBe("optional/overlay");
+  });
+
+  // The sibling shape: many assignments reading the same many variables set later. Those that also read a name never
+  // set were read once per reference before; the one that resolves (to `/`) leads to the overlay.
+  it("staticCopySteps reads many assignments that share many later references once each", () => {
+    const [lines, refs] = [30, 2_000];
+    const values = Array.from({ length: refs }, (_, i) => `v${i}=/`);
+    const reads = values.map((_, i) => `$v${i}`).join("");
+    const shared = Array.from({ length: lines }, (_, j) => `Y${j}="$NEVER_SET${reads}"`);
+    const root = overlayTarget([...shared, `X="${reads}"`, ...values], "$SCRIPT_DIR/overlay$X");
+    const { value, ms } = timed(() => productSourceInventory(root));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.excludedDirectoryFor("optional/overlay/live/one.ts")?.path).toBe("optional/overlay");
+  });
+
+  // Main's passes, kept here as the oracle the (pass, line) queue must agree with, over generated scripts that re-assign
+  // names, read names never set, read themselves and form cycles. Each script's answer is the overlay its `$T` names.
+  it("staticCopySteps resolves every generated script as main's passes did", () => {
+    const mainPasses = (lines: readonly string[], scriptDir: string): Map<string, string> => {
+      const variables = new Map<string, string>();
+      const shellPath = (token: string): string | undefined => {
+        let value = token.trim();
+        if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+        value = value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_match, braced: string | undefined, plain: string | undefined) => {
+          return variables.get(braced ?? plain ?? "") ?? "\0";
+        });
+        return value.includes("\0") || /[$`*?{}[\]]/.test(value) ? undefined : resolve(value);
+      };
+      for (let pass = 0; pass < lines.length; pass += 1) {
+        let changed = false;
+        for (const line of lines) {
+          const assignment = /^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
+          if (!assignment || variables.has(assignment[1]!)) continue;
+          if (/dirname\s+["']?\$\{?BASH_SOURCE\[0\]\}?/.test(assignment[2]!)) {
+            variables.set(assignment[1]!, scriptDir);
+            changed = true;
+            continue;
+          }
+          let expression = assignment[2]!.trim();
+          if (expression.startsWith('"') && expression.endsWith('"')) expression = expression.slice(1, -1);
+          const physicalDir = /^\$\(cd\s+["']?(.+?)["']?\s+&&\s+pwd\)$/.exec(expression);
+          const resolved = shellPath(physicalDir?.[1] ?? expression);
+          if (resolved) {
+            variables.set(assignment[1]!, resolved);
+            changed = true;
+          }
+        }
+        if (!changed) break;
+      }
+      return variables;
+    };
+    let seed = 2220;
+    const random = (below: number): number => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return Math.floor((seed / 2_147_483_648) * below);
+    };
+    const pool = ["V0", "V1", "V2", "V3", "V4"];
+    const pick = (): string => pool[random(pool.length)]!;
+    const forms = [
+      () => `$SCRIPT_DIR/o${random(2)}`,
+      () => `$${pick()}`,
+      () => `$${pick()}/../o${random(2)}`,
+      () => `\${${pick()}}/../o${random(2)}`,
+      () => `$NEVER_SET/o${random(2)}`,
+      () => `$${pick()}/../$${pick()}`,
+      () => `$(cd "$${pick()}/../o${random(2)}" && pwd)`,
+    ];
+    const root = realpathSync(scratch());
+    writeFileSync(join(root, "package.json"), "{}\n");
+    mkdirSync(join(root, "live"));
+    for (const name of ["one", "two"]) writeFileSync(join(root, "live", `${name}.ts`), `export const live_${name} = true;\n`);
+    const scripts = 300;
+    const expected: (string | undefined)[] = [];
+    for (let i = 0; i < scripts; i += 1) {
+      for (let o = 0; o < 2; o += 1) {
+        mkdirSync(join(root, `s${i}`, `o${o}`, "live"), { recursive: true });
+        for (const name of ["one", "two"]) writeFileSync(join(root, `s${i}`, `o${o}`, "live", `${name}.ts`), `export const s${i}_o${o}_${name} = true;\n`);
+      }
+      const lines = Array.from({ length: 3 + random(7) }, () => `${pick()}="${forms[random(forms.length)]!()}"`);
+      lines.splice(random(lines.length + 1), 0, 'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"');
+      lines.splice(random(lines.length + 1), 0, 'ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"');
+      const target = pick();
+      lines.push(
+        'cp "$ROOT_DIR/live/one.ts" "$ROOT_DIR/.backup/live/one.ts"',
+        'cp "$ROOT_DIR/live/two.ts" "$ROOT_DIR/.backup/live/two.ts"',
+        `cp "$${target}/live/one.ts" "$ROOT_DIR/live/one.ts"`,
+        `cp "$${target}/live/two.ts" "$ROOT_DIR/live/two.ts"`,
+      );
+      writeFileSync(join(root, `s${i}`, "install.sh"), `${lines.join("\n")}\n`);
+      const value = mainPasses(lines, join(root, `s${i}`)).get(target);
+      expected.push([0, 1].map((o) => `s${i}/o${o}`).find((overlay) => value === join(root, overlay)));
+    }
+    const inventory = productSourceInventory(root);
+    const observed = expected.map((_, i) => [0, 1].map((o) => inventory.excludedDirectoryFor(`s${i}/o${o}/live/one.ts`)?.path).find(Boolean));
+    expect(observed).toEqual(expected);
+    // Not vacuous: both answers occur in quantity.
+    expect(expected.filter(Boolean).length).toBeGreaterThan(scripts / 5);
+    expect(expected.filter((overlay) => !overlay).length).toBeGreaterThan(scripts / 5);
   });
 });
 
@@ -450,6 +744,160 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     } finally {
       context.dispose();
     }
+  });
+
+  // GitLab #2219: the source inventory read package.json, an `extends` base, a referenced project and stryker.config.json
+  // through a link out of the target and applied the exclusions they declare (MEASURED on 74c32620e: `coverage`, `dist`,
+  // `.pnpm`, `.pnpm-store`, `base-out`, `ref/ref-out` and `stryker-tmp` came from outside). A tsconfig.json linked out
+  // directly was already skipped by the inventory's own walk; it is held here so that stays true.
+  it("applies nothing a configuration linked out of the root declares, and the scan names each link in M1-ALIAS-00", () => {
+    const outside = scratch();
+    writeFileSync(join(outside, "package.json"), JSON.stringify({ name: "o", workspaces: ["packages/*"], packageManager: "pnpm@9.0.0", scripts: { test: "vitest --coverage" }, devDependencies: { vite: "5.0.0" } }));
+    writeFileSync(join(outside, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "direct-out" }, files: [] }));
+    writeFileSync(join(outside, "base.json"), JSON.stringify({ compilerOptions: { outDir: "base-out" } }));
+    mkdirSync(join(outside, "ref"));
+    writeFileSync(join(outside, "ref", "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "ref-out", composite: true }, files: [] }));
+    writeFileSync(join(outside, "stryker.config.json"), JSON.stringify({ tempDirName: "stryker-tmp" }));
+    const root = scratch();
+    symlinkSync(join(outside, "package.json"), join(root, "package.json"));
+    symlinkSync(join(outside, "stryker.config.json"), join(root, "stryker.config.json"));
+    symlinkSync(join(outside, "base.json"), join(root, "base.json"));
+    symlinkSync(join(outside, "ref"), join(root, "ref"));
+    mkdirSync(join(root, "app"));
+    writeFileSync(join(root, "app", "tsconfig.json"), JSON.stringify({ extends: "../base.json", files: [], references: [{ path: "../ref" }] }));
+    mkdirSync(join(root, "direct"));
+    symlinkSync(join(outside, "tsconfig.json"), join(root, "direct", "tsconfig.json"));
+    const inventory = productSourceInventory(root);
+    // Each link is excluded as a source alias, and nothing it declares is.
+    expect(inventory.excludedDirectories.map((entry) => entry.path).sort()).toEqual([".git", "base.json", "direct/tsconfig.json", "node_modules", "package.json", "ref", "stryker.config.json"]);
+    expect(gapLines(inventory)).toEqual([
+      // GitLab !348 348-R1-1: the cause names each link, not TypeScript's missing-file diagnostics (TS5083, TS6053) for it.
+      `app/tsconfig.json: ${INCOMPLETE}: it reaches base.json, a symbolic link out of the target, which was not followed; it reaches ref, a symbolic link out of the target, which was not followed`,
+      "base.json: Source alias base.json resolves outside the selected source tree; its external population is not assessed",
+      "direct/tsconfig.json: Source alias direct/tsconfig.json resolves outside the selected source tree; its external population is not assessed",
+      "package.json: Source alias package.json resolves outside the selected source tree; its external population is not assessed",
+      "ref: Source alias ref resolves outside the selected source tree; its external population is not assessed",
+      `ref/tsconfig.json: ${INCOMPLETE}: not read: it resolves outside the scanned target`,
+      "stryker.config.json: Source alias stryker.config.json resolves outside the selected source tree; its external population is not assessed",
+    ]);
+    const context = new MechanicalScanContext(root);
+    try {
+      const [row] = checkUnassessedAliases(context.unassessedAliases);
+      expect(row!.id).toBe("M1-ALIAS-00");
+      for (const path of ["base.json", "direct/tsconfig.json", "package.json", "ref", "stryker.config.json"]) {
+        expect(row!.evidence).toContain(`${path} (symbolic link resolves outside the scanned tree)`);
+      }
+    } finally {
+      context.dispose();
+    }
+  });
+
+  // Found under GitLab #2219: the inventory opened a shell script, an .npmrc and a Vite config with a blocking read, so
+  // a FIFO of any of them hung it (on the reverted code this test hangs rather than fails, as the lockfile test above).
+  it("does not block on a FIFO shell script, .npmrc or Vite config, and names the configurations it could not read", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{\"name\":\"f\"}\n");
+    mkdirSync(join(root, "scripts"));
+    for (const name of ["scripts/install.sh", ".npmrc", "vite.config.ts"]) execFileSync("mkfifo", [join(root, name)]);
+    expect(gapLines(productSourceInventory(root))).toEqual([
+      ".npmrc: pnpm configuration is not statically readable: not read: it is not a regular file (a FIFO, socket or device)",
+      "vite.config.ts: configuration output paths are unresolved: not read: it is not a regular file (a FIFO, socket or device)",
+    ]);
+  });
+
+  // The held compiler host opened a file above the target with TypeScript's own blocking read, so a tsconfig whose
+  // `extends` names a FIFO there hung the inventory (on the reverted code this test hangs rather than fails).
+  it("does not block on a FIFO a tsconfig extends from above the target", () => {
+    const container = scratch();
+    execFileSync("mkfifo", [join(container, "base.json")]);
+    const root = join(container, "app");
+    mkdirSync(root);
+    writeFileSync(join(root, "package.json"), "{\"name\":\"f\"}\n");
+    writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ extends: "../base.json", files: [] }));
+    expect(gapLines(productSourceInventory(root))).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file '${OUTSIDE}/base.json'.`]);
+  });
+
+  // MEASURED on 74c32620e: a mode-000 .npmrc threw EACCES, with the operator's absolute path, out of the whole inventory.
+  it.skipIf(process.getuid?.() === 0)("names a mode-000 .npmrc as a gap instead of ending the inventory", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{\"name\":\"n\"}\n");
+    writeFileSync(join(root, ".npmrc"), "store-dir=x\n");
+    chmodSync(join(root, ".npmrc"), 0);
+    expect(gapLines(productSourceInventory(root))).toEqual([".npmrc: pnpm configuration is not statically readable: EACCES: permission denied, open '.npmrc'"]);
+  });
+
+  // GitLab #2218: TypeScript listed a mode-000 source file, failed to read it and called the whole configuration
+  // incomplete, so quick-scan left M4 ungraded and the configured outDir unexcluded over one file M1-UNREAD-00 names.
+  it.skipIf(process.getuid?.() === 0)("treats a source file the audit may not read as absent to the compiler, not as an incomplete configuration", () => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{\"name\":\"u\"}\n");
+    writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "built" } }));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(root, "src", "secret.ts"), "export const s = 1;\n");
+    chmodSync(join(root, "src", "secret.ts"), 0);
+    const inventory = productSourceInventory(root);
+    expect(gapLines(inventory)).toEqual([]);
+    expect(inventory.excludedDirectories.map((entry) => entry.path)).toContain("built");
+  });
+
+  // GitLab !348 348-R1-1. The rule: a path whose first component leaving the target is a package entry under
+  // node_modules (`node_modules/<name>`, `node_modules/@scope/<name>`: npm link, a `file:` dependency, a store outside the
+  // root) is a dependency and is read as main read it. node_modules itself linked out, or a link above it, is the
+  // target's own tree and stays held. A `../` spelling leaves the target before any segment is looked at, so it is the
+  // read #2257 records, and a node_modules segment in it changes nothing.
+  describe("a tsconfig that extends through node_modules", () => {
+    const sharedConfig = (outDir: string): string => {
+      const shared = scratch();
+      writeFileSync(join(shared, "base.json"), JSON.stringify({ compilerOptions: { outDir } }));
+      writeFileSync(join(shared, "package.json"), JSON.stringify({ name: "@acme/tsconfig", version: "1.0.0" }));
+      return shared;
+    };
+    const target = (tsconfig: object): string => {
+      const root = scratch();
+      writeFileSync(join(root, "package.json"), "{\"name\":\"t\"}\n");
+      writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ files: [], ...tsconfig }));
+      return root;
+    };
+
+    it("reads a linked package's base config as a dependency: no gap, its outDir kept", () => {
+      const root = target({ extends: "@acme/tsconfig/base.json" });
+      mkdirSync(join(root, "node_modules", "@acme"), { recursive: true });
+      // A shared config names its output for the project that extends it; a bare outDir would sit beside the package.
+      symlinkSync(sharedConfig("${configDir}/built"), join(root, "node_modules", "@acme", "tsconfig"));
+      const inventory = productSourceInventory(root);
+      expect(gapLines(inventory)).toEqual([]);
+      expect(inventory.excludedDirectories.map((entry) => entry.path)).toContain("built");
+    });
+
+    it("holds a node_modules that is itself a link out, and names the link instead of a missing file", () => {
+      const home = scratch();
+      mkdirSync(join(home, "x"));
+      writeFileSync(join(home, "x", "base.json"), JSON.stringify({ compilerOptions: { outDir: "taken-from-home" } }));
+      const root = target({ extends: "x/base.json" });
+      symlinkSync(home, join(root, "node_modules"));
+      const inventory = productSourceInventory(root);
+      const lines = gapLines(inventory);
+      expect(inventory.excludedDirectories.map((entry) => entry.path)).not.toContain("taken-from-home");
+      expect(lines.join("\n")).not.toMatch(/not found|Cannot read file/);
+      expect(lines).toContain("node_modules: Source alias node_modules resolves outside the selected source tree; its external population is not assessed");
+      expect(lines).toContain(`tsconfig.json: ${INCOMPLETE}: it reaches node_modules, a symbolic link out of the target, which was not followed`);
+    });
+
+    it("gives a ../ spelling through node_modules exactly the result of the same file named without it", () => {
+      const container = scratch();
+      const results = ["./node_modules/x/../../../outside/base.json", "../outside/base.json"].map((spelling, index) => {
+        mkdirSync(join(container, `app${index}`, "outside"), { recursive: true });
+        writeFileSync(join(container, `app${index}`, "outside", "base.json"), JSON.stringify({ compilerOptions: { outDir: "above" } }));
+        const root = join(container, `app${index}`, "app");
+        mkdirSync(join(root, "node_modules", "x"), { recursive: true });
+        writeFileSync(join(root, "package.json"), "{\"name\":\"t\"}\n");
+        writeFileSync(join(root, "tsconfig.json"), JSON.stringify({ files: [], extends: spelling }));
+        const inventory = productSourceInventory(root);
+        return { gaps: gapLines(inventory), excluded: inventory.excludedDirectories.map((entry) => entry.path) };
+      });
+      expect(results[0]).toEqual(results[1]);
+    });
   });
 
   it("keeps a symlink that stays inside the root and a link-free target reports nothing", () => {

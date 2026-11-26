@@ -146,7 +146,12 @@ export function readBytesInside(root: string, path: string): Buffer {
  * RefusedTargetFileError instead of hanging the read (GitLab #2174).
  */
 export function readRegularFileText(path: string): string {
-  return readOpenedRegularFile(path, 0).toString("utf8");
+  return readRegularFileBytes(path).toString("utf8");
+}
+
+/** readRegularFileText's bytes, for a caller that decodes them itself. */
+export function readRegularFileBytes(path: string): Buffer {
+  return readOpenedRegularFile(path, 0);
 }
 
 function readOpenedRegularFile(openPath: string, extraFlags: number): Buffer {
@@ -166,7 +171,9 @@ export function isDirectorySafe(path: string): boolean {
 // Default-safe by construction: unresolvable links land in `dangling`, not `entries`, so a caller
 // has nothing to remember before `readFileSync`. `dangling` carries those names out rather
 // than dropping them, because a skipped link named `foo.ts` is a source file that went unscanned —
-// M1-EXT-00 counts them so the omission is stated instead of chosen silently.
+// M1-EXT-00 counts them so the omission is stated instead of chosen silently. A link whose target the audit may not
+// reach (EACCES through a directory it may not search) is one too (GitLab #2218): before, that one link's error failed
+// the listing of the whole directory, and every readable sibling went unread under it.
 export function readEntriesSafe(dir: string): { entries: SafeDirEntry[]; dangling: string[] } {
   const entries: SafeDirEntry[] = [];
   const dangling: string[] = [];
@@ -176,7 +183,12 @@ export function readEntriesSafe(dir: string): { entries: SafeDirEntry[]; danglin
       entries.push({ name: e.name, path, isDirectory: e.isDirectory() });
       continue;
     }
-    const st = statSafe(path);
+    let st: Stats | undefined;
+    try {
+      st = statSafe(path);
+    } catch (error) {
+      if (!isPermissionError(error)) throw error;
+    }
     if (st) entries.push({ name: e.name, path, isDirectory: st.isDirectory() });
     else dangling.push(e.name);
   }

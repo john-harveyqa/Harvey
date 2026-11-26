@@ -1,9 +1,12 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { productSourceInventory } from "../source-inventory.js";
-import { runJscpd } from "./duplication.js";
+import { matchesGlob } from "../quality-scan.js";
+import { productSourceInventory, sourceExclusionGlob } from "../source-inventory.js";
+import { literalIgnoreGlobs, runJscpd } from "./duplication.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -107,6 +110,116 @@ fs.writeFileSync(path.join(output, "jscpd-report.json"), JSON.stringify({ statis
       sourceFileCount: () => 2,
       jscpdBin: "/must/not/be/invoked",
     })).toThrow(/Invalid jscpd ignore configuration/);
+  });
+});
+
+// GitLab !348 348-R1-3: quick-scan passed each unreadable path to jscpd as a raw ignore glob, so one under a Next.js
+// route directory (parentheses, brackets, `@`) matched nothing, jscpd opened it and failed, and M4 went ungraded with
+// the operator's checkout path in its reason (#2253). Real jscpd; each locked file is one of the route shapes.
+describe("literal paths as jscpd ignore entries", () => {
+  const block = (name: string) => `export function ${name}(values: number[]) {
+  let subtotal = 0;
+  for (const value of values) subtotal += value;
+  const doubled = subtotal * 2;
+  const rounded = Math.round(doubled * 100) / 100;
+  return { subtotal, doubled, rounded, count: values.length };
+}
+`;
+  const routes = ["app/(marketing)/page.tsx", "app/[...slug]/page.tsx", "app/[[...opt]]/page.tsx", "app/@modal/(.)photo/page.tsx"];
+
+  it.skipIf(process.getuid?.() === 0)("skips a mode-000 file under each Next.js route shape instead of failing on it", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-jscpd-routes-"));
+    dirs.push(root);
+    for (const path of ["src/a.ts", "src/b.ts", ...routes]) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), block("summarize"));
+    }
+    for (const path of routes) chmodSync(join(root, path), 0);
+    try {
+      const report = runJscpd(root, { timeoutMs: 30_000, sourceFileCount: () => 2, ignoreGlobs: literalIgnoreGlobs(routes) });
+      expect(report.duplicates.some((duplicate) => duplicate.firstFile.name.startsWith("src/") && duplicate.secondFile.name.startsWith("src/"))).toBe(true);
+    } finally {
+      for (const path of routes) chmodSync(join(root, path), 0o644);
+    }
+  });
+
+  // GitLab !348 348-R2-1: the `?` spelling of round 1 also matched a readable sibling (`app/[a]` for `app/(a)`), so jscpd
+  // analysed neither and nothing named the readable one. The escaped entry, anchored at the scan directory, matches the
+  // locked file alone: not a sibling, and not a nested path with the same suffix.
+  const analysedBy = (root: string, report: ReturnType<typeof runJscpd>): string[] => {
+    const formats = (report.statistics as { formats?: Record<string, { sources?: Record<string, unknown> }> }).formats ?? {};
+    return Object.values(formats).flatMap((format) => Object.keys(format.sources ?? {})).map((path) => path.replace(`${root}/`, "")).sort();
+  };
+
+  it.skipIf(process.getuid?.() === 0)("ignores only the locked file: its glob-character sibling and a nested same-suffix file are still analysed", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-siblings-")));
+    dirs.push(root);
+    const locked = "app/(a)/page.tsx";
+    const readable = ["app/[a]/page.tsx", "app/xay/page.tsx", "packages/x/app/(a)/page.tsx", "src/x.ts"];
+    for (const [index, path] of [locked, ...readable].entries()) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), block(`f${index}`));
+    }
+    chmodSync(join(root, locked), 0);
+    try {
+      const report = runJscpd(root, { timeoutMs: 30_000, sourceFileCount: () => readable.length, ignoreGlobs: literalIgnoreGlobs([locked]) });
+      expect(analysedBy(root, report)).toEqual(readable);
+    } finally {
+      chmodSync(join(root, locked), 0o644);
+    }
+  });
+
+  // GitLab !348 348-R3-1 and 348-R4-1: a client's own .jscpd.json entry is a path, not an escaped literal. Main rebased
+  // it, and jscpd turned it back into a path relative to the scan directory, so `./`, `..`, backslash and bare-directory
+  // spellings were honoured; anchoring it as an absolute path let the excluded code into M4 unseen. An entry that leaves
+  // the scan directory resolves outside it, as on main, and excludes nothing scanned.
+  it.each([
+    ["legacy", ["src/a.ts", "src/b.ts"]],
+    ["legacy/", ["src/a.ts", "src/b.ts"]],
+    ["./legacy/", ["src/a.ts", "src/b.ts"]],
+    ["legacy\\", ["src/a.ts", "src/b.ts"]],
+    ["./legacy/**", ["src/a.ts", "src/b.ts"]],
+    ["src/../legacy/**", ["src/a.ts", "src/b.ts"]],
+    ["legacy\\**", ["src/a.ts", "src/b.ts"]],
+    ["legacy/**", ["src/a.ts", "src/b.ts"]],
+    ["**/legacy/**", ["src/a.ts", "src/b.ts"]],
+    ["../legacy/**", ["legacy/c.ts", "legacy/d.ts", "src/a.ts", "src/b.ts"]],
+  ])("honours the client jscpd ignore %j as main did", (entry, expected) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-client-ignore-")));
+    dirs.push(root);
+    for (const [index, path] of ["src/a.ts", "src/b.ts", "legacy/c.ts", "legacy/d.ts"].entries()) {
+      mkdirSync(join(root, path, ".."), { recursive: true });
+      writeFileSync(join(root, path), block(`f${index}`));
+    }
+    writeFileSync(join(root, ".jscpd.json"), JSON.stringify({ ignore: [entry] }));
+    const report = runJscpd(root, { timeoutMs: 30_000, sourceFileCount: () => expected.length });
+    expect(analysedBy(root, report)).toEqual(expected);
+  });
+
+  it("writes a route-shaped exclusion escaped, and Harvey's own matcher reads it as the literal path", () => {
+    const exact = sourceExclusionGlob({ path: "app/[a]/page.js", reason: "r", match: "exact" });
+    expect(exact).toBe("app/\\[a\\]/page.js");
+    expect(sourceExclusionGlob({ path: "app/(marketing)/out", reason: "r", match: "anchored" })).toBe("app/\\(marketing\\)/out/**");
+    expect(["app/[a]/page.js", "app/a/page.js", "app/(a)/page.js"].filter((path) => matchesGlob(exact, path))).toEqual(["app/[a]/page.js"]);
+  });
+
+  // M5: knip's ignore matcher is not jscpd's. MEASURED: the raw entry `app/[a]/page.ts` also dropped `app/a/page.ts`.
+  it("gives knip an exclusion that ignores the literal path and no sibling", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-knip-siblings-"));
+    dirs.push(root);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "k", version: "1.0.0" }));
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "index.ts"), "export const used = 1;\n");
+    for (const dir of ["(a)", "[a]", "a"]) {
+      mkdirSync(join(root, "app", dir), { recursive: true });
+      writeFileSync(join(root, "app", dir, "page.ts"), "export const page = 1;\n");
+    }
+    const ignore = sourceExclusionGlob({ path: "app/[a]/page.ts", reason: "r", match: "exact" });
+    writeFileSync(join(root, "knip.json"), JSON.stringify({ entry: ["src/index.ts"], project: ["**/*.ts"], ignore: [ignore] }));
+    const knip = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules", ".bin", "knip");
+    const run = spawnSync(knip, ["--no-progress", "--reporter", "json"], { cwd: root, encoding: "utf8", timeout: 60_000 });
+    const unused = (JSON.parse(run.stdout) as { files: string[] }).files.filter((file) => file.startsWith("app/")).sort();
+    expect(unused).toEqual(["app/(a)/page.ts", "app/a/page.ts"]);
   });
 });
 
