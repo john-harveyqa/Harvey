@@ -70,6 +70,12 @@ const ROUTE_CASES: [string, string, boolean][] = [
   ["open-with-node-env-flag", ROUTE("const IS_PROD = process.env.NODE_ENV === \"production\";\nexport async function POST(request: Request) {\n  console.log(IS_PROD);\n  revalidatePath(new URL(request.url).searchParams.get(\"path\")!);\n  return Response.json({ ok: true });\n}\n"), true],
   ["open-with-site-url-constant", ROUTE("const SITE = process.env.NEXT_PUBLIC_SITE_URL;\nexport async function POST(request: Request) {\n  console.log(SITE);\n  revalidatePath(new URL(request.url).searchParams.get(\"path\")!);\n  return Response.json({ ok: true });\n}\n"), true],
   ["env-secret-guard", ROUTE('export async function POST(request: Request) {\n  const { searchParams } = new URL(request.url);\n  if (searchParams.get("secret") !== process.env.REVALIDATE_SECRET) return new Response("no", { status: 401 });\n  revalidatePath(searchParams.get("path")!);\n  return Response.json({ ok: true });\n}\n'), false],
+  // !343 fix round 1 (343-R1-2): a member chain split across lines is still the member call, so a split
+  // `supabase.auth\n  .getUser()` is the session check it is (the $CHECK regex reads dot-all).
+  // !343 fix round 2 (343-R2-1): a comparison whose left operand starts with `(` made an env-guard design fail the
+  // whole file in Semgrep 1.173.0; the run below asserts an empty errors[] and this case holds that shape.
+  ["env-secret-paren-operand-guard", ROUTE('export async function POST(request: Request) {\n  const { searchParams } = new URL(request.url);\n  if ((searchParams.get("secret") ?? "") !== process.env.REVALIDATE_SECRET) return new Response("no", { status: 401 });\n  revalidatePath(searchParams.get("path")!);\n  return Response.json({ ok: true });\n}\n'), false],
+  ["split-chain-getuser-guard", ROUTE("export async function POST(request: Request) {\n  const { data } = await supabase.auth\n    .getUser();\n  if (!data.user) return new Response(\"no\", { status: 401 });\n  revalidatePath(new URL(request.url).searchParams.get(\"path\")!);\n  return Response.json({ ok: true });\n}\n"), false],
 ];
 
 const LIVE = process.env.HARVEY_SEMGREP_LIVE_TESTS === "1";
@@ -87,7 +93,10 @@ describe.runIf(LIVE)("the CSP nonce and Route Handler revalidation rules through
       }
       const run = execSemgrep(["--config", HEADERS, "--metrics", "off", "--disable-version-check", "--disable-nosem", "--json", "--exclude", "node_modules", dir]);
       if (!("out" in run)) throw new Error(`semgrep did not run: ${run.failure}`);
-      const results = (JSON.parse(run.out) as { results: { check_id: string; path: string; extra: { metadata: { confidence: string } } }[] }).results.filter(
+      const parsed = JSON.parse(run.out) as { errors: { message?: string }[]; results: { check_id: string; path: string; extra: { metadata: { confidence: string } } }[] };
+      // When Semgrep fails to evaluate a rule on a file it drops every finding in that file; the run must report no error.
+      expect(parsed.errors.map((e) => e.message ?? "")).toEqual([]);
+      const results = parsed.results.filter(
         (r) => r.check_id.endsWith(NONCE_RULE) || r.check_id.endsWith(ROUTE_RULE),
       );
       const reportedBy = (rule: string) => new Set(results.filter((r) => r.check_id.endsWith(rule)).map((r) => r.path.slice(dir.length + 1)));

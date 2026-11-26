@@ -793,10 +793,13 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
     }
   });
 
-  // GitLab #2159: the stem is a token anywhere in the name (start, end, `-`, `_`, `.` or a digit around it,
-  // plural included). `_` and digits are word characters, so the `^stem\b` form missed every timestamped,
-  // prefixed or plural archive. The hyphenated-document exemption above is kept and widened to the same names;
-  // a bare stem (`backup.txt`, `database.png`) still fires whatever its extension.
+  // GitLab #2159: the stem is a token anywhere in the name, bounded by the start, the end or any character that is
+  // not a letter (plural included). `_` and digits are word characters, so the `^stem\b` form missed every
+  // timestamped, prefixed or plural archive. The hyphenated-document exemption above is kept and widened to the same
+  // names; a bare stem (`backup.txt`, `database.png`) still fires whatever its extension. A web-asset extension is
+  // exempt only where the stem is not the name's first token (GitLab !333), and a name joined by a space or
+  // punctuation is silent as a PDF, image, HTML or stylesheet but fires as a stem-first `.txt` or `.md` (GitLab
+  // #2225); the two tests after this one pin those.
   it("reads the stem as a token anywhere in the name, and keeps document and media names silent", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-public-tokens-"));
     try {
@@ -811,8 +814,9 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
   });
 
   // GitLab !333 round 1. 333-S1-1 / 333-R1-1: main's `^stem\b` fired on a stem next to a space or punctuation, so
-  // the token boundary is any non-letter, not only `-`, `_`, `.` or a digit. A space-joined document name stays
-  // silent like a hyphenated one (`backup copy.txt` fired on main; it is a text file, as `backup-copy.txt` is).
+  // the token boundary is any non-letter, not only `-`, `_`, `.` or a digit. A space-joined PDF, image or HTML name
+  // stays silent like a hyphenated one; a stem-first `.txt` or `.md` name joined by a space or punctuation fires
+  // (`backup copy.txt`, `backup (1).txt`, GitLab #2225's operator ruling; the next test pins every join).
   // 333-R1-2: a web asset (script, source map, font, media) is not a dump format, so it takes the exemption; an
   // unknown extension still fails closed, a bare stem (`database.js`) still fires, and an inner dump extension
   // (`backup-2026.sql.js`) still makes the name a dump. 333-R2-1: the web-asset exemption leaves alone every name
@@ -822,10 +826,30 @@ describe("Batch B12 next-config/client-surface corpus (recorded semgrep + public
     const dir = mkdtempSync(join(tmpdir(), "harvey-public-separators-"));
     try {
       mkdirSync(join(dir, "public"), { recursive: true });
-      const fires = ["backup (1).zip", "backup copy.tar.gz", "Backup 2026-11-22.tar.gz", "database backup.json", "dump 2026.rdb", "dump(1).bson", "backup~.tar", "backup+old.zip", "database.js", "backup-2026.sql.js", "site-backup.foo", "database-dump.js", "dump-2026.js", "backup-2026.js", "backup-video.mp4", "backup (1).js", "db_dump-2026.js", "Database-Export.JS"];
-      const silent = ["backup copy.txt", "Backup Policy.pdf", "firebase-database.js", "firebase-database-compat.js", "firebase-database.js.map", "how-to-backup.mp4", "cloud-backup.avif", "mybackup.zip", "backup (1).txt", "backup (1).html", "backup 2026.txt", "database backup.html", "dump@2026.png", "backup_2026.js", "backups-2026.js"];
+      const fires = ["backup (1).zip", "backup copy.tar.gz", "Backup 2026-11-22.tar.gz", "database backup.json", "dump 2026.rdb", "dump(1).bson", "backup~.tar", "backup+old.zip", "database.js", "backup-2026.sql.js", "site-backup.foo", "database-dump.js", "dump-2026.js", "backup-2026.js", "backup-video.mp4", "backup (1).js", "db_dump-2026.js", "Database-Export.JS", "backup copy.txt", "backup (1).txt", "backup 2026.txt"];
+      const silent = ["Backup Policy.pdf", "firebase-database.js", "firebase-database-compat.js", "firebase-database.js.map", "how-to-backup.mp4", "cloud-backup.avif", "mybackup.zip", "backup (1).html", "database backup.html", "dump@2026.png", "backup_2026.js", "backups-2026.js"];
       for (const name of [...fires, ...silent]) writeFileSync(join(dir, "public", name), "x");
       expect(checkPublicDirSensitive(dir).map((f) => f.location.replace(/^public\//, "")).sort()).toEqual([...fires].sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #2225 (operator ruling 2026-11-24): a stem-first name joined by a space or `(` `~` `+` `,` `@` `#` fires
+  // with a final `.txt`, `.md` or `.markdown`, and stays silent as a PDF, HTML, image or stylesheet. `.doc`, `.docx`
+  // and `.rtf` were not named by the ruling and keep main's silence until the operator answers. Document names
+  // joined by `-` or `_` keep main's silence too; that asymmetry is the ruling's, stated in semgrep.ts.
+  it("reports a stem-first text or Markdown name joined by a space or punctuation, and no other document type", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-public-text-joins-"));
+    try {
+      mkdirSync(join(dir, "public"), { recursive: true });
+      const ruling = { fires: ["backup copy.txt", "backup (1).txt", "backup 2026.txt", "dump (old).md"], silent: ["Backup Policy.pdf", "backup (1).html", "dump@2026.png"] };
+      const keptSilent = ["backup-policy.txt", "backup-2026.txt", "database-notes.md", "backup_notes.md", "backups copy.txt", "my backup.txt", "backup2026.txt"];
+      const joined = [" copy", " (1)", "~old", "+old", ",old", "@2026", "#2"].flatMap((join) => ["backup", "Dump", "database", "db_dump"].map((stem) => `${stem}${join}`));
+      const fires = [...ruling.fires, ...joined.flatMap((name) => ["txt", "md", "markdown"].map((ext) => `${name}.${ext}`))];
+      const silent = [...ruling.silent, ...keptSilent, ...joined.flatMap((name) => ["pdf", "html", "htm", "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "css", "doc", "docx", "rtf"].map((ext) => `${name}.${ext}`))];
+      for (const name of [...fires, ...silent]) writeFileSync(join(dir, "public", name), "x");
+      expect(checkPublicDirSensitive(dir).map((f) => f.location.replace(/^public\//, "")).sort()).toEqual([...new Set(fires)].sort());
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

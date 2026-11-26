@@ -968,11 +968,21 @@ const BARE_BACKUP_STEM = /^(?:backup|dump|database|db[-_]?dump)$/i;
 // web-asset exemption does not reach it (GitLab !333, 333-R2-1): `database-dump.js`, `backup-2026.js` and
 // `backup (1).js` still fire.
 const STEM_FIRST_BEFORE_2159 = /^(?:backup|dump|database|db[-_]?dump)\b/i;
+// GitLab #2225 (operator ruling 2026-11-24): a plain-text or Markdown file named with the stem first and joined
+// to the rest by a space or one of `(` `~` `+` `,` `@` `#` is reported, as main reported it before GitLab !333:
+// these are the names an operating system gives a duplicated file (`backup copy.txt`, `backup (1).txt`), and a
+// text file can hold a plain-text data export. A PDF, image, HTML or stylesheet of that shape stays silent
+// (`Backup Policy.pdf`, `backup (1).html`, `dump@2026.png`). The ruling is about these joins only: a document
+// name joined by `-` or `_` (`backup-policy.txt`, `backup-2026.txt`, `database-notes.md`) stays silent, as main
+// left it before !333, so a space-joined text name fires where its hyphenated twin does not.
+const TEXT_DOCUMENT_EXTENSION = /^(?:txt|md|markdown)$/;
+const STEM_FIRST_SPACE_OR_PUNCTUATION_JOIN = /^(?:backup|dump|database|db[-_]?dump)[ (~+,@#]/i;
 
 // A backup/dump/database name fires with any extension (`database.json`, `backup.wpress` and `backup.sql.gpg`
 // are dumps), and an unknown extension fails closed (reported). It stays silent only when the part before the
 // first `.` is more than the bare singular stem (`backup-policy.pdf`, `database-notes.md`, `backups.html`,
-// `site-backup-guide.txt`, and, joined by a space, `backup copy.txt` and `Backup Policy.pdf`) AND the final
+// `site-backup-guide.txt`, and, joined by a space, `Backup Policy.pdf`; but not a stem-first text name joined by
+// a space or punctuation, `backup copy.txt`, GitLab #2225) AND the final
 // extension is a document or media type, or a web-asset type on a name the rule before GitLab #2159 did not
 // report (`firebase-database.js`, `how-to-backup.mp4`), AND no extension before it is a dump extension
 // (`backup-2026-11-22.sql.txt`, `backup-2026.tar.gz.txt` and `backup-2026.sql.js` are dumps). A bare stem fires
@@ -982,6 +992,7 @@ function isBackupOrDumpName(base: string): boolean {
   if (!BACKUP_STEM_TOKEN.test(base)) return false;
   const [stem = "", ...extensions] = base.toLowerCase().split(".");
   const last = extensions.at(-1);
+  if (last !== undefined && TEXT_DOCUMENT_EXTENSION.test(last) && STEM_FIRST_SPACE_OR_PUNCTUATION_JOIN.test(base)) return true;
   const exempt = last !== undefined && (DOCUMENT_OR_MEDIA_EXTENSION.test(last) || (WEB_ASSET_EXTENSION.test(last) && !STEM_FIRST_BEFORE_2159.test(base)));
   if (BARE_BACKUP_STEM.test(stem) || !exempt) return true;
   return extensions.slice(0, -1).some(isDumpExtension);

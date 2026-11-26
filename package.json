@@ -43,6 +43,7 @@
     "stryker-fixture-drift": "tools/harvey-tsx src/cli/fixture-drift.ts --tool stryker",
     "lighthouse-fixture-drift": "tools/harvey-tsx src/cli/fixture-drift.ts --tool lighthouse",
     "semgrep-fixture-drift": "tools/harvey-tsx src/cli/fixture-drift.ts --tool semgrep",
+    "semgrep-live-controls": "HARVEY_SEMGREP_LIVE_TESTS=1 vitest run src/scan/csp-nonce-route-revalidate-rules.test.ts src/scan/next-dev-production-rules.test.ts src/scan/rules/semgrep/callee-member-regex.test.ts src/scan/semgrep.test.ts",
     "gitleaks-fixture-drift": "tools/harvey-tsx src/cli/fixture-drift.ts --tool gitleaks",
     "osv-staleness": "tools/harvey-tsx src/cli/osv-staleness.ts",
     "quality-scan": "tools/harvey-tsx src/cli/quality-scan.ts",

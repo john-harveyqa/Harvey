@@ -1595,9 +1595,11 @@ rules:
                         ($A, ...) => { ... <... $CHECK(...) ...>; ... }
                     - pattern: |
                         async ($A, ...) => { ... <... $CHECK(...) ...>; ... }
+                # The last member, across a chain split over lines (`supabase.auth\n  .getUser()`): the bound callee keeps
+                # the line break, so dot-all and whitespace after the dot (!343 fix round 1, 343-R1-2).
                 - metavariable-regex:
                     metavariable: $CHECK
-                    regex: (?i)^(?:.*\.)?(auth|getServerSession|getSession|getUser|getClaims|getToken|currentUser|requireUser|requireAuth|requireAdmin|authorize\w*|verify\w*|validate\w*|isValid\w*|isAuthori[sz]ed\w*|assert\w*|check\w*|timingSafeEqual|jwtVerify|cookies|headers)$
+                    regex: (?is)^(?:.*\.\s*)?(auth|getServerSession|getSession|getUser|getClaims|getToken|currentUser|requireUser|requireAuth|requireAdmin|authorize\w*|verify\w*|validate\w*|isValid\w*|isAuthori[sz]ed\w*|assert\w*|check\w*|timingSafeEqual|jwtVerify|cookies|headers)$
           - pattern-not-inside:
               patterns:
                 - pattern-either:
