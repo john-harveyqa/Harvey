@@ -137,3 +137,25 @@ describe("#1872 the memory readout names the figure the job ran at, not a bare K
     }
   });
 });
+
+describe("GitLab #2216: oom-kills fails a job whose command exited 0 after the kernel ended one of its processes", () => {
+  const oomKills = (dir: string): { out: string; exit: number } => {
+    const r = spawnSync("bash", [SCRIPT, "oom-kills", "dependency:renovate"], { encoding: "utf8", env: { ...process.env, HARVEY_CGROUP_DIR: dir } });
+    return { out: r.stdout + r.stderr, exit: r.status ?? -1 };
+  };
+
+  it("exits 1 and says so when oom_kill is above 0, whether or not oom moved", () => {
+    for (const oom of [0, 1, null]) withCgroup({ oom, oomKill: 2 }, (dir) => {
+      const r = oomKills(dir);
+      expect(r.exit).toBe(1);
+      expect(r.out).toContain("dependency:renovate: the kernel ended 2 process(es) of this container for memory (oom_kill 2)");
+    });
+  });
+
+  it("exits 0 and prints nothing when no process was ended, when oom alone moved, and when no cgroup files are readable", () => {
+    withCgroup({ oom: 0, oomKill: 0 }, (dir) => expect(oomKills(dir)).toEqual({ out: "", exit: 0 }));
+    withCgroup({ oom: 3, oomKill: 0 }, (dir) => expect(oomKills(dir)).toEqual({ out: "", exit: 0 }));
+    const empty = mkdtempSync(join(tmpdir(), "harvey-cgroup-empty-"));
+    try { expect(oomKills(empty)).toEqual({ out: "", exit: 0 }); } finally { rmSync(empty, { recursive: true, force: true }); }
+  });
+});

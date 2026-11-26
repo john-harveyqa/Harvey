@@ -74,7 +74,7 @@ readout and a measured budget before it moves.
 Memory on the owned-linux runner (GitLab #2145, #2216). owned-linux is the gitlab-ci machine (6 GiB) and its
 job container holds 3 GiB (`memory = "3g"` in the runner's config, MEASURED by reading it 2026-11-25); the same
 machine also runs the build-only 4g runner and the ATC isolation runner, so its three runner limits add up to
-more than the machine has. light:verify and dependency:renovate both run there. light:verify now prints the
+more than the machine has. light:verify runs there; dependency:renovate moved off it (below). light:verify now prints the
 same container-memory readout as light:site-build after `pnpm verify` and returns verify's own exit status. On
 main the full run traces the suite (src/cli/test-deps.ts); when that run ends in SIGKILL (exit 137) or loses a
 worker (the kernel ends the largest process, so a worker death shows as vitest exit 1 with `Channel closed`, which
@@ -93,8 +93,25 @@ with the container's limit reached twice and one process ended by the kernel; ca
 not move that (3015 MiB, one process ended); at 5 GiB the peak was 3470 MiB with nothing ended. dependency:renovate
 therefore prints the same readout, and it fails when Renovate's own log carries `artifactErrors`, because Renovate
 reports a failed lockfile update as a WARN and exits 0 (job 18277325694 of 2026-11-23 did exactly that and the
-schedule read green). The 3 GiB limit is a runner setting outside this repository; the job's memory is not
-changed here.
+schedule read green). Operator ruling 2026-11-25 ("3 move it"): dependency:renovate now runs on the build-only
+runner (tag `owned-build-4g`, runner 57288043, `memory = "4g"` and `oom_kill_disable = false` in
+~/.gitlab-runner/harvieux-ci.toml, MEASURED by reading it 2026-11-25; limit = 1 and concurrent = 1, so a Renovate
+run queues behind any other job of that runner). 4 GiB leaves about 550 MiB over the 3470 MiB peak, so the job
+also fails when the readout's `oom_kill` is above 0 (`cgroup-memory-readout.sh oom-kills`), because the replay
+exited 0 with a process ended. That runner's config pins `allowed_images` to one digest-pinned node image, so the Renovate image, pinned here by
+the multi-arch index digest (`docker-content-digest` of the registry's manifest for the tag, equal to the sha256 of
+the index body, 2026-11-25; the gitlab-ci machine is aarch64 and the index carries arm64), must be added to that
+list on the operator's machine (a runner setting, not this repository) before this job can start there:
+`"renovate/renovate:44.88.0@sha256:3fd0987719c6c7a59c5e6d74f77735b6f3e1d1f657a8208c83bdf0935e94cf84"`. Until it is, the job fails at image
+pull with the runner's "not present on list of allowed images" message, loud rather than green. The job carries the
+Renovate token, hence the digest. .gitlab/renovate.json enables only the npm manager, so Renovate does not bump
+this image line: a deliberate Renovate upgrade changes the tag and the digest here and the allowlist together.
+Overlap: Renovate (4 GiB limit) can now run beside an owned-linux job (3 GiB limit) on the 6 GiB CI machine, and
+the weekly schedule (Monday 05:37 New York time) fires on its own; a kill on either side fails its job loudly
+(oom-kills on this side, the readout and retry of light:verify on the other). NOT measurable before merge: a real
+Renovate run on that runner. After the first run read, in the job log, the readout line
+(`container memory limit 4096 MiB`, the `anon` peak, `oom_kill` 0) and that the merge request Renovate opens or
+updates changes both package.json and pnpm-lock.yaml with no "Artifact update problem" note.
 
 The jobs that source ci/gitlab/install-mechanical-binaries.sh download three pinned release assets
 (trufflehog, osv-scanner, gitleaks) from github.com, which answered 504 on 2026-11-08 and 2026-11-09 and
