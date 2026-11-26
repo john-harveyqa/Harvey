@@ -2552,5 +2552,37 @@
     "approvedAt": "2026-11-24",
     "appliedAt": "2026-11-24",
     "appliedHash": "70c9799c4774cccd776867e69e8996ae8dc392cb446e530bd6c467614ff59a1c"
+  },
+  {
+    "id": "DD-0163",
+    "file": "docs/runbooks/engagement-prerequisites.md",
+    "anchor": "Do not set PGHOSTADDR or PGSERVICE on the operator machine for a connected scan.",
+    "recommended": "The Advisor (Splinter) psql session ignores every `PG*` variable on the operator machine and signs in where the scan's own session did (GitLab #2207); both sessions run every statement in one read-only transaction (GitLab #2208, #2209).",
+    "claim": "The advice not to set PGHOSTADDR or PGSERVICE is obsolete: since !340 the Advisor psql session ignores every PG* variable and both sessions are read-only",
+    "provenance": "MEASURED 2026-11-25 — !340 merged as 5a6224806; acceptance verifier on GitLab #2207, #2208, #2209",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-26",
+    "status": "applied",
+    "approvedWording": "The Advisor (Splinter) psql session ignores every `PG*` variable on the operator machine and signs in where the scan's own session did (GitLab #2207); both sessions run every statement in one read-only transaction (GitLab #2208, #2209).",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-26",
+    "appliedAt": "2026-11-26",
+    "appliedHash": "8f9291767f520c7a02ede3f4d1fc5aa49bb5ba107496ac590f0501f487e34299"
+  },
+  {
+    "id": "DD-0164",
+    "file": "docs/runbooks/m2-pentest-ops.md",
+    "anchor": "Every per-probe temp directory is removed at teardown; `--retain-probe-outputs <dir>` first keeps\na redacted copy (GitLab #1582).",
+    "recommended": "Every per-probe temp directory is removed at teardown; `--retain-probe-outputs <dir>` first keeps\na redacted copy (GitLab #1582).\nEvery request a probe sends is bounded: `--request-timeout-ms <n>` (default 30000) on `dynamic-validate` reaches every `pentest.ts` mode the stand-up spawns, and a response body past 8 MiB is cut off. A request that hits either limit makes that probe NOT ASSESSED in the delivered rows, naming the limit (GitLab #2118, #2164, #2190).",
+    "claim": "The stand-up paragraph does not say that every probe request is bounded by --request-timeout-ms and an 8 MiB body cap",
+    "provenance": "MEASURED 2026-11-25 — !336 merged; GitLab #2118, #2164, #2190 closed on acceptance evidence",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-26",
+    "status": "applied",
+    "approvedWording": "Every per-probe temp directory is removed at teardown; `--retain-probe-outputs <dir>` first keeps\na redacted copy (GitLab #1582).\nEvery request a probe sends is bounded: `--request-timeout-ms <n>` (default 30000) on `dynamic-validate` reaches every `pentest.ts` mode the stand-up spawns, and a response body past 8 MiB is cut off. A request that hits either limit makes that probe NOT ASSESSED in the delivered rows, naming the limit (GitLab #2118, #2164, #2190).",
+    "approvedBy": "operator",
+    "approvedAt": "2026-11-26",
+    "appliedAt": "2026-11-26",
+    "appliedHash": "d8e0bafc15143f451d199828be9f1421b7f70fb9a80ce33f16a0e71e6bf5204c"
   }
 ]

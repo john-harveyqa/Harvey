@@ -300,7 +300,7 @@ Landed as of this PR — the **decision core** of the pipeline, fully unit-teste
 |---|---|---|
 | `src/fix/plan.ts` | `FixPlan`/`BlastRadius` schema; `screenFinding()` — eligibility + tier assignment | §1.1, §1.2, §5 |
 | `src/fix/rails.ts` | denylist / allowlist (glob) / push-ref / protected-branch / diff-cap checks; `checkBlastRadius()` | §3 |
-| `src/fix/verify.ts` | `VerificationEvidence` schema; `discoverVerifyCommands()`, `runCommand()` (spawns + captures, never trusts a claim), `computeGreen()`, `scrubSecrets()` | §2 |
+| `src/fix/verify.ts` | `VerificationEvidence` schema; `discoverVerifyCommands()`, `runCommand()` (spawns + captures, never trusts a claim; keeps a 50-line tail redacted through `redactSecretsTail` in `src/secret-redact.ts`), `computeGreen()` | §2 |
 | `src/fix/result.ts` | `FixResult` schema; `fixBranch()`, `prTitle()`, `renderPrBody()` (the §7 template) | §5, §7 |
 | `src/fix/pipeline.ts` | `intake()` (screen the client-approved subset), `batch()` (file-overlap conflict components), `checkPlanRails()` | §1.1, §1.3 |
 | `src/cli/fix-dry-run.ts` | `tools/harvey-tsx src/cli/fix-dry-run.ts <findings.json> <manifest.json>` — side-effect-free intake report (rail 3.1(5)) | §3.1 |
