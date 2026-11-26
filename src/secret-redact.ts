@@ -886,11 +886,9 @@ function redactCarrying(text: string, configuredSecrets: readonly string[], carr
 // or holding another BEGIN runs to the text's end) is hidden by value, the whole block and each body run of 8 or more
 // characters. Hiding by value after the passes can only add to what they hid.
 const PRIVATE_KEY_BLOCK = /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----(?:(?!-----BEGIN )[\s\S])*?(?:-----END \1-----|-----BEGIN [\s\S]*$|$)/g;
-// `tick`, when given, is called once per block, so a caller can bound the read (redactSecretsTail's pre-pass).
-function* privateKeyPieceStream(text: string, tick?: () => void): Generator<string> {
+function* privateKeyPieceStream(text: string): Generator<string> {
   if (!text.includes("PRIVATE KEY")) return;
   for (const block of text.matchAll(PRIVATE_KEY_BLOCK)) {
-    tick?.();
     yield block[0];
     const body = block[0].replace(/^-----BEGIN [^-]*-----/, "").replace(/-----END [^-]*-----$/, "");
     for (const run of body.split(/[\s"'`,;]+|\\n/)) if (run.length >= MIN_BARE_SECRET) yield run;
@@ -909,21 +907,43 @@ const privateKeyPieces = (text: string): string[] => [...new Set(privateKeyPiece
 // GitLab #2188 fix round 1: every range credentialRanges and insideRanges return starts at a match of one of the two
 // credential-word lists, and CREDENTIAL_WORD holds every word of CREDENTIAL_WORD_MAIN, so a tail holding no
 // CREDENTIAL_WORD is skipped unread: the same values, without six passes over a tail that has none (a log of distinct
-// `Authorization: Bearer <token>` lines). `tick` is called once per match.
-function* schemeCredentialStream(text: string, tick?: () => void): Generator<string> {
+// `Authorization: Bearer <token>` lines).
+//
+// GitLab #2241: every pattern of those passes that yields a range is a credential word, its separators and (looked
+// ahead to or read) eight value characters, and `secret` takes its suffix whole in each. So a tail with no such run
+// anywhere yields nothing and is skipped unread: a curl log's `Bearer <jwt>; password reset flow` holds the word, not a
+// value. `work`, when given, counts what the read costs (redactSecretsTail's pre-pass): each tail's characters once as
+// they are tested, then SCHEME_TAIL_PASSES times more if the passes read them, and the read stops once the count passes
+// `limit`. A tail the passes already read is not read again, since the same tail gives the same values.
+interface SchemeTailWork {
+  spent: number;
+  readonly limit: number;
+  readonly read: Set<string>;
+}
+function* schemeCredentialStream(text: string, work?: SchemeTailWork): Generator<string> {
   for (const match of text.matchAll(/authorization["'\s:=]+(?:basic|bearer)(\s*[=:][\s=:]*([^\s"',;]+))?/gi)) {
-    tick?.();
     if (match[2] !== undefined && match[2].length >= MIN_BARE_SECRET) yield match[2];
     const from = match.index + match[0].length - (match[1]?.length ?? 0);
     const window = text.slice(from, from + SCHEME_TAIL);
     const tail = window.split("\n", 1)[0]!;
-    if (!ANY_CREDENTIAL_WORD.test(tail)) continue;
+    if (work !== undefined) {
+      work.spent += tail.length;
+      if (work.spent > work.limit) return;
+      if (work.read.has(tail)) continue;
+    }
+    if (!CREDENTIAL_VALUE_AHEAD.test(tail)) continue;
+    if (work !== undefined) {
+      work.spent += SCHEME_TAIL_PASSES * tail.length;
+      if (work.spent > work.limit) return;
+      work.read.add(tail);
+    }
     for (const [start, end] of [...credentialRanges(tail), ...insideRanges(tail)]) if (end - start >= MIN_BARE_SECRET) yield tail.slice(start, end);
   }
 }
 const schemeCredentialValues = (text: string): string[] => [...schemeCredentialStream(text)];
 const SCHEME_TAIL = 512;
-const ANY_CREDENTIAL_WORD = new RegExp(CREDENTIAL_WORD, "i");
+const SCHEME_TAIL_PASSES = 7;
+const CREDENTIAL_VALUE_AHEAD = new RegExp(CREDENTIAL_WORD + String.raw`["'\s:=]+(?=[^\s"']{8})`, "i");
 
 // `readInside: false` is redactSecrets without the GitLab #2090 passes, for the line redactor to see which label the
 // redaction before them would have held.
@@ -1182,55 +1202,98 @@ interface BoundedLineRedactor {
   end(): void;
 }
 
+// Where the run of a key marker's label characters ([A-Z0-9 ], `BEGIN` and `END` among them) that ends at `end` starts.
+// The run can be the whole text, so it is read by character code.
+function labelRunStart(text: string, end: number): number {
+  let start = end;
+  while (start > 0) {
+    const code = text.charCodeAt(start - 1);
+    if (code !== 32 && (code < 48 || code > 57) && (code < 65 || code > 90)) break;
+    start--;
+  }
+  return start;
+}
+
 // GitLab #2176: the line redactor reads one line at a time, and a private-key block's body lines hold no BEGIN line, so
 // each printed. This follows the open block across lines, as PRIVATE_KEY_BLOCK reads a whole text: a BEGIN line's
 // label opens it, only an END line naming the same label closes it, and another `-----BEGIN ` inside it, or no END,
 // keeps it open to the stream's end. It is fed each piece of a line as it arrives, so a line too long to keep is still
-// read, and keeps the last KEY_MARKER_KEEP characters for a marker cut between pieces (a longer label is read only
-// when it arrives in one piece). `lineEnd` says how much of the line just ended lies inside a block that was open when
-// the line began: none (-1), up to an offset just past its END, or all of it (Infinity).
+// read, and keeps the last KEY_MARKER_KEEP characters for a marker cut between pieces. `lineEnd` says how much of the line
+// just ended lies inside a block that was open when the line began: none (-1), up to an offset just past its END, or all
+// of it (Infinity).
+//
+// Found under GitLab #2242: the END was matched by a pattern built from the open label, and a label of about 60,000
+// characters made it too large to compile, so the line redactor and redactSecretsTail threw. The END's label is now
+// read by one fixed pattern and compared. And a BEGIN line whose label ran past KEY_MARKER_KEEP when a piece ended lost
+// its first dash, so its block was never opened and its body printed. Such a piece keeps `-----BEGIN ` and the label's
+// last KEY_MARKER_KEEP characters instead; a label known only in part matches no END, so if that BEGIN line ends a key
+// label its block runs to the stream's end. An END line cut the same way is not seen, so its block stays open.
 const KEY_BLOCK_BEGIN = /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----/g;
+const KEY_BLOCK_END = /-----END ([A-Z0-9 ]*)-----|-----BEGIN /g;
 const KEY_MARKER_KEEP = 1_024;
 const TO_STREAM_END = "\u0000to-stream-end\u0000";
 function createKeyBlockTracker(): { feed(piece: string): void; lineEnd(): number; open(): string | undefined } {
   let open: string | undefined;
-  let closer: RegExp | undefined;
   let openAtLineStart: string | undefined;
   let closedAt = -1;
   let keep = "";
+  let labelCut = false;
   let fed = 0;
   let resume = 0;
   return {
     feed(piece: string): void {
       const text = keep + piece;
-      const base = fed - keep.length;
-      let from = Math.max(0, resume - base);
+      // The line offset of text[0]; a kept `-----BEGIN ` put back over a cut label is not part of the line.
+      const base = fed - keep.length + (labelCut ? "-----BEGIN ".length : 0);
+      let from = resume;
       for (;;) {
-        const pattern = open === undefined ? KEY_BLOCK_BEGIN : open === TO_STREAM_END ? undefined : closer;
+        const pattern = open === undefined ? KEY_BLOCK_BEGIN : open === TO_STREAM_END ? undefined : KEY_BLOCK_END;
         if (pattern === undefined) break;
         pattern.lastIndex = from;
         const marker = pattern.exec(text);
         if (marker === null) break;
         from = marker.index + marker[0].length;
-        resume = base + from;
         if (open === undefined) {
-          open = marker[1]!;
-          closer = new RegExp(`-----END ${open}-----|-----BEGIN `, "g");
-        } else if (marker[0].startsWith("-----END")) {
-          if (openAtLineStart !== undefined && closedAt < 0) closedAt = resume;
+          open = labelCut && marker.index === 0 ? TO_STREAM_END : marker[1]!;
+        } else if (marker[1] === undefined) {
+          open = TO_STREAM_END;
+        } else if (marker[1] === open) {
+          if (openAtLineStart !== undefined && closedAt < 0) closedAt = base + from;
           open = undefined;
         } else {
-          open = TO_STREAM_END;
+          // Another label's END: its closing dashes can begin the next marker, as PRIVATE_KEY_BLOCK reads them.
+          from -= 5;
         }
       }
       fed += piece.length;
-      keep = text.slice(-KEY_MARKER_KEEP);
+      let cut = Math.max(0, text.length - KEY_MARKER_KEEP);
+      labelCut = false;
+      if (open === undefined && cut > 0) {
+        // The piece can end inside the label or inside the four dashes that can follow it before the fifth.
+        let labelEnd = text.length;
+        while (labelEnd > text.length - 4 && text[labelEnd - 1] === "-") labelEnd--;
+        const run = labelRunStart(text, labelEnd);
+        if (run >= 5 && run - 5 < cut && text.startsWith("-----BEGIN ", run - 5)) {
+          if (run + 6 < cut) {
+            keep = `-----BEGIN ${text.slice(cut)}`;
+            labelCut = true;
+            resume = 0;
+            return;
+          }
+          cut = run - 5;
+        }
+      }
+      keep = text.slice(cut);
+      resume = Math.max(0, from - cut);
     },
     lineEnd(): number {
       const hiddenTo = openAtLineStart === undefined ? -1 : closedAt >= 0 ? closedAt : Infinity;
       openAtLineStart = open;
       closedAt = -1;
+      // 346-R1-1: a label cut at the end of a line is not continued by the next one; a stale flag opened the next
+      // line's first key block to the stream's end, so every later line was dropped.
       keep = "";
+      labelCut = false;
       fed = 0;
       resume = 0;
       return hiddenTo;
@@ -1256,56 +1319,56 @@ function createKeyBlockTracker(): { feed(piece: string): void; lineEnd(): number
 // that text yields (each key block and body run, the credential after `authorization: Bearer =`, the credential words'
 // values in a scheme tail, read up to SCHEME_TAIL past the window's start) join the window's own after-pass, so a value
 // labelled before the window is hidden where it appears again inside it. The read is bounded: past COVER_BUDGET
-// characters of distinct values the whole text would be hidden anyway, and past TAIL_PREPASS_MS it stops; either way the
-// tail is hidden whole. Not carried (GitLab #2237): the values redactCredentialWords carries by text on its carried and
+// characters of distinct values the whole text would be hidden anyway, so the tail is hidden whole, as the whole-capture
+// scrub hid it. Not carried (GitLab #2237): the values redactCredentialWords carries by text on its carried and
 // fail-closed paths (`lost` pieces and carryInsideValues), which only a full read of the text before the window finds.
+//
+// GitLab #2241: the scheme tails' read was stopped by a 1 s clock, so whether a tail printed depended on the machine's
+// speed and load, and request logs of 6 to 32 MiB lost their tail. It is now bounded by TAIL_PREPASS_WORK characters read,
+// counted on the input as schemeCredentialStream says, so a capture always gives the same tail. Past the budget the tail
+// is withheld and says so (TAIL_WITHHELD), where the bare `[REDACTED]` read as "a secret was here". MEASURED 2026-11-25
+// at load 2 to 3: a curl -v or JSON headers log of 32 MiB, the capture's cap, reads about 14 Mi characters and prints;
+// a capture that reaches the budget stops after about 0.7 s.
 const TAIL_WINDOW = 1_048_576;
 const TAIL_LOOKBACK = 4_096;
-const TAIL_PREPASS_MS = 1_000;
+// 2^26, written out: the environment census models no operator in a module constant.
+const TAIL_PREPASS_WORK = 67_108_864;
+const TAIL_WITHHELD = "[REDACTED: output tail withheld because the earlier output holds more credential-bearing text than Harvey's redaction budget covers]";
 export function redactSecretsTail(text: string, lines: number, configuredSecrets: readonly string[] = []): string {
   const lastLines = (redacted: string): string => {
     const all = redacted.split("\n");
     return all.slice(Math.max(0, all.length - lines)).join("\n");
   };
   if (text.length <= TAIL_WINDOW) return lastLines(redactSecrets(text, configuredSecrets));
-  const started = performance.now();
   const start = safeWindowStart(text, text.length - TAIL_WINDOW, configuredSecrets);
   if (start === undefined) return "[REDACTED]";
   const blocks = createKeyBlockTracker();
   blocks.feed(text.slice(0, start));
   const open = blocks.open();
   if (open === TO_STREAM_END) return "[REDACTED]";
-  const carried = carriedByValue(text.slice(0, start + SCHEME_TAIL), started + TAIL_PREPASS_MS);
-  if (carried === undefined) return "[REDACTED]";
+  const carried = carriedByValue(text.slice(0, start + SCHEME_TAIL));
+  if (carried === "cover") return "[REDACTED]";
+  if (carried === "work") return TAIL_WITHHELD;
   const replay = open === undefined ? "" : `-----BEGIN ${open}-----\n`;
   return lastLines(redactCarrying(replay + text.slice(start), configuredSecrets, carried));
 }
 
-// The distinct after-pass values of `prefix`, or undefined once their length passes COVER_BUDGET (the cover would hide
-// the whole text) or the clock passes `deadline`.
-function carriedByValue(prefix: string, deadline: number): string[] | undefined {
+// The distinct after-pass values of `prefix`; "cover" once their length passes COVER_BUDGET (the cover would hide the
+// whole text), "work" once the scheme tails' read passes TAIL_PREPASS_WORK.
+function carriedByValue(prefix: string): string[] | "cover" | "work" {
   const values = new Set<string>();
   let total = 0;
-  let ticks = 0;
-  const tick = (): void => {
-    if ((++ticks & 255) === 0 && performance.now() > deadline) throw new TailPrepassStopped();
-  };
-  try {
-    for (const stream of [privateKeyPieceStream(prefix, tick), schemeCredentialStream(prefix, tick)]) {
-      for (const value of stream) {
-        if (values.has(value)) continue;
-        values.add(value);
-        total += value.length;
-        if (total > COVER_BUDGET) return undefined;
-      }
+  const work: SchemeTailWork = { spent: 0, limit: TAIL_PREPASS_WORK, read: new Set() };
+  for (const stream of [privateKeyPieceStream(prefix), schemeCredentialStream(prefix, work)]) {
+    for (const value of stream) {
+      if (values.has(value)) continue;
+      values.add(value);
+      total += value.length;
+      if (total > COVER_BUDGET) return "cover";
     }
-  } catch (error) {
-    if (error instanceof TailPrepassStopped) return undefined;
-    throw error;
   }
-  return [...values];
+  return work.spent > work.limit ? "work" : [...values];
 }
-class TailPrepassStopped extends Error {}
 
 function safeWindowStart(text: string, from: number, configuredSecrets: readonly string[]): number | undefined {
   const spaced = spacedConfiguredLength(configuredSecrets);
@@ -1314,8 +1377,14 @@ function safeWindowStart(text: string, from: number, configuredSecrets: readonly
   // 342-R1-1, 342-S1-1: a key block's BEGIN or END line holds spaces (`-----BEGIN RSA PRIVATE KEY-----`), and a window
   // that started after one saw no BEGIN, so the key's body printed. Each marker from its first dash to the end of its
   // label is read once, forward with the candidates, and no candidate inside one is taken.
+  //
+  // GitLab #2242: the scan began a fixed 1,024 characters before `from`, so a marker whose label ran longer began
+  // before it, was not seen, and a window could start inside its BEGIN line. A marker that covers `from` holds it in
+  // its run of label characters (`BEGIN` and `END` are label characters too), and its five dashes end right where that
+  // run starts, so the scan begins five characters before the run that `from` is in. Walking back over that run reads
+  // it once, as the scan forward then does.
   const marker = /-----(?:BEGIN|END) [A-Z0-9 ]*/g;
-  marker.lastIndex = Math.max(0, from - KEY_MARKER_KEEP);
+  marker.lastIndex = Math.max(0, labelRunStart(text, from) - 5);
   let inMarker = marker.exec(text);
   for (let found = runStart.exec(text); found; found = runStart.exec(text)) {
     const at = found.index;
