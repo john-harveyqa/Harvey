@@ -1,6 +1,22 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-11-25 21:00 CST (03:00Z on 2026-11-26): the 2026-11-24 to 2026-11-25 issue sweep is WRAPPED UP; this block supersedes every sweep status line below
+
+Every approved batch reached a merge. No agent is running and no merge request of this sweep is open.
+
+- **The record:** `sweeps/2026-11-25-round-1.json` (37 closed, 30 filed, 62 batches, 5 instruction updates; window from 2026-11-24T21:43:48Z). The working ledger is `issue-sweep-ledger.json` in the primary checkout (phase `wrap-up`); its `operator_rulings` list holds every ruling of this sweep word for word.
+- **Counts, MEASURED from GitLab at 02:50Z on 2026-11-26:** 37 issues closed and 30 filed in the window. Merged: !332, !333, !334, !335, !336, !337, !338, !339, !340, !341, !342, !343, !344 (13). `main` green at `23d83d484` (push pipeline 3116886581).
+- **Escapes, MEASURED 02:52Z** (`escape-rate.ts --since 2026-11-24T21:43:48Z`): `main` red 0.0 hours over 92 push pipelines, 13 merges, 4 bug issues (0 traced to a merged change, 3 not from a merged change, 1 untraced). GitLab #2234 carries a malformed `Introduced-by` line (it says !336 with an ASSUMED tag); check `git log` on `src/pentest/report.test.ts` and rewrite the line plainly.
+- **Operator rulings that changed scope:** !337 dropped its header-call exemption and GitLab #2183 closed with criterion 1 recorded as withdrawn; !342 merged as it stood with three known residuals (GitLab #2237, #2241, #2242); !343 withdrew its redesign of the revalidate rule after two review rounds, so GitLab #2160 stays open with the reviewers' fixtures recorded as its acceptance set.
+- **CI runner change made outside the repository (operator: "Do it"):** `~/.gitlab-runner/harvieux-ci.toml` gained the digest-pinned Renovate image in `allowed_images`; a backup sits beside it (`harvieux-ci.toml.bak-2026-11-25-pre-renovate`). `dependency:renovate` now runs on the 4 GiB build-only runner. First run: schedule pipeline 3116881292, limit 4096 MiB, peak 3777 MiB, headroom 318 MiB, no kill. The headroom is thin; a kill now fails the job loudly.
+- **Left open on purpose:** !315 (Renovate's dependency bump, now consistent and green: merging it is an ordinary dependency decision); GitLab #2160, #2197 (fix carried by #2239), #2232 (next light-schedule memory reading).
+- **Follow-ups filed this sweep (all open unless noted):** GitLab #2218, #2219, #2220, #2229, #2230, #2231, #2232, #2233, #2234, #2235, #2236, #2237, #2238, #2239, #2240, #2241, #2242, #2243, #2244, #2245, #2246. None was started: a fold-in round needs the operator's go-ahead.
+- **Waiting on the operator:** the nine `awaiting-decision` issues (GitLab #2146, #2148, #2157, #2168, #2169, #2175, #2177, #2192, #2198); whether to run a fold-in round over the follow-ups; whether to merge !315; a review-replay case or a recorded exclusion for GitLab #2172 (from !302, noted on #2215) and for #2235.
+- **Left alone:** the locked worktree `.claude/worktrees/agent-abbd38f874fc7761f` (locked, not removed) and the 49 parked batches (re-triage at the next sweep).
+
+**Resume checklist for the next session or sweep:** the 2026-11-24 checklist below still applies, with one addition: read `dependency:renovate`'s memory line on its next scheduled run (Mondays) and compare the headroom with 318 MiB.
+
 ## 2026-11-24 13:30 CST (19:30Z): the 2026-11-22 to 2026-11-24 issue sweep is WRAPPED UP; this block supersedes every sweep status line below
 
 The operator said "Don't start any new batches / Finish what's in progress and then wrap the session" on 2026-11-24. Everything in progress was finished; no agent is running and no sweep merge request is open except the one carrying this file and the digests.

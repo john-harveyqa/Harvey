@@ -40,9 +40,9 @@
     "at": "2026-10-31"
   },
   "docs/runbooks/engagement-prerequisites.md": {
-    "sha": "70c9799c4774cccd776867e69e8996ae8dc392cb446e530bd6c467614ff59a1c",
-    "entryId": "DD-0162",
-    "at": "2026-11-24"
+    "sha": "8f9291767f520c7a02ede3f4d1fc5aa49bb5ba107496ac590f0501f487e34299",
+    "entryId": "DD-0163",
+    "at": "2026-11-26"
   },
   "docs/runbooks/false-decline-audit.md": {
     "sha": "96e8a46f7c71fa04fcef5b86cc9f5d8cf84694c0187d8778911598b791dce286",
@@ -70,9 +70,9 @@
     "at": "2026-11-22"
   },
   "docs/runbooks/m2-pentest-ops.md": {
-    "sha": "cc180ec5170b1dec57afbf3e5f256d2ab98ea499c8eeb1151f6a67204e09cafc",
-    "entryId": "DD-0099",
-    "at": "2026-11-06"
+    "sha": "d8e0bafc15143f451d199828be9f1421b7f70fb9a80ce33f16a0e71e6bf5204c",
+    "entryId": "DD-0164",
+    "at": "2026-11-26"
   },
   "docs/runbooks/pr-self-review.md": {
     "sha": "551b827ea276d1e5b825f2eea0753f2c615c460ef66145a312c105cbfd0eb5eb",
