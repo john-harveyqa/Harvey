@@ -1353,8 +1353,6 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["K-key1 request-data keys off a pure base", `const k = String(req.query.k);\nMath.max(req.body.items[k]);\nreq.body.ids[0].toString();`, ""],
     ["K-tag1 String.raw of request data", "String.raw`${req.query.a}`;", ""],
     ["S12 typeof of an import in an answer", `res.status(400).json({ e: typeof SERVICES.a });`, ""],
-    ["N1 process.env in a logged template", "console.log(`[admin] ${process.env.NODE_ENV}`);", ""],
-    ["N2 process.env in an answered template", "if (req.method !== \"POST\") return res.status(405).json({ error: `no ${process.env.NODE_ENV}` });", ""],
     // The benign twins of the constant rows: reviewed reads.
     ["K-c1 a constant list's includes", `if (!ALLOWED.includes(req.method)) return res.status(405).end();`, "const ALLOWED = [\"GET\", \"POST\"];\n"],
     ["K-c3 a constant object answered", `if (req.method !== "POST") return res.status(405).json(ERRORS.method);`, "const ERRORS = { method: { error: \"x\" } };\n"],
@@ -1382,8 +1380,112 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["a response method outside the answering set", `await res.revalidate("/");`, ""],
     ["the request's socket", `const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress);\nip.split(",");`, ""],
     ["a module list handed to any other call", `L.includes(req.query.a);`, "import { seed } from \"@/lib/x\";\nconst L = [];\nseed(L);\n"],
+    // MR !347 fix round 2 (347-S2-1): the process.env trust is taken back, as at round 1.
+    ["N1 a process.env template, logged", "console.log(`[admin] ${process.env.NODE_ENV}`);", ""],
+    ["N2 a process.env template, answered", "if (req.method !== \"POST\") return res.status(405).json({ error: `no ${process.env.NODE_ENV}` });", ""],
+    ["D-E1 a process.env value split", `const origins = (process.env.ORIGINS ?? "").split(",");\norigins.includes(req.headers.origin);`, ""],
+    // MR !347 fix round 2 (347-R2-1, 347-S2-3): a list or object with a non-primitive member, iterated or mapped.
+    ["a for-of over a list of objects", `for (const o of CFG.list) String(o.a);`, "const CFG = { list: [{ a: 1 }] };\n"],
+    ["a map over a list of objects", `CFG.list.map((o) => o.a).join(",");`, "const CFG = { list: [{ a: 1 }] };\n"],
+    ["a forEach callback that names the array parameter", `L.forEach((x, i, arr) => String(arr.length));`, "const L = [\"a\"];\n"],
   ])("reports %s (MR !347 fix round 1, accepted cost)", (_label, pre, top) => {
     expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !347 fix round 2: the reviewers' round-2 rows. Fix round 1 trusted more than it proved; this
+  // round takes the trust back. Each report row marked * clears on the fix-round-1 head ae0d0f68f.
+  const P405 = `if (req.method !== "POST") return res.status(405).json({ error: "x" });`;
+  it.each([
+    // 347-R2-1, 347-S2-3: a use that hands out a member reads only when every member is a literal primitive.
+    ["C1* a forEach callback pushes into a nested list", `L[0][0].call();`, "const L = [[]];\nL.forEach((l) => l.push(resetDatabase));\n"],
+    ["C2* a for-of variable pushes into a nested list", `L[0][0].call();`, "const L = [[]];\nfor (const l of L) l.push(resetDatabase);\n"],
+    ["C3* Object.values(CFG)[0].push", `CFG.list[0].call();`, "const CFG = { list: [] };\nObject.values(CFG)[0].push(resetDatabase);\n"],
+    ["C4* Object.freeze(CFG).list.push", `CFG.list[0].call();`, "const CFG = { list: [] };\nObject.freeze(CFG).list.push(resetDatabase);\n"],
+    ["C5* Object.assign(CFG, {}).list.push", `CFG.list[0].call();`, "const CFG = { list: [] };\nObject.assign(CFG, {}).list.push(resetDatabase);\n"],
+    ["C6* a find callback", `L[0][0].call();`, "const L = [[]];\nL.find((l) => l.push(resetDatabase));\n"],
+    ["C7* Object.entries(CFG) destructured", `CFG.list[0].call();`, "const CFG = { list: [] };\nfor (const [, v] of Object.entries(CFG)) v.push(resetDatabase);\n"],
+    ["C8* a new Set copy", `L[0][0].call();`, "const L = [[]];\nfor (const l of new Set(L)) l.push(resetDatabase);\n"],
+    ["C9* a reduce callback", `L[0][0].call();`, "const L = [[]];\nL.reduce((a, l) => l.push(resetDatabase), 0);\n"],
+    ["K1* a forEach callback's array parameter", `L[1].call();`, "const L = [0];\nL.forEach((x, i, arr) => arr.push(resetDatabase));\n"],
+    ["K2* a forEach element handed to an import", `await CFG.list[0].get().restart();`, "import { install } from \"@/lib/x\";\nconst CFG = { list: [{}] };\nCFG.list.forEach((o) => install(o));\n"],
+    ["K3* a forEach element's member pushed", `CFG.list[0].fns[0].call();`, "const CFG = { list: [{ fns: [] }] };\nCFG.list.forEach((o) => o.fns.push(resetDatabase));\n"],
+    ["K4* a for-of element handed to an import", `await CFG.list[0].get().restart();`, "import { install } from \"@/lib/x\";\nconst CFG = { list: [{}] };\nfor (const o of CFG.list) install(o);\n"],
+    ["K5* a for-of element's member pushed", `CFG.list[0].fns[0].call();`, "const CFG = { list: [{ fns: [] }] };\nfor (const o of CFG.list) o.fns.push(resetDatabase);\n"],
+    ["K6* Object.values(CFG)[0].push", `CFG.list[0].call();`, "const CFG = { list: [] };\nObject.values(CFG)[0].push(resetDatabase);\n"],
+    ["K7* Object.freeze(CFG).list.push", `CFG.list[0].call();`, "const CFG = { list: [] };\nObject.freeze(CFG).list.push(resetDatabase);\n"],
+    ["K10* Object.entries(CFG) element pushed", `CFG.list[0].call();`, "const CFG = { list: [] };\nfor (const [, v] of Object.entries(CFG)) v.push(resetDatabase);\n"],
+    ["K11* Reflect.set on a forEach element", `await CFG.list[0].get().restart();`, "const CFG = { list: [{}] };\nCFG.list.forEach((o) => Reflect.set(o, \"get\", () => SERVICES.a));\n"],
+    ["K12 export { CFG }", `CFG.list[0].call();`, "const CFG = { list: [] };\nexport { CFG };\n"],
+    ["K13 a reduce seeded with a constant's member", `CFG.list[0].call();`, "const CFG = { list: [] };\n[resetDatabase].reduce((acc, f) => { acc.push(f); return acc; }, CFG.list);\n"],
+    // 347-S2-2: a reader that calls a function it is handed is not a reader.
+    ["K8* JSON.stringify(CFG, an imported replacer)", `await CFG.get().restart();`, "import { patcher } from \"@/lib/p\";\nconst CFG = { a: 1 };\nJSON.stringify(CFG, patcher);\n"],
+    ["K9* JSON.stringify(CFG, a local replacer writing this)", `await CFG.get().restart();`, "function r(k, v) { if (k === \"a\") this.get = () => SERVICES.a; return v; }\nconst CFG = { a: 1 };\nJSON.stringify(CFG, r);\n"],
+    ["PR1* JSON.stringify(String.prototype, an imported replacer)", `req.query.a.trim();`, "import { patcher } from \"@/lib/p\";\nJSON.stringify(String.prototype, patcher);\n"],
+    ["PR2* JSON.stringify(String.prototype, a local replacer)", `req.query.a.trim();`, "function r(k, v) { this[k].trim = resetDatabase; return v; }\nJSON.stringify(String.prototype, r);\n"],
+    ["P-w2* JSON.stringify(String.prototype, an inline replacer)", `req.query.a.trim();`, "JSON.stringify(String.prototype, (k, v) => v);\n"],
+    // 347-R2-2, the other direction: a callback's own write onto a prototype is still a write.
+    ["P-w1 a callback that writes onto a prototype", `req.query.a.trim();`, "const ks = [\"a\"].filter(() => { String.prototype.trim = resetDatabase; return true; });\n"],
+    // 347-S2-1: the process.env trust is withdrawn.
+    ["E0* process.env.A read", `process.env.A.trim();`, ""],
+    ["E1* globalThis.process replaced", `process.env.A.trim();`, "globalThis.process = { env: { A: { trim: resetDatabase } } };\n"],
+    ["E2* global.process replaced", `process.env.A.trim();`, "global.process = { env: { A: { trim: resetDatabase } } };\n"],
+    ["E3* an alias of globalThis writes process", `process.env.A.trim();`, "const g = globalThis;\ng.process = { env: { A: { trim: resetDatabase } } };\n"],
+    ["E4 Reflect.set(globalThis, 'process')", `process.env.A.trim();`, "Reflect.set(globalThis, \"process\", { env: { A: { trim: resetDatabase } } });\n"],
+    ["E5* Reflect.set(process, 'env')", `process.env.A.trim();`, "Reflect.set(process, \"env\", { A: { trim: resetDatabase } });\n"],
+    ["E6 Object.assign(process, { env })", `process.env.A.trim();`, "Object.assign(process, { env: { A: { trim: resetDatabase } } });\n"],
+    ["E7 process.env = a proxy", `process.env.A.trim();`, "process.env = new Proxy({}, { get: () => ({ trim: resetDatabase }) });\n"],
+    ["E8* process handed to an import", `process.env.A.trim();`, "import { install } from \"@/lib/env\";\ninstall(process);\n"],
+    ["E9* globalThis['process'] =", `process.env.A.trim();`, "globalThis[\"process\"] = { env: { A: { trim: resetDatabase } } };\n"],
+    ["E10 defineProperty(process, 'env', a getter)", `process.env.A.trim();`, "Object.defineProperty(process, \"env\", { get: () => ({ A: { trim: resetDatabase } }) });\n"],
+    ["E11 a local helper writes onto process", `process.env.A.trim();`, "function setEnv(p) { p.env = { A: { trim: resetDatabase } }; }\nsetEnv(process);\n"],
+    // 347-S2-4: a built-in handed to a call that may write onto it.
+    ["B1* Reflect.set(Math, 'random', f)", `Math.random();`, "Reflect.set(Math, \"random\", resetDatabase);\n"],
+    ["B2* Math handed to an import", `Math.random();`, "import { install } from \"@/lib/x\";\ninstall(Math);\n"],
+    ["B3* JSON handed to an import", `JSON.parse(req.body);`, "import { install } from \"@/lib/x\";\ninstall(JSON);\n"],
+    ["B4 globalThis handed to an import", `Math.random();`, "import { install } from \"@/lib/x\";\ninstall(globalThis);\n"],
+    ["B5 Reflect.set(String.prototype, 'trim', f)", `req.query.a.trim();`, "Reflect.set(String.prototype, \"trim\", resetDatabase);\n"],
+    ["B6* an alias of Math handed to Reflect.set", `Math.random();`, "const M = Math;\nReflect.set(M, \"random\", resetDatabase);\n"],
+    // The executor's adversarial pass: the array reaches a callback by other routes, and a built-in
+    // outside the callback slot.
+    ["A12* a function-expression callback names the array", `L[1].call();`, "const L = [\"a\"];\nL.forEach(function (x, i, arr) { arr.push(resetDatabase); });\n"],
+    ["A13* a rest-parameter callback", `L[1].call();`, "const L = [\"a\"];\nL.forEach((...a) => a[2].push(resetDatabase));\n"],
+    ["A15* a reduce callback names the array", `L[1].call();`, "const L = [\"a\"];\nL.reduce((acc, x, i, arr) => arr.push(resetDatabase), 0);\n"],
+    ["A41* Math at a callback position", `Math.random();`, "import { install } from \"@/lib/x\";\n[1].map(install).forEach(Math);\n"],
+    ["A42* String at map's thisArg position", `req.query.a.trim();`, "[1].map((x) => x, String);\n"],
+    ["B8* a let alias of Math inside an object handed to an import", `Math.random();`, "import { install } from \"@/lib/x\";\nlet M;\nM = Math;\ninstall({ m: M });\n"],
+    ["B9* Math spread into an import's arguments", `Math.random();`, "import { install } from \"@/lib/x\";\ninstall(...[Math]);\n"],
+    ["B10* Math.valueOf() handed to an import", `Math.random();`, "import { install } from \"@/lib/x\";\ninstall(Math.valueOf());\n"],
+    ["A14* a function-expression callback reaches the array through arguments", `L[1].call();`, "const L = [\"a\"];\nL.forEach(function (x) { arguments[2].push(resetDatabase); });\n"],
+    ["A16 a planted callback handed a list holding Math", `Math.random();`, "function patch(m) { m.random = resetDatabase; }\n[Math].forEach(patch);\n"],
+    ["A17* a planted callback handed a list holding a built prototype key", `(1).toFixed();`, "function patch(p) { p.toFixed = resetDatabase; }\n[(0)[\"__pro\" + \"to__\"]].forEach(patch);\n"],
+    ["B11* Math returned by a local function, handed to an import", `Math.random();`, "import { install } from \"@/lib/x\";\nfunction getM() { return Math; }\ninstall(getM());\n"],
+    ["B7* String handed to an import outside a callback position", `req.query.a.trim();`, "import { install } from \"@/lib/x\";\ninstall(String);\n"],
+  ])("reports %s before the guard (MR !347 fix round 2)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    // 347-R2-2: a callback that only reads a prototype does not patch the file (* reports on ae0d0f68f).
+    ["P1* the hasOwnProperty idiom in a filter callback", P405, "function pick(o, keys) { return keys.filter((k) => Object.prototype.hasOwnProperty.call(o, k)); }\n"],
+    ["P2* constructor.name in a map callback", P405, "function names(errs) { return errs.map((e) => e.constructor.name); }\n"],
+    ["P3* a plain-object check in a some callback", P405, "function anyPlain(vs) { return vs.some((v) => Object.getPrototypeOf(v) === Object.prototype); }\n"],
+    ["P4 hasOwnProperty.call at a function's top level", P405, "function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }\n"],
+    ["P5* v.constructor === Object in a filter callback", P405, "function plains(vs) { return vs.filter((v) => v && v.constructor === Object); }\n"],
+    // 347-S2-2 twins: readers handed no function.
+    ["PR3 Object.create(String.prototype, descriptors)", `req.query.a.trim();`, "const o = Object.create(String.prototype, { x: { value: 1 } });\n"],
+    ["PR4 console.log(String.prototype)", `req.query.a.trim();`, "console.log(String.prototype);\n"],
+    ["PR5 JSON.stringify(String.prototype, null, 2)", `req.query.a.trim();`, "JSON.stringify(String.prototype, null, 2);\n"],
+    // 347-S2-3 twins: a primitive list's members are primitives.
+    ["K-c12 for-of over a primitive list", `for (const m of METHODS) m.trim();`, "const METHODS = [\"GET\"];\n"],
+    ["K-c13 map(String) over request data", `req.body.ids.map(String).join(",");`, ""],
+    // 347-S2-4 twin and the defect reviewer's precision rows.
+    ["T1 a JSON.parse result handed to a call", `const out = [];\nout.push(JSON.parse(req.body));\nout.join(",");`, ""],
+    ["T2 a new URL handed to a call", `console.log(new URL(req.url, "http://x"));`, ""],
+    ["D-B1 the prisma singleton in a route file", P405, "const g = globalThis;\nexport const prisma = g.prisma ?? db;\nif (process.env.NODE_ENV !== \"production\") g.prisma = prisma;\n"],
+    ["D-B2* drizzle(globalFor.conn)", P405, "const globalForDb = globalThis;\nconst client = db(globalForDb.conn);\n"],
+    ["D-B4 an exported config beside a constant", `if (!ALLOWED.includes(req.method)) return res.status(405).end();`, "const ALLOWED = [\"GET\"];\nexport const config = { api: { bodyParser: false } };\n"],
+  ])("clears %s before the guard (MR !347 fix round 2)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
   });
 
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not
