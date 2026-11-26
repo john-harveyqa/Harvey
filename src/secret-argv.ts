@@ -213,16 +213,6 @@ const PG_OPTIONS = new Set((
   "gssencmode krbsrvname gsslib gssdelegation replication target_session_attrs load_balance_hosts " +
   "oauth_issuer oauth_client_id oauth_scope sslkeylogfile"
 ).split(" "));
-// The libpq 18 keywords outside PG_OPTIONS, which splitPgPassword refuses: the four secret-valued ones and
-// the deprecated requiressl. MEASURED 2026-11-26 against libpq 18.4 (Homebrew): every lower-case string in
-// libpq.5.dylib was tried as `<name>=x` in a psql connection string, and exactly these 51 names were not
-// "invalid connection option" (GitLab #2231).
-const PG_REFUSED_OPTIONS = new Set(["sslpassword", "oauth_client_secret", "scram_client_key", "scram_server_key", "requiressl"]);
-
-/** True for a name libpq 18 reads as a connection keyword, whether splitPgPassword accepts it or refuses it. */
-export function isLibpqKeyword(name: string): boolean {
-  return PG_OPTIONS.has(name) || PG_REFUSED_OPTIONS.has(name);
-}
 
 interface PgPasswordTransport {
   conninfo: string;

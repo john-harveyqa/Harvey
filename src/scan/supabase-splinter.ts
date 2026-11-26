@@ -39,7 +39,7 @@ import { statSafe } from "../fs-walk.js";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { assertNoSecretInArgv, isLibpqKeyword, splitPgPassword } from "../secret-argv.js";
+import { assertNoSecretInArgv, splitPgPassword } from "../secret-argv.js";
 import type { AdvisorLint, AdvisorsResponse } from "./supabase-advisors.js";
 
 const SPLINTER_SQL_PATH = fileURLToPath(new URL("./rules/splinter.sql", import.meta.url));
@@ -289,6 +289,22 @@ const optionsWord = (value: string): string => value.replace(/[\\\s]/g, (c) => `
 const SETTING_NAME = /^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*)*$/;
 const SOCKET_SUFFIX = /\/\.s\.PGSQL\.(\d+)$/;
 
+// GitLab #2231 — libpq's connection keywords are the ones splitPgPassword accepts (its PostgreSQL 18 vocabulary) and
+// the ones it refuses: the four secret-valued ones and the deprecated requiressl. MEASURED 2026-11-26 against libpq
+// 18.4 (Homebrew): every lower-case string in libpq.5.dylib was tried as `<name>=x` in a psql connection string, and
+// exactly 51 names were not "invalid connection option", the 46 splitPgPassword accepts and these five. Before this,
+// the refused five read as "not a keyword" and were forwarded, value and all, as `-c` settings.
+const REFUSED_LIBPQ_KEYWORDS = new Set(["sslpassword", "oauth_client_secret", "scram_client_key", "scram_server_key", "requiressl"]);
+function isLibpqKeyword(name: string): boolean {
+  if (REFUSED_LIBPQ_KEYWORDS.has(name)) return true;
+  if (!/^[a-z_]+$/.test(name)) return false;
+  try {
+    splitPgPassword(`${name}=x`);
+    return true;
+  } catch {
+    return false;
+  }
+}
 // GitLab #2231 — the two libpq keywords that are also session settings on the server. The driver sends them as
 // startup settings and the server applies them, so the child gets them the same way (operator ruling 2026-11-26).
 const SERVER_SETTING_KEYWORDS = new Set(["client_encoding", "tcp_user_timeout"]);
