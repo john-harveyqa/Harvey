@@ -14,10 +14,11 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { Finding } from "./findings.js";
 import { isPermissionError } from "./fs-walk.js";
 import { vitalsScope, type VitalsReport } from "./hotspot-scan.js";
@@ -179,11 +180,15 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string): string[] 
   cpSync(sourceRoot, scratchRoot, {
     recursive: true,
     force: true,
-    filter: (source) => {
+    filter: (source, destination) => {
       const rel = relative(sourceRoot, source);
       if (!rel) return true;
       const first = rel.split(sep)[0];
       if (first === ".git" || first === ".vitals" || first === "node_modules") return false;
+      // GitLab !348 348-S1-1: the clone holds HEAD's entries, and HEAD can commit this path as a symbolic link out of the
+      // scratch. Copying onto it wrote the working tree's file through the link, to the operator's file at its target.
+      // The link itself is removed first (unlink does not follow it); the copy is top-down, so no parent is a link.
+      if (lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(destination);
       const entry = lstatSync(source);
       // A link is copied as a link, so nothing behind it is read here.
       if (entry.isSymbolicLink()) return true;
@@ -198,6 +203,28 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string): string[] 
     },
   });
   return unreadable;
+}
+
+/**
+ * Remove `path` (target-relative, a directory with a trailing `/`) from the scratch clone without going through a link
+ * (GitLab !348 348-S1-1): the trailing `/` is dropped so the last component is not resolved, its parent must resolve
+ * inside the clone, and the entry is removed as itself, so a committed link is unlinked and its target untouched. A
+ * parent outside the clone fails the preflight rather than being removed through.
+ */
+function removeFromScratch(scratchRepo: string, path: string): void {
+  const entry = join(scratchRepo, path.replace(/\/+$/, ""));
+  const scratch = realpathSync(scratchRepo);
+  let parent: string;
+  try {
+    parent = realpathSync(dirname(entry));
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return;
+    throw error;
+  }
+  if (parent !== scratch && !parent.startsWith(`${scratch}${sep}`)) {
+    throw new Error(`refused to remove ${path} from the scratch clone: a directory above it is a symbolic link out of the clone`);
+  }
+  rmSync(join(parent, basename(entry)), { recursive: true, force: true });
 }
 
 /**
@@ -247,14 +274,14 @@ export function prepareVitalsRun(input: {
       unreadable = copyCurrentCheckout(sourceRoot, scratchRepo);
       // The clone holds HEAD's bytes for a path the checkout would not let the audit read. Those are not the current
       // file, so they are removed rather than scored as if they were.
-      for (const path of unreadable) rmSync(join(scratchRepo, path), { recursive: true, force: true });
+      for (const path of unreadable) removeFromScratch(scratchRepo, path);
       // Overlaying additions/modifications onto a HEAD clone is insufficient: a tracked file
       // deleted in the live checkout otherwise survives from HEAD and is audited as current code.
       // diff-index avoids porcelain diff refreshing cached stat data in the client index.
       const deleted = gitText(sourceRoot, ["diff-index", "--name-only", "--no-renames", "--diff-filter=D", "-z", "HEAD", "--"]);
       if (deleted === undefined) throw new Error("Could not resolve HEAD-to-checkout deletions for the Vitals snapshot");
       for (const path of deleted.split("\0").filter(Boolean)) {
-        if (!existsSync(join(sourceRoot, path))) rmSync(join(scratchRepo, path), { recursive: true, force: true });
+        if (!existsSync(join(sourceRoot, path))) removeFromScratch(scratchRepo, path);
       }
     } else {
       mkdirSync(scratchRepo, { recursive: true });

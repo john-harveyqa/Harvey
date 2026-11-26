@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -95,6 +95,61 @@ describe("prepareVitalsRun source boundary", () => {
     } finally {
       chmodSync(join(repo, "locked"), 0o755);
     }
+  });
+});
+
+// GitLab !348 348-S1-1: HEAD can commit a path as a symbolic link to a directory outside the scratch clone while the
+// working tree holds a real directory there. The copy wrote the working tree's files through that link, and the
+// cleanup of a mode-000 child removed the link target's files recursively. The victim is a temp directory.
+describe("prepareVitalsRun never writes or removes through a link in the scratch clone", () => {
+  const snapshot = (dir: string): string => JSON.stringify(readRecursive(dir));
+  const readRecursive = (dir: string, prefix = ""): [string, string][] => readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry): [string, string][] => {
+    const path = join(dir, entry.name);
+    return entry.isDirectory() ? [[`${prefix}${entry.name}/`, ""], ...readRecursive(path, `${prefix}${entry.name}/`)] : [[`${prefix}${entry.name}`, readFileSync(path, "utf8")]];
+  });
+
+  it.skipIf(process.getuid?.() === 0)("leaves a directory a committed link points to byte-for-byte unchanged", () => {
+    const victim = mkdtempSync(join(tmpdir(), "harvey-vitals-victim-"));
+    const repo = mkdtempSync(join(tmpdir(), "harvey-vitals-linked-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-vitals-cache-"));
+    roots.push(victim, repo, cache);
+    writeFileSync(join(victim, "precious.txt"), "operator data\n");
+    mkdirSync(join(victim, "sub"));
+    writeFileSync(join(victim, "sub", "keep.txt"), "operator data too\n");
+    writeFileSync(join(victim, "file.ts"), "operator original\n");
+    const before = snapshot(victim);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
+    git("init", "-q");
+    writeFileSync(join(repo, "kept.ts"), "export const kept = 1;\n");
+    symlinkSync(victim, join(repo, "a"));
+    symlinkSync(join(victim, "file.ts"), join(repo, "g.ts"));
+    git("add", ".");
+    git("commit", "-qm", "HEAD commits a directory and a file as links out");
+    rmSync(join(repo, "g.ts"));
+    writeFileSync(join(repo, "g.ts"), "working tree g\n");
+    // The working tree replaces the link with a real directory holding a readable file and two unreadable entries.
+    rmSync(join(repo, "a"));
+    mkdirSync(join(repo, "a"));
+    writeFileSync(join(repo, "a", "file.ts"), "working tree\n");
+    writeFileSync(join(repo, "a", "precious.txt"), "working tree\n");
+    mkdirSync(join(repo, "a", "sub"));
+    chmodSync(join(repo, "a", "precious.txt"), 0);
+    chmodSync(join(repo, "a", "sub"), 0);
+    let prepared: ReturnType<typeof prepareVitalsRun> | undefined;
+    try {
+      prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      expect(snapshot(victim)).toBe(before);
+      expect(prepared.unreadablePaths).toEqual(["a/precious.txt", "a/sub/"]);
+      // The working tree's directory is in the scratch clone as a directory, not as HEAD's link.
+      expect(lstatSync(join(prepared.targetDir, "a")).isDirectory()).toBe(true);
+      expect(readFileSync(join(prepared.targetDir, "a", "file.ts"), "utf8")).toBe("working tree\n");
+      expect(lstatSync(join(prepared.targetDir, "g.ts")).isFile()).toBe(true);
+      expect(readFileSync(join(prepared.targetDir, "g.ts"), "utf8")).toBe("working tree g\n");
+    } finally {
+      prepared?.cleanup();
+      chmodSync(join(repo, "a", "sub"), 0o755);
+    }
+    expect(snapshot(victim)).toBe(before);
   });
 });
 
