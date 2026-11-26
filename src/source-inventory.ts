@@ -753,18 +753,31 @@ function staticCopySteps(scriptPath: string, read: (path: string) => string): St
     let expression = assignment.value.trim();
     if (expression.startsWith('"') && expression.endsWith('"')) expression = expression.slice(1, -1);
     const operand = physicalDirOperand(expression) ?? expression;
+    const bashSource = /dirname\s+["']?\$\{?BASH_SOURCE\[0\]\}?/.test(assignment.value);
     return [{
       name: assignment.head[1]!,
-      bashSource: /dirname\s+["']?\$\{?BASH_SOURCE\[0\]\}?/.test(assignment.value),
+      bashSource,
       operand,
-      references: [...new Set([...operand.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g)].map((match) => match[1] ?? match[2]!))],
+      // A BASH_SOURCE line resolves without reading its operand, so it waits on nothing.
+      references: bashSource ? [] : [...new Set([...operand.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g)].map((match) => match[1] ?? match[2]!))],
     }];
   });
   // GitLab #2220: the passes this replaces read every line again until one resolved nothing, so N assignments chained in
   // reverse order took N passes over N lines (MEASURED: 4.5 s at N = 4,000). The result is unchanged: assignments are
   // still read in (pass, line) order, where a variable set at a line serves every later line in the same pass and the
-  // earlier ones in the next, but only an assignment whose variables were set since it was last read is read again.
+  // earlier ones in the next.
+  //
+  // A variable is set once and never changes, and staticShellPath fails while any reference is unset, so an assignment
+  // can succeed only once all its distinct references are set, and then gives the same answer whenever it is read. It is
+  // therefore read once, at the (pass, line) slot the passes would first have read it with its last reference set. An
+  // earlier read could only fail. Requeueing it on every reference instead read an assignment of k references k times,
+  // quadratic in its length (MEASURED: 9.1 s for one line of 10,000 references, 13 ms read once).
+  //
+  // Work: one regex scan of each line; one dependents entry and at most one decrement per distinct reference; at most
+  // one heap entry and one staticShellPath per assignment, each linear in its operand plus the SHELL_PATH_MAX it may
+  // substitute. So O(L log A + A * SHELL_PATH_MAX) for L characters and A assignments.
   const dependents = new Map<string, number[]>();
+  const unset = assignments.map(({ references }) => references.length);
   for (const [index, { references }] of assignments.entries()) {
     for (const reference of references) {
       const list = dependents.get(reference);
@@ -773,7 +786,7 @@ function staticCopySteps(scriptPath: string, read: (path: string) => string): St
     }
   }
   const count = assignments.length;
-  const queue = numberHeap(assignments.map((_, index) => index));
+  const queue = numberHeap(assignments.flatMap((_, index) => unset[index] === 0 ? [index] : []));
   for (let key = queue.pop(); key !== undefined; key = queue.pop()) {
     const pass = Math.floor(key / count);
     const index = key % count;
@@ -783,7 +796,8 @@ function staticCopySteps(scriptPath: string, read: (path: string) => string): St
     if (!resolved) continue;
     variables.set(name, resolved);
     for (const dependent of dependents.get(name) ?? []) {
-      if (!variables.has(assignments[dependent]!.name)) queue.push((dependent > index ? pass : pass + 1) * count + dependent);
+      unset[dependent] = unset[dependent]! - 1;
+      if (unset[dependent] === 0) queue.push((dependent > index ? pass : pass + 1) * count + dependent);
     }
   }
 

@@ -4,7 +4,7 @@
 // seconds against the old regex's minutes: it separates linear from quadratic without a tight wall-clock cut.
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import { diffCatalog } from "../brief-freshness.js";
@@ -322,6 +322,138 @@ describe("the remaining line regexes and the copy-step passes are linear (GitLab
       "",
     ].join("\n"));
     expect(productSourceInventory(root).excludedDirectoryFor("optional/overlay/live/one.ts")?.path).toBe("optional/overlay");
+  });
+
+  // GitLab #2220 criterion 3: an assignment was requeued each time one of its references was set and re-read in full
+  // each time, so one line of k references set later cost k reads of k references. Here it never resolves (10,000 one-
+  // character values exceed SHELL_PATH_MAX), so every read paid. The overlay after it proves the rest still resolves.
+  const overlayTarget = (assignments: readonly string[], overlayDir: string): string => {
+    const root = scratch();
+    writeFileSync(join(root, "package.json"), "{}\n");
+    for (const path of ["optional/overlay/live", "live"]) mkdirSync(join(root, path), { recursive: true });
+    for (const name of ["one", "two"]) {
+      writeFileSync(join(root, "optional", "overlay", "live", `${name}.ts`), `export const optional_${name} = true;\n`);
+      writeFileSync(join(root, "live", `${name}.ts`), `export const live_${name} = true;\n`);
+    }
+    writeFileSync(join(root, "optional", "install.sh"), [
+      'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+      'ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"',
+      ...assignments,
+      `OVERLAY_DIR="${overlayDir}"`,
+      'cp "$ROOT_DIR/live/one.ts" "$ROOT_DIR/.optional-backup/live/one.ts"',
+      'cp "$ROOT_DIR/live/two.ts" "$ROOT_DIR/.optional-backup/live/two.ts"',
+      'cp "$OVERLAY_DIR/live/one.ts" "$ROOT_DIR/live/one.ts"',
+      'cp "$OVERLAY_DIR/live/two.ts" "$ROOT_DIR/live/two.ts"',
+      "",
+    ].join("\n"));
+    return root;
+  };
+
+  it("staticCopySteps reads an assignment of many references set later once, not once per reference", () => {
+    const count = 10_000;
+    const values = Array.from({ length: count }, (_, i) => `v${i}=/`);
+    const root = overlayTarget([`X="${values.map((_, i) => `$v${i}`).join("")}"`, ...values], "$SCRIPT_DIR/overlay");
+    const { value, ms } = timed(() => productSourceInventory(root));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.excludedDirectoryFor("optional/overlay/live/one.ts")?.path).toBe("optional/overlay");
+  });
+
+  // The sibling shape: many assignments reading the same many variables set later. Those that also read a name never
+  // set were read once per reference before; the one that resolves (to `/`) leads to the overlay.
+  it("staticCopySteps reads many assignments that share many later references once each", () => {
+    const [lines, refs] = [30, 2_000];
+    const values = Array.from({ length: refs }, (_, i) => `v${i}=/`);
+    const reads = values.map((_, i) => `$v${i}`).join("");
+    const shared = Array.from({ length: lines }, (_, j) => `Y${j}="$NEVER_SET${reads}"`);
+    const root = overlayTarget([...shared, `X="${reads}"`, ...values], "$SCRIPT_DIR/overlay$X");
+    const { value, ms } = timed(() => productSourceInventory(root));
+    expect(ms).toBeLessThan(BOUND_MS);
+    expect(value.excludedDirectoryFor("optional/overlay/live/one.ts")?.path).toBe("optional/overlay");
+  });
+
+  // Main's passes, kept here as the oracle the (pass, line) queue must agree with, over generated scripts that re-assign
+  // names, read names never set, read themselves and form cycles. Each script's answer is the overlay its `$T` names.
+  it("staticCopySteps resolves every generated script as main's passes did", () => {
+    const mainPasses = (lines: readonly string[], scriptDir: string): Map<string, string> => {
+      const variables = new Map<string, string>();
+      const shellPath = (token: string): string | undefined => {
+        let value = token.trim();
+        if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+        value = value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_match, braced: string | undefined, plain: string | undefined) => {
+          return variables.get(braced ?? plain ?? "") ?? "\0";
+        });
+        return value.includes("\0") || /[$`*?{}[\]]/.test(value) ? undefined : resolve(value);
+      };
+      for (let pass = 0; pass < lines.length; pass += 1) {
+        let changed = false;
+        for (const line of lines) {
+          const assignment = /^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
+          if (!assignment || variables.has(assignment[1]!)) continue;
+          if (/dirname\s+["']?\$\{?BASH_SOURCE\[0\]\}?/.test(assignment[2]!)) {
+            variables.set(assignment[1]!, scriptDir);
+            changed = true;
+            continue;
+          }
+          let expression = assignment[2]!.trim();
+          if (expression.startsWith('"') && expression.endsWith('"')) expression = expression.slice(1, -1);
+          const physicalDir = /^\$\(cd\s+["']?(.+?)["']?\s+&&\s+pwd\)$/.exec(expression);
+          const resolved = shellPath(physicalDir?.[1] ?? expression);
+          if (resolved) {
+            variables.set(assignment[1]!, resolved);
+            changed = true;
+          }
+        }
+        if (!changed) break;
+      }
+      return variables;
+    };
+    let seed = 2220;
+    const random = (below: number): number => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return Math.floor((seed / 2_147_483_648) * below);
+    };
+    const pool = ["V0", "V1", "V2", "V3", "V4"];
+    const pick = (): string => pool[random(pool.length)]!;
+    const forms = [
+      () => `$SCRIPT_DIR/o${random(2)}`,
+      () => `$${pick()}`,
+      () => `$${pick()}/../o${random(2)}`,
+      () => `\${${pick()}}/../o${random(2)}`,
+      () => `$NEVER_SET/o${random(2)}`,
+      () => `$${pick()}/../$${pick()}`,
+      () => `$(cd "$${pick()}/../o${random(2)}" && pwd)`,
+    ];
+    const root = realpathSync(scratch());
+    writeFileSync(join(root, "package.json"), "{}\n");
+    mkdirSync(join(root, "live"));
+    for (const name of ["one", "two"]) writeFileSync(join(root, "live", `${name}.ts`), `export const live_${name} = true;\n`);
+    const scripts = 300;
+    const expected: (string | undefined)[] = [];
+    for (let i = 0; i < scripts; i += 1) {
+      for (let o = 0; o < 2; o += 1) {
+        mkdirSync(join(root, `s${i}`, `o${o}`, "live"), { recursive: true });
+        for (const name of ["one", "two"]) writeFileSync(join(root, `s${i}`, `o${o}`, "live", `${name}.ts`), `export const s${i}_o${o}_${name} = true;\n`);
+      }
+      const lines = Array.from({ length: 3 + random(7) }, () => `${pick()}="${forms[random(forms.length)]!()}"`);
+      lines.splice(random(lines.length + 1), 0, 'SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"');
+      lines.splice(random(lines.length + 1), 0, 'ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"');
+      const target = pick();
+      lines.push(
+        'cp "$ROOT_DIR/live/one.ts" "$ROOT_DIR/.backup/live/one.ts"',
+        'cp "$ROOT_DIR/live/two.ts" "$ROOT_DIR/.backup/live/two.ts"',
+        `cp "$${target}/live/one.ts" "$ROOT_DIR/live/one.ts"`,
+        `cp "$${target}/live/two.ts" "$ROOT_DIR/live/two.ts"`,
+      );
+      writeFileSync(join(root, `s${i}`, "install.sh"), `${lines.join("\n")}\n`);
+      const value = mainPasses(lines, join(root, `s${i}`)).get(target);
+      expected.push([0, 1].map((o) => `s${i}/o${o}`).find((overlay) => value === join(root, overlay)));
+    }
+    const inventory = productSourceInventory(root);
+    const observed = expected.map((_, i) => [0, 1].map((o) => inventory.excludedDirectoryFor(`s${i}/o${o}/live/one.ts`)?.path).find(Boolean));
+    expect(observed).toEqual(expected);
+    // Not vacuous: both answers occur in quantity.
+    expect(expected.filter(Boolean).length).toBeGreaterThan(scripts / 5);
+    expect(expected.filter((overlay) => !overlay).length).toBeGreaterThan(scripts / 5);
   });
 });
 
