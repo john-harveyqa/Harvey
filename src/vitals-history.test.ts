@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { readEntriesSafe } from "./fs-walk.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { VitalsReport } from "./hotspot-scan.js";
 import { buildRawVitalsExport, prepareVitalsRun, vitalsAvailability, type VitalsHistoryBinding } from "./vitals-history.js";
@@ -110,9 +110,12 @@ describe("prepareVitalsRun never writes or removes through a link in the scratch
 
   it.skipIf(process.getuid?.() === 0)("leaves a directory a committed link points to byte-for-byte unchanged", () => {
     const victim = mkdtempSync(join(tmpdir(), "harvey-vitals-victim-"));
+    const victimVitals = mkdtempSync(join(tmpdir(), "harvey-vitals-victim-db-"));
     const repo = mkdtempSync(join(tmpdir(), "harvey-vitals-linked-"));
     const cache = mkdtempSync(join(tmpdir(), "harvey-vitals-cache-"));
-    roots.push(victim, repo, cache);
+    roots.push(victim, victimVitals, repo, cache);
+    for (const name of ["store.db", "store.db-wal", "store.db-shm"]) writeFileSync(join(victimVitals, name), `operator ${name}\n`);
+    const beforeVitals = snapshot(victimVitals);
     writeFileSync(join(victim, "precious.txt"), "operator data\n");
     mkdirSync(join(victim, "sub"));
     writeFileSync(join(victim, "sub", "keep.txt"), "operator data too\n");
@@ -123,6 +126,8 @@ describe("prepareVitalsRun never writes or removes through a link in the scratch
     writeFileSync(join(repo, "kept.ts"), "export const kept = 1;\n");
     symlinkSync(victim, join(repo, "a"));
     symlinkSync(join(victim, "file.ts"), join(repo, "g.ts"));
+    // GitLab !348 348-S2-1: HEAD's .vitals is where the audit writes its history database.
+    symlinkSync(victimVitals, join(repo, ".vitals"));
     git("add", ".");
     git("commit", "-qm", "HEAD commits a directory and a file as links out");
     rmSync(join(repo, "g.ts"));
@@ -135,6 +140,10 @@ describe("prepareVitalsRun never writes or removes through a link in the scratch
     mkdirSync(join(repo, "a", "sub"));
     chmodSync(join(repo, "a", "precious.txt"), 0);
     chmodSync(join(repo, "a", "sub"), 0);
+    // A prior history cache, so the run copies a history database into the scratch clone's .vitals.
+    const cacheDb = join(cache, createHash("sha256").update(realpathSync(repo)).digest("hex"), "store.db");
+    mkdirSync(dirname(cacheDb), { recursive: true });
+    execFileSync("python3", ["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('create table h(v text)'); c.commit(); c.close()", cacheDb]);
     let prepared: ReturnType<typeof prepareVitalsRun> | undefined;
     try {
       prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
@@ -145,11 +154,38 @@ describe("prepareVitalsRun never writes or removes through a link in the scratch
       expect(readFileSync(join(prepared.targetDir, "a", "file.ts"), "utf8")).toBe("working tree\n");
       expect(lstatSync(join(prepared.targetDir, "g.ts")).isFile()).toBe(true);
       expect(readFileSync(join(prepared.targetDir, "g.ts"), "utf8")).toBe("working tree g\n");
+      expect(prepared.binding.history.status).toBe("usable");
+      prepared.removeScratchHistory();
+      expect(snapshot(victimVitals)).toBe(beforeVitals);
     } finally {
       prepared?.cleanup();
       chmodSync(join(repo, "a", "sub"), 0o755);
     }
     expect(snapshot(victim)).toBe(before);
+    expect(snapshot(victimVitals)).toBe(beforeVitals);
+  });
+
+  // GitLab !348 348-R2-2: the working tree replaced a tracked directory with a link (lib/ moved, `lib -> pkg` left in
+  // its place). Copying the link over the clone's directory failed with EEXIST and M3 with it.
+  it("copies a working-tree link over the directory HEAD has at that path", () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-vitals-dir-to-link-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-vitals-cache-"));
+    roots.push(repo, cache);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
+    git("init", "-q");
+    mkdirSync(join(repo, "lib"));
+    writeFileSync(join(repo, "lib", "x.ts"), "export const x = 1;\n");
+    git("add", ".");
+    git("commit", "-qm", "lib is a directory");
+    renameSync(join(repo, "lib"), join(repo, "pkg"));
+    symlinkSync("pkg", join(repo, "lib"));
+    const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+    try {
+      expect(lstatSync(join(prepared.targetDir, "lib")).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(prepared.targetDir, "pkg", "x.ts"), "utf8")).toBe("export const x = 1;\n");
+    } finally {
+      prepared.cleanup();
+    }
   });
 });
 

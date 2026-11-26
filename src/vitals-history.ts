@@ -190,8 +190,13 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string): string[] 
       // The link itself is removed first (unlink does not follow it); the copy is top-down, so no parent is a link.
       if (lstatSync(destination, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(destination);
       const entry = lstatSync(source);
-      // A link is copied as a link, so nothing behind it is read here.
-      if (entry.isSymbolicLink()) return true;
+      // A link is copied as a link, so nothing behind it is read here. GitLab !348 348-R2-2: where the working tree put a
+      // link in place of a directory or file HEAD has, cpSync failed with EEXIST creating it over the clone's entry, so
+      // that entry is removed first (it is no link, so nothing is followed; its parent is the clone's, top-down).
+      if (entry.isSymbolicLink()) {
+        if (lstatSync(destination, { throwIfNoEntry: false })) rmSync(destination, { recursive: true, force: true });
+        return true;
+      }
       try {
         accessSync(source, entry.isDirectory() ? fsConstants.R_OK | fsConstants.X_OK : fsConstants.R_OK);
         return true;
@@ -301,6 +306,11 @@ export function prepareVitalsRun(input: {
   const unreadablePaths = unreadable.filter((path) => path.startsWith(targetPrefix)).map((path) => path.slice(targetPrefix.length)).sort();
   const scratchVitals = join(scratchRepo, ".vitals");
   const scratchDb = join(scratchVitals, "store.db");
+  // GitLab !348 348-S2-1: the copy leaves the clone's .git, .vitals and node_modules as HEAD made them. The audit writes
+  // into .vitals only (the history database, its backup and Vitals' own snapshot); .git is the clone's own directory and
+  // nothing writes into node_modules. HEAD's .vitals, a link out of the clone included, is removed (never through it)
+  // before the audit builds its own; before, the history backup and removeScratchHistory deleted and wrote through it.
+  removeFromScratch(scratchRepo, ".vitals");
   mkdirSync(scratchVitals, { recursive: true });
 
   const clientDb = join(sourceRoot, ".vitals", "store.db");
