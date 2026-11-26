@@ -98,10 +98,17 @@ runner (tag `owned-build-4g`, runner 57288043, `memory = "4g"` and `oom_kill_dis
 ~/.gitlab-runner/harvieux-ci.toml, MEASURED by reading it 2026-11-25; limit = 1 and concurrent = 1, so a Renovate
 run queues behind any other job of that runner). 4 GiB leaves about 550 MiB over the 3470 MiB peak, so the job
 also fails when the readout's `oom_kill` is above 0 (`cgroup-memory-readout.sh oom-kills`), because the replay
-exited 0 with a process ended. That runner's config pins `allowed_images` to one node image, so the Renovate image
-renovate/renovate:44.88.0 must be added to that list on the operator's machine (a runner setting, not this
-repository) before this job can start there; until it is, the job fails at image pull with the runner's
-"not present on list of allowed images" message, loud rather than green. NOT measurable before merge: a real
+exited 0 with a process ended. That runner's config pins `allowed_images` to one digest-pinned node image, so the Renovate image, pinned here by
+the multi-arch index digest (`docker-content-digest` of the registry's manifest for the tag, equal to the sha256 of
+the index body, 2026-11-25; the gitlab-ci machine is aarch64 and the index carries arm64), must be added to that
+list on the operator's machine (a runner setting, not this repository) before this job can start there:
+`"renovate/renovate:44.88.0@sha256:3fd0987719c6c7a59c5e6d74f77735b6f3e1d1f657a8208c83bdf0935e94cf84"`. Until it is, the job fails at image
+pull with the runner's "not present on list of allowed images" message, loud rather than green. The job carries the
+Renovate token, hence the digest. .gitlab/renovate.json enables only the npm manager, so Renovate does not bump
+this image line: a deliberate Renovate upgrade changes the tag and the digest here and the allowlist together.
+Overlap: Renovate (4 GiB limit) can now run beside an owned-linux job (3 GiB limit) on the 6 GiB CI machine, and
+the weekly schedule (Monday 05:37 New York time) fires on its own; a kill on either side fails its job loudly
+(oom-kills on this side, the readout and retry of light:verify on the other). NOT measurable before merge: a real
 Renovate run on that runner. After the first run read, in the job log, the readout line
 (`container memory limit 4096 MiB`, the `anon` peak, `oom_kill` 0) and that the merge request Renovate opens or
 updates changes both package.json and pnpm-lock.yaml with no "Artifact update problem" note.

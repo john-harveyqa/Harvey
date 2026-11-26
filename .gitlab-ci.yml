@@ -340,7 +340,7 @@ dependency:renovate:
   stage: campaign
   tags:
     - owned-build-4g
-  image: renovate/renovate:44.88.0
+  image: renovate/renovate:44.88.0@sha256:3fd0987719c6c7a59c5e6d74f77735b6f3e1d1f657a8208c83bdf0935e94cf84
   environment:
     name: dependency-maintenance
     action: verify

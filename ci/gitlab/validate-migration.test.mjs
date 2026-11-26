@@ -327,6 +327,7 @@ mutation("Renovate drops --allow-scripts and so loses the pnpmfileChecksum", (c)
 // GitLab #2216: the root lockfile update peaks at 3470 MiB, over the 3 GiB owned-linux container.
 mutation("Renovate falls back to the 3 GiB owned-linux runner", (c) => { delete c["dependency:renovate"].tags; }, /dependency:renovate.tags/);
 mutation("Renovate moves to the owned-light runner", (c) => { c["dependency:renovate"].tags = ["owned-light"]; }, /dependency:renovate.tags/);
+mutation("Renovate image loses its digest pin (the job carries the Renovate token)", (c) => { c["dependency:renovate"].image = c["dependency:renovate"].image.replace(/@sha256:[0-9a-f]{64}$/, ""); }, /dependency:renovate.image/);
 mutation("Renovate stops failing on a counted out-of-memory kill", (c) => { c["dependency:renovate"].script = c["dependency:renovate"].script.filter((l) => !l.includes("oom-kills")); }, /dependency:renovate/);
 mutation("Renovate becomes a deployment action", (c) => { c["dependency:renovate"].environment.action = "start"; }, /dependency:renovate.environment/);
 
