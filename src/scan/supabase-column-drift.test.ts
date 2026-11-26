@@ -161,7 +161,7 @@ describe("column drift reaches the delivered report in light:verify (GitLab #134
         if (path.endsWith("/config/auth")) return Response.json({});
         if (path.endsWith("/postgrest")) return Response.json({ db_schema: "public" });
         const { query } = JSON.parse(String(init?.body)) as { query: string };
-        if (query.includes("nspname = 'cron'")) return Response.json([{ exists: false }]);
+        if (query.includes("'cron') as exists")) return Response.json([{ exists: false }]);
         if (query.includes("catalogAccessible")) return Response.json([{ schema: "public", catalogAccessible: true }]);
         if (query.includes("extensionOwned")) return Response.json([{ schema: "public", name: "orders", rlsEnabled: false, extensionOwned: false }]);
         if (query.includes("attnotnull")) return Response.json([{ schema: "public", table: "orders", name: "id", notNull: true }, { schema: "public", table: "orders", name: "total", notNull: true }]);

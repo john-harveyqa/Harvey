@@ -44,8 +44,9 @@ export interface AdvisorsResponse {
   // scan verified. "session-unproven" is psql exiting 0 after splinter.sql ran without printing the
   // check's confirmation for this run (MR !326, 326-R2-1): the check is not shown to have run, so the
   // results were discarded, and the cause is on the operator's machine (a psql older than 9.6, a
-  // wrapper, a changed argv).
-  failureCause?: "operator-environment" | "session-unconfirmed" | "session-unproven";
+  // wrapper, a changed argv). GitLab #2229: "row-security" is PostgreSQL refusing the pass's read of a table
+  // the scanning role reads through RLS, because the pass runs with row_security off.
+  failureCause?: "operator-environment" | "session-unconfirmed" | "session-unproven" | "row-security";
 }
 
 // Severity for the lints the issue calls out by name, curated from the product's blast-radius

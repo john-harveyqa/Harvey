@@ -24,47 +24,49 @@ export interface TableAuthorization {
 
 // Read one catalog snapshot. PostgreSQL resolves PUBLIC and inherited ACL/policy roles;
 // role attributes are read on the effective role rather than inherited from memberships.
+// GitLab #2229: every function, operator, type and catalog relation is named in pg_catalog, so the target's
+// search_path answers none of them (see src/scan/supabase.ts above TABLES_SQL).
 const AUTHORIZATION_SQL = `/* harvey-effective-authorization-v1 */
 with principals as (
-  select oid, rolname, rolsuper, rolbypassrls from pg_roles where rolname in ('anon','authenticated','service_role')
-    or oid in (select p.proowner from pg_proc p join pg_namespace n on n.oid=p.pronamespace
-      where p.prosecdef and p.prokind='f' and n.nspname !~ '^pg_' and n.nspname<>'information_schema')
+  select oid, rolname, rolsuper, rolbypassrls from pg_catalog.pg_roles where rolname operator(pg_catalog.=) any (array['anon','authenticated','service_role'])
+    or oid operator(pg_catalog.=) any (select p.proowner from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) p.pronamespace
+      where p.prosecdef and p.prokind operator(pg_catalog.=) 'f' and n.nspname operator(pg_catalog.!~) '^pg_' and n.nspname operator(pg_catalog.<>) 'information_schema')
 ), relations as (
-  select c.*, n.nspname as schema from pg_class c join pg_namespace n on n.oid=c.relnamespace
-  where c.relkind in ('r','p') and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+  select c.*, n.nspname as schema from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
+  where c.relkind operator(pg_catalog.=) any (array['r','p']::pg_catalog."char"[]) and n.nspname operator(pg_catalog.!~) '^pg_' and n.nspname operator(pg_catalog.<>) 'information_schema'
 )
-select jsonb_build_object('version',1,'tableCount',(select count(*) from relations),
- 'definerCount',(select count(*) from pg_proc p join pg_namespace n on n.oid=p.pronamespace
-   where p.prosecdef and p.prokind='f' and n.nspname !~ '^pg_' and n.nspname<>'information_schema'),
- 'roles',coalesce((select jsonb_agg(rolname order by rolname) from principals),'[]'::jsonb),
- 'tables',coalesce((select jsonb_agg(jsonb_build_object(
-   'schema',t.schema,'name',t.relname,'role',r.rolname,'owner',pg_get_userbyid(t.relowner),
-   'rls',t.relrowsecurity,'forced',t.relforcerowsecurity,'ownerAccess',pg_has_role(r.oid,t.relowner,'USAGE'),
-   'bypass',r.rolbypassrls,'superuser',r.rolsuper,'schemaUsage',has_schema_privilege(r.oid,t.relnamespace,'USAGE'),
-   'grants',jsonb_build_object('SELECT',has_table_privilege(r.oid,t.oid,'SELECT'),'INSERT',has_table_privilege(r.oid,t.oid,'INSERT'),
-     'UPDATE',has_table_privilege(r.oid,t.oid,'UPDATE'),'DELETE',has_table_privilege(r.oid,t.oid,'DELETE')),
-   'truncate',has_table_privilege(r.oid,t.oid,'TRUNCATE'),'references',has_table_privilege(r.oid,t.oid,'REFERENCES'),
-   'columns',coalesce((select jsonb_agg(jsonb_build_object('name',a.attname,
-     'select',has_column_privilege(r.oid,t.oid,a.attnum,'SELECT'),
-     'insert',has_column_privilege(r.oid,t.oid,a.attnum,'INSERT'),
-     'update',has_column_privilege(r.oid,t.oid,a.attnum,'UPDATE')) order by a.attnum)
-     from pg_attribute a where a.attrelid=t.oid and a.attnum>0 and not a.attisdropped),'[]'::jsonb),
-   'policies',coalesce((select jsonb_agg(jsonb_build_object('name',p.polname,'command',p.polcmd,
-     'permissive',p.polpermissive,'using',pg_get_expr(p.polqual,p.polrelid),'check',pg_get_expr(p.polwithcheck,p.polrelid)) order by p.polname)
-     from pg_policy p where p.polrelid=t.oid and (0=any(p.polroles) or exists
-       (select 1 from unnest(p.polroles) pr where pr<>0 and pg_has_role(r.oid,pr,'USAGE')))),'[]'::jsonb)
- ) order by t.schema,t.relname,r.rolname) from relations t cross join principals r),'[]'::jsonb),
- 'definers',coalesce((select jsonb_agg(jsonb_build_object(
-   'schema',n.nspname,'name',p.proname,'arguments',pg_get_function_identity_arguments(p.oid),
+select pg_catalog.jsonb_build_object('version',1,'tableCount',(select pg_catalog.count(*) from relations),
+ 'definerCount',(select pg_catalog.count(*) from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) p.pronamespace
+   where p.prosecdef and p.prokind operator(pg_catalog.=) 'f' and n.nspname operator(pg_catalog.!~) '^pg_' and n.nspname operator(pg_catalog.<>) 'information_schema'),
+ 'roles',coalesce((select pg_catalog.jsonb_agg(rolname order by rolname) from principals),'[]'::pg_catalog.jsonb),
+ 'tables',coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+   'schema',t.schema,'name',t.relname,'role',r.rolname,'owner',pg_catalog.pg_get_userbyid(t.relowner),
+   'rls',t.relrowsecurity,'forced',t.relforcerowsecurity,'ownerAccess',pg_catalog.pg_has_role(r.oid,t.relowner,'USAGE'),
+   'bypass',r.rolbypassrls,'superuser',r.rolsuper,'schemaUsage',pg_catalog.has_schema_privilege(r.oid,t.relnamespace,'USAGE'),
+   'grants',pg_catalog.jsonb_build_object('SELECT',pg_catalog.has_table_privilege(r.oid,t.oid,'SELECT'),'INSERT',pg_catalog.has_table_privilege(r.oid,t.oid,'INSERT'),
+     'UPDATE',pg_catalog.has_table_privilege(r.oid,t.oid,'UPDATE'),'DELETE',pg_catalog.has_table_privilege(r.oid,t.oid,'DELETE')),
+   'truncate',pg_catalog.has_table_privilege(r.oid,t.oid,'TRUNCATE'),'references',pg_catalog.has_table_privilege(r.oid,t.oid,'REFERENCES'),
+   'columns',coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('name',a.attname,
+     'select',pg_catalog.has_column_privilege(r.oid,t.oid,a.attnum,'SELECT'),
+     'insert',pg_catalog.has_column_privilege(r.oid,t.oid,a.attnum,'INSERT'),
+     'update',pg_catalog.has_column_privilege(r.oid,t.oid,a.attnum,'UPDATE')) order by a.attnum)
+     from pg_catalog.pg_attribute a where a.attrelid operator(pg_catalog.=) t.oid and a.attnum operator(pg_catalog.>) 0 and not a.attisdropped),'[]'::pg_catalog.jsonb),
+   'policies',coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('name',p.polname,'command',p.polcmd,
+     'permissive',p.polpermissive,'using',pg_catalog.pg_get_expr(p.polqual,p.polrelid),'check',pg_catalog.pg_get_expr(p.polwithcheck,p.polrelid)) order by p.polname)
+     from pg_catalog.pg_policy p where p.polrelid operator(pg_catalog.=) t.oid and (0 operator(pg_catalog.=) any (p.polroles) or exists
+       (select 1 from pg_catalog.unnest(p.polroles) pr where pr operator(pg_catalog.<>) 0 and pg_catalog.pg_has_role(r.oid,pr,'USAGE')))),'[]'::pg_catalog.jsonb)
+ ) order by t.schema,t.relname,r.rolname) from relations t cross join principals r),'[]'::pg_catalog.jsonb),
+ 'definers',coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+   'schema',n.nspname,'name',p.proname,'arguments',pg_catalog.pg_get_function_identity_arguments(p.oid),
    'owner',o.rolname,'bypass',o.rolbypassrls,'superuser',o.rolsuper,
-   'callers',coalesce((select jsonb_agg(r.rolname order by r.rolname) from principals r
-     where r.rolname in ('anon','authenticated','service_role') and has_schema_privilege(r.oid,n.oid,'USAGE') and has_function_privilege(r.oid,p.oid,'EXECUTE')),'[]'::jsonb),
-   'relations',coalesce((select jsonb_agg(jsonb_build_object('schema',t.schema,'name',t.relname,
-     'rls',t.relrowsecurity,'forced',t.relforcerowsecurity,'ownerAccess',pg_has_role(o.oid,t.relowner,'USAGE')) order by t.schema,t.relname)
-     from relations t where exists (select 1 from pg_depend d where d.classid='pg_proc'::regclass
-       and d.objid=p.oid and d.refclassid='pg_class'::regclass and d.refobjid=t.oid)),'[]'::jsonb)
- ) order by n.nspname,p.proname,p.oid) from pg_proc p join pg_namespace n on n.oid=p.pronamespace join pg_roles o on o.oid=p.proowner
- where p.prosecdef and p.prokind='f' and n.nspname !~ '^pg_' and n.nspname<>'information_schema'),'[]'::jsonb)
+   'callers',coalesce((select pg_catalog.jsonb_agg(r.rolname order by r.rolname) from principals r
+     where r.rolname operator(pg_catalog.=) any (array['anon','authenticated','service_role']) and pg_catalog.has_schema_privilege(r.oid,n.oid,'USAGE') and pg_catalog.has_function_privilege(r.oid,p.oid,'EXECUTE')),'[]'::pg_catalog.jsonb),
+   'relations',coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('schema',t.schema,'name',t.relname,
+     'rls',t.relrowsecurity,'forced',t.relforcerowsecurity,'ownerAccess',pg_catalog.pg_has_role(o.oid,t.relowner,'USAGE')) order by t.schema,t.relname)
+     from relations t where exists (select 1 from pg_catalog.pg_depend d where d.classid operator(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass
+       and d.objid operator(pg_catalog.=) p.oid and d.refclassid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass and d.refobjid operator(pg_catalog.=) t.oid)),'[]'::pg_catalog.jsonb)
+ ) order by n.nspname,p.proname,p.oid) from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) p.pronamespace join pg_catalog.pg_roles o on o.oid operator(pg_catalog.=) p.proowner
+ where p.prosecdef and p.prokind operator(pg_catalog.=) 'f' and n.nspname operator(pg_catalog.!~) '^pg_' and n.nspname operator(pg_catalog.<>) 'information_schema'),'[]'::pg_catalog.jsonb)
 ) as authorization;`;
 
 function record(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === "object" && !Array.isArray(value); }

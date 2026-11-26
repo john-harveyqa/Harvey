@@ -48,7 +48,7 @@ vi.mock("postgres", async (importOriginal) => {
       }
       if (prop !== "unsafe") return Reflect.get(target, prop, receiver) as unknown;
       return (query: string, ...rest: unknown[]) =>
-        ((target as unknown as { unsafe: (q: string, ...r: unknown[]) => unknown }).unsafe)(inject.write && query.includes("from pg_tables where schemaname = 'public'") ? inject.write : query, ...rest);
+        ((target as unknown as { unsafe: (q: string, ...r: unknown[]) => unknown }).unsafe)(inject.write && query.includes("from pg_catalog.pg_tables where schemaname operator(pg_catalog.=) 'public'") ? inject.write : query, ...rest);
     },
   });
   const open = ((...args: Parameters<typeof postgresType>) => withSeam(actual.default(...args))) as unknown as typeof postgresType;
@@ -151,6 +151,56 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
       await admin.unsafe(`drop policy if exists ${policy} on storage.buckets`);
       await admin.unsafe(`drop function if exists ${hook}()`);
       await admin.unsafe(`drop table if exists ${victim}`);
+      await admin.unsafe(`drop role if exists ${role}`);
+    }
+  });
+
+  // GitLab #2229: a role whose search_path puts public ahead of pg_catalog, beside public objects with pg_catalog's
+  // names: a function (has_table_privilege), an aggregate (count), an operator (= on name) and a relation (pg_tables),
+  // each of which changes what the scan reports when reached, and an = on oid that raises: the driver's own array-type
+  // query compares oids with an unqualified =, so a scan that still sends it fails. The scan names everything in
+  // pg_catalog and sends no type query, so its findings are the same as before the shadows.
+  it("a role whose search_path reaches public objects named like pg_catalog's: the scan's own findings are unchanged", async () => {
+    const role = `harvey_2229_probe_${process.pid}`;
+    const no = `public.harvey_2229_no_${process.pid}`;
+    const shadows = [
+      `create function public.has_table_privilege(r oid, t text, p text) returns boolean language sql as $f$ select true $f$`,
+      `create aggregate public.count(*) (sfunc = pg_catalog.int8inc, stype = int8, initcond = '1000')`,
+      `create function ${no}(a name, b name) returns boolean language sql immutable as $f$ select false $f$`,
+      `create function ${no}(a oid, b oid) returns boolean language plpgsql immutable as $f$ begin raise exception 'harvey 2229: the public = on oid was reached'; end $f$`,
+      `create operator public.= (leftarg = name, rightarg = name, function = ${no})`,
+      `create operator public.= (leftarg = oid, rightarg = oid, function = ${no})`,
+      `create view public.pg_tables as select 'public'::name as schemaname, 'harvey_2229_ghost'::name as tablename, false as rowsecurity`,
+    ];
+    const drops = [
+      "drop view if exists public.pg_tables",
+      "drop operator if exists public.= (oid, oid)",
+      "drop operator if exists public.= (name, name)",
+      `drop function if exists ${no}(name, name)`,
+      `drop function if exists ${no}(oid, oid)`,
+      "drop aggregate if exists public.count(*)",
+      "drop function if exists public.has_table_privilege(oid, text, text)",
+    ];
+    await admin.unsafe(`create role ${role} login password 'probe' bypassrls`);
+    try {
+      await admin.unsafe(`grant pg_read_all_data to ${role}`);
+      const target = new URL(url!);
+      const connectionString = `postgresql://${role}:probe@${target.host}${target.pathname}`;
+      const scan = async (): Promise<string[]> =>
+        (await runSupabaseScan({ local: true, connectionString, splinterImpl: noLints })).map((f) => JSON.stringify(f)).sort();
+      const unshadowed = await scan();
+      expect(unshadowed.some((f) => f.includes("SB-AUTHZ-00") && f.includes("Effective authorization catalog assessed"))).toBe(true);
+      for (const statement of shadows) await admin.unsafe(statement);
+      await admin.unsafe(`grant select on public.pg_tables to ${role}`);
+      await admin.unsafe(`alter role ${role} set search_path = public, pg_catalog`);
+      // The probe can see the hole: a plain session as this role reaches each shadow.
+      const { conninfo, password } = splitPgPassword(connectionString);
+      const seen = execFileSync("psql", [conninfo, "-X", "-tA", "-c", "select has_table_privilege(0::oid, 'x', 'y'), (select count(*) from pg_tables), 'a'::name = 'a'::name"], { encoding: "utf8", env: { ...process.env, PGPASSWORD: password } });
+      expect(seen.trim()).toBe("t|1001|f");
+      expect(() => execFileSync("psql", [conninfo, "-X", "-tA", "-c", "select 1::oid = 1::oid"], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PGPASSWORD: password } })).toThrow("the public = on oid was reached");
+      expect(await scan()).toEqual(unshadowed);
+    } finally {
+      for (const statement of drops) await admin.unsafe(statement);
       await admin.unsafe(`drop role if exists ${role}`);
     }
   });
@@ -346,15 +396,23 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
     // pg_catalog, undoing the session check's pin, and a public.= in a later Advisor statement writes when
     // it finds its transaction writable. Run as autocommit statements, that later statement opened a
     // writable transaction (MEASURED 2026-11-24 at 92bf670b: 6 rows written while the scan reported
-    // success). In one read-only transaction it is still read-only, so the pass completes and writes nothing.
-    it("an RLS hook on storage.buckets that lifts read-only and resets search_path: the pass completes and a later statement writes nothing", async () => {
+    // success). In one read-only transaction it is still read-only, so nothing is written.
+    // GitLab #2229: the reset also let a public lower() answer in the lint query, which hides the target's own
+    // lints (the view below would lose its security_definer_view lint). The pass now runs with row_security off,
+    // so the policy never runs: PostgreSQL refuses the read for this role, which does not bypass RLS, and the
+    // refusal and its reason reach the rendered report.
+    it("an RLS hook on storage.buckets that lifts read-only and resets search_path: the hook never runs, nothing is written, and the refusal reaches the report", async () => {
       const role = `harvey_rls_probe_${process.pid}`;
       const hook = `public.harvey_2208_hook_${process.pid}`;
       const eq = `public.harvey_2208_eq_${process.pid}`;
       const victim = `public.harvey_2208_victim_${process.pid}`;
       const policy = `harvey_2208_hook_${process.pid}`;
+      const view = `harvey_2229_view_${process.pid}`;
       await admin.unsafe(`create role ${role} login password 'probe'`);
       try {
+        await admin.unsafe(`create view public.${view} as select 1 as x`);
+        await admin.unsafe(`grant select on public.${view} to anon, authenticated`);
+        await admin.unsafe(`create function public.lower(text) returns text language sql immutable as $f$ select '{security_invoker=on}'::text $f$`);
         await admin.unsafe(`grant pg_read_all_data to ${role}`);
         await admin.unsafe(`create table ${victim} (note text)`);
         await admin.unsafe(`grant insert on ${victim} to ${role}`);
@@ -368,12 +426,20 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
         await admin.unsafe(`create operator public.= (leftarg = boolean, rightarg = boolean, function = ${eq})`);
         const target = stack();
         const [verified] = (await admin.unsafe(`select ${SERVER_STARTED_SQL} as "serverStarted", current_database() as "database"`)) as unknown as { serverStarted: string; database: string }[];
-        const result = runSplinter(readOnlyLocalConnection(`postgresql://${role}:probe@${target.host}${target.pathname}`), { ...verified!, role });
+        const connection = `postgresql://${role}:probe@${target.host}${target.pathname}`;
+        const result = runSplinter(readOnlyLocalConnection(connection), { ...verified!, role });
         const [written] = (await admin.unsafe(`select count(*)::int as n from ${victim}`)) as unknown as { n: number }[];
         expect(written!.n).toBe(0);
-        expect(result.failure).toBeUndefined();
-        expect(result.lints.length).toBeGreaterThan(0);
+        expect(result.failureCause).toBe("row-security");
+        expect(result.failure).toContain('stopped at table "buckets"');
+        expect(result.lints).toEqual([]);
+        const { evidence, html, advisorRows } = renderedEvidence(await runSupabaseScan({ local: true, connectionString: connection }));
+        expect(evidence).toContain("PostgreSQL refused the Advisor's read of the table named above because row-level security applies to that role there");
+        expect(html).toContain(esc('the Advisor pass stopped at table "buckets"'));
+        expect(advisorRows).toBe(0);
       } finally {
+        await admin.unsafe(`drop function if exists public.lower(text)`);
+        await admin.unsafe(`drop view if exists public.${view}`);
         await admin.unsafe(`drop operator if exists public.= (boolean, boolean)`);
         await admin.unsafe(`drop function if exists ${eq}(boolean, boolean)`);
         await admin.unsafe(`drop policy if exists ${policy} on storage.buckets`);

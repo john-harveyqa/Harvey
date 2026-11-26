@@ -284,6 +284,9 @@ describe("runSplinter argv (#1297)", () => {
     // 326-R1-2: the pin holds for the whole Advisor session, not only the check's transaction.
     expect(opts.input).toMatch(/^set search_path = pg_catalog;$/m);
     expect(opts.input).not.toContain("set local search_path");
+    // GitLab #2229: no RLS policy of the audited database runs in the pass; its real-server effect is in
+    // supabase-local-read-only.pg.test.ts.
+    expect(opts.input).toMatch(/^set local row_security = off;$/m);
   });
 
   // GitLab #2208: the check and splinter.sql share one transaction, so a statement that lifts the
@@ -494,6 +497,20 @@ describe("runSplinter refuses an incomplete run (#1755)", () => {
     const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
     expect(response.failureCause).toBe("session-unconfirmed");
     expect(response.failure).toBe("the Advisor pass refused to run because its own database session did not match the read-only session the scan verified: the session is not read-only (default_transaction_read_only is off, transaction_read_only is off)");
+    expect(response.lints).toEqual([]);
+  });
+
+  // GitLab #2229: the pass runs with row_security off; PostgreSQL's refusal of a read through RLS is its own cause.
+  it("a refusal of a read through row-level security (exit 3) is a row-security failure naming the table", () => {
+    vi.mocked(execFileSync).mockImplementationOnce(() => {
+      throw execError({
+        status: 3,
+        stderr: "psql:/x/splinter.sql:42: ERROR:  query would be affected by row-level security policy for table \"buckets\"\nCONTEXT:  PL/pgSQL function inline_code_block line 6 at SQL statement\n",
+      });
+    });
+    const response = runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
+    expect(response.failureCause).toBe("row-security");
+    expect(response.failure).toContain('the Advisor pass stopped at table "buckets", which the scanning role reads through row-level security');
     expect(response.lints).toEqual([]);
   });
 

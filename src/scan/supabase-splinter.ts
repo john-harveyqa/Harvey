@@ -195,9 +195,14 @@ export function psqlPreflightWarning(pathEnv: string | undefined = process.env.P
 // One transaction also makes splinter.sql's own `set local search_path = ''` take effect (it warned and
 // did nothing under autocommit, GitLab #2206), and its transaction-local `splinter.public_buckets`
 // setting now reaches lint 0025, public_bucket_allows_listing, which local scans never reported before.
-// The check still pins search_path to pg_catalog before splinter.sql's own setting; a hook can reset
-// either for the rest of the transaction, so the pin and that setting decide which function or operator
-// answers a lint, not whether anything can be written.
+// The check still pins search_path to pg_catalog before splinter.sql's own setting.
+// GitLab #2229 — and it turns row_security off for the transaction, so no RLS policy of the audited
+// database runs inside it. splinter.sql's DO block reads storage.buckets, and a policy there could reset
+// search_path before the lint query (MEASURED 2026-11-25: the reset happened and a public `=` answered in
+// the lint statement), choosing which function or operator answers a lint and so hiding the target's own
+// lints. With row_security off, PostgreSQL refuses that read for a role subject to RLS instead of running
+// the policy (SQLSTATE 42501), and the pass is reported as stopped for that reason ("row-security"). A
+// role with BYPASSRLS, as both default roles are, runs no policy either way and reads the same rows.
 // The check also proves it ran (326-R1-1): it prints `HARVEY-SPLINTER-SESSION-CONFIRMED <nonce>`, the
 // nonce fresh per run and carried in stdin only, and an exit-0 run is accepted only when that exact line
 // precedes the first lint row. A psql that skipped stdin (one older than 9.6 keeps only the last -f),
@@ -215,6 +220,7 @@ export const SERVER_STARTED_SQL = `pg_catalog.to_char(pg_catalog.pg_postmaster_s
 const SESSION_UNCONFIRMED = "HARVEY-SPLINTER-SESSION-UNCONFIRMED";
 const SESSION_CONFIRMED = "HARVEY-SPLINTER-SESSION-CONFIRMED";
 const sessionGuardSql = (nonce: string): string => `set search_path = pg_catalog;
+set local row_security = off;
 set local harvey.expected_server_started = :'harvey_server_started';
 set local harvey.expected_database = :'harvey_database';
 set local harvey.expected_role = :'harvey_role';
@@ -408,6 +414,11 @@ export function runSplinter(connectionString: string, session: SplinterSession):
     const unconfirmed = e.status === 3 && typeof e.stderr === "string" ? new RegExp(`${SESSION_UNCONFIRMED}: ([^\\n]*)`).exec(e.stderr)?.[1] : undefined;
     if (unconfirmed !== undefined) {
       return { lints: [], failure: `the Advisor pass refused to run because its own database session did not match the read-only session the scan verified: ${unconfirmed}`, failureCause: "session-unconfirmed" };
+    }
+    // GitLab #2229: row_security is off for the pass, and PostgreSQL refuses a read the scanning role would make through RLS.
+    const filtered = e.status === 3 && typeof e.stderr === "string" ? /ERROR: {2}query would be affected by row-level security policy for table "([^"\n]*)"/.exec(e.stderr)?.[1] : undefined;
+    if (filtered !== undefined) {
+      return { lints: [], failure: `the Advisor pass stopped at table "${filtered}", which the scanning role reads through row-level security: the pass runs with row-level security off, so that no policy code from the audited database runs inside it, and PostgreSQL refuses that read for a role without the BYPASSRLS attribute`, failureCause: "row-security" };
     }
     const how = e.signal ? `killed by signal ${e.signal}` : `exited with code ${e.status ?? "unknown"}`;
     // Never parse the caught stdout as the advisor set — under ON_ERROR_STOP a non-zero exit means

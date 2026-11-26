@@ -30,7 +30,7 @@ function fixture(failure?: "denied" | "query" | "foreign") {
     const { query, read_only } = JSON.parse(String(init?.body)) as { query: string; read_only: boolean };
     expect(read_only).toBe(true);
     queries.push(query);
-    const schema = /(?:n\.nspname|schemaname) = '([^']+)'/.exec(query)?.[1];
+    const schema = /(?:n\.nspname|schemaname) operator\(pg_catalog\.=\) '([^']+)'/.exec(query)?.[1];
     if (query.includes("catalogAccessible")) return Response.json([{ schema, catalogAccessible: !(schema === "extensions" && failure === "denied") }]);
     if (query.includes("extensionOwned")) {
       if (schema === "extensions" && failure === "query") return new Response("access denied", { status: 403 });
@@ -39,7 +39,7 @@ function fixture(failure?: "denied" | "query" | "foreign") {
     }
     // GitLab #1346: the deployed columns match the migrations' `id uuid`, so these table-scope tests see no column drift.
     if (query.includes("attnotnull")) return Response.json((schema === "extensions" ? ["maintenance_heartbeats"] : ["same_name"]).map((table) => ({ schema, table, name: "id", notNull: false })));
-    if (query.includes("nspname = 'cron'")) return Response.json([{ exists: false }]);
+    if (query.includes("'cron') as exists")) return Response.json([{ exists: false }]);
     return Response.json([]);
   });
   return { dir, fetchImpl, queries };
@@ -57,11 +57,11 @@ globalThis.fetch = async (url, init) => {
   if (url.endsWith('/postgrest')) return Response.json({ db_schema: 'public' });
   const { query, read_only } = JSON.parse(init.body);
   if (read_only !== true) throw new Error('Query lost read-only boundary');
-  const schema = query.includes("= 'extensions'") ? 'extensions' : 'public';
+  const schema = query.includes(") 'extensions'") ? 'extensions' : 'public';
   if (query.includes('catalogAccessible')) return Response.json([{ schema, catalogAccessible: true }]);
   if (query.includes('extensionOwned')) return Response.json([{ schema, name: schema === 'extensions' ? 'maintenance_heartbeats' : 'same_name', rlsEnabled: true, extensionOwned: false }]);
   if (query.includes('attnotnull')) return Response.json([{ schema, table: schema === 'extensions' ? 'maintenance_heartbeats' : 'same_name', name: 'id', notNull: false }]);
-  if (query.includes("nspname = 'cron'")) return Response.json([{ exists: false }]);
+  if (query.includes("'cron') as exists")) return Response.json([{ exists: false }]);
   return Response.json([]);
 };`);
     const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -89,7 +89,7 @@ globalThis.fetch = async (url, init) => {
       if (query.includes("catalogAccessible")) return Response.json([{ schema, catalogAccessible: true }]);
       if (query.includes("extensionOwned")) return Response.json(schema === "public" ? [] : [{ schema, name: "maintenance_heartbeats", rlsEnabled: true, extensionOwned: false }]);
       if (query.includes("attnotnull")) return Response.json(schema === "public" ? [] : [{ schema, table: "maintenance_heartbeats", name: "id", notNull: false }]);
-      if (query.includes("nspname = 'cron'")) return Response.json([{ exists: false }]);
+      if (query.includes("'cron') as exists")) return Response.json([{ exists: false }]);
       return Response.json([]);
     });
     const rows = await runSupabaseScan({ projectRef: "synthetic", managementApiToken: "fixture-token", fetchImpl, migrationsDir: f.dir, driftSchemas: ["public", "tenant$archive"] });
@@ -128,7 +128,7 @@ globalThis.fetch = async (url, init) => {
         if (query.includes('extensionOwned')) return Response.json([{schema, name: schema === 'public' ? 'same_name' : 'events', rlsEnabled: false, extensionOwned: false}]);
         if (query.includes('attnotnull')) return Response.json([{schema, table: schema === 'public' ? 'same_name' : 'events', name: 'id', notNull: false}]);
         if (query.includes('policyname')) return Response.json(schema === 'public' ? [] : [{schema, table: 'events', name: 'read$allowed'}]);
-        if (query.includes("nspname = 'cron'")) return Response.json([{exists: false}]);
+        if (query.includes("'cron') as exists")) return Response.json([{exists: false}]);
         return Response.json([]);
       };
     `);
