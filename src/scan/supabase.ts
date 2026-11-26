@@ -771,7 +771,7 @@ const ROW_SECURITY_EVIDENCE =
   "Falsifier: a re-run signed in as a role with BYPASSRLS (the scan's default role, supabase_read_only_user, has it) completes the Advisor pass, and this row is absent.";
 // GitLab #2229 (349-S1-1): the pass refuses a storage.buckets whose read could run your database's code inside it.
 const BUCKETS_UNPROVEN_EVIDENCE =
-  " Cause class: the shape of storage.buckets in your database (MEASURED on this pass, before any lint query was sent). The Advisor lint query reads storage.buckets, and a view, a child table, a column of a custom or domain type, or a computed column there can run a function from your database inside the Advisor pass and change which functions answer the lint query, which can hide lints. The pass runs only when storage.buckets is absent, or is a plain table with no child tables whose id, name and public columns have PostgreSQL's own text, text and boolean types. The Advisor lint query never ran. " +
+  " Cause class: the shape of storage.buckets in your database (MEASURED on this pass, before any lint query was sent). The Advisor lint query reads storage.buckets, and a view, a child table, a column of a custom or domain type, a computed column, an index on an expression or with a WHERE clause, a statistics object on an expression, an expression partition key or a CHECK constraint there can run a function from your database inside the Advisor pass and change which functions answer the lint query, which can hide lints. The pass runs only when storage.buckets is absent, or is a plain table with none of these whose id, name and public columns have PostgreSQL's own text, text and boolean types, on PostgreSQL 14 or later. The Advisor lint query never ran." +
   "Falsifier: a re-run against a database whose storage.buckets has that shape completes the Advisor pass, and this row is absent.";
 
 function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failureCause"]): Finding[] {
@@ -813,7 +813,7 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
             : rowSecurity
               ? "Re-run the connected scan signed in as a role with the BYPASSRLS attribute, such as the default `supabase_read_only_user`, and confirm the SB-SPLINTER-FAIL-00 row is gone."
               : bucketsUnproven
-                ? "Restore storage.buckets to the plain table Supabase Storage creates (id text, name text, public boolean; no view, child table, custom column type or computed column), then re-run the connected scan and confirm the SB-SPLINTER-FAIL-00 row is gone."
+                ? "Restore storage.buckets to the plain table Supabase Storage creates (id text, name text, public boolean; no view, child table, custom column type, computed column, expression or partial index, expression statistics, expression partition key or CHECK constraint), then re-run the connected scan and confirm the SB-SPLINTER-FAIL-00 row is gone."
                 : "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
       value: 1,
       ease: 3,

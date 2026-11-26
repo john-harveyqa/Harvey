@@ -203,18 +203,26 @@ export function psqlPreflightWarning(pathEnv: string | undefined = process.env.P
 // So the read is proven to run no such code before splinter.sql starts:
 // - row_security is off for the transaction, so no RLS policy runs; PostgreSQL refuses the read for a role
 //   subject to RLS (SQLSTATE 42501), reported as cause "row-security". Both default roles have BYPASSRLS.
-// - a second DO block locks storage.buckets (ACCESS SHARE, so no ALTER, DROP or RENAME lands before
+// - a second DO block locks storage.buckets (ACCESS SHARE: no ALTER TABLE, DROP or RENAME of it lands before
 //   splinter.sql reads it) and refuses, as cause "storage-buckets-unproven", unless it is a table or a
 //   partitioned table with no ON SELECT rule and no child tables or partitions, whose id, name and public
 //   columns are stored columns of pg_catalog's text, text and boolean. That excludes a view, a foreign table,
 //   a child table read through the parent, a column of a domain or composite type (a cast function or domain
 //   check), and a virtual generated column (PostgreSQL 18 computes it on read).
+// - the planner runs code too when it plans that read: it simplifies index expressions and partial-index
+//   predicates, extended-statistics expressions, partition-key expressions and, with constraint_exclusion on
+//   (a database or role default the target sets), CHECK constraints, and an IMMUTABLE function with constant
+//   arguments there is called (MEASURED by !349's security review, 349-S2-1, for the first three). So the check
+//   also refuses any of them on storage.buckets, and a server older than PostgreSQL 14, whose catalog has no
+//   pg_statistic_ext.stxexprs to read; Supabase runs PostgreSQL 15 and later.
 //   What the read then runs is PostgreSQL's own: no cast is applied to a text column (`id::text`), `=` on
-//   boolean, the text sort order of `order by id` (a collation runs no user function), and the table's access
-//   method and the jsonb functions, which are C code only a superuser installs. Column defaults and stored
-//   generated columns run on write, not on read.
-// Not closed here: a concurrent session that renames the storage schema and creates another storage.buckets
-// between this check and splinter.sql's read in the same transaction (the lock holds the table, not its name).
+//   boolean, the text sort order of `order by id` (a collation runs no user function), plain column indexes and
+//   statistics, and the table's access method and the jsonb functions, which are C code only a superuser
+//   installs. Column defaults and stored generated columns run on write, not on read.
+// Not closed here (GitLab #2264): ACCESS SHARE does not block CREATE INDEX, CREATE STATISTICS, ATTACH PARTITION
+// or CREATE TABLE ... INHERITS, so a concurrent session can add an expression index, a statistics object or a
+// child after the check passes; nor a concurrent rename of the storage schema followed by a new
+// storage.buckets, since the lock holds the table, not its name.
 // The check also proves it ran (326-R1-1): it prints `HARVEY-SPLINTER-SESSION-CONFIRMED <nonce>`, the
 // nonce fresh per run and carried in stdin only, and an exit-0 run is accepted only when that exact line
 // precedes the first lint row. A psql that skipped stdin (one older than 9.6 keeps only the last -f),
@@ -271,6 +279,9 @@ begin
   if to_regclass('storage.buckets') is null then
     return;
   end if;
+  if current_setting('server_version_num')::pg_catalog.int4 < 140000 then
+    raise exception '${BUCKETS_UNPROVEN}: the server is older than PostgreSQL 14, so its statistics catalog does not show whether storage.buckets carries expressions';
+  end if;
   lock table storage.buckets in access share mode;
   buckets := to_regclass('storage.buckets');
   select c.relkind into kind from pg_catalog.pg_class c where c.oid = buckets;
@@ -282,6 +293,18 @@ begin
   end if;
   if exists (select 1 from pg_catalog.pg_inherits h where h.inhparent = buckets) then
     problems := problems || 'storage.buckets has child tables or partitions'::pg_catalog.text;
+  end if;
+  if exists (select 1 from pg_catalog.pg_index x where x.indrelid = buckets and (x.indexprs is not null or x.indpred is not null)) then
+    problems := problems || 'storage.buckets has an index on an expression or with a WHERE clause'::pg_catalog.text;
+  end if;
+  if exists (select 1 from pg_catalog.pg_statistic_ext s where s.stxrelid = buckets and s.stxexprs is not null) then
+    problems := problems || 'storage.buckets has an extended statistics object on an expression'::pg_catalog.text;
+  end if;
+  if exists (select 1 from pg_catalog.pg_partitioned_table p where p.partrelid = buckets and p.partexprs is not null) then
+    problems := problems || 'storage.buckets is partitioned by an expression'::pg_catalog.text;
+  end if;
+  if exists (select 1 from pg_catalog.pg_constraint k where k.conrelid = buckets and k.contype = 'c') then
+    problems := problems || 'storage.buckets has a CHECK constraint'::pg_catalog.text;
   end if;
   for i in 1 .. 3 loop
     if not exists (select 1 from pg_catalog.pg_attribute a where a.attrelid = buckets and a.attname = wanted[i] and not a.attisdropped and a.atttypid = types[i] and a.attgenerated = '') then

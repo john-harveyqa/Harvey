@@ -454,6 +454,13 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
       }
     });
 
+    // A plain storage.buckets and an IMMUTABLE function that resets search_path, for the planner hooks (349-S2-1).
+    const PLANNER_HOOK = [
+      "create table storage.buckets (id text, name text, public boolean)",
+      "insert into storage.buckets values ('b1', 'b1', true)",
+      "create function public.harvey_imm() returns boolean language plpgsql immutable as $f$ begin perform pg_catalog.set_config('search_path', 'public, pg_catalog', true); return true; end $f$",
+    ];
+
     // GitLab #2229, 349-S1-1: with row_security off an RLS policy no longer runs in splinter.sql's read of storage.buckets,
     // but whoever owns that table can still attach code to the read: a cast from a composite `id` type, or a view
     // in place of the table. Each resets search_path for the rest of the transaction, so splinter.sql's lint
@@ -472,6 +479,25 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
         "create function public.harvey_reset() returns text language plpgsql as $f$ begin perform pg_catalog.set_config('search_path', 'public, pg_catalog', true); return 'b1'; end $f$",
         "create view storage.buckets as select public.harvey_reset() as id, 'b1'::text as name, true as public",
       ], "storage.buckets is not a table (relkind v)"],
+      // 349-S2-1: the planner simplifies these expressions while it plans the read, calling an IMMUTABLE function.
+      ["a statistics hook: an extended statistics object on an expression that calls a function resetting search_path", [
+        ...PLANNER_HOOK,
+        "create statistics public.harvey_stats on (public.harvey_imm()::int + length(id)), name from storage.buckets",
+      ], "storage.buckets has an extended statistics object on an expression"],
+      ["a partial-index hook: an index whose WHERE clause calls a function resetting search_path", [
+        ...PLANNER_HOOK,
+        "create index harvey_partial on storage.buckets (id) where public.harvey_imm()",
+      ], "storage.buckets has an index on an expression or with a WHERE clause"],
+      ["an expression-index hook: an index on an expression that calls a function resetting search_path", [
+        ...PLANNER_HOOK,
+        "create index harvey_expression on storage.buckets ((public.harvey_imm()::int + length(id)))",
+      ], "storage.buckets has an index on an expression or with a WHERE clause"],
+      // With constraint_exclusion on, a default the database owner sets, the planner also simplifies CHECK constraints.
+      ["a CHECK-constraint hook: a CHECK constraint that calls a function resetting search_path, under the database's constraint_exclusion = on", [
+        ...PLANNER_HOOK,
+        "alter table storage.buckets add constraint harvey_check check (public.harvey_imm())",
+        "do $d$ begin execute pg_catalog.format('alter database %I set constraint_exclusion = on', pg_catalog.current_database()); end $d$",
+      ], "storage.buckets has a CHECK constraint"],
     ] as const)("%s: the pass refuses before splinter.sql runs, and the refusal reaches the report", async (_label, setup, reason) => {
       const { default: realPostgres } = await vi.importActual<{ default: typeof postgresType }>("postgres");
       const database = `harvey_2229_buckets_${process.pid}`;
@@ -483,9 +509,10 @@ describe.runIf(url !== undefined && url !== "")("local Supabase scan session ref
         await owner.unsafe("create schema storage");
         for (const statement of setup) await owner.unsafe(statement);
         await owner.unsafe("create function public.lower(text) returns text language sql immutable as $f$ select 'SHADOWED'::text $f$");
-        // The probe can see the hole: reading storage.buckets as splinter.sql does leaves public first on the path.
+        // The probe can see the hole: reading storage.buckets as splinter.sql does (with its WHERE clause, which the CHECK
+        // case needs) leaves public first on the path.
         const { conninfo, password } = splitPgPassword(connection);
-        const seen = execFileSync("psql", [conninfo, "-X", "-tA", "-1", "-c", "set local search_path = ''", "-c", "select count(id::text) from storage.buckets", "-c", "select lower('ABC')"], { encoding: "utf8", env: { ...process.env, PGPASSWORD: password } });
+        const seen = execFileSync("psql", [conninfo, "-X", "-tA", "-1", "-c", "set local search_path = ''", "-c", "select count(id::text) from storage.buckets where public = true", "-c", "select lower('ABC')"], { encoding: "utf8", env: { ...process.env, PGPASSWORD: password } });
         expect(seen.trim().split("\n").at(-1)).toBe("SHADOWED");
         const [verified] = (await owner.unsafe(`select ${SERVER_STARTED_SQL} as "serverStarted", current_database() as "database", current_user as "role"`)) as unknown as { serverStarted: string; database: string; role: string }[];
         const result = runSplinter(readOnlyLocalConnection(connection), verified!);
