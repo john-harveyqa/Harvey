@@ -931,6 +931,13 @@ const privateKeyPieces = (text: string): string[] => [...new Set(privateKeyPiece
 // value. `work`, when given, counts what the read costs (redactSecretsTail's pre-pass): each tail's characters once as
 // they are tested, then SCHEME_TAIL_PASSES times more if the passes read them, and the read stops once the count passes
 // `limit`. A tail the passes already read is not read again, since the same tail gives the same values.
+//
+// GitLab #2250: under `work`, a tail is read from its first such run (CREDENTIAL_VALUE_AHEAD's match), so tails that differ
+// only before it (a request id after `authorization`, a per-request token) are the same text and read once. The values
+// are the same: no pass yields a range before that run, a word read there without a value moves no pass's state (it
+// only skips its own characters, and only a `secret` suffix can cover a later word, which then ends where that word does,
+// so it holds the same value), and what a pass reads before a word is the character in front of it and the run of
+// [A-Za-z0-9_] it is in with the two characters before that run (credentialValueRanges' `$` and `${`), all kept.
 interface SchemeTailWork {
   spent: number;
   readonly limit: number;
@@ -941,17 +948,21 @@ function* schemeCredentialStream(text: string, work?: SchemeTailWork): Generator
     if (match[2] !== undefined && match[2].length >= MIN_BARE_SECRET) yield match[2];
     const from = match.index + match[0].length - (match[1]?.length ?? 0);
     const window = text.slice(from, from + SCHEME_TAIL);
-    const tail = window.split("\n", 1)[0]!;
+    let tail = window.split("\n", 1)[0]!;
     if (work !== undefined) {
       work.spent += tail.length;
       if (work.spent > work.limit) return;
+      const first = CREDENTIAL_VALUE_AHEAD.exec(tail);
+      if (first === null) continue;
+      let start = first.index;
+      while (start > 0 && /[A-Za-z0-9_]/.test(tail[start - 1]!)) start--;
+      tail = tail.slice(Math.max(0, start - 2));
       if (work.read.has(tail)) continue;
-    }
-    if (!CREDENTIAL_VALUE_AHEAD.test(tail)) continue;
-    if (work !== undefined) {
+      work.read.add(tail);
       work.spent += SCHEME_TAIL_PASSES * tail.length;
       if (work.spent > work.limit) return;
-      work.read.add(tail);
+    } else if (!CREDENTIAL_VALUE_AHEAD.test(tail)) {
+      continue;
     }
     for (const [start, end] of [...credentialRanges(tail), ...insideRanges(tail)]) if (end - start >= MIN_BARE_SECRET) yield tail.slice(start, end);
   }

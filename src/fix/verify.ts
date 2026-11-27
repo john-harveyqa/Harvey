@@ -76,8 +76,8 @@ export interface VerificationEvidence {
 // inherits this process's environment, so it can print an engagement cookie or a database password that matches no
 // pattern: those values are hidden too, as a probe child's output is (src/audit-runners.ts, GitLab #1848).
 // GitLab #2188: only the last 50 lines are kept, and redactSecretsTail reads a bounded window of a long capture.
-function scrubbedTail(text: string): string {
-  return redactSecretsTail(text, 50, environmentCredentialValues(process.env));
+function scrubbedTail(text: string, lines: number): string {
+  return redactSecretsTail(text, lines, environmentCredentialValues(process.env));
 }
 
 // Discover the client's verify commands (§2.1 step 1). package.json scripts in
@@ -180,13 +180,15 @@ export function runCommand(command: string, cwd: string, timeoutMs = DEFAULT_COM
       settled = true;
       liveClientCommands--;
       clearTimeout(timer);
-      const combined = timedOut
-        ? `${captured}\n[harvey] stopped waiting after ${timeoutMs}ms — command exceeded the client-check timeout`
-        : captured;
       // Review 317-R1-4: scrubbed before the 50-line cut, so a private-key block whose BEGIN line falls above the cut is
       // still read as one; cut first, its body lines printed. GitLab #2188: scrubbing all of a 32 MiB capture took
-      // seconds, so the window read starts where no credential can be split.
-      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail: scrubbedTail(combined) });
+      // seconds, so the window read starts where no credential can be split. GitLab #2250: Harvey's own timeout line holds
+      // no client text and is added after the scrub, as the 50th line, so a tail withheld for the redaction budget or
+      // hidden whole still says the command timed out, and a credential label ending the capture no longer takes it as its value.
+      const outputTail = timedOut
+        ? `${scrubbedTail(captured, 49)}\n[harvey] stopped waiting after ${timeoutMs}ms — command exceeded the client-check timeout`
+        : scrubbedTail(captured, 50);
+      resolve({ command, cwd, exitCode, durationMs: Date.now() - start, outputTail });
     };
     child.on("error", (err) => {
       capture(err.message);

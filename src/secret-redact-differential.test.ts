@@ -317,7 +317,7 @@ describe("redactSecrets hides everything main hid (GitLab #1848, #1853)", () => 
 // line and across a line break, a credential word glued to a vendor key) with their planted values repeated on later lines
 // in several surroundings, written in chunks of every size from 1 to 1,000 and at two line caps, no 8 characters of a
 // planted value print that the whole-text scrub hid. A streaming redactor prints a line before it reads the next, so a
-// value is planted before its repeats; a value shown before the text that hides it is out of reach (GitLab #2274).
+// value is planted before its repeats; a value printed before the text that hides it stays printed (GitLab #2274).
 describe("the bounded line redactor shows nothing main's whole-text scrub hid (GitLab #2252)", () => {
   const PINNED = join(HERE, "__fixtures__", "secret-redact-main-1a3353729", "secret-redact.ts.pinned");
   let wholeMain: typeof redactSecrets;
@@ -495,6 +495,15 @@ describe("redactSecretsTail hides everything main 6b3e24eb1's whole-capture tail
         return { text: pick([`password=${v}`, `token: ${v}`, `deploy secret_key = '${v}'`, `x,api_key\t=\n ${v} tail`, `token:\n\n   ${v}`, `Authorization: Basic\n ${v}`]), planted: [v] };
       },
       () => ({ text: `{"blob":"${"x1".repeat(5_000 + Math.floor(rand() * 40_000))}"}`, planted: [] }),
+      // GitLab #2250: scheme tails that differ before their first credential value (a request id), read from that value.
+      () => {
+        const v = value();
+        return { text: `{"authorization":"Bearer Zq9fixed-token","x-request-id":"r-${Math.floor(rand() * 1e6)}","x-api-key":"${v}"}`, planted: [v] };
+      },
+      () => {
+        const v = value();
+        return { text: `authorization: Bearer ${Math.floor(rand() * 1e6)}-x \${token} $pwd=${v} /etc/passwd=${v}Q secret_${v}: ${v}Z`, planted: [v] };
+      },
     ];
     const filler = (length: number): string => {
       const shape = pick(["ordinary words of a passing test log line ", " ", "y", "a1b2c3d4"]);
