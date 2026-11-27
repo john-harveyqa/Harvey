@@ -193,7 +193,7 @@ export async function runDetectDeeper(
 // default_transaction_read_only=on (readOnlyLocalConnection) and fetch_types off. The transaction is the guarantee:
 // it is read back as read-only before any statement runs, and once it has run a query PostgreSQL refuses to make it
 // read-write (SQLSTATE 25001), so code the target runs inside a statement (an RLS policy, a SECURITY DEFINER
-// function) cannot turn a later statement into a write. The session default is not required to read back `on`:
+// function) does not turn a later statement into a write. The session default is not required to read back `on`:
 // whether the Supavisor pooler forwards the `options` startup parameter is not measured (GitLab #1985), and BEGIN
 // READ ONLY holds on whichever server connection a pooler gives the transaction.
 const READ_ONLY_TRANSACTION_SQL = `select pg_catalog.current_setting('transaction_read_only') as "readOnly"`;

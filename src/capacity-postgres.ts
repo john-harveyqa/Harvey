@@ -611,7 +611,8 @@ export async function openCapacitySqlSession(connectionString: string, database:
       return [...(await reserved.unsafe(text, [], extended))] as Record<string, unknown>[];
     };
 
-    // GitLab #2263: named in pg_catalog, so a public.current_database the target defines cannot answer the identity check.
+    // GitLab #2263: named in pg_catalog, so PostgreSQL's own function answers the identity check, never a
+    // public.current_database the target defines ahead of it on the search_path.
     const reported = (await query("select pg_catalog.current_database() as name"))[0]?.name;
     if (reported !== database.name) {
       reserved.release();
