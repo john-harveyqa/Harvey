@@ -904,7 +904,7 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     const why = unprovenStatements(file, ts.isBlock(fn.body) ? fn.body.statements : [fn.body], inner, depth + 1, seen);
     seen.delete(fn);
     // GitLab #2255: an async arrow's expression body is its return, adopted like an await.
-    if (why === undefined && !ts.isBlock(fn.body) && isAsync(fn) && !adoptable(file, fn.body, inner, depth + 1)) return `the return of ${valueLabel(fn.body)} from an async function`;
+    if (why === undefined && !ts.isBlock(fn.body) && isAsync(fn) && !adoptable(file, fn.body, inner, depth + 1)) return `the return of ${valueLabel(fn.body)}, which the caller awaits,`;
     return why;
   };
   // MR !316, 316-R1-1 and 316-S1-2: a value handed to a call may be a function the call runs, so it is
@@ -1039,7 +1039,7 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
       while (fn !== undefined && !ts.isFunctionLike(fn)) fn = fn.parent;
       // The handler's own return is awaited by the framework that called it, async or not.
       const adopted = depth === 0 || (fn !== undefined && isAsync(fn as ts.FunctionLikeDeclaration));
-      return !adopted || adopts(n.expression) ? undefined : `the return of ${valueLabel(n.expression)} from an async function`;
+      return !adopted || adopts(n.expression) ? undefined : `the return of ${valueLabel(n.expression)}, which the caller awaits,`;
     }
     if (ts.isForOfStatement(n)) return iterates(n.expression);
     if (ts.isSpreadElement(n) && !inAssignmentTarget(n)) return iterates(n.expression);

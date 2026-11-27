@@ -2505,5 +2505,6 @@ describe("leftover-auth: code that runs without a call before the guard (GitLab 
     expect(row(IMPORTS + H("for (const x of SERVICES.list) {}"))?.evidence).toContain("but the iteration of `SERVICES.list` runs before it");
     expect(row(IMPORTS + H("const s = `${SERVICES.a}`;"))?.evidence).toContain("but the conversion of `SERVICES.a` to a primitive runs before it");
     expect(row(IMPORTS + H("await SERVICES.load();"))?.evidence).toContain("but `SERVICES.load(…)` runs before it");
+    expect(row(IMPORTS + H("if (req.query.x) return SERVICES.a;"))?.evidence).toContain("but the return of `SERVICES.a`, which the caller awaits, runs before it");
   });
 });
