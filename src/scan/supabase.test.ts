@@ -36,7 +36,7 @@ const { mockExtensions, mockDrift, mockRealtimeLocal, mockSession } = vi.hoisted
   // GitLab #2209: `failQuery` makes the first statement containing it fail; inside a transaction that leaves it
   // aborted, as PostgreSQL does, so every later statement fails with 25P02 until a savepoint rolls back.
   // `abortedRefusals` counts those.
-  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[], failQuery: undefined as string | undefined, inTransaction: false, transactionMode: "", aborted: false, abortedRefusals: 0, cronExists: false, serverStartedInTransaction: undefined as string | undefined },
+  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[], failQuery: undefined as string | undefined, inTransaction: false, transactionMode: "", aborted: false, abortedRefusals: 0, cronExists: false, serverStartedInTransaction: undefined as string | undefined, rlsFiltered: [] as { schema: string; name: string }[] },
   // GitLab #1609: the local-mode realtime.messages answers, per test; undefined keeps the RLS-on default.
   mockRealtimeLocal: { value: undefined as undefined | { rlsEnabled: boolean; grants: unknown } },
   mockExtensions: { value: [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }] as unknown[] },
@@ -98,6 +98,8 @@ vi.mock("postgres", async (importOriginal) => {
         // GitLab #1997: the server, database and role the Splinter child is told to confirm.
         return [{ defaultReadOnly: setting, readOnly: setting, role: user, serverStarted: (mockSession.inTransaction ? mockSession.serverStartedInTransaction : undefined) ?? MOCK_SERVER_STARTED, database }];
       }
+      // GitLab #2260: the tables the scan reads that row-level security filters for the signed-in role.
+      if (query.includes("c.relrowsecurity and")) return mockSession.rlsFiltered;
       // GitLab #2263: detect-deeper reads its transaction back; the capacity collector reads the database name.
       if (query.includes("current_setting('transaction_read_only') as \"readOnly\"")) return [{ readOnly: mockSession.inTransaction && mockSession.transactionMode.includes("read only") ? "on" : "off" }];
       if (query.includes("current_database() as name")) return [{ name: "postgres" }];
@@ -193,6 +195,7 @@ afterEach(() => {
   mockSession.abortedRefusals = 0;
   mockSession.cronExists = false;
   mockSession.serverStartedInTransaction = undefined;
+  mockSession.rlsFiltered = [];
   mockExtensions.value = [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }];
   mockDrift.value = undefined;
   mockRealtimeLocal.value = undefined;
@@ -1422,6 +1425,45 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
     const capacity = [...opening, ...planned.map((q) => (q.startsWith("EXPLAIN") ? q.slice(0, q.indexOf(")") + 1) : q))];
 
     expect([...extensions, ...detectDeeper, ...capacity].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);
+  });
+});
+
+// GitLab #2260 — a scanning role without BYPASSRLS reads storage.buckets and cron.job through the target's row-level
+// security policies, and PostgreSQL filters the rows with no error. The scan says so in the deliverable.
+describe("local mode discloses its reads filtered by row-level security (GitLab #2260)", () => {
+  it("names each filtered table, the role and the checks it feeds, and the row reaches the rendered report", async () => {
+    mockSession.rlsFiltered = [{ schema: "cron", name: "job" }, { schema: "storage", name: "buckets" }];
+    const findings = await runSupabaseScan({ local: true, connectionString: "postgresql://auditor:pw@127.0.0.1:54322/postgres", splinterImpl: () => ({ lints: [] }) });
+    const row = findings.find((f) => f.id === "SB-RLS-READ-00")!;
+    expect(row).toMatchObject({ severity: "Info", confidence: "N/A", location: "cron.job, storage.buckets" });
+    const doc = { meta: RENDER_META, findings } as FindingsDocument;
+    const html = buildHtml(doc);
+    expect(renderFidelityBreaches(doc, html)).toEqual([]);
+    expect(html).toContain(esc("2 table(s) the local Supabase scan read through row-level security"));
+    expect(html).toContain(esc("The scan signed in as the role auditor, which is not a superuser, does not have the BYPASSRLS attribute and does not own cron.job and storage.buckets"));
+    expect(html).toContain(esc("so the scheduled-job (pg_cron) checks and the public-storage-bucket checks covered those rows only."));
+    expect(html).toContain(esc("Falsifier: a re-run signed in as a role with BYPASSRLS (the scan's default role, supabase_read_only_user, has it) reports no such row."));
+    // Read inside the scan's one read-only transaction, before the reads it qualifies.
+    const reads = mockSession.queries;
+    expect(reads.findIndex((q) => q.includes("c.relrowsecurity and"))).toBeGreaterThan(reads.findIndex((q) => q.startsWith("begin read only")));
+    expect(reads.findIndex((q) => q.includes("c.relrowsecurity and"))).toBeLessThan(reads.findIndex((q) => q === "select id, name, public from storage.buckets;"));
+  });
+
+  it("stays silent when no read is filtered", async () => {
+    const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }) });
+    expect(findings.some((f) => f.id === "SB-RLS-READ-00")).toBe(false);
+  });
+
+  // The check covers the tables it names; this keeps that list the whole set. Every relation a local-scan statement
+  // reads outside pg_catalog is one the check asks about, so a new read of a target table fails here until it is added.
+  it("asks about every non-catalog relation the local scan reads", async () => {
+    mockSession.cronExists = true;
+    await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }) });
+    const rlsQuery = mockSession.queries.find((q) => q.includes("c.relrowsecurity and"))!;
+    const checked = [...rlsQuery.matchAll(/to_regclass\('([a-z_]+\.[a-z_]+)'\)/g)].map((m) => m[1]);
+    const read = [...new Set(mockSession.queries.filter((q) => q !== rlsQuery).flatMap((q) => [...q.matchAll(/\b(?:from|join) ([a-z_]+)\.([a-z_]+)/g)].filter((m) => m[1] !== "pg_catalog").map((m) => `${m[1]}.${m[2]}`)))].sort();
+    expect(read).toEqual(["cron.job", "storage.buckets"]);
+    expect(read.every((r) => checked.includes(r))).toBe(true);
   });
 });
 

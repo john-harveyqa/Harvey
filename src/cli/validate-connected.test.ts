@@ -26,6 +26,7 @@ vi.mock("postgres", async (importOriginal) => {
       unsafe: vi.fn(async (query: string) => {
         if (db.refuse && role === "supabase_read_only_user") throw Object.assign(new Error("password authentication failed"), { code: "28P01" });
         if (query.includes("current_setting('default_transaction_read_only')")) return [{ defaultReadOnly: "on", readOnly: "on", role }];
+        if (query.includes("c.relrowsecurity and")) return []; // GitLab #2260: no read is filtered by row-level security
         if (query.includes("storage.buckets")) {
           const buckets = [{ id: "avatars", name: "avatars", public: true }, { id: "exports", name: "exports", public: true }];
           return db.shrink && role === "supabase_read_only_user" ? buckets.slice(0, 1) : buckets;

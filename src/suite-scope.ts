@@ -76,12 +76,14 @@ export const OTHER_VENUES: OtherVenue[] = [
   { prefix: "epic-builder-web/", venue: "epic-builder-web/vitest.config.ts — a separate app with its own suite" },
   { prefix: "ci/gitlab/", venue: "`node --test` in the ci:migration-contract job — written for node:test, so collecting them here fails with 'No test suite found'" },
   { prefix: "src/__tests__/site-browser-journeys.browser.test.ts", venue: "tools/site-forms.vitest.config.ts — needs a Chromium install, run by test:site-forms after it" },
+  { prefix: "src/cli/detect-deeper-search-path.pg.test.ts", venue: "tools/pg-controls.vitest.config.ts — detect-deeper's statements under a shadowing search_path on an in-process PostgreSQL (PGlite), run by test:pg-controls in light:delivery; its read-only session block runs only when HARVEY_DETECT_DEEPER_PG_URL names a throwaway server (GitLab #2263)" },
   { prefix: "src/journey-run.browser.test.ts", venue: "tools/journey-browser.vitest.config.ts — launches a real Chromium (Vitest Browser, Playwright), run by test:journey-browser after the site-forms Chromium install (GitLab #1434)" },
   { prefix: "src/journey-run.runners.test.ts", venue: "tools/journey-runners.vitest.config.ts — runs real Cypress (Electron) and WebdriverIO (Chrome for Testing), installing each fixture's own dependencies, run by test:journey-runners and not wired into CI (GitLab #1727)" },
   { prefix: "src/pentest/two-tenant-seed-soft-delete.pg.test.ts", venue: "tools/pg-controls.vitest.config.ts — the live two-tenant seed path and the soft-delete probe on an in-process PostgreSQL (PGlite), run by test:pg-controls in light:delivery (GitLab #1837)" },
   { prefix: "src/pentest/vuln-seam-app-schema.pg.test.ts", venue: "tools/pg-controls.vitest.config.ts — the live M2 fixture's migration on an in-process PostgreSQL (PGlite), run by test:pg-controls in light:delivery (GitLab #1580)" },
   { prefix: "src/scan/supabase-column-drift.pg.test.ts", venue: "tools/pg-controls.vitest.config.ts — an in-process PostgreSQL (PGlite) whose WASM memory the light worker cap does not bound, run by test:pg-controls in light:delivery (GitLab #1346)" },
   { prefix: "src/scan/supabase-local-read-only.pg.test.ts", venue: "tools/pg-controls.vitest.config.ts — needs a `supabase start` database named by HARVEY_LOCAL_SCAN_PG_URL and psql; collected by test:pg-controls in light:delivery, where that variable is unset, so its cases run only on a machine with the local stack up (GitLab #1798)" },
+  { prefix: "src/scan/supabase-rls-read.pg.test.ts", venue: "tools/pg-controls.vitest.config.ts — needs a throwaway PostgreSQL server and a superuser on it, named by HARVEY_LOCAL_RLS_PG_URL; collected by test:pg-controls in light:delivery, where that variable is unset, so its cases run only on a machine with such a server (GitLab #2260)" },
 ];
 
 type Classification = { kind: "suite" } | { kind: "other"; venue: string } | { kind: "unaccounted" };
