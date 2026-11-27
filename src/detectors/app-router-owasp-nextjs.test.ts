@@ -178,6 +178,56 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       };
       for (const [name, body] of Object.entries(safe)) expect.soft(titled(action(body), PURGE), name).toEqual([]);
     });
+
+    // GitLab #2212: a check that is an operand of an `&&` chain whose later operand, or whose `if`'s
+    // then-branch, holds the purge has passed whenever the purge runs. Each shape runs with a session
+    // read and with a check that denies on its own, which runsBefore orders by statement as well.
+    const both = (body: string) => [fn3(body), fn3(body).replaceAll("(await getServerSession())", "(await requireUser())")];
+    it("stays silent when the check is any operand of an && chain that guards the purge (GitLab #2212)", () => {
+      const safe: Record<string, string> = {
+        "tag && check && purge": "tag && S && revalidateTag(tag);",
+        "if (tag && check)": "if (tag && S) { revalidateTag(tag); }",
+        "a longer chain in an if": "if (force && tag && S) { revalidateTag(tag); }",
+        "a nested chain": "(tag && (force && S)) && revalidateTag(tag);",
+        "the true arm of a chain": "tag && S ? revalidateTag(tag) : load();",
+        "a while condition joined by &&": "while (tag && S) { revalidateTag(tag); break; }",
+        "a purge in a later statement of the chained if": "if (tag && S) { load();\n revalidateTag(tag); }",
+      };
+      for (const [name, body] of Object.entries(safe)) for (const [k, text] of both(body).entries()) expect.soft(titled(action(text), PURGE), `${name} #${k}`).toEqual([]);
+    });
+
+    // GitLab #2212: runsBefore now decides at the lowest common ancestor of check and purge, so a
+    // branch or case that holds BOTH no longer refuses the check that runs first inside it.
+    it("stays silent when the check and the purge share an unbraced branch or a switch case (GitLab #2212)", () => {
+      const safe: Record<string, string> = {
+        "an unbraced if branch": fn3("if (force) S && revalidateTag(tag);"),
+        "one switch case": "export async function r(tag: string, n: number) {\n  switch (n) {\n    case 1:\n      await requireUser();\n      revalidateTag(tag);\n  }\n}",
+        "a true arm holding both": fn3("force ? (S && revalidateTag(tag)) : null;"),
+      };
+      for (const [name, body] of Object.entries(safe)) expect.soft(titled(action(body), PURGE), name).toEqual([]);
+    });
+
+    it("still reports || and negated checks, and an && chain that does not guard the purge (GitLab #2212)", () => {
+      const shapes: Record<string, string> = {
+        "if (tag || check)": "if (tag || S) { revalidateTag(tag); }",
+        "(tag || check) && purge": "(tag || S) && revalidateTag(tag);",
+        "!check && purge": "!S && revalidateTag(tag);",
+        "tag && !check && purge": "tag && !S && revalidateTag(tag);",
+        "the chain as its own statement": "tag && S;\n  revalidateTag(tag);",
+        "the chain as an if condition with an empty branch": "if (tag && S) {}\n  revalidateTag(tag);",
+        "the else of a chained if": "if (tag && S) { load(); } else { revalidateTag(tag); }",
+        "the false arm of a chain": "tag && S ? load() : revalidateTag(tag);",
+        "a sibling declarator": "const ok = tag && S, done = revalidateTag(tag);",
+        "a comma after the chain": "(tag && S, revalidateTag(tag));",
+      };
+      for (const [name, body] of Object.entries(shapes)) {
+        for (const [k, text] of both(body).entries()) {
+          const hits = titled(action(text), PURGE);
+          expect.soft(hits.length, `${name} #${k}`).toBe(1);
+          expect.soft(hits[0]?.title ?? "", `${name} #${k}`).toContain(LATE);
+        }
+      }
+    });
   });
 });
 

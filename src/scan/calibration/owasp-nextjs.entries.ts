@@ -411,6 +411,15 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     note: "Sheet, 'Scope Caches to Their Audiences' (GitLab #1964): the benign twin of P-OWASP-NEXTJS-REVALIDATE-ACTION-CHECK-AFTER. `try { const user = await requireUser(); …; revalidateTag(tag); } finally { … }`: the check runs before the purge in the same block, so a caller it rejects never reaches it; the tag must also sit under the caller's own prefix. (A first version used `try { … } catch { return; }`, which drew the M5 'Catch converts a failure into ambiguous success' row on this file; the try-carry shape is pinned in src/detectors/app-router-owasp-nextjs.test.ts instead.) Must stay silent.",
   },
   {
+    id: "N-OWASP-NEXTJS-REVALIDATE-ACTION-AND-CHAIN",
+    operatorAuthored: true,
+    kind: "negative",
+    cls: "Server Action whose caller check is the second operand of the && that guards the purge",
+    module: "M9",
+    location: "src/owasp-nextjs/actions/revalidate-action-and-chain.ts",
+    note: "Sheet, 'Scope Caches to Their Audiences' (GitLab #2212): `if (tag.startsWith(\"orders-\") && (await canRefresh(tag, \"orders-\"))) revalidateTag(tag);`, and the same for a path with `revalidatePath`, where canRefresh() calls requireUser() and ties the target to the caller's prefix (two callers, so the M5 single-use-helper check stays silent on this negative). The purge runs only after the check passed. detectCachePurgeWithoutAuth read a check on the right of `&&` as conditional and reported the purge as running before it (reported at origin/main f1ded855); runsBefore now counts it where the && chain is the purge's own condition. Must stay silent.",
+  },
+  {
     id: "P-OWASP-NEXTJS-CACHE-KEY-RAW-TOKEN",
     operatorAuthored: true,
     kind: "positive",

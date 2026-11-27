@@ -907,31 +907,39 @@ function mentionsAny(expr: ts.Node, names: ReadonlySet<string>): string | undefi
   return hit;
 }
 
-// GitLab #1964: whether the call `a` runs before `e` on every path that reaches `e`, read from the
-// syntax of `fn`. `a` must sit, with nothing conditional between them, in a statement S that is a
-// direct child of a block enclosing `e`, and S must come before the statement of that block holding
-// `e` (or be that statement, with `a` ending before `e` starts). Conditional means an if/else branch
-// (an if's condition always runs), a `?:` branch, the right side of `&&`/`||`/`??`, a loop body, a
-// catch or finally clause, a switch case, or a nested function. A `try` block counts as straight
-// line for what follows the `try` when the try has no catch (a throw propagates) or its catch ends in
-// a top-level `return` or `throw`.
-function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node): boolean {
+const encloses = (outer: ts.Node, inner: ts.Node) => inner.pos >= outer.pos && inner.end <= outer.end;
+const isStatementList = (n: ts.Node): n is ts.Block | ts.SourceFile | ts.CaseClause | ts.DefaultClause => ts.isBlock(n) || ts.isSourceFile(n) || ts.isCaseClause(n) || ts.isDefaultClause(n);
+// The operators whose right side runs only on some values of the left (GitLab #1964, #2212).
+const SHORT_CIRCUIT = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken]);
+
+// GitLab #1964: whether `a` runs before `e` on every path that reaches `e`, read from the syntax of
+// `fn`. Walking up from `a` to the lowest common ancestor of the two, nothing on the way may be
+// conditional: an if/else branch (an if's condition always runs), a `?:` branch, the right side of
+// `||`/`??`, a loop body, a catch or finally clause, a switch case, or a nested function. A `try`
+// block counts as straight line for what follows the `try` when the try has no catch (a throw
+// propagates) or its catch ends in a top-level `return` or `throw`. At a statement list ancestor
+// `a`'s statement must come first; at any other ancestor purgeOnCheckedPath decides.
+// GitLab #2212: the right side of `&&` runs only when its left side was truthy, so a check there
+// counts only where the `&&` chain is itself the condition `e` sits under (`conditionOnly`), which
+// purgeOnCheckedPath's isCheck reads at the ancestor.
+function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false): boolean {
   let child: ts.Node = a;
   for (let p = a.parent; p && p !== fn.parent; child = p, p = p.parent) {
-    if (ts.isFunctionLike(p) && p !== fn) return false;
+    if (encloses(p, e)) {
+      if (isStatementList(p)) return !conditionOnly && p.statements.indexOf(child as ts.Statement) < p.statements.indexOf(enclosingChildOf(e, p)!);
+      return a.getEnd() <= e.getStart() && purgeOnCheckedPath(a, e, conditionOnly);
+    }
+    if (ts.isFunctionLike(p)) return false;
     if (ts.isIfStatement(p) && child !== p.expression) return false;
     if (ts.isConditionalExpression(p) && child !== p.condition) return false;
-    if (ts.isBinaryExpression(p) && child === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(p.operatorToken.kind)) return false;
+    if (ts.isBinaryExpression(p) && child === p.right && SHORT_CIRCUIT.has(p.operatorToken.kind)) {
+      if (p.operatorToken.kind !== ts.SyntaxKind.AmpersandAmpersandToken) return false;
+      conditionOnly = true;
+    }
     if ((ts.isForStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && child === p.statement) return false;
     if (ts.isCatchClause(p) || ts.isCaseClause(p) || ts.isDefaultClause(p)) return false;
     if (ts.isTryStatement(p) && child !== p.tryBlock) return false;
     if (!(ts.isBlock(p) || ts.isSourceFile(p))) continue;
-    const statement = child as ts.Statement;
-    const holder = enclosingChildOf(e, p);
-    if (holder !== undefined) {
-      const [i, j] = [p.statements.indexOf(statement), p.statements.indexOf(holder)];
-      if (i < j || (i === j && a.getEnd() <= e.getStart() && purgeOnCheckedPath(a, e))) return true;
-    }
     // A try block whose failure does not fall through to what follows: carry on from the `try`.
     const t = p.parent;
     if (!(ts.isTryStatement(t) && t.tryBlock === p && (t.catchClause === undefined || t.catchClause.block.statements.some((s) => ts.isReturnStatement(s) || ts.isThrowStatement(s))))) return false;
@@ -944,12 +952,12 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node): boolean {
 // child holding the purge. Nothing below that ancestor refuses: a branch, loop, try, switch or
 // callback under an accepted child runs, or is created, only after the check passed. At the ancestor:
 // an `if` or `?:` accepts only its then-branch or true arm, and `&&` only its right side, whose
-// condition is the check (or has it as a top-level `&&` conjunct); a `while`/`for` accepts its body
-// when its condition is the check; `||`, `??`, a `try`, a `switch`, a catch clause and a function
-// (`.then(() => purge)`, a disclosed conservative report) refuse; anything else (a comma, an
-// assignment, call arguments, a literal, a declaration list) runs after the check and accepts.
-function purgeOnCheckedPath(a: ts.Node, e: ts.Node): boolean {
-  const contains = (outer: ts.Node, inner: ts.Node) => inner.pos >= outer.pos && inner.end <= outer.end;
+// condition is the check (or has it as an `&&` operand at any depth, GitLab #2212); a `while`/`for`
+// accepts its body when its condition is the check; `||`, `??`, a `try`, a `switch`, a catch clause
+// and a function (`.then(() => purge)`, a disclosed conservative report) refuse; anything else (a
+// comma, an assignment, call arguments, a literal, a declaration list) runs after the check and
+// accepts, unless `conditionOnly` says the check itself may not have run.
+function purgeOnCheckedPath(a: ts.Node, e: ts.Node, conditionOnly = false): boolean {
   const isCheck = (cond: ts.Expression): boolean => {
     let c: ts.Expression = cond;
     while (ts.isParenthesizedExpression(c) || ts.isAwaitExpression(c)) c = c.expression;
@@ -958,7 +966,7 @@ function purgeOnCheckedPath(a: ts.Node, e: ts.Node): boolean {
   };
   let child: ts.Node = e;
   let p: ts.Node | undefined = e.parent;
-  while (p && !contains(p, a)) {
+  while (p && !encloses(p, a)) {
     child = p;
     p = p.parent;
   }
@@ -968,13 +976,13 @@ function purgeOnCheckedPath(a: ts.Node, e: ts.Node): boolean {
   if (ts.isBinaryExpression(p)) {
     const op = p.operatorToken.kind;
     if (op === ts.SyntaxKind.AmpersandAmpersandToken) return child === p.right && isCheck(p.left);
-    return op !== ts.SyntaxKind.BarBarToken && op !== ts.SyntaxKind.QuestionQuestionToken;
+    return !conditionOnly && !SHORT_CIRCUIT.has(op);
   }
   if (ts.isWhileStatement(p)) return child === p.statement && isCheck(p.expression);
   if (ts.isForStatement(p)) return child === p.statement && p.condition !== undefined && isCheck(p.condition);
   if (ts.isDoStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p)) return false;
   if (ts.isTryStatement(p) || ts.isSwitchStatement(p) || ts.isCaseBlock(p) || ts.isCaseClause(p) || ts.isDefaultClause(p) || ts.isCatchClause(p)) return false;
-  return true;
+  return !conditionOnly;
 }
 
 // The calls in `fn` whose callee AUTH_PATTERN names (`requireUser()`, `supabase.auth.getUser()`,
@@ -990,7 +998,7 @@ function authCallSites(sf: ts.SourceFile, fn: ts.Node): ts.CallExpression[] {
 }
 
 // The statement of `block` that holds `n`, or undefined when `block` does not enclose `n`.
-function enclosingChildOf(n: ts.Node, block: ts.Block | ts.SourceFile): ts.Statement | undefined {
+function enclosingChildOf(n: ts.Node, block: ts.Node): ts.Statement | undefined {
   for (let c: ts.Node = n; c.parent; c = c.parent) if (c.parent === block) return c as ts.Statement;
   return undefined;
 }
