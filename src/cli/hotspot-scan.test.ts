@@ -345,6 +345,34 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     expect(artifactText).not.toContain(outside);
   });
 
+  // GitLab #2259: the reduced tier (no Vitals installed: an empty HOME here) already refused to read a tracked link out
+  // of the target, but dropped it without a word. It is named in M3-ALIAS-00 like the Vitals tier names it.
+  it("names a tracked link out of the target in M3-ALIAS-00 in the reduced tier", () => {
+    const branchy = (name: string) => `export function ${name}(a: number, b: number) {\n  if (a > 1) {\n    for (let i = 0; i < b; i++) {\n      if (i % 2) { a += i; } else { a -= 1; }\n    }\n    return a * 2;\n  }\n  return a;\n}\n`;
+    const outside = mkdtempSync(join(tmpdir(), "harvey-hotspot-reduced-outside-"));
+    const target = mkdtempSync(join(tmpdir(), "harvey-hotspot-reduced-link-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-hotspot-reduced-cache-"));
+    const home = mkdtempSync(join(tmpdir(), "harvey-hotspot-reduced-home-"));
+    dirs.push(outside, target, cache, home);
+    writeFileSync(join(outside, "marker.ts"), branchy("outsideMarkerQ7"));
+    mkdirSync(join(target, "src"));
+    for (const name of ["app", "one"]) writeFileSync(join(target, "src", `${name}.ts`), branchy(name));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: target, stdio: "ignore" });
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "one");
+    for (const name of ["app", "one"]) writeFileSync(join(target, "src", `${name}.ts`), `${branchy(name)}// edited\n`);
+    git("add", ".");
+    git("commit", "-qm", "two");
+    rmSync(join(target, "src", "app.ts"));
+    symlinkSync(join(outside, "marker.ts"), join(target, "src", "app.ts"));
+    const stdout = execFileSync("node_modules/.bin/tsx", [CLI, target, "--history-cache", cache], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
+    // The reduced tier writes no --out artifact (it reports "EMPTY CAPTURE" by design), so the row is read from the console.
+    expect(stdout).toContain("M3 REDUCED TIER");
+    expect(stdout).toContain("Coverage — symbolic link outside the scanned tree not assessed");
+    expect(stdout).toMatch(/src\/one\.ts/);
+  });
+
   it("fails cache writability preflight before invoking the Vitals report", () => {
     const { target, bin, cache } = setup();
     const marker = join(target, "report-ran.marker");

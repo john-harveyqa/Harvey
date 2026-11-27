@@ -38,7 +38,7 @@ import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { isPermissionError, readFileInside, readNamesSafe } from "../fs-walk.js";
+import { isPermissionError, readFileInside, readNamesSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { homedir } from "node:os";
 import type { Finding } from "../findings.js";
 import { writePassArtifact } from "../audit-pass-artifact.js";
@@ -221,7 +221,7 @@ function initializeHistorySchema(scriptPath: string, dbPath: string, cwd: string
 // git there is no basis for a ranking, and a silent empty table would read as a clean bill of health.
 // #1075 point 4: also returns the PRE-slice qualifying count (fallbackQualifyingCount) so the CLI can
 // print "showing top N of M" instead of the post-truncation row count buildFallbackReport returns.
-function buildReducedReport(): { report: VitalsReport; qualifying: number; unreadable: string[] } {
+function buildReducedReport(): { report: VitalsReport; qualifying: number; unreadable: string[]; declinedLinks: UnassessedAlias[] } {
   let log: string;
   try {
     log = execFileSync("git", ["log", "--since=90 days ago", "--name-only", "--pretty=format:"], { cwd: targetDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
@@ -238,6 +238,7 @@ function buildReducedReport(): { report: VitalsReport; qualifying: number; unrea
   }
   const files: FallbackFile[] = [];
   const unreadable: string[] = [];
+  const declinedLinks: UnassessedAlias[] = [];
   for (const [file, changes] of churn) {
     if (changes < 2) continue; // below the churn gate — skip reading (buildFallbackReport re-gates)
     let src: string;
@@ -247,11 +248,13 @@ function buildReducedReport(): { report: VitalsReport; qualifying: number; unrea
     } catch (error) {
       // A file the audit may not read is named in M3-UNREAD-00 rather than dropped as if it were gone.
       if (isPermissionError(error)) unreadable.push(file);
+      // GitLab #2259: a link out of the target is named in M3-ALIAS-00 like the Vitals tier names it, not dropped silently.
+      else if (error instanceof RefusedTargetFileError && /resolves outside/.test(error.message)) declinedLinks.push({ path: file, reason: "symbolic link resolves outside the scanned tree" });
       continue; // renamed/deleted since, or not a regular file inside the target — no current content to score
     }
     files.push({ file_path: file, changes, complexity: complexityProxy(src) });
   }
-  return { report: buildFallbackReport(files, Math.max(topK, 50)), qualifying: fallbackQualifyingCount(files), unreadable };
+  return { report: buildFallbackReport(files, Math.max(topK, 50)), qualifying: fallbackQualifyingCount(files), unreadable, declinedLinks };
 }
 
 type LoadedReport = {
@@ -279,8 +282,8 @@ function loadReport(): LoadedReport {
   }
   const vitals = resolveVitals();
   if (!vitals) {
-    const { report, qualifying, unreadable } = buildReducedReport();
-    return { report, reduced: true, qualifying, unreadable, coupling: { unavailable: "the reduced M3 tier computes no coupling at all" } };
+    const { report, qualifying, unreadable, declinedLinks } = buildReducedReport();
+    return { report, reduced: true, qualifying, unreadable, declinedLinks, coupling: { unavailable: "the reduced M3 tier computes no coupling at all" } };
   }
   let raw: string;
   let prepared: PreparedVitalsRun | undefined;
