@@ -112,7 +112,9 @@ describe("each M1 query detector's examined units follow the rule and its scope 
   const context = new MechanicalScanContext(root);
   const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
   // Discovery, not a list: every registered detector whose implementation applies the rule.
-  const queryDetectors = MECHANICAL_DETECTORS.filter((d) => readFileSync(join(repoRoot, d.implementation.file), "utf8").includes("leftOutOfQueryScan("));
+  // mw-sole-authz applies the rule to its own folder list inside the pass, and states it in
+  // M1-MWSOLE-SCOPE-00 (GitLab #2199); it is not one of the query detectors' file filters.
+  const queryDetectors = MECHANICAL_DETECTORS.filter((d) => d.id !== "mw-sole-authz" && readFileSync(join(repoRoot, d.implementation.file), "utf8").includes("leftOutOfQueryScan("));
 
   it("finds the fifteen detectors that filter by path", () => {
     expect(queryDetectors.map((d) => d.id).sort()).toEqual(["audit-log-tenant", "bola-owner", "cache-tenant-scope", "client-supplied-tenant", "dedup-unique", "drizzle-tenant-scope", "idempotency", "job-tenant-scope", "migration-column-drift", "pg-idor", "prisma-tenant-scope", "stale-quota-read", "storage-tenant-scope", "tenant-guc-scope", "webhook-signature"]);
@@ -134,9 +136,11 @@ describe("each M1 query detector's examined units follow the rule and its scope 
 function pathRuleBypasses(file: string, text: string): string[] {
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const problems: string[] = [];
-  const FOLDER_LIST = /^(NON_SHIPPING_PATH|NON_SHIPPING_FILE|LEGACY_QUERY_FOLDERS(_WITH_FIXTURES)?|LEGACY_QUERY_FILES)$/;
+  // GitLab #2199: and mw-sole-authz's NON_PRODUCT_SEGMENT, whose product filter read a served
+  // /api/examples route as test code.
+  const FOLDER_LIST = /^(NON_SHIPPING_PATH|NON_SHIPPING_FILE|LEGACY_QUERY_FOLDERS(_WITH_FIXTURES)?|LEGACY_QUERY_FILES|NON_PRODUCT_SEGMENT)$/;
   const visit = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "test" && ts.isIdentifier(node.expression.expression) && FOLDER_LIST.test(node.expression.expression.text)) {
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "test" && ts.isIdentifier(node.expression.expression) && FOLDER_LIST.test(node.expression.expression.text) && !OWN_PURPOSE.has(file)) {
       problems.push(`${file}: ${node.expression.expression.text}.test(...) filters by path without leftOutOfQueryScan`);
     }
     if ((ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) && /^NON_SHIPPING_(PATH|FILE)$/.test((node.propertyName ?? node.name).text)) {
@@ -161,6 +165,8 @@ describe("the route-tree rule has one home (GitLab #2013 criterion 2)", () => {
     expect(pathRuleBypasses("src/scan/x.ts", `import { NON_SHIPPING_PATH } from "./shipping-path.js";\nexport const f = (files) => files.filter((f) => !NON_SHIPPING_PATH.test(f.path));`)).toHaveLength(2);
     expect(pathRuleBypasses("src/scan/x.ts", `const NON_SHIPPING_PATH = /(^|\\/)(tests?|examples?|docs?)\\//i;\nexport const f = (files) => files.filter((f) => !NON_SHIPPING_PATH.test(f.path));`)).toHaveLength(2);
     expect(pathRuleBypasses("src/scan/x.ts", `import { leftOutOfQueryScan } from "./shipping-path.js";\nexport const f = (files) => files.filter((f) => !leftOutOfQueryScan(f.path));`)).toEqual([]);
+    // GitLab #2199: mw-sole-authz's product filter as main wrote it.
+    expect(pathRuleBypasses("src/scan/mw-sole-authz.ts", "const NON_PRODUCT_SEGMENT = /(?:^|\\/)(?:test|examples?)\\//;\nconst product = files.filter((f) => !NON_PRODUCT_SEGMENT.test(f.path));")).toHaveLength(1);
   });
 
   it("finds no bypass in src/scan or src/detectors", () => {

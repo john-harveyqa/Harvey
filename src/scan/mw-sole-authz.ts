@@ -91,6 +91,7 @@ import { mechanicalFinding } from "./common.js";
 import { redactedSourceText } from "./evidence-label.js";
 import type { ResolvedTree } from "./dependencies.js";
 import { parseJsonObject } from "../workspaces.js";
+import { leftOutOfQueryScan } from "./shipping-path.js";
 
 const SOURCE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
 // Any `middleware.*` / `proxy.*` name, including the multi-part ones a custom `pageExtensions`
@@ -110,6 +111,16 @@ const NEXT_CONFIG = /^next\.config\.(?:js|mjs|cjs|ts|mts|cts)$/;
 //   typescript, eslint                             build-time type/lint failure flags.
 const SAFE_CONFIG_KEYS = new Set(["reactStrictMode", "productionBrowserSourceMaps", "poweredByHeader", "compress", "generateEtags", "images", "typescript", "eslint"]);
 const NON_PRODUCT_SEGMENT = /(?:^|\/)(?:node_modules|__tests__|__mocks__|test|tests|e2e|examples?|fixtures?)\//;
+const NO_FILE = /(?!)/;
+// GitLab #2199: whether this pass reads a file as product code. A test, example or fixture folder is
+// left out, but one BELOW the root of a framework route tree is a URL segment (`app/api/examples/route.ts`
+// serves /api/examples), so it is read through the shared classifier (leftOutOfQueryScan, the GitLab
+// #2013 rule); a route tree inside such a folder (`examples/next-app/app/...`) stays out, and so does
+// anything under node_modules, wherever it sits.
+const notProduct = (path: string): boolean => /(?:^|\/)node_modules\//.test(path) || leftOutOfQueryScan(path, NON_PRODUCT_SEGMENT, NO_FILE);
+// The same rule, in the deliverable's words (M1-MWSOLE-SCOPE-00).
+const PRODUCT_PATH_TEXT =
+  "Files under a test, example or fixture folder, and under node_modules, are not read as product code, except a test, e2e, example or fixture folder (not __tests__ or __mocks__) below the root of a framework route tree (app/, pages/, routes/, api/, functions/), which is a URL segment and is read (GitLab #2199).";
 // The only modules a confirmed gate may import: anything else runs load-time code this pass does
 // not read (it could patch NextResponse or the verifier: probes C1, C2). `server-only` is the
 // marker package whose only effect is to fail a client bundle.
@@ -2243,7 +2254,7 @@ interface MwSoleAuthzCensus {
 // only from 16, so a middleware away from the app's own level needs a Next provably 16+.
 function placementProblem(path: string, dir: string, projectRoot: string, servedRoot: string, siblings: readonly string[], files: ReadonlyMap<string, SourceInput>, allPaths: readonly string[]): string | undefined {
   const [, kind, ext] = MIDDLEWARE_FILE.exec(path) ?? [];
-  if (NON_PRODUCT_SEGMENT.test(path)) return "it sits under a test, fixture or example directory, which this pass does not read as product code";
+  if (notProduct(path)) return "it sits under a test, fixture or example directory, which this pass does not read as product code";
   if (siblings.length > 1) return `Next sees more than one middleware or proxy file for this app (${siblings.join(", ")}), and which one runs is not resolved`;
   const config = nextConfigProblem(projectRoot, files, allPaths);
   if (config) return config;
@@ -2259,7 +2270,7 @@ function placementProblem(path: string, dir: string, projectRoot: string, served
 export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliases: readonly PathAlias[] = collectPathAliases([...files]), targetPaths?: readonly string[], locked?: LockedVersions): { findings: Finding[]; census: MwSoleAuthzCensus } {
   const census: MwSoleAuthzCensus = { middlewares: 0, gatingMiddlewares: 0, unrecognizedMiddlewares: 0, routes: 0, privilegedRoutes: 0, unjudgedClientCalls: 0, covered: 0, excluded: 0, unresolved: 0, selfAuthenticated: 0, selfAuthenticatedByName: 0, emitted: 0 };
   const findings: Finding[] = [];
-  const product = files.filter((f) => SOURCE_EXT.test(f.path) && !NON_PRODUCT_SEGMENT.test(f.path));
+  const product = files.filter((f) => SOURCE_EXT.test(f.path) && !notProduct(f.path));
   const sources = new Map(product.map((f) => [f.path, parse(f.path, f.text)]));
   const byPath = new Map(files.map((f) => [f.path, f]));
   // Every path in the target when the caller has them (the registry passes the context's whole
@@ -2478,7 +2489,7 @@ function scopeDisclosure(census: MwSoleAuthzCensus, matchedByName: readonly stri
         `The mw-sole-authz pass judges a route only when it runs a privileged read it recognizes, in the route file or in a function the route imports from one scanned module: a Supabase service-role query, or a Prisma, Drizzle, pg, postgres.js, Kysely or Knex query on a client it resolves, started through one of the entry points it recognizes (${ENTRY_POINTS_TEXT}). ${census.privilegedRoutes} ${plural(census.privilegedRoutes, "route does", "routes do")}, and ${census.covered} ${plural(census.covered, "was", "were")} judged${cleared}; ` +
         (census.unresolved ? `${census.unresolved} other privileged-read route${census.unresolved === 1 ? " was" : "s were"} not judged (disclosed in M1-MWSOLE-00); ` : "no other privileged-read route went unjudged; ") +
         (u ? `${u} ${plural(u, "route calls", "routes call")} a client this pass resolves only through a query that starts outside the entry points it recognizes, so ${plural(u, "it was", "they were")} not judged (GitLab #1972: ${unjudgedCalls.join(", ")}; confirm by hand that each re-checks its caller); ` : "") +
-        `the other ${otherData} were not judged for middleware-only authorization, because they run no read this pass recognizes: data read through another ORM or driver (TypeORM, Sequelize, Mongoose, mysql2, better-sqlite3 and others), a client this pass does not resolve to its construction in the route file or in the module the route or its helper imports it from (for example a transaction callback's \`trx\` or \`tx\`, a client a factory returns, an alias of another client, a CommonJS \`require\`, or a barrel re-export), or a call through a namespace import or more than one module is outside this pass (GitLab #1658).${credited}`,
+        `the other ${otherData} were not judged for middleware-only authorization, because they run no read this pass recognizes: data read through another ORM or driver (TypeORM, Sequelize, Mongoose, mysql2, better-sqlite3 and others), a client this pass does not resolve to its construction in the route file or in the module the route or its helper imports it from (for example a transaction callback's \`trx\` or \`tx\`, a client a factory returns, an alias of another client, a CommonJS \`require\`, or a barrel re-export), or a call through a namespace import or more than one module is outside this pass (GitLab #1658).${credited} ${PRODUCT_PATH_TEXT}`,
       impact:
         "A route outside that scope may rely on the middleware alone and would not be reported. Zero AUTH-mw-sole-authz findings is a statement about the privileged reads this pass recognizes, not about every route behind the middleware.",
       fix: `For routes that read data another way, confirm by hand that each re-checks the caller server-side (in the route or in the data-access function it calls) rather than relying on the middleware alone.${k ? " Confirm by hand that each route named as matched by name re-checks its caller." : ""}${u ? " Confirm by hand that each route named as starting a query outside the recognized entry points re-checks its caller." : ""}`,

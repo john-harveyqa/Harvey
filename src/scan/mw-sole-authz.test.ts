@@ -1451,3 +1451,41 @@ describe("every query entry point on a resolved client is judged or named (GitLa
     expect(otherSql.census).toMatchObject({ routes: 1, privilegedRoutes: 0, emitted: 0 });
   });
 });
+
+// GitLab #2199: every file with a test/, examples/ or fixtures/ segment was left out of the product
+// population, so a served route at /api/examples or /test behind a confirmed gate was neither judged nor
+// counted. A tooling-named folder below a route tree's root is a URL segment (the GitLab #2013 rule,
+// leftOutOfQueryScan); a route tree inside an example app, a __tests__ folder and node_modules stay out.
+describe("a route under a test-, example- or fixture-named URL segment is judged (GitLab #2199)", () => {
+  const read = `const { data } = await admin.from("reports").select("*");`;
+  const at = (path: string) => {
+    const up = "../".repeat(path.split("/").length - 1);
+    return /(?:^|\/)page\.tsx$/.test(path)
+      ? `import { admin } from "${up}lib/admin";\nexport default async function Page() {\n  ${read}\n  return <pre>{JSON.stringify(data)}</pre>;\n}`
+      : /(?:^|\/)pages\/api\//.test(path)
+        ? `import { admin } from "${up}lib/admin";\nexport default async function handler(req, res) {\n  ${read}\n  res.json(data);\n}`
+        : `import { admin } from "${up}lib/admin";\nexport async function GET() {\n  ${read}\n  return Response.json(data);\n}`;
+  };
+  const run = (paths: string[]) => analyzeMiddlewareSoleAuthz(files(Object.fromEntries(paths.map((p) => [p, at(p)])), MW_ALL));
+
+  it("reports a privileged route at a served test, examples or fixtures segment as it reports the same file at /api/reports", () => {
+    const served = ["app/api/examples/route.ts", "app/test/page.tsx", "app/tests/page.tsx", "app/api/fixtures/route.ts", "app/api/e2e/route.ts", "pages/api/examples/list.ts"];
+    expect(soleRows(run(["app/api/reports/route.ts"]).findings)).toEqual(["app/api/reports/route.ts:3"]);
+    for (const path of served) {
+      const r = run([path]);
+      expect.soft(soleRows(r.findings), path).toEqual([`${path}:3`]);
+      expect.soft(r.census, path).toMatchObject({ routes: 1, privilegedRoutes: 1, covered: 1, emitted: 1 });
+    }
+  });
+
+  it("leaves out a route tree inside an example app, a __tests__ folder and node_modules, and says so in the scope row", () => {
+    const r = run(["app/api/__tests__/route.ts", "app/admin/node_modules/x/page.tsx", "app/api/reports/route.ts"]);
+    expect(soleRows(r.findings)).toEqual(["app/api/reports/route.ts:3"]);
+    expect(r.census).toMatchObject({ routes: 1, emitted: 1 });
+    expect(scope(r)).toContain("Files under a test, example or fixture folder, and under node_modules, are not read as product code, except a test, e2e, example or fixture folder (not __tests__ or __mocks__) below the root of a framework route tree (app/, pages/, routes/, api/, functions/), which is a URL segment and is read (GitLab #2199).");
+    // An example app with its own gate: the middleware is disclosed as not product code, no route is judged.
+    const example = analyzeMiddlewareSoleAuthz(files({ "examples/next-app/middleware.ts": MW_ALL, "examples/next-app/app/admin/page.tsx": at("examples/next-app/app/admin/page.tsx") }, null));
+    expect(soleRows(example.findings)).toEqual([]);
+    expect(example.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("examples/next-app/middleware.ts (not confirmed to block a caller with no session: it sits under a test, fixture or example directory");
+  });
+});
