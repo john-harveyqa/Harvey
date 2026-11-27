@@ -1575,6 +1575,98 @@ describe("the line redactor carries an open private-key block across lines (GitL
   });
 });
 
+// GitLab #2252: the whole-text scrub hides each key block, body run and scheme credential value wherever it occurs, and the
+// line redactor read each line alone, so a value it hid on one line printed when it came again on a later one (corpus-m8
+// forwards a child's output to the CI log through it). Made-up values.
+describe("the line redactor hides on later lines what an earlier line hid by value (GitLab #2252)", () => {
+  const inChunks = (text: string, size: number, options: { maxLineChars?: number; work?: { built: number; scanned: number } } = {}): string => {
+    let out = "";
+    const redactor = createBoundedLineRedactor({ write: (chunk) => { out += chunk; }, ...options });
+    for (let at = 0; at < text.length; at += size) redactor.write(text.slice(at, at + size));
+    redactor.end();
+    return out;
+  };
+  const SIZES = [1, 2, 3, 5, 7, 13, 1_000];
+
+  it.each([
+    // The issue's input: a body run, then the same run on a later line.
+    ["a key body run", "-----BEGIN RSA PRIVATE KEY-----\nMIIEbodySecret0123abcdefXYZ\n-----END RSA PRIVATE KEY-----\nMIIEbodySecret0123abcdefXYZ4 shown?\n", "MIIEbodySecret0123abcdefXYZ"],
+    ["the credential after an Authorization scheme's `=`", "Authorization: Bearer = Zq9SchemeValue02\nretry Zq9SchemeValue02 now\n", "Zq9SchemeValue02"],
+    // The Authorization rule and the scheme tail read across a line break.
+    ["an Authorization scheme on the line after its header", "authorization:\nBearer = Zq9SchemeValue01\nretry Zq9SchemeValue01\n", "Zq9SchemeValue01"],
+    ["a Basic credential on the line after its scheme", "Authorization: Basic\n Zq9BasicValue001\nnext\n", "Zq9BasicValue001"],
+    // The GitLab #2237 class: a credential word glued to a vendor key sends the text down the path that hides the inside
+    // passes' values by their text.
+    ["an inside value on the carried path", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token='Hu9ter2hu8ter'\nretry with Hu9ter2hu8ter\n", "Hu9ter2hu8ter"],
+  ])("prints what the whole-text scrub prints for %s, at every chunk size", (_label, text, secret) => {
+    const whole = redactSecrets(text);
+    expect(whole).not.toContain(secret);
+    for (const size of SIZES) expect(inChunks(text, size), `chunks of ${size}`).toBe(whole);
+  });
+
+  // Found under GitLab #2252, on main too: a line too long to print was not read, so a credential label it ended in was
+  // not held, and the value on the next line printed.
+  it.each([
+    ["a credential word", `${"y ".repeat(40)}password:\n\nZq9LabelValue01x\nnext\n`, "[diagnostic line exceeded 64 characters; content suppressed]\n\n[REDACTED]\nnext\n"],
+    ["an Authorization header", `${"y ".repeat(40)}authorization:\nBearer = Zq9LabelValue02x\nretry Zq9LabelValue02x\n`, "[diagnostic line exceeded 64 characters; content suppressed]\nBearer [REDACTED] [REDACTED]\nretry [REDACTED]\n"],
+  ])("holds the label %s ends a line too long to print in", (_label, text, expected) => {
+    for (const size of SIZES) expect(inChunks(text, size, { maxLineChars: 64 }), `chunks of ${size}`).toBe(expected);
+  });
+
+  it("reads a line too long to print for the values it carries", () => {
+    const text = `${"y ".repeat(200)}authorization: Bearer = Zq9SchemeValue03\n-----BEGIN EC PRIVATE KEY-----\n${"MHcC".repeat(40)} Zq9LongBodyRun04\n-----END EC PRIVATE KEY-----\nretry Zq9SchemeValue03 and Zq9LongBodyRun04\n`;
+    for (const size of SIZES) {
+      expect(inChunks(text, size, { maxLineChars: 64 })).toBe("[diagnostic line exceeded 64 characters; content suppressed]\n[REDACTED][diagnostic line exceeded 64 characters; content suppressed]\n\nretry [REDACTED] and [REDACTED]\n");
+    }
+  });
+
+  // Criterion 2: past the budget the rest is withheld, and the output says so. A line too long to read whole withholds the
+  // rest only when it can carry something.
+  const BUDGET = "[REDACTED: the rest of this output is withheld because the earlier output holds more credential-bearing text than Harvey's redaction budget covers]\n";
+  const LONG_LINE = "[REDACTED: the rest of this output is withheld because a line too long for Harvey to check held credential-bearing text that later lines could repeat]\n";
+  it("withholds the rest of the output, and says so, past the budget the whole-text scrub hides everything at", () => {
+    const values = Array.from({ length: 12_000 }, (_, i) => `Authorization: Bearer = Zq9${i.toString(36).padStart(4, "0")}DistinctBearerValue`).join("\n");
+    const text = `${values}\nretry Zq90000DistinctBearerValue\nlast line\n`;
+    expect(redactSecrets(text)).toBe("[REDACTED]");
+    const out = inChunks(text, 4_096);
+    expect(out.endsWith(`Authorization: Bearer [REDACTED] [REDACTED]\n${BUDGET}`)).toBe(true);
+    expect(out.split("\n").length).toBeLessThan(12_000);
+    // Below the budget nothing is withheld.
+    const fewer = `${values.split("\n").slice(0, 5_000).join("\n")}\nretry Zq90000DistinctBearerValue\nlast line\n`;
+    expect(inChunks(fewer, 4_096).endsWith("retry [REDACTED]\nlast line\n")).toBe(true);
+  });
+
+  it.each([
+    ["a credential word", `${"x".repeat(300_000)} secret_key='abc,token='Zq9LongValue05'\nretry Zq9LongValue05\n`, LONG_LINE],
+    ["an Authorization scheme", `${"y ".repeat(150_000)}authorization: Bearer = Zq9LongValue06\nretry Zq9LongValue06\n`, LONG_LINE],
+    ["a key body", `-----BEGIN RSA PRIVATE KEY-----\n${"MIIE".repeat(70_000)}\nZq9LongValue07\n-----END RSA PRIVATE KEY-----\nretry Zq9LongValue07\n`, "[REDACTED][diagnostic line exceeded 65536 characters; content suppressed]\n" + LONG_LINE],
+    ["nothing that can carry", `${"x".repeat(300_000)}\nretry Zq9LongValue08\n`, "retry Zq9LongValue08\n"],
+  ])("withholds the rest after a line longer than the budget only when it can carry: %s", (_label, text, ending) => {
+    for (const size of [997, 65_536]) expect(inChunks(text, size).endsWith(ending), `chunks of ${size}`).toBe(true);
+  });
+
+  // Criterion 4, by count: every value inserted into an automaton, every line scan. Values are rebuilt once per level a
+  // group climbs (at most 19 levels under the budget) plus the merges scanning paid for (a quarter of the scanning), and
+  // each line is scanned by at most 19 groups, so the work is linear in the input. Rebuilding one automaton per line, the
+  // quadratic shape, builds about 4,000 times the values' length here.
+  it("does work linear in its input, counted", () => {
+    const measure = (count: number): { input: number; distinct: number; built: number; scanned: number } => {
+      const lines = Array.from({ length: count }, (_, i) => `Authorization: Bearer = Zq9${i.toString(36).padStart(5, "0")}Value\nsome text line ${i}\n`);
+      const text = `${lines.join("")}${"ordinary line after the values\n".repeat(count)}`;
+      const work = { built: 0, scanned: 0 };
+      inChunks(text, 65_536, { work });
+      return { input: text.length, distinct: count * "Zq900000Value".length, ...work };
+    };
+    for (const count of [2_000, 8_000]) {
+      const { input, distinct, built, scanned } = measure(count);
+      expect(built, `${count} values`).toBeLessThanOrEqual(19 * distinct + scanned / 4);
+      expect(scanned, `${count} values`).toBeLessThanOrEqual(19 * input);
+    }
+    const small = measure(2_000), large = measure(8_000);
+    expect((large.built + large.scanned) / (small.built + small.scanned)).toBeLessThan(4 * 1.5);
+  });
+});
+
 // 283-S1-3: HARVEY_APP_COOKIE_* is a Cookie header of several cookies (supabaseSsrSessionCookie builds
 // `sb-<ref>-auth-token.0=<URI-encoded JSON>; sb-<ref>-auth-token.1=...`). A child or an app log can print one cookie
 // alone, raw or decoded; each is held by value. Made-up values.

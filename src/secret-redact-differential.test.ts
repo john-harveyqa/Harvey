@@ -312,6 +312,131 @@ describe("redactSecrets hides everything main hid (GitLab #1848, #1853)", () => 
   });
 });
 
+// GitLab #2252: the line redactor (corpus-m8's CI log forwarder) is held to main 1a3353729's whole-text scrub, pinned byte
+// for byte by blob id. Over generated streams of hiding contexts (key blocks in several shapes, Authorization headers on one
+// line and across a line break, a credential word glued to a vendor key) with their planted values repeated on later lines
+// in several surroundings, written in chunks of every size from 1 to 1,000 and at two line caps, no 8 characters of a
+// planted value print that the whole-text scrub hid. A streaming redactor prints a line before it reads the next, so a
+// value is planted before its repeats; a value shown before the text that hides it is out of reach (GitLab #2274).
+describe("the bounded line redactor shows nothing main's whole-text scrub hid (GitLab #2252)", () => {
+  const PINNED = join(HERE, "__fixtures__", "secret-redact-main-1a3353729", "secret-redact.ts.pinned");
+  let wholeMain: typeof redactSecrets;
+  let linesMain: typeof createBoundedLineRedactor;
+  let pinnedDir: string;
+  beforeAll(async () => {
+    const bytes = readFileSync(PINNED);
+    expect(gitBlobId(bytes), "secret-redact.ts.pinned is not main 1a3353729's src/secret-redact.ts byte for byte").toBe("033bc9f9be7baa4062170e07dc0833ac4e79101e");
+    pinnedDir = mkdtempSync(join(tmpdir(), "harvey-secret-redact-1a3353729-"));
+    writeFileSync(join(pinnedDir, "secret-redact.ts"), bytes);
+    const pinned = (await import(join(pinnedDir, "secret-redact.ts"))) as { redactSecrets: typeof redactSecrets; createBoundedLineRedactor: typeof createBoundedLineRedactor };
+    wholeMain = pinned.redactSecrets;
+    linesMain = pinned.createBoundedLineRedactor;
+  });
+  afterAll(() => {
+    rmSync(pinnedDir, { recursive: true, force: true });
+  });
+
+  it("over generated streams, at every chunk size from 1 to 1,000", () => {
+    let seed = 0x2252;
+    const rand = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(list: readonly T[]): T => list[Math.floor(rand() * list.length)]!;
+    let serial = 0;
+    const value = (): string => `Zq9${(serial++).toString(36).padStart(4, "0")}Pl${Math.floor(rand() * 1e6).toString(36)}x`;
+    type Unit = { text: string; planted: string[] };
+    const LABELS = ["RSA PRIVATE KEY", "PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "PGP PRIVATE KEY BLOCK", "ENCRYPTED PRIVATE KEY"];
+    const units: (() => Unit)[] = [
+      () => {
+        const label = pick(LABELS), body = [value(), value(), `MIIE${value()}`], eol = pick(["\n", "\r\n"]);
+        return { text: `-----BEGIN ${label}-----${eol}${body.join(eol)}${eol}-----END ${label}-----`, planted: body };
+      },
+      () => {
+        const label = pick(LABELS), body = [value(), value()];
+        return { text: `"key":"-----BEGIN ${label}-----\\n${body.join("\\n")}\\n-----END ${label}-----\\n"`, planted: body };
+      },
+      () => {
+        const label = pick(LABELS), body = [value()];
+        return { text: `x -----BEGIN ${label}----- ${body[0]} -----END ${label}----- tail`, planted: body };
+      },
+      // An END naming another label, and an END line with a sixth dash, as the security review of !346 probed.
+      () => {
+        const body = [value(), value()];
+        return { text: `-----BEGIN RSA PRIVATE KEY-----\n${body[0]}\n-----END EC PRIVATE KEY-----\n${body[1]}\n-----END RSA PRIVATE KEY-----`, planted: body };
+      },
+      () => {
+        const body = [value()];
+        return { text: `-----BEGIN RSA PRIVATE KEY-----\n${body[0]}\n-----END RSA PRIVATE KEY------`, planted: body };
+      },
+      () => {
+        const label = pick(LABELS), body = [value()];
+        return { text: `  key: |\n    -----BEGIN ${label}-----\n    ${body[0]}  "${value()}",x;\n    -----END ${label}----- after`, planted: body };
+      },
+      ...[
+        (v: string) => `Authorization: Bearer = ${v}`,
+        (v: string) => `authorization: Bearer token ${v}`,
+        (v: string) => `{"authorization":"Bearer abc","x-request-id":"r-${Math.floor(rand() * 999)}","x-api-key":"${v}"}`,
+        (v: string) => `Authorization: Basic\n ${v}`,
+        (v: string) => `authorization:\n${"\n".repeat(Math.floor(rand() * 3))}Bearer = ${v}`,
+        (v: string) => `Authorization: Bearer = ${v}\r`,
+        (v: string) => `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token='${v}'`,
+        // A label ending a line longer than the line cap below, the value on the next line.
+        (v: string) => `${"y ".repeat(30)}password:\n${v}`,
+        (v: string) => `${"y ".repeat(30)}authorization:\n\nBearer = ${v}`,
+      ].map((shape) => (): Unit => {
+        const v = value();
+        return { text: shape(v), planted: [v] };
+      }),
+    ];
+    const repeats = [(v: string) => `retry with ${v}`, (v: string) => `"${v}"`, (v: string) => `x=${v}&y`, (v: string) => v, (v: string) => `\t${v}\r`, (v: string) => `prefix${v}suffix`, (v: string) => `${"y".repeat(500)} ${v}`];
+    const filler = (): string => pick(["ordinary log line", "", "  at foo (bar.js:1:2)", "PASS src/a.test.ts", "token: short", "password reset ok"]);
+    const linesOf = (make: typeof createBoundedLineRedactor, text: string, size: (i: number) => number, maxLineChars?: number): string => {
+      let out = "";
+      const redactor = make({ write: (chunk) => { out += chunk; }, maxLineChars });
+      for (let at = 0, i = 0; at < text.length; i++) {
+        redactor.write(text.slice(at, at + size(i)));
+        at += size(i);
+      }
+      redactor.end();
+      return out;
+    };
+    const windows = (v: string): string[] => Array.from({ length: v.length - 7 }, (_, i) => v.slice(i, i + 8));
+    let wholeHid = 0;
+    let mainLinesShowed = 0;
+    const sizes = new Set<number>();
+    const leaked: string[] = [];
+    for (let run = 0; run < 2_000; run++) {
+      const placed = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick(units)());
+      const parts = placed.flatMap((unit) => [filler(), unit.text]);
+      const planted = placed.flatMap((unit) => unit.planted);
+      for (const v of planted) if (rand() < 0.8) parts.push(filler(), pick(repeats)(v));
+      parts.push("last line");
+      const text = `${parts.join(pick(["\n", "\n", "\r\n"]))}\n`;
+      const fixed = 1 + (run % 1_000);
+      sizes.add(fixed);
+      const size = run % 3 === 1 ? (i: number) => 1 + ((i * 7 + run) % 41) : () => fixed;
+      const maxLineChars = run % 4 === 3 ? 40 : undefined;
+      const whole = wholeMain(text);
+      const head = linesOf(createBoundedLineRedactor, text, size, maxLineChars);
+      const mainLines = linesOf(linesMain, text, size, maxLineChars);
+      for (const v of planted) {
+        if (windows(v).some((part) => whole.includes(part))) continue;
+        wholeHid++;
+        if (windows(v).some((part) => mainLines.includes(part))) mainLinesShowed++;
+        if (windows(v).some((part) => head.includes(part))) leaked.push(`run ${run}: ${JSON.stringify(text)} -> ${JSON.stringify(head)}`);
+      }
+    }
+    expect(sizes.size).toBe(1_000);
+    expect(wholeHid).toBeGreaterThan(4_000);
+    // The generator reaches the defect: main's own line redactor shows most of these values.
+    expect(mainLinesShowed).toBeGreaterThan(wholeHid / 2);
+    expect(leaked.length, leaked.slice(0, 3).join("\n")).toBe(0);
+  });
+});
+
 // GitLab #2188 fix round 1: the fix pipeline's evidence tail on main 6b3e24eb1 was the whole capture redacted, then cut
 // to 50 lines. redactSecretsTail reads at most the last 1 MiB. Over generated captures longer than that, with the
 // window's nominal start placed inside a planted unit (a key block's BEGIN line, a credential and its label, a minified
