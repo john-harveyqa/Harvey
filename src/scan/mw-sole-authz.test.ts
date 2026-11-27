@@ -1720,6 +1720,9 @@ describe("a secret check credits only request input against a named, non-public 
   const TSE = `import { timingSafeEqual } from "node:crypto";`;
   const VERIFY = `const expected = Buffer.from(process.env.CRON_SECRET ?? "");\n  const given = Buffer.from(req.headers.get("x-signature") ?? "");\n  let valid = false;\n  try {\n    valid = timingSafeEqual(given, expected);\n  } catch {\n    valid = false;\n  }`;
   const twoHandlers = (value: string) => `import { admin } from "../../../lib/admin";\n${CRON}\nexport async function GET(request) {\n  const authHeader = ${value};\n  if (!isCron(authHeader)) ${DENY}\n  ${READ}\n  return Response.json(data);\n}\nexport async function POST(request) {\n  const authHeader = ${value};\n  if (!isCron(authHeader)) ${DENY}\n  return Response.json({});\n}`;
+  const FACTORY = `export function makeGuard() { return (value) => value === process.env.CRON_SECRET; }`;
+  const GUARD_WRAP = (arg: string) => `import { admin } from "./admin";\nexport function withGuard(guard, h) { return async (req) => { if (!guard(${arg})) return new Response("no", { status: 401 }); return h(req); }; }`;
+  const WRAPPED = (wrapper: string, factory: string, file: string) => `import { admin } from "../../../lib/admin";\nimport { ${factory} } from "../../../lib/${file === "log" && factory === "makeLogger" ? "log" : "guard"}";\nimport { ${wrapper} } from "../../../lib/wrap";\nexport const GET = ${wrapper}(${factory}(), async (req) => {\n  ${READ}\n  return Response.json(data);\n});`;
   const round3: typeof pairs = {
     "R2-1 D1 webhook: valid = timingSafeEqual(…) in a try, never read / read in the deny": [
       { [ROUTE]: route(VERIFY, TSE) },
@@ -1776,6 +1779,20 @@ describe("a secret check credits only request input against a named, non-public 
     "B1 a compare helper only on POST / on every request": [
       { "lib/eq.ts": SAME, [ROUTE]: route(`if (req.method === "POST" && !same(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { same } from "../../../lib/eq";`) },
       { "lib/eq.ts": SAME, [ROUTE]: route(`if (!${HEADER} || !same(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { same } from "../../../lib/eq";`) },
+    ],
+    // Round 4 (355-S1-1, security probes sr3 N4, sr3b N4b, N4c): a factory's returned function passed
+    // to the exported wrapper is input-bound only when the wrapper calls it with the request.
+    "R4 N4b a factory's comparer passed to the exported wrapper, never called / called with the request": [
+      { "lib/guard.ts": FACTORY, "lib/wrap.ts": `export function withGuard(guard, h) { return async (req) => h(req); }`, [ROUTE]: WRAPPED("withGuard", "makeGuard", "guard") },
+      { "lib/guard.ts": FACTORY, "lib/wrap.ts": GUARD_WRAP("req.headers.get(\"x-api-key\")"), [ROUTE]: WRAPPED("withGuard", "makeGuard", "guard") },
+    ],
+    "R4 N4 the same comparer called by the wrapper with a stored value / with the request": [
+      { "lib/guard.ts": FACTORY, "lib/wrap.ts": GUARD_WRAP("(await admin.from(\"plans\").select(\"id\").single()).data.id"), [ROUTE]: WRAPPED("withGuard", "makeGuard", "guard") },
+      { "lib/guard.ts": FACTORY, "lib/wrap.ts": GUARD_WRAP("req.headers.get(\"x-api-key\")"), [ROUTE]: WRAPPED("withGuard", "makeGuard", "guard") },
+    ],
+    "R4 N4c a logger factory passed to a wrapper that never calls it / a key check through two wrappers": [
+      { "lib/log.ts": `export function makeLogger() { return (level) => level === process.env.LOG_LEVEL; }`, "lib/wrap.ts": `export function withLog(log, h) { return async (req) => h(req); }`, [ROUTE]: WRAPPED("withLog", "makeLogger", "log") },
+      { "lib/guard.ts": FACTORY, "lib/wrap.ts": `${GUARD_WRAP("req.headers.get(\"x-api-key\")")}\nexport function withLog(log, h) { return withMiddleware(log, h); }\nfunction withMiddleware(g, h) { return async (req, context) => { const enhanced = req; if (!g(enhanced.headers.get("x-api-key"))) return new Response("no", { status: 401 }); return h(enhanced, context); }; }`, [ROUTE]: WRAPPED("withLog", "makeGuard", "guard") },
     ],
     "S1-3 R5 route-level throw swallowed by a try / a throw that leaves": [
       { [ROUTE]: route(`try {\n    if (${HEADER} !== process.env.CRON_SECRET) throw new Error("no");\n  } catch (e) {\n    console.warn(e);\n  }`) },

@@ -2228,6 +2228,23 @@ function returnedExpressions(fn: ts.FunctionDeclaration | ts.FunctionExpression 
   return out;
 }
 
+const PASS_THROUGH_HOPS = 3;
+
+// Whether `fn` calls `name` (anywhere in its body, nested callbacks included) with an argument derived
+// from `fn`'s own parameters: the handler it was given, called with the request it receives.
+function invokesWithRequest(fn: ts.ArrowFunction | ts.FunctionExpression, name: string): boolean {
+  const sf = fn.getSourceFile();
+  const own = new Set(fn.parameters.flatMap((p) => boundNames(p.name)));
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found) return;
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name && n.arguments.some((a) => derives(sf, a, "input", own))) found = true;
+    else ts.forEachChild(n, visit);
+  };
+  visit(fn.body);
+  return found;
+}
+
 // The parameter names of every function a function returns (`return async (request) => …`).
 function returnedFunctionParams(fn: ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration): string[] {
   return returnedExpressions(fn).flatMap((r) => {
@@ -2561,16 +2578,45 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
   // identifier argument is read through the caller's own scope first, so a GET and a POST that each
   // declare `authHeader` still bind it, 355-R2-2). The parameters of a function the helper returns hold
   // request input only when that function becomes the route's handler (355-R2-3): the call is what
-  // the route exports, or an argument of a call that is (`withError("x", withQstashOrInternal(…))`),
-  // or what a helper whose own result becomes the handler returns. A factory whose returned comparer
+  // the route exports, or an argument of a call that is and that passes the argument through to the
+  // request (passesThrough: `withError("x", withQstashOrInternal(…))`), or what a helper whose own
+  // result becomes the handler returns. A factory whose returned comparer
   // the route calls itself (`const isPro = makeGuard(); isPro("prod_1")`) binds nothing.
-  const becomesHandler = (call: ts.CallExpression, callerReturnsHandler: boolean): boolean => {
+  // MR !355 round 4 (355-S1-1): an argument of an outer call becomes the handler only when that call's
+  // function passes it through to the request: it returns the argument itself, or returns a function
+  // that calls it with a value derived from that function's own parameters (the request), or returns
+  // a call of another helper that does, at most PASS_THROUGH_HOPS deep (inbox-zero: `withError(scope,
+  // handler)` returns `withMiddleware(handler, …)`, which returns `async (req, context) => … handler(
+  // enhancedReq, context)`). `withGuard(makeGuard(), handler)` that calls the guard with a stored value,
+  // or never calls it, does not make the guard the handler.
+  const passesThrough = (b: Binding, index: number, hops: number): boolean => {
+    if (hops <= 0 || b.kind !== "body" || !isFunctionLike(b.node)) return false;
+    const param = b.node.parameters[index];
+    if (param === undefined || !ts.isIdentifier(param.name)) return false;
+    const name = param.name.text;
+    return returnedExpressions(b.node).some((r) => {
+      const e = r === undefined ? undefined : unwrapValue(r);
+      if (e === undefined) return false;
+      if (ts.isIdentifier(e)) return e.text === name;
+      if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return invokesWithRequest(e, name);
+      if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression)) return false;
+      const j = e.arguments.findIndex((a) => {
+        const v = unwrapValue(a);
+        return ts.isIdentifier(v) && v.text === name;
+      });
+      return j >= 0 && passesThrough(bindings.read(b.path, e.expression.text), j, hops - 1);
+    });
+  };
+  const becomesHandler = (call: ts.CallExpression, callerReturnsHandler: boolean, callerBinding: (name: string) => Binding): boolean => {
     let c: ts.Node = call;
     for (;;) {
       const p = c.parent;
       if (ts.isAwaitExpression(p) || ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p)) c = p;
-      else if (ts.isCallExpression(p) && p.arguments.some((a) => a === c)) c = p;
-      else break;
+      else if (ts.isCallExpression(p) && p.arguments.some((a) => a === c)) {
+        const callee = unwrapValue(p.expression);
+        if (!ts.isIdentifier(callee) || !passesThrough(callerBinding(callee.text), p.arguments.indexOf(c as ts.Expression), PASS_THROUGH_HOPS)) return false;
+        c = p;
+      } else break;
     }
     const p = c.parent;
     if (ts.isExportAssignment(p)) return true;
@@ -2582,7 +2628,7 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
     if (hsf === undefined || !(canDeny(body.node) || resultIsConsumed(call, caller) || isExportedInitializer(call))) return { hit: false };
     const params = new Map<string, Binding>();
     const inputs = new Set<string>();
-    const handler = becomesHandler(call, callerReturnsHandler);
+    const handler = becomesHandler(call, callerReturnsHandler, callerBinding);
     if (isFunctionLike(body.node)) {
       if (handler) for (const n of returnedFunctionParams(body.node)) inputs.add(n);
       const envObject = (name: string) => {
