@@ -1535,3 +1535,67 @@ describe("an `.auth` member is credited only on a Supabase client or a NextAuth(
     }
   });
 });
+
+// GitLab #2204: a shared-secret check was recognized only as a `process.env.X` read compared with
+// `===`/`!==` or `timingSafeEqual`. A T3 Env object's member is an environment secret too, and a
+// comparison through an application helper counts when the helper's BODY compares its parameters
+// (two helpers deep at most), never by the helper's name. inbox-zero's health, cron and crypto-compare
+// shapes, read from apps/web at the corpus pin.
+describe("a shared secret read from a T3 Env object or compared through an app helper (GitLab #2204)", () => {
+  const ROUTE = "app/api/cron/route.ts";
+  const T3 = withPackages({ "@t3-oss/env-nextjs": "0.13.11", "@t3-oss/env-core": "^0.13.0" });
+  const ENV = `import { createEnv } from "@t3-oss/env-nextjs";\nimport { z } from "zod";\nconst parsedEnv = createEnv({ server: { HEALTH_API_KEY: z.string(), CRON_SECRET: z.string() }, experimental__runtimeEnv: {} });\nexport const env = parsedEnv;`;
+  const COMPARE = `import { timingSafeEqual } from "node:crypto";
+export function secureCompare(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  return secureCompareBuffers(Buffer.from(a), Buffer.from(b));
+}
+export function secureCompareBuffers(a, b) {
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}`;
+  const CRON = `import { env } from "../env";\nimport { secureCompare } from "./crypto-compare";\nexport function hasCronSecret(request) {\n  if (!env.CRON_SECRET) return false;\n  const authHeader = request.headers.get("authorization");\n  const valid = secureCompare(authHeader, \`Bearer \${env.CRON_SECRET}\`);\n  return valid;\n}`;
+  const READ = `const { data } = await admin.from("jobs").select("id");`;
+  const handler = (body: string, imports: string) => `import { admin } from "../../../lib/admin";\n${imports}\nexport const GET = async (request) => {\n  ${body}\n  ${READ}\n  return Response.json(data);\n};`;
+  const HEALTH = handler(`const healthApiKey = request.headers.get("x-health-api-key");\n  const expectedKey = env.HEALTH_API_KEY;\n  if (!healthApiKey) return Response.json({ status: "ok" });\n  if (expectedKey && healthApiKey !== expectedKey) return Response.json({ error: "Unauthorized" }, { status: 401 });`, `import { env } from "../../../env";`);
+  const CRON_ROUTE = handler(`if (!hasCronSecret(request)) return new Response("Unauthorized", { status: 401 });`, `import { hasCronSecret } from "../../../utils/cron";`);
+  const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files({ "package.json": T3, ...extra }, MW_ALL));
+  const row = (text: string) => `${ROUTE}:${text.split("\n").findIndex((l) => l.includes(READ)) + 1}`;
+
+  it("clears inbox-zero's health check (env.HEALTH_API_KEY !== header) and cron check (secureCompare over timingSafeEqual)", () => {
+    const shapes: Record<string, Record<string, string>> = {
+      "health: env.HEALTH_API_KEY from createEnv (@t3-oss/env-nextjs) compared with a header": { "env.ts": ENV, [ROUTE]: HEALTH },
+      "the same env from @t3-oss/env-core": { "env.ts": ENV.replace("@t3-oss/env-nextjs", "@t3-oss/env-core"), [ROUTE]: HEALTH },
+      "cron: hasCronSecret -> secureCompare -> secureCompareBuffers -> timingSafeEqual": { "env.ts": ENV, "utils/crypto-compare.ts": COMPARE, "utils/cron.ts": CRON, [ROUTE]: CRON_ROUTE },
+      "secureCompare called in the route against a process.env secret": { "utils/crypto-compare.ts": COMPARE, [ROUTE]: handler("if (!secureCompare(request.headers.get(\"authorization\"), `Bearer ${process.env.CRON_SECRET}`)) return new Response(\"no\", { status: 401 });", `import { secureCompare } from "../../../utils/crypto-compare";`) },
+      "an arrow helper comparing its parameters": { "utils/eq.ts": "export const same = (x, y) => x === y;", [ROUTE]: handler("if (!same(request.headers.get(\"x-key\"), process.env.API_KEY)) return new Response(\"no\", { status: 401 });", `import { same } from "../../../utils/eq";`) },
+      "a secret destructured from process.env": { [ROUTE]: handler("const { CRON_SECRET } = process.env;\n  if (request.headers.get(\"authorization\") !== `Bearer ${CRON_SECRET}`) return new Response(\"no\", { status: 401 });", "") },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = run(extra);
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census, name).toMatchObject({ covered: 1, selfAuthenticated: 1, selfAuthenticatedByName: 0 });
+    }
+  });
+
+  it("does not credit a helper by its name, a comparison that checks no secret, or a chain deeper than two helpers", () => {
+    const named = (body: string) => ({ "utils/crypto-compare.ts": `export function secureCompare(a, b) { ${body} }`, [ROUTE]: handler("if (!secureCompare(request.headers.get(\"authorization\"), `Bearer ${process.env.CRON_SECRET}`)) return new Response(\"no\", { status: 401 });", `import { secureCompare } from "../../../utils/crypto-compare";`) });
+    const shapes: Record<string, Record<string, string>> = {
+      "a secureCompare whose body compares nothing": named("return Boolean(a) && Boolean(b);"),
+      "a secureCompare comparing only lengths": named("return a.length === b.length;"),
+      "a secureCompare comparing only types": named("return typeof a === typeof b;"),
+      "a secureCompare comparing one parameter with a constant": named("return a === \"Bearer x\" && b !== undefined;"),
+      "a secureCompare that logs the comparison and returns true": named("console.log(a === b); return true;"),
+      "three helpers deep": { "utils/crypto-compare.ts": "import { timingSafeEqual } from \"node:crypto\";\nexport function c1(a, b) { return c2(a, b); }\nfunction c2(a, b) { return c3(a, b); }\nfunction c3(a, b) { return timingSafeEqual(a, b); }", [ROUTE]: handler("if (!c1(request.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });", `import { c1 } from "../../../utils/crypto-compare";`) },
+      "a real comparer whose result is discarded": { "utils/crypto-compare.ts": COMPARE, [ROUTE]: handler("secureCompare(request.headers.get(\"authorization\"), process.env.CRON_SECRET);", `import { secureCompare } from "../../../utils/crypto-compare";`) },
+      "a T3 env value compared with another env value, not request input": { "env.ts": ENV, [ROUTE]: handler("if (env.CRON_SECRET !== env.HEALTH_API_KEY) return new Response(\"no\", { status: 401 });", `import { env } from "../../../env";`) },
+      "an app object named env that createEnv did not build": { "env.ts": "export const env = { HEALTH_API_KEY: \"literal\" };", [ROUTE]: HEALTH },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = run(extra);
+      expect.soft(soleRows(r.findings), name).toEqual([row(extra[ROUTE] ?? "")]);
+      expect.soft(r.census, name).toMatchObject({ covered: 1, selfAuthenticated: 0, emitted: 1 });
+    }
+  });
+});

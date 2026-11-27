@@ -1775,18 +1775,20 @@ function entryParams(root: ts.Node): Set<string> {
 
 // Whether `e` carries a value of the given origin: an environment read, or request input (an entry
 // parameter, or next/headers' `headers()`/`cookies()`), following a variable to its initializer.
-function derives(sf: ts.SourceFile, e: ts.Node, origin: "env" | "input", params: ReadonlySet<string>, depth = 0): boolean {
+// GitLab #2204: an environment read is also `process.env` itself (`const { CRON_SECRET } = process.env`)
+// and an environment object the app builds with T3 Env's createEnv (`env.CRON_SECRET`, envObject).
+function derives(sf: ts.SourceFile, e: ts.Node, origin: "env" | "input", params: ReadonlySet<string>, envObject: (name: string) => boolean = () => false, depth = 0): boolean {
   if (depth > 4) return false;
   let hit = false;
   const visit = (n: ts.Node) => {
     if (hit) return;
-    if (origin === "env" && ts.isExpression(n) && envReadName(n) !== undefined) hit = true;
+    if (origin === "env" && ts.isExpression(n) && (envReadName(n) !== undefined || isProcessEnv(n))) hit = true;
     else if (origin === "input" && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && /^(?:headers|cookies)$/.test(n.expression.text)) hit = true;
     else if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
       if (origin === "input" && params.has(n.text)) hit = true;
       else {
         const init = variableInitializer(sf, n.text);
-        if (init && derives(sf, init, origin, params, depth + 1)) hit = true;
+        if (init ? derives(sf, init, origin, params, envObject, depth + 1) : origin === "env" && envObject(n.text)) hit = true;
       }
     }
     if (!hit) ts.forEachChild(n, visit);
@@ -1794,6 +1796,32 @@ function derives(sf: ts.SourceFile, e: ts.Node, origin: "env" | "input", params:
   visit(e);
   return hit;
 }
+
+// GitLab #2204: the environment object of T3 Env (`export const env = createEnv({ … })`), whose every
+// member is a validated environment value.
+const ENV_OBJECT_LIBRARY = /^@t3-oss\/env-(?:nextjs|core|nuxt)$/;
+
+// A comparison operand that reads only a property of the value, not the value: `a.length`,
+// `typeof a`. Comparing lengths checks no secret.
+const comparesValue = (e: ts.Expression): boolean => {
+  const x = strip(e);
+  return !ts.isTypeOfExpression(x) && !(ts.isPropertyAccessExpression(x) && /^(?:length|byteLength|size)$/.test(x.name.text));
+};
+
+// Whether a call's result is used: not a statement of its own (through `await`, parentheses or `!`).
+function resultUsed(n: ts.Expression): boolean {
+  let p: ts.Node = n.parent;
+  while (ts.isAwaitExpression(p) || ts.isParenthesizedExpression(p) || (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken)) p = p.parent;
+  return !ts.isExpressionStatement(p);
+}
+
+/** What comparesSecret needs beyond the module: the environment objects and helper bodies the names resolve to. */
+interface SecretReader {
+  envObject: (name: string) => boolean;
+  /** For a callee the tree declares: the two parameters its body compares (GitLab #2204), else undefined. */
+  comparedParams: (callee: ts.Identifier) => readonly [number, number] | undefined;
+}
+const NO_SECRET_READER: SecretReader = { envObject: () => false, comparedParams: () => undefined };
 
 // The initializer of the one variable `name` declares in the module (any scope), else undefined.
 function variableInitializer(sf: ts.SourceFile, name: string): ts.Expression | undefined {
@@ -1807,22 +1835,35 @@ function variableInitializer(sf: ts.SourceFile, name: string): ts.Expression | u
 }
 
 const EQUALITY = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
+const LOGICAL = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken]);
 // A shared secret from the environment compared against request input, with the outcome used: a
 // cron bearer check (`auth !== \`Bearer ${process.env.CRON_SECRET}\``) or a webhook HMAC passed to
 // `timingSafeEqual`. Reading the secret (FN5e), or sending a key outbound (R1, R2), is not one.
-function comparesSecret(sf: ts.SourceFile, root: ts.Node): boolean {
+// GitLab #2204: also a comparison through an application helper whose BODY compares two of its
+// parameters (SecretReader.comparedParams; `secureCompare(authHeader, \`Bearer ${env.CRON_SECRET}\`)`),
+// judged by body and never by the helper's name.
+function comparesSecret(sf: ts.SourceFile, root: ts.Node, reader: SecretReader = NO_SECRET_READER): boolean {
   const params = entryParams(root);
-  const pair = (a: ts.Node, b: ts.Node) => (derives(sf, a, "env", params) && derives(sf, b, "input", params)) || (derives(sf, b, "env", params) && derives(sf, a, "input", params));
+  const from = (e: ts.Node, origin: "env" | "input") => derives(sf, e, origin, params, reader.envObject);
+  const pair = (a: ts.Node | undefined, b: ts.Node | undefined) => a !== undefined && b !== undefined && ((from(a, "env") && from(b, "input")) || (from(b, "env") && from(a, "input")));
   let hit = false;
   const visit = (n: ts.Node) => {
     if (hit) return;
     if (ts.isBinaryExpression(n) && EQUALITY.has(n.operatorToken.kind) && !ts.isExpressionStatement(n.parent) && pair(n.left, n.right)) hit = true;
-    else if (ts.isCallExpression(n) && n.arguments.length === 2 && /(?:^|\.)timingSafeEqual$/.test(n.expression.getText(sf)) && pair(n.arguments[0] as ts.Expression, n.arguments[1] as ts.Expression)) hit = true;
-    else ts.forEachChild(n, visit);
+    else if (ts.isCallExpression(n) && n.arguments.length === 2 && /(?:^|\.)timingSafeEqual$/.test(n.expression.getText(sf)) && pair(n.arguments[0], n.arguments[1])) hit = true;
+    else if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && resultUsed(n)) {
+      const compared = reader.comparedParams(n.expression);
+      if (compared !== undefined && pair(n.arguments[compared[0]], n.arguments[compared[1]])) hit = true;
+    }
+    if (!hit) ts.forEachChild(n, visit);
   };
   visit(root);
   return hit;
 }
+
+// How many helpers deep a parameter comparison is followed (GitLab #2204: inbox-zero's secureCompare
+// calls secureCompareBuffers, which calls timingSafeEqual).
+const COMPARE_HELPER_HOPS = 2;
 
 // `export const GET = withAuth(…)`: the module exports the result, which resultIsConsumed (reads within
 // the action) does not count.
@@ -2060,6 +2101,71 @@ class BindingReader {
     return owners.size === 1 && only !== undefined && /^@supabase\//.test(only) ? only : undefined;
   }
 
+  // GitLab #2204: the two parameters a function's BODY compares, with the outcome used: an equality of
+  // their values (not their lengths or types) or `timingSafeEqual` of them, or another helper of the
+  // tree passed them in the positions IT compares, up to `hops` helpers deep. Never read from a name:
+  // a `secureCompare` whose body compares nothing is not one.
+  comparedParams(body: Binding & { kind: "body" }, hops = COMPARE_HELPER_HOPS): readonly [number, number] | undefined {
+    const fn = body.node;
+    if (hops <= 0 || !isFunctionLike(fn) || fn.body === undefined) return undefined;
+    const names = fn.parameters.map((p) => (ts.isIdentifier(p.name) ? p.name.text : undefined));
+    const paramsOf = (e: ts.Node, depth = 0): Set<number> => {
+      const out = new Set<number>();
+      const visit = (n: ts.Node): void => {
+        if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
+          const i = names.indexOf(n.text);
+          const local = i < 0 && depth < 4 ? localDeclaration(n) : undefined;
+          if (i >= 0) out.add(i);
+          else if (local?.initializer) for (const j of paramsOf(local.initializer, depth + 1)) out.add(j);
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(e);
+      return out;
+    };
+    const pair = (a: ts.Expression | undefined, b: ts.Expression | undefined): readonly [number, number] | undefined => {
+      if (a === undefined || b === undefined || !comparesValue(a) || !comparesValue(b)) return undefined;
+      const right = paramsOf(b);
+      for (const i of paramsOf(a)) for (const j of right) if (i !== j) return [i, j];
+      return undefined;
+    };
+    // The comparison decides what the helper returns: it is returned, or is the condition of a branch,
+    // or initializes a local that is returned or branched on. `console.log(a === b)` decides nothing.
+    const decides = (n: ts.Expression): boolean => {
+      let x: ts.Node = n;
+      while (ts.isParenthesizedExpression(x.parent) || ts.isAwaitExpression(x.parent) || (ts.isPrefixUnaryExpression(x.parent) && x.parent.operator === ts.SyntaxKind.ExclamationToken) || (ts.isBinaryExpression(x.parent) && LOGICAL.has(x.parent.operatorToken.kind))) x = x.parent;
+      const p = x.parent;
+      if (ts.isReturnStatement(p) || p === fn || (ts.isIfStatement(p) && p.expression === x) || (ts.isConditionalExpression(p) && p.condition === x)) return true;
+      if (!ts.isVariableDeclaration(p) || !ts.isIdentifier(p.name)) return false;
+      const local = p.name.text;
+      let used = false;
+      const find = (m: ts.Node): void => {
+        if (used || isFunctionLike(m)) return;
+        const e = ts.isReturnStatement(m) || ts.isIfStatement(m) ? m.expression : undefined;
+        const mention = (k: ts.Node): boolean => (ts.isIdentifier(k) && k.text === local) || (ts.forEachChild(k, mention) ?? false);
+        if (e !== undefined && mention(e)) used = true;
+        ts.forEachChild(m, find);
+      };
+      if (fn.body !== undefined) ts.forEachChild(fn.body, find);
+      return used;
+    };
+    let found: readonly [number, number] | undefined;
+    const visit = (n: ts.Node): void => {
+      if (found !== undefined || isFunctionLike(n) || ts.isClassLike(n)) return;
+      if (ts.isBinaryExpression(n) && EQUALITY.has(n.operatorToken.kind) && decides(n)) found = pair(n.left, n.right);
+      else if (ts.isCallExpression(n) && decides(n) && /(?:^|\.)timingSafeEqual$/.test(n.expression.getText())) found = pair(n.arguments[0], n.arguments[1]);
+      else if (ts.isCallExpression(n) && decides(n) && ts.isIdentifier(n.expression) && hops > 1) {
+        const inner = this.read(body.path, n.expression.text);
+        const compared = inner.kind === "body" ? this.comparedParams(inner, hops - 1) : undefined;
+        if (compared !== undefined) found = pair(n.arguments[compared[0]], n.arguments[compared[1]]);
+      }
+      if (found === undefined) ts.forEachChild(n, visit);
+    };
+    if (ts.isBlock(fn.body)) ts.forEachChild(fn.body, visit);
+    else visit(fn.body);
+    return found;
+  }
+
   // `new C(…)` or `C(…)` where C is a library export: the value it returns belongs to that library.
   private builtByLibrary(path: string, sf: ts.SourceFile, callee: ts.Expression, hops: number): Binding {
     const c = unwrapValue(callee);
@@ -2184,7 +2290,7 @@ interface InlineCheck {
 // of its package (SESSION_APIS, GitLab #1968), and anything else (an unread binding, an app object's
 // method, a package LibraryPackages does not prove is the library, a name nothing declares or
 // imports, GitLab #1788) by the name the code calls, recorded in `byName` and disclosed.
-function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberIsSessionApi: (member: ts.PropertyAccessExpression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck): InlineCheck {
+function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberIsSessionApi: (member: ts.PropertyAccessExpression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, compare: (body: Binding & { kind: "body" }) => readonly [number, number] | undefined): InlineCheck {
   let hit = false;
   let byName: string | undefined;
   const visit = (n: ts.Node) => {
@@ -2208,7 +2314,11 @@ function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string
     if (!hit) ts.forEachChild(n, visit);
   };
   visit(root);
-  return hit || comparesSecret(sf, root) ? { hit: true } : { hit: false, byName };
+  const reader: SecretReader = {
+    envObject: (name) => { const b = bindingOf(name); return b.kind === "instance" && ENV_OBJECT_LIBRARY.test(b.module); },
+    comparedParams: (callee) => { const b = bindingOf(callee.text); return b.kind === "body" ? compare(b) : undefined; },
+  };
+  return hit || comparesSecret(sf, root, reader) ? { hit: true } : { hit: false, byName };
 }
 
 // How deep a helper's own helpers are judged (the route's direct callee is depth 1).
@@ -2246,7 +2356,7 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
     judged.set(key, { depth, r: { hit: false } }); // a recursive helper: the inner visit sees no check
     const bindingOf = (name: string) => params.get(name) ?? bindings.read(hpath, name);
     const own = (b: Binding & { kind: "body" }, call: ts.CallExpression) => helperCheck(b, call, node, depth - 1, hpath, bindingOf);
-    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberIsSessionApi(hpath, member), own);
+    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberIsSessionApi(hpath, member), own, (b) => bindings.comparedParams(b));
     judged.set(key, { depth, r });
     return r;
   };
@@ -2279,7 +2389,7 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
   const routeBinding = (name: string) => bindings.read(path, name);
   let byName: string | undefined;
   for (const root of routeRoots(sf)) {
-    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberIsSessionApi(path, member), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, routeBinding));
+    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberIsSessionApi(path, member), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, routeBinding), (b) => bindings.comparedParams(b));
     if (inline.hit || gates.gateWhere(structural, path, root) !== undefined) return {};
     byName ??= inline.byName;
     if (byName === undefined && gates.gateWhere(byNameOnly, path, root) !== undefined) byName = nameOnly;
