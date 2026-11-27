@@ -431,7 +431,14 @@ export interface StandUpRunner {
 // GitLab #2082: a failing child's output is quoted into the M2 not-assessed reason and into M2 findings, and the child
 // held the stand-up's engagement sessions (a cookie matches no pattern) and the process's own credentials. It is
 // redacted by the stand-up's credential values, the process's, and the shared patterns.
-export const standUpCredentials = (runner: Pick<StandUpRunner, "credentialEnvironment">): string[] => environmentCredentialValues(runner.credentialEnvironment?.() ?? {});
+// GitLab #2191 — and the Supabase anon key the stand-up read (`SUPABASE_ANON_KEY`), which no secret variable name
+// marks because a browser holds it too: MEASURED, a made-up non-JWT anon key a child printed reached the reason whole.
+const STAND_UP_ANON_KEY = /ANON_KEY$/;
+export const standUpCredentials = (runner: Pick<StandUpRunner, "credentialEnvironment">): string[] => {
+  const environment = runner.credentialEnvironment?.() ?? {};
+  const anonKeys = Object.entries(environment).flatMap(([name, value]) => (STAND_UP_ANON_KEY.test(name) && typeof value === "string" && value.length >= 8 ? [value] : []));
+  return [...environmentCredentialValues(environment), ...anonKeys];
+};
 export function redactChildOutput(output: string, credentialValues: readonly string[]): string {
   return redactSecrets(stripTerminalControls(output), [...credentialValues, ...environmentCredentialValues(process.env)]);
 }
