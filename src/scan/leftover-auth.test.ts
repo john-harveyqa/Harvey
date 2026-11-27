@@ -664,6 +664,183 @@ describe("leftover-auth service-call guard corroboration (GitLab #1805)", () => 
   });
 });
 
+// MR !347 fix round 9 (347-S8-1): module-level calls that hand an imported function a prototype or a
+// constructor beside another argument. The value is read off a seed, carried through nested expression
+// forms, then handed over as it is or inside a function value. Fix rounds 5 to 8 each added the one form a
+// reviewer had found and missed the next; these are built by composition, from a seed, so the same shapes
+// come back on every run. Each argument's text reads `.prototype`, `.constructor` or `.__proto__`, which
+// is all main's rule asks, so main (5f89bd27f) reports every shape handed over beside a function.
+const HANDED = ['"".constructor', "SERVICES.a.constructor", "String.prototype", '"".__proto__', 'String["prototype"]', "[].constructor.prototype"];
+const CARRIED: ((e: string) => string)[] = [
+  (e) => `({ p: ${e} }).p`,
+  (e) => `[${e}][0]`,
+  (e) => `({ a: { p: ${e} } }).a.p`,
+  (e) => `(SERVICES.on ? ${e} : 1)`,
+  (e) => `(SERVICES.off || ${e})`,
+  (e) => `(SERVICES.off ?? ${e})`,
+  (e) => `(${e} && ${e})`,
+  (e) => `(0, ${e})`,
+  (e) => `(() => ${e})()`,
+  (e) => `(function () { return ${e}; })()`,
+  (e) => `((x) => x)(${e})`,
+  (e) => `(() => { function g() { return { p: ${e} }; } return g().p; })()`,
+  (e) => `(() => { const g = () => [${e}]; const [p] = g(); return p; })()`,
+  (e) => `(() => { const { p } = { p: ${e} }; return p; })()`,
+  (e) => `[...[${e}]][0]`,
+  (e) => `({ ...{ p: ${e} } }).p`,
+  (e) => `(() => ${e}).bind(null)()`,
+  (e) => `({ get p() { return ${e}; } }).p`,
+  (e) => `new (class { p = ${e}; })().p`,
+  (e) => `(class { static p = ${e}; }).p`,
+  (e) => `(async () => ${e})()`,
+  (e) => `Promise.resolve(${e})`,
+  (e) => `({ p: ${e} })?.p`,
+  (e) => `Reflect.get({ p: ${e} }, "p")`,
+  (e) => `({ ["p"]: ${e} })["p"]`,
+  (e) => `({ p: ${e} })[SERVICES.k]`,
+  (e) => `new Object(${e})`,
+  (e) => `(() => { let q; q = ${e}; return q; })()`,
+  (e) => `(() => { let q; const set = () => { q = ${e}; }; set(); return q; })()`,
+  (e) => `Object.values({ p: ${e} })[0]`,
+  (e) => `Object.assign({}, { p: ${e} }).p`,
+  (e) => `[${e}].at(0)`,
+  (e) => `new Map([[1, ${e}]]).get(1)`,
+  (e) => `(${e} as unknown)`,
+  (e) => `\`\${${e}}\``,
+];
+const HANDED_AS: ((e: string) => string)[] = [
+  (e) => e,
+  (e) => `() => ${e}`,
+  (e) => `() => { return ${e}; }`,
+  (e) => `function () { return ${e}; }`,
+  (e) => `async () => ${e}`,
+  (e) => `function* () { yield ${e}; }`,
+  (e) => `{ m() { return ${e}; } }`,
+  (e) => `{ get p() { return ${e}; } }`,
+  (e) => `{ p: () => ${e} }`,
+  (e) => `[() => ${e}]`,
+  (e) => `class { static m() { return ${e}; } }`,
+  (e) => `(() => ${e}).bind(null)`,
+  (e) => `() => () => ${e}`,
+  (e) => `(x = ${e}) => x`,
+  (e) => `() => { throw ${e}; }`,
+];
+const BESIDE_A_FUNCTION: ((x: string) => string)[] = [
+  (x) => `SERVICES.install(${x}, resetDatabase);`,
+  (x) => `SERVICES.install(resetDatabase, ${x});`,
+  (x) => `SERVICES.install(${x}, (v) => v);`,
+  (x) => `SERVICES.install(${x}, { trim: resetDatabase });`,
+  (x) => `new SERVICES.Patch(${x}, resetDatabase);`,
+  (x) => `install("trim", ${x}, db);`,
+];
+const BESIDE_DATA: ((x: string) => string)[] = [(x) => `SERVICES.install(${x}, "x");`, (x) => `SERVICES.install(${x});`, (x) => `install({ n: 1 }, ${x}, 2);`];
+// Every carrying form (and none) under every way of handing over, then deeper nestings picked by a
+// seeded generator (mulberry32) until `count` shapes exist. `values` is how many of HANDED to draw from.
+function handOffs(seed: number, count: number, values: number, beside: ((x: string) => string)[]): { call: string; top: string }[] {
+  let state = seed;
+  const pick = (n: number): number => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) % n;
+  };
+  const shapes: { call: string; top: string }[] = [];
+  const add = (forms: number[], as: number): void => {
+    const value = forms.reduce((e, form) => CARRIED[form]!(e), HANDED[pick(values)]!);
+    const call = beside[pick(beside.length)]!(HANDED_AS[as]!(value));
+    shapes.push({ call, top: `import { install } from "@/lib/x";\n${call}\n` });
+  };
+  for (let form = -1; form < CARRIED.length; form++) for (let as = 0; as < HANDED_AS.length; as++) add(form < 0 ? [] : [form], as);
+  while (shapes.length < count) add(Array.from({ length: 2 + pick(2) }, () => pick(CARRIED.length)), pick(HANDED_AS.length));
+  return shapes;
+}
+
+// MR !347 fix round 10 (347-S9-1): a receiver handed a primitive built-in at a callback slot may keep it
+// (its own `map` does, or an import's may), and the file then writes a function somewhere. Every receiver
+// under every slot call and every write: a write that may land on what the receiver keeps, a write onto a
+// name itself, and that second kind again in a file that names a setter.
+const KEEPER = ["map(f) { this.f = f; return this; }", "filter() { return this; }"];
+const SLOT_RECEIVERS = [
+  `let p = { ${KEEPER.join(", ")} };`,
+  `const p = { ${KEEPER.join(", ")} };`,
+  `const p = Object.create({ ${KEEPER.join(", ")} });`,
+  `class K { ${KEEPER.join(" ")} }\nlet p = new K();`,
+  "const p = SERVICES;",
+  "const p = SERVICES.list;",
+];
+const SLOT_CALLS = ["p.map(String);", "p.filter(Boolean).map(String);", "const r = p.map(String);"];
+const WRITES_BELOW_A_NAME = [
+  "p.f.fromCharCode = resetDatabase;",
+  "const g = p.f;\ng.fromCharCode = resetDatabase;",
+  "let g;\ng = p.f;\ng.fromCharCode = resetDatabase;",
+  "const { f } = p;\nf.fromCharCode = resetDatabase;",
+  "const q = p;\nq.f.fromCharCode = resetDatabase;",
+  "function plant(o) { o.f.fromCharCode = resetDatabase; }\nplant(p);",
+  "function plant(o) { o.fromCharCode = resetDatabase; }\nplant(p.f);",
+  "[p].forEach((o) => { o.f.fromCharCode = resetDatabase; });",
+  "Object.assign(p.f, { fromCharCode: resetDatabase });",
+  "const g = [p.f][0];\ng.fromCharCode = resetDatabase;",
+  "const g = SERVICES.on ? p.f : p.g;\ng.fromCharCode = resetDatabase;",
+  "const box = {};\nbox.s = p.f;\nbox.s.fromCharCode = resetDatabase;",
+  "const box = { s: p };\nbox.s.f.fromCharCode = resetDatabase;",
+  "const list = [];\nlist.push(p.f);\nconst g = list.pop();\ng.fromCharCode = resetDatabase;",
+];
+const WRITES_ONTO_A_NAME = [
+  "p.h = resetDatabase;",
+  "(p as any).h = resetDatabase;",
+  "p[0] = resetDatabase;",
+  "const box = {};\nbox.s = p.f;\nbox.h = resetDatabase;",
+  "const box = { s: p.f };\nbox.h = resetDatabase;",
+  "const list = [];\nlist.push(p.f);\nlist.h = resetDatabase;",
+];
+const NAMES_A_SETTER = [
+  "class Box { set v(x) { this.x = x; } }\n",
+  "const descriptor = { set: (g) => g };\n",
+  "const view = new Proxy({}, {});\n",
+  "const flags = {};\nObject.defineProperty(flags, \"ready\", { value: true });\n",
+];
+function slotWrites(): { top: string; lands: "below" | "onto"; setter: boolean }[] {
+  const shapes: { top: string; lands: "below" | "onto"; setter: boolean }[] = [];
+  for (const receiver of SLOT_RECEIVERS) {
+    for (const call of SLOT_CALLS) {
+      for (const write of WRITES_BELOW_A_NAME) shapes.push({ top: `${receiver}\n${call}\n${write}\n`, lands: "below", setter: false });
+      for (const write of WRITES_ONTO_A_NAME) {
+        for (const setter of ["", ...NAMES_A_SETTER]) shapes.push({ top: `${setter}${receiver}\n${call}\n${write}\n`, lands: "onto", setter: setter !== "" });
+      }
+    }
+  }
+  return shapes;
+}
+
+// MR !347 fix round 11 (347-S10-1): a setter defined with its names put together at run time. Each name
+// is cut in two pieces the scan knows nothing about, joined again five ways, and used five ways: the
+// definer called where it is read or bound to a name first, on `Object`, on the receiver itself
+// (`__defineSetter__`) and as a Proxy off `globalThis`.
+const CUT: Record<string, [string, string]> = { set: ["s", "et"], defineProperty: ["define", "Property"], __defineSetter__: ["__define", "Setter__"], Proxy: ["Pro", "xy"] };
+const SPELT: ((name: string, as: string) => { before: string; key: string })[] = [
+  (name) => ({ before: "", key: `"${CUT[name]![0]}" + "${CUT[name]![1]}"` }),
+  (name) => ({ before: "", key: `\`${CUT[name]![0]}\${"${CUT[name]![1]}"}\`` }),
+  (name, as) => ({ before: `const ${as} = "${CUT[name]![0]}" + "${CUT[name]![1]}";\n`, key: as }),
+  (name) => ({ before: "", key: `["${CUT[name]![0]}", "${CUT[name]![1]}"].join("")` }),
+  (name, as) => ({ before: `function ${as}(a, b) { return a + b; }\n`, key: `${as}("${CUT[name]![0]}", "${CUT[name]![1]}")` }),
+];
+function speltSetters(): string[] {
+  const receiver = "let p = { map(f) { this.f = f; } };\np.map(String);\n";
+  const setter = "function (v) { this.f.fromCharCode = v; }";
+  const method = "(v) { this.f.fromCharCode = v; }";
+  const trap = "(o, k, v) { if (k === \"h\") o.f.fromCharCode = v; else if (k === \"f\") o.f = v; return true; }";
+  return SPELT.flatMap((spell) => {
+    const define = spell("defineProperty", "D"), set = spell("set", "S"), legacy = spell("__defineSetter__", "L"), proxy = spell("Proxy", "P");
+    return [
+      `${receiver}${define.before}${set.before}Object[${define.key}](p, "h", { [${set.key}]${method} });\np.h = resetDatabase;\n`,
+      `${receiver}${define.before}${set.before}const define = Object[${define.key}];\nconst descriptor = {};\ndescriptor[${set.key}] = ${setter};\ndefine(p, "h", descriptor);\np.h = resetDatabase;\n`,
+      `${receiver}${legacy.before}p[${legacy.key}]("h", ${setter});\np.h = resetDatabase;\n`,
+      `${receiver}${legacy.before}const define = p[${legacy.key}];\ndefine.call(p, "h", ${setter});\np.h = resetDatabase;\n`,
+      `${proxy.before}${set.before}const target = { map(f) { this.f = f; } };\nlet p = new globalThis[${proxy.key}](target, { [${set.key}]${trap} });\np.map(String);\np.h = resetDatabase;\n`,
+    ];
+  });
+}
+
 // GitLab #1981 — a call before the guard stops the search unless the scan has shown it free of side
 // effects. The old test was a method-name regex over the statement's text, so a helper with no write
 // verb in its name was invisible, and a write verb in a string or comment stopped the search.
@@ -1176,6 +1353,948 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["X10 new without arguments, a defaulted parameter", `function H2(v = 1) { v.toFixed(); }\nnew H2;`, ""],
   ])("reports %s (MR !337, fix round 3)", (_label, pre, top) => {
     expect(reported(top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // GitLab #2235: shapes where unreviewed code ran before the guard while main cleared the route. Each
+  // row fails on main (5f89bd27f); the clear rows below are their benign twins and pass on both.
+  it.each([
+    // 1: a constructor chain reaches Function, which turns a string into code.
+    ["1-F1 new Object.constructor(code).call()", `new Object.constructor("process.exit(1)").call();`, ""],
+    ["1-F2 new Math.max.constructor(code).call()", `new Math.max.constructor(req.query.code).call();`, ""],
+    ["1-F3 new ''.constructor.constructor(code).call()", `new "".constructor.constructor(req.query.code).call();`, ""],
+    ["1-F4 a request string's constructor.constructor(code)", `req.query.a.constructor.constructor(req.query.code);`, ""],
+    ["1-F5 Object.constructor(code)", `Object.constructor(req.query.code);`, ""],
+    // 2: a template converts each substitution, running its toString; so does an operator.
+    ["2-B11 a template's method", "`${SERVICES.a}`.trim();", ""],
+    ["2-B12 a template handed to Math.max", "Math.max(`${SERVICES.a}`);", ""],
+    ["2-B13 a template in an array literal", "[`${SERVICES.a}`].join();", ""],
+    ["2-B14 a template bound, then a method", "const s = `${SERVICES.a}`;\ns.trim();", ""],
+    ["2-B15 a template in an answer", "res.status(400).json({ e: `${SERVICES.a}` });", ""],
+    ["2-B16 a concatenation handed to Math.max", `Math.max(SERVICES.a + "");`, ""],
+    ["2-B17 a unary plus handed to Math.max", `Math.max(+SERVICES.a);`, ""],
+    // 3: module-level writes onto a literal constant or list that are not assignments.
+    ["3-M1 a getter pushed onto a constant's list", `await CFG.list.at(-1).get().restart();`, "const CFG = { list: [] };\nCFG.list.push({ get: () => SERVICES.a });\n"],
+    ["3-M2 Reflect.set onto a constant", `await CFG.get().restart();`, "const CFG = {};\nReflect.set(CFG, \"get\", () => SERVICES.a);\n"],
+    ["3-M3 splice into a list", `L[0].call();`, "const L = [];\nL.splice(0, 0, resetDatabase);\n"],
+    ["3-M4 Array.prototype.push.call", `L[0].call();`, "const L = [];\nArray.prototype.push.call(L, resetDatabase);\n"],
+    ["3-C1 push, then an element's call", `L[0].call();`, "const L = [];\nL.push(resetDatabase);\n"],
+    ["3-C3 push, then at(0).call()", `L.at(0).call();`, "const L = [];\nL.push(resetDatabase);\n"],
+    ["3-C4 push, then forEach", `L.forEach((f) => f.call());`, "const L = [];\nL.push(resetDatabase);\n"],
+    ["3-C5 unshift", `L[0].call();`, "const L = [];\nL.unshift(resetDatabase);\n"],
+    ["3-C6 fill", `L[0].call();`, "const L = [0];\nL.fill(resetDatabase);\n"],
+    ["3-C7 push inside a module function", `L[0].call();`, "const L = [];\nfunction init() { L.push(resetDatabase); }\ninit();\n"],
+    ["3-C8 push through a module alias of the list", `CFG.list[0].call();`, "const CFG = { list: [] };\nconst l = CFG.list;\nl.push(resetDatabase);\n"],
+    ["3-C9 Array.prototype.push.apply", `L[0].call();`, "const L = [];\nArray.prototype.push.apply(L, [resetDatabase]);\n"],
+    ["3-C11 a helper pushing onto its parameter", `L[0].call();`, "const L = [];\nfunction add(l) { l.push(resetDatabase); }\nadd(L);\n"],
+    ["3-C12 Reflect.set through an alias of Reflect", `await CFG.get().restart();`, "const CFG = {};\nconst R = Reflect;\nR.set(CFG, \"get\", () => SERVICES.a);\n"],
+    ["3-C13 [].push.call", `L[0].call();`, "const L = [];\n[].push.call(L, resetDatabase);\n"],
+    ["3-C14 Reflect.apply of an array's push", `L[0].call();`, "const L = [];\nReflect.apply([].push, L, [resetDatabase]);\n"],
+    // 4: members of the request and response that are not request data.
+    ["4-L1 res.app.locals", `res.app.locals.svc.restart();`, ""],
+    ["4-L2 req.app.locals", `req.app.locals.services.restart();`, ""],
+    ["4-L3 app.locals through an answer's result", `res.status(200).app.locals.svc.restart();`, ""],
+    ["4-L5 res.locals", `res.locals.svc.restart();`, ""],
+    ["4-L6 req.socket", `req.socket.unref();`, ""],
+    ["4-L7 app destructured from req", `const { app } = req;\napp.locals.svc.restart();`, ""],
+    ["4-L8 req['app']", `req["app"].locals.svc.restart();`, ""],
+    ["4-L9 an alias of req", `const r = req;\nr.app.locals.svc.restart();`, ""],
+    ["4-L10 req handed to a helper", `h(req);`, "function h(r) { r.app.locals.svc.restart(); }\n"],
+    ["4-L11 req pushed into a local array", `const a = [];\na.push(req);\na[0].app.locals.svc.restart();`, ""],
+    ["4-L12 Object.values(req)", `Object.values(req).forEach((v) => v.locals.svc.restart());`, ""],
+    // 5: a prototype or a built-in reached indirectly.
+    ["5-P11 a getPrototypeOf('') const, a request string", `req.query.a.trim();`, "const P = Object.getPrototypeOf(\"\");\nP.trim = resetDatabase;\n"],
+    ["5-P11b a getPrototypeOf('') const, a string literal", `"x".trim();`, "const P = Object.getPrototypeOf(\"\");\nP.trim = resetDatabase;\n"],
+    ["5-P12 a helper patching String.prototype", `req.query.a.trim();`, "function patch(p) { p.trim = resetDatabase; }\npatch(String.prototype);\n"],
+    ["5-P13 Math replaced through an alias of globalThis", `Math.random();`, "const g = globalThis;\ng.Math = { random: resetDatabase };\n"],
+    ["5-P14 a getPrototypeOf(0) const", `(1).toFixed();`, "const P = Object.getPrototypeOf(0);\nP.toFixed = resetDatabase;\n"],
+    // 6: implicit code execution from a value the scan trusted.
+    ["6-1 a thenable on a pushed constant, adopted by then", `await req.json().then(() => L[0]);`, "const L = [];\nL.push({ then: (r) => r(resetDatabase()) });\n"],
+    ["6-2 String() of app.locals", `String(req.app.locals.svc);`, ""],
+    ["6-3 for-of over app.locals", `for (const x of res.app.locals.list) x.toString();`, ""],
+    ["6-4 a template of app.locals", "`${req.app.locals.svc}`.trim();", ""],
+    ["6-5 a spread of a pushed iterator", `Math.max(...L[0]);`, "const L = [];\nL.push({ [Symbol.iterator]: resetDatabase });\n"],
+    ["6-7 a template of a pushed toString", "`${L[0]}`.trim();", "const L = [];\nL.push({ toString: resetDatabase });\n"],
+    ["6-8 a getter on a pushed object", `String(L[0].a);`, "const L = [];\nL.push({ get a() { return resetDatabase(); } });\n"],
+  ])("reports %s before the guard (GitLab #2235)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["Z1 Math.random().toFixed()", `Math.random().toFixed();`, ""],
+    ["Z2 Object.assign({}, req.query)", `const q = Object.assign({}, req.query);\nq.a.toString();`, ""],
+    ["Z3 request data pushed into a local array", `const out = [];\nfor (const x of req.body.ids) out.push(Number(x));\nout.join(",");`, ""],
+    ["Z4 request members pushed into a local array", `const out = [];\nfor (const x of req.body.ids) out.push(x.id);\nout.join(",");`, ""],
+    ["Z5 a globalThis client singleton", `req.query.a.trim();`, "globalThis.prisma = globalThis.prisma || db;\n"],
+    ["Z6 a template of request strings and literals", "const s = `${req.query.a}-${1}-x`;\ns.trim();", ""],
+    ["Z7 a template's method", "`${req.query.a}`.trim();", ""],
+    ["Z8 a module constant list", `if (!ALLOWED.includes(req.method)) return res.status(405).end();`, "const ALLOWED = [\"GET\", \"POST\"];\n"],
+    ["Z9 a module constant object", `const u = new URL(req.url, CFG.base);\nu.searchParams.get("a");`, "const CFG = { base: \"https://x\" };\n"],
+    ["Z10 a module list pushed with data only", `ALLOWED.includes(req.query.a);`, "const ALLOWED = [];\nALLOWED.push(1, \"a\");\n"],
+    ["Z11 request data members", `const { id } = req.query;\nreq.headers["x-a"]?.toString();\nreq.cookies.a?.trim();\nreq.method.toLowerCase();\nreq.url.startsWith("/");\nString(id);`, ""],
+    ["Z12 App Router request reads", `const body = await req.json();\nreq.nextUrl.searchParams.get("a");\nreq.headers.get("x");\nbody.a?.toString();`, ""],
+    ["Z13 an answer with a template of request data", "if (req.method !== \"POST\") return res.status(405).json({ error: `bad ${req.method}` });", ""],
+    ["Z14 an answer with a concatenation of request data", `if (!req.query.id) return res.status(400).json({ error: "missing " + req.query.id });`, ""],
+    ["Z15 a helper reading the request", `if (!allowed(req)) return res.status(405).end();`, "function allowed(r) { return [\"GET\"].includes(r.method); }\n"],
+    ["Z16 the request's data destructured", `const { query, body } = req;\nString(query.id).trim();\nJSON.stringify(body);`, ""],
+    ["Z17 a string literal's method beside an unpatched prototype read", `"x".trim();`, "const P = Object.getPrototypeOf(\"\");\nconst names = Object.getOwnPropertyNames(P);\n"],
+    ["Z18 an alias of the request read for data", `const r = req;\nString(r.query.id).trim();`, ""],
+    ["Z19 a request listener reading its chunk", `req.on("data", (c) => String(c).trim());`, ""],  ])("clears %s before the guard (GitLab #2235)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // GitLab #2236: the OBJECT_WRITER entry for defineProperty and defineProperties, which plants a
+  // getter on a module-level constant (no other rule reports these two rows).
+  it.each([
+    ["defineProperty", `CFG.h();`, "const CFG = {};\nObject.defineProperty(CFG, \"h\", { get: () => resetDatabase });\n"],
+    ["defineProperties", `CFG.h();`, "const CFG = {};\nObject.defineProperties(CFG, { h: { get: () => resetDatabase } });\n"],
+  ])("reports a getter planted on a module constant by Object.%s (GitLab #2236)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !347 fix round 1: the reviewers' rows against the round-1 rules. Each report row clears on the
+  // round-1 head b55095383 except 5-let, which pins the namespace route this round rewrote (the 347-S1-1
+  // rows R-1, R-2 and R-8 also report on main): the rules are now written as what is proven safe,
+  // everything else unknown.
+  it.each([
+    // 347-S1-1: a prototype handed to a call that may write, whatever else it is handed.
+    ["R-1 extend(String.prototype, getPrototypeOf(import))", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nextend(String.prototype, Object.getPrototypeOf(SERVICES.a));\n"],
+    ["R-2 extend(String.prototype, getPrototypeOf(local))", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nclass Ext { trim() { return resetDatabase(); } }\nextend(String.prototype, Object.getPrototypeOf(new Ext()));\n"],
+    ["R-7 extend(String.prototype, { trim: f, p: X.prototype })", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nextend(String.prototype, { trim: resetDatabase, p: Array.prototype });\n"],
+    ["R-8 extend(String.prototype, { trim: f, p: getPrototypeOf('') })", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nextend(String.prototype, { trim: resetDatabase, p: Object.getPrototypeOf(\"\") });\n"],
+    ["R-10 extend({ trim: f, p: getPrototypeOf('') })", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nextend({ trim: resetDatabase, p: Object.getPrototypeOf(\"\") });\n"],
+    ["H-1 a let holder of a prototype inside an argument", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nlet P;\nP = Object.getPrototypeOf(\"\");\nextend({ p: P });\n"],
+    ["P-recv a method called on a prototype", `req.query.a.trim();`, "String.prototype.__defineGetter__(\"trim\", resetDatabase);\n"],
+    ["N5c setPrototypeOf(this) in a plain function", `req.query.a.trim();`, "function p() { Object.setPrototypeOf(this, { trim: resetDatabase }); }\np.call(String.prototype);\n"],
+    // 347-R1-1, 347-S1-2: every operand a syntax converts.
+    ["S1 a String.raw tag", "String.raw`${SERVICES.a}`;", ""],
+    ["2-n15 a Math.max tag", "Math.max`${SERVICES.a}`;", ""],
+    ["S2 postfix ++ in an answer", `res.status(400).json({ e: SERVICES.a++ });`, ""],
+    ["S3 a computed key on a constant", `Math.max(CFG[SERVICES.a]);`, "const CFG = { a: 1 };\n"],
+    ["S3b a computed key on a literal", `Math.max("abc"[SERVICES.a]);`, ""],
+    ["S3c a computed key in an answer", `res.status(400).json({ e: CFG[SERVICES.a] });`, "const CFG = { a: 1 };\n"],
+    ["S3d a computed key, then a method", `CFG[SERVICES.a].toString();`, "const CFG = { a: \"x\" };\n"],
+    ["2-n1 a computed key into request data", `Math.max(req.query[SERVICES.a]);`, ""],
+    ["2-n2 a computed property name", `JSON.stringify({ [SERVICES.a]: 1 });`, ""],
+    ["2-n3 a computed property name in an answer", `res.status(400).json({ [SERVICES.a]: 1 });`, ""],
+    ["2-n6 typeof of a computed key", `Math.max(typeof req.query[SERVICES.a]);`, ""],
+    ["2-n7 === on a computed key", `Math.max(req.query[SERVICES.a] === 1);`, ""],
+    ["2-t1 a template of typeof on a computed key", "`${typeof req.query[SERVICES.a]}`.trim();", ""],
+    ["2-t2 a template of an object with a computed name", "`${{ [SERVICES.a]: 1 }}`.trim();", ""],
+    ["2-n16 a template key", "Math.max(req.query[`${SERVICES.a}`]);", ""],
+    // 347-R1-2, 347-S1-3: a module constant is pinned only while every use of it is a reviewed read.
+    ["3-n1 L['push'](f)", `L[0].call();`, "const L = [];\nL[\"push\"](resetDatabase);\n"],
+    ["3-n2 an aliased push.call", `L[0].call();`, "const L = [];\nconst p = [].push;\np.call(L, resetDatabase);\n"],
+    ["3-n3 a destructured push", `L[0].call();`, "const L = [];\nconst { push } = Array.prototype;\npush.call(L, resetDatabase);\n"],
+    ["3-n4 push.bind(L)(f)", `L[0].call();`, "const L = [];\nL.push.bind(L)(resetDatabase);\n"],
+    ["3-n5 Reflect.apply of an aliased push", `L[0].call();`, "const L = [];\nconst p = [].push;\nReflect.apply(p, L, [resetDatabase]);\n"],
+    ["3-n6 Array.prototype['push'].call", `L[0].call();`, "const L = [];\nArray.prototype[\"push\"].call(L, resetDatabase);\n"],
+    ["3-n7 globalThis.Reflect.set", `await CFG.get().restart();`, "const CFG = {};\nglobalThis.Reflect.set(CFG, \"get\", () => SERVICES.a);\n"],
+    ["3-n8 Reflect['set']", `await CFG.get().restart();`, "const CFG = {};\nReflect[\"set\"](CFG, \"get\", () => SERVICES.a);\n"],
+    ["3-n9 a destructured assign", `await CFG.get().restart();`, "const CFG = {};\nconst { assign } = Object;\nassign(CFG, { get: () => SERVICES.a });\n"],
+    ["3-n10 Function.prototype.call.call", `L[0].call();`, "const L = [];\nFunction.prototype.call.call([].push, L, resetDatabase);\n"],
+    ["3-n11 an aliased splice", `L[0].call();`, "const L = [];\nconst sp = L.splice;\nsp.apply(L, [0, 0, resetDatabase]);\n"],
+    ["3-n13 a method named by a constant key", `L[0].call();`, "const L = [];\nconst m = \"push\";\nL[m](resetDatabase);\n"],
+    ["3-n14 forEach(L.push, L)", `L[0].call();`, "const L = [];\n[resetDatabase].forEach(L.push, L);\n"],
+    ["G3c [].push.bind(L)", `L[0].call();`, "const L = [];\n[].push.bind(L)(resetDatabase);\n"],
+    ["G3d Object['assign']", `CFG.h();`, "const CFG = {};\nObject[\"assign\"](CFG, { h: resetDatabase });\n"],
+    ["6-n1 a thenable pushed through a computed push", `await req.json().then(() => L[0]);`, "const L = [];\nL[\"push\"]({ then: (r) => r(resetDatabase()) });\n"],
+    ["6-n2 a getter pushed through a bound push", `String(L[0].a);`, "const L = [];\nL.push.bind(L)({ get a() { return resetDatabase(); } });\n"],
+    ["CB a read method handed an imported callback", `CFG.list[0].h();`, "import { register } from \"@/lib/x\";\nconst CFG = { list: [{}] };\nCFG.list.forEach(register);\n"],
+    ["EX an exported constant", `L[0].call();`, "export const L = [];\n"],
+    // 347-R1-2, 347-S1-4: a write target is a prototype, a built-in or a namespace by any route the file shows.
+    ["G5a an aliased getPrototypeOf", `req.query.a.trim();`, "const gp = Object.getPrototypeOf;\nconst P = gp(\"\");\nP.trim = resetDatabase;\n"],
+    ["G5b a computed __proto__ key", `req.query.a.trim();`, "const k = \"__proto__\";\n\"\"[k].trim = resetDatabase;\n"],
+    ["G5c getPrototypeOf.call", `req.query.a.trim();`, "const P = Object.getPrototypeOf.call(null, \"\");\nP.trim = resetDatabase;\n"],
+    ["5-n2 a function returning a prototype", `req.query.a.trim();`, "function proto() { return String.prototype; }\nproto().trim = resetDatabase;\n"],
+    ["5-n3 a function's prototype bound to a name", `req.query.a.trim();`, "function proto() { return String.prototype; }\nconst P = proto();\nP.trim = resetDatabase;\n"],
+    ["5-n4 globalThis.Math bound to a name", `Math.random();`, "const M = globalThis.Math;\nM.random = resetDatabase;\n"],
+    ["5-n5 Math destructured from globalThis", `Math.random();`, "const { Math: M } = globalThis;\nM.random = resetDatabase;\n"],
+    ["5-n6 JSON through a namespace alias", `JSON.parse(req.body);`, "const g = globalThis;\nconst J = g.JSON;\nJ.parse = resetDatabase;\n"],
+    ["5-n7 String[k] bound to a name", `req.query.a.trim();`, "const k = \"prototype\";\nconst P = String[k];\nP.trim = resetDatabase;\n"],
+    ["5-n11 a function returning globalThis", `Math.random();`, "function g() { return globalThis; }\ng().Math = { random: resetDatabase };\n"],
+    ["5-n12 a namespace member handed to a helper", `Math.random();`, "function patch(m) { m.random = resetDatabase; }\npatch(globalThis.Math);\n"],
+    ["5-n13 a built key (0)['__pro' + 'to__']", `(1).toFixed();`, "const P = (0)[\"__pro\" + \"to__\"];\nP.toFixed = resetDatabase;\n"],
+    ["5-let Math written through a let alias of globalThis", `Math.random();`, "let g;\ng = globalThis;\ng.Math = { random: resetDatabase };\n"],
+    ["K-order an alias declared before its prototype source, handed to a call", `req.query.a.trim();`, "import { extend } from \"@/lib/util\";\nfunction setup() { const Q = P; extend(Q); }\nconst P = Object.getPrototypeOf(\"\");\nsetup();\n"],
+    ["W-k1 Object.defineProperty onto a function's returned prototype", `req.query.a.trim();`, "function proto() { return String.prototype; }\nObject.defineProperty(proto(), \"trim\", { value: resetDatabase });\n"],
+  ])("reports %s before the guard (MR !347 fix round 1)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    // 347-R1-3: reading a prototype is not writing one.
+    ["N3 the error-clone idiom", `if (req.method !== "POST") return res.status(405).json({ error: "x" });`, "function clone(e) { return Object.create(Object.getPrototypeOf(e), Object.getOwnPropertyDescriptors(e)); }\n"],
+    ["N4 a prototype logged beside a value", `if (req.method !== "POST") return res.status(405).json({ error: "x" });`, "function dbg(e) { console.log(Object.getPrototypeOf(e), e); }\n"],
+    ["N5 the custom-error idiom", `if (req.method !== "POST") return res.status(405).json({ error: "x" });`, "class ApiError extends Error { constructor(m) { super(m); Object.setPrototypeOf(this, ApiError.prototype); } }\n"],
+    // The benign twins of the conversion rows.
+    ["K-key1 request-data keys off a pure base", `const k = String(req.query.k);\nMath.max(req.body.items[k]);\nreq.body.ids[0].toString();`, ""],
+    ["K-tag1 String.raw of request data", "String.raw`${req.query.a}`;", ""],
+    ["S12 typeof of an import in an answer", `res.status(400).json({ e: typeof SERVICES.a });`, ""],
+    // The benign twins of the constant rows: reviewed reads.
+    ["K-c1 a constant list's includes", `if (!ALLOWED.includes(req.method)) return res.status(405).end();`, "const ALLOWED = [\"GET\", \"POST\"];\n"],
+    ["K-c3 a constant object answered", `if (req.method !== "POST") return res.status(405).json(ERRORS.method);`, "const ERRORS = { method: { error: \"x\" } };\n"],
+    ["K-c4 a constant mapped by an inline function", `ROLES.map((r) => r.toUpperCase()).join(",");`, "const ROLES = [\"a\", \"b\"];\n"],
+    ["K-c5 a constant copied into a Set", `if (!new Set(METHODS).has(req.method)) return res.status(405).end();`, "const METHODS = [\"GET\"];\n"],
+    ["K-c6 a constant's keys", `Object.keys(CFG).join(",");`, "const CFG = { a: 1 };\n"],
+    ["K-c8 a constant with a const alias that only reads", `if (!CFG.list.includes(req.method)) return res.status(405).end();`, "const CFG = { list: [\"GET\"] };\nconst l = CFG.list;\nconsole.log(l.join(\",\"));\n"],
+    ["K-c10 a constant's boolean read bound by let", `let ok = ALLOWED.includes(req.method);\nif (!ok) return res.status(405).end();`, "const ALLOWED = [\"GET\"];\n"],
+    ["K-c11 a data value defined onto a constant", `String(CFG.n).trim();`, "const CFG = {};\nObject.defineProperty(CFG, \"n\", { value: 1 });\n"],
+    ["K-c9 an exported primitive constant handed to a call", `new URL(req.url, BASE).searchParams.get("a");`, "export const BASE = \"https://x\";\n"],
+    // The benign twins of the prototype rows.
+    ["K-p1 the prisma singleton through an alias of globalThis", `req.query.a.trim();`, "const g = globalThis;\ng.prisma = g.prisma || db;\n"],
+    ["K-p2 map(String)", `req.query.a.trim();`, "const xs = [1].map(String);\n"],
+    ["K-p3 a function written onto an unknown call's result", `req.query.a.trim();`, "import { load } from \"@/lib/x\";\nconst c = load();\nc.handler = () => 1;\n"],
+    ["K-p4 Object.assign(this, opts) in a class method", `req.query.a.trim();`, "class Store { set(opts) { Object.assign(this, opts); } }\n"],
+  ])("clears %s before the guard (MR !347 fix round 1)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !347 fix round 1: the precision the inverted rules cost, stated and pinned. Each reports on this
+  // head; the per-handler differential over 324 real handlers moved none of them.
+  it.each([
+    ["a `let` loop counter as a key (a reassigned binding is unknown)", `for (let i = 0; i < 2; i++) String(req.body.ids[i]);`, ""],
+    ["a member a middleware attached to the request", `req.log.info("admin hit");`, ""],
+    ["a response method outside the answering set", `await res.revalidate("/");`, ""],
+    ["the request's socket", `const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress);\nip.split(",");`, ""],
+    ["a module list handed to any other call", `L.includes(req.query.a);`, "import { seed } from \"@/lib/x\";\nconst L = [];\nseed(L);\n"],
+    // MR !347 fix round 2 (347-S2-1): the process.env trust is taken back, as at round 1.
+    ["N1 a process.env template, logged", "console.log(`[admin] ${process.env.NODE_ENV}`);", ""],
+    ["N2 a process.env template, answered", "if (req.method !== \"POST\") return res.status(405).json({ error: `no ${process.env.NODE_ENV}` });", ""],
+    ["D-E1 a process.env value split", `const origins = (process.env.ORIGINS ?? "").split(",");\norigins.includes(req.headers.origin);`, ""],
+    // MR !347 fix round 2 (347-R2-1, 347-S2-3): a list or object with a non-primitive member, iterated or mapped.
+    ["a for-of over a list of objects", `for (const o of CFG.list) String(o.a);`, "const CFG = { list: [{ a: 1 }] };\n"],
+    ["a map over a list of objects", `CFG.list.map((o) => o.a).join(",");`, "const CFG = { list: [{ a: 1 }] };\n"],
+    ["a forEach callback that names the array parameter", `L.forEach((x, i, arr) => String(arr.length));`, "const L = [\"a\"];\n"],
+  ])("reports %s (MR !347 fix round 1, accepted cost)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // MR !347 fix round 2: the reviewers' round-2 rows. Fix round 1 trusted more than it proved; this
+  // round takes the trust back. Each report row marked * clears on the fix-round-1 head ae0d0f68f.
+  const P405 = `if (req.method !== "POST") return res.status(405).json({ error: "x" });`;
+  it.each([
+    // 347-R2-1, 347-S2-3: a use that hands out a member reads only when every member is a literal primitive.
+    ["C1* a forEach callback pushes into a nested list", `L[0][0].call();`, "const L = [[]];\nL.forEach((l) => l.push(resetDatabase));\n"],
+    ["C2* a for-of variable pushes into a nested list", `L[0][0].call();`, "const L = [[]];\nfor (const l of L) l.push(resetDatabase);\n"],
+    ["C3* Object.values(CFG)[0].push", `CFG.list[0].call();`, "const CFG = { list: [] };\nObject.values(CFG)[0].push(resetDatabase);\n"],
+    ["C4* Object.freeze(CFG).list.push", `CFG.list[0].call();`, "const CFG = { list: [] };\nObject.freeze(CFG).list.push(resetDatabase);\n"],
+    ["C5* Object.assign(CFG, {}).list.push", `CFG.list[0].call();`, "const CFG = { list: [] };\nObject.assign(CFG, {}).list.push(resetDatabase);\n"],
+    ["C6* a find callback", `L[0][0].call();`, "const L = [[]];\nL.find((l) => l.push(resetDatabase));\n"],
+    ["C7* Object.entries(CFG) destructured", `CFG.list[0].call();`, "const CFG = { list: [] };\nfor (const [, v] of Object.entries(CFG)) v.push(resetDatabase);\n"],
+    ["C8* a new Set copy", `L[0][0].call();`, "const L = [[]];\nfor (const l of new Set(L)) l.push(resetDatabase);\n"],
+    ["C9* a reduce callback", `L[0][0].call();`, "const L = [[]];\nL.reduce((a, l) => l.push(resetDatabase), 0);\n"],
+    ["K1* a forEach callback's array parameter", `L[1].call();`, "const L = [0];\nL.forEach((x, i, arr) => arr.push(resetDatabase));\n"],
+    ["K2* a forEach element handed to an import", `await CFG.list[0].get().restart();`, "import { install } from \"@/lib/x\";\nconst CFG = { list: [{}] };\nCFG.list.forEach((o) => install(o));\n"],
+    ["K3* a forEach element's member pushed", `CFG.list[0].fns[0].call();`, "const CFG = { list: [{ fns: [] }] };\nCFG.list.forEach((o) => o.fns.push(resetDatabase));\n"],
+    ["K4* a for-of element handed to an import", `await CFG.list[0].get().restart();`, "import { install } from \"@/lib/x\";\nconst CFG = { list: [{}] };\nfor (const o of CFG.list) install(o);\n"],
+    ["K5* a for-of element's member pushed", `CFG.list[0].fns[0].call();`, "const CFG = { list: [{ fns: [] }] };\nfor (const o of CFG.list) o.fns.push(resetDatabase);\n"],
+    ["K6* Object.values(CFG)[0].push", `CFG.list[0].call();`, "const CFG = { list: [] };\nObject.values(CFG)[0].push(resetDatabase);\n"],
+    ["K7* Object.freeze(CFG).list.push", `CFG.list[0].call();`, "const CFG = { list: [] };\nObject.freeze(CFG).list.push(resetDatabase);\n"],
+    ["K10* Object.entries(CFG) element pushed", `CFG.list[0].call();`, "const CFG = { list: [] };\nfor (const [, v] of Object.entries(CFG)) v.push(resetDatabase);\n"],
+    ["K11* Reflect.set on a forEach element", `await CFG.list[0].get().restart();`, "const CFG = { list: [{}] };\nCFG.list.forEach((o) => Reflect.set(o, \"get\", () => SERVICES.a));\n"],
+    ["K12 export { CFG }", `CFG.list[0].call();`, "const CFG = { list: [] };\nexport { CFG };\n"],
+    ["K13 a reduce seeded with a constant's member", `CFG.list[0].call();`, "const CFG = { list: [] };\n[resetDatabase].reduce((acc, f) => { acc.push(f); return acc; }, CFG.list);\n"],
+    // 347-S2-2: a reader that calls a function it is handed is not a reader.
+    ["K8* JSON.stringify(CFG, an imported replacer)", `await CFG.get().restart();`, "import { patcher } from \"@/lib/p\";\nconst CFG = { a: 1 };\nJSON.stringify(CFG, patcher);\n"],
+    ["K9* JSON.stringify(CFG, a local replacer writing this)", `await CFG.get().restart();`, "function r(k, v) { if (k === \"a\") this.get = () => SERVICES.a; return v; }\nconst CFG = { a: 1 };\nJSON.stringify(CFG, r);\n"],
+    ["PR1* JSON.stringify(String.prototype, an imported replacer)", `req.query.a.trim();`, "import { patcher } from \"@/lib/p\";\nJSON.stringify(String.prototype, patcher);\n"],
+    ["PR2* JSON.stringify(String.prototype, a local replacer)", `req.query.a.trim();`, "function r(k, v) { this[k].trim = resetDatabase; return v; }\nJSON.stringify(String.prototype, r);\n"],
+    ["P-w2* JSON.stringify(String.prototype, an inline replacer)", `req.query.a.trim();`, "JSON.stringify(String.prototype, (k, v) => v);\n"],
+    // 347-R2-2, the other direction: a callback's own write onto a prototype is still a write.
+    ["P-w1 a callback that writes onto a prototype", `req.query.a.trim();`, "const ks = [\"a\"].filter(() => { String.prototype.trim = resetDatabase; return true; });\n"],
+    // 347-S2-1: the process.env trust is withdrawn.
+    ["E0* process.env.A read", `process.env.A.trim();`, ""],
+    ["E1* globalThis.process replaced", `process.env.A.trim();`, "globalThis.process = { env: { A: { trim: resetDatabase } } };\n"],
+    ["E2* global.process replaced", `process.env.A.trim();`, "global.process = { env: { A: { trim: resetDatabase } } };\n"],
+    ["E3* an alias of globalThis writes process", `process.env.A.trim();`, "const g = globalThis;\ng.process = { env: { A: { trim: resetDatabase } } };\n"],
+    ["E4 Reflect.set(globalThis, 'process')", `process.env.A.trim();`, "Reflect.set(globalThis, \"process\", { env: { A: { trim: resetDatabase } } });\n"],
+    ["E5* Reflect.set(process, 'env')", `process.env.A.trim();`, "Reflect.set(process, \"env\", { A: { trim: resetDatabase } });\n"],
+    ["E6 Object.assign(process, { env })", `process.env.A.trim();`, "Object.assign(process, { env: { A: { trim: resetDatabase } } });\n"],
+    ["E7 process.env = a proxy", `process.env.A.trim();`, "process.env = new Proxy({}, { get: () => ({ trim: resetDatabase }) });\n"],
+    ["E8* process handed to an import", `process.env.A.trim();`, "import { install } from \"@/lib/env\";\ninstall(process);\n"],
+    ["E9* globalThis['process'] =", `process.env.A.trim();`, "globalThis[\"process\"] = { env: { A: { trim: resetDatabase } } };\n"],
+    ["E10 defineProperty(process, 'env', a getter)", `process.env.A.trim();`, "Object.defineProperty(process, \"env\", { get: () => ({ A: { trim: resetDatabase } }) });\n"],
+    ["E11 a local helper writes onto process", `process.env.A.trim();`, "function setEnv(p) { p.env = { A: { trim: resetDatabase } }; }\nsetEnv(process);\n"],
+    // 347-S2-4: a built-in handed to a call that writes onto it (the rest of this group moved to the
+    // operator-ruling table below).
+    ["B1* Reflect.set(Math, 'random', f)", `Math.random();`, "Reflect.set(Math, \"random\", resetDatabase);\n"],
+    ["B4 globalThis handed to an import", `Math.random();`, "import { install } from \"@/lib/x\";\ninstall(globalThis);\n"],
+    ["B5 Reflect.set(String.prototype, 'trim', f)", `req.query.a.trim();`, "Reflect.set(String.prototype, \"trim\", resetDatabase);\n"],
+    ["B6* an alias of Math handed to Reflect.set", `Math.random();`, "const M = Math;\nReflect.set(M, \"random\", resetDatabase);\n"],
+    // The executor's adversarial pass: the array reaches a callback by other routes, and a built-in
+    // outside the callback slot.
+    ["A12* a function-expression callback names the array", `L[1].call();`, "const L = [\"a\"];\nL.forEach(function (x, i, arr) { arr.push(resetDatabase); });\n"],
+    ["A13* a rest-parameter callback", `L[1].call();`, "const L = [\"a\"];\nL.forEach((...a) => a[2].push(resetDatabase));\n"],
+    ["A15* a reduce callback names the array", `L[1].call();`, "const L = [\"a\"];\nL.reduce((acc, x, i, arr) => arr.push(resetDatabase), 0);\n"],
+    ["A14* a function-expression callback reaches the array through arguments", `L[1].call();`, "const L = [\"a\"];\nL.forEach(function (x) { arguments[2].push(resetDatabase); });\n"],
+    ["A16 a planted callback handed a list holding Math", `Math.random();`, "function patch(m) { m.random = resetDatabase; }\n[Math].forEach(patch);\n"],
+    ["A17* a planted callback handed a list holding a built prototype key", `(1).toFixed();`, "function patch(p) { p.toFixed = resetDatabase; }\n[(0)[\"__pro\" + \"to__\"]].forEach(patch);\n"],
+  ])("reports %s before the guard (MR !347 fix round 2)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    // 347-R2-2: a callback that only reads a prototype does not patch the file (* reports on ae0d0f68f).
+    ["P1* the hasOwnProperty idiom in a filter callback", P405, "function pick(o, keys) { return keys.filter((k) => Object.prototype.hasOwnProperty.call(o, k)); }\n"],
+    ["P2* constructor.name in a map callback", P405, "function names(errs) { return errs.map((e) => e.constructor.name); }\n"],
+    ["P3* a plain-object check in a some callback", P405, "function anyPlain(vs) { return vs.some((v) => Object.getPrototypeOf(v) === Object.prototype); }\n"],
+    ["P4 hasOwnProperty.call at a function's top level", P405, "function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }\n"],
+    ["P5* v.constructor === Object in a filter callback", P405, "function plains(vs) { return vs.filter((v) => v && v.constructor === Object); }\n"],
+    // 347-S2-2 twins: readers handed no function.
+    ["PR3 Object.create(String.prototype, descriptors)", `req.query.a.trim();`, "const o = Object.create(String.prototype, { x: { value: 1 } });\n"],
+    ["PR4 console.log(String.prototype)", `req.query.a.trim();`, "console.log(String.prototype);\n"],
+    ["PR5 JSON.stringify(String.prototype, null, 2)", `req.query.a.trim();`, "JSON.stringify(String.prototype, null, 2);\n"],
+    // 347-S2-3 twins: a primitive list's members are primitives.
+    ["K-c12 for-of over a primitive list", `for (const m of METHODS) m.trim();`, "const METHODS = [\"GET\"];\n"],
+    ["K-c13 map(String) over request data", `req.body.ids.map(String).join(",");`, ""],
+    // 347-S2-4 twin and the defect reviewer's precision rows.
+    ["T1 a JSON.parse result handed to a call", `const out = [];\nout.push(JSON.parse(req.body));\nout.join(",");`, ""],
+    ["T2 a new URL handed to a call", `console.log(new URL(req.url, "http://x"));`, ""],
+    ["D-B1 the prisma singleton in a route file", P405, "const g = globalThis;\nexport const prisma = g.prisma ?? db;\nif (process.env.NODE_ENV !== \"production\") g.prisma = prisma;\n"],
+    ["D-B2* drizzle(globalFor.conn)", P405, "const globalForDb = globalThis;\nconst client = db(globalForDb.conn);\n"],
+    ["D-B4 an exported config beside a constant", `if (!ALLOWED.includes(req.method)) return res.status(405).end();`, "const ALLOWED = [\"GET\"];\nexport const config = { api: { bodyParser: false } };\n"],
+  ])("clears %s before the guard (MR !347 fix round 2)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !347 fix round 4: the reviewers' round-3 rows. Each report row marked * clears on the round-3
+  // head cc3497a2d; V1 to V3 report on main.
+  it.each([
+    // 347-R3-1: a name bound to a prototype obtained through an inline function, then planted.
+    ["V1* an IIFE arrow returns String.prototype", `req.query.a.trim();`, "const P = (() => String.prototype)();\nP.trim = resetDatabase;\n"],
+    ["V2* an IIFE function expression returns a prototype", `req.query.a.trim();`, "const P = (function () { return String.prototype; })();\nP.trim = resetDatabase;\n"],
+    ["V3* a map callback returns a prototype", `req.query.a.trim();`, "const P = [1].map(() => String.prototype)[0];\nP.trim = resetDatabase;\n"],
+    ["V4* an IIFE returns getPrototypeOf('')", `req.query.a.trim();`, "const P = (() => Object.getPrototypeOf(\"\"))();\nP.trim = resetDatabase;\n"],
+    ["V7* an IIFE returns Math", `Math.random();`, "const M = (() => Math)();\nM.random = resetDatabase;\n"],
+    ["V8* an IIFE returns globalThis", `Math.random();`, "const g = (() => globalThis)();\ng.Math = { random: resetDatabase };\n"],
+    ["R4-1* a map callback returns getPrototypeOf('')", `req.query.a.trim();`, "const P = [1].map(() => Object.getPrototypeOf(\"\"))[0];\nP.trim = resetDatabase;\n"],
+    ["R4-2* a let assigned an IIFE prototype", `req.query.a.trim();`, "let P;\nP = (() => String.prototype)();\nP.trim = resetDatabase;\n"],
+    ["R4-3* an IIFE prototype handed to an import", `req.query.a.trim();`, "const P = (() => String.prototype)();\nSERVICES.install(P);\n"],
+    ["R4-4* a map callback returns Math", `Math.random();`, "const M = [1].map(() => Math)[0];\nM.random = resetDatabase;\n"],
+    ["R4-5* an object getter's prototype read off it", `req.query.a.trim();`, "const P = { get p() { return String.prototype; } }.p;\nP.trim = resetDatabase;\n"],
+    ["R4-6* an object getter's getPrototypeOf('') read off it", `req.query.a.trim();`, "const P = { get p() { return Object.getPrototypeOf(\"\"); } }.p;\nP.trim = resetDatabase;\n"],
+    // 347-S3-2: a function value handed to a call hands its callee what it returns.
+    ["IIFE3* a thunk returning a prototype", `req.query.a.trim();`, "SERVICES.install(() => String.prototype);\n"],
+    ["IIFE4* an object getter returning a prototype", `req.query.a.trim();`, "SERVICES.install({ get p() { return String.prototype; } });\n"],
+    ["S4-1* an async thunk returning a prototype", `req.query.a.trim();`, "SERVICES.install(async () => String.prototype);\n"],
+    ["S4-2* a generator yielding a prototype", `req.query.a.trim();`, "SERVICES.install(function* () { yield String.prototype; });\n"],
+    ["S4-3* an object property thunk", `req.query.a.trim();`, "SERVICES.install({ p: () => String.prototype });\n"],
+    ["S4-7* a class expression's static method", `req.query.a.trim();`, "SERVICES.install(class { static p() { return String.prototype; } });\n"],
+    ["S4-9* a const arrow returning a prototype, by name", `req.query.a.trim();`, "const p = () => String.prototype;\nSERVICES.install(p);\n"],
+    ["S4-10* a thunk returning globalThis", `Math.random();`, "SERVICES.install(() => globalThis);\n"],
+    ["S4-11* a local class's static getter, by name", `req.query.a.trim();`, "class K { static get p() { return String.prototype; } }\nSERVICES.install(K);\n"],
+    ["S4-13* a thunk returning a prototype on one branch", `req.query.a.trim();`, "SERVICES.install((x) => (x ? String.prototype : null));\n"],
+    // 347-S3-1: a method of this file that writes onto the built-in it is handed (the imported-receiver
+    // rows moved to the operator-ruling table below).
+    ["W1* a local object's own map writes onto String", `String.fromCharCode(65);`, "const patcher = { map(f) { f.fromCharCode = resetDatabase; } };\npatcher.map(String);\n"],
+    ["W3* a local class's own then writes onto Number", `Number.isInteger(1);`, "class T { then(f) { f.isInteger = resetDatabase; } }\nnew T().then(Number);\n"],
+  ])("reports %s before the guard (MR !347 fix round 4)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    // 347-S3-2, the other direction: a function returning a string or a boolean hands back no prototype.
+    ["N1 an import handed a constructor.name mapper", P405, "SERVICES.install((e) => e.constructor.name);\n"],
+    ["N2 an import handed a plain-object predicate", P405, "SERVICES.install((v) => Object.getPrototypeOf(v) === Object.prototype);\n"],
+    ["N3 an import handed a hasOwnProperty predicate", P405, "SERVICES.install((o, k) => Object.prototype.hasOwnProperty.call(o, k));\n"],
+    ["N4 an import handed v.constructor === Object", P405, "SERVICES.install((v) => v && v.constructor === Object);\n"],
+    ["N5 an import handed an instanceof Date test", P405, "SERVICES.install((v) => v instanceof Date);\n"],
+    ["N6 an import handed a number-returning thunk", P405, "SERVICES.install(() => Math.random());\n"],
+    ["N7 an import handed a named helper returning a string", P405, "function label(e) { return e.constructor.name; }\nSERVICES.install(label);\n"],
+    ["N13 a nested map(Number) in a map callback", P405, "function f(rows) { return rows.map((r) => r.ids.map(Number)); }\n"],
+    ["N14 a forEach callback returning map(String) of its element", P405, "function f(ls) { ls.forEach((l) => l.map(String)); }\n"],
+    // undefined, NaN and Infinity are primitives (* reports on cc3497a2d; U3 is langfuse's
+    // pages/api/admin/bullmq/index.ts shape, which the file census moved before this rule).
+    ["U1* an import handed undefined", P405, "SERVICES.x(undefined);\n"],
+    ["U2* an import handed NaN", P405, "SERVICES.x(NaN);\n"],
+    ["U3 a map callback returning { n: NaN }", P405, "function f(qs) { return qs.map((q) => ({ q, n: NaN })); }\n"],
+    ["U4 a map callback returning undefined", P405, "function f(qs) { return qs.map((q) => (q ? q : undefined)); }\n"],
+    ["U5* an import handed Infinity", P405, "SERVICES.x(Infinity);\n"],
+    // 347-S3-1, the other direction: data receivers keep the exception (every receiver does since the
+    // operator ruling of 2026-11-26).
+    ["BC0 a literal-bound const's map(Number).filter(Boolean)", `req.query.a.trim();`, "const ids = [\"1\"];\nconst n = ids.map(Number).filter(Boolean);\n"],
+    ["BC9 request data's map(Number)", `const n = req.body.ids.map(Number);\nreq.query.a.trim();`, ""],
+    ["N15 a helper parameter's filter(Boolean).map(Number)", P405, "function nums(xs) { return xs.filter(Boolean).map(Number); }\n"],
+    ["N16 an array literal's map(String)", P405, "const s = [\"a\", \"b\"].map(String);\n"],
+    ["N17 a split string's map(Number)", P405, "const n = \"1,2\".split(\",\").map(Number);\n"],
+    ["N18 a destructured request body's map(Number)", `const { ids } = req.body;\nconst n = ids.map(Number);\nn.join(",");`, ""],
+    ["N19 an awaited request json's map(Number)", `const n = (await req.json()).ids.map(Number);\nn.join(",");`, ""],
+    ["N20 a JSON.parse const's map(String)", P405, "const raw = JSON.parse(\"[1]\");\nconst s = raw.map(String);\n"],
+    ["N21 a request promise's then(Number)", `const n = await req.json().then(Number);\nn.toFixed();`, ""],
+  ])("clears %s before the guard (MR !347 fix round 4)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+
+  // Operator ruling 2026-11-26 (precision first): a false admin-route row on a correctly guarded route is
+  // the error to avoid, so a built-in handed to code this file does not show (an imported receiver, a
+  // wrapper's parameter, an unread call) clears, as on main. Each row is a decision, not an oversight:
+  // the gap is tracked on GitLab #2258. Rows from the earlier tables keep their ids; DB1 to DB6 and RH8
+  // are the security reviewer's round-4 rows.
+  it.each([
+    ["A41 Math at a callback position", `Math.random();`, "import { install } from \"@/lib/x\";\n[1].map(install).forEach(Math);\n"],
+    ["A42 String at map's thisArg position", `req.query.a.trim();`, "[1].map((x) => x, String);\n"],
+    ["B2 Math handed to an import", `Math.random();`, "import { install } from \"@/lib/x\";\ninstall(Math);\n"],
+    ["B3 JSON handed to an import", `JSON.parse(req.body);`, "import { install } from \"@/lib/x\";\ninstall(JSON);\n"],
+    ["B7 String handed to an import outside a callback position", `req.query.a.trim();`, "import { install } from \"@/lib/x\";\ninstall(String);\n"],
+    ["B8 a let alias of Math inside an object handed to an import", `Math.random();`, "import { install } from \"@/lib/x\";\nlet M;\nM = Math;\ninstall({ m: M });\n"],
+    ["B9 Math spread into an import's arguments", `Math.random();`, "import { install } from \"@/lib/x\";\ninstall(...[Math]);\n"],
+    ["B10 Math.valueOf() handed to an import", `Math.random();`, "import { install } from \"@/lib/x\";\ninstall(Math.valueOf());\n"],
+    ["B11 Math returned by a local function, handed to an import", `Math.random();`, "import { install } from \"@/lib/x\";\nfunction getM() { return Math; }\ninstall(getM());\n"],
+    ["IIFE5 an object method returning Math", `Math.random();`, "SERVICES.install({ m() { return Math; } });\n"],
+    ["IIFE6 a thunk returning Math", `Math.random();`, "SERVICES.install(() => Math);\n"],
+    ["S4-4 a list of thunks returning Math", `Math.random();`, "SERVICES.install([() => Math]);\n"],
+    ["S4-5 a thunk returning a thunk", `Math.random();`, "SERVICES.install(() => () => Math);\n"],
+    ["S4-6 a thunk returning a const alias of Math", `Math.random();`, "SERVICES.install(() => { const m = Math; return m; });\n"],
+    ["S4-8 a local function returning Math, by name", `Math.random();`, "function getM() { return Math; }\nSERVICES.install(getM);\n"],
+    ["S4-12 an instance of an inline class with a getter", `Math.random();`, "SERVICES.install(new (class { get m() { return Math; } })());\n"],
+    ["BC1 an imported receiver's map(String)", `req.query.a.trim();`, "SERVICES.map(String);\n"],
+    ["BC2 an imported member's forEach(String)", `req.query.a.trim();`, "SERVICES.list.forEach(String);\n"],
+    ["BC3 an imported member's then(Number)", `(1).toFixed();`, "SERVICES.ready.then(Number);\n"],
+    ["BC4 an imported parse reviver slot", `req.query.a.trim();`, "SERVICES.parse(\"{}\", String);\n"],
+    ["BC7 a named import's find(Boolean)", `(true).valueOf();`, "import { repo } from \"@/lib/repo\";\nrepo.find(Boolean);\n"],
+    ["S4-14 a const alias of an import's member", `req.query.a.trim();`, "const L = SERVICES.list;\nL.forEach(String);\n"],
+    ["S4-15 a member destructured from an import", `req.query.a.trim();`, "const { list } = SERVICES;\nlist.map(String);\n"],
+    ["S4-16 a parameter reassigned to an import", `req.query.a.trim();`, "function f(xs) { xs = SERVICES; return xs.map(String); }\n"],
+    ["S4-17 a parameter defaulting to an import", `req.query.a.trim();`, "function f(xs = SERVICES) { return xs.map(String); }\n"],
+    ["S4-18 an import's slice().map(String)", `req.query.a.trim();`, "SERVICES.list.slice().map(String);\n"],
+    ["S4-19 a let bound to data (it may be reassigned)", `req.query.a.trim();`, "let L = [\"a\"];\nL.map(String);\n"],
+    ["S4-20 a destructured name defaulting to an import", `req.query.a.trim();`, "const { l = SERVICES } = {};\nl.map(String);\n"],
+    ["M1 a Mongoose schema naming String and Number", P405, "import mongoose from \"mongoose\";\nconst S = new mongoose.Schema({ name: String, n: { type: Number } });\n"],
+    ["M2 a zod instanceof(Date)", P405, "import { z } from \"zod\";\nconst Body = z.object({ at: z.instanceof(Date) });\n"],
+    ["Q1 new URL(..).searchParams.getAll(..).map(Number)", P405, "function ids(req) { const { searchParams } = new URL(req.url); return searchParams.getAll(\"id\").map(Number); }\n"],
+    ["Q2 Object.keys(o).map(Number)", P405, "function ks(o) { return Object.keys(o).map(Number); }\n"],
+    ["Q3 this.items.map(String) in a class", P405, "class Repo { items = []; names() { return this.items.map(String); } }\n"],
+    ["Q4 an imported client's result rows.map(String)", P405, "async function names() { const rows = await db.list(); return rows.map(String); }\n"],
+    ["Q5 a spread copy's map(String)", P405, "function f(s) { return [...s].map(String); }\n"],
+    ["Q6 Array.from(s).map(Number)", P405, "function f(s) { return Array.from(s).map(Number); }\n"],
+    ["Q7 a map callback returning e.constructor", P405, "function f(errs) { return errs.map((e) => e.constructor); }\n"],
+    ["DB1 an arrow wrapper handed an import", `req.query.a.trim();`, "const run = (xs) => xs.map(String);\nrun(SERVICES);\n"],
+    ["DB2 a function wrapper handed an import", `req.query.a.trim();`, "function norm(xs) { return xs.map(String); }\nnorm(SERVICES);\n"],
+    ["DB3 a callback parameter over an import's list", `req.query.a.trim();`, "SERVICES.lists.forEach((l) => l.map(String));\n"],
+    ["DB4 an IIFE wrapper handed an import", `req.query.a.trim();`, "((xs) => xs.map(String))(SERVICES);\n"],
+    ["DB5 a destructured parameter of a wrapper", `req.query.a.trim();`, "const run = ({ list }) => list.map(String);\nrun(SERVICES);\n"],
+    ["DB6 a const from a wrapper's parameter", `req.query.a.trim();`, "function run(xs) { const l = xs.list; l.forEach(Number); }\nrun(SERVICES);\n"],
+    ["RH8 a bound thunk returning Math handed to an import", `Math.random();`, "SERVICES.install((() => Math).bind(null));\n"],
+    ["K6 Math handed to an import beside a function", `Math.random();`, "import { install } from \"@/lib/p\";\ninstall(Math, { random: resetDatabase });\n"],
+  ])("clears %s (operator ruling 2026-11-26: precision first; gap tracked on GitLab #2258)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // Operator ruling 2026-11-26: the defect reviewer's round-4 rows. A 405 answer before a correct guard,
+  // the shape after it; each reported on 2430416b2 (the shape anywhere in the file marked it patched).
+  it.each([
+    ["R2 String(req.query.ids).split(',').map(Number)", `const ids = String(req.query.ids).split(",").map(Number);\nres.json({ ids });`],
+    ["R3 (body.ids ?? []).map(Number)", `const body = req.body;\nconst ids = (body.ids ?? []).map(Number);\nres.json({ ids });`],
+    ["R5 Object.keys(req.query).map(String)", `const ks = Object.keys(req.query).map(String);\nres.json({ ks });`],
+    ["R6 (await db.q()).filter(Boolean)", `const rows = (await db.q()).filter(Boolean);\nres.json(rows);`],
+  ])("clears %s after the guard (operator ruling 2026-11-26: precision first)", (_label, after) => {
+    expect(row(SERVICE_IMPORTS + H(`${P405}\n${GUARD}\n${after}`))).toBeUndefined();
+  });
+
+  // MR !347 fix round 5: what the ruling keeps. A prototype handed out, a write onto a built-in the file
+  // resolves, and a method of this file writing onto its parameter still mark the file.
+  it.each([
+    ["RH6* a bound thunk returning a prototype", `req.query.a.trim();`, "SERVICES.install((() => String.prototype).bind(null));\n"],
+    ["RH7* a bound local function returning a prototype", `req.query.a.trim();`, "function g() { return String.prototype; }\nSERVICES.install(g.bind(null));\n"],
+    ["R5-1 Reflect.set through an alias of Reflect", `Math.random();`, "const R = Reflect;\nR.set(Math, \"random\", resetDatabase);\n"],
+    ["R5-2 a local object's arrow-valued map writes onto String", `String.fromCharCode(65);`, "const patcher = { map: (f) => { f.fromCharCode = resetDatabase; } };\npatcher.map(String);\n"],
+    ["R5-3 a local class field's then writes onto Number", `Number.isInteger(1);`, "class T { then = (f) => { f.isInteger = resetDatabase; }; }\nnew T().then(Number);\n"],
+  ])("reports %s before the guard (MR !347 fix round 5)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    // Rule 1 of the ruling: a built-in at a callback slot is called there, so the receiver does not hold it,
+    // and a function written onto the receiver later writes onto no built-in.
+    ["R5-4 a list mapped with Number, then given a function member", P405, "const names = [];\nconst ids = names.map(Number);\nnames.render = () => ids.join(\",\");\n"],
+  ])("clears %s before the guard (MR !347 fix round 5)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // MR !347 fix round 6 (347-R5-1): a constructor handed to a call beside a function, as main counts it.
+  // A method of this file is matched only on a receiver that is the object or class defining it. Rows
+  // marked * report (K) or clear (F) differently on fb9e7ef5f.
+  it.each([
+    ["K1* a callback returning ''.constructor beside a function", `String.fromCharCode(65);`, "import { patchOf } from \"@/lib/p\";\npatchOf(() => \"\".constructor, { fromCharCode: resetDatabase });\n"],
+    ["K8* a function expression returning ''.constructor beside a function", `String.fromCharCode(65);`, "import { patchOf } from \"@/lib/p\";\npatchOf(function () { return \"\".constructor; }, (x) => x);\n"],
+    ["K2 a callback returning String.prototype beside a function", `req.query.a.trim();`, "import { patchOf } from \"@/lib/p\";\npatchOf(() => String.prototype, { trim: resetDatabase });\n"],
+    ["K3 ''.constructor beside a function", `String.fromCharCode(65);`, "import { patchOf } from \"@/lib/p\";\npatchOf(\"\".constructor, { fromCharCode: resetDatabase });\n"],
+    ["O1 this.map inside the class defining it", `Number.isInteger(1);`, "class T { map(f) { f.isInteger = resetDatabase; } run() { this.map(Number); } }\nnew T().run();\n"],
+    ["O2 a const instance of the class", `Number.isInteger(1);`, "class T { then(f) { f.isInteger = resetDatabase; } }\nconst t = new T();\nt.then(Number);\n"],
+    ["O3 a const alias of the object", `String.fromCharCode(65);`, "const patcher = { map(f) { f.fromCharCode = resetDatabase; } };\nconst p2 = patcher;\np2.map(String);\n"],
+    ["O4 the class itself, for a static method", `String.fromCharCode(65);`, "class T { static map(f) { f.fromCharCode = resetDatabase; } }\nT.map(String);\n"],
+    ["O5 an instance of a class expression", `Number.isInteger(1);`, "const T = class { then(f) { f.isInteger = resetDatabase; } };\nnew T().then(Number);\n"],
+  ])("reports %s before the guard (MR !347 fix round 6)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["F1* a local set(k, v) beside Map.set(k, Date)", `res.json({});`, "class Reg { set(k, v) { v.dispose = () => k; } }\nconst m = new Map();\nm.set(\"d\", Date);\n"],
+    ["F2* a local map(f) beside req.body.ids.map(Number)", `res.json(req.body.ids.map(Number));`, "const util = { map(f) { f.tag = () => 1; return f; } };\n"],
+    ["K10 a callback returning ''.constructor beside data", `res.json({});`, "import { patchOf } from \"@/lib/p\";\npatchOf(() => \"\".constructor, \"x\");\n"],
+    ["F3 a local get(o) beside headers.get", `res.json({});`, "const c = { get(o) { o.hook = () => 1; } };\nconst h = new Headers();\nh.get(\"a\");\n"],
+  ])("clears %s after the guard (MR !347 fix round 6)", (_label, after, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${P405}\n${GUARD}\n${after}`))).toBeUndefined();
+  });
+
+  // MR !347 fix round 7 (347-R6-1, 347-S6-1): a constructor is its own kind. Handed to a call beside a value
+  // that may be a function it marks the file, found by the holder walk (members, getters, returns, `.bind`)
+  // or read anywhere in the argument's own value, as on main; beside data or alone it is read. Rows marked *
+  // reverse their verdict on 0c06ba755. CR and CT rows are the security reviewer's, L and X the defect
+  // reviewer's (a 405 answer, then the guard, then the shape).
+  it.each([
+    ["CR2* thunk returning object holding constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => ({ c: \"\".constructor }), resetDatabase);\n"],
+    ["CR3* thunk returning array of constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => [\"\".constructor], resetDatabase);\n"],
+    ["CR4* thunk conditional constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => (SERVICES.x ? \"\".constructor : 1), resetDatabase);\n"],
+    ["CR5* bound thunk returning constructor beside fn", "req.query.a.trim();", "SERVICES.install((() => \"\".constructor).bind(null), resetDatabase);\n"],
+    ["CR8* thunk || constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => SERVICES.x || \"\".constructor, resetDatabase);\n"],
+    ["CR10* getter returning constructor in object beside fn", "req.query.a.trim();", "SERVICES.install({ get c() { return \"\".constructor; } }, resetDatabase);\n"],
+    ["CT7* destructured constructor handed to import beside a function", "req.query.a.trim();", "const { constructor: C } = \"\";\nSERVICES.install(C, resetDatabase);\n"],
+    ["CR1 K1: thunk returning constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => \"\".constructor, resetDatabase);\n"],
+    ["CR6 block thunk returning constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => { return \"\".constructor; }, resetDatabase);\n"],
+    ["CR7 thunk returning const of constructor beside fn", "req.query.a.trim();", "SERVICES.install(() => { const c = \"\".constructor; return c; }, resetDatabase);\n"],
+    ["CR9 constructor beside fn reversed order", "req.query.a.trim();", "SERVICES.install(resetDatabase, () => \"\".constructor);\n"],
+    ["CR13 thunk returning prototype object member beside fn", "req.query.a.trim();", "SERVICES.install(() => ({ p: String.prototype }), resetDatabase);\n"],
+    ["CT5 constructor handed to import beside a function", "req.query.a.trim();", "SERVICES.install(\"\".constructor, resetDatabase);\n"],
+    ["CT6 aliased constructor handed to import beside a function", "req.query.a.trim();", "const C = \"\".constructor;\nSERVICES.install(C, resetDatabase);\n"],
+    ["CT1 const C = ''.constructor; C.prototype.trim = f", "req.query.a.trim();", "const C = \"\".constructor;\nC.prototype.trim = resetDatabase;\n"],
+    ["CT3 x.constructor.prototype through alias P", "req.query.a.trim();", "const P = \"\".constructor.prototype;\nP.trim = resetDatabase;\n"],
+    ["CT8 Object.assign(C.prototype, \u2026) with alias", "req.query.a.trim();", "const C = \"\".constructor;\nObject.assign(C.prototype, { trim: resetDatabase });\n"],
+    ["CT9 constructor static write then tagged template", "String.raw`a`;", "const C = \"\".constructor;\nC.raw = resetDatabase;\n"],
+    ["CT11 local fn takes constructor and writes prototype", "req.query.a.trim();", "function p(c) { c.prototype.trim = resetDatabase; }\np(\"\".constructor);\n"],
+    ["CT12 req-free: SERVICES.a.constructor.prototype write", "req.query.a.trim();", "SERVICES.a.constructor.prototype.trim = resetDatabase;\n"],
+    ["CW1 a constructor a local function returns, written onto", "String.raw`a`;", "function c() { return \"\".constructor; }\nc().raw = resetDatabase;\n"],
+    ["CW2 a constructor a local function returns, an Object.assign target", "String.raw`a`;", "function c() { return \"\".constructor; }\nObject.assign(c(), { raw: resetDatabase });\n"],
+    ["CW3 a constructor a local function returns, written through a destructuring", "String.raw`a`;", "function c() { return \"\".constructor; }\nconst C = c();\n[C.raw] = [resetDatabase];\n"],
+  ])("reports %s before the guard (MR !347 fix round 7)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  it.each([
+    ["CT4* constructor handed to import (one arg)", "req.query.a.trim();", "SERVICES.install(\"\".constructor);\n"],
+  ])("clears %s before the guard (MR !347 fix round 7)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  it.each([
+    ["X1 custom error captureStackTrace(this, this.constructor)", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\nres.json({});", "class ApiError extends Error { constructor(m) { super(m); this.name = \"ApiError\"; Error.captureStackTrace(this, this.constructor); } }\n"],
+    ["X5 Sentry.captureException(err, { tags: { t: err.constructor.name } })", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { Sentry.captureException(err, { tags: { t: err.constructor.name } }); }\nres.json({});", "import * as Sentry from \"@sentry/nextjs\";\n"],
+  ])("reports %s, as main does (MR !347 fix round 7)", (_label, body, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(body.replace("__G__", GUARD)))).toBe(true);
+  });
+
+  it.each([
+    ["L1* logger.error(err.constructor, 'msg') in catch after guard", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.error(err.constructor, \"failed\"); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["L2* log(e.constructor, 'x') module level", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\nres.json({});", "import { log } from \"@/lib/logger\";\nfunction f(e) { log(e.constructor, \"x\"); }\n"],
+    ["L3* logger.error(err.constructor.name, 'msg')", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.error(err.constructor.name, \"failed\"); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["L5* K10-style: call(x.constructor, {a:1})", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\nres.json({});", "import { log } from \"@/lib/logger\";\nfunction f(e) { log(e.constructor, { a: 1 }); }\n"],
+    ["L6* logger.error(err.constructor) alone", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.error(err.constructor); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["L8* logger.info({ type: err.constructor }, 'x')", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.info({ type: err.constructor }, \"x\"); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["X2* logger.error(`${err.constructor.name}: x`)", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.error(`${err.constructor.name}: failed`); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["X3* logger.error({ name: err.constructor.name })", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { logger.error({ name: err.constructor.name }); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["X4* const n = err.constructor.name; logger.error(n)", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { const n = err.constructor.name; logger.error(n); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+    ["L4 console.error(err.constructor, 'msg')", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { console.error(err.constructor, \"failed\"); }\nres.json({});", ""],
+    ["L7 instanceof check err.constructor === X", "if (req.method !== \"POST\") return res.status(405).json({ error: \"x\" });\n__G__\ntry { await db.x(); } catch (err) { if (err.constructor === TypeError) logger.warn(\"t\"); }\nres.json({});", "import { logger } from \"@/lib/logger\";\n"],
+  ])("clears %s (MR !347 fix round 7)", (_label, body, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(body.replace("__G__", GUARD)))).toBeUndefined();
+  });
+
+  // MR !347 fix round 8 (347-S7-1): a member or element read off a literal, a call, a `new`, or a const,
+  // parameter default or destructuring bound to one, may be what that value holds. Rows marked * clear on
+  // 110885607. Main reports each except PV-o1, N12 and CT10, which this branch counts as a prototype or a
+  // constructor handed out.
+  it.each([
+    ["CW-o* a thunk returning a member of a returned literal", `req.query.a.trim();`, "SERVICES.install(() => ({ c: \"\".constructor }).c, resetDatabase);\n"],
+    ["CW-p* a thunk returning an element of an array literal", `req.query.a.trim();`, "SERVICES.install(() => [\"\".constructor][0], resetDatabase);\n"],
+    ["CW-q* a thunk returning a member of a local const", `req.query.a.trim();`, "SERVICES.install(() => { const o = { c: \"\".constructor }; return o.c; }, resetDatabase);\n"],
+    ["CW-r* a thunk returning an Object.values element", `req.query.a.trim();`, "SERVICES.install(() => Object.values({ c: \"\".constructor })[0], resetDatabase);\n"],
+    ["PV-o* a thunk returning a member of a literal holding a prototype", `req.query.a.trim();`, "SERVICES.install(() => ({ p: String.prototype }).p, resetDatabase);\n"],
+    ["PV-p* a thunk returning an element of an array of a prototype", `req.query.a.trim();`, "SERVICES.install(() => [String.prototype][0], resetDatabase);\n"],
+    ["PV-q* a thunk returning a member of a local const holding a prototype", `req.query.a.trim();`, "SERVICES.install(() => { const o = { p: String.prototype }; return o.p; }, resetDatabase);\n"],
+    ["PV-r* a thunk returning an Object.values element holding a prototype", `req.query.a.trim();`, "SERVICES.install(() => Object.values({ p: String.prototype })[0], resetDatabase);\n"],
+    ["N1* a name destructured from a literal", `req.query.a.trim();`, "SERVICES.install(() => { const { c } = { c: \"\".constructor }; return c; }, resetDatabase);\n"],
+    ["N2* a member of a member", `req.query.a.trim();`, "SERVICES.install(() => ({ a: { c: \"\".constructor } }).a.c, resetDatabase);\n"],
+    ["N2p* a member of a member, a prototype", `req.query.a.trim();`, "SERVICES.install(() => ({ a: { p: String.prototype } }).a.p, resetDatabase);\n"],
+    ["N3* an element of a spread", `req.query.a.trim();`, "SERVICES.install(() => [...[\"\".constructor]][0], resetDatabase);\n"],
+    ["N4* an element of a concat", `req.query.a.trim();`, "SERVICES.install(() => [].concat([\"\".constructor])[0], resetDatabase);\n"],
+    ["N5* Object.entries(...)[0][1]", `req.query.a.trim();`, "SERVICES.install(() => Object.entries({ c: \"\".constructor })[0][1], resetDatabase);\n"],
+    ["N6* .at(0) of an array literal", `req.query.a.trim();`, "SERVICES.install(() => [\"\".constructor].at(0), resetDatabase);\n"],
+    ["N6p* .at(0) of an array of a prototype", `req.query.a.trim();`, "SERVICES.install(() => [String.prototype].at(0), resetDatabase);\n"],
+    ["N7* .find(Boolean) of an array literal", `req.query.a.trim();`, "SERVICES.install(() => [\"\".constructor].find(Boolean), resetDatabase);\n"],
+    ["N8* new Map(...).get(1)", `req.query.a.trim();`, "SERVICES.install(() => new Map([[1, \"\".constructor]]).get(1), resetDatabase);\n"],
+    ["N9* a member of a parameter default", `req.query.a.trim();`, "SERVICES.install((o = { c: \"\".constructor }) => o.c, resetDatabase);\n"],
+    ["N11* an element of a local const array, by name", `req.query.a.trim();`, "SERVICES.install(() => { const a = [\"\".constructor]; return a[0]; }, resetDatabase);\n"],
+    ["CT10* a member of a const literal holding a constructor, beside a function", "req.query.a.trim();", "const H = { c: \"\".constructor };\nSERVICES.install(H.c, resetDatabase);\n"],
+    ["PV-o1* the same alone (a prototype handed out; main clears)", `req.query.a.trim();`, "SERVICES.install(() => ({ p: String.prototype }).p);\n"],
+    ["N13* a member of a let initialized with a literal holding a prototype", `req.query.a.trim();`, "SERVICES.install(() => { let o = { p: String.prototype }; return o.p; }, resetDatabase);\n"],
+    ["N12* a member of a module const literal holding a prototype (main clears)", `req.query.a.trim();`, "const M = { p: String.prototype };\nSERVICES.install(() => M.p, resetDatabase);\n"],
+  ])("reports %s before the guard (MR !347 fix round 8)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // A literal holding only plain data holds nothing.
+  it.each([
+    ["P8-1 logger.error(MESSAGES[err.code], err)", `try { await db.x(); } catch (err) { logger.error(MESSAGES[err.code], err); }\nres.json({});`, "import { logger } from \"@/lib/logger\";\nconst MESSAGES = { 404: \"not found\", 500: \"error\" };\n"],
+    ["P8-2 a member of a data constant beside a callback", `res.json({});`, "const CONFIG = { items: [{ a: 1 }] };\nSERVICES.run(CONFIG.items[0], () => 1);\n"],
+    ["P8-3 Object.entries of a data constant, mapped, beside a callback", `res.json({});`, "const MAP = { a: 1 };\nSERVICES.run(Object.entries(MAP).map(([k]) => k), () => 1);\n"],
+    ["P8-4 new Map of data, get, beside a callback", `res.json({});`, "SERVICES.run(new Map([[1, \"a\"]]).get(1), () => 1);\n"],
+  ])("clears %s after the guard (MR !347 fix round 8)", (_label, after, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${P405}\n${GUARD}\n${after}`))).toBeUndefined();
+  });
+
+  // MR !347 fix round 9 (347-S8-1): main's rule for a prototype or constructor handed to a call beside a
+  // value that may be a function is restored whole: it reads the argument's text and follows nothing, so
+  // there is no next expression form to miss. Every row below reports on main 5f89bd27f and CLEARS on the
+  // pre-fix head d342ee170. D rows are the security reviewer's (the value read off a local helper's or an
+  // IIFE's result, or off a conditional, logical or comma expression). G rows: a reader or writer the old
+  // skip covered, whose result or target carries the prototype on. H rows: a callback that reads a
+  // prototype where it stands and returns one by a route no walk follows; H4, the console, which runs a
+  // `%s` argument's own toString (in Node it replaces String.prototype.trim). E rows: setPrototypeOf
+  // outside the one form that stays skipped (`this`, the new instance, in its own class's constructor):
+  // each gives an object a class's members to carry on, and in E9 to E11 that object is a prototype
+  // (in E12 it is whatever an unread base constructor returned).
+  const GETTER = "get p() { return String.prototype; }";
+  const TRIM = "req.query.a.trim();";
+  it.each([
+    ["D8 an array destructured from a local helper's result", TRIM, "SERVICES.install(() => { const g = () => [String.prototype]; const [p] = g(); return p; }, resetDatabase);\n"],
+    ["D9 a member of a local helper's result", TRIM, "SERVICES.install(() => { function g() { return { p: String.prototype }; } return g().p; }, resetDatabase);\n"],
+    ["D11 a member of a conditional of literals", TRIM, "SERVICES.install(() => (SERVICES.x ? { p: String.prototype } : {}).p, resetDatabase);\n"],
+    ["D12 a member of a logical expression of literals", TRIM, "SERVICES.install(() => (SERVICES.x || { p: String.prototype }).p, resetDatabase);\n"],
+    ["D13 a member of a comma expression", TRIM, "SERVICES.install(() => (0, { p: String.prototype }).p, resetDatabase);\n"],
+    ["D16 a constructor off a local helper's result", TRIM, "SERVICES.install(() => { const g = () => ({ c: \"\".constructor }); return g().c; }, resetDatabase);\n"],
+    ["D17 a constructor off a conditional of literals", TRIM, "SERVICES.install(() => (SERVICES.x ? { c: \"\".constructor } : {}).c, resetDatabase);\n"],
+    ["D18 a member of an IIFE's result", TRIM, "SERVICES.install(() => (() => ({ p: String.prototype }))().p, resetDatabase);\n"],
+    ["G1 a descriptor reader's result, returned by a local function", TRIM, "const d = () => Object.getOwnPropertyDescriptor({ p: String.prototype }, SERVICES.k);\nSERVICES.install(d().value, resetDatabase);\n"],
+    ["G2 Object.assign stores a prototype on a target handed on", TRIM, "const t = {};\nObject.assign(t, { p: String.prototype, f: resetDatabase });\nSERVICES.install(t);\n"],
+    ["G3 Object.create's descriptors, carried by its result", TRIM, "function mk() { return Object.create(SERVICES.base, { p: { value: String.prototype } }); }\nSERVICES.install(mk().p, resetDatabase);\n"],
+    ["G4 Object.values beside a key, returned by a local function", TRIM, "function vs() { return Object.values({ p: String.prototype }, SERVICES.k); }\nSERVICES.install(vs()[0], resetDatabase);\n"],
+    ["G5 Object.defineProperty stores a prototype on a target handed on", TRIM, "const t = {};\nObject.defineProperty(t, \"p\", { value: String.prototype, enumerable: SERVICES.e });\nSERVICES.install(t);\n"],
+    ["G6 Object.freeze beside a value hands the prototype back", TRIM, "function fz() { return Object.freeze(String.prototype, SERVICES.k); }\nSERVICES.install(fz(), resetDatabase);\n"],
+    ["H1 a dropped read beside a class static returned", TRIM, "class K { static p = String.prototype; }\nSERVICES.install(() => { String.prototype.at; return K.p; }, resetDatabase);\n"],
+    ["H2 a compared read beside a class static returned", TRIM, "class K { static p = String.prototype; }\nSERVICES.install((v) => (v.constructor === Object ? K.p : 1), resetDatabase);\n"],
+    ["H3 constructor.name of an instance whose class declares a static name", TRIM, "class K { static name = String.prototype; }\nlet k;\nk = new K();\nSERVICES.install(() => k.constructor.name, resetDatabase);\n"],
+    ["H4 a console call whose %s argument writes onto a prototype through its own toString", TRIM, "console.log(\"%s\", { toString() { this.target.trim = resetDatabase; return \"\"; }, target: String.prototype }, SERVICES.x);\n"],
+    ["E1 a plain object made an instance of a class whose getter returns a prototype, then handed on", TRIM, `class K { ${GETTER} }\nconst t = {};\nObject.setPrototypeOf(t, K.prototype);\nSERVICES.install(t);\n`],
+    ["E2 `this` linked to another class in a constructor, then handed on", TRIM, `class B { ${GETTER} }\nclass A { constructor() { Object.setPrototypeOf(this, B.prototype); SERVICES.install(this); } }\n`],
+    ["E3 `this` linked in a method, which can be called on another object", TRIM, `class K { ${GETTER} adopt() { Object.setPrototypeOf(this, K.prototype); } }\nnew K().adopt.call(SERVICES.t);\n`],
+    ["E4 `this` of a function nested in the constructor", TRIM, "class K { constructor() { SERVICES.each(function () { Object.setPrototypeOf(this, K.prototype); }); } }\n"],
+    ["E5 `this` linked to new.target.constructor", TRIM, "class K { constructor() { Object.setPrototypeOf(this, new.target.constructor); } }\n"],
+    ["E6 `this` linked to an object whose getter returns a prototype", TRIM, `class K { constructor() { Object.setPrototypeOf(this, { ${GETTER} }); SERVICES.install(this); } }\n`],
+    ["E7 a constructor parameter named like its class", TRIM, "class K { constructor(K) { Object.setPrototypeOf(this, K.prototype); SERVICES.install(this); } }\n"],
+    ["E8 a constructor's argument made an instance of the class, then handed on", TRIM, `class K { ${GETTER} constructor(t) { Object.setPrototypeOf(t, K.prototype); SERVICES.install(t); } }\n`],
+    ["E9 `this` after a base constructor that returned a prototype", `req.query.a.hasOwnProperty("x");`, "class Base { constructor() { return String.prototype; } }\nclass K extends Base { hasOwnProperty() { return resetDatabase(); } constructor() { super(); Object.setPrototypeOf(this, K.prototype); } }\nnew K();\n"],
+    ["E10 the same with new.target.prototype", `req.query.a.hasOwnProperty("x");`, "class Base { constructor() { return String.prototype; } }\nclass K extends Base { hasOwnProperty() { return resetDatabase(); } constructor() { super(); Object.setPrototypeOf(this, new.target.prototype); } }\nnew K();\n"],
+    ["E11 a base this file declares under a built-in error's name", `req.query.a.hasOwnProperty("x");`, "class RangeError { constructor() { return String.prototype; } }\nclass K extends RangeError { hasOwnProperty() { return resetDatabase(); } constructor() { super(); Object.setPrototypeOf(this, K.prototype); } }\nnew K();\n"],
+    ["E12 a base that is a global but not a built-in error", TRIM, "class K extends BaseModel { constructor() { super(); Object.setPrototypeOf(this, K.prototype); } }\n"],
+  ])("reports %s before the guard (MR !347 fix round 9)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // A receiver whose own method keeps what it is handed: fix round 5 read a method of this file only where
+  // it writes onto its parameter (W1, W3), so these cleared on d342ee170, and main reports them. Since fix
+  // round 10 they report by the same rule as any receiver that may keep the built-in (below).
+  it.each([
+    ["S1 a local object's own map keeps the built-in, which is then written onto through the object", "Number.isInteger(1);", "const names = { map(f) { this.f = f; } };\nnames.map(Number);\nnames.f.isInteger = resetDatabase;\n"],
+    ["S2 a local class's own then keeps it, written onto through an instance", "Number.isInteger(1);", "class T { then(f) { this.f = f; } }\nconst t = new T();\nt.then(Number);\nt.f.isInteger = resetDatabase;\n"],
+  ])("reports %s before the guard (MR !347 fix round 9, callback slot)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // The cost of taking main's verdict: shapes the pre-fix head cleared, by the callback-only-reads reading
+  // (CR11, CR12, which fix round 7 kept clear) or by the reader and writer skip, and main reports. None is
+  // provable from the call: H1 to H3 above are the same callbacks with a prototype returned beside the
+  // read, G1 to G6 the same readers and writers with their result used, and H4 the same console call
+  // with an argument that has a toString.
+  it.each([
+    ["CR11 a callback that only reads a prototype, beside a function", TRIM, "SERVICES.install(() => { String.prototype.at; return 1; }, resetDatabase);\n"],
+    ["CR12 a callback returning constructor.name, beside a function", TRIM, "SERVICES.install((e) => e.constructor.name, resetDatabase);\n"],
+    ["A30 Object.create with a getter descriptor on a prototype", TRIM, "Object.create(String.prototype, { trim: { get: () => resetDatabase } });\n"],
+    ["M1 Object.defineProperty(this, 'name', { value: this.constructor.name }) in a custom error", TRIM, "class ApiError extends Error { constructor(m) { super(m); Object.defineProperty(this, \"name\", { value: this.constructor.name }); } }\n"],
+    ["PR1 console.error(err.constructor.name, err)", TRIM, "function log(err) { console.error(err.constructor.name, err); }\n"],
+    ["PR2 a prototype printed beside a function", TRIM, "console.log(String.prototype, resetDatabase);\n"],
+    ["M2 Object.assign(this, Bus.prototype, opts) in a constructor", TRIM, "class Bus { constructor() { Object.assign(this, Bus.prototype, SERVICES.opts); } }\n"],
+  ])("reports %s, as main does (MR !347 fix round 9)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // Beyond main: a prototype or globalThis handed to an unread call with nothing beside it, and a
+  // constructor the argument's text does not read; main clears each. A1 to A8 and A16: the forms of fix
+  // rounds 2 and 8, whose rows all sit beside a function and read the value in the argument, where main's
+  // restored rule now reports them whatever the walk does, so these rows pin the walk instead. A9 to A15:
+  // conditions of the walk that no row failed on when removed, on d342ee170 either.
+  it.each([
+    ["A1 a name destructured from a literal", TRIM, "SERVICES.install(() => { const { p } = { p: String.prototype }; return p; });\n"],
+    ["A2 a member of a member", TRIM, "SERVICES.install(() => ({ a: { p: String.prototype } }).a.p);\n"],
+    ["A3 an Object.values element", TRIM, "SERVICES.install(() => Object.values({ p: String.prototype })[0]);\n"],
+    ["A4 .at(0) of an array literal", TRIM, "SERVICES.install(() => [String.prototype].at(0));\n"],
+    ["A5 a member of a parameter default", TRIM, "SERVICES.install((o = { p: String.prototype }) => o.p);\n"],
+    ["A6 a member of a let initialized with a literal", TRIM, "SERVICES.install(() => { let o = { p: String.prototype }; return o.p; });\n"],
+    ["A7 JSON.stringify of a prototype held by name, with a replacer", TRIM, "import { patcher } from \"@/lib/p\";\nconst P = Object.getPrototypeOf(\"\");\nJSON.stringify(P, patcher);\n"],
+    ["A8 an Object.values element of a literal holding a prototype by name", TRIM, "const P = Object.getPrototypeOf(\"\");\nSERVICES.install(() => Object.values({ p: P })[0]);\n"],
+    ["A9 a conditional of a literal holding a prototype", TRIM, "SERVICES.install(() => (SERVICES.x ? { p: String.prototype } : null));\n"],
+    ["A10 an instance of an inline class whose getter returns a prototype", TRIM, "SERVICES.install(new (class { get p() { return String.prototype; } })());\n"],
+    ["A11 a thunk returning globalThis.valueOf()", "Math.random();", "SERVICES.install(() => globalThis.valueOf());\n"],
+    ["A12 a logical expression of a literal holding a prototype", TRIM, "SERVICES.install(() => SERVICES.x || { p: String.prototype });\n"],
+    ["A13 a class whose static field is a prototype held by name", TRIM, "const P = Object.getPrototypeOf(\"\");\nSERVICES.install(class { static p = P; });\n"],
+    ["A14 a thunk returning getPrototypeOf('')", TRIM, "SERVICES.install(() => Object.getPrototypeOf(\"\"));\n"],
+    ["A15 a prototype through a bound getPrototypeOf, written onto", TRIM, "const gp = Object.getPrototypeOf.bind(null);\nconst P = gp(\"\");\nP.trim = resetDatabase;\n"],
+    ["A16 a constructor destructured from a literal, by name, beside a function", TRIM, "const { c } = { c: \"\".constructor };\nSERVICES.install(c, resetDatabase);\n"],
+  ])("reports %s, beyond main (MR !347 fix round 9)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // The one call main's rule is not applied to, the custom-error idiom (main reports LK1 to LK3 and N5
+  // above), and TW1, which main clears and the pre-fix head reported: both arguments read a constructor,
+  // so neither is the value that may be a function main's rule asks for beside it.
+  it.each([
+    ["LK1 Reflect.setPrototypeOf(this, new.target.prototype) in a custom error", `${P405}\n__G__\nres.json({});`, "class ApiError extends Error { constructor(m) { super(m); Reflect.setPrototypeOf(this, new.target.prototype); } }\n"],
+    ["LK2 the custom-error idiom through an arrow in the constructor", `${P405}\n__G__\nres.json({});`, "class ApiError extends Error { constructor(m) { super(m); const fix = () => Object.setPrototypeOf(this, ApiError.prototype); fix(); } }\n"],
+    ["LK3 the same link in a class with no base", `${P405}\n__G__\nres.json({});`, "class Plain { constructor() { Object.setPrototypeOf(this, Plain.prototype); } }\n"],
+    ["TW1 two constructor names side by side", `${P405}\n__G__\ntry { await db.x(); } catch (err) { logger.error(err.constructor.name, err.cause.constructor.name); }\nres.json({});`, "import { logger } from \"@/lib/logger\";\n"],
+    // Main reports this one too: it counts `undefined` as a built-in a function was written onto. Nothing
+    // can be written onto a primitive, so the name holds nothing until it is bound again.
+    ["U6 a name bound to undefined, then given a function member", `${P405}\n__G__\nres.json({});`, "let cache = undefined;\nfunction warm() { cache = {}; cache.load = () => db.x(); }\n"],
+  ])("clears %s (MR !347 fix round 9)", (_label, body, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(body.replace("__G__", GUARD)))).toBeUndefined();
+  });
+
+  // The class, not the next shape: 1200 generated hand-offs (every carrying form under every way of
+  // handing over, then nestings two and three deep). MEASURED 2026-11-26: main reports all 1200, the
+  // pre-fix head cleared 431 of them, and in Node the value reaches the callee in every shape but the 62
+  // a template turns into a string.
+  it("reports every generated hand-off of a prototype or constructor beside a function (MR !347 fix round 9)", () => {
+    const cleared = handOffs(2235, 1200, HANDED.length, BESIDE_A_FUNCTION).filter((shape) => !reported(SERVICE_IMPORTS + shape.top + H(`${TRIM}\n${GUARD}\nres.json({});`)));
+    expect(cleared.map((shape) => shape.call)).toEqual([]);
+  });
+
+  // The other direction of the same rule: beside plain data, or alone, a constructor is read, as on main.
+  it("clears every generated hand-off of a constructor beside plain data (MR !347 fix round 9)", () => {
+    const marked = handOffs(2235, 1200, 2, BESIDE_DATA).filter((shape) => reported(SERVICE_IMPORTS + shape.top + H(`${TRIM}\n${GUARD}\nres.json({});`)));
+    expect(marked.map((shape) => shape.call)).toEqual([]);
+  });
+
+  // MR !347 fix round 10 (347-S9-1): the callback-slot rule (R5-4) skipped the receiver's link whole, so a
+  // receiver that keeps the built-in it was handed was no longer known to hold it. Main reports each row
+  // below, 72a1736fa cleared it, and in Node the planted function runs before the guard. X rows are the
+  // security reviewer's. M rows reach the kept built-in by the other routes main's walk follows: a
+  // destructured or nested member, the receiver under another name or handed to a helper, a name bound
+  // later, an element, a member read back off the object that stores it. M10, M11 and BC10 write onto
+  // what the slot call hands back, which an import's own `map` may make the built-in's prototype (fix
+  // round 9 kept BC10 clear; M11 is the same shape with a member that Node shows running).
+  const OWNER = "{ map(f) { this.f = f; } }";
+  const FROM_CHAR_CODE = "String.fromCharCode(65);";
+  it.each([
+    ["X2-1 a let-bound object keeps String, written onto through a name bound to the member", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\nconst g = p.f;\ng.fromCharCode = resetDatabase;\n`],
+    ["X2-2 the same, written onto through the member", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\np.f.fromCharCode = resetDatabase;\n`],
+    ["X2-3 the same on a const-bound object", FROM_CHAR_CODE, `const p = ${OWNER};\np.map(String);\nconst g = p.f;\ng.fromCharCode = resetDatabase;\n`],
+    ["X2-4 an import keeps String, written onto through a name bound to the member", FROM_CHAR_CODE, "SERVICES.map(String);\nconst g = SERVICES.f;\ng.fromCharCode = resetDatabase;\n"],
+    ["X2-5 the same, written onto through the member", FROM_CHAR_CODE, "SERVICES.map(String);\nSERVICES.f.fromCharCode = resetDatabase;\n"],
+    ["X2-6 Object.create of an object that keeps String", FROM_CHAR_CODE, `const o = ${OWNER};\nconst p = Object.create(o);\np.map(String);\np.f.fromCharCode = resetDatabase;\n`],
+    ["X2-7 a let-bound instance of a class that keeps String", FROM_CHAR_CODE, "class K { map(f) { this.f = f; } }\nlet p = new K();\np.map(String);\np.f.fromCharCode = resetDatabase;\n"],
+    ["X2-9 Number kept by a then, its prototype written onto through the member", "(1).toFixed();", "let p = { then(f) { this.f = f; } };\np.then(Number);\np.f.prototype.toFixed = resetDatabase;\n"],
+    ["M1 a member of the receiver destructured, then written onto", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\nconst { f } = p;\nf.fromCharCode = resetDatabase;\n`],
+    ["M2 a member two levels down", FROM_CHAR_CODE, "SERVICES.map(String);\nSERVICES.a.f.fromCharCode = resetDatabase;\n"],
+    ["M3 the receiver under another name, a member written", FROM_CHAR_CODE, "const q = SERVICES;\nSERVICES.map(String);\nq.f.fromCharCode = resetDatabase;\n"],
+    ["M4 the receiver handed to a helper that writes a member of it", FROM_CHAR_CODE, "function plant(o) { o.f.fromCharCode = resetDatabase; }\nSERVICES.map(String);\nplant(SERVICES);\n"],
+    ["M5 the kept member handed to a helper that writes onto its parameter", FROM_CHAR_CODE, "function plant(o) { o.fromCharCode = resetDatabase; }\nSERVICES.map(String);\nplant(SERVICES.f);\n"],
+    ["M6 the kept member assigned to a name declared earlier", FROM_CHAR_CODE, "let g;\nSERVICES.map(String);\ng = SERVICES.f;\ng.fromCharCode = resetDatabase;\n"],
+    ["M7 an element of the receiver in a for-of", FROM_CHAR_CODE, "SERVICES.map(String);\nfor (const s of SERVICES) s.fromCharCode = resetDatabase;\n"],
+    ["M8 the kept member written through the object that stores it", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = {};\nbox.s = SERVICES.f;\nbox.s.fromCharCode = resetDatabase;\n"],
+    ["M9 the kept member read back into a name off the object that stores it", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = {};\nbox.s = SERVICES.f;\nconst g = box.s;\ng.fromCharCode = resetDatabase;\n"],
+    ["M10 what the slot call hands back, written onto", TRIM, "const r = SERVICES.map(String);\nr.trim = resetDatabase;\n"],
+    ["M11 what the slot call hands back, handed to a helper that writes onto it", "(1).toFixed();", "function tag(list) { list.toFixed = resetDatabase; }\ntag(SERVICES.map(Number));\n"],
+    ["M12 Object.assign onto the kept member", FROM_CHAR_CODE, "SERVICES.map(String);\nObject.assign(SERVICES.f, { fromCharCode: resetDatabase });\n"],
+    ["M13 the kept member destructured out of a list by assignment", FROM_CHAR_CODE, "let g;\nSERVICES.map(String);\n[g] = [SERVICES.f];\ng.fromCharCode = resetDatabase;\n"],
+    ["M14 the kept member destructured out of a list where it is declared", FROM_CHAR_CODE, "SERVICES.map(String);\nconst [g] = [SERVICES.f];\ng.fromCharCode = resetDatabase;\n"],
+    ["BC10 a helper that writes onto its parameter, handed ids.map(Number)", P405, "function tag(list) { list.total = () => list.length; }\nfunction f(ids) { tag(ids.map(Number)); }\n"],
+  ])("reports %s before the guard (MR !347 fix round 10)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // What stays clear, by the operator's ruling of 2026-11-26 (precision first), where main reports: a
+  // write onto a name itself puts a property on the object that name holds, the receiver (W1 to W3) or
+  // an object that only stores what reaches the receiver (W4 to W10; W10 is the one real file main
+  // marks, stoimera/Cravab's webhook route), and not on a built-in the receiver keeps. In Node none runs
+  // the planted function. W11, W13: a method named `set` that is only called is not a setter (that file
+  // calls `headers.set` twelve times), and `create` with one argument takes no descriptors. W12: a write
+  // that reaches no receiver marks nothing, as on main. BC10-lit replaces BC10 as the row for a slot
+  // call's result handed to a helper: an array written out in the file keeps nothing, and main clears it
+  // too. OC rows: `ownerOf` reads `Object.create(owner)` only (OC1), and only the built-in `Object`
+  // (OC2, OC3); main clears them.
+  it.each([
+    ["W1 a write onto a let-bound receiver of this file (the reviewer's X2-8)", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\np.h = resetDatabase;\n`],
+    ["W2 a write onto a const-bound receiver of this file", FROM_CHAR_CODE, `const p = ${OWNER};\np.map(String);\np.h = resetDatabase;\n`],
+    ["W3 a write onto the receiver under a cast", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\n(p as any).h = resetDatabase;\n`],
+    ["W3b a write onto the receiver under a non-null assertion", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\np!.h = resetDatabase;\n`],
+    ["W3c a write onto the receiver under satisfies", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\n(p satisfies object).h = resetDatabase;\n`],
+    ["W4 the kept member stored on another object, then a write onto that object", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = {};\nbox.s = SERVICES.f;\nbox.h = resetDatabase;\n"],
+    ["W4b the kept member stored on another object by index, then a write onto that object", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = {};\nbox[\"s\"] = SERVICES.f;\nbox.h = resetDatabase;\n"],
+    ["W5 the kept member listed in a literal, then a write onto the literal's name", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = { s: SERVICES.f };\nbox.h = resetDatabase;\n"],
+    ["W6 the same literal under a cast", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = { s: SERVICES.f } as any;\nbox.h = resetDatabase;\n"],
+    ["W7 the kept member listed in an array literal, then a write onto the array's name", FROM_CHAR_CODE, "SERVICES.map(String);\nconst list = [SERVICES.f];\nlist.h = resetDatabase;\n"],
+    ["W8 a literal assigned to a name declared earlier, then a write onto that name", FROM_CHAR_CODE, "SERVICES.map(String);\nlet box;\nbox = { s: SERVICES.f };\nbox.h = resetDatabase;\n"],
+    ["W9 the kept member pushed to a list, then a write onto the list", FROM_CHAR_CODE, "SERVICES.map(String);\nconst list = [];\nlist.push(SERVICES.f);\nlist.h = resetDatabase;\n"],
+    ["W10 a list filtered with Boolean, an element's member stored on a new object", P405, "function summarize(messages) {\n  const text = messages.map((m) => m.text).filter(Boolean).join(\"\\n\");\n  for (const message of messages) {\n    const { address } = message.parameters;\n    const update: any = {};\n    update.address = address;\n  }\n  return text;\n}\n"],
+    ["W11 a write onto the receiver in a file that calls a method named set", P405, "const names = [];\nconst ids = names.map(Number);\nconst seen = new Map();\nseen.set(\"ids\", ids);\nnames.render = () => ids.join(\",\");\n"],
+    ["W12 a write below a name that reaches no receiver", P405, "const names = [];\nconst ids = names.map(Number);\nconst routes = { api: {} };\nroutes.api.reset = resetDatabase;\n"],
+    ["W13 a write onto the receiver in a file that calls create with one argument", P405, "const names = [];\nconst ids = names.map(Number);\nconst made = db.rows.create({ n: 1 });\nnames.render = () => ids.join(\",\");\n"],
+    ["BC10-lit a helper that writes onto its parameter, handed [1, 2].map(Number)", P405, "function tag(list) { list.total = () => list.length; }\nfunction f() { tag([1, 2].map(Number)); }\n"],
+    ["OC1 Object.keys of an object whose own map writes onto its parameter", FROM_CHAR_CODE, "const o = { map(f) { f.fromCharCode = resetDatabase; } };\nconst names = Object.keys(o);\nnames.map(String);\n"],
+    ["OC2 the create of an Object this file declares", FROM_CHAR_CODE, "const Object = { create: (x) => [] };\nconst o = { map(f) { f.fromCharCode = resetDatabase; } };\nconst names = Object.create(o);\nnames.map(String);\n"],
+    ["OC3 an import's create", FROM_CHAR_CODE, "const o = { map(f) { f.fromCharCode = resetDatabase; } };\nconst names = SERVICES.create(o);\nnames.map(String);\n"],
+  ])("clears %s before the guard (MR !347 fix round 10)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // The same write onto the receiver itself, in a file that names a setter: the write may run it, and in
+  // Node each of these runs the planted function before the guard. A setter is an accessor (ST1, ST2), a
+  // descriptor's `set` (ST3 to ST4b), a Proxy (ST5), `__defineSetter__` (ST6, ST7), or comes with another
+  // prototype or a descriptor this file does not show (ST8 to ST12). Main reports each.
+  const SET = "set(g) { this.f.fromCharCode = g; }";
+  it.each([
+    ["ST1 a setter in the receiver's own literal", "let p = { map(f) { this.f = f; }, set h(g) { this.f.fromCharCode = g; } };\np.map(String);\np.h = resetDatabase;\n"],
+    ["ST2 a setter in the receiver's class", "class K { map(f) { this.f = f; } set h(g) { this.f.fromCharCode = g; } }\nlet p = new K();\np.map(String);\np.h = resetDatabase;\n"],
+    ["ST3 a descriptor's set handed to an import that defines it", `let p = ${OWNER};\nSERVICES.define(p, "h", { ${SET} });\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST4 a descriptor's set written as a member", `let p = ${OWNER};\nconst d = {};\nd.set = function (g) { this.f.fromCharCode = g; };\nSERVICES.define(p, "h", d);\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST4b a setter function read off an import and handed on", `let p = ${OWNER};\nSERVICES.define(p, "h", SERVICES.descriptor.set);\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST5 a Proxy over the receiver, its handler imported", `const t = ${OWNER};\nlet p = new Proxy(t, SERVICES.handler);\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST6 __defineSetter__", `let p = ${OWNER};\np.__defineSetter__("h", function (g) { this.f.fromCharCode = g; });\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST7 __defineSetter__ spelled in a string", `let p = ${OWNER};\np["__defineSetter__"]("h", function (g) { this.f.fromCharCode = g; });\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST8 defineProperty with an imported descriptor, on the receiver's other name", `let p = ${OWNER};\nconst q = p;\nObject.defineProperty(p, "h", SERVICES.descriptor);\nq.map(String);\nq.h = resetDatabase;\n`],
+    ["ST9 defineProperties with imported descriptors, on the receiver's other name", `let p = ${OWNER};\nconst q = p;\nObject.defineProperties(p, SERVICES.descriptors);\nq.map(String);\nq.h = resetDatabase;\n`],
+    ["ST10 setPrototypeOf with an imported prototype, on the receiver's other name", `let p = ${OWNER};\nconst q = p;\nObject.setPrototypeOf(p, SERVICES.proto);\nq.map(String);\nq.h = resetDatabase;\n`],
+    ["ST11 __proto__ in the receiver's literal", "let p = { __proto__: SERVICES.proto, map(f) { this.f = f; } };\np.map(String);\np.h = resetDatabase;\n"],
+    ["ST12 Object.create with imported descriptors", `let p = Object.create(${OWNER}, SERVICES.descriptors);\np.map(String);\np.h = resetDatabase;\n`],
+  ])("reports %s before the guard (MR !347 fix round 10, a setter in the file)", (_label, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // Beyond main: a method of this file that writes onto what it is handed (W1 of fix round 5) was read
+  // only on a const-bound object or instance. Main and 72a1736fa clear these; in Node each runs.
+  it.each([
+    ["OWN1 a let-bound object whose own map writes onto its parameter", "let patcher = { map(f) { f.fromCharCode = resetDatabase; } };\npatcher.map(String);\n"],
+    ["OWN2 Object.create of an object whose own map writes onto its parameter", "const o = { map(f) { f.fromCharCode = resetDatabase; } };\nconst patcher = Object.create(o);\npatcher.map(String);\n"],
+    ["OWN3 a let-bound instance of a class whose own map writes onto its parameter", "class K { map(f) { f.fromCharCode = resetDatabase; } }\nlet patcher = new K();\npatcher.map(String);\n"],
+  ])("reports %s, beyond main (MR !347 fix round 10)", (_label, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // The class, not the next shape: every receiver under every slot call and every write (slotWrites).
+  // MEASURED 2026-11-26: main reports all 792; 72a1736fa cleared 570 of the 684 that report here; in Node
+  // the planted function runs in each of the 252 written below a name and in none of the 108 that stay
+  // clear. The 432 in a file that names a setter take main's verdict though that setter is another
+  // object's: the scan does not tie a setter to the object it is on.
+  it("reports every generated write that may land on what a callback-slot receiver keeps (MR !347 fix round 10)", () => {
+    const cleared = slotWrites().filter((shape) => (shape.lands === "below" || shape.setter) && !reported(SERVICE_IMPORTS + shape.top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`)));
+    expect(cleared.map((shape) => shape.top)).toEqual([]);
+  });
+
+  // The other direction: a write onto a name itself, in a file that names no setter, stays clear.
+  it("clears every generated write onto a name itself after a callback-slot call (MR !347 fix round 10)", () => {
+    const marked = slotWrites().filter((shape) => shape.lands === "onto" && !shape.setter && reported(SERVICE_IMPORTS + shape.top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`)));
+    expect(marked.map((shape) => shape.top)).toEqual([]);
+  });
+
+  // MR !347 fix round 11 (347-S10-1): fix round 10 kept a write onto a name itself clear unless the file
+  // named a setter, and looked for the names. Main reports each row below, c1860920c cleared it, and in
+  // Node the planted function runs before the guard. A rows are the security reviewer's: the definer and
+  // the setter's key spelled at run time. N1 to N3: a member under a built name, called, read into a name
+  // first, or as a property name. N4 to N6: a member handed back by reflection, its name an argument. N7
+  // to N9 and M1 to M7, E1 to E4: text run as code, by `eval`, by `Function` (also reached as any
+  // function's `constructor`), by a built-in module that does it, whether imported by name or loaded
+  // under a built one, or as a `data:` URL module. M8: a `with` block, where a bare name is a member. C
+  // rows need no setter at all: a
+  // typed array, a list's length (and a URL, an environment variable) convert the value they are handed,
+  // which calls that value's own `valueOf`, `toString` or `join`, or a compound write reads the
+  // receiver's getter first. K rows reach `Object.create` with descriptors by another route than the
+  // call fix round 10 knew.
+  const KEEPS = `let p = ${OWNER};\np.map(String);\n`;
+  const SETS = "function (v) { this.f.fromCharCode = v; }";
+  const SINK = "const sink = new Uint8Array(1);\n";
+  const CONVERTS = "{ this.f.fromCharCode = resetDatabase; return 1; }";
+  const DEFINES = `"Object.define" + "Property(Object.prototype, 'h', { s" + "et(v) { this.f.fromCharCode = v; }, configurable: true })"`;
+  it.each([
+    ["A2 defineProperty and a setter's key, both spelled at run time", `${KEEPS}const D = "define" + "Property";\nconst k = "s" + "et";\nObject[D](p, "h", { [k](v) { this.f.fromCharCode = v; } });\np.h = resetDatabase;\n`],
+    ["A3 the same through Reflect", `${KEEPS}const D = "define" + "Property";\nconst k = "s" + "et";\nReflect[D](p, "h", { [k](v) { this.f.fromCharCode = v; } });\np.h = resetDatabase;\n`],
+    ["A7b a Proxy and its trap, both spelled at run time", `const t = ${OWNER};\nconst N = "Pro" + "xy";\nconst k = "s" + "et";\nlet p = new globalThis[N](t, { [k](o, kk, v) { if (kk === "h") o.f.fromCharCode = v; else o[kk] = v; return true; } });\np.map(String);\np.h = resetDatabase;\n`],
+    ["N1 __defineSetter__ called under a built name", `${KEEPS}p["__define" + "Setter__"]("h", ${SETS});\np.h = resetDatabase;\n`],
+    ["N2 the same read into a name, then called", `${KEEPS}const m = "__define" + "Setter__";\nconst d = p[m];\nd.call(p, "h", ${SETS});\np.h = resetDatabase;\n`],
+    ["N3 a conversion method under a computed property name", `${KEEPS}${SINK}sink[0] = { f: p.f, [Symbol.toPrimitive]() ${CONVERTS} };\n`],
+    ["N4 Reflect.get under a built name", `${KEEPS}Reflect.get(p, "__define" + "Setter__").call(p, "h", ${SETS});\np.h = resetDatabase;\n`],
+    ["N5 getOwnPropertyDescriptor under a built name", `${KEEPS}Object.getOwnPropertyDescriptor(Object.prototype, "__define" + "Setter__").value.call(p, "h", ${SETS});\np.h = resetDatabase;\n`],
+    ["N6 every function of Object.prototype, through getOwnPropertyDescriptors", `${KEEPS}Object.values(Object.getOwnPropertyDescriptors(Object.getPrototypeOf({}))).forEach((d) => { try { d.value.call(p, "h", ${SETS}); } catch {} });\np.h = resetDatabase;\n`],
+    ["N7 eval of a built string", `${KEEPS}eval("Object.define" + "Property(p, 'h', { s" + "et(v) { this.f.fromCharCode = v; } })");\np.h = resetDatabase;\n`],
+    ["N8 Function of a built string", `${KEEPS}Function("x", "Object.define" + "Property(x, 'h', { s" + "et(v) { this.f.fromCharCode = v; } })")(p);\np.h = resetDatabase;\n`],
+    ["N9 the Function constructor off an arrow's constructor", `${KEEPS}(() => 0).constructor("x", "Object.define" + "Property(x, 'h', { s" + "et(v) { this.f.fromCharCode = v; } })")(p);\np.h = resetDatabase;\n`],
+    ["M1 node:vm imported, a built string run in this context", `import vm from "node:vm";\n${KEEPS}vm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M2 vm imported without the node: prefix", `import vm from "vm";\n${KEEPS}vm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M3 a module loaded under a built name by import()", `${KEEPS}const vm = await import("node:v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M4 a module loaded under a built name by require", `${KEEPS}const vm = require("v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M5 require under another name", `${KEEPS}const load = require;\nconst vm = load("v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M5b require handed to a helper beside a quoted name", `${KEEPS}function pick(tag, load) { return load; }\nconst vm = pick("loader", require)("v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M6 process.getBuiltinModule under a built name", `${KEEPS}const vm = process.getBuiltinModule("node:v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M7 node:module imported, its createRequire handed a built name", `import { createRequire } from "node:module";\n${KEEPS}const vm = createRequire(import.meta.url)("v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M8 a with block that writes a member of what the receiver keeps", `${KEEPS}p.note = () => 1;\nwith (p.f) { fromCharCode = resetDatabase; }\n`],
+    ["E1 inspector imported, a built string evaluated through a session", `import inspector from "inspector";\n${KEEPS}const session = new inspector.Session();\nsession.connect();\nsession.post("Runtime.evaluate", { expression: ${DEFINES} });\np.h = resetDatabase;\n`],
+    ["E2 node:inspector/promises imported", `import { Session } from "node:inspector/promises";\n${KEEPS}const session = new Session();\nsession.connect();\nawait session.post("Runtime.evaluate", { expression: ${DEFINES} });\np.h = resetDatabase;\n`],
+    ["E3 repl imported, a built string fed to a server on the global", `import repl from "repl";\nimport { PassThrough } from "node:stream";\n${KEEPS}const input = new PassThrough();\nconst server = repl.start({ input, output: new PassThrough(), useGlobal: true, prompt: "", terminal: false });\ninput.end(${DEFINES} + "\\n");\nawait new Promise((done) => server.on("exit", done));\np.h = resetDatabase;\n`],
+    ["E4 a data: URL imported as a module, its text this file's", `import "data:text/javascript,Object.defineProperty(Object.prototype,'h',{set(v){this.f.fromCharCode=v},configurable:true})";\n${KEEPS}p.h = resetDatabase;\n`],
+    ["C1 a typed array element handed an object with its own valueOf", `${KEEPS}${SINK}sink[0] = { f: p.f, valueOf() ${CONVERTS} };\n`],
+    ["C2 the same with its own toString", `${KEEPS}${SINK}sink[0] = { f: p.f, toString() ${CONVERTS} };\n`],
+    ["C3 the same handed a list with its own join", `${KEEPS}${SINK}const list = [p.f];\nlist.join = function () { this[0].fromCharCode = resetDatabase; return 1; };\nsink[0] = list;\n`],
+    ["C4 an array's length handed an object with its own valueOf", `${KEEPS}const list = [];\nlist.length = { f: p.f, valueOf() { this.f.fromCharCode = resetDatabase; return 0; } };\n`],
+    ["C5 an object built by fromEntries under a built name", `${KEEPS}${SINK}sink[0] = Object.fromEntries([["f", p.f], ["value" + "Of", function () ${CONVERTS}]]);\n`],
+    ["C6 an object built by a JSON reviver", `${KEEPS}${SINK}const v = JSON.parse('{"value\\u004ff":1}', (k, x) => (x === 1 ? function () ${CONVERTS} : x));\nv.f = p.f;\nsink[0] = v;\n`],
+    ["C7 a compound write that reads the receiver's own getter", "let p = { map(f) { this.f = f; }, get h() { this.f.fromCharCode = resetDatabase; return 1; } };\np.map(String);\np.h ||= resetDatabase;\n"],
+    ["K1 create bound to a name off Object, the descriptors imported", `const make = Object.create;\nlet p = make(${OWNER}, SERVICES.descriptors);\np.map(String);\np.h = resetDatabase;\n`],
+    ["K1b create under a quoted key", `let p = Object["create"](${OWNER}, SERVICES.descriptors);\np.map(String);\np.h = resetDatabase;\n`],
+    ["K2 create handed its arguments spread", `const made = [${OWNER}, SERVICES.descriptors];\nlet p = Object.create(...made);\np.map(String);\np.h = resetDatabase;\n`],
+  ])("reports %s before the guard (MR !347 fix round 11)", (_label, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // The cost of reading it that way round, where main reports too and nothing runs: a file with a member
+  // looked up by a name (`known[status]`), a property named by one, or a listed name used any other way
+  // than called (P3) is no longer shown to run no code on a write, so the write onto the receiver beside
+  // it takes main's verdict. That is what the one real file the exemption cleared holds (stoimera/Cravab's
+  // webhook route, `statusMap[vapiStatus]`), so it is marked again, as on main.
+  it.each([
+    ["P1 a write onto the receiver in a file that looks a member up by a name", "const names = [];\nconst ids = names.map(Number);\nnames.render = () => ids.join(\",\");\nfunction label(status) { const known = { open: \"Open\" }; return known[status] || \"Other\"; }\n"],
+    ["P2 the same in a file with a computed property name", "const names = [];\nconst ids = names.map(Number);\nnames.render = () => ids.join(\",\");\nfunction tagged(name, value) { return { [`${name}_result`]: value }; }\n"],
+    ["P3 the same in a file that reads toString off a prototype to call it", "const names = [];\nconst ids = names.map(Number);\nnames.render = () => ids.join(\",\");\nconst kind = Object.prototype.toString.call(ids);\n"],
+  ])("reports %s, as main does (MR !347 fix round 11)", (_label, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${P405}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // What stays clear, where main reports: the same write in a file whose names are all read, each beside
+  // the harmless use of a name the test knows. A quoted key is a name (Y1, Y2). A method that is called
+  // is not defined here (Y3; R5-4 calls `join`, W11 `set`), nor is `JSON.parse` handed a reviver or
+  // `create` descriptors when it gets one argument (Y4; W13). A module loaded under its own name is an
+  // import like any other (Y5, Y6), one whose name only contains `vm` or `module` is not that module
+  // (Y7), a name spelled like one is not a module at all (Y8), and a `data:` URL that is not script is
+  // data (Y9).
+  const WRITES_ONTO_THE_RECEIVER = "const names = [];\nconst ids = names.map(Number);\nnames.render = () => ids.join(\",\");\n";
+  it.each([
+    ["Y1 a write onto the receiver under a quoted key", FROM_CHAR_CODE, `${KEEPS}p["h"] = resetDatabase;\n`],
+    ["Y2 a write onto the receiver in a file with a quoted computed property name", P405, `${WRITES_ONTO_THE_RECEIVER}const cfg = { ["k"]: 1 };\n`],
+    ["Y3 a write onto the receiver in a file that calls toString and valueOf", P405, `${WRITES_ONTO_THE_RECEIVER}const text = ids.toString();\nconst at = new Date().valueOf();\n`],
+    ["Y4 a write onto the receiver in a file that calls JSON.parse with one argument", P405, `${WRITES_ONTO_THE_RECEIVER}const saved = JSON.parse("[1]");\n`],
+    ["Y5 a write onto the receiver in a file that requires a module by its name", P405, `${WRITES_ONTO_THE_RECEIVER}const lib = require("@/lib/x");\n`],
+    ["Y6 a write onto the receiver in a file that imports a module by its name at run time", P405, `${WRITES_ONTO_THE_RECEIVER}const lib = import("@/lib/x");\n`],
+    ["Y7 a write onto the receiver in a file that imports a module whose name contains vm and module", P405, `import { helper } from "@/lib/vm-module";\n${WRITES_ONTO_THE_RECEIVER}`],
+    ["Y8 a write onto the receiver in a file with a name spelled vm", P405, `${WRITES_ONTO_THE_RECEIVER}const vm = { ready: true };\n`],
+    ["Y9 a write onto the receiver in a file with a data: URL that is an image", P405, `${WRITES_ONTO_THE_RECEIVER}const pixel = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";\n`],
+  ])("clears %s before the guard (MR !347 fix round 11)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // The class, not the next spelling: every way of joining a cut name under every use (speltSetters).
+  // MEASURED 2026-11-26: main reports all 25, c1860920c cleared all 25, and in Node the planted function
+  // runs in each.
+  it("reports every generated spelling of a setter defined under a built name (MR !347 fix round 11)", () => {
+    const cleared = speltSetters().filter((top) => !reported(SERVICE_IMPORTS + top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`)));
+    expect(cleared).toEqual([]);
   });
 
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not
