@@ -4,6 +4,11 @@
   "escapesSince": "2026-11-01T00:00:00Z",
   "escapeExclusions": [
     {
+      "issue": 2280,
+      "reason": "MEASURED 2026-11-27: GitLab #2280 (Introduced-by: !347, Should-have-caught: none) is a residual !347 disclosed at merge, not a defect a review missed: !347's round-11 security verdict lists \"a module written to disk then imported from a literal path\" under not_examined, and GitLab #2268 records the same not-probed list. A positive case would score a reviewer on a route the MR itself named as unprobed. Rows F1 and F2 (MR !354 round 1, security review) report before !347 (6eb868146) and clear after it.",
+      "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 2280 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q '^Should-have-caught: none' && exit 1; exit 0"
+    },
+    {
       "issue": 2199,
       "reason": "ASSUMED 2026-11-23, by reading: GitLab #2199 (Introduced-by: !113) was filed by the sweep batch m1-2013 from reading src/scan/mw-sole-authz.ts, where NON_PRODUCT_SEGMENT (added by !113's commit 6694dd318) leaves a route under an examples/, test/ or fixtures/ URL segment out of the sole-middleware judgement. It was not probed: #2199's first criterion is to reproduce it and to check whether the skip's reason string reaches the report, which would make it a disclosed scope limit rather than a silent miss. Until it is reproduced, a positive case would score a reviewer on a defect not yet shown to exist. The limit is time: the batch spent its budget on the fifteen query detectors GitLab #2013 named.",
       "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 2199 --comments 2>/dev/null) || exit 127; printf %s \"$out\" | grep -qiE '^state:[[:space:]]*closed|reproduced' || exit 1"

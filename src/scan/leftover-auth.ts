@@ -417,6 +417,8 @@ interface GuardFile {
   patched: boolean;
   /** A value that can only be a primitive (MR !354, 354-R1-1): converting it or answering with it runs no code. */
   primitive: (value: ts.Expression) => boolean;
+  /** A typed array or Buffer this file builds and never rebinds (MR !354 round 2): writing an element converts the value. */
+  typedArray: (value: ts.Expression) => boolean;
   /** Every name the module declares at top level. */
   topNames: Set<string>;
   /** Top-level `const`s bound to a literal, or to an array or object built only from literals. */
@@ -1078,6 +1080,9 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if (ts.isForOfStatement(n)) return iterates(n.expression);
     if (ts.isSpreadElement(n) && !inAssignmentTarget(n)) return iterates(n.expression);
     if (ts.isVariableDeclaration(n) && n.initializer !== undefined && holdsArrayPattern(n.name)) return iterates(n.initializer);
+    // MR !354 round 2 (354-S1-2): `using` and `await using` call the value's Symbol.dispose (or
+    // asyncDispose) when the block ends, so the value must be plain data or nothing.
+    if (ts.isVariableDeclaration(n) && n.initializer !== undefined && ts.isVariableDeclarationList(n.parent) && (n.parent.flags & ts.NodeFlags.Using) !== 0 && !plain(n.initializer) && !nullish(n.initializer)) return `the disposal of ${valueLabel(n.initializer)}`;
     // MR !354 round 2 (354-S1-1): a catch clause's array pattern iterates whatever was thrown.
     if (ts.isCatchClause(n) && n.variableDeclaration !== undefined && holdsArrayPattern(n.variableDeclaration.name)) return "the iteration of a caught value";
     if (ts.isTemplateExpression(n) && !ts.isTaggedTemplateExpression(n.parent)) {
@@ -1094,7 +1099,14 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     }
     if (ts.isBinaryExpression(n)) {
       const op = n.operatorToken.kind;
-      if (op === ts.SyntaxKind.EqualsToken) return holdsArrayPattern(n.left) ? iterates(n.right) : undefined;
+      if (op === ts.SyntaxKind.EqualsToken) {
+        if (holdsArrayPattern(n.left)) return iterates(n.right);
+        // MR !354 round 2 (354-S1-2): a built-in setter that converts what it is handed (`arr.length = v`,
+        // `url.href = v`), or an element of a typed array or Buffer this file built.
+        const target = unwrap(n.left);
+        if ((ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) && (CONVERTING_SETTER.has(memberName(target) ?? "") || (ts.isElementAccessExpression(target) && file.typedArray(target.expression)))) return converts(n.right);
+        return undefined;
+      }
       if (op === ts.SyntaxKind.InstanceOfKeyword) return plain(n.right) || globalConstructor(n.right) ? undefined : `the instanceof check against ${valueLabel(n.right)}`;
       if (op === ts.SyntaxKind.InKeyword) return wellKnownSymbol(n.left) ? undefined : converts(n.left);
       if ((op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken) && (nullish(n.left) || nullish(n.right))) return undefined;
@@ -1119,9 +1131,18 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   const visit = (n: ts.Node) => {
     if (found !== undefined) return;
     if (ts.isFunctionLike(n)) {
-      // GitLab #2255: a method's computed name is converted where the class or object is built.
+      // GitLab #2255: a method's computed name is converted where the class or object is built, and (MR !354
+      // round 2) its decorators and its parameters' decorators run there too.
       const name = (n as ts.FunctionLikeDeclaration).name;
       if (name !== undefined && ts.isComputedPropertyName(name)) visit(name);
+      for (const d of ts.canHaveDecorators(n) ? (ts.getDecorators(n) ?? []) : []) visit(d);
+      for (const p of (n as ts.FunctionLikeDeclaration).parameters ?? []) for (const d of ts.getDecorators(p) ?? []) visit(d);
+      return;
+    }
+    // MR !354 round 2 (354-S1-2): a decorator is a call of its expression with what it decorates.
+    if (ts.isDecorator(n)) {
+      found = check(n.expression, []);
+      if (found === undefined) ts.forEachChild(n, visit);
       return;
     }
     // 316-R2-1: a block, switch, loop or catch binds its own names, so it is read in a scope of its own.
@@ -1531,7 +1552,7 @@ const isAssignment = (kind: ts.SyntaxKind): boolean => kind >= ts.SyntaxKind.Fir
 // MR !337 fix round 2, 337-R2-3: `patched` says the file writes a value that may be a function onto a
 // prototype or a global built-in (`RegExp.prototype.test = f`, `Object.defineProperty(String.prototype,
 // …)`); every value of that type, literals included, then runs code of the file's choosing.
-function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier) => boolean; patched: boolean; primitive: (value: ts.Expression) => boolean } {
+function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier) => boolean; patched: boolean; primitive: (value: ts.Expression) => boolean; typedArray: (value: ts.Expression) => boolean } {
   const bindings = new SourceBindings(sf);
   const global = (id: ts.Identifier): boolean => bindings.symbol(id) === undefined;
   const key = (id: ts.Identifier): ts.Symbol | string => bindings.symbol(id) ?? id.text;
@@ -2025,7 +2046,7 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     if (ts.isPropertyAccessExpression(callee) && !PROTOTYPE_READ_METHOD.has(callee.name.text) && kindOf(callee.expression) === "prototype") patched = true;
   }
   for (const k of escapingConstants(sf, bindings)) unstable.add(k);
-  return { unstable: (reference) => unstable.has(key(reference)), patched, primitive: primitiveValues(sf, bindings, patched) };
+  return { unstable: (reference) => unstable.has(key(reference)), patched, ...primitiveValues(sf, bindings, patched) };
 }
 
 // Whether an identifier is written where it stands: assigned (`x = v`, `x += v`), incremented, the head of
@@ -2051,7 +2072,7 @@ function writtenAt(r: ts.Identifier): boolean {
 // `process.env` and any member named `process` (`globalThis.process`) solely to read members off them, and
 // hands no call the string "process": anything else could replace it, or give it a prototype with getters.
 // What the value's own syntax converts on the way (`a + b`) is read where it stands, as every such step is.
-function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: boolean): (value: ts.Expression) => boolean {
+function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: boolean): { primitive: (value: ts.Expression) => boolean; typedArray: (value: ts.Expression) => boolean } {
   const global = (id: ts.Identifier): boolean => bindings.symbol(id) === undefined;
   const refs = new Map<ts.Symbol, ts.Identifier[]>();
   let opaque = false;
@@ -2133,9 +2154,40 @@ function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: b
     }
     return false;
   };
-  return value;
+  // MR !354 round 2 (354-S1-2): a name of this file bound only to a typed array or a Buffer it builds
+  // (`new Uint8Array(n)`, `Buffer.alloc(n)`), or to another such name, and never written: an element
+  // write converts the value it is handed to a number.
+  const typedMemo = new Map<ts.Symbol, boolean>();
+  const typedArray = (expr: ts.Expression): boolean => {
+    const e = unwrap(expr);
+    if (ts.isNewExpression(e)) {
+      const c = unwrap(e.expression);
+      return ts.isIdentifier(c) && global(c) && TYPED_ARRAY.has(c.text);
+    }
+    if (ts.isCallExpression(e)) {
+      const c = unwrap(e.expression);
+      return ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression) && c.expression.text === "Buffer" && global(c.expression) && BUFFER_MAKER.has(c.name.text);
+    }
+    if (!ts.isIdentifier(e)) return false;
+    const sym = bindings.symbol(e);
+    if (sym === undefined) return false;
+    const known = typedMemo.get(sym);
+    if (known !== undefined) return known;
+    typedMemo.set(sym, false);
+    const decls = sym.declarations ?? [];
+    const answer = decls.length > 0 && decls.every((d) => ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && d.initializer !== undefined && typedArray(d.initializer)) && (refs.get(sym) ?? []).every((r) => (ts.isVariableDeclaration(r.parent) && r.parent.name === r) || !writtenAt(r));
+    typedMemo.set(sym, answer);
+    return answer;
+  };
+  return { primitive: value, typedArray };
 }
 
+// The typed array constructors and the Buffer makers, whose element writes convert to a number.
+const TYPED_ARRAY = new Set(["Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "Buffer"]);
+const BUFFER_MAKER = new Set(["alloc", "allocUnsafe", "allocUnsafeSlow", "from", "concat"]);
+// MR !354 round 2 (354-S1-2): the built-in setters that convert what they are handed, by member name: an
+// array's length, and the URL parts.
+const CONVERTING_SETTER = new Set(["length", "href", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"]);
 
 // writtenAt for a member chain: assigned, incremented, deleted or a for-in/for-of head.
 function writtenAtExpr(n: ts.Node): boolean {
@@ -2370,6 +2422,8 @@ const WRITE_HOOK = new Set([
   "getOwnPropertyDescriptor", "getOwnPropertyDescriptors", "fromEntries",
   // runs text as code
   "eval", "Function", "constructor", "getBuiltinModule",
+  // loads native code or Node's internal bindings (MR !354 round 2, 354-S1-3: `process.binding("contextify")`)
+  "binding", "_linkedBinding", "dlopen",
 ]);
 // The modules that run text as code, as an import or require names them: Node's own, and a `data:` URL,
 // whose text is the module.
