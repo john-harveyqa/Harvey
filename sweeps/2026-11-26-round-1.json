@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "source": {
+    "file": "issue-sweep-ledger.json",
+    "sha256": "60cb26b50c702786d44a1dae209e97aaa804673f0f6a763cac1a3327692ab32b",
+    "bytes": 28217
+  },
+  "generatedAt": "2026-11-27",
+  "phase": "wrap-up",
+  "round": 1,
+  "approval": {
+    "verbatim": "Start with 1-4",
+    "at": "2026-11-26",
+    "reading": "SUPERVISOR READING: execute plan batches 1-4 (scan-scope-2218, redaction-2241, leftover-auth-2235, connected-2229); batches 5-12 stay queued without approval; decisions 1-7 unanswered, defaults apply (decision 3 default: pass through)"
+  },
+  "counts": {
+    "closed": 10,
+    "filed": 22,
+    "batches": 13,
+    "instructionUpdates": 3
+  },
+  "closed": [
+    2218,
+    2219,
+    2220,
+    2229,
+    2230,
+    2231,
+    2235,
+    2236,
+    2241,
+    2242
+  ],
+  "filed": [
+    2247,
+    2248,
+    2249,
+    2250,
+    2251,
+    2252,
+    2253,
+    2254,
+    2255,
+    2256,
+    2257,
+    2258,
+    2259,
+    2260,
+    2261,
+    2262,
+    2263,
+    2264,
+    2265,
+    2266,
+    2267,
+    2268
+  ],
+  "instructionUpdates": [
+    {
+      "file": "MEMORY.md",
+      "section": "new entry (via memory-entry skill)",
+      "current_text": "(none)",
+      "proposed_change": "An Edit/Write tool input containing the escape \\u2028 or \\u2029 can be written to disk as the raw character; inside a JS regex literal that ends the regex (tsc TS1161). Write such escapes through a byte-level script, or use String.fromCharCode(0x2028) in tests, and check with perl -ne 'print if /\\xe2\\x80[\\xa8\\xa9]/'.",
+      "reason": "Happened in three files on feature/sweep-2218-scan-scope-remainders, caught only by tsc",
+      "invalidated": false,
+      "from": "scan-scope-2218 executor"
+    },
+    {
+      "file": "MEMORY.md",
+      "section": "new entry (via memory-entry skill)",
+      "current_text": "(none)",
+      "proposed_change": "A literal path used as a jscpd or knip ignore entry must be backslash-escaped (literalGlob in src/source-inventory.ts). A ? spelling over-matches readable siblings and an unescaped [a] is a character class in knip. In runJscpd, a relative entry is anchored at the escaped real scan directory (anchoredIgnore); a ../ rebase that splits on backslashes destroys the escapes. MEASURED 2026-11-26 with real jscpd and knip.",
+      "reason": "348-R1-3 and 348-R2-1 on !348",
+      "invalidated": false,
+      "from": "scan-scope-2218 executor"
+    },
+    {
+      "file": "MEMORY.md",
+      "section": "new entry (via memory-entry skill)",
+      "current_text": "(none)",
+      "proposed_change": "cpSync with force writes through a link at the destination; rmSync of a path beneath a link follows it; cpSync copying a link over an existing directory fails with EEXIST. Any copy onto or removal from a git clone of client content must unlink a destination link first, remove a real entry a link replaces, check the parent's realpath, and remove clone entries the audit will write into (like .vitals) before writing (src/vitals-history.ts).",
+      "reason": "348-S1-1, 348-S2-1, 348-R2-2",
+      "invalidated": false,
+      "from": "scan-scope-2218 executor"
+    }
+  ]
+}

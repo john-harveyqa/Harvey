@@ -1,6 +1,29 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-11-26 20:55 CST (02:55Z on 2026-11-27): the 2026-11-26 issue sweep is WRAPPED UP; this block supersedes every sweep status line below
+
+The operator approved four batches ("Start with 1-4", then "Only batches 1–4") and said "when thats done end the session". All four reached a merge. No agent is running and no merge request of this sweep is open except the one carrying this file and the digest.
+
+- **The record:** `sweeps/2026-11-26-round-1.json` (10 closed, 22 filed, 13 batches, 3 instruction updates; window from 2026-11-26T05:05Z). The working ledger is archived byte for byte at `~/.codex/issue-backups/gitlab.com/harvieux-enterprises-group/Harvey/sweep-ledgers/2026-11-26-issue-sweep-ledger-wrap-up.json` (the digest's `source`), with verdicts, reviewer probes and fix harnesses in `2026-11-26-working-files/` beside it. Its `operator_rulings` list holds every ruling of this sweep word for word.
+- **Counts, MEASURED from GitLab at 02:45Z on 2026-11-27:** 10 issues closed (GitLab #2218, #2219, #2220, #2229, #2230, #2231, #2235, #2236, #2241, #2242) and 22 filed (GitLab #2247 to #2268) in the window; 445 open. Merged: !315, !346, !349, !348, !347 (5). `origin/main` = `4733b2a2e31add41382821728c951def3fed0424`; push pipeline 3121569214 was still running when this was written (`light:verify` running, `light:delivery` pending), so `main` at this commit is not yet confirmed green.
+- **Escapes, MEASURED 02:47Z** (`escape-rate.ts --since 2026-11-26T05:05:00Z`, log `~/.cache/claude-raw-logs/Harvey/2026-11-26-wrapup-escape-rate.log`): `main` red 0.0 hours over 87 push pipelines (1 still running), 5 merges, 10 bug issues (2 traced to a merged change, 8 not from a merged change, 0 untraced). Traced: GitLab #2268 (from !347, caught in review and accepted, so `none`) and GitLab #2255 (from !191, a defect review should have caught it).
+- **!347 merged with one known gap, by operator ruling ("Merge as is, file the gap"):** the M1 leftover-auth detector went through eleven review rounds. Its last security finding (347-S11-1) is accepted and filed as GitLab #2268: a route file that imports a `data:` module under a spelling other than `data:text/javascript` can keep the callback-slot clearance where the earlier detector reported. The precision exception the operator ruled on ("precision first") now applies to few real files: the Cravab webhook route is marked again, as before !347. Precision and both-clear follow-ups are on GitLab #2258 and #2255.
+- **Other operator rulings that changed scope:** the header-call part of GitLab #2235 criterion 2 was withdrawn; GitLab #2219 closed with criterion 5 split onto #2257 (awaiting-decision); GitLab #2241 closed with its remainder on #2250.
+- **Not started, on purpose:** the nine batches the approval did not cover (parked in the ledger; re-triage at the next sweep), GitLab #2238 (CI edit, approved in principle only) and GitLab #2249 (`escape-rate.ts` has no retry on HTTP 429).
+- **Waiting on the operator:** GitLab #2267 (three proposed instruction-file notes, not applied); GitLab #2257 and #2237 (awaiting-decision); the awaiting-decision issues listed in the 2026-11-25 block below, which are unchanged.
+- **Left alone:** the locked worktree `.claude/worktrees/agent-abbd38f874fc7761f`.
+- **Host notes from this sweep:** two tests failed once under load and passed on retry (`src/process-group-cpu.test.ts`, noted on GitLab #1914; `src/cli/dry-run-observe-cli.test.ts`, GitLab #1861). `coverage-light` ran out of memory on the weekly schedule (GitLab #2247).
+
+**In progress at session end (operator: "The next session can finish anything in progress"):**
+
+1. Read `light:verify` on push pipeline 3121569214 (`main` at `4733b2a2e`). If it failed, route it before any other merge; `src/process-group-cpu.test.ts` and `src/cli/dry-run-observe-cli.test.ts` are the two load-sensitive tests seen this sweep.
+2. Merge the merge request that carries this file and the digest (branch `docs/sweep-wrap-up-2026-11-26`) once its pipeline is green; it closes no issue.
+3. `review-replay.ts --escapes`, MEASURED 02:58Z (log `~/.cache/claude-raw-logs/Harvey/2026-11-26-wrapup-escapes.log`): 41 traced escapes since 2026-11-01, 4 without a replay case. GitLab #2268 (from !347) is new this sweep and needs a positive case or an `escapeExclusions` entry (the security review did catch it before merge; the operator accepted it). GitLab #2234 (from !319) also has none. GitLab #2143 and #1790 are owned by GitLab #2215.
+4. The working ledger `issue-sweep-ledger.json` is still in the primary checkout, phase `wrap-up`, with `ledger_retained` set. Once step 2 has merged, confirm the digest is on `origin/main` and the archive copy matches, then delete the ledger and its `.prev` copy.
+
+**Resume checklist for the next session or sweep:** the 2026-11-25 checklist below still applies.
+
 ## 2026-11-25 21:00 CST (03:00Z on 2026-11-26): the 2026-11-24 to 2026-11-25 issue sweep is WRAPPED UP; this block supersedes every sweep status line below
 
 Every approved batch reached a merge. No agent is running and no merge request of this sweep is open.
