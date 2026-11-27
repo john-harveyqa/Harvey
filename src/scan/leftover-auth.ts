@@ -1126,8 +1126,8 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
         if (holdsArrayPattern(n.left)) return iterates(n.right);
         // MR !354 round 2 (354-S1-2): a built-in setter that converts what it is handed (`arr.length = v`,
         // `url.href = v`), or an element of a typed array or Buffer this file built. MR !354 round 3
-        // (354-R2-4): not where the receiver cannot be an array or a URL, a name this file binds only to an
-        // object literal that keeps no setter (objectLiteral).
+        // (354-R2-4): not where the receiver is a plain object, a name this file binds only to an object
+        // literal that keeps no setter (objectLiteral).
         const target = unwrap(n.left);
         if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return undefined;
         const name = memberName(target) ?? "";
