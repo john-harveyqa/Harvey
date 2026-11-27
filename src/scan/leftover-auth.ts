@@ -2158,6 +2158,32 @@ const WRITE_HOOK = new Set([
 // The modules that run text as code, as an import or require names them: Node's own, and a `data:` URL,
 // whose text is the module.
 const CODE_RUNNING_MODULE = /^(?:(?:node:)?(?:vm|module|inspector|inspector\/promises|repl)$|data:text\/javascript)/;
+// GitLab #2268: Node resolves a specifier that parses as a URL as that URL, and the URL parser strips
+// surrounding spaces, drops tabs and newlines anywhere and lowercases the scheme, so ` DATA:` and
+// `da\tta:` are `data:` too; it then loads a `data:` URL's text as a module under either JavaScript media
+// type, in any letter case, plain or base64 (MEASURED 2026-11-27, Node 24.19, a process per spelling).
+// What any other URL loads is up to Node's version and any loader hook the process registered, which this
+// file need not show. So a module specifier with a URL scheme counts as text run as code, whatever follows
+// the scheme, except `node:`, which names Node's own modules (the code-running ones are listed above).
+// MEASURED 2026-11-27: neither this rule nor the narrower `data:`-only one moves a verdict in the 498
+// corpus route files or the 324 handlers, so the stricter one is taken.
+function urlModule(text: string): boolean {
+  try {
+    return new URL(text).protocol !== "node:";
+  } catch {
+    return false;
+  }
+}
+// Where a string names a module to load: `import`/`export … from`, `import x = require()`, and the first
+// argument of `import()` or of a call to `require` (or a `.require` method).
+function moduleSpecifier(node: ts.StringLiteralLike): boolean {
+  const p = node.parent;
+  if ((ts.isImportDeclaration(p) || ts.isExportDeclaration(p)) && p.moduleSpecifier === node) return true;
+  if (ts.isExternalModuleReference(p)) return true;
+  if (!ts.isCallExpression(p) || p.arguments[0] !== node) return false;
+  const c = p.expression;
+  return c.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(c) && c.text === "require") || (ts.isPropertyAccessExpression(c) && c.name.text === "require");
+}
 // A hook only where it is defined: a setter's `set`, and what a built-in setter calls to turn the value it
 // is handed into a string or a number (`url.href = v` runs `v.toString`, and a list's `join`). Calling
 // one defines none (`headers.set(k, v)`, `ids.join(",")`).
@@ -2183,7 +2209,7 @@ function writeMayRunCode(node: ts.Node): boolean {
   if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
     const member = ts.isPropertyAccessExpression(node.parent) ? node.parent : undefined;
     const call = member !== undefined && ts.isCallExpression(member.parent) && member.parent.expression === member ? member.parent : undefined;
-    if (WRITE_HOOK.has(node.text) || (ts.isStringLiteralLike(node) && CODE_RUNNING_MODULE.test(node.text))) return true;
+    if (WRITE_HOOK.has(node.text) || (ts.isStringLiteralLike(node) && (CODE_RUNNING_MODULE.test(node.text) || (moduleSpecifier(node) && urlModule(node.text))))) return true;
     if (HOOK_UNLESS_CALLED.has(node.text)) return call === undefined;
     if (HOOK_UNLESS_CALLED_WITH_ONE.has(node.text)) return call === undefined || call.arguments.length > 1 || call.arguments.some(ts.isSpreadElement);
     // `require("x")` names its module; any other use of it may not.

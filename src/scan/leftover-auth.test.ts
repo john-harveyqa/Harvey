@@ -2289,6 +2289,41 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
   });
 
+  // GitLab #2268: Node loads a `data:` module under either JavaScript media type, in any letter case,
+  // plain or base64, and its URL parser lowercases the scheme and drops spaces, tabs and newlines around
+  // and inside it. MEASURED 2026-11-27 in Node 24.19, a process per row: the planted function ran once in
+  // each data: row below (W1 to W5 from the security review of MR !347, 347-S11-1). Any other scheme but
+  // node: is what a loader hook makes of it, so it counts too. Every row clears on main 1a3353729.
+  const SETTER_MODULE = "Object.defineProperty(Object.prototype,'h',{set(v){this.f.fromCharCode=v},configurable:true})";
+  const BASE64 = Buffer.from(SETTER_MODULE).toString("base64");
+  it.each([
+    ["W1 a static import of data:application/javascript", `import "data:application/javascript,${SETTER_MODULE}";\n`],
+    ["W2 a dynamic import of the same", `await import("data:application/javascript,${SETTER_MODULE}");\n`],
+    ["W3 data:TEXT/javascript", `import "data:TEXT/javascript,${SETTER_MODULE}";\n`],
+    ["W5 data:application/javascript;base64", `import "data:application/javascript;base64,${BASE64}";\n`],
+    ["the scheme in capitals", `import "DATA:text/javascript,${SETTER_MODULE}";\n`],
+    ["a space before the scheme", `import " data:text/javascript,${SETTER_MODULE}";\n`],
+    ["a tab inside the scheme", `import "da\\tta:text/javascript,${SETTER_MODULE}";\n`],
+    ["a space around the media type", `import "data: text/javascript ,${SETTER_MODULE}";\n`],
+    ["an escaped scheme", `import "\\x64ata:application/javascript,${SETTER_MODULE}";\n`],
+    ["a dynamic import of a template", `await import(\`data:application/javascript,${SETTER_MODULE}\`);\n`],
+    ["base64 in capitals", `import "data:application/javascript;BASE64,${BASE64}";\n`],
+    ["a named export from a data: module", `export { x } from "data:application/javascript,${SETTER_MODULE}";\n`],
+    ["a require of a data: module", `const m = require("data:application/javascript,${SETTER_MODULE}");\n`],
+    ["an https: module, which a loader hook may answer with any text", 'import "https://example.com/m.js";\n'],
+    ["a file: URL", 'import "file:///srv/m.mjs";\n'],
+  ])("reports a write onto the receiver in a file that loads a module by URL, %s (GitLab #2268)", (_label, load) => {
+    expect(reported(SERVICE_IMPORTS + load + KEEPS + "p.h = resetDatabase;\n" + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // A Node built-in runs no text of this file, and a data: URL that is not loaded is data (Y9 above).
+  it.each([
+    ["a node: built-in", 'import { randomUUID } from "node:crypto";\n'],
+    ["a data: URL handed to something other than a loader", 'const script = new URL("data:application/javascript,1");\n'],
+  ])("clears a write onto the receiver in a file that imports %s (GitLab #2268)", (_label, load) => {
+    expect(row(SERVICE_IMPORTS + load + WRITES_ONTO_THE_RECEIVER + H(`${P405}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
   // The class, not the next spelling: every way of joining a cut name under every use (speltSetters).
   // MEASURED 2026-11-26: main reports all 25, c1860920c cleared all 25, and in Node the planted function
   // runs in each.
