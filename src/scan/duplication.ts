@@ -59,7 +59,7 @@ const MAX_IGNORE_ENTRY_LENGTH = 4096;
 // A client entry is refused, not rewritten, when Harvey would not apply it as written: the caller's catch turns the throw
 // into a not-assessed M4 row that quotes this sentence (GitLab #2265).
 /** Harvey's own sentence about a client's own configuration, so it reaches the client as written (GitLab #2265, 361-R1-3). */
-export class JscpdConfigRefusal extends Error {}
+class JscpdConfigRefusal extends Error {}
 
 function refuseUnusableClientIgnore(entry: string): void {
   // Bounded after escaping, so control characters (six characters each once escaped) would push the advice past the 300
