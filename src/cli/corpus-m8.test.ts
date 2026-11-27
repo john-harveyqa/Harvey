@@ -397,6 +397,76 @@ describe("M8 terminal and aggregate redaction (#2060)", () => {
 });
 
 
+// Review 353-R1-3 and 353-S1-2. Made-up values.
+describe("M8 CI log forwarding after a withhold, and across streams", () => {
+  const dirs: string[] = [];
+  afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+  const target = "proposit";
+  const runTarget = async (body: string[]): Promise<{ run: CliRun; result: M8TargetResult; root: string; artifacts: string }> => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-m8-withheld-"));
+    dirs.push(root);
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "pnpm"), [
+      `#!${process.execPath}`,
+      `const { writeFileSync, writeSync } = require("node:fs");`,
+      `const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));`,
+      `(async () => {`,
+      ...body,
+      `  writeSync(2, "${target}: 1s — clone 0.1s\\n");`,
+      `  writeSync(2, "launch src/cli/mutation-scan.ts now\\n");`,
+      `  writeSync(2, "M8 PHASES: test baseline 0.1s, mutation 0.2s, line coverage 0.1s\\n");`,
+      `  writeSync(2, "after the markers\\n");`,
+      `  writeFileSync(process.argv[process.argv.length - 1], JSON.stringify({ rows: [{ slug: "${target}", check: "M8 mutation baseline", pass: true }], findings: {} }));`,
+      `  process.exit(0);`,
+      `})().catch((error) => { console.error(error); process.exit(99); });`,
+    ].join("\n"), { mode: 0o755 });
+    const artifacts = join(root, "artifacts");
+    mkdirSync(join(artifacts, target), { recursive: true });
+    const resultPath = join(artifacts, target, "result.json");
+    const run = await runCliResponsive(["target", "--target", target, "--out", resultPath], root, { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` });
+    return { run, result: JSON.parse(readFileSync(resultPath, "utf8")) as M8TargetResult, root, artifacts };
+  };
+
+  // A minified JSON line over the line redactor's budget that holds `csrfToken` withholds the rest of the CI log. On
+  // 99e34adc7 that also stopped the timing markers, and the target failed as if the child never printed them.
+  it("keeps a target's timing, and records the withheld log, when the forwarder withholds before the markers", async () => {
+    const minified = `{"data":[${'{"id":1,"name":"item"},'.repeat(15_000)}{"csrfToken":"abc"}]}`;
+    expect(minified.length).toBeGreaterThan(262_144);
+    const { run, result, root, artifacts } = await runTarget([`  writeSync(2, ${JSON.stringify(`${minified}\n`)});`]);
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain("a line too long for Harvey to check");
+    expect(run.stderr).not.toContain("after the markers");
+    expect(result).toMatchObject({ status: "passed", exitCode: 0 });
+    expect(result.phases).not.toBeNull();
+    expect(result.logWithheld).toContain("[REDACTED: the rest of this output is withheld because a line too long for Harvey to check");
+
+    writePassingPeerArtifacts(artifacts, target);
+    const reportPath = join(root, "aggregate.json");
+    const aggregateRun = await runCliResponsive(["aggregate", "--artifacts", artifacts, "--out", reportPath], root);
+    expect(aggregateRun.status).toBe(0);
+    expect(aggregateRun.stderr).toContain(`${target}: CI log withheld part-way: [REDACTED: the rest of this output is withheld`);
+    const report = JSON.parse(readFileSync(reportPath, "utf8")) as { targets: M8TargetResult[] };
+    expect(report.targets.find((entry) => entry.target === target)?.logWithheld).toBe(result.logWithheld);
+  });
+
+  // A key body hidden on stdout, then repeated on stderr: both reach the same CI log, which the whole-text scrub of the
+  // combined log hides.
+  it("hides on one stream a value the other stream's redactor hid by value", async () => {
+    const body = "Zq9FakeBodyVal0123xyz";
+    const { run, result } = await runTarget([
+      `  writeSync(1, "-----BEGIN RSA PRIVATE KEY-----\\n${body}\\n-----END RSA PRIVATE KEY-----\\n");`,
+      `  await wait(50);`,
+      `  writeSync(2, "Error: bad key ${body}\\n");`,
+    ]);
+    expect(run.status).toBe(0);
+    expect(run.stderr).toContain("Error: bad key [REDACTED]");
+    expect(run.stderr).not.toContain(body);
+    expect(result.status).toBe("passed");
+    expect(result.logWithheld).toBeUndefined();
+  });
+});
+
 describe("M8 bounded credential grammar", () => {
   it.each(["Bearer", "token", "api_key", "api-key", "apikey", "password", "secret"])("preserves whole-text policy for split %s diagnostics", (label) => {
     for (const separator of ["\n", ":\r\n", " = \"\n\n", ":\n : '\n"]) {

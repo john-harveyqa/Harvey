@@ -4,6 +4,7 @@ import { M8_CORPUS_CONFIGS } from "./m8-corpus.js";
 import {
   aggregateM8TargetResults,
   buildM8CorpusPlan,
+  canonicalM8Marker,
   m8PhasesFromOutput,
   parseM8TargetResult,
   type M8TargetResult,
@@ -38,6 +39,34 @@ describe("M8 corpus plan and aggregate (#1874)", () => {
     expect(phases).toEqual({ clone: 2_700, "dependency preparation": 97_300, "test baseline": 27_000, mutation: 200_000, scoring: 271_000 });
     expect(Object.values(phases).reduce((sum, duration) => sum + duration, 0)).toBe(598_000);
     expect(() => m8PhasesFromOutput("inbox-zero: 1s — clone 0.1s", "inbox-zero", 1_000, 500)).toThrow(/timing markers/);
+  });
+
+  // Review 353-R1-3: corpus-m8 reads the markers from the child's raw lines, which client output shares, so the line is
+  // rebuilt from its numbers and nothing else of it passes. Made-up values.
+  it("rebuilds a timing marker from its numbers alone, and takes no other line", () => {
+    const phases = "M8 PHASES: test baseline 27.0s, mutation 200.0s, line coverage 293.0s";
+    expect(canonicalM8Marker(phases, "inbox-zero")).toBe(phases);
+    expect(canonicalM8Marker(`${phases}\r`, "inbox-zero")).toBe(phases);
+    expect(canonicalM8Marker("  inbox-zero: 598s — other 564.5s, install 30.4s, clone 2.7s", "inbox-zero")).toBe("  inbox-zero: 598s — clone 2.7s");
+    const rebuilt = [phases, "  inbox-zero: 598s — other 564.5s, install 30.4s, clone 2.7s"].map((line) => canonicalM8Marker(line, "inbox-zero")).join("\n");
+    expect(m8PhasesFromOutput(rebuilt, "inbox-zero", 598_000, 100_000).clone).toBe(2_700);
+    for (const line of [
+      `${phases} Zq9smuggledValue`,
+      "M8 PHASES: test baseline Zq9.0s, mutation 200.0s, line coverage 293.0s",
+      "M8 PHASES: test baseline 12345678.0s, mutation 200.0s, line coverage 293.0s",
+      "password=Zq9smuggledValue M8 PHASES: test baseline 27.0s, mutation 200.0s, line coverage 293.0s",
+      "  other-target: 598s — clone 2.7s",
+      "  inbox-zero: 598s — clone 2.7s Zq9smuggledValue",
+      "  inbox-zero: Zq9s — clone 2.7s",
+    ]) expect(canonicalM8Marker(line, "inbox-zero"), line).toBeUndefined();
+    // A phase name is not carried, so letters planted in one do not pass.
+    expect(canonicalM8Marker("  inbox-zero: 598s — Zq9smuggledValue 1.0s, clone 2.7s", "inbox-zero")).toBe("  inbox-zero: 598s — clone 2.7s");
+  });
+
+  it("carries a withheld CI log's notice through parse", () => {
+    const withheld = { ...result("inbox-zero"), logWithheld: "[REDACTED: the rest of this output is withheld because ...]" };
+    expect(parseM8TargetResult(JSON.stringify(withheld), "inbox-zero").logWithheld).toBe(withheld.logWithheld);
+    expect(() => parseM8TargetResult(JSON.stringify({ ...withheld, logWithheld: 7 }), "inbox-zero")).toThrow(/logWithheld must be a string/);
   });
 
   it("accounts for every external target exactly once, with a counted reason for each unconfigured target", () => {
