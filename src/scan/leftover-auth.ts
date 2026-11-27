@@ -415,6 +415,12 @@ interface GuardFile {
   unstable: (reference: ts.Identifier) => boolean;
   /** The file writes a value that may be a function onto a prototype or a global built-in (MR !337, 337-R2-3): nothing is pure. */
   patched: boolean;
+  /** A value that can only be a primitive (MR !354, 354-R1-1): converting it or answering with it runs no code. */
+  primitive: (value: ts.Expression) => boolean;
+  /** A typed array or Buffer this file builds and never rebinds (MR !354 round 2): writing an element converts the value. */
+  typedArray: (value: ts.Expression) => boolean;
+  /** A name this file binds only to an object literal and never rebinds (MR !354 round 3). */
+  objectLiteral: (value: ts.Expression) => boolean;
   /** Every name the module declares at top level. */
   topNames: Set<string>;
   /** Top-level `const`s bound to a literal, or to an array or object built only from literals. */
@@ -446,7 +452,8 @@ interface GuardFile {
 // does not. Rebinding a name to a pure value (`let page = 1; page = 2`) still reports: that is the
 // accepted cost of reading names without following values.
 // MR !316, 316-R2-2: a call that only answers the caller (`res.status(405).json(x)`,
-// `NextResponse.json(x)`, `new Response(x)`) never calls its arguments, so any read is accepted there;
+// `NextResponse.json(x)`, `new Response(x)`) never calls its arguments, but it serialises them, which
+// runs their toJSON, getters or toString, so since GitLab #2256 its arguments are read as any call's;
 // an inline function or object method handed to it is still read (JSON.stringify runs `toJSON`).
 // `res.end`, `res.write` and `res.on` take callbacks and are not answering calls. `console.log`,
 // `error`, `warn`, `info` and `debug` print their arguments and are read the same way. A top-level
@@ -797,6 +804,13 @@ const anySpan = (): boolean => true;
 // MR !316, 316-S1-1: no source text is ever quoted, so a callee the chain does not reach to an
 // identifier is "a computed call", whatever it holds.
 function callLabel(callee: ts.Expression): string {
+  return chainLabel(callee, "(…)", "a computed call");
+}
+
+// GitLab #2255: the value a step with no call node runs code of, named the same way.
+const valueLabel = (value: ts.Expression): string => chainLabel(value, "", "a computed value");
+
+function chainLabel(callee: ts.Expression, suffix: string, computed: string): string {
   const parts: string[] = [];
   let e: ts.Expression = callee;
   for (;;) {
@@ -813,7 +827,57 @@ function callLabel(callee: ts.Expression): string {
       e = e.expression;
     } else break;
   }
-  return ts.isIdentifier(e) ? `\`${e.text}${parts.join("")}(…)\`` : "a computed call";
+  return ts.isIdentifier(e) ? `\`${e.text}${parts.join("")}${suffix}\`` : computed;
+}
+
+// GitLab #2255: the operators that convert both operands to a primitive (`+=` and kin read the target's
+// value too). `===`, `!==`, `&&`, `||`, `??`, `,` and the logical assignments convert nothing.
+const CONVERTING_OPERATOR = new Set([
+  ts.SyntaxKind.PlusToken, ts.SyntaxKind.MinusToken, ts.SyntaxKind.AsteriskToken, ts.SyntaxKind.SlashToken, ts.SyntaxKind.PercentToken, ts.SyntaxKind.AsteriskAsteriskToken,
+  ts.SyntaxKind.LessThanLessThanToken, ts.SyntaxKind.GreaterThanGreaterThanToken, ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken, ts.SyntaxKind.AmpersandToken, ts.SyntaxKind.BarToken,
+  ts.SyntaxKind.CaretToken, ts.SyntaxKind.LessThanToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanEqualsToken,
+  ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.MinusEqualsToken, ts.SyntaxKind.AsteriskEqualsToken,
+  ts.SyntaxKind.SlashEqualsToken, ts.SyntaxKind.PercentEqualsToken, ts.SyntaxKind.AsteriskAsteriskEqualsToken, ts.SyntaxKind.LessThanLessThanEqualsToken,
+  ts.SyntaxKind.GreaterThanGreaterThanEqualsToken, ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken, ts.SyntaxKind.AmpersandEqualsToken, ts.SyntaxKind.BarEqualsToken,
+  ts.SyntaxKind.CaretEqualsToken,
+]);
+
+const isAsync = (fn: ts.Node): boolean => ts.canHaveModifiers(fn) && (ts.getModifiers(fn) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
+
+// GitLab #2255: a value an await or an async return adopts without running code the scan has not read:
+// plain data, which has no `then`; a primitive (MR !354 round 2); or the response an answering call hands
+// back (`res.status(405).end()`). What a function of this file returns is read by unprovenCall's adopts.
+function adoptable(file: GuardFile, value: ts.Expression, scope: Scope, depth: number): boolean {
+  if (pureValue(file, value, scope, depth) || file.primitive(value)) return true;
+  const e = unwrap(value);
+  if (!ts.isCallExpression(e)) return false;
+  const callee = unwrap(e.expression);
+  return ts.isPropertyAccessExpression(callee) && RESPONSE_MEMBER.has(callee.name.text) && liveRole(file, callee.expression, scope) === "response";
+}
+
+// Whether a node sits in what an assignment or a for-of/for-in writes to (`[a, ...rest] = xs`), where
+// a spread collects rather than iterates.
+function inAssignmentTarget(n: ts.Node): boolean {
+  let child = n;
+  for (let p = n.parent; p !== undefined; child = p, p = p.parent) {
+    if (ts.isBinaryExpression(p)) return p.left === child && p.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+    if ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer === child) return true;
+    // MR !354 round 2 (354-R1-4, 354-S1-1): a shorthand's default (`{ a = [...xs] } = o`) runs as an
+    // ordinary expression when the member is missing.
+    if (ts.isShorthandPropertyAssignment(p) && p.objectAssignmentInitializer === child) return false;
+    if (!ts.isArrayLiteralExpression(p) && !ts.isObjectLiteralExpression(p) && !ts.isSpreadElement(p) && !ts.isSpreadAssignment(p) && !ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p) && !ts.isParenthesizedExpression(p)) return false;
+  }
+  return false;
+}
+
+// A destructuring target that iterates its value: an array pattern, anywhere within it (a default
+// value, `{ list = [] }`, is not part of the target).
+function holdsArrayPattern(target: ts.Node): boolean {
+  if (ts.isArrayBindingPattern(target) || ts.isArrayLiteralExpression(target)) return true;
+  if (ts.isParenthesizedExpression(target)) return holdsArrayPattern(target.expression);
+  if (ts.isObjectBindingPattern(target)) return target.elements.some((el) => holdsArrayPattern(el.name));
+  if (ts.isObjectLiteralExpression(target)) return target.properties.some((p) => ts.isPropertyAssignment(p) && holdsArrayPattern(ts.isBinaryExpression(p.initializer) ? p.initializer.left : p.initializer));
+  return false;
 }
 
 // The first call in `node` (outside nested functions, which run only when called) that the scan has
@@ -827,9 +891,10 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   // the scope that declared it (a closure), not the caller's; a top-level function sees only its own
   // parameters. `pure` names the parameters the caller fills with pure values, `live` those it fills
   // with the handler's own request or response (GitLab #2235).
-  const body = (fn: ts.FunctionLikeDeclaration, pure: (p: ts.ParameterDeclaration, i: number) => boolean, live?: (p: ts.ParameterDeclaration, i: number) => LiveRole | undefined): string | undefined => {
-    if (fn.body === undefined || depth >= MAX_HELPER_DEPTH || seen.has(fn)) return "unread";
-    const inner: Scope = [...file.functions.values()].includes(fn) ? emptyScope() : childScope(file.declaredIn.get(fn) ?? scope);
+  type Fills = (p: ts.ParameterDeclaration, i: number) => boolean;
+  type Lives = (p: ts.ParameterDeclaration, i: number) => LiveRole | undefined;
+  const calleeScope = (fn: ts.FunctionLikeDeclaration, pure: Fills, live?: Lives, base: Scope = scope): Scope => {
+    const inner: Scope = [...file.functions.values()].includes(fn) ? emptyScope() : childScope(file.declaredIn.get(fn) ?? base);
     fn.parameters.forEach((p, i) => {
       const names = new Set<string>();
       bindingNames(p.name, names);
@@ -841,9 +906,25 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
         else if (pure(p, i) && defaultsPure) inner.roots.add(name);
       }
     });
+    return inner;
+  };
+  // How a call fills a function's parameters: a pure argument makes a pure parameter, the request or
+  // response a live one. A missing argument leaves it unknown, as on main (MR !337 fix round 3, 337-R3-1):
+  // a default can reach a module-level value the scan does not follow.
+  const fills = (args: readonly ts.Expression[], sc: Scope = scope): [Fills, Lives] => {
+    const given = (p: ts.ParameterDeclaration, i: number): ts.Expression | undefined => (ts.isIdentifier(p.name) ? args[i] : undefined);
+    const pureIn = (x: ts.Expression): boolean => pureBase(file, dataBase(file, x, sc, depth), sc, depth);
+    return [(p, i) => given(p, i) !== undefined && pureIn(given(p, i)!), (p, i) => (given(p, i) === undefined ? undefined : liveRole(file, given(p, i)!, sc))];
+  };
+  const body = (fn: ts.FunctionLikeDeclaration, pure: Fills, live?: Lives): string | undefined => {
+    if (fn.body === undefined || depth >= MAX_HELPER_DEPTH || seen.has(fn)) return "unread";
+    const inner = calleeScope(fn, pure, live);
     seen.add(fn);
     const why = unprovenStatements(file, ts.isBlock(fn.body) ? fn.body.statements : [fn.body], inner, depth + 1, seen);
     seen.delete(fn);
+    // GitLab #2255: an async arrow's expression body is its return, adopted like an await (MR !354 round 3,
+    // 354-R2-2: judged as any return is, so `async () => helper(res)` adopts what the helper answers).
+    if (why === undefined && !ts.isBlock(fn.body) && isAsync(fn) && !adopts(fn.body, inner, depth + 1)) return `the return of ${valueLabel(fn.body)}, which the caller awaits,`;
     return why;
   };
   // MR !316, 316-R1-1 and 316-S1-2: a value handed to a call may be a function the call runs, so it is
@@ -852,8 +933,14 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   // a value that is never a function (arithmetic, a comparison, a negation); or an object, array or
   // conditional built only from these. An imported function, a method reference (`db.user.delete`),
   // an unknown local or another call's result is not, and the call stays unproven.
-  // `lenient` (an answering call's arguments, 316-R2-2): a name or property read is accepted, since the
-  // callee never calls it; a function written inline is still read.
+  // GitLab #2256 (operator ruling 2026-11-27, "precision first, if cheap"): an answering or console call
+  // takes no name or member read on trust any more. MR !316 (316-R2-2) accepted one there because the
+  // callee never calls it, but the callee serialises or formats it, which runs the value's toJSON, its
+  // getters, its util.inspect.custom or its toString. So its arguments are read as any call's are: plain
+  // data (request data, a literal, a module constant built from literals that every use only reads, an
+  // answer included: escapingConstants), a value that can only be a primitive (file.primitive, MR !354
+  // round 2), or a function the scan reads. MEASURED 2026-11-27: no handler of the 17-target census or
+  // the 324 corpus handlers moves.
   // MR !337 fix round 2, 337-R2-1 and 337-S2-3: `feed` says whether the callee can hand a function it
   // runs only plain data (the call's receiver is pure and every other argument is plain data, see
   // check); otherwise that function's parameters are unknown, not pure.
@@ -861,16 +948,20 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   // (an iterator, a thenable, a value it coerces or serialises), so the function must also return plain
   // data; only a top-level argument at an IGNORED_RETURN position, or one handed to a function of this
   // file (whose body is read with it), is exempt. A function nested in an object or array always matters.
-  const safeArg = (arg: ts.Expression, lenient: boolean, feed: boolean, returnMatters = true): boolean => {
-    const safe = (x: ts.Expression): boolean => safeArg(x, lenient, feed);
+  // MR !354 round 2 (354-R1-1): `answers` (an answering or console call's arguments) also takes a value
+  // that can only be a primitive (file.primitive), which serialises or prints as itself; what its syntax
+  // converts on the way is read where it stands (implicit).
+  const safeArg = (arg: ts.Expression, feed: boolean, returnMatters = true, answers = false): boolean => {
+    const safe = (x: ts.Expression): boolean => safeArg(x, feed, true, answers);
     const returns = (fn: ts.FunctionLikeDeclaration): boolean => !returnMatters || functionReturnsData(file, fn, scope, depth, feed);
     const e = ts.isParenthesizedExpression(arg) || ts.isAsExpression(arg) || ts.isNonNullExpression(arg) || ts.isAwaitExpression(arg) ? arg.expression : arg;
-    if (e !== arg) return safeArg(e, lenient, feed, returnMatters);
+    if (e !== arg) return safeArg(e, feed, returnMatters, answers);
+    if (answers && file.primitive(e)) return true;
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return body(e, () => feed) === undefined && returns(e);
     if (ts.isIdentifier(e)) {
       const fn = resolve(e);
       if (fn !== undefined) return body(fn, () => feed) === undefined && returns(fn);
-      return lenient || isPureBase(e);
+      return isPureBase(e);
     }
     if (ts.isSpreadElement(e)) return safe(e.expression);
     if (ts.isArrayLiteralExpression(e)) return e.elements.every((el) => ts.isOmittedExpression(el) || safe(el));
@@ -885,28 +976,28 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
         return false;
       });
     }
-    if (ts.isConditionalExpression(e)) return readOnly(file, e.condition, scope, depth) && safeArg(e.whenTrue, lenient, feed, returnMatters) && safeArg(e.whenFalse, lenient, feed, returnMatters);
+    if (ts.isConditionalExpression(e)) return readOnly(file, e.condition, scope, depth) && safeArg(e.whenTrue, feed, returnMatters, answers) && safeArg(e.whenFalse, feed, returnMatters, answers);
     // GitLab #2235, MR !347 fix round 1: every syntax that converts an operand (a template, an operator,
     // a computed key) runs the operand's toString or valueOf here, before the callee sees anything, so
-    // even an answering call takes it only when the operand is plain data; what is only read needs
-    // plain keys.
+    // it is taken only when the operand is plain data; what is only read needs plain keys.
     if (ts.isTypeOfExpression(e) || ts.isVoidExpression(e)) return readOnly(file, e.expression, scope, depth);
     if (ts.isTemplateExpression(e) || ts.isPrefixUnaryExpression(e) || ts.isPostfixUnaryExpression(e)) return plain(e);
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind;
       return op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken ? safe(e.left) && safe(e.right) : op !== ts.SyntaxKind.CommaToken && plain(e);
     }
-    return (lenient && keysPlain(file, e, scope, depth)) || isPureBase(e);
+    return isPureBase(e);
   };
   // An answering call: an ANSWER_METHOD on the handler's response, a CONSOLE_METHOD on the global
   // console, or `NextResponse.json`/`.redirect` and `new Response(…)`/`new NextResponse(…)` while
-  // those names are the built-ins.
-  const answering = (callee: ts.Expression): boolean => {
+  // those names are the built-ins. What it hands back is adopted without running code (adopts).
+  const answering = (callee: ts.Expression, sc: Scope = scope): boolean => {
     const base = chainBase(callee);
+    const pureIn = (x: ts.Expression): boolean => pureBase(file, dataBase(file, x, sc, depth), sc, depth);
     if (!ts.isIdentifier(base) || file.unstable(base)) return false;
-    if (scope.answer.has(base.text)) return ts.isPropertyAccessExpression(callee) && ANSWER_METHOD.has(callee.name.text);
-    if (base.text === "console") return isPureBase(base) && ts.isPropertyAccessExpression(callee) && callee.expression === base && CONSOLE_METHOD.has(callee.name.text);
-    if ((base.text !== "NextResponse" && base.text !== "Response") || !isPureBase(base)) return false;
+    if (sc.answer.has(base.text) || sc.live.get(base.text) === "response") return ts.isPropertyAccessExpression(callee) && ANSWER_METHOD.has(callee.name.text);
+    if (base.text === "console") return pureIn(base) && ts.isPropertyAccessExpression(callee) && callee.expression === base && CONSOLE_METHOD.has(callee.name.text);
+    if ((base.text !== "NextResponse" && base.text !== "Response") || !pureIn(base)) return false;
     return ts.isIdentifier(callee) || (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && (callee.name.text === "json" || callee.name.text === "redirect"));
   };
   const plain = (a: ts.Expression): boolean => pureValue(file, a, scope, depth);
@@ -916,7 +1007,6 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   };
   const check = (callee: ts.Expression, args: readonly ts.Expression[]): string | undefined => {
     const label = callLabel(callee);
-    const lenient = answering(callee);
     // A function handed to a method is fed only plain data when the receiver is pure (or the live request
     // or response, GitLab #2235) and every other argument is plain data; a local helper or any other callee may feed it anything.
     const feed = ts.isPropertyAccessExpression(callee) && (isPureBase(callee.expression) || liveRole(file, callee.expression, scope) !== undefined) && args.every((a) => functionValue(a) || plain(a));
@@ -925,8 +1015,12 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     const ignored = (i: number): boolean => helper || (method !== undefined && (IGNORED_RETURN.get(method)?.includes(i) ?? false));
     // GitLab #2235: the request or response itself may be handed to a call the scan has shown free of
     // side effects (a function of this file reads it as live), as it was when they were pure roots.
+    // GitLab #2256, MR !354 round 2 (354-S1-4): not to an answering or console call, which serialises or
+    // formats it whole and so runs util.inspect.custom, toJSON or a getter on whatever a middleware
+    // attached to it. MEASURED 2026-11-27: no handler of the 17-target census or the 324 moves.
     const live = (a: ts.Expression): boolean => liveRole(file, a, scope) !== undefined;
-    const argsSafe = (): boolean => args.every((a, i) => safeArg(a, lenient, feed, !ignored(i)) || live(a));
+    const answers = answering(callee);
+    const argsSafe = (): boolean => args.every((a, i) => safeArg(a, feed, !ignored(i), answers) || (live(a) && !answers));
     // MR !337 fix round 2, 337-R2-2 and 337-S2-1: a call that may write its arguments onto an object
     // (Object.assign and kin on any receiver, an array mutator, or their `.call`/`.apply`) is unproven
     // unless everything it hands over is plain data, so no function is planted on the request, the
@@ -938,14 +1032,171 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if (!ts.isIdentifier(callee)) return label;
     const fn = resolve(callee);
     if (fn === undefined) return !scope.locals.has(callee.text) && isPureBase(callee) && argsSafe() ? undefined : label;
-    // A parameter of the function is a pure value when the caller hands it a pure value. A missing
-    // argument leaves it unknown, as on main (MR !337 fix round 3, 337-R3-1): a default can reach a
-    // module-level value the scan does not follow.
-    const given = (p: ts.ParameterDeclaration, i: number): ts.Expression | undefined => (ts.isIdentifier(p.name) ? args[i] : undefined);
-    return body(fn, (p, i) => given(p, i) !== undefined && isPureBase(given(p, i)!), (p, i) => (given(p, i) === undefined ? undefined : liveRole(file, given(p, i)!, scope))) === undefined && argsSafe() ? undefined : label;
+    return body(fn, ...fills(args)) === undefined && argsSafe() ? undefined : label;
+  };
+  // GitLab #2255: what the language runs with no call node. Each step below calls a method it looks up
+  // on a value: an await or an async return its `then`, an iteration (for-of, a spread, an array pattern)
+  // its Symbol.iterator, a conversion (a template, an arithmetic, relational or loose-equality operator,
+  // a computed key) its Symbol.toPrimitive, valueOf or toString, and `instanceof` its right side's
+  // Symbol.hasInstance. So the value must be plain data (pureValue), which holds no method of its own.
+  // Decision (GitLab #2255, criterion 3): a read or write that runs code only through an accessor or a
+  // Proxy trap (`X.a`, `X.a = v`, `const { a } = X`, `{ ...X }`, `k in X`, `for (k in X)`, `delete X.a`,
+  // the left side of `instanceof`) is still taken as read, so a getter or setter on an import is the
+  // accepted cost. MEASURED 2026-11-27 on the 324 corpus handlers, guard placed after each statement in
+  // turn: these steps move 12 handlers (page components awaiting `props.searchParams` or a patched file's
+  // `props.params`, none a route file the scan reads); reporting the reads as well moves 7 more, each an
+  // everyday read of configuration before the guard (`env.teamFeatures.sso`, `process.env.X`,
+  // `config.projects[0]`). The setter on an import, read from the file it is written in, is GitLab #2258.
+  // MR !354 round 2 (354-R1-1): converting a primitive runs nothing (file.primitive), and iterating a
+  // string runs String.prototype's iterator, which only a patched file has replaced. The request itself
+  // is iterated by its own stream (`for await (const chunk of req)`, a raw webhook body).
+  const converts = (x: ts.Expression): string | undefined => (plain(x) || file.primitive(x) ? undefined : `the conversion of ${valueLabel(x)} to a primitive`);
+  const iterates = (x: ts.Expression): string | undefined => (plain(x) || (file.primitive(x) && !file.patched) || liveRole(file, x, scope) === "request" ? undefined : `the iteration of ${valueLabel(x)}`);
+  const nullish = (x: ts.Expression): boolean => {
+    const u = unwrap(x);
+    return u.kind === ts.SyntaxKind.NullKeyword || ts.isVoidExpression(u) || (ts.isIdentifier(u) && u.text === "undefined" && isPureBase(u));
+  };
+  // What an answering call or `new Response(…)` hands back is a response of the built-in class, whatever
+  // its arguments (which check reads), so adopting it runs nothing.
+  // MR !354 round 2 (354-R1-2): a call of a function of this file hands back a promise of the language's
+  // own when the function is async (its returns are read where its body is), and otherwise what its
+  // returns hand back, each judged in the function's scope as this call fills its parameters
+  // (`return methodNotAllowed(res)`, `return jsonError("missing id", 400)`).
+  // MR !354 round 3 (354-R2-2): a helper's return that calls another helper of this file is followed the
+  // same way, in the first helper's scope, up to MAX_HELPER_DEPTH (`methodNotAllowed(r)` returning
+  // `sendError(r, 405, "…")`). The response itself, handed back, is adopted as an answering call's is.
+  const adopts = (v: ts.Expression, sc: Scope = scope, level = depth): boolean => {
+    const u = unwrap(v);
+    if (adoptable(file, v, sc, level) || liveRole(file, v, sc) === "response") return true;
+    if (!ts.isCallExpression(u) && !ts.isNewExpression(u)) return false;
+    if (answering(u.expression, sc)) return true;
+    const callee = unwrap(u.expression);
+    if (!ts.isCallExpression(u) || !ts.isIdentifier(callee) || file.unstable(callee) || level >= MAX_HELPER_DEPTH) return false;
+    const fn = sc.locals.has(callee.text) ? sc.locals.get(callee.text) : file.functions.get(callee.text);
+    if (fn === undefined || fn.asteriskToken !== undefined || fn.body === undefined) return false;
+    if (isAsync(fn)) return true;
+    const inner = calleeScope(fn, ...fills(u.arguments, sc), sc);
+    // Names the helper's body binds shadow the file's: its own functions are read as its own, and any other
+    // name it declares is unknown (`function h(r) { const g = SERVICES.fn; return g(r); }`).
+    if (fn.body !== undefined && ts.isBlock(fn.body)) {
+      const names = new Set<string>();
+      const collect = (x: ts.Node): void => {
+        if (ts.isVariableDeclaration(x)) bindingNames(x.name, names);
+        if ((ts.isClassDeclaration(x) || ts.isFunctionDeclaration(x)) && x.name) names.add(x.name.text);
+        if (!ts.isFunctionLike(x) || x === fn) ts.forEachChild(x, collect);
+      };
+      ts.forEachChild(fn.body, collect);
+      for (const name of names) bindUnknown(inner, name);
+      hoist(file, fn.body.statements, inner);
+    }
+    return returnedValues(fn).every((r) => adopts(r, inner, level + 1));
+  };
+  const implicit = (n: ts.Node): string | undefined => {
+    if (ts.isAwaitExpression(n)) return adopts(n.expression) ? undefined : `the await of ${valueLabel(n.expression)}`;
+    if (ts.isReturnStatement(n) && n.expression !== undefined) {
+      let fn: ts.Node | undefined = n.parent;
+      while (fn !== undefined && !ts.isFunctionLike(fn)) fn = fn.parent;
+      // The handler's own return is awaited by the framework that called it, async or not.
+      const adopted = depth === 0 || (fn !== undefined && isAsync(fn as ts.FunctionLikeDeclaration));
+      return !adopted || adopts(n.expression) ? undefined : `the return of ${valueLabel(n.expression)}, which the caller awaits,`;
+    }
+    if (ts.isForOfStatement(n)) return iterates(n.expression);
+    if (ts.isSpreadElement(n) && !inAssignmentTarget(n)) return iterates(n.expression);
+    if (ts.isVariableDeclaration(n) && n.initializer !== undefined && holdsArrayPattern(n.name)) return iterates(n.initializer);
+    // MR !354 round 2 (354-S1-2): `using` and `await using` call the value's Symbol.dispose (or
+    // asyncDispose) when the block ends, so the value must be plain data or nothing.
+    if (ts.isVariableDeclaration(n) && n.initializer !== undefined && ts.isVariableDeclarationList(n.parent) && (n.parent.flags & ts.NodeFlags.Using) !== 0 && !plain(n.initializer) && !nullish(n.initializer)) return `the disposal of ${valueLabel(n.initializer)}`;
+    // MR !354 round 2 (354-S1-1): a catch clause's array pattern iterates whatever was thrown.
+    if (ts.isCatchClause(n) && n.variableDeclaration !== undefined && holdsArrayPattern(n.variableDeclaration.name)) return "the iteration of a caught value";
+    if (ts.isTemplateExpression(n) && !ts.isTaggedTemplateExpression(n.parent)) {
+      for (const s of n.templateSpans) {
+        const why = converts(s.expression);
+        if (why !== undefined) return why;
+      }
+      return undefined;
+    }
+    if (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) return n.operator === ts.SyntaxKind.ExclamationToken ? undefined : converts(n.operand);
+    if (ts.isElementAccessExpression(n) || ts.isComputedPropertyName(n)) {
+      const key = ts.isElementAccessExpression(n) ? n.argumentExpression : n.expression;
+      return wellKnownSymbol(key) ? undefined : converts(key);
+    }
+    if (ts.isBinaryExpression(n)) {
+      const op = n.operatorToken.kind;
+      if (op === ts.SyntaxKind.EqualsToken) {
+        if (holdsArrayPattern(n.left)) return iterates(n.right);
+        // MR !354 round 2 (354-S1-2): a built-in setter that converts what it is handed (`arr.length = v`,
+        // `url.href = v`), or an element of a typed array or Buffer this file built. MR !354 round 3
+        // (354-R2-4): not where the receiver is a plain object, a name this file binds only to an object
+        // literal that keeps no setter (objectLiteral).
+        const target = unwrap(n.left);
+        if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return undefined;
+        const name = memberName(target) ?? "";
+        const receiver = unwrap(target.expression);
+        const setter = CONVERTING_SETTER.has(name) && !file.objectLiteral(receiver);
+        if (setter || (ts.isElementAccessExpression(target) && file.typedArray(receiver))) return converts(n.right);
+        return undefined;
+      }
+      if (op === ts.SyntaxKind.InstanceOfKeyword) return plain(n.right) || globalConstructor(n.right) ? undefined : `the instanceof check against ${valueLabel(n.right)}`;
+      if (op === ts.SyntaxKind.InKeyword) return wellKnownSymbol(n.left) ? undefined : converts(n.left);
+      if ((op === ts.SyntaxKind.EqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken) && (nullish(n.left) || nullish(n.right))) return undefined;
+      if (CONVERTING_OPERATOR.has(op)) return converts(n.left) ?? converts(n.right);
+    }
+    return undefined;
+  };
+  // MR !354 round 3 (354-S2-2): a getter or setter of this file runs unnamed on a plain read or write, and a
+  // read off anything that is not plain data may run an import's getter or trap, either of which can throw
+  // what it likes. So the try block is read statement by statement in a scope of its own: nothing in it may
+  // throw, name a function of this file, or read a member (or walk keys, test `in` or `instanceof`, spread or
+  // destructure) off anything but plain data or a request or response member. That covers every accessor of
+  // this file too: one sits on an object literal (which is not plain), on a defineProperty target (which
+  // escapes) or on a prototype (which patches the file).
+  const thrownByLanguage = (block: ts.Block): boolean => {
+    const sc = childScope(scope);
+    hoist(file, block.statements, sc);
+    const plainIn = (x: ts.Expression): boolean => pureValue(file, x, sc, depth) || file.primitive(x);
+    const clean = (x: ts.Node): boolean => {
+      if (ts.isThrowStatement(x) || (ts.isIdentifier(x) && resolve(x) !== undefined)) return false;
+      if ((ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && !plainIn(x.expression) && !liveMember(file, x, sc)) return false;
+      if (ts.isForInStatement(x) && !plainIn(x.expression)) return false;
+      if (ts.isBinaryExpression(x) && x.operatorToken.kind === ts.SyntaxKind.InKeyword && !plainIn(x.right)) return false;
+      if (ts.isBinaryExpression(x) && x.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && !plainIn(x.left)) return false;
+      if (ts.isSpreadAssignment(x) && !plainIn(x.expression)) return false;
+      if (ts.isVariableDeclaration(x) && x.initializer !== undefined && ts.isObjectBindingPattern(x.name) && !plainIn(x.initializer) && liveRole(file, x.initializer, sc) === undefined) return false;
+      return !(ts.forEachChild(x, (c) => !clean(c) || undefined) ?? false);
+    };
+    for (const stmt of block.statements) {
+      if (!clean(stmt)) return false;
+      if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) declare(file, d, sc, depth);
+    }
+    return true;
+  };
+  // A global built-in constructor the module does not rebind: its Symbol.hasInstance is the language's.
+  const globalConstructor = (x: ts.Expression): boolean => {
+    const u = unwrap(x);
+    return ts.isIdentifier(u) && (BUILTIN_GLOBAL.has(u.text) || BUILTIN_ERROR.has(u.text)) && !file.unstable(u) && !scope.locals.has(u.text) && !file.topNames.has(u.text) && !file.imports.has(u.text) && !file.patched;
+  };
+  // `Symbol.iterator` and its kin: a symbol is its own key, so nothing is converted.
+  const wellKnownSymbol = (x: ts.Expression): boolean => {
+    const u = unwrap(x);
+    return ts.isPropertyAccessExpression(u) && ts.isIdentifier(u.expression) && u.expression.text === "Symbol" && globalConstructor(u.expression);
   };
   const visit = (n: ts.Node) => {
-    if (found !== undefined || ts.isFunctionLike(n)) return;
+    if (found !== undefined) return;
+    if (ts.isFunctionLike(n)) {
+      // GitLab #2255: a method's computed name is converted where the class or object is built, and (MR !354
+      // round 2) its decorators and its parameters' decorators run there too.
+      const name = (n as ts.FunctionLikeDeclaration).name;
+      if (name !== undefined && ts.isComputedPropertyName(name)) visit(name);
+      for (const d of ts.canHaveDecorators(n) ? (ts.getDecorators(n) ?? []) : []) visit(d);
+      for (const p of (n as ts.FunctionLikeDeclaration).parameters ?? []) for (const d of ts.getDecorators(p) ?? []) visit(d);
+      return;
+    }
+    // MR !354 round 2 (354-S1-2): a decorator is a call of its expression with what it decorates.
+    if (ts.isDecorator(n)) {
+      found = check(n.expression, []);
+      if (found === undefined) ts.forEachChild(n, visit);
+      return;
+    }
     // 316-R2-1: a block, switch, loop or catch binds its own names, so it is read in a scope of its own.
     if (ts.isBlock(n) || ts.isCaseBlock(n)) {
       const stmts = ts.isBlock(n) ? n.statements : n.clauses.flatMap((c) => [...(ts.isCaseClause(c) ? [c.expression] : []), ...c.statements]);
@@ -955,20 +1206,27 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if (ts.isForStatement(n) || ts.isForInStatement(n) || ts.isForOfStatement(n) || ts.isCatchClause(n)) {
       const inner = childScope(scope);
       const decls = ts.isCatchClause(n) ? (n.variableDeclaration ? [n.variableDeclaration] : []) : n.initializer !== undefined && ts.isVariableDeclarationList(n.initializer) ? n.initializer.declarations : [];
-      // A for-of or for-in over a pure value yields pure values (an element or a key of it).
-      const pureLoop = (ts.isForOfStatement(n) || ts.isForInStatement(n)) && isPureBase(n.expression);
+      // A for-of over a pure value yields pure values (its elements). GitLab #2255: a for-in yields the
+      // keys of whatever it walks, which are strings, so its variable is a string wherever it walks.
+      const pureLoop = ts.isForInStatement(n) || (ts.isForOfStatement(n) && isPureBase(n.expression));
+      // MR !354 round 2: a try block with no throw of its own (in any function it holds) that names no
+      // function of this file can throw only what the language or the platform throws there, an error
+      // object whose members are strings, so its catch variable is data (`catch (e) { … e.message … }`).
+      // A getter or trap on an import that throws is the cost GitLab #2255 accepted for every read.
+      const caught = ts.isCatchClause(n) && n.variableDeclaration !== undefined && ts.isIdentifier(n.variableDeclaration.name) && thrownByLanguage(n.parent.tryBlock);
       for (const d of decls) {
         const names = new Set<string>();
         bindingNames(d.name, names);
         const defaulted = impureDefaultNames(file, d.name, scope, depth);
         for (const name of names) {
           bindUnknown(inner, name);
-          if (pureLoop && !defaulted.has(name)) inner.roots.add(name);
+          if ((pureLoop || caught) && !defaulted.has(name)) inner.roots.add(name);
         }
       }
       ts.forEachChild(n, (child) => {
         found ??= unprovenCall(file, child, inner, depth, seen);
       });
+      found ??= implicit(n);
       return;
     }
     if (ts.isCallExpression(n)) found = check(n.expression, n.arguments);
@@ -978,6 +1236,8 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     // is an argument; a defaulted tag parameter stays unknown because an argument fills it.
     else if (ts.isTaggedTemplateExpression(n)) found = check(n.tag, [n.template, ...(ts.isTemplateExpression(n.template) ? n.template.templateSpans.map((s) => s.expression) : [])]);
     if (found === undefined) ts.forEachChild(n, visit);
+    // GitLab #2255: after what the step's own operands run, so a call inside keeps its own label.
+    found ??= implicit(n);
   };
   visit(node);
   return found;
@@ -1112,8 +1372,12 @@ function assignedNames(target: ts.Expression, mayStoreFunction: boolean, into: t
     into.push(...roots);
     planted.push(...roots);
   } else {
+    // MR !354 round 2: a default in the pattern (`{ a = d }`, `[b = d]`) is evaluated, not assigned, so
+    // only the target beside it is written (its own writes are visited where they stand).
     const visit = (n: ts.Node): void => {
       if (ts.isIdentifier(n)) into.push(n);
+      else if (ts.isShorthandPropertyAssignment(n)) into.push(n.name);
+      else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) visit(n.left);
       else {
         if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) valueRoots(n.expression, planted);
         ts.forEachChild(n, visit);
@@ -1340,7 +1604,7 @@ const isAssignment = (kind: ts.SyntaxKind): boolean => kind >= ts.SyntaxKind.Fir
 // MR !337 fix round 2, 337-R2-3: `patched` says the file writes a value that may be a function onto a
 // prototype or a global built-in (`RegExp.prototype.test = f`, `Object.defineProperty(String.prototype,
 // …)`); every value of that type, literals included, then runs code of the file's choosing.
-function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier) => boolean; patched: boolean } {
+function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier) => boolean; patched: boolean } & PrimitiveFacts {
   const bindings = new SourceBindings(sf);
   const global = (id: ts.Identifier): boolean => bindings.symbol(id) === undefined;
   const key = (id: ts.Identifier): ts.Symbol | string => bindings.symbol(id) ?? id.text;
@@ -1834,7 +2098,229 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     if (ts.isPropertyAccessExpression(callee) && !PROTOTYPE_READ_METHOD.has(callee.name.text) && kindOf(callee.expression) === "prototype") patched = true;
   }
   for (const k of escapingConstants(sf, bindings)) unstable.add(k);
-  return { unstable: (reference) => unstable.has(key(reference)), patched };
+  return { unstable: (reference) => unstable.has(key(reference)), patched, ...primitiveValues(sf, bindings, patched) };
+}
+
+// Whether an identifier is written where it stands: assigned (`x = v`, `x += v`), incremented, the head of
+// a for-of or for-in, or a name inside a destructuring assignment target.
+function writtenAt(r: ts.Identifier): boolean {
+  let e: ts.Node = r;
+  while ((ts.isParenthesizedExpression(e.parent) || ts.isNonNullExpression(e.parent) || ts.isAsExpression(e.parent) || ts.isSatisfiesExpression(e.parent)) && e.parent.expression === e) e = e.parent;
+  const p = e.parent;
+  if (ts.isBinaryExpression(p) && p.left === e && isAssignment(p.operatorToken.kind)) return true;
+  if ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken)) return true;
+  if ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer === e) return true;
+  return inAssignmentTarget(r);
+}
+
+// MR !354 round 2 (354-R1-1): a value that can only be a primitive, so converting it, or answering the
+// caller with it, runs no code of its own: a literal or a template, what an operator, `typeof`, `void` or a
+// primitive built-in (`Number(x)`) yields, a member of `process.env` (Node stores only strings there), or a
+// name of this file whose declaration and every write hand it one of these (`=` and the logical
+// assignments by their value; `++`, `--` and the compound assignments always yield one; a for-in head
+// yields keys). A name a destructuring, a for-of head, a catch clause, `using` or a parameter binds may
+// hold anything, and so may every name in a file with `with` or a direct `eval`, which write names the
+// syntax does not show. `process.env` is trusted only in an unpatched file that uses `process`,
+// `process.env` and any member named `process` (`globalThis.process`) solely to read members off them, and
+// hands no call the string "process": anything else could replace it, or give it a prototype with getters.
+// It assumes no other module replaces `process.env` or gives it a prototype (MR !354 round 3): an import
+// that does is the cross-file write GitLab #2258 is about, accepted here as it is for String.prototype.
+// What the value's own syntax converts on the way (`a + b`) is read where it stands, as every such step is.
+function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: boolean): PrimitiveFacts {
+  const global = (id: ts.Identifier): boolean => bindings.symbol(id) === undefined;
+  const refs = new Map<ts.Symbol, ts.Identifier[]>();
+  let opaque = false;
+  let envTrusted = !patched;
+  // MR !354 round 3 (354-R2-4): the file defines code a plain write may run: an accessor, or a name that
+  // installs one or a trap (objectLiteral).
+  let accessors = false;
+  const memberNamed = (n: ts.Node, name: string): boolean => (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && memberName(n) === name;
+  const readOff = (n: ts.Node): boolean => (ts.isPropertyAccessExpression(n.parent) || ts.isElementAccessExpression(n.parent)) && n.parent.expression === n;
+  const processRoot = (n: ts.Node): boolean => ts.isIdentifier(n) && n.text === "process" && global(n);
+  const collect = (n: ts.Node): void => {
+    if (ts.isWithStatement(n)) opaque = true;
+    if (ts.isAccessor(n) || ((ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && ACCESSOR_MAKER.has(n.text))) accessors = true;
+    if (ts.isIdentifier(n)) {
+      if (n.text === "eval" && global(n)) opaque = true;
+      const sym = bindings.symbol(n);
+      if (sym !== undefined) {
+        let list = refs.get(sym);
+        if (list === undefined) refs.set(sym, (list = []));
+        list.push(n);
+      }
+    }
+    const envOfProcess = memberNamed(n, "env") && processRoot(unwrap((n as ts.PropertyAccessExpression).expression));
+    if ((processRoot(n) || memberNamed(n, "process") || envOfProcess) && !readOff(n)) envTrusted = false;
+    if (ts.isStringLiteralLike(n) && n.text === "process" && (ts.isCallExpression(n.parent) || ts.isNewExpression(n.parent))) envTrusted = false;
+    ts.forEachChild(n, collect);
+  };
+  collect(sf);
+  // MR !354 round 3 (354-S2-1): `declare let G`, `declare global { var G }` and every declaration in an
+  // ambient context bind nothing at run time; the name reads the global object, which an import can set
+  // (the `declare global { var prisma }` singleton).
+  const ambient = (d: ts.Node): boolean => {
+    for (let n: ts.Node | undefined = d; n !== undefined; n = n.parent) {
+      if (ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) return true;
+    }
+    return false;
+  };
+  const memo = new Map<ts.Symbol, boolean>();
+  const binding = (id: ts.Identifier): boolean => {
+    const sym = bindings.symbol(id);
+    if (sym === undefined || opaque) return false;
+    const known = memo.get(sym);
+    if (known !== undefined) return known;
+    memo.set(sym, false);
+    const decls = sym.declarations ?? [];
+    const declared = decls.length > 0 && decls.every((d) => {
+      if (!ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || d.getSourceFile() !== sf || !ts.isVariableDeclarationList(d.parent)) return false;
+      if ((d.parent.flags & ts.NodeFlags.Using) !== 0 || ambient(d)) return false;
+      const owner = d.parent.parent;
+      if (ts.isForOfStatement(owner)) return false;
+      if (ts.isForInStatement(owner)) return true;
+      return d.initializer === undefined || value(d.initializer);
+    });
+    const answer = declared && (refs.get(sym) ?? []).every((r) => {
+      if (ts.isVariableDeclaration(r.parent) && r.parent.name === r) return true;
+      if (!writtenAt(r)) return true;
+      let e: ts.Node = r;
+      while ((ts.isParenthesizedExpression(e.parent) || ts.isNonNullExpression(e.parent) || ts.isAsExpression(e.parent) || ts.isSatisfiesExpression(e.parent)) && e.parent.expression === e) e = e.parent;
+      const p = e.parent;
+      if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) return true;
+      if (ts.isForInStatement(p) && p.initializer === e) return true;
+      if (!ts.isBinaryExpression(p) || p.left !== e) return false;
+      // MR !354 round 3 (354-S2-1, 354-R2-1): `x = 1` inside a destructuring target (`({ a: x = 1 } = o)`)
+      // is a default; the name takes the member when there is one, so it is destructuring-written.
+      if (inAssignmentTarget(p)) return false;
+      return STORING_ASSIGNMENT.has(p.operatorToken.kind) ? value(p.right) : true;
+    });
+    memo.set(sym, answer);
+    return answer;
+  };
+  const value = (expr: ts.Expression): boolean => {
+    const e = ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr) || ts.isAwaitExpression(expr) ? expr.expression : expr;
+    if (e !== expr) return value(e);
+    if (ts.isStringLiteralLike(e) || ts.isNumericLiteral(e) || ts.isBigIntLiteral(e) || ts.isTemplateExpression(e)) return true;
+    if (e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword) return true;
+    if (ts.isTypeOfExpression(e) || ts.isVoidExpression(e) || ts.isDeleteExpression(e) || ts.isPrefixUnaryExpression(e) || ts.isPostfixUnaryExpression(e)) return true;
+    if (ts.isIdentifier(e)) return global(e) ? PRIMITIVE_GLOBAL.has(e.text) : binding(e);
+    if (ts.isConditionalExpression(e)) return value(e.whenTrue) && value(e.whenFalse);
+    if (ts.isBinaryExpression(e)) {
+      const op = e.operatorToken.kind;
+      if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken) return value(e.left) && value(e.right);
+      if (op === ts.SyntaxKind.CommaToken || op === ts.SyntaxKind.EqualsToken) return value(e.right);
+      if (op === ts.SyntaxKind.BarBarEqualsToken || op === ts.SyntaxKind.AmpersandAmpersandEqualsToken || op === ts.SyntaxKind.QuestionQuestionEqualsToken) return value(e.left) && value(e.right);
+      return true;
+    }
+    if (ts.isCallExpression(e)) {
+      const callee = unwrap(e.expression);
+      return ts.isIdentifier(callee) && global(callee) && DATA_FUNCTION.has(callee.text) && !patched;
+    }
+    // MR !354 round 3 (354-R2-3): a primitive's `length` (a string's, or nothing), in an unpatched file; and
+    // a member of an enum of this file whose members are all literals and whose name is only ever read off.
+    if (ts.isPropertyAccessExpression(e) && e.name.text === "length" && !patched && value(e.expression)) return true;
+    if ((ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && literalEnum(e.expression) && !writtenAtExpr(e)) return true;
+    if ((ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && envTrusted && !writtenAtExpr(e)) {
+      const base = unwrap(e.expression);
+      if (!memberNamed(base, "env")) return false;
+      const root = unwrap((base as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression);
+      return ts.isIdentifier(root) && root.text === "process" && global(root) && (ts.isPropertyAccessExpression(e) || ts.isStringLiteralLike(e.argumentExpression));
+    }
+    return false;
+  };
+  // MR !354 round 2 (354-S1-2): a name of this file bound only to a typed array or a Buffer it builds
+  // (`new Uint8Array(n)`, `Buffer.alloc(n)`), or to another such name, and never written: an element
+  // write converts the value it is handed to a number.
+  const typedMemo = new Map<ts.Symbol, boolean>();
+  const typedArray = (expr: ts.Expression): boolean => {
+    const e = unwrap(expr);
+    if (ts.isNewExpression(e)) {
+      const c = unwrap(e.expression);
+      return ts.isIdentifier(c) && global(c) && TYPED_ARRAY.has(c.text);
+    }
+    if (ts.isCallExpression(e)) {
+      const c = unwrap(e.expression);
+      return ts.isPropertyAccessExpression(c) && ts.isIdentifier(c.expression) && c.expression.text === "Buffer" && global(c.expression) && BUFFER_MAKER.has(c.name.text);
+    }
+    if (!ts.isIdentifier(e)) return false;
+    const sym = bindings.symbol(e);
+    if (sym === undefined) return false;
+    const known = typedMemo.get(sym);
+    if (known !== undefined) return known;
+    typedMemo.set(sym, false);
+    const decls = sym.declarations ?? [];
+    const answer = decls.length > 0 && decls.every((d) => ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && d.initializer !== undefined && typedArray(d.initializer)) && (refs.get(sym) ?? []).every((r) => (ts.isVariableDeclaration(r.parent) && r.parent.name === r) || !writtenAt(r));
+    typedMemo.set(sym, answer);
+    return answer;
+  };
+  const literalEnum = (expr: ts.Expression): boolean => {
+    const e = unwrap(expr);
+    const sym = ts.isIdentifier(e) ? bindings.symbol(e) : undefined;
+    const decls = sym?.declarations ?? [];
+    const literal = (m: ts.EnumMember): boolean => {
+      const i = m.initializer === undefined ? undefined : unwrap(m.initializer);
+      return i === undefined || ts.isStringLiteralLike(i) || ts.isNumericLiteral(i) || (ts.isPrefixUnaryExpression(i) && ts.isNumericLiteral(i.operand));
+    };
+    const typeOnly = (r: ts.Node): boolean => {
+      for (let n: ts.Node | undefined = r.parent; n !== undefined && !ts.isStatement(n); n = n.parent) if (ts.isTypeNode(n)) return true;
+      return false;
+    };
+    const literalKey = (r: ts.Identifier): boolean => ts.isPropertyAccessExpression(r.parent) || (ts.isElementAccessExpression(r.parent) && (ts.isStringLiteralLike(r.parent.argumentExpression) || ts.isNumericLiteral(r.parent.argumentExpression)));
+    return sym !== undefined && decls.length > 0 && decls.every((d) => ts.isEnumDeclaration(d) && d.getSourceFile() === sf && !ambient(d) && d.members.every(literal)) &&
+      (refs.get(sym) ?? []).every((r) => (ts.isEnumDeclaration(r.parent) && r.parent.name === r) || typeOnly(r) || (readOff(r) && literalKey(r) && !writtenAtExpr(r.parent)));
+  };
+  // MR !354 round 3 (354-R2-4): a name bound only to object literals with no accessor and no `__proto__`,
+  // never rebound, never given a prototype, in a file that installs no accessor, holds no setter a plain
+  // write could run, so a member named like a converting setter (`opts.port`) is an ordinary property.
+  const objectLiteral = (expr: ts.Expression): boolean => {
+    const e = unwrap(expr);
+    const sym = ts.isIdentifier(e) ? bindings.symbol(e) : undefined;
+    const decls = sym?.declarations ?? [];
+    const literal = (d: ts.Declaration): boolean => {
+      if (!ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || d.initializer === undefined) return false;
+      const init = unwrap(d.initializer);
+      // `__proto__: p` gives the object p's setters (an accessor in the literal is `accessors`).
+      return ts.isObjectLiteralExpression(init) && !init.properties.some((q) => q.name !== undefined && !ts.isComputedPropertyName(q.name) && q.name.getText(sf).replace(/["']/g, "") === "__proto__");
+    };
+    const settles = (r: ts.Identifier): boolean => {
+      if (ts.isVariableDeclaration(r.parent) && r.parent.name === r) return true;
+      if (writtenAt(r)) return false;
+      // `Object.setPrototypeOf(o, p)` gives it p's setters, and so does `o.__proto__ = p`.
+      const call = r.parent;
+      if ((ts.isCallExpression(call) || ts.isNewExpression(call)) && call.expression !== r) {
+        const callee = unwrap(call.expression);
+        if (ts.isPropertyAccessExpression(callee) && callee.name.text === "setPrototypeOf") return false;
+      }
+      return !(readOff(r) && memberName(r.parent as ts.PropertyAccessExpression) === "__proto__" && writtenAtExpr(r.parent));
+    };
+    return !accessors && sym !== undefined && decls.length > 0 && decls.every(literal) && (refs.get(sym) ?? []).every(settles);
+  };
+  return { primitive: value, typedArray, objectLiteral };
+}
+
+interface PrimitiveFacts {
+  primitive: (value: ts.Expression) => boolean;
+  typedArray: (value: ts.Expression) => boolean;
+  objectLiteral: (value: ts.Expression) => boolean;
+}
+
+// The names that install an accessor or a trap (MR !354 round 3).
+const ACCESSOR_MAKER = new Set(["__defineGetter__", "__defineSetter__", "defineProperty", "defineProperties", "Proxy"]);
+
+// The typed array constructors and the Buffer makers, whose element writes convert to a number.
+const TYPED_ARRAY = new Set(["Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "Buffer"]);
+const BUFFER_MAKER = new Set(["alloc", "allocUnsafe", "allocUnsafeSlow", "from", "concat"]);
+// MR !354 round 2 (354-S1-2): the built-in setters that convert what they are handed, by member name: an
+// array's length, and the URL parts.
+const CONVERTING_SETTER = new Set(["length", "href", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"]);
+
+// writtenAt for a member chain: assigned, incremented, deleted or a for-in/for-of head.
+function writtenAtExpr(n: ts.Node): boolean {
+  const p = n.parent;
+  if (ts.isBinaryExpression(p) && p.left === n && isAssignment(p.operatorToken.kind)) return true;
+  if ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken)) return true;
+  if (ts.isDeleteExpression(p)) return true;
+  return (ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer === n;
 }
 
 // MR !347 fix rounds 1 and 2 (347-R1-2, 347-S1-3, 347-R2-1, 347-S2-3): a module-level `const` built
@@ -1885,6 +2371,51 @@ function escapingConstants(sf: ts.SourceFile, bindings: SourceBindings): (ts.Sym
     ts.forEachChild(n, collect);
   };
   collect(sf);
+  // MR !354 round 2 (354-R1-3): an answering call serialises what it is handed and keeps no reference to
+  // it, so handing it a constant, directly or inside an object or array literal (`{ headers: CORS }`),
+  // reads the constant: the answering methods on a route handler's own response (its second parameter,
+  // which the file never writes), chained through them (`res.status(405).json(C)`), `NextResponse.json`
+  // or `.redirect` with NextResponse imported from next/server, `Response.json`, and `new Response(…)` or
+  // `new NextResponse(…)`. Any other receiver may keep what it is handed, so the constant escapes there.
+  const unwritten = (sym: ts.Symbol | undefined): boolean => sym !== undefined && (refs.get(sym) ?? []).every((r) => (ts.isParameter(r.parent) && r.parent.name === r) || !writtenAt(r));
+  const responses = new Set<ts.Symbol>();
+  for (const h of routeHandlers(sf, localFunctions(sf)).handlers) {
+    const second = h.fn.parameters[1];
+    const sym = second !== undefined && ts.isIdentifier(second.name) ? bindings.symbol(second.name) : undefined;
+    if (sym !== undefined && unwritten(sym)) responses.add(sym);
+  }
+  const builtinResponse = (id: ts.Identifier): boolean => {
+    if (id.text === "Response") return global(id);
+    const d = bindings.symbol(id)?.declarations?.[0];
+    if (d === undefined || !ts.isImportSpecifier(d) || (d.propertyName ?? d.name).text !== "NextResponse") return false;
+    const spec = d.parent.parent.parent.moduleSpecifier;
+    return ts.isStringLiteral(spec) && spec.text === "next/server" && unwritten(bindings.symbol(id));
+  };
+  const responseChain = (expr: ts.Expression): boolean => {
+    const e = unwrap(expr);
+    if (ts.isIdentifier(e)) {
+      const sym = bindings.symbol(e);
+      return sym !== undefined && responses.has(sym);
+    }
+    return ts.isCallExpression(e) && ts.isPropertyAccessExpression(unwrap(e.expression)) && ANSWER_METHOD.has((unwrap(e.expression) as ts.PropertyAccessExpression).name.text) && responseChain((unwrap(e.expression) as ts.PropertyAccessExpression).expression);
+  };
+  const answersCaller = (call: ts.CallExpression | ts.NewExpression): boolean => {
+    const callee = unwrap(call.expression);
+    if (ts.isNewExpression(call)) return ts.isIdentifier(callee) && builtinResponse(callee);
+    if (!ts.isPropertyAccessExpression(callee)) return false;
+    const recv = unwrap(callee.expression);
+    if (ts.isIdentifier(recv) && builtinResponse(recv)) return callee.name.text === "json" || callee.name.text === "redirect";
+    return ANSWER_METHOD.has(callee.name.text) && responseChain(recv);
+  };
+  const answerArgument = (node: ts.Node): boolean => {
+    let e: ts.Node = node;
+    for (;;) {
+      const p: ts.Node = e.parent;
+      if ((ts.isPropertyAssignment(p) && p.initializer === e) || (ts.isShorthandPropertyAssignment(p) && p.name === e) || ts.isSpreadAssignment(p) || ts.isSpreadElement(p) || ts.isParenthesizedExpression(p)) e = p;
+      else if (ts.isObjectLiteralExpression(p) || ts.isArrayLiteralExpression(p)) e = p;
+      else return (ts.isCallExpression(p) || ts.isNewExpression(p)) && (p.arguments ?? []).some((x) => x === e) && answersCaller(p);
+    }
+  };
   const primitive = (s: Shape): boolean => {
     if (s === PRIMITIVE) return true;
     if (s === undefined) return false;
@@ -1957,6 +2488,7 @@ function escapingConstants(sf: ts.SourceFile, bindings: SourceBindings): (ts.Sym
       break;
     }
     if (primitive(s)) return true;
+    if (answerArgument(e)) return true;
     const p = e.parent;
     const value = e as ts.Expression;
     if (ts.isExpressionStatement(p) || ts.isTemplateSpan(p) || ts.isTypeOfExpression(p) || ts.isVoidExpression(p) || ts.isDeleteExpression(p) || ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) return true;
@@ -2015,10 +2547,38 @@ const WRITE_HOOK = new Set([
   "getOwnPropertyDescriptor", "getOwnPropertyDescriptors", "fromEntries",
   // runs text as code
   "eval", "Function", "constructor", "getBuiltinModule",
+  // loads native code or Node's internal bindings (MR !354 round 2, 354-S1-3: `process.binding("contextify")`)
+  "binding", "_linkedBinding", "dlopen",
 ]);
 // The modules that run text as code, as an import or require names them: Node's own, and a `data:` URL,
 // whose text is the module.
 const CODE_RUNNING_MODULE = /^(?:(?:node:)?(?:vm|module|inspector|inspector\/promises|repl)$|data:text\/javascript)/;
+// GitLab #2268: Node resolves a specifier that parses as a URL as that URL, and the URL parser strips
+// surrounding spaces, drops tabs and newlines anywhere and lowercases the scheme, so ` DATA:` and
+// `da\tta:` are `data:` too; it then loads a `data:` URL's text as a module under either JavaScript media
+// type, in any letter case, plain or base64 (MEASURED 2026-11-27, Node 24.19, a process per spelling).
+// What any other URL loads is up to Node's version and any loader hook the process registered, which this
+// file need not show. So a module specifier with a URL scheme counts as text run as code, whatever follows
+// the scheme, except `node:`, which names Node's own modules (the code-running ones are listed above).
+// MEASURED 2026-11-27: neither this rule nor the narrower `data:`-only one moves a verdict in the 498
+// corpus route files or the 324 handlers, so the stricter one is taken.
+function urlModule(text: string): boolean {
+  try {
+    return new URL(text).protocol !== "node:";
+  } catch {
+    return false;
+  }
+}
+// Where a string names a module to load: `import`/`export … from`, `import x = require()`, and the first
+// argument of `import()` or of a call to `require` (or a `.require` method).
+function moduleSpecifier(node: ts.StringLiteralLike): boolean {
+  const p = node.parent;
+  if ((ts.isImportDeclaration(p) || ts.isExportDeclaration(p)) && p.moduleSpecifier === node) return true;
+  if (ts.isExternalModuleReference(p)) return true;
+  if (!ts.isCallExpression(p) || p.arguments[0] !== node) return false;
+  const c = p.expression;
+  return c.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(c) && c.text === "require") || (ts.isPropertyAccessExpression(c) && c.name.text === "require");
+}
 // A hook only where it is defined: a setter's `set`, and what a built-in setter calls to turn the value it
 // is handed into a string or a number (`url.href = v` runs `v.toString`, and a list's `join`). Calling
 // one defines none (`headers.set(k, v)`, `ids.join(",")`).
@@ -2044,7 +2604,7 @@ function writeMayRunCode(node: ts.Node): boolean {
   if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
     const member = ts.isPropertyAccessExpression(node.parent) ? node.parent : undefined;
     const call = member !== undefined && ts.isCallExpression(member.parent) && member.parent.expression === member ? member.parent : undefined;
-    if (WRITE_HOOK.has(node.text) || (ts.isStringLiteralLike(node) && CODE_RUNNING_MODULE.test(node.text))) return true;
+    if (WRITE_HOOK.has(node.text) || (ts.isStringLiteralLike(node) && (CODE_RUNNING_MODULE.test(node.text) || (moduleSpecifier(node) && urlModule(node.text))))) return true;
     if (HOOK_UNLESS_CALLED.has(node.text)) return call === undefined;
     if (HOOK_UNLESS_CALLED_WITH_ONE.has(node.text)) return call === undefined || call.arguments.length > 1 || call.arguments.some(ts.isSpreadElement);
     // `require("x")` names its module; any other use of it may not.
@@ -2203,6 +2763,18 @@ function serviceGuardGap(path: string, content: string, authModule: AuthModuleCh
     if (second !== undefined && ts.isIdentifier(second.name)) {
       scope.live.set(second.name.text, "response");
       scope.answer.add(second.name.text);
+    }
+    // GitLab #2255: an App Router handler's `{ params }` is the second argument's member, read as data as
+    // `const { params } = context` is (declare).
+    if (second !== undefined && ts.isObjectBindingPattern(second.name) && second.initializer === undefined) {
+      const defaulted = impureDefaultNames(file, second.name, scope, 0);
+      for (const el of second.name.elements) {
+        const key = el.propertyName ?? el.name;
+        if (el.dotDotDotToken !== undefined || !(ts.isIdentifier(key) || ts.isStringLiteralLike(key)) || !RESPONSE_MEMBER.has(key.text)) continue;
+        const names = new Set<string>();
+        bindingNames(el.name, names);
+        for (const name of names) if (!defaulted.has(name)) scope.roots.add(name);
+      }
     }
     const result: GuardSearch = h.fn.body !== undefined && ts.isBlock(h.fn.body) ? findGuard(file, h.fn.body.statements, request, true, scope) : { guarded: false, stopped: false };
     if (result.guarded) continue;

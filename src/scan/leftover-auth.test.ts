@@ -973,13 +973,10 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
 
   // MR !316 round 2, 316-R2-2 and 316-S2-2: a guarded route that answers a wrong method with a constant.
   const IMPORTS_405 = 'import { StatusCodes } from "http-status-codes";\nimport { METHOD_MSG, ERRORS } from "@/lib/errors";\n';
-  it("clears a 405 answer built from a block const, an imported constant or a module literal const (parts 2, 5 and 6)", () => {
+  // GitLab #2256 moved rows 18 to 21 (an imported status code or message answered) to the table below.
+  it("clears a 405 answer built from a block const or a module literal const (parts 2 and 6)", () => {
     for (const [label, content] of [
       ["17 block const", H(`if (req.method !== "POST") { const msg = "x"; return res.status(405).json({ error: msg }); }\n${GUARD}\nres.json({});`)],
-      ["18 imported status code", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(StatusCodes.METHOD_NOT_ALLOWED).end();\n${GUARD}\nres.json({});`)],
-      ["19 imported message", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json({ error: METHOD_MSG });\n${GUARD}\nres.json({});`)],
-      ["20 imported message table", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json(ERRORS.method);\n${GUARD}\nres.json({});`)],
-      ["21 NextResponse.json", 'import { NextResponse } from "next/server";\n' + IMPORTS_405 + H(`if (req.method !== "POST") return NextResponse.json({ e: METHOD_MSG }, { status: 405 });\n${GUARD}\nres.json({});`)],
       ["22 module string const", 'const MSG = "nope";\n' + H(`if (req.method !== "POST") return res.status(405).json({ error: MSG });\n${GUARD}\nres.json({});`)],
       ["23 module object const", 'const M = { bad: "nope" };\n' + H(`if (req.method !== "POST") return res.status(405).json(M.bad);\n${GUARD}\nres.json({});`)],
       ["24 module URL const", 'const BASE_URL = "https://x";\n' + H(`console.log(BASE_URL, req.url);\nconst u = new URL(req.url, BASE_URL);\n${GUARD}\nres.json({ u: String(u) });`)],
@@ -987,6 +984,48 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ] as const) {
       expect(row(content), label).toBeUndefined();
     }
+  });
+
+  // GitLab #2256 (operator ruling 2026-11-27, "precision first, if cheap"): an answering or console call
+  // serialises or formats what it is handed, which runs an imported value's toJSON, getters,
+  // util.inspect.custom or toString, so it takes no name or member read on trust. Rows 18 to 21, N2 and G4
+  // cleared before (316-R2-2, 316-R3-2); MEASURED 2026-11-27, no handler of the 17-target census or the 324
+  // corpus handlers moves. In G4 the write after the guard unpins `req` (MR !316, 316-R3-1: a value that
+  // may be a function written onto it), which the leniency hid. E3 and K-c3 clear again since MR !354
+  // round 2: a parse error the language threw is data, and an answer reads a constant (escapingConstants).
+  it.each([
+    ["the issue's res.json of an import", H(`res.status(400).json({ e: SERVICES.a });\n${GUARD}\nres.json({});`)],
+    ["the issue's console.log of an import", H(`console.log(SERVICES.a);\n${GUARD}\nres.json({});`)],
+    ["the issue's console.log %s of an import", H(`console.log("%s", SERVICES.a);\n${GUARD}\nres.json({});`)],
+    ["the issue's new Response of an import", H(`const r = new Response(SERVICES.a);\n${GUARD}\nres.json({});`)],
+    ["the issue's NextResponse.json of an import", 'import { NextResponse } from "next/server";\n' + H(`const r = NextResponse.json(SERVICES.a);\n${GUARD}\nres.json({});`)],
+    ["18 an imported status code", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(StatusCodes.METHOD_NOT_ALLOWED).end();\n${GUARD}\nres.json({});`)],
+    ["19 an imported message", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json({ error: METHOD_MSG });\n${GUARD}\nres.json({});`)],
+    ["20 an imported message table", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json(ERRORS.method);\n${GUARD}\nres.json({});`)],
+    ["21 NextResponse.json of an imported message", 'import { NextResponse } from "next/server";\n' + IMPORTS_405 + H(`if (req.method !== "POST") return NextResponse.json({ e: METHOD_MSG }, { status: 405 });\n${GUARD}\nres.json({});`)],
+    ["N2 an App Router answer of an imported message", 'import { NextResponse } from "next/server";\nimport { METHOD_MSG } from "@/lib/msg";\n' + H(`if (!req.body.id) return NextResponse.json({ error: METHOD_MSG }, { status: 400 });\n${GUARD}\nres.json({});`)],
+    ["354-S1-4 the request logged whole (MR !354 round 2)", H(`console.log(req);\n${GUARD}\nres.json({});`)],
+    ["354-S1-4 the response logged whole (MR !354 round 2)", H(`console.log(res);\n${GUARD}\nres.json({});`)],
+    ["354-S1-4 the request answered whole (MR !354 round 2)", H(`res.json(req);\n${GUARD}\nres.json({});`)],
+    ["354-S1-4 the response sent whole (MR !354 round 2)", H(`res.send(res);\n${GUARD}\nres.json({});`)],
+    ["G4 the request logged, where a call result is written onto it after the guard", H(`console.log(req.method, req.url);\n${GUARD}\nreq.user = await AdminAuth.user(req);\nres.json({});`)],
+  ])("reports %s before the guard (GitLab #2256)", (_label, content) => {
+    expect(reported('import { SERVICES } from "@/lib/services";\n' + content)).toBe(true);
+  });
+
+  // GitLab #2256 criterion 2: the benign twins keep clearing: request data, literals, pinned constants.
+  it.each([
+    ["request data answered", H(`res.status(400).json({ e: req.query.a, m: req.method });\n${GUARD}\nres.json({});`)],
+    ["request data logged", H(`console.log(req.method, req.url, req.body.id);\n${GUARD}\nres.json({});`)],
+    ["literals logged and answered", H(`console.log("start", 1, null, undefined);\nif (req.method !== "POST") return res.status(405).json({ error: "x", n: 1 });\n${GUARD}\nres.json({});`)],
+    ["a pinned string constant answered and logged", 'const MSG = "nope";\n' + H(`console.warn(MSG);\nif (req.method !== "POST") return res.status(405).json({ error: MSG });\n${GUARD}\nres.json({});`)],
+    ["a pinned constant's string member answered", 'const M = { bad: "nope" };\n' + H(`if (req.method !== "POST") return res.status(405).json(M.bad);\n${GUARD}\nres.json({});`)],
+    ["NextResponse.json and new Response of request data", 'import { NextResponse } from "next/server";\n' + H(`const a = NextResponse.json({ q: req.query.a });\nconst b = new Response(req.query.a);\n${GUARD}\nres.json({});`)],
+    ["members of the request and response logged and answered (354-S1-4 twins)", H(`console.log(req.method, req.query, res.statusCode);\nif (req.method !== "POST") return res.status(405).json({ m: req.method });\n${GUARD}\nres.json({});`)],
+    ["E3 console.error of a caught parse error (MR !354 round 2)", H(`try { JSON.parse(req.body); } catch (e) { console.error(e); return res.status(400).end(); }\n${GUARD}\nres.json({});`)],
+    ["K-c3 a constant object answered (MR !354 round 2, 354-R1-3)", 'const ERRORS = { method: { error: "x" } };\n' + H(`if (req.method !== "POST") return res.status(405).json(ERRORS.method);\n${GUARD}\nres.json({});`)],
+  ])("clears %s before the guard (GitLab #2256)", (_label, content) => {
+    expect(row(content)).toBeUndefined();
   });
 
   it("keeps the answering-call and constant rules narrow (parts 5 and 6 boundaries)", () => {
@@ -1017,13 +1056,11 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
       ["U5 res.statusCode after a 405 end", H(`if (req.method !== "POST") return res.status(405).end();\n${GUARD}\nres.statusCode = 201;\nres.end();`)],
       ["U6 req.user = 1 after the guard", H(`console.log(req.url);\n${GUARD}\nreq.user = 1;\nres.json({});`)],
       ["G2 a helper's res parameter", "function fail(res) { res.statusCode = 500; res.end(); }\n" + H(`${M405}\n${GUARD}\nres.json({});`)],
-      ["G4 req.user = a call result after the guard", H(`console.log(req.method, req.url);\n${GUARD}\nreq.user = await AdminAuth.user(req);\nres.json({});`)],
       ["G5 req.body.updatedAt", H(`const { id } = req.query;\nconst n = Number(id);\n${GUARD}\nreq.body.updatedAt = 1;\nres.json({});`)],
       ["S2 a template answer after the guard", H(`${M405}\n${GUARD}\nres.statusCode = 200;\nres.setHeader("Content-Type", "application/json");\nres.end(JSON.stringify({ name: "x" }));`)],
       ["V1 req.body = JSON.parse(...)", H(`const n = Number(req.query.id);\n${GUARD}\nreq.body = JSON.parse(req.body);\nres.json({ n });`)],
       ["E1 Object.keys", H(`const keys = Object.keys(req.query);\nconst n = Number(keys.length);\n${GUARD}\nres.json({});`)],
       ["E2 for-of over the body", H(`const out = [];\nfor (const x of req.body.ids) out.push(Number(x));\n${GUARD}\nres.json({});`)],
-      ["E3 console.error in a catch", H(`try { JSON.parse(req.body); } catch (e) { console.error(e); return res.status(400).end(); }\n${GUARD}\nres.json({});`)],
     ] as const) {
       expect(row(content), label).toBeUndefined();
     }
@@ -1067,7 +1104,6 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
   it("clears an App Router answer through NextResponse imported from next/server, and only from there", () => {
     for (const [label, pre] of [
       ["N1 literal error", `if (!body.id) return NextResponse.json({ error: "missing" }, { status: 400 });`],
-      ["N2 imported message", `if (!body.id) return NextResponse.json({ error: METHOD_MSG }, { status: 400 });`],
       ["N11 no status", `if (!body.id) return NextResponse.json({ error: "x" });`],
     ] as const) {
       expect(routeRow(ROUTE(pre)), label).toBeUndefined();
@@ -1532,7 +1568,6 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["S12 typeof of an import in an answer", `res.status(400).json({ e: typeof SERVICES.a });`, ""],
     // The benign twins of the constant rows: reviewed reads.
     ["K-c1 a constant list's includes", `if (!ALLOWED.includes(req.method)) return res.status(405).end();`, "const ALLOWED = [\"GET\", \"POST\"];\n"],
-    ["K-c3 a constant object answered", `if (req.method !== "POST") return res.status(405).json(ERRORS.method);`, "const ERRORS = { method: { error: \"x\" } };\n"],
     ["K-c4 a constant mapped by an inline function", `ROLES.map((r) => r.toUpperCase()).join(",");`, "const ROLES = [\"a\", \"b\"];\n"],
     ["K-c5 a constant copied into a Set", `if (!new Set(METHODS).has(req.method)) return res.status(405).end();`, "const METHODS = [\"GET\"];\n"],
     ["K-c6 a constant's keys", `Object.keys(CFG).join(",");`, "const CFG = { a: 1 };\n"],
@@ -1557,9 +1592,9 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["a response method outside the answering set", `await res.revalidate("/");`, ""],
     ["the request's socket", `const ip = String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress);\nip.split(",");`, ""],
     ["a module list handed to any other call", `L.includes(req.query.a);`, "import { seed } from \"@/lib/x\";\nconst L = [];\nseed(L);\n"],
-    // MR !347 fix round 2 (347-S2-1): the process.env trust is taken back, as at round 1.
-    ["N1 a process.env template, logged", "console.log(`[admin] ${process.env.NODE_ENV}`);", ""],
-    ["N2 a process.env template, answered", "if (req.method !== \"POST\") return res.status(405).json({ error: `no ${process.env.NODE_ENV}` });", ""],
+    // MR !347 fix round 2 (347-S2-1): the process.env trust is taken back, as at round 1. Since MR !354
+    // round 2 a process.env member is a primitive where the file only reads members off process (N1 and
+    // N2 moved to the round-2 clears table); a call on it still needs the call's own proof.
     ["D-E1 a process.env value split", `const origins = (process.env.ORIGINS ?? "").split(",");\norigins.includes(req.headers.origin);`, ""],
     // MR !347 fix round 2 (347-R2-1, 347-S2-3): a list or object with a non-primitive member, iterated or mapped.
     ["a for-of over a list of objects", `for (const o of CFG.list) String(o.a);`, "const CFG = { list: [{ a: 1 }] };\n"],
@@ -2289,6 +2324,41 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
   });
 
+  // GitLab #2268: Node loads a `data:` module under either JavaScript media type, in any letter case,
+  // plain or base64, and its URL parser lowercases the scheme and drops spaces, tabs and newlines around
+  // and inside it. MEASURED 2026-11-27 in Node 24.19, a process per row: the planted function ran once in
+  // each data: row below (W1 to W5 from the security review of MR !347, 347-S11-1). Any other scheme but
+  // node: is what a loader hook makes of it, so it counts too. Every row clears on main 1a3353729.
+  const SETTER_MODULE = "Object.defineProperty(Object.prototype,'h',{set(v){this.f.fromCharCode=v},configurable:true})";
+  const BASE64 = Buffer.from(SETTER_MODULE).toString("base64");
+  it.each([
+    ["W1 a static import of data:application/javascript", `import "data:application/javascript,${SETTER_MODULE}";\n`],
+    ["W2 a dynamic import of the same", `await import("data:application/javascript,${SETTER_MODULE}");\n`],
+    ["W3 data:TEXT/javascript", `import "data:TEXT/javascript,${SETTER_MODULE}";\n`],
+    ["W5 data:application/javascript;base64", `import "data:application/javascript;base64,${BASE64}";\n`],
+    ["the scheme in capitals", `import "DATA:text/javascript,${SETTER_MODULE}";\n`],
+    ["a space before the scheme", `import " data:text/javascript,${SETTER_MODULE}";\n`],
+    ["a tab inside the scheme", `import "da\\tta:text/javascript,${SETTER_MODULE}";\n`],
+    ["a space around the media type", `import "data: text/javascript ,${SETTER_MODULE}";\n`],
+    ["an escaped scheme", `import "\\x64ata:application/javascript,${SETTER_MODULE}";\n`],
+    ["a dynamic import of a template", `await import(\`data:application/javascript,${SETTER_MODULE}\`);\n`],
+    ["base64 in capitals", `import "data:application/javascript;BASE64,${BASE64}";\n`],
+    ["a named export from a data: module", `export { x } from "data:application/javascript,${SETTER_MODULE}";\n`],
+    ["a require of a data: module", `const m = require("data:application/javascript,${SETTER_MODULE}");\n`],
+    ["an https: module, which a loader hook may answer with any text", 'import "https://example.com/m.js";\n'],
+    ["a file: URL", 'import "file:///srv/m.mjs";\n'],
+  ])("reports a write onto the receiver in a file that loads a module by URL, %s (GitLab #2268)", (_label, load) => {
+    expect(reported(SERVICE_IMPORTS + load + KEEPS + "p.h = resetDatabase;\n" + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // A Node built-in runs no text of this file, and a data: URL that is not loaded is data (Y9 above).
+  it.each([
+    ["a node: built-in", 'import { randomUUID } from "node:crypto";\n'],
+    ["a data: URL handed to something other than a loader", 'const script = new URL("data:application/javascript,1");\n'],
+  ])("clears a write onto the receiver in a file that imports %s (GitLab #2268)", (_label, load) => {
+    expect(row(SERVICE_IMPORTS + load + WRITES_ONTO_THE_RECEIVER + H(`${P405}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
   // The class, not the next spelling: every way of joining a cut name under every use (speltSetters).
   // MEASURED 2026-11-26: main reports all 25, c1860920c cleared all 25, and in Node the planted function
   // runs in each.
@@ -2313,5 +2383,402 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     const small = work(100);
     const large = work(200);
     expect(large / small).toBeLessThan(3);
+  });
+});
+
+// GitLab #2255: JavaScript runs code with no call node. An await or an async return calls the value's
+// `then`, an iteration its Symbol.iterator, a conversion its Symbol.toPrimitive, valueOf or toString, and
+// `instanceof` its right side's Symbol.hasInstance. Before the guard, each needs a value that is plain
+// data. MEASURED 2026-11-27: every "reports" row below clears on main 1a3353729.
+describe("leftover-auth: code that runs without a call before the guard (GitLab #2255)", () => {
+  const SENSITIVE = "Unauthenticated debug/admin route";
+  const IMPORTS = 'import { AdminAuth } from "@/lib/auth/admin";\nimport { SERVICES } from "@/lib/services";\n';
+  const GUARD = "if (!AdminAuth.isAdmin(req)) return res.status(401).end();";
+  const H = (body: string) => `export default async function handler(req, res) {\n${body}\n${GUARD}\nres.json({});\n}`;
+  const row = (content: string, path = "pages/api/admin/env.ts") => classifyLeftoverAuth({ path, content }).find((f) => f.taxonomy === SENSITIVE);
+  const MUTATED = "const L = [];\nL.push(SERVICES.t);\n";
+
+  // Criterion 1: an imported value, then the issue's two more values the scan does not trust (an element
+  // of a module constant something was pushed into, a member of `req.app.locals`).
+  it.each([
+    ["an await of an import", "", "await SERVICES.a;"],
+    ["a for-of over an import", "", "for (const x of SERVICES.list) {}"],
+    ["a spread of an import", "", "const l = [...SERVICES.list];"],
+    ["a template of an import", "", "const s = `${SERVICES.a}`;"],
+    ["a concatenation of an import", "", 'const s = SERVICES.a + "";'],
+    ["a loose comparison of an import", "", "if (SERVICES.a == 1) {}"],
+    ["a unary plus of an import", "", "const n = +SERVICES.a;"],
+    ["an await of a mutated module constant's element", MUTATED, "await L[0];"],
+    ["a for-of over a mutated module constant's element", MUTATED, "for (const x of L[0]) {}"],
+    ["a template of a req.app.locals member", "", "const s = `${req.app.locals.svc}`;"],
+    ["S1 a spread in a shorthand default of an assignment pattern (MR !354 round 2, 354-S1-1)", "", "let a;\n({ a = [...SERVICES.list] } = req.body);"],
+    ["A7 an array pattern in a catch clause over a thrown import (MR !354 round 2, 354-S1-1)", "", "try { throw SERVICES.list; } catch ([a]) {}"],
+  ])("reports %s before the guard (GitLab #2255 criterion 1)", (_label, top, pre) => {
+    expect(row(IMPORTS + top + H(pre))).toBeDefined();
+  });
+
+  // The same steps under other spellings and in other places the walk reads.
+  it.each([
+    ["an await of the import itself", "await SERVICES;"],
+    ["an await of an alias of an import", "const x = SERVICES.a;\nawait x;"],
+    ["an await through parentheses, a comma, a choice, `as` and `!`", "await (0, SERVICES.a);\nawait (req.query.x ? SERVICES.a : 1);\nawait (SERVICES.a as any);\nawait SERVICES.a!;"],
+    ["an await in a condition", "if (await SERVICES.ready) {}"],
+    ["a for await over an import", "for await (const x of SERVICES.list) {}"],
+    ["an array pattern over an import", "const [a] = SERVICES.list;"],
+    ["an array pattern assigned from an import", "let a;\n[a] = SERVICES.list;"],
+    ["an array pattern nested in an object pattern", "let a;\n({ q: [a] } = SERVICES);"],
+    ["a spread argument", "console.log(...SERVICES.list);"],
+    ["a computed key read", "const v = req.query[SERVICES.k];"],
+    ["a computed property name", "const o = { [SERVICES.k]: 1 };"],
+    ["a class method's computed name", "class K { [SERVICES.k]() {} }"],
+    ["a relational comparison", "if (SERVICES.a < 1) {}"],
+    ["a compound assignment", 'let s = "";\ns += SERVICES.a;'],
+    ["a minus, a tilde and an increment", "const n = -SERVICES.a;\nconst m = ~SERVICES.a;\nlet k = SERVICES.a;\nk++;"],
+    ["a loose inequality against a string", 'if (SERVICES.a != "x") {}'],
+    ["an `in` whose key is an import", "const b = SERVICES.k in req.body;"],
+    ["an instanceof against an import", "const b = req.body instanceof SERVICES.K;"],
+    ["an instanceof against a local named like a built-in error", "const SyntaxError = SERVICES.E;\nconst b = req.body instanceof SyntaxError;"],
+    ["a template in a switch case", "switch (req.method) { case `${SERVICES.a}`: break; }"],
+    ["a template thrown", "if (req.query.x) throw `${SERVICES.a}`;"],
+    ["a comparison in a callback the call runs", "req.query.ids.forEach((x) => { if (x == SERVICES.a) {} });"],
+    ["a template in a class's static field", "class K { static x = `${SERVICES.a}`; }"],
+    ["an await in a local helper", "async function h() { await SERVICES.a; }\nawait h();"],
+    ["an import returned by a local async helper", "async function h() { return SERVICES.a; }\nh();"],
+    ["an import returned by an async arrow", "const h = async () => SERVICES.a;\nh();"],
+    ["an import returned by a local helper and awaited", "function h() { return SERVICES.a; }\nawait h();"],
+    ["an import the handler returns early", "if (req.query.x) return SERVICES.a;"],
+    ["an iteration and an await of res.locals members", "for (const x of res.locals.list) {}\nawait res.locals.svc;"],
+  ])("reports %s before the guard (GitLab #2255)", (_label, pre) => {
+    expect(row(IMPORTS + H(pre))).toBeDefined();
+  });
+
+  // Criterion 2: the same steps over plain values: request data, literals, the parsed body, the App
+  // Router's params, a template of request strings, a module constant built from literals.
+  it.each([
+    ["an await of the parsed body", "const body = await req.json();"],
+    ["an await of request data and of literals", "await req.query.a;\nawait 1;\nawait null;\nawait undefined;"],
+    ["a for-of and a spread over request data", "for (const id of req.body.ids) {}\nconst ids = [...req.body.ids];"],
+    ["a for-of and a spread over literals", "for (const x of [1, 2]) {}\nconst l = [...[1, 2]];"],
+    ["an array pattern over request data", "const [first] = req.body.ids;"],
+    ["a default that is an array literal, which is no pattern", "const { list = [] } = SERVICES;"],
+    ["a rest element assigned from request data", "let a, rest;\n[a, ...rest] = req.body.ids;"],
+    ["a template of request strings", "const s = `${req.query.a}-${req.method}`;"],
+    ["a concatenation, a loose comparison and a unary plus of request data", 'const s = req.query.a + "";\nif (req.query.n == 1) {}\nconst n = +req.query.n;'],
+    ["a template of a module constant", "const s = `${PREFIX}`;"],
+    ["a loose comparison of an import with null or undefined, which converts nothing", "if (SERVICES.a == null) {}\nif (SERVICES.a != undefined) {}\nif (null == SERVICES.a) {}"],
+    ["a strict comparison, a truth test, typeof, a switch and a negation of an import", 'if (SERVICES.a === 1) {}\nif (SERVICES.a) {}\nif (typeof SERVICES.a === "string") {}\nswitch (SERVICES.a) { case 1: break; }\nconst b = !SERVICES.a;'],
+    ["an instanceof against a built-in error", "const b = req.body instanceof Error;\ntry { JSON.parse(req.body); } catch (e) { if (e instanceof SyntaxError) {} }"],
+    ["a well-known symbol as a key", "const it = req.body.ids[Symbol.iterator];\nclass K { [Symbol.iterator]() {} }"],
+    ["a for-in key, a string wherever it walks, used as a key", "for (const k in SERVICES) req.body[k];"],
+    ["an early return of an answer", 'if (req.method !== "POST") return res.status(405).json({ error: "no" });\nif (req.method !== "PUT") return res.status(405).end();\nif (req.method !== "GET") return new Response(null, { status: 405 });'],
+    ["a local async helper, awaited: a promise of the language's own", "async function h(r) { return r.query.id; }\nconst id = await h(req);"],
+  ])("clears %s before the guard (GitLab #2255 criterion 2)", (_label, pre) => {
+    expect(row(IMPORTS + 'const PREFIX = "a";\n' + H(pre))).toBeUndefined();
+  });
+
+  it("reports an import a handler that is not async returns before the guard: the framework awaits it", () => {
+    const sync = (pre: string) => `${IMPORTS}export default function handler(req, res) {\n${pre}\n${GUARD}\nres.json({});\n}`;
+    expect(row(sync("if (req.query.x) return SERVICES.a;"))).toBeDefined();
+    expect(row(sync('if (req.method !== "POST") return res.status(405).end();'))).toBeUndefined();
+  });
+
+  it("clears an await of the App Router's params, by name and destructured (GitLab #2255 criterion 2)", () => {
+    const route = (params: string, read: string) =>
+      `import { AdminAuth } from "@/lib/auth/admin";\nimport { SERVICES } from "@/lib/services";\nexport async function GET(req, ${params}) {\n${read}\nif (!AdminAuth.isAdmin(req)) return new Response(null, { status: 401 });\nreturn Response.json({ id });\n}`;
+    expect(row(route("context", "const { id } = await context.params;"), "app/api/admin/env/route.ts")).toBeUndefined();
+    expect(row(route("{ params }", "const { id } = await params;"), "app/api/admin/env/route.ts")).toBeUndefined();
+    // A default the scan does not trust leaves the name unknown.
+    expect(row(route("{ params = SERVICES }", "const { id } = await params;"), "app/api/admin/env/route.ts")).toBeDefined();
+  });
+
+  // Criterion 3's decision: a read or write that runs code only through an accessor or a Proxy trap is
+  // still taken as read (the accepted cost, measured in the comment above `implicit` in leftover-auth.ts).
+  it.each([
+    ["a property read", "const v = SERVICES.a.b;"],
+    ["an object pattern", "const { a } = SERVICES;"],
+    ["an object spread", "const o = { ...SERVICES };"],
+    ["a for-in", "for (const k in SERVICES) {}"],
+    ["an `in` whose object is an import", 'const b = "a" in SERVICES;'],
+    ["a delete", "delete SERVICES.a;"],
+    ["an import on the left of instanceof", "const b = SERVICES.a instanceof Error;"],
+    ["a property write", "SERVICES.h = 1;"],
+  ])("clears %s of an import: a getter, setter or trap is the accepted cost (GitLab #2255 criterion 3)", (_label, pre) => {
+    expect(row(IMPORTS + H(pre))).toBeUndefined();
+  });
+
+  it("names the step and the value in the row, and keeps a call's own label", () => {
+    expect(row(IMPORTS + H("await SERVICES.a;"))?.evidence).toContain("would guard the handler, but the await of `SERVICES.a` runs before it");
+    expect(row(IMPORTS + H("for (const x of SERVICES.list) {}"))?.evidence).toContain("but the iteration of `SERVICES.list` runs before it");
+    expect(row(IMPORTS + H("const s = `${SERVICES.a}`;"))?.evidence).toContain("but the conversion of `SERVICES.a` to a primitive runs before it");
+    expect(row(IMPORTS + H("await SERVICES.load();"))?.evidence).toContain("but `SERVICES.load(…)` runs before it");
+    expect(row(IMPORTS + H("if (req.query.x) return SERVICES.a;"))?.evidence).toContain("but the return of `SERVICES.a`, which the caller awaits, runs before it");
+  });
+});
+
+// MR !354 round 2: what the round-1 reviews found. 354-R1-1: a value that can only be a primitive (a
+// counter, an accumulator, a normalised query value, an arithmetic module constant, a process.env member)
+// converts and answers as itself. 354-R1-2: a local helper that answers the caller is adopted. 354-R1-3: an
+// answer reads a module constant handed to it. 354-R1-4 and 354-S1-1: a shorthand default and a catch
+// clause's array pattern. 354-S1-2: decorators, `using` and the converting built-in setters. 354-S1-3: the
+// native and internal loaders. Each clearing row clears on main 1a3353729, except N1, N2 and "an alias of
+// the response answers a primitive", which report there (main reads neither process.env nor an alias of
+// the response as an answer); where it is one of the precision rows, it reported at 495d5142. Each
+// reporting row is its nearest unsafe sibling (MEASURED 2026-11-27, own-rows.mts in the executor's scratch,
+// three columns).
+describe("leftover-auth: MR !354 round 2 twins and siblings", () => {
+  const SENSITIVE = "Unauthenticated debug/admin route";
+  const IMPORTS = 'import { AdminAuth } from "@/lib/auth/admin";\nimport { SERVICES } from "@/lib/services";\nimport { resetDatabase, db } from "@/lib/db";\n';
+  const GUARD = "if (!AdminAuth.isAdmin(req)) return res.status(401).end();";
+  const H = (body: string, top = "") => `${IMPORTS}${top}export default async function handler(req, res) {\n${body}\n${GUARD}\nres.json({});\n}`;
+  const NR = 'import { NextResponse } from "next/server";\n';
+  const R = (body: string, top = "") => `${IMPORTS}${NR}${top}export async function GET(req, context) {\n${body}\nif (!AdminAuth.isAdmin(req)) return new Response(null, { status: 401 });\nreturn Response.json({});\n}`;
+  const LP = "let p = { map(f) { this.f = f; } };\np.map(String);\np.h = resetDatabase;\n";
+  const FCC = "String.fromCharCode(65);";
+  const row = (content: string, path = "pages/api/admin/env.ts") => classifyLeftoverAuth({ path, content }).find((f) => f.taxonomy === SENSITIVE);
+
+  it.each([
+    ["A twin counter loop", H("for (let i = 0; i < 3; i++) {}")],
+    ["A twin page normalised", H("let page = Number(req.query.page ?? 1);\nif (page < 1) page = 1;")],
+    ["A twin accumulator", H("let total = 0;\nfor (const x of req.body.items) total += x.price;")],
+    ["A twin reassigned key", H('let key = "a";\nif (req.query.b) key = "b";\nreq.body[key];')],
+    ["A twin module const arithmetic", H("if (req.body.data.length > MAX_SIZE) return res.status(413).end();", "const MAX_SIZE = 5 * 1024 * 1024;\n")],
+    ["A twin message built then answered", H('let msg = "";\nif (!req.body.a) msg = "a missing";\nif (msg) return res.status(400).json({ error: msg });')],
+    ["A twin template answered", H('const field = "id";\nif (!req.body.id) return res.status(400).json({ error: `missing ${field}` });')],
+    ["A twin process.env template", H("const base = `${process.env.BASE_URL}/api`;")],
+    ["A twin process.env loose eq", H('if (process.env.NODE_ENV == "production") return res.status(404).end();')],
+    ["A twin process.env logged", H('console.log("env", process.env.NODE_ENV);')],
+    ["A twin for-in key concat", H('for (const k in req.body) { const s = k + "!"; }')],
+    ["A twin let incremented then logged", H("let n = 0;\nn++;\nconsole.log(n);")],
+    ["K twin caught parse error converted", H("try { JSON.parse(req.body); } catch (e) { const s = `${e}`; }")],
+    ["A sib using-bound value converted", H('{ using r = null;\nconst s = `${r}`; }')],
+    ["A twin raw body read from the request stream", H("const chunks = [];\nfor await (const chunk of req) {}")],
+    ["A twin a well-known symbol tested with in", H("const ok = Symbol.iterator in req.body;")],
+    ["B twin pages helper returned", H('if (req.method !== "POST") return methodNotAllowed(res);', 'function methodNotAllowed(res) { return res.status(405).json({ error: "Method not allowed" }); }\n')],
+    ["B twin pages helper awaited", H("await methodNotAllowed(res);", 'function methodNotAllowed(res) { return res.status(405).json({ error: "Method not allowed" }); }\n')],
+    ["B twin app arrow helper", R('const id = req.nextUrl.searchParams.get("id");\nif (!id) return jsonError("missing id", 400);', "const jsonError = (message, status = 400) => NextResponse.json({ error: message }, { status });\n"), "app/api/admin/env/route.ts"],
+    ["B twin app function helper", R('const id = req.nextUrl.searchParams.get("id");\nif (!id) return jsonError("missing id");', "function jsonError(message) { return NextResponse.json({ error: message }, { status: 400 }); }\n"), "app/api/admin/env/route.ts"],
+    ["B twin helper with no return", H("return noop();", "function noop() {}\n")],
+    ["B twin an alias of the response answers a primitive", H('const r = res;\nlet msg = "";\nif (!req.body.a) msg = "a missing";\nif (msg) return r.status(400).json({ error: msg });')],
+    ["C twin res.json of a constant object", H('if (req.method !== "POST") return res.status(405).json(NOT_ALLOWED);', 'const NOT_ALLOWED = { error: "Method not allowed" };\n')],
+    ["C twin NextResponse.json of a constant object", R("return NextResponse.json(NOT_ALLOWED, { status: 405 });", 'const NOT_ALLOWED = { error: "Method not allowed" };\n'), "app/api/admin/env/route.ts"],
+    ["C twin CORS headers", R('return NextResponse.json({ error: "missing" }, { status: 400, headers: corsHeaders });', 'const corsHeaders = { "Access-Control-Allow-Origin": "*" };\n'), "app/api/admin/env/route.ts"],
+    ["C twin new Response of a constant", R("return new Response(JSON.stringify(BODY), { headers: HDR });", 'const BODY = { ok: false };\nconst HDR = { "x-a": "1" };\n'), "app/api/admin/env/route.ts"],
+    ["C twin spread constant in an answer", H('return res.status(405).json({ ...BASE, error: "x" });', 'const BASE = { ok: false };\n')],
+    ["C twin constant answered by NextResponse after the guard, logged before", `${IMPORTS}${NR}const C = { e: 1 };\nexport default async function handler(req, res) {\nconsole.log(C);\n${GUARD}\nreturn NextResponse.json(C);\n}`],
+    ["D twin shorthand default of request data", H("let a;\n({ a = [...req.body.l] } = req.body);")],
+    ["D twin rest element target", H("let a, rest;\n({ a, ...rest } = req.body);")],
+    ["D twin default reading the request in an array pattern", H("let a;\n[a = req.body.x] = req.body.l;")],
+    ["E twin catch object pattern", H("try { JSON.parse(req.body); } catch ({ message }) {}")],
+    ["K twin catch e.message answered", H("try { JSON.parse(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }")],
+    ["K twin console.error of a caught parse error", H("try { JSON.parse(req.body); } catch (e) { console.error(e); return res.status(400).end(); }")],
+    ["F twin local decorator", H("@seal class K {}", "function seal(c) { return c; }\n")],
+    ["F twin using null", H("{ using r = null; }")],
+    ["F twin array length", H("const arr = [1];\narr.length = 0;")],
+    ["F twin URL part", H('const u = new URL(req.url, "http://x");\nu.search = "";')],
+    ["F twin typed array element", H("T[0] = 1;", "const T = new Uint8Array(4);\n")],
+    ["F twin plain array element", H("const out = [];\nout[0] = req.body.a;")],
+    ["G twin keeper file with a plain write (the !347 exemption)", H(FCC, LP)],
+    ["N1 a process.env template, logged", H("console.log(`[admin] ${process.env.NODE_ENV}`);")],
+    ["N2 a process.env template, answered", H('if (req.method !== "POST") return res.status(405).json({ error: `no ${process.env.NODE_ENV}` });')],
+  ] as [string, string, string?][])("clears %s (MR !354 round 2)", (_label, content, path) => {
+    expect(row(content, path)).toBeUndefined();
+  });
+
+  it.each([
+    ["A sib page written an import", H("let page = 1;\nif (req.query.x) page = SERVICES.p;\nif (page < 1) {}")],
+    ["A sib total written an import", H("let total = 0;\ntotal = SERVICES.t;\nif (total > 1) {}")],
+    ["A sib key written an import", H('let key = "a";\nkey = SERVICES.k;\nreq.body[key];')],
+    ["A sib module const of an import", H("if (req.body.n > MAX) {}", "const MAX = SERVICES.max;\n")],
+    ["A sib module let written by an exported setter", H("if (req.body.n > LIM) {}", "let LIM = 5;\nexport function setLim(v) { LIM = v; }\n")],
+    ["A sib message written an import", H('let msg = "";\nif (!req.body.a) msg = SERVICES.m;\nif (msg) return res.status(400).json({ error: msg });')],
+    ["A sib key written by an array pattern", H('let k = "a";\n[k] = req.body.l;\nreq.body[k];')],
+    ["A sib key written by an object pattern", H('let k = "a";\n({ k } = SERVICES);\nreq.body[k];')],
+    ["A sib for-of head write", H("let x = 0;\nfor (x of req.body.l) {}\nconst y = x + 1;")],
+    ["A sib logical-or write of an import", H("let n = 0;\nn = n || SERVICES.x;\nif (n > 1) {}")],
+    ["A sib ??= of an import", H('let s = "";\ns ??= SERVICES.x;\nconst t = `${s}`;')],
+    ["A sib let written in a later function", H("if (req.body.n > LIM) {}", "let LIM = 5;\nfunction later() { LIM = SERVICES.l; }\n")],
+    ["A sib process.env replaced", H("const base = `${process.env.BASE_URL}`;", "process.env = SERVICES.env;\n")],
+    ["A sib process aliased and env replaced", H("const base = `${process.env.BASE_URL}`;", "const proc = process;\nproc.env = SERVICES.env;\n")],
+    ["A sib process.env given a prototype", H("const base = `${process.env.BASE_URL}`;", "Object.setPrototypeOf(process.env, SERVICES.proto);\n")],
+    ["A sib globalThis.process replaced", H("const base = `${process.env.BASE_URL}`;", "globalThis.process = SERVICES.fake;\n")],
+    ["A sib process.env in a patched file", H("const base = `${process.env.BASE_URL}`;", "Object.prototype.toJSON = resetDatabase;\n")],
+    ["A sib local named process", H("const base = `${process.env.BASE_URL}`;", "const process = SERVICES;\n")],
+    ["A sib eval in the file", H('let k = "a";\nk = "b";\nreq.body[k];', "function run(code) { return eval(code); }\n")],
+    ["A sib let written from a for-of element", H("const s = `${last}`;", 'let last = "";\nfunction track() { for (const x of SERVICES.list) last = x; }\n')],
+    ["A sib written a ??= expression over an import", H('let s = "";\nlet t = "";\nt = (s ??= SERVICES.x);\nconst u = `${t}`;')],
+    ["A sib written an import or a number", H("let n = 0;\nn = SERVICES.x || 0;\nif (n > 1) {}")],
+    ["A sib the string process handed to an import", H("const base = `${process.env.BASE_URL}`;", 'SERVICES.define("process", SERVICES.fake);\n')],
+    ["B sib helper returning an import", H("return bad(res);", "function bad(res) { return SERVICES.a; }\n")],
+    ["B sib helper with one bad return", H("return h(res);", 'function h(res) { if (res.statusCode) return res.status(405).json({}); return SERVICES.a; }\n')],
+    ["B sib helper handed an import as response", H("return h(SERVICES);", "function h(r) { return r.status(405).json({}); }\n")],
+    ["B sib helper default an import", H("return h();", "function h(r = SERVICES) { return r.status(405).end(); }\n")],
+    ["B sib helper on a local NextResponse", R("return jsonError(1);", "const NR2 = SERVICES;\nconst jsonError = (m) => NR2.json(m);\n"), "app/api/admin/env/route.ts"],
+    ["B sib helper returning a call result", H("await h();", "function h() { return SERVICES.load(); }\n")],
+    ["C sib constant handed to an import", H("return res.status(405).json(NOT_ALLOWED);", 'const NOT_ALLOWED = { error: "x" };\nSERVICES.keep(NOT_ALLOWED);\n')],
+    ["C sib constant given a toJSON", H("return res.status(405).json(C);", 'const C = { error: "x" };\nC.toJSON = SERVICES.f;\n')],
+    ["C sib constant holding an import", H("return res.status(405).json(C);", "const C = { e: SERVICES.x };\n")],
+    ["C sib constant answered by a helper's own r", H("return res.status(405).json(C);", 'const C = { error: "x" };\nfunction send(r) { r.json(C); }\n')],
+    ["C sib the response rebound", H("res = SERVICES.r;\nreturn res.json(C);", 'const C = { error: "x" };\n')],
+    ["C sib NextResponse from another module", `${IMPORTS}import { NextResponse } from "@/lib/fake";\nconst C = { e: 1 };\nexport async function GET(req) {\nreturn NextResponse.json(C);\nif (!AdminAuth.isAdmin(req)) return new Response(null, { status: 401 });\n}`, "app/api/admin/env/route.ts"],
+    ["C sib constant assigned into", H("return res.status(405).json(C);", 'const C = { error: "x" };\nObject.assign(C, { toJSON: SERVICES.f });\n')],
+    ["C sib constant answered by a response rebound after the guard", `${IMPORTS}const C = { e: 1 };\nexport default async function handler(req, res) {\nconsole.log(C);\n${GUARD}\nres = SERVICES.wrap(res);\nres.json(C);\n}`],
+    ["C sib constant answered by a NextResponse of another module after the guard", `${IMPORTS}import { NextResponse } from "@/lib/fake";\nconst C = { e: 1 };\nexport default async function handler(req, res) {\nconsole.log(C);\n${GUARD}\nreturn NextResponse.json(C);\n}`],
+    ["D sib shorthand default spread", H("let a;\n({ a = [...SERVICES.list] } = req.body);")],
+    ["D sib shorthand default spread in a for-of head", H("let a;\nfor ({ a = [...SERVICES.list] } of req.body.items) {}")],
+    ["D sib nested shorthand default spread", H("let a;\n({ q: { a = [...SERVICES.list] } } = req.body);")],
+    ["D sib default that writes a function onto the request", H("let a;\n({ a = (req.x = SERVICES.f) } = req.body);\nreq.x();")],
+    ["D sib member target with a default", H("({ a: req.json = 1 } = SERVICES);\nawait req.json();")],
+    ["E sib catch array pattern", H("try { throw SERVICES.list; } catch ([a]) {}")],
+    ["E sib catch nested array pattern", H("try { JSON.parse(req.body); } catch ({ a: [b] }) {}")],
+    ["K sib try that throws an import", H("try { if (req.query.x) throw SERVICES.err; } catch (e) { console.error(e); }")],
+    ["K sib try calling a local function", H("try { parse(req.body); } catch (e) { console.error(e); }", "function parse(b) { if (!b) throw SERVICES.err; return 1; }\n")],
+    ["K sib try with a callback that throws", H("try { req.body.ids.forEach(() => { throw SERVICES.err; }); } catch (e) { console.error(e); }")],
+    ["K sib try handing a local reviver", H("try { JSON.parse(req.body, revive); } catch (e) { console.error(e); }", "function revive(k, v) { return v; }\n")],
+    ["F sib class decorator", H("@SERVICES.dec class K {}")],
+    ["F sib method decorator", H("class K { @SERVICES.dec m() {} }")],
+    ["F sib parameter decorator", H("class K { m(@SERVICES.dec x) {} }")],
+    ["F sib decorator factory", H("@SERVICES.dec() class K {}")],
+    ["F sib using", H("{ using r = SERVICES.res; }")],
+    ["F sib await using", H("{ await using r = SERVICES.res; }")],
+    ["F sib array length", H("const arr = [1];\narr.length = SERVICES.a;")],
+    ["F sib URL part", H('const u = new URL(req.url, "http://x");\nu.search = SERVICES.q;')],
+    ["F sib module typed array element", H("T[0] = SERVICES.a;", "const T = new Uint8Array(4);\n")],
+    ["F sib module Buffer element", H("B[0] = SERVICES.a;", "const B = Buffer.alloc(4);\n")],
+    ["F sib typed array alias", H("U[0] = SERVICES.a;", "const T = new Uint8Array(4);\nconst U = T;\n")],
+    ["G sib process.binding", H(FCC, `const { ContextifyScript } = process.binding("contextify");\n${LP}`)],
+    ["G sib process.dlopen", H(FCC, `const m = { exports: {} };\nprocess.dlopen(m, "./addon.node");\n${LP}`)],
+    ["N sib process handed to Reflect.set (347-S2-1)", H("const base = `${process.env.BASE_URL}`;", 'Reflect.set(process, "env", SERVICES.e);\n')],
+    ["N sib process handed to an import (347-S2-1)", H("const base = `${process.env.BASE_URL}`;", "SERVICES.mutate(process);\n")],
+    ["N sib globalThis process under a computed name (347-S2-1)", H("const base = `${process.env.BASE_URL}`;", 'globalThis["pro" + "cess"] = SERVICES.fake;\n')],
+    ["N sib env destructured off process", H("const base = `${process.env.BASE_URL}`;", "const { env } = process;\nenv.BASE_URL = 1;\nObject.setPrototypeOf(env, SERVICES.p);\n")],
+  ] as [string, string, string?][])("reports %s (MR !354 round 2)", (_label, content, path) => {
+    expect(row(content, path)).toBeDefined();
+  });
+});
+
+// MR !354 round 3: what the round-2 reviews found, and the neighbourhood of each rule. False clears
+// (354-S2-1, 354-R2-1, 354-S2-2): a default inside a destructuring target, an ambient declaration, a rebound
+// primitive built-in, and a caught error a getter, setter or trap of the file or an import may have thrown.
+// False reports (354-R2-2, 354-R2-3, 354-R2-4): nested answering helpers, enum members and a primitive's
+// length, and a converting setter on a receiver that is no array or URL. Rows named "cost" are the
+// measured precision this head still gives up (MR body, "Open trade-offs for the operator"). MEASURED
+// 2026-11-27 four ways (main 1a3353729, 495d5142, d5c63e7fc, this head; r3/own-rows.mts in the executor's
+// scratch): each "sib" row clears at d5c63e7fc or earlier and reports here, each "twin" row clears here.
+describe("leftover-auth: MR !354 round 3 twins and siblings", () => {
+  const SENSITIVE = "Unauthenticated debug/admin route";
+  const IMPORTS = 'import { AdminAuth } from "@/lib/auth/admin";\nimport { SERVICES } from "@/lib/services";\nimport { resetDatabase, db } from "@/lib/db";\n';
+  const GUARD = "if (!AdminAuth.isAdmin(req)) return res.status(401).end();";
+  const H = (body: string, top = "") => `${IMPORTS}${top}export default async function handler(req, res) {\n${body}\n${GUARD}\nres.json({});\n}`;
+  const NR = 'import { NextResponse } from "next/server";\n';
+  const R = (body: string, top = "") => `${IMPORTS}${NR}${top}export async function GET(req, context) {\n${body}\nif (!AdminAuth.isAdmin(req)) return new Response(null, { status: 401 });\nreturn Response.json({});\n}`;
+  const T = "const s = `${x}`;";
+  const row = (content: string, path = "pages/api/admin/env.ts") => classifyLeftoverAuth({ path, content }).find((f) => f.taxonomy === SENSITIVE);
+
+  it.each([
+    ["P twin a plain reassignment", H("let x = 1;\nx = 2;\n" + T)],
+    ["P twin another name destructured beside it", H("let x = 1;\nlet y;\n({ a: y = 1 } = req.body);\n" + T)],
+    ["P twin default in a declaration of request data", H("const { a = 1 } = req.body;\nconst s = `${a}`;")],
+    ["G twin let with no initializer, never written", H("let G;\nconst s = `${G}`;")],
+    ["G twin module let with a literal", H("const s = `${G}`;", "let G: number = 1;\n")],
+    ["G twin module var with a literal", H("const s = `${G}`;", "var G = 1;\n")],
+    ["S twin String not rebound", H("const s = `${q}`;", "const q = String(1);\n")],
+    ["S twin Number of request data", H("let n = Number(req.query.n);\nn = n + 1;\nconst s = `${n}`;")],
+    ["E twin parse error answered", H("try { JSON.parse(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }")],
+    ["E twin parse error awaited", H("try { JSON.parse(req.body); } catch (e) { await e; }")],
+    ["E twin parsed body read in try", H("try { const b = JSON.parse(req.body); const id = b.id; } catch (e) { return res.status(400).json({ error: e.message }); }")],
+    ["E twin URL parse error logged", H("try { new URL(req.query.u); } catch (e) { console.error(e); }")],
+    ["E twin request members read in try", H("try { const q = req.query.q.trim(); } catch (e) { console.error(e); }")],
+    ["A twin nested helper, pages", H('if (req.method !== "POST") return methodNotAllowed(res);', 'function sendError(r, code, message) { return r.status(code).json({ error: message }); }\nfunction methodNotAllowed(r) { return sendError(r, 405, "Method not allowed"); }\n')],
+    ["A twin nested helper, app", R('if (!req.nextUrl.searchParams.get("id")) return missing("id");', "const jsonError = (message, status) => NextResponse.json({ error: message }, { status });\nconst missing = (field) => jsonError(`missing ${field}`, 400);\n"), "app/api/admin/env/route.ts"],
+    ["A twin async arrow returning a helper", H("const f = async () => g(res);\nawait f();", "function g(r) { return r.status(405).end(); }\n")],
+    ["A twin helper returning its response parameter", H("return h(res);", "function h(r) { return r; }\n")],
+    ["A twin three helpers deep", H("return a(res);", "function c(r) { return r.status(405).end(); }\nfunction b(r) { return c(r); }\nfunction a(r) { return b(r); }\n")],
+    ["N twin numeric enum compared", H("if (req.body.level < Role.Admin) {}", "enum Role { User = 1, Admin = 2 }\n")],
+    ["N twin string enum in a template", H("const s = `${Bucket.Uploads}/x`;", 'enum Bucket { Uploads = "uploads" }\n')],
+    ["N twin auto-numbered enum element read", H('const s = `${Kind["B"]}`;', "enum Kind { A, B }\n")],
+    ["N twin length of an accepted string", H('let s = "ab";\nif (req.query.x) s = "abc";\nif (s.length > 2) {}')],
+    ["N twin length of a module string const", H("if (req.body.n > NAME.length) {}", 'const NAME = "admin";\n')],
+    ["W twin object literal port from the request", H("const opts = {};\nopts.port = req.body.port;")],
+    ["W twin object literal host from an import", H("const opts = {};\nopts.host = SERVICES.host;")],
+    ["W twin object literal length from an import", H("const meta = {};\nmeta.length = SERVICES.len;")],
+    ["W twin object literal username from the request", H("const user = { name: req.body.name };\nuser.username = req.body.username;")],
+    ["A twin helper-local function that answers", H("return h(res);", "function h(r) { function deny(x) { return x.status(405).end(); } return deny(r); }\n")],
+    ["N twin enum also used as a type", H("const s = `${Role.A}`;", "enum Role { A = 1 }\nfunction f(r: Role): Role { return r; }\n")],
+    ["W twin module object literal port from an import", H("o.port = SERVICES.p;", "const o = {};\n")],
+  ] as [string, string, string?][])("clears %s (MR !354 round 3)", (_label, content, path) => {
+    expect(row(content, path)).toBeUndefined();
+  });
+
+  it.each([
+    ["P sib property default, template", H("let x = 1;\n({ a: x = 1 } = SERVICES);\n" + T)],
+    ["P sib property default, await", H("let x = 1;\n({ a: x = 1 } = SERVICES);\nawait x;")],
+    ["P sib property default, answered", H("let x = 1;\n({ a: x = 1 } = SERVICES);\nconsole.log(x);")],
+    ["P sib nested default", H("let x = 1;\n({ a: { b: x = 1 } } = SERVICES);\n" + T)],
+    ["P sib module-level default", H(T, "let x = 1;\n({ a: x = 1 } = SERVICES);\n")],
+    ["P sib computed key default", H("let x = 1;\n({ ['a']: x = 1 } = SERVICES);\n" + T)],
+    ["P sib array target default", H("let x = 1;\n[x = 1] = req.body.l;\n" + T)],
+    ["P sib default in a for-of head", H("let x = 1;\nfor ({ a: x = 1 } of req.body.list) {}\n" + T)],
+    ["P sib helper returning the name", H("if (req.method !== 'POST') return h();", "let x = 1;\n({ a: x = 1 } = SERVICES);\nfunction h() { return x; }\n")],
+    ["G sib declare global var, template", H("const s = `${G}`;", "declare global { var G: any }\n")],
+    ["G sib declare global var, await", H("await G;", "declare global { var G: any }\n")],
+    ["G sib declare let, template", H("const s = `${G}`;", "declare let G: any;\n")],
+    ["G sib declare const, answered", H("if (req.query.x) return res.json(G);", "declare const G: any;\n")],
+    ["G sib declare var, operator", H("const n = G + 1;", "declare var G: any;\n")],
+    ["G sib declare module", H("const s = `${G}`;", "declare module \"x\" { let G: any; }\nlet G2 = 1;\n").replace("${G}", "${G2}").replace("let G2 = 1;", "declare var G2: any;")],
+    ["S sib String rebound", H("const s = `${q}`;", "String = SERVICES.wrap;\nconst q = String(1);\n")],
+    ["S sib globalThis.Number rebound", H("await n;", "globalThis.Number = SERVICES.wrap;\nconst n = Number(\"1\");\n")],
+    ["S sib Object.assign onto globalThis", H("const s = `${q}`;", "Object.assign(globalThis, { String: SERVICES.wrap });\nconst q = String(1);\n")],
+    ["E sib in-file getter throws an import", H("try { o.x; } catch (e) { const s = `${e}`; }", "const o = { get x() { throw SERVICES.err; } };\n")],
+    ["E sib in-file setter throws an import", H("try { o.x = 1; } catch (e) { const s = `${e}`; }", "const o = { set x(v) { throw SERVICES.err; } };\n")],
+    ["E sib class getter throws, awaited", H("try { k.x; } catch (e) { await e; }", "class K { get x() { throw SERVICES.err; } }\nconst k = new K();\n")],
+    ["E sib import getter read in try", H("try { SERVICES.a.b; } catch (e) { const s = `${e}`; }")],
+    ["E sib for-in over an import in try", H("try { for (const k in SERVICES) {} } catch (e) { await e; }")],
+    ["E sib in over an import in try", H('try { const b = "a" in SERVICES; } catch (e) { await e; }')],
+    ["E sib object pattern off an import in try", H("try { const { a } = SERVICES; } catch (e) { await e; }")],
+    ["E sib object spread of an import in try", H("try { const o = { ...SERVICES }; } catch (e) { await e; }")],
+    ["E sib a module Proxy read in try", H("try { P.x; } catch (e) { await e; }", "const P = new Proxy({}, { get() { throw SERVICES.err; } });\n")],
+    ["E sib a file with defineProperty", H("try { JSON.parse(req.body); } catch (e) { await e; }", "Object.defineProperty(Object.prototype, \"q\", { get() { throw SERVICES.err; } });\n")],
+    ["E sib a middleware member read in try", H("try { req.session.user; } catch (e) { await e; }")],
+    ["A sib nested helper returning an import", H("return h(res);", "function g() { return SERVICES.a; }\nfunction h(r) { return g(); }\n")],
+    ["A sib nested helper handed an import as response", H("return h(res);", "function g(r) { return r.status(405).end(); }\nfunction h(r) { return g(SERVICES.r); }\n")],
+    ["A sib async arrow returning a helper's import", H("const f = async () => g();\nawait f();", "function g() { return SERVICES.a; }\n")],
+    ["A sib helper recursion", H("return h(res);", "function h(r) { return h(r); }\n")],
+    ["A sib helper returning the request whole", H("return h(req);", "function h(r) { return r; }\n")],
+    ["N sib imported enum", H("if (req.body.level < Role.Admin) {}", 'import { Role } from "@/lib/roles";\n')],
+    ["N sib enum member built from an import", H("const s = `${E.A}`;", "enum E { A = SERVICES.x }\n")],
+    ["N sib enum handed to a call", H("const s = `${E.A}`;", "enum E { A = 1 }\nObject.assign(E, { A: SERVICES.x });\n")],
+    ["N sib enum member written", H("const s = `${E.A}`;", "enum E { A = 1 }\n(E as any).A = SERVICES.x;\n")],
+    ["N sib declare enum", H("const s = `${E.A}`;", "declare enum E { A = 1 }\n")],
+    ["N sib length of an import", H("if (SERVICES.list.length > 0) {}")],
+    ["N sib length of a destructuring-written name", H('let s = "";\n({ a: s = "" } = SERVICES);\nif (s.length > 1) {}')],
+    ["N sib length in a patched file", H('let s = "ab";\ns = "c";\nif (s.length > 1) {}', 'Object.defineProperty(String.prototype, "length", { get: resetDatabase });\n')],
+    ["W cost array length from the request (open trade-off)", H("const arr = [];\narr.length = req.body.n;")],
+    ["W cost URL search from the request (open trade-off; main reports)", H('const u = new URL(req.url, "http://x");\nu.search = req.query.q;')],
+    ["W cost a URL part written onto a request member (the write unpins the request; open trade-off)", H("req.body.cfg.port = SERVICES.p;")],
+    ["W sib array length from an import", H("const arr = [1];\narr.length = SERVICES.a;")],
+    ["W sib URL search from an import", H('const u = new URL(req.url, "http://x");\nu.search = SERVICES.q;')],
+    ["W sib rebound object literal", H("let opts = {};\nopts = SERVICES.o;\nopts.port = SERVICES.p;")],
+    ["W sib object literal with an import prototype", H("const o = { __proto__: SERVICES.proto };\no.port = SERVICES.p;")],
+    ["W sib object literal with a setter", H("const o = { set port(v) {} };\no.port = SERVICES.p;")],
+    ["W sib length on request data", H("req.body.list.length = SERVICES.a;")],
+    ["W sib unknown receiver length", H("SERVICES.cfg.length = SERVICES.a;")],
+    ["A sib helper-local function shadowing a safe one", H("return h(res);", "function g(r) { return r.status(405).end(); }\nfunction h(r) { function g() { return SERVICES.a; } return g(); }\n")],
+    ["A sib helper-local const shadowing a safe function", H("return h(res);", "function g(r) { return r.status(405).end(); }\nfunction h(r) { const g = SERVICES.fn; return g(r); }\n")],
+    ["E sib instanceof of an import in try", H("try { const b = SERVICES.a instanceof Error; } catch (e) { await e; }")],
+    ["E sib delete off an import in try", H("try { delete SERVICES.a; } catch (e) { await e; }")],
+    ["E sib write onto an import in try", H("try { SERVICES.a = 1; } catch (e) { await e; }")],
+    ["E sib callback reading an import in try", H("try { req.body.ids.forEach((x) => SERVICES.a); } catch (e) { await e; }")],
+    ["N cost enum read by a computed key", H("const s = `${Role[req.query.k]}`;", "enum Role { A = 1 }\n")],
+    ["W sib object literal given a prototype", H("const o = {};\nObject.setPrototypeOf(o, SERVICES.proto);\no.port = SERVICES.p;")],
+    ["W sib object literal given __proto__", H("const o = {};\no.__proto__ = SERVICES.proto;\no.port = SERVICES.p;")],
+    ["W sib object literal given a setter by defineProperty", H('const o = {};\nObject.defineProperty(o, "port", { set: SERVICES.f });\no.port = SERVICES.p;')],
+    ["W cost URL href from request data (open trade-off)", H('const u = new URL("http://x");\nu.href = req.query.u;')],
+    ["E sib a middleware member alone in try", H("try { const s = req.session; } catch (e) { await e; }")],
+    ["E sib instanceof of the import itself in try", H("try { const b = SERVICES instanceof Error; } catch (e) { await e; }")],
+    ["E sib the import itself thrown in try", H("try { if (req.query.x) throw SERVICES; } catch (e) { await e; }")],
+    ["W sib module object literal given a prototype", H("o.port = SERVICES.p;", "const o = {};\nObject.setPrototypeOf(o, SERVICES.proto);\n")],
+    ["W sib module object literal given a setter", H("o.port = SERVICES.p;", 'const o = {};\nObject.defineProperty(o, "port", { set: SERVICES.f });\n')],
+  ] as [string, string, string?][])("reports %s (MR !354 round 3)", (_label, content, path) => {
+    expect(row(content, path)).toBeDefined();
   });
 });
