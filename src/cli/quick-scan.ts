@@ -42,7 +42,7 @@ import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-clas
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { isPermissionError, readEntriesLstatSafe, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
-import { jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
+import { isJscpdRuleFile, jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
 import { runMechanicalScanDetailed, type MechanicalSourcePopulation } from "../scan/mechanical.js";
 import { checkUnassessedAliases, checkUnreadablePaths, isConfigurationInput } from "../scan/path-identity-coverage.js";
@@ -277,17 +277,10 @@ function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: r
     const { percentage, duplicatedLines, totalLines } = duplicationSummary(report);
     return { duplication: { percentage, duplicatedLines, totalLines }, duplicationFindings: jscpdToFindings(report) };
   } catch (err) {
-    // Same three shapes src/cli/quality-scan.ts distinguishes: our own SIGKILL, a missing binary,
-    // and anything else. Every one becomes a stated reason on the row — never a silent clean 0%.
-    const e = err as { code?: string };
-    const reason =
-      e.code === "ETIMEDOUT"
-        ? `the duplication pass did not complete within ${JSCPD_TIMEOUT_MS / 1000}s and was stopped`
-        : e.code === "ENOENT"
-          ? "the jscpd duplication engine is not installed on the machine that ran this scan"
-          // Decision (GitLab #2253): jscpd's own stderr is the only account of why it failed, so it is shown, but only when
-          // it names no absolute path; the command line execFileSync puts in its message never is. See jscpdFailureReason.
-          : jscpdFailureReason(err, dir).trim().slice(0, 300);
+    // Every failure becomes a stated reason on the row, never a silent clean 0%. Decision (GitLab #2253): jscpd's own
+    // stderr is the only account of why it failed, so it is shown, but only when it names no absolute path; the command
+    // line execFileSync puts in its message never is. See jscpdFailureReason.
+    const reason = jscpdFailureReason(err, dir, JSCPD_TIMEOUT_MS / 1000).trim().slice(0, 300);
     return { duplicationGap: reason };
   }
 }
@@ -674,10 +667,10 @@ async function main(): Promise<void> {
   const report = buildQuickScanReport(rawFindings, { size, m1SourcePopulation, m1AssessmentGap });
   // GitLab #2254: a link out of the target puts nothing in the scanned tree, and the inventory already keeps it out of
   // jscpd's input, so it does not stop M4 from grading the rest; the scorecard's rows name it instead. A link that is
-  // itself a configuration file does stop it: what that file declares (an output directory, jscpd's own ignore list,
-  // which jscpd reads through the link) is outside what the audit can see.
+  // itself a configuration file, or a rule file jscpd reads (.gitignore, .jscpdignore, .jscpd.json), does stop it: what that
+  // file declares is outside what the audit can see, and jscpd would apply it through the link.
   const stopsDuplication = (gap: { kind?: string; path: string }): boolean =>
-    gap.kind !== "source-alias" || isConfigurationInput(gap.path) || gap.path.split("/").at(-1) === ".jscpd.json";
+    gap.kind !== "source-alias" || isConfigurationInput(gap.path) || isJscpdRuleFile(gap.path);
   const duplicationGaps = sourceInventory.unresolvedConfigurations.filter(stopsDuplication);
   const inventoryGap = duplicationGaps.length > 0
     ? duplicationGaps

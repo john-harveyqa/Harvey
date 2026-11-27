@@ -189,7 +189,7 @@ function gapReason(err: unknown): string {
 // Decision (GitLab #2253): the M4 row reaches the client, so jscpd's own stderr is shown only when it names no absolute
 // path, and execFileSync's command line never is; see jscpdFailureReason. Knip's reasons keep gapReason's text.
 function jscpdGapReason(err: unknown): string {
-  return isTimeout(err) ? gapReason(err) : jscpdFailureReason(err, targetDir).trim().slice(0, 300);
+  return isTimeout(err) ? gapReason(err) : jscpdFailureReason(err, targetDir, timeoutSeconds).trim().slice(0, 300);
 }
 
 function runJscpd(dir: string): JscpdReport {
@@ -776,6 +776,8 @@ try {
   const reason = jscpdGapReason(err);
   jscpdGaps.push({ scope: "(whole repo)", reason });
   console.error(`⚠ jscpd ${isTimeout(err) ? "timed out" : "failed"} on the whole repo — M4 coverage incomplete: ${reason}`);
+  // The operator's own log keeps jscpd's raw error output (stderr, or the command line), as before; it never reaches the client.
+  console.error(`  jscpd's own output: ${gapReason(err)}`);
 }
 
 // A configured graph has one invocation, even when the requested subtree contains additional

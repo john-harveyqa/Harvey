@@ -799,6 +799,47 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     for (const operatorPath of [fixture, realpathSync(fixture), dirname(dirname(dirname(CLI)))]) expect(readFileSync(out, "utf8")).not.toContain(operatorPath);
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
+  // 361-R1-1: jscpd reads the target's .gitignore through a link, so the outside file would decide which client files are
+  // compared (MEASURED by the reviewer: 48.33% without the link, 0% with it). M4 stays not assessed.
+  it("keeps M4 not graded over a root .gitignore that is a link out of the target", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "harvey-quick-gitignore-outside-"));
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-gitignore-"));
+    dirs.push(outside, repo);
+    writeSources(outside, { "gi": "src/b.ts\n" });
+    const same = distinct("same", 3);
+    writeSources(repo, {
+      "package.json": JSON.stringify({ name: "x", version: "1.0.0" }),
+      "src/a.ts": same,
+      "src/b.ts": same,
+      "src/c.ts": distinct("c", 9),
+    });
+    symlinkSync(join(outside, "gi"), join(repo, ".gitignore"));
+    const out = join(repo, "quick.json");
+    await run([CLI, "--dir", repo, "--json", "--out", out]);
+    const m4 = scorecardRows(out).find((row) => row.module === "M4")!;
+    expect(m4.status).toBe("not-assessed");
+    expect(m4.reason).toContain(".gitignore");
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // 361-R1-3: the refusal sentence reaches the scorecard whole for entries that look like paths or hold braces.
+  it.each(["!/generated/**", "!src/{a,b}/keep.ts"])("delivers the refusal of the ignore entry %s whole to the M4 row", async (entry) => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-refusal-"));
+    dirs.push(repo);
+    writeSources(repo, {
+      "package.json": JSON.stringify({ name: "x", version: "1.0.0" }),
+      ".jscpd.json": JSON.stringify({ ignore: [entry] }),
+      "src/main.ts": distinct("main", 3),
+      "src/other.ts": distinct("other", 5),
+    });
+    const out = join(repo, "quick.json");
+    await run([CLI, "--dir", repo, "--json", "--out", out]);
+    const m4 = scorecardRows(out).find((row) => row.module === "M4")!;
+    expect(m4.status).toBe("not-assessed");
+    expect(m4.reason).toContain(`the jscpd ignore entry ${JSON.stringify(entry)} starts with "!"`);
+    expect(m4.reason).toContain("list the paths to exclude instead");
+    expect(m4.reason).not.toContain("detail withheld");
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
   // GitLab #2265: a negated client ignore entry is refused in words, and the other modules are graded as before.
   it("discloses M4 as not assessed with a readable reason for a negated .jscpd.json ignore entry", async () => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-quick-negation-"));

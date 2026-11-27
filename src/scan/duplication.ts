@@ -58,16 +58,22 @@ const MAX_IGNORE_ENTRY_LENGTH = 4096;
 
 // A client entry is refused, not rewritten, when Harvey would not apply it as written: the caller's catch turns the throw
 // into a not-assessed M4 row that quotes this sentence (GitLab #2265).
+/** Harvey's own sentence about a client's own configuration, so it reaches the client as written (GitLab #2265, 361-R1-3). */
+export class JscpdConfigRefusal extends Error {}
+
 function refuseUnusableClientIgnore(entry: string): void {
-  const head = JSON.stringify(entry.length > 40 ? `${entry.slice(0, 40)}...` : entry);
+  // Bounded after escaping, so control characters (six characters each once escaped) would push the advice past the 300
+  // characters the reports keep.
+  const quoted = JSON.stringify(entry);
+  const head = quoted.length <= 60 ? quoted : `${quoted.slice(0, 56)}..."`;
   if (entry.length > MAX_IGNORE_ENTRY_LENGTH) {
-    throw new Error(`the jscpd ignore entry ${head} is ${entry.length} characters long, over the ${MAX_IGNORE_ENTRY_LENGTH}-character limit this scan applies, so the duplication pass was not run; shorten or remove the entry in .jscpd.json (or the jscpd key of package.json)`);
+    throw new JscpdConfigRefusal(`the jscpd ignore entry ${head} is ${entry.length} characters long, over the ${MAX_IGNORE_ENTRY_LENGTH}-character limit this scan applies, so the duplication pass was not run; shorten or remove the entry in .jscpd.json (or the jscpd key of package.json)`);
   }
   // MEASURED 2026-11-27 through runJscpd (this rebasing and jscpd 4.3.0 together) on four files under src/: "!src/a.ts"
   // left src/a.ts out and "!src/**" left every file out (no report), where .gitignore would re-include them. Dropping the
   // entry would grade files the client may have meant to leave out, and passing it on would grade a set they did not write.
   if (entry.startsWith("!")) {
-    throw new Error(`the jscpd ignore entry ${head} starts with "!", a negation this scan does not apply as .gitignore does, so the duplication pass was not run; remove the entry in .jscpd.json (or the jscpd key of package.json) and list the paths to exclude instead`);
+    throw new JscpdConfigRefusal(`the jscpd ignore entry ${head} starts with "!", a negation this scan does not apply as .gitignore does, so the duplication pass was not run; remove the entry in .jscpd.json (or the jscpd key of package.json) and list the paths to exclude instead`);
   }
 }
 
@@ -190,20 +196,38 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdReport {
 }
 
 /**
- * What a client reads when runJscpd threw (GitLab #2253). execFileSync's message is `Command failed: <the command
- * line>`, which names Harvey's checkout and its scratch directory, so a child's failure is described by its exit
- * status, plus jscpd's own stderr only when that names no absolute path (foreignText withholds it whole otherwise: a
- * path can sit anywhere in prose, so editing one out is a guess, client-path-text.ts). Anything else is Harvey's own
- * sentence or a file-system error, rendered with its path relative to `dir`. A timeout and a missing binary are the
- * callers' own sentences.
+ * Files jscpd itself reads from the scan root and every directory it walks, as rules: a link out of the target under one
+ * of these names would change which client files are compared, so the inventory's source-alias gap for it must keep M4
+ * ungraded (GitLab #2254, 361-R1-1). `.gitignore` is read by jscpd 4.3.0 by default (@jscpd/finder).
  */
-export function jscpdFailureReason(err: unknown, dir: string): string {
-  const failure = err as { status?: unknown; signal?: unknown; stderr?: Buffer | string } | null;
-  if (failure !== null && typeof failure === "object" && "status" in failure && "stderr" in failure) {
-    const ended = typeof failure.status === "number" ? `exited with status ${failure.status}` : `was ended by signal ${String(failure.signal)}`;
-    const lead = `the jscpd duplication engine ${ended}`;
-    const stderr = failure.stderr?.toString().trim();
-    return stderr ? foreignText(stderr, lead) : lead;
+export function isJscpdRuleFile(path: string): boolean {
+  return [".gitignore", ".jscpdignore", ".jscpd.json"].includes(path.split("/").at(-1) ?? path);
+}
+
+/**
+ * What a client reads when runJscpd threw (GitLab #2253, 361-R1-4), one true sentence per kind of failure: did not start
+ * (a missing or non-executable binary), killed by us for time, ended by a signal, a non-zero exit, a report that is not
+ * JSON, Harvey's own refusal of a client entry (shown as written), or a file-system error with its path written relative
+ * to `dir`. jscpd's own stderr is shown only when it names no absolute path (foreignText withholds it whole otherwise: a
+ * path can sit anywhere in prose, client-path-text.ts); the command line execFileSync puts in its message never is. The
+ * raw error stays with the caller's operator log.
+ */
+export function jscpdFailureReason(err: unknown, dir: string, timeoutSeconds?: number): string {
+  if (err instanceof JscpdConfigRefusal) return err.message;
+  if (err instanceof SyntaxError) return "the jscpd duplication engine wrote a report that is not valid JSON";
+  const failure = err as { code?: unknown; status?: unknown; signal?: unknown; stderr?: Buffer | string } | null;
+  if (failure !== null && typeof failure === "object") {
+    if (failure.code === "ETIMEDOUT") return `the jscpd duplication engine did not complete${timeoutSeconds === undefined ? "" : ` within ${timeoutSeconds}s`} and was stopped`;
+    if (failure.code === "ENOENT") return "the jscpd duplication engine is not installed on the machine that ran this scan";
+    if (typeof failure.code === "string" && failure.status === null && failure.signal === null) {
+      return `the jscpd duplication engine could not be started on the machine that ran this scan (${/^[A-Z][A-Z0-9_]*$/.test(failure.code) ? failure.code : "spawn error"})`;
+    }
+    if ("status" in failure && "stderr" in failure) {
+      const ended = typeof failure.status === "number" ? `exited with status ${failure.status}` : `was ended by signal ${String(failure.signal)}`;
+      const lead = `the jscpd duplication engine ${ended}`;
+      const stderr = failure.stderr?.toString().trim();
+      return stderr ? foreignText(stderr, lead) : lead;
+    }
   }
   return renderClientText(errorCause(err), reportFrame(dir));
 }

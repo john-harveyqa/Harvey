@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { matchesGlob } from "../quality-scan.js";
 import { productSourceInventory, sourceExclusionGlob } from "../source-inventory.js";
-import { jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "./duplication.js";
+import { isJscpdRuleFile, jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "./duplication.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -330,6 +330,37 @@ describe("jscpdFailureReason: what a client reads when jscpd fails (#2253)", () 
     expect(reason).not.toContain(root);
   });
 
+  // 361-R1-4: one true sentence per kind of failure. A spawn error carries status null, signal null and a string code, and
+  // used to read as "ended by signal null".
+  function outcome(prepare: (executable: string) => void, timeoutMs = 5_000): { reason: string; error: unknown } {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-kind-")));
+    dirs.push(root);
+    writeFileSync(join(root, "package.json"), "{}\n");
+    const executable = join(root, "jscpd.cjs");
+    prepare(executable);
+    try {
+      runJscpd(root, { timeoutMs, sourceFileCount: () => 2, jscpdBin: executable });
+    } catch (error) {
+      return { reason: jscpdFailureReason(error, root, 5), error };
+    }
+    throw new Error("runJscpd did not fail");
+  }
+  const script = (body: string) => (path: string) => { writeFileSync(path, `#!/usr/bin/env node\n${body}\n`); chmodSync(path, 0o755); };
+
+  it.each([
+    ["a missing binary", () => undefined, "the jscpd duplication engine is not installed on the machine that ran this scan"],
+    ["a binary that is not executable", (path: string) => writeFileSync(path, "#!/usr/bin/env node\n"), "the jscpd duplication engine could not be started on the machine that ran this scan (EACCES)"],
+    ["a signal", script("process.kill(process.pid, 'SIGTERM'); setInterval(() => {}, 1000);"), "the jscpd duplication engine was ended by signal SIGTERM"],
+    ["a non-zero exit", script("process.exitCode = 3;"), "the jscpd duplication engine exited with status 3"],
+    ["a report that is not JSON", script("const a = process.argv; require('node:fs').writeFileSync(require('node:path').join(a[a.indexOf('--output') + 1], 'jscpd-report.json'), '{broken');"), "the jscpd duplication engine wrote a report that is not valid JSON"],
+  ])("says what happened for %s", (_label, prepare, expected) => {
+    expect(outcome(prepare as (executable: string) => void).reason).toBe(expected);
+  });
+
+  it("says the pass was stopped for time when jscpd is killed at the timeout", () => {
+    expect(outcome(script("setInterval(() => {}, 1000);"), 300).reason).toBe("the jscpd duplication engine did not complete within 5s and was stopped");
+  });
+
   it("writes a file-system error with its path relative to the target", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-reason-fs-")));
     dirs.push(root);
@@ -377,11 +408,33 @@ describe("a client jscpd ignore entry Harvey cannot apply is refused in words (#
     expect(started).toBe(false);
   });
 
-  // quick-scan and quality-scan cut a reason at 300 characters, so the advice at the end must survive the longest entry head.
-  it.each(["!" + "x".repeat(5000), "x".repeat(5000)])("keeps the refusal of a long entry under the 300 characters the reports keep", (entry) => {
-    const message = attempt(entry).error!.message;
-    expect(message.length).toBeLessThanOrEqual(300);
-    expect(message).toMatch(/(remove|shorten or remove) the entry in \.jscpd\.json \(or the jscpd key of package\.json\)/);
+  // 361-R1-3: the refusal is Harvey's sentence about the client's own entry, so it reaches the client whole for every shape
+  // of entry (a leading "!/", braces, backslashes, control characters, a path-like over-long one), and fits the 300
+  // characters the reports keep even when escaping grows the quoted entry.
+  it.each([
+    "!/generated/**",
+    "!src/{a,b}/keep.ts",
+    "!" + "\\".repeat(5000),
+    "!" + "\u0001".repeat(5000),
+    "!" + "x".repeat(5000),
+    "x".repeat(5000),
+    "/a/".repeat(3000),
+    "\u0001".repeat(5000),
+  ])("delivers the refusal of an entry like %s whole to the client", (entry) => {
+    const { error } = attempt(entry);
+    const reason = jscpdFailureReason(error, tmpdir()).trim().slice(0, 300);
+    expect(reason).toBe(error!.message);
+    expect(reason).not.toContain("detail withheld");
+    expect(reason).toMatch(/(remove|shorten or remove) the entry in \.jscpd\.json \(or the jscpd key of package\.json\)/);
+    expect(error!.message.length).toBeLessThanOrEqual(300);
+  });
+
+  // 361-R1-1: a link out under a name jscpd reads as a rule keeps M4 ungraded, at any level.
+  it.each([".gitignore", "packages/web/.gitignore", ".jscpdignore", ".jscpd.json"])("treats %s as a file jscpd reads as a rule", (path) => {
+    expect(isJscpdRuleFile(path)).toBe(true);
+  });
+  it.each(["src/linked.ts", "gitignore.txt", "src/.gitignore.bak"])("does not treat %s as one", (path) => {
+    expect(isJscpdRuleFile(path)).toBe(false);
   });
 
   it("leaves an entry that merely holds a ! alone", () => {
