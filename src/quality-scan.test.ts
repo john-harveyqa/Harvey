@@ -12,6 +12,7 @@ import {
   JSCPD_IGNORE_GLOBS,
   jscpdAnalysedNothingReason,
   jscpdIgnoreScopeFinding,
+  jscpdSettingsFinding,
   RESERVED_POSITIONAL_IDS,
   jscpdToFindings,
   jscpdUnavailableFinding,
@@ -32,6 +33,7 @@ import {
   type KnipReport,
 } from "./quality-scan.js";
 import { buildCoverageMatrix } from "./scan/calibration.js";
+import { buildHtml } from "../report-template/render.mjs";
 import { m4m5Entries } from "./scan/calibration/m4-m5.entries.js";
 
 // Real committed jscpd 4.2.5 `--reporters json` capture (see __fixtures__/jscpd/PROVENANCE.md): a
@@ -486,6 +488,29 @@ describe("jscpdIgnoreScopeFinding (#1080)", () => {
     expect(finding?.evidence).toContain("optional/install.sh");
     expect(finding?.evidence).toContain("Directory names alone do not narrow");
     expect(finding?.impact).toContain("static installation-copy provenance");
+  });
+});
+
+// GitLab #2316: the client's jscpd settings runJscpd did not apply reach the engagement report as an M4 disclosure row.
+describe("jscpdSettingsFinding (#2316)", () => {
+  const meta = {
+    client: "Acme", subtitle: "q", date: "2026-11-27", commit: "abc1234", auditor: "Harvey", confidential: true,
+    overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+  };
+  const htmlText = (html: string) => html.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+
+  it("is absent when every setting was applied", () => {
+    expect(jscpdSettingsFinding([])).toBeUndefined();
+  });
+
+  it("names each setting, and the rendered report carries the row whole", () => {
+    const finding = jscpdSettingsFinding(["output", "store"])!;
+    expect(finding).toMatchObject({ id: "M4-CONFIG-00", taxonomy: "M4 — Duplication", severity: "Info", title: "2 setting(s) in the project's jscpd configuration not applied" });
+    expect(finding.evidence).toBe(`Settings in the project's jscpd configuration (.jscpd.json or the jscpd key of package.json) this scan did not apply: "output", "store". The duplication result was measured as if they were absent, because the scan chooses where the duplication engine reads and writes and which of its clones are reported.`);
+    // A coverage-disclosure row renders as its id, title and evidence (the report's not-reached list), so the evidence
+    // carries the whole statement.
+    const html = htmlText(buildHtml({ meta, findings: [finding] }));
+    expect(html).toContain(`M4-CONFIG-00 ${finding.title} — ${finding.evidence}`);
   });
 });
 

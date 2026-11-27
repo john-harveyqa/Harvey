@@ -42,13 +42,14 @@ import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, who
 import type { Finding } from "../findings.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
-import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive } from "../scan/duplication.js";
+import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
   duplicationSummary,
   JSCPD_DISCLOSED_GLOBS,
   jscpdIgnoreScopeFinding,
+  jscpdSettingsFinding,
   jscpdToFindings,
   jscpdUnavailableFinding,
   knipEntryUncertainFinding,
@@ -192,7 +193,7 @@ function jscpdGapReason(err: unknown): string {
   return isTimeout(err) ? gapReason(err) : jscpdFailureReason(err, targetDir, timeoutSeconds).trim().slice(0, 300);
 }
 
-function runJscpd(dir: string): JscpdReport {
+function runJscpd(dir: string): JscpdRun {
   // #1305: the invocation itself now lives in src/scan/duplication.ts so the free-tier health
   // scorecard can run the same pass. This wrapper keeps the CLI's own timeout and file-count walk.
   const inventory = productSourceInventoryForScope(targetDir, dir, sourceInventory);
@@ -770,8 +771,12 @@ const unresolvedUnlistedImportPaths = new Set<string>();
 
 // #544: one whole-repo jscpd pass — paths already come back relative to targetDir, so no
 // per-workspace re-anchoring is needed. See the header for why duplication is measured whole-repo.
+// GitLab #2316: the client's jscpd settings the run did not apply, named in M4-CONFIG-00.
+let jscpdSettingsNotApplied: readonly string[] = [];
 try {
-  jscpdReports.push(runJscpd(targetDir));
+  const run = runJscpd(targetDir);
+  jscpdSettingsNotApplied = run.settingsNotApplied;
+  jscpdReports.push(run);
 } catch (err) {
   const reason = jscpdGapReason(err);
   jscpdGaps.push({ scope: "(whole repo)", reason });
@@ -978,6 +983,7 @@ if (knipReport) {
 // header for why this is its own walk rather than reusing countSourceFiles/securityPathFiles).
 const jscpdGlobMatches = tallyJscpdIgnoredFiles(targetDir);
 const jscpdScopeDisclosure = jscpdIgnoreScopeFinding(jscpdGlobMatches);
+const jscpdSettingsDisclosure = jscpdSettingsFinding(jscpdSettingsNotApplied);
 
 const findings: Finding[] = [
   ...jscpdToFindings(jscpdReport),
@@ -985,6 +991,7 @@ const findings: Finding[] = [
   ...wholeRepoDivergedFindings,
   ...(divergedScopeDisclosure ? [divergedScopeDisclosure] : []),
   ...(jscpdScopeDisclosure ? [jscpdScopeDisclosure] : []),
+  ...(jscpdSettingsDisclosure ? [jscpdSettingsDisclosure] : []),
   ...(knipReport
     ? knipToFindings(
         knipReport,
@@ -1018,6 +1025,7 @@ console.error(
   `M4 duplication: ${dup.percentage}% (${dup.duplicatedLines}/${dup.totalLines} lines) — ${jscpdReport.duplicates.length} clone cluster(s), ${dup.subThresholdCloneCount} sub-threshold small clone(s) disclosed in M4-00 (#365), ${dup.selfFileCloneCount} sub-threshold self-file clone(s) disclosed in M4-SELF-00 (#1080/#1095), ${divergedFindings.filter((f) => f.taxonomy !== "M4 — Duplication").length} diverged security-path clone famil(ies) (#360, review tier), ${divergedFindings.filter((f) => f.taxonomy === "M4 — Duplication").length} data-only duplicate famil(ies) (#1804)` +
     (jscpdGaps.length ? `, whole-repo scan incomplete (#544, see M4-99)` : "") +
     (jscpdScopeDisclosure ? `, ${jscpdGlobMatches.reduce((sum, m) => sum + m.count, 0)} file(s) excluded by ignore globs disclosed in M4-SCOPE-00 (#1080)` : "") +
+    (jscpdSettingsDisclosure ? `, ${jscpdSettingsNotApplied.length} jscpd setting(s) not applied disclosed in M4-CONFIG-00 (GitLab #2316)` : "") +
     (divergedScopeDisclosure ? `, diverged-clone pass covered ${narrowFiles.length}/${eligibleFileCount} eligible files (#1080, see M4-97)` : "") +
     (wholeRepoDiverged ? `, ${wholeRepoDivergedFindings.filter((f) => f.id !== "M4-98" && f.taxonomy !== "M4 — Duplication").length} diverged clone(s) outside the security path (#809, review tier)` : ""),
 );

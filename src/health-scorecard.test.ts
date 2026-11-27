@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { buildHealthScorecard, densityScore, duplicationScore, riskBandOf, rollupExamples, EXAMPLES_SHOWN, type PiiTableBand, type ScorecardInput } from "./health-scorecard.js";
 import type { Finding } from "./findings.js";
+import { renderScorecard } from "./cli/quick-scan.js";
 import { SOURCE_LANGUAGES, sourceLanguage, type SourceLanguage } from "./detectors/load-sources.js";
 import {
   detectM5PolyglotQualityAndCoverageFindings,
@@ -420,6 +421,33 @@ describe("paths the audit did not follow, open or admit", () => {
     }
     for (const row of s.dimensions.filter((dimension) => dimension.status === "not-assessed")) expect(row.scope, row.module).not.toMatch(/M1-ALIAS-00|M1-PATH-00/);
     expect(buildHealthScorecard(input()).dimensions.some((row) => /M1-ALIAS-00|M1-PATH-00/.test(row.scope))).toBe(false);
+  });
+});
+
+// GitLab #2316: the client's jscpd settings the duplication run did not apply are named in M4's row, which the text report
+// prints whole.
+describe("jscpd settings the duplication run did not apply", () => {
+  const graded = { duplication: { percentage: 3, duplicatedLines: 30, totalLines: 1000 } };
+  it("are named in M4's scope and in the rendered text report", () => {
+    const s = buildHealthScorecard(input({ ...graded, duplicationSettingsNotApplied: ["reporters", "store"] }));
+    const m4 = s.dimensions.find((row) => row.module === "M4")!;
+    const sentence = `Settings in the project's jscpd configuration (.jscpd.json or the jscpd key of package.json) this scan did not apply: "reporters", "store". The duplication result was measured as if they were absent, because the scan chooses where the duplication engine reads and writes and which of its clones are reported.`;
+    expect(m4.status).toBe("graded");
+    expect(m4.scope).toContain(sentence);
+    expect(renderScorecard(s).join(" ").replace(/\s+/g, " ")).toContain(sentence);
+    for (const row of s.dimensions.filter((dimension) => dimension.module !== "M4")) expect(row.scope, row.module).not.toContain("jscpd configuration");
+  });
+
+  it("names the first ten and counts the rest", () => {
+    const names = Array.from({ length: 12 }, (_, i) => `key${i}`);
+    const m4 = buildHealthScorecard(input({ ...graded, duplicationSettingsNotApplied: names })).dimensions.find((row) => row.module === "M4")!;
+    expect(m4.scope).toContain('"key9", and 2 more.');
+    expect(m4.scope).not.toContain('"key10"');
+  });
+
+  it("add nothing when every setting was applied", () => {
+    const m4 = buildHealthScorecard(input({ ...graded, duplicationSettingsNotApplied: [] })).dimensions.find((row) => row.module === "M4")!;
+    expect(m4.scope).not.toContain("jscpd configuration");
   });
 });
 

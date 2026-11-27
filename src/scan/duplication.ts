@@ -8,7 +8,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
@@ -58,23 +58,175 @@ const MAX_IGNORE_ENTRY_LENGTH = 4096;
 
 // A client entry is refused, not rewritten, when Harvey would not apply it as written: the caller's catch turns the throw
 // into a not-assessed M4 row that quotes this sentence (GitLab #2265).
-/** Harvey's own sentence about a client's own configuration, so it reaches the client as written (GitLab #2265, 361-R1-3). */
+/** Harvey's own sentence about a client's own configuration or jscpd's result, so it reaches the client as written (GitLab #2265, 361-R1-3, #2316). */
 class JscpdConfigRefusal extends Error {}
 
+// Bounded after escaping, so control characters (six characters each once escaped) would push the advice past the 300
+// characters the reports keep.
+function quotedHead(value: unknown): string {
+  const quoted = JSON.stringify(value) ?? String(value);
+  return quoted.length <= 60 ? quoted : `${quoted.slice(0, 56)}..."`;
+}
+
+const WHERE_CONFIGURED = ".jscpd.json (or the jscpd key of package.json)";
+
 function refuseUnusableClientIgnore(entry: string): void {
-  // Bounded after escaping, so control characters (six characters each once escaped) would push the advice past the 300
-  // characters the reports keep.
-  const quoted = JSON.stringify(entry);
-  const head = quoted.length <= 60 ? quoted : `${quoted.slice(0, 56)}..."`;
+  const head = quotedHead(entry);
   if (entry.length > MAX_IGNORE_ENTRY_LENGTH) {
-    throw new JscpdConfigRefusal(`the jscpd ignore entry ${head} is ${entry.length} characters long, over the ${MAX_IGNORE_ENTRY_LENGTH}-character limit this scan applies, so the duplication pass was not run; shorten or remove the entry in .jscpd.json (or the jscpd key of package.json)`);
+    throw new JscpdConfigRefusal(`the jscpd ignore entry ${head} is ${entry.length} characters long, over the ${MAX_IGNORE_ENTRY_LENGTH}-character limit this scan applies, so the duplication pass was not run; shorten or remove the entry in ${WHERE_CONFIGURED}`);
   }
   // MEASURED 2026-11-27 through runJscpd (this rebasing and jscpd 4.3.0 together) on four files under src/: "!src/a.ts"
   // left src/a.ts out and "!src/**" left every file out (no report), where .gitignore would re-include them. Dropping the
   // entry would grade files the client may have meant to leave out, and passing it on would grade a set they did not write.
   if (entry.startsWith("!")) {
-    throw new JscpdConfigRefusal(`the jscpd ignore entry ${head} starts with "!", a negation this scan does not apply as .gitignore does, so the duplication pass was not run; remove the entry in .jscpd.json (or the jscpd key of package.json) and list the paths to exclude instead`);
+    throw new JscpdConfigRefusal(`the jscpd ignore entry ${head} starts with "!", a negation this scan does not apply as .gitignore does, so the duplication pass was not run; remove the entry in ${WHERE_CONFIGURED} and list the paths to exclude instead`);
   }
+}
+
+// GitLab #2316: what a client's jscpd configuration may change. Read from jscpd 4.3.0 itself, not from its documentation:
+// prepareOptions (jscpd dist chunk, src/options.ts) merges getDefaultOptions(), then the `jscpd` key of the package.json in
+// the child's cwd (the target), then the --config file Harvey writes, then the command line; @jscpd/core's IOptions,
+// @jscpd/finder (getFilesToDetect, the reporters, the hooks) and @jscpd/tokenizer read the result. A setting Harvey leaves
+// out of its own file would still reach jscpd from package.json, so every setting jscpd reads is either honoured after a
+// check (JSCPD_HONOURED), fixed on Harvey's command line (path, output, reporters, threshold, silent, noTips; and config,
+// which jscpd sets to the --config path), or written here with Harvey's own value (JSCPD_HARVEY_VALUES). A key jscpd does
+// not read changes nothing and is not written. Every client key outside JSCPD_HONOURED and `ignore` is named as not
+// applied. src/scan/duplication.test.ts holds these to jscpd's own option set, so a jscpd upgrade that reads a new
+// setting fails there first.
+
+const isCount = (value: unknown): boolean => typeof value === "number" && Number.isInteger(value) && value >= 0;
+const isStringList = (value: unknown): boolean => Array.isArray(value) && value.every((item) => typeof item === "string");
+const isFormatMap = (value: unknown): boolean =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every(isStringList);
+const compiles = (pattern: string): boolean => {
+  try {
+    new RegExp(pattern);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Settings that choose which files and clones are compared, applied when the check passes and refused otherwise. */
+const JSCPD_HONOURED: Readonly<Record<string, { expects: string; accepts: (value: unknown) => boolean }>> = {
+  pattern: { expects: "a glob", accepts: (value) => typeof value === "string" },
+  minLines: { expects: "a whole number", accepts: isCount },
+  maxLines: { expects: "a whole number", accepts: isCount },
+  minTokens: { expects: "a whole number", accepts: isCount },
+  // @jscpd/finder hands it to the bytes package: a number of bytes, or a size such as "100kb".
+  maxSize: { expects: 'a size such as "100kb"', accepts: (value) => isCount(value) || (typeof value === "string" && /^\d+(?:\.\d+)?\s*(?:b|kb|mb|gb|tb|pb)?$/i.test(value)) },
+  // @jscpd/core getModeByName tests `name in MODES`, which an inherited name such as "constructor" also passes.
+  mode: { expects: '"strict", "mild" or "weak"', accepts: (value) => value === "strict" || value === "mild" || value === "weak" },
+  format: { expects: "a list of format names", accepts: isStringList },
+  formatsExts: { expects: "a map of format names to extension lists", accepts: isFormatMap },
+  formatsNames: { expects: "a map of format names to file-name lists", accepts: isFormatMap },
+  ignorePattern: { expects: "a list of regular expressions", accepts: (value) => isStringList(value) && (value as string[]).every(compiles) },
+  ignoreCase: { expects: "true or false", accepts: (value) => typeof value === "boolean" },
+  gitignore: { expects: "true or false", accepts: (value) => typeof value === "boolean" },
+  noSymlinks: { expects: "true or false", accepts: (value) => typeof value === "boolean" },
+};
+
+/**
+ * Settings Harvey writes itself, so neither file can supply them. MEASURED 2026-11-27 against jscpd 4.3.0 on main through
+ * runJscpd: `store` names a module jscpd loads with require("@jscpd/" + store + "-store"), and a client value climbing out
+ * of node_modules loaded and ran a file from the target that wrote outside it; `skipLocal` with the path pinned to "."
+ * dropped a clone between src/ and lib/ and reported 0%. `blame` runs git over every clone's files, `debug` and `list`
+ * stop before a report, `exitCode` fails the run when clones are found, and `hashFunction` must be a function. The rest
+ * have no reader in 4.3.0 and are written so that a later version reading them takes Harvey's value, not the client's.
+ */
+const JSCPD_HARVEY_VALUES: Readonly<Record<string, unknown>> = {
+  store: null,
+  storePath: null,
+  skipLocal: false,
+  blame: false,
+  debug: false,
+  list: false,
+  verbose: false,
+  absolute: false,
+  exitCode: 0,
+  colors: false,
+  hashFunction: null,
+  listeners: null,
+  reportersOptions: {},
+  tokensToSkip: null,
+  cache: true,
+  executionId: null,
+};
+
+const MAX_PATTERN_EXPANSIONS = 256;
+
+// fast-glob (through @jscpd/finder) expands braces before it picks each pattern's static base folder, and a static `..`
+// step is the one way a relative pattern leaves the scan root: a dynamic segment is matched against directory listings,
+// which never hold "..". So the check refuses `..` anywhere (a brace range needs it too), then expands every brace list
+// and refuses an expansion that is absolute or has a `..` step built from the parts ("{.,x}." gives "..").
+// A one-item list ("{x}") is literal to fast-glob and is expanded here anyway: the expanded spelling is the one that can
+// start with "/" or make a ".." step. An unclosed "{" is literal.
+function expandBraceLists(pattern: string, budget: { left: number }): string[] | undefined {
+  for (let open = pattern.indexOf("{"); open >= 0; open = pattern.indexOf("{", open + 1)) {
+    const cuts = [open];
+    let depth = 0;
+    for (let i = open + 1; i < pattern.length; i++) {
+      const char = pattern[i];
+      if (char === "{") depth++;
+      else if (char === "}" && depth > 0) depth--;
+      else if (char === "," && depth === 0) cuts.push(i);
+      else if (char === "}") {
+        cuts.push(i);
+        const expansions: string[] = [];
+        for (let k = 0; k + 1 < cuts.length; k++) {
+          const item = pattern.slice(cuts[k]! + 1, cuts[k + 1]);
+          const rest = expandBraceLists(pattern.slice(0, open) + item + pattern.slice(i + 1), budget);
+          if (!rest) return undefined;
+          expansions.push(...rest);
+        }
+        return expansions;
+      }
+    }
+  }
+  return --budget.left < 0 ? undefined : [pattern];
+}
+
+function refuseUnusableClientPattern(pattern: string): void {
+  const refuse = (why: string): never => {
+    throw new JscpdConfigRefusal(`the jscpd pattern ${quotedHead(pattern)} ${why}, so the duplication pass was not run; write it relative to the project root, or remove it, in ${WHERE_CONFIGURED}`);
+  };
+  if (pattern.length > MAX_IGNORE_ENTRY_LENGTH) refuse(`is ${pattern.length} characters long, over the ${MAX_IGNORE_ENTRY_LENGTH}-character limit this scan applies`);
+  if (pattern.includes("\\")) refuse("holds a backslash, which this scan does not apply");
+  const absolute = (spelling: string): boolean => spelling.startsWith("/") || /^[A-Za-z]:/.test(spelling);
+  if (absolute(pattern)) refuse("is an absolute path, outside the scanned folder");
+  if (pattern.includes("..")) refuse('steps out of the scanned folder with ".."');
+  const expansions = expandBraceLists(pattern, { left: MAX_PATTERN_EXPANSIONS });
+  if (!expansions) refuse(`expands to more than ${MAX_PATTERN_EXPANSIONS} alternatives, more than this scan checks`);
+  if (expansions!.some((spelling) => absolute(spelling) || spelling.split("/").includes(".."))) refuse("can expand to a path outside the scanned folder");
+}
+
+/** What runJscpd hands jscpd from the client's configuration, and the client's settings it did not apply (GitLab #2316). */
+function jscpdClientSettings(targetConfig: Record<string, unknown>): { honoured: Record<string, unknown>; notApplied: string[] } {
+  const honoured: Record<string, unknown> = {};
+  const notApplied: string[] = [];
+  for (const [key, value] of Object.entries(targetConfig)) {
+    if (key === "ignore") continue;
+    const rule = Object.hasOwn(JSCPD_HONOURED, key) ? JSCPD_HONOURED[key] : undefined;
+    if (!rule) {
+      notApplied.push(key);
+      continue;
+    }
+    if (!rule.accepts(value)) {
+      throw new JscpdConfigRefusal(`the jscpd setting ${quotedHead(key)} is ${quotedHead(value)}, not ${rule.expects}, so the duplication pass was not run; correct or remove it in ${WHERE_CONFIGURED}`);
+    }
+    if (key === "pattern") refuseUnusableClientPattern(value as string);
+    honoured[key] = value;
+  }
+  return { honoured, notApplied: notApplied.sort() };
+}
+
+/** Every file name jscpd's report carries: the clones' files and the per-file statistics it read. */
+function reportedFiles(report: JscpdReport): string[] {
+  const formats = (report.statistics as { formats?: Record<string, { sources?: Record<string, unknown> }> }).formats ?? {};
+  return [
+    ...report.duplicates.flatMap((dup) => [dup.firstFile.name, dup.secondFile.name]),
+    ...Object.values(formats).flatMap((format) => Object.keys(format.sources ?? {})),
+  ];
 }
 
 function readJscpdConfig(dir: string): Record<string, unknown> {
@@ -103,7 +255,10 @@ function readJscpdConfig(dir: string): Record<string, unknown> {
   return { ...packageConfig, ...fileConfig };
 }
 
-export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdReport {
+/** jscpd's report, and the client's jscpd settings this run did not apply, for the deliverable to name (GitLab #2316). */
+export type JscpdRun = JscpdReport & { settingsNotApplied: readonly string[] };
+
+export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
   const bin = opts.jscpdBin ?? JSCPD_BIN;
   // Keep the config coordinate and child cwd in the same canonical namespace. macOS exposes
   // tmpdir as /var/... while a child reports /private/var/...; mixing those aliases makes jscpd's
@@ -118,9 +273,11 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdReport {
     }
     const targetIgnore = configuredIgnore as string[] | undefined ?? [];
     targetIgnore.forEach(refuseUnusableClientIgnore);
+    const { honoured, notApplied } = jscpdClientSettings(targetConfig);
     const configPath = join(outDir, "jscpd.harvey.json");
     writeFileSync(configPath, JSON.stringify({
-      ...targetConfig,
+      ...honoured,
+      ...JSCPD_HARVEY_VALUES,
       // jscpd first resolves non-** ignore entries relative to the CONFIG FILE, which lives in our
       // temporary report directory, so a target-relative entry is anchored at the scan directory
       // (anchoredIgnore); a client entry is rebased into the config's coordinate as on main
@@ -177,10 +334,18 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdReport {
     // with a reason, never a silent clean 0%.
     if (!existsSync(reportPath)) {
       const reason = jscpdAnalysedNothingReason(opts.sourceFileCount());
-      if (!reason) return { statistics: { total: { percentage: 0, duplicatedLines: 0, lines: 0 } }, duplicates: [] };
+      if (!reason) return { statistics: { total: { percentage: 0, duplicatedLines: 0, lines: 0 } }, duplicates: [], settingsNotApplied: notApplied };
       throw new Error(reason);
     }
     const report = JSON.parse(readFileSync(reportPath, "utf8")) as JscpdReport;
+    // GitLab #2316: the settings above keep jscpd inside the target; this keeps anything it read from outside, by a route
+    // they did not foresee, out of the deliverable. The file is not named: its path is the operator's, not the client's.
+    if (reportedFiles(report).some((name) => {
+      const inside = relative(scanDir, resolve(scanDir, name));
+      return inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);
+    })) {
+      throw new JscpdConfigRefusal("the jscpd duplication engine reported a file outside the scanned folder, so its result was not used and the duplication pass is not assessed");
+    }
     // jscpd (now scanning "." from cwd: dir, #948) reports paths relative to the scan root already
     // in most cases, but normalize defensively: resolve against `dir` explicitly (not the ambient
     // process.cwd(), which need not equal `dir` — the exact class of bug this fix removes) so the
@@ -189,7 +354,7 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdReport {
       dup.firstFile.name = relative(scanDir, resolve(scanDir, dup.firstFile.name));
       dup.secondFile.name = relative(scanDir, resolve(scanDir, dup.secondFile.name));
     }
-    return report;
+    return { ...report, settingsNotApplied: notApplied };
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

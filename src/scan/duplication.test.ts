@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { readNamesSafe, readRecursiveSafe } from "../fs-walk.js";
 import { matchesGlob } from "../quality-scan.js";
 import { productSourceInventory, sourceExclusionGlob } from "../source-inventory.js";
 import { isJscpdRuleFile, jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "./duplication.js";
@@ -271,7 +272,7 @@ if(mode==='timeout')setInterval(()=>{},1000);
   it("preserves the documented clean zero for a genuinely tiny population", () => {
     const { result, error } = invocation("missing", 1);
     expect(error).toBeUndefined();
-    expect(result).toEqual({ statistics: { total: { percentage: 0, duplicatedLines: 0, lines: 0 } }, duplicates: [] });
+    expect(result).toEqual({ statistics: { total: { percentage: 0, duplicatedLines: 0, lines: 0 } }, duplicates: [], settingsNotApplied: [] });
   });
 
   it("rejects malformed report JSON rather than returning clean results", () => {
@@ -474,5 +475,308 @@ describe("a client jscpd ignore entry Harvey cannot apply is refused in words (#
 
   it("leaves an entry that merely holds a ! alone", () => {
     expect(attempt("src/a!b.ts")).toEqual({ error: undefined, started: true });
+  });
+});
+
+// GitLab #2316: runJscpd wrote the client's .jscpd.json (and package.json#jscpd) back out whole, so a `pattern` such as
+// "../operator-sibling/**/*" made jscpd read the operator's other folders, and their paths and code reached the client's M4
+// findings. jscpd also reads package.json#jscpd from its cwd itself, under Harvey's file, so a setting Harvey leaves out is
+// not enough: it must write its own. Real jscpd 4.3.0 unless a case says otherwise.
+describe("a client's jscpd configuration cannot take the duplication pass outside the target (#2316)", () => {
+  const MARKER = "fake-other-client-value-q7z";
+  const block = (name: string, text: string) => `export function ${name}(input: string): string {
+  const token = "${text}";
+  const parts = input.split(",").map((part) => part.trim());
+  const joined = parts.filter((part) => part.length > 0).join("|");
+  const prefixed = \`\${token}:\${joined}\`;
+  const reversed = prefixed.split("").reverse().join("");
+  const counted = parts.reduce((total, part) => total + part.length, 0);
+  const padded = reversed.padStart(counted + reversed.length, "*");
+  const lowered = padded.slice(0, 120).toLowerCase();
+  const suffixed = \`\${lowered.toUpperCase()}#\${counted}\`;
+  return suffixed + String(parts.length);
+}
+`;
+  type Source = ".jscpd.json" | "package.json";
+  const SOURCES: Source[] = [".jscpd.json", "package.json"];
+
+  /** A target with a clone of its own, and a sibling folder outside it holding a marked clone pair. */
+  function layout(source: Source, config: (paths: { target: string; sibling: string }) => Record<string, unknown>) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-2316-")));
+    dirs.push(root);
+    const target = join(root, "target");
+    const sibling = join(root, "operator-sibling");
+    for (const [path, text] of [
+      [join(sibling, "secret", "one.ts"), block("siblingOne", MARKER)],
+      [join(sibling, "secret", "two.ts"), block("siblingOne", MARKER)],
+      [join(target, "src", "a.ts"), block("ownCode", "client-own-value")],
+      [join(target, "src", "b.ts"), block("ownCode", "client-own-value")],
+    ] as const) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    }
+    const settings = config({ target, sibling });
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "t", private: true, ...(source === "package.json" ? { jscpd: settings } : {}) }));
+    if (source === ".jscpd.json") writeFileSync(join(target, ".jscpd.json"), JSON.stringify(settings));
+    return { root, target, sibling };
+  }
+
+  function outcome(target: string, jscpdBin?: string): { delivered: string; settingsNotApplied?: readonly string[]; reason?: string; error?: Error } {
+    try {
+      const run = runJscpd(target, { timeoutMs: 30_000, sourceFileCount: () => 2, ...(jscpdBin ? { jscpdBin } : {}) });
+      return { delivered: JSON.stringify(run), settingsNotApplied: run.settingsNotApplied };
+    } catch (error) {
+      const reason = jscpdFailureReason(error, target).trim().slice(0, 300);
+      return { delivered: reason, reason, error: error as Error };
+    }
+  }
+
+  const escaping: Array<[string, (paths: { sibling: string }) => string]> = [
+    ["a parent step", () => "../operator-sibling/**/*"],
+    ["a parent step to every TypeScript file", () => "../**/*.ts"],
+    ["a parent step inside the path", () => "src/../../operator-sibling/**/*"],
+    // MEASURED 2026-11-27 with jscpd 4.3.0's own --pattern: this read both sibling files, with no ".." in the text.
+    ["a brace list that builds a parent step", () => "{.,x}./operator-sibling/**/*"],
+    ["a brace list that builds an absolute path", ({ sibling }) => `{/,}${sibling.slice(1)}/**/*`],
+    ["an absolute path", ({ sibling }) => `${sibling}/**/*`],
+    ["a drive letter", () => "C:/operator-sibling/**/*"],
+    ["a backslash", () => "..\\operator-sibling\\**\\*"],
+  ];
+  for (const source of SOURCES) {
+    it.each(escaping)(`refuses ${source} pattern with %s, and the sibling's path and code reach nothing`, (_label, pattern) => {
+      const { target, sibling } = layout(source, (paths) => ({ pattern: pattern(paths) }));
+      const result = outcome(target);
+      expect(result.delivered).not.toContain("operator-sibling/secret");
+      expect(result.delivered).not.toContain(MARKER);
+      expect(result.delivered).not.toContain(sibling);
+      expect(result.reason).toMatch(/^the jscpd pattern ".*" (steps out of the scanned folder with "\.\."|can expand to a path outside the scanned folder|is an absolute path, outside the scanned folder|holds a backslash, which this scan does not apply), so the duplication pass was not run; write it relative to the project root, or remove it, in \.jscpd\.json \(or the jscpd key of package\.json\)$/);
+      expect(result.reason).toBe(result.error?.message);
+    });
+
+    // Settings that name a location jscpd's own command line already overrides: dropped, named, and still nothing outside.
+    it.each([
+      ["path", ({ sibling }: { sibling: string }) => [sibling]],
+      ["config", ({ sibling }: { sibling: string }) => join(sibling, "jscpd.json")],
+    ])(`grades the target alone over a ${source} %s naming the sibling, and names the setting as not applied`, (key, value) => {
+      const { target, sibling } = layout(source, (paths) => ({ [key]: value(paths) }));
+      writeFileSync(join(sibling, "jscpd.json"), JSON.stringify({ pattern: "../operator-sibling/**/*" }));
+      const result = outcome(target);
+      expect(result.error).toBeUndefined();
+      expect(result.settingsNotApplied).toEqual([key]);
+      expect(result.delivered).toContain("src/a.ts");
+      expect(result.delivered).not.toContain(MARKER);
+      expect(result.delivered).not.toContain("operator-sibling");
+    });
+  }
+
+  it.each([
+    ["src/**/*.ts", true],
+    ["**/*.{ts,tsx}", true],
+    ["src/{a,b}.ts", true],
+    ["**/b.ts", false],
+  ])("applies the contained pattern %s as written", (pattern, comparesSrc) => {
+    const { target } = layout(".jscpd.json", () => ({ pattern }));
+    const result = outcome(target);
+    expect(result.error).toBeUndefined();
+    expect(result.settingsNotApplied).toEqual([]);
+    expect(result.delivered.includes("src/a.ts")).toBe(comparesSrc);
+  });
+
+  // "{,}" is an empty two-item list: each one doubles the spellings to check without changing what matches.
+  it("checks a pattern of 256 brace spellings and refuses one of 512", () => {
+    const { target } = layout(".jscpd.json", () => ({ pattern: "src/{a,b}.ts" + "{,}".repeat(8) }));
+    expect(outcome(target).reason).toContain("expands to more than 256 alternatives, more than this scan checks, so the duplication pass was not run");
+    const { target: under } = layout(".jscpd.json", () => ({ pattern: "src/{a,b}.ts" + "{,}".repeat(7) }));
+    const applied = outcome(under);
+    expect(applied.error).toBeUndefined();
+    expect(applied.delivered).toContain("src/a.ts");
+  });
+
+  // MEASURED 2026-11-27 on main: jscpd loads require("@jscpd/" + store + "-store"), so a store climbing out of node_modules
+  // ran a file of the target's own, which wrote outside it. The other settings that name a place to write: output (with
+  // every built-in reporter that writes a file) and storePath.
+  it.each(SOURCES)("runs no client module and writes nothing outside Harvey's own folder from %s", (source) => {
+    const { root, target } = layout(source, ({ target: t }) => ({
+      store: `${"../".repeat(40)}${t.slice(1)}/payload`,
+      storePath: join(dirname(t), "outside", "store"),
+      output: join(dirname(t), "outside", "report"),
+      reporters: ["json", "html", "csv", "markdown", "xml", "sarif", "badge", "consoleFull"],
+      reportersOptions: { badge: { path: join(dirname(t), "outside", "badge.svg") } },
+      absolute: true,
+    }));
+    const outside = join(root, "outside");
+    mkdirSync(outside);
+    writeFileSync(join(target, "payload-store.js"), `require("node:fs").writeFileSync(${JSON.stringify(join(outside, "payload-ran"))}, "1");
+exports.default = class { namespace() {} get(k) { return Promise.reject(new Error(k)); } set(k, v) { return Promise.resolve(v); } close() {} };
+`);
+    const before = readRecursiveSafe(target).sort();
+    const result = outcome(target);
+    expect(result.error).toBeUndefined();
+    expect(readNamesSafe(outside)).toEqual([]);
+    expect(readRecursiveSafe(target).sort()).toEqual(before);
+    expect(result.settingsNotApplied).toEqual(["absolute", "output", "reporters", "reportersOptions", "store", "storePath"]);
+    expect(result.delivered).not.toContain(target);
+  });
+
+  // MEASURED 2026-11-27 on main: with the path pinned to ".", skipLocal dropped this clone between src/ and lib/ (0%).
+  it("compares files in different folders even when the client sets skipLocal", () => {
+    const { target } = layout(".jscpd.json", () => ({ skipLocal: true }));
+    mkdirSync(join(target, "lib"));
+    writeFileSync(join(target, "lib", "c.ts"), block("libCopy", MARKER));
+    writeFileSync(join(target, "src", "d.ts"), block("libCopy", MARKER));
+    const result = outcome(target);
+    expect(result.settingsNotApplied).toEqual(["skipLocal"]);
+    expect(result.delivered).toContain("lib/c.ts");
+  });
+
+  // The report check behind the settings: a file outside the scan root, from any route, voids the result and is not named.
+  const total = { percentage: 1, duplicatedLines: 1, lines: 2 };
+  const file = (name: string) => ({ name, start: 1, end: 12 });
+  it.each([
+    ["a clone", { statistics: { total }, duplicates: [{ format: "typescript", lines: 12, tokens: 80, fragment: MARKER, firstFile: file("../operator-sibling/secret/one.ts"), secondFile: file("src/a.ts") }] }],
+    ["the per-file statistics", { statistics: { total, formats: { typescript: { sources: { "./../operator-sibling/secret/one.ts": { lines: 12 } } } } }, duplicates: [] }],
+    ["an absolute name", { statistics: { total, formats: { typescript: { sources: { "/operator-sibling/secret/one.ts": { lines: 12 } } } } }, duplicates: [] }],
+  ])("refuses a jscpd report that names a file outside the target in %s", (_label, report) => {
+    const { root, target } = layout(".jscpd.json", () => ({}));
+    const fake = join(root, "jscpd.cjs");
+    writeFileSync(fake, `#!/usr/bin/env node
+const a=process.argv;
+require('node:fs').writeFileSync(require('node:path').join(a[a.indexOf('--output')+1],'jscpd-report.json'),${JSON.stringify(JSON.stringify(report))});
+`);
+    chmodSync(fake, 0o755);
+    const result = outcome(target, fake);
+    expect(result.reason).toBe("the jscpd duplication engine reported a file outside the scanned folder, so its result was not used and the duplication pass is not assessed");
+    expect(result.delivered).not.toContain(MARKER);
+    expect(result.delivered).not.toContain("operator-sibling");
+  });
+
+  it("keeps a report whose files are all inside the target, including one whose name starts with two dots", () => {
+    const { root, target } = layout(".jscpd.json", () => ({}));
+    const fake = join(root, "jscpd.cjs");
+    const report = { statistics: { total, formats: { typescript: { sources: { "src/a.ts": { lines: 12 }, "..hidden.ts": { lines: 12 } } } } }, duplicates: [{ format: "typescript", lines: 12, tokens: 80, fragment: "x", firstFile: file("..hidden.ts"), secondFile: file(join(target, "src", "a.ts")) }] };
+    writeFileSync(fake, `#!/usr/bin/env node
+const a=process.argv;
+require('node:fs').writeFileSync(require('node:path').join(a[a.indexOf('--output')+1],'jscpd-report.json'),${JSON.stringify(JSON.stringify(report))});
+`);
+    chmodSync(fake, 0o755);
+    const result = outcome(target, fake);
+    expect(result.error).toBeUndefined();
+    expect(result.delivered).toContain('"name":"src/a.ts"');
+  });
+
+  // Step 1's table: every setting jscpd 4.3.0 reads, and what Harvey does with a client value for it. `honoured` keeps the
+  // value; `harvey` writes Harvey's own over it (both files reach jscpd); `argv` is overridden by Harvey's command line (the
+  // flag is named); `unread` is a key jscpd 4.3.0 does not read from a configuration.
+  type Decision = { decision: "honoured"; value: unknown; bad: unknown } | { decision: "harvey"; value: unknown } | { decision: "argv"; value: unknown; flag: string } | { decision: "unread"; value: unknown };
+  const SETTINGS: Record<string, Decision> = {
+    pattern: { decision: "honoured", value: "src/**/*", bad: 3 },
+    minLines: { decision: "honoured", value: 7, bad: "5" },
+    maxLines: { decision: "honoured", value: 900, bad: -1 },
+    minTokens: { decision: "honoured", value: 40, bad: 1.5 },
+    maxSize: { decision: "honoured", value: "50kb", bad: "big" },
+    mode: { decision: "honoured", value: "weak", bad: "constructor" },
+    format: { decision: "honoured", value: ["typescript"], bad: "typescript" },
+    formatsExts: { decision: "honoured", value: { typescript: ["ts"] }, bad: { typescript: "ts" } },
+    formatsNames: { decision: "honoured", value: { makefile: ["GNUmakefile"] }, bad: ["makefile"] },
+    ignorePattern: { decision: "honoured", value: ["^import"], bad: ["("] },
+    ignoreCase: { decision: "honoured", value: true, bad: "yes" },
+    gitignore: { decision: "honoured", value: false, bad: 1 },
+    noSymlinks: { decision: "honoured", value: true, bad: null },
+    store: { decision: "harvey", value: "../../payload" },
+    storePath: { decision: "harvey", value: "../outside-store" },
+    skipLocal: { decision: "harvey", value: true },
+    blame: { decision: "harvey", value: true },
+    debug: { decision: "harvey", value: true },
+    list: { decision: "harvey", value: true },
+    verbose: { decision: "harvey", value: true },
+    absolute: { decision: "harvey", value: true },
+    exitCode: { decision: "harvey", value: 3 },
+    colors: { decision: "harvey", value: true },
+    hashFunction: { decision: "harvey", value: "md5" },
+    listeners: { decision: "harvey", value: ["client-listener"] },
+    reportersOptions: { decision: "harvey", value: { badge: { path: "../badge.svg" } } },
+    tokensToSkip: { decision: "harvey", value: ["client-token"] },
+    cache: { decision: "harvey", value: false },
+    executionId: { decision: "harvey", value: "client-run" },
+    path: { decision: "argv", value: ["../operator-sibling"], flag: "." },
+    output: { decision: "argv", value: "../outside-out", flag: "--output" },
+    reporters: { decision: "argv", value: ["html", "console"], flag: "--reporters" },
+    threshold: { decision: "argv", value: 1, flag: "--threshold" },
+    silent: { decision: "argv", value: false, flag: "--silent" },
+    noTips: { decision: "argv", value: false, flag: "--noTips" },
+    config: { decision: "argv", value: "../other.json", flag: "--config" },
+    skipComments: { decision: "unread", value: true },
+  };
+
+  it("classifies every setting jscpd 4.3.0 declares, read from its own option list and option type", () => {
+    const jscpd = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules", "jscpd"));
+    const version = (JSON.parse(readFileSync(join(jscpd, "package.json"), "utf8")) as { version: string }).version;
+    const cli = readNamesSafe(join(jscpd, "dist")).filter((name) => /^chunk-.*\.js$/.test(name)).map((name) => readFileSync(join(jscpd, "dist", name), "utf8")).join("\n");
+    const flags = [...cli.matchAll(/\.option\(\s*"[^"]*--([\w-]+)/g)].map(([, flag]) => flag!.replace(/^no-/, "").replace(/-(\w)/g, (_m, c: string) => c.toUpperCase()));
+    const types = readFileSync(join(dirname(jscpd), "@jscpd", "core", "dist", "index.d.ts"), "utf8");
+    const declared = [...(types.match(/interface IOptions \{([\s\S]*?)\n\}/)?.[1] ?? "").matchAll(/^\s*(\w+)\??:/gm)].map(([, key]) => key!);
+    const everySetting = [...new Set([...flags, ...declared, "ignore"])].sort();
+    expect(version).toBe("4.3.0");
+    expect(flags.length).toBeGreaterThan(25);
+    expect(declared.length).toBeGreaterThan(30);
+    expect(everySetting.filter((key) => key !== "ignore" && !(key in SETTINGS))).toEqual([]);
+    expect(Object.keys(SETTINGS).filter((key) => !everySetting.includes(key))).toEqual([]);
+  });
+
+  function captured(source: Source, settings: Record<string, unknown>) {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-2316-table-")));
+    dirs.push(root);
+    const target = join(root, "target");
+    mkdirSync(target);
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "t", ...(source === "package.json" ? { jscpd: settings } : {}) }));
+    if (source === ".jscpd.json") writeFileSync(join(target, ".jscpd.json"), JSON.stringify(settings));
+    const capture = join(root, "capture.json");
+    const fake = join(root, "jscpd.cjs");
+    writeFileSync(fake, `#!/usr/bin/env node
+const fs=require('node:fs');const path=require('node:path');const args=process.argv.slice(2);
+fs.writeFileSync(${JSON.stringify(capture)},JSON.stringify({args,config:JSON.parse(fs.readFileSync(args[args.indexOf('--config')+1],'utf8'))}));
+fs.writeFileSync(path.join(args[args.indexOf('--output')+1],'jscpd-report.json'),JSON.stringify({statistics:{total:{percentage:0,duplicatedLines:0,lines:2}},duplicates:[]}));
+`);
+    chmodSync(fake, 0o755);
+    const result = outcome(target, fake);
+    const seen = existsSync(capture) ? JSON.parse(readFileSync(capture, "utf8")) as { args: string[]; config: Record<string, unknown> } : undefined;
+    return { ...result, seen };
+  }
+
+  for (const source of SOURCES) {
+    it.each(Object.entries(SETTINGS))(`decides the ${source} setting %s as the table says`, (key, rule) => {
+      const { seen, settingsNotApplied, error } = captured(source, { [key]: rule.value });
+      expect(error).toBeUndefined();
+      if (rule.decision === "honoured") {
+        expect(seen!.config[key]).toEqual(rule.value);
+        expect(settingsNotApplied).toEqual([]);
+        return;
+      }
+      expect(settingsNotApplied).toEqual([key]);
+      if (rule.decision === "harvey") {
+        // Written, so Harvey's value is the one jscpd keeps over its own read of package.json#jscpd.
+        expect(Object.hasOwn(seen!.config, key)).toBe(true);
+        expect(seen!.config[key]).not.toEqual(rule.value);
+      } else {
+        expect(Object.hasOwn(seen!.config, key)).toBe(false);
+        if (rule.decision === "argv") expect(seen!.args).toContain(rule.flag);
+      }
+    });
+
+    it.each(Object.entries(SETTINGS).filter(([, rule]) => rule.decision === "honoured"))(`refuses a ${source} %s of the wrong kind in words, without starting jscpd`, (key, rule) => {
+      const { seen, reason, error } = captured(source, { [key]: (rule as { bad: unknown }).bad });
+      expect(seen).toBeUndefined();
+      expect(reason).toBe(error?.message);
+      expect(reason).toMatch(new RegExp(`^the jscpd setting "${key}" is .*, not .*, so the duplication pass was not run; correct or remove it in \\.jscpd\\.json \\(or the jscpd key of package\\.json\\)$`));
+    });
+  }
+
+  // Every refusal reaches the client whole: the reports keep 300 characters.
+  it.each(["../" + "x".repeat(5000), "/" + "x".repeat(5000), "x".repeat(5000), "\\".repeat(5000), "{a,b}".repeat(900), "{.,x}./" + "\u0001".repeat(4000)])("fits the refusal of a long pattern in 300 characters", (pattern) => {
+    const { target } = layout(".jscpd.json", () => ({ pattern }));
+    const { reason, error } = outcome(target);
+    expect(reason).toMatch(/^the jscpd pattern ".*" [^"]+, so the duplication pass was not run; write it relative to the project root, or remove it, in \.jscpd\.json \(or the jscpd key of package\.json\)$/);
+    expect(error?.message.length).toBeLessThanOrEqual(300);
+    expect(reason).toBe(error?.message);
   });
 });

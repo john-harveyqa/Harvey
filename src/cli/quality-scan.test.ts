@@ -190,6 +190,55 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
   }, 60_000);
 });
 
+// GitLab #2316: a client `pattern` made jscpd read the operator's sibling folder, and its paths and code reached the client's
+// M4 findings (MEASURED on main: M4-01 named ../operator-sibling/secret/one.ts and quoted its code). The marker is made up.
+describe("quality-scan CLI — a client jscpd setting cannot reach outside the target (#2316)", () => {
+  const MARKER = "fake-other-client-value-q7z";
+  function siblingFixture(settings: Record<string, unknown>, where: ".jscpd.json" | "package.json"): { fixture: string; repo: string; outside: string } {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2316-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    const outside = join(fixture, "operator-sibling");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(outside, "secret"), { recursive: true });
+    const marked = CLONED_BLOCK.replace("let subtotal = 0;", `let subtotal = 0; const token = "${MARKER}";`);
+    writeFileSync(join(outside, "secret", "one.ts"), marked);
+    writeFileSync(join(outside, "secret", "two.ts"), marked);
+    writeFileSync(join(repo, "src", "a.ts"), CLONED_BLOCK);
+    writeFileSync(join(repo, "src", "b.ts"), CLONED_BLOCK);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "m4-2316", private: true, ...(where === "package.json" ? { jscpd: settings } : {}) }));
+    if (where === ".jscpd.json") writeFileSync(join(repo, ".jscpd.json"), JSON.stringify(settings));
+    return { fixture, repo, outside };
+  }
+  async function findingsFor(repo: string, fixture: string): Promise<{ findings: Finding[]; text: string }> {
+    const output = join(fixture, "findings.json");
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "60", "--out", output], REPO_ROOT);
+    const text = readFileSync(output, "utf8");
+    return { findings: JSON.parse(text) as Finding[], text };
+  }
+
+  it.each([
+    [".jscpd.json", "../operator-sibling/**/*"],
+    ["package.json", "../**/*.ts"],
+  ] as const)("refuses a %s pattern %s, and the sibling's path and code are in no finding", async (where, pattern) => {
+    const { fixture, repo, outside } = siblingFixture({ pattern }, where);
+    const { findings, text } = await findingsFor(repo, fixture);
+    // The refusal quotes the client's own pattern; the sibling's files, code and absolute path appear nowhere.
+    for (const leaked of ["operator-sibling/secret", "one.ts", MARKER, outside]) expect(text).not.toContain(leaked);
+    expect(findings.find((finding) => finding.id === "M4-99")?.evidence).toContain(`the jscpd pattern ${JSON.stringify(pattern)} steps out of the scanned folder with "..", so the duplication pass was not run`);
+    expect(findings.some((finding) => finding.title.startsWith("Duplicated code"))).toBe(false);
+  }, 120_000);
+
+  it("names the settings it did not apply in M4-CONFIG-00, grades the target, and writes nothing outside it", async () => {
+    const { fixture, repo } = siblingFixture({ output: "../outside-report", reporters: ["html", "json"], threshold: 1, store: "../../payload" }, ".jscpd.json");
+    const { findings } = await findingsFor(repo, fixture);
+    expect(findings.find((finding) => finding.id === "M4-99")).toBeUndefined();
+    expect(findings.some((finding) => finding.location.includes("src/a.ts"))).toBe(true);
+    expect(findings.find((finding) => finding.id === "M4-CONFIG-00")?.evidence).toContain('this scan did not apply: "output", "reporters", "store", "threshold".');
+    expect(existsSync(join(fixture, "outside-report"))).toBe(false);
+  }, 120_000);
+});
+
 describe("quality-scan CLI — jscpd runs whole-repo so cross-workspace clones are detected (#544)", () => {
   // 30s: drives the real CLI end-to-end (jscpd whole-repo + per-workspace knip on the now-enumerated
   // packages/** workspace, #548) as a child process — well over vitest's 5s default under load.

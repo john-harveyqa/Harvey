@@ -860,4 +860,65 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     expect(rows.find((row) => row.module === "M4")).toMatchObject({ status: "not-assessed", reason: expect.stringContaining('the jscpd ignore entry "!src/**" starts with "!"') });
     expect(rows.find((row) => row.module === "M5")?.status).toBe("graded");
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // GitLab #2316: a client `pattern` made jscpd read the operator's sibling folder. MEASURED on main: the scorecard graded M4
+  // F on the sibling's files and named ../operator-sibling/secret/one.ts. The marker is made up.
+  const MARKER = "fake-other-client-value-q7z";
+  function siblingTarget(settings: Record<string, unknown>): { fixture: string; repo: string; outside: string } {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quick-2316-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    const outside = join(fixture, "operator-sibling");
+    // 14 lines, over M4's 10-line floor, so a scan that read the sibling names its files and quotes this code.
+    const marked = `export function siblingSecret(input: string): string {
+  const token = "${MARKER}";
+  const parts = input.split(",").map((part) => part.trim());
+  const joined = parts.filter((part) => part.length > 0).join("|");
+  const prefixed = \`\${token}:\${joined}\`;
+  const reversed = prefixed.split("").reverse().join("");
+  const counted = parts.reduce((total, part) => total + part.length, 0);
+  const padded = reversed.padStart(counted + reversed.length, "*");
+  const trimmed = padded.slice(0, 120);
+  const lowered = trimmed.toLowerCase();
+  const uppered = lowered.toUpperCase();
+  const suffixed = \`\${uppered}#\${counted}\`;
+  return suffixed + String(parts.length);
+}
+`;
+    writeSources(outside, { "secret/one.ts": marked, "secret/two.ts": marked });
+    writeSources(repo, {
+      "package.json": JSON.stringify({ name: "x", version: "1.0.0" }),
+      ".jscpd.json": JSON.stringify(settings),
+      "src/main.ts": distinct("main", 3),
+      "src/copy.ts": distinct("main", 3),
+      "src/other.ts": distinct("other", 5),
+    });
+    return { fixture, repo, outside };
+  }
+
+  it("refuses a .jscpd.json pattern that leaves the target, and the sibling's path and code reach no artifact", async () => {
+    const { fixture, repo, outside } = siblingTarget({ pattern: "../operator-sibling/**/*" });
+    const json = join(fixture, "quick.json");
+    const raw = join(fixture, "raw.json");
+    const text = join(fixture, "quick.txt");
+    await run([CLI, "--dir", repo, "--json", "--out", json, "--findings-out", raw]);
+    await run([CLI, "--dir", repo, "--out", text]);
+    for (const artifact of [json, raw, text]) {
+      // The refusal quotes the client's own pattern; the sibling's files, code and absolute path appear nowhere.
+      for (const leaked of ["operator-sibling/secret", "one.ts", MARKER, outside]) expect(readFileSync(artifact, "utf8"), artifact).not.toContain(leaked);
+    }
+    const sentence = 'the jscpd pattern "../operator-sibling/**/*" steps out of the scanned folder with "..", so the duplication pass was not run; write it relative to the project root, or remove it, in .jscpd.json (or the jscpd key of package.json)';
+    expect(scorecardRows(json).find((row) => row.module === "M4")).toMatchObject({ status: "not-assessed", reason: expect.stringContaining(sentence) });
+    expect(readFileSync(text, "utf8").replace(/\s+/g, " ")).toContain(sentence);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  it("grades M4 over the target and names the jscpd settings it did not apply in the row", async () => {
+    const { fixture, repo } = siblingTarget({ reporters: ["html"], threshold: 1, output: "../outside-report", store: "../../payload" });
+    const json = join(fixture, "quick.json");
+    await run([CLI, "--dir", repo, "--json", "--out", json]);
+    const m4 = scorecardRows(json).find((row) => row.module === "M4")!;
+    expect(m4.status).toBe("graded");
+    expect(m4.scope).toContain('this scan did not apply: "output", "reporters", "store", "threshold".');
+    expect(existsSync(join(fixture, "outside-report"))).toBe(false);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
