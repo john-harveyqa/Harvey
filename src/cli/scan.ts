@@ -35,6 +35,7 @@ import type { Finding } from "../findings.js";
 import { runMechanicalScan } from "../scan/mechanical.js";
 import { LOCAL_REST_URL, runSupabaseScan } from "../scan/supabase.js";
 import { psqlPreflightWarning } from "../scan/supabase-splinter.js";
+import { redactConnectionText } from "../scan/pg-connection-display.js";
 
 const FLAGS = [
   "--auth-guards",
@@ -130,7 +131,8 @@ async function main(): Promise<void> {
 // on import (same pattern as dry-run-scorecard.ts/pentest.ts).
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   main().catch((err: unknown) => {
-    console.error(err instanceof Error ? err.message : String(err));
+    // GitLab #2262: SUPABASE_LOCAL_DB_URL can carry a password; none of its forms is printed with an error.
+    console.error(redactConnectionText(err instanceof Error ? err.message : String(err), process.env.SUPABASE_LOCAL_DB_URL));
     process.exit(1);
   });
 }

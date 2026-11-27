@@ -43,6 +43,7 @@ import {
 } from "../grant-classifier.js";
 import { definerReviewFindings } from "../definer-review.js";
 import { policyReviewFindings, type LivePolicy, type TenancyModel } from "../rls-policy-review.js";
+import { redactConnectionText } from "../scan/pg-connection-display.js";
 
 const DEFINER_FUNCTIONS_QUERY = `
   select
@@ -225,8 +226,12 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+  // GitLab #2262: never Node's rendering of the error object, which carries the whole SUPABASE_DB_URL for an
+  // "Invalid URL" (`input`); its class, SQLSTATE or system code and message, with the connection's password hidden.
   main().catch((err: unknown) => {
-    console.error(err);
+    const code = (err as { code?: unknown } | null)?.code;
+    const text = `${err instanceof Error ? err.name : "Error"}${typeof code === "string" ? ` [${code}]` : ""}: ${err instanceof Error ? err.message : String(err)}`;
+    console.error(`M1 detect-deeper failed — ${redactConnectionText(text, process.env.SUPABASE_DB_URL)}`);
     process.exit(1);
   });
 }
