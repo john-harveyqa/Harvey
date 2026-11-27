@@ -10,8 +10,23 @@
     },
     {
       "issue": 2279,
-      "reason": "ASSUMED 2026-11-27, by construction: GitLab #2279 (Introduced-by: !179, commit dd53217d8 began running comparesSecret on helper bodies with every helper parameter read as request input) was filed by the sweep batch m1-2199 and reproduced on main f1ded8550 with a constructed route only (probe-helperparam.mts: a gated route that calls `isProPlan(\"prod_1\")`, a helper comparing its parameter with process.env.PRO_PRODUCT_ID, is cleared). No corpus route clears through it on the batch's gated census; one did only under an experiment the batch did not ship. A positive case needs !179's head, the helper-judging lines at that head and !179's description as GitLab held it then; the limit is time, the batch spent its budget on GitLab #2199, #2202, #2204 and #2211.",
-      "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 2279 2>/dev/null) || exit 127; printf %s \"$out\" | grep -qiE '^state:[[:space:]]*closed' || exit 1"
+      "reason": "MEASURED 2026-11-27: GitLab #2279 (Introduced-by: !179, commit dd53217d8 began running comparesSecret on helper bodies with every helper parameter read as request input) was reproduced on main f1ded8550 with a constructed route (probe-helperparam.mts: a gated route that calls `isProPlan(\"prod_1\")`, a helper comparing its parameter with process.env.PRO_PRODUCT_ID, is cleared) and fixed in MR !355 round 2 (a helper parameter holds request input only when its call site binds it to request input). It is not yet a replay case: a positive case needs !179's head, the helper-judging lines at that head and !179's description as GitLab held it then. The limit is time.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2279 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
+      "issue": 2283,
+      "reason": "MEASURED 2026-11-27: GitLab #2283 (Introduced-by: !179, commit dd53217d8 made SESSION_READ, which includes getSession, the route-level credit) was reproduced on main f1ded8550 by the MR !355 security review's probe auth.mts (a gated route that checks only Supabase auth.getSession() on a server client: emitted 0, selfAuthenticated 1). Whether such a route should report, clear by name or clear is the decision #2283 asks for, so the finding a positive case would expect is not settled yet; the limit is that decision.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2283 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
+      "issue": 2284,
+      "reason": "MEASURED 2026-11-27: GitLab #2284 (Introduced-by: !179, commit dd53217d8 added comparesSecret as a search of the whole route root) was reproduced on main f1ded8550 by the MR !355 security review's probe sb1.mts (a shared-secret comparison guarded by `req.method === \"POST\"` clears a GET handler's service-role read: selfAuthenticated 1, emitted 0). A positive case needs !179's head and !179's description as GitLab held it then. The limit is time.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2284 && c.kind === \"positive\") ? 0 : 1)'"
+    },
+    {
+      "issue": 2285,
+      "reason": "ASSUMED 2026-11-27, by reading: GitLab #2285 (Introduced-by: !113, NON_PRODUCT_SEGMENT in commit 6694dd318) was filed from reading src/scan/mw-sole-authz.ts and src/scan/shipping-path.ts at the !355 head; a non-test module under pages/**/__tests__/ is read by no M1 pass. It was not probed against a target: the 17-target path census of MR !355 round 2 holds no such module, and whether it should be read is the decision #2285 asks for. The limit is that decision.",
+      "falsifier": "command -v node >/dev/null || exit 127; [ -f src/review-replay-cases.json ] || exit 127; node -e 'process.exit(require(\"./src/review-replay-cases.json\").cases.some((c) => c.issue === 2285 && c.kind === \"positive\") ? 0 : 1)'"
     },
     {
       "issue": 2199,
