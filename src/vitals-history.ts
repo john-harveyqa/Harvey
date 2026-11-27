@@ -13,7 +13,6 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  statSync,
   symlinkSync,
   rmSync,
   unlinkSync,
@@ -22,7 +21,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Finding } from "./findings.js";
-import { isPermissionError } from "./fs-walk.js";
+import { isPermissionError, statSafe } from "./fs-walk.js";
 import type { UnassessedAlias } from "./scan/scan-scope.js";
 import { vitalsScope, type VitalsReport } from "./hotspot-scan.js";
 
@@ -305,7 +304,8 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string, boundary: 
           return false;
         }
         const path = rel.split(sep).join("/");
-        const isDirectory = statSync(real).isDirectory();
+        const linked = statSafe(real);
+        const isDirectory = linked?.isDirectory() ?? false;
         if (isOutside(boundary, real)) {
           declinedLinks.push({ path, reason: OUTSIDE_REASON, ...(isDirectory ? { directory: true as const } : {}) });
           return false;
@@ -314,7 +314,7 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string, boundary: 
         if (LEFT_OUT_FOLDERS.has(inside.split(sep)[0] ?? "")) {
           // Its real path is inside the target, so a regular file is copied to the link's path (a link to it would dangle: that
           // folder is never filled in the scratch); anything else is named, never dropped silently (GitLab #2259, 362-R2-2).
-          if (isDirectory || !statSync(real).isFile()) {
+          if (isDirectory || !linked?.isFile()) {
             declinedLinks.push({ path, reason: EXCLUDED_REASON, ...(isDirectory ? { directory: true as const } : {}) });
             return false;
           }
@@ -364,7 +364,7 @@ function sealScratchTree(scratchRepo: string, tracked: readonly string[]): Unass
   // A component that is absent, or a file where a directory is expected (ENOTDIR), reads nothing.
   const lstatAt = (path: string, follow = false) => {
     try {
-      return follow ? statSync(path) : lstatSync(path);
+      return follow ? statSafe(path) : lstatSync(path);
     } catch (error) {
       if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
       throw error;
