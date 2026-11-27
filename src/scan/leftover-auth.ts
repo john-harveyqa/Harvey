@@ -419,6 +419,8 @@ interface GuardFile {
   primitive: (value: ts.Expression) => boolean;
   /** A typed array or Buffer this file builds and never rebinds (MR !354 round 2): writing an element converts the value. */
   typedArray: (value: ts.Expression) => boolean;
+  /** A name this file binds only to an object literal and never rebinds (MR !354 round 3). */
+  objectLiteral: (value: ts.Expression) => boolean;
   /** Every name the module declares at top level. */
   topNames: Set<string>;
   /** Top-level `const`s bound to a literal, or to an array or object built only from literals. */
@@ -891,8 +893,8 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   // with the handler's own request or response (GitLab #2235).
   type Fills = (p: ts.ParameterDeclaration, i: number) => boolean;
   type Lives = (p: ts.ParameterDeclaration, i: number) => LiveRole | undefined;
-  const calleeScope = (fn: ts.FunctionLikeDeclaration, pure: Fills, live?: Lives): Scope => {
-    const inner: Scope = [...file.functions.values()].includes(fn) ? emptyScope() : childScope(file.declaredIn.get(fn) ?? scope);
+  const calleeScope = (fn: ts.FunctionLikeDeclaration, pure: Fills, live?: Lives, base: Scope = scope): Scope => {
+    const inner: Scope = [...file.functions.values()].includes(fn) ? emptyScope() : childScope(file.declaredIn.get(fn) ?? base);
     fn.parameters.forEach((p, i) => {
       const names = new Set<string>();
       bindingNames(p.name, names);
@@ -909,9 +911,10 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   // How a call fills a function's parameters: a pure argument makes a pure parameter, the request or
   // response a live one. A missing argument leaves it unknown, as on main (MR !337 fix round 3, 337-R3-1):
   // a default can reach a module-level value the scan does not follow.
-  const fills = (args: readonly ts.Expression[]): [Fills, Lives] => {
+  const fills = (args: readonly ts.Expression[], sc: Scope = scope): [Fills, Lives] => {
     const given = (p: ts.ParameterDeclaration, i: number): ts.Expression | undefined => (ts.isIdentifier(p.name) ? args[i] : undefined);
-    return [(p, i) => given(p, i) !== undefined && isPureBase(given(p, i)!), (p, i) => (given(p, i) === undefined ? undefined : liveRole(file, given(p, i)!, scope))];
+    const pureIn = (x: ts.Expression): boolean => pureBase(file, dataBase(file, x, sc, depth), sc, depth);
+    return [(p, i) => given(p, i) !== undefined && pureIn(given(p, i)!), (p, i) => (given(p, i) === undefined ? undefined : liveRole(file, given(p, i)!, sc))];
   };
   const body = (fn: ts.FunctionLikeDeclaration, pure: Fills, live?: Lives): string | undefined => {
     if (fn.body === undefined || depth >= MAX_HELPER_DEPTH || seen.has(fn)) return "unread";
@@ -919,8 +922,9 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     seen.add(fn);
     const why = unprovenStatements(file, ts.isBlock(fn.body) ? fn.body.statements : [fn.body], inner, depth + 1, seen);
     seen.delete(fn);
-    // GitLab #2255: an async arrow's expression body is its return, adopted like an await.
-    if (why === undefined && !ts.isBlock(fn.body) && isAsync(fn) && !adoptable(file, fn.body, inner, depth + 1)) return `the return of ${valueLabel(fn.body)}, which the caller awaits,`;
+    // GitLab #2255: an async arrow's expression body is its return, adopted like an await (MR !354 round 3,
+    // 354-R2-2: judged as any return is, so `async () => helper(res)` adopts what the helper answers).
+    if (why === undefined && !ts.isBlock(fn.body) && isAsync(fn) && !adopts(fn.body, inner, depth + 1)) return `the return of ${valueLabel(fn.body)}, which the caller awaits,`;
     return why;
   };
   // MR !316, 316-R1-1 and 316-S1-2: a value handed to a call may be a function the call runs, so it is
@@ -1058,18 +1062,34 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   // own when the function is async (its returns are read where its body is), and otherwise what its
   // returns hand back, each judged in the function's scope as this call fills its parameters
   // (`return methodNotAllowed(res)`, `return jsonError("missing id", 400)`).
+  // MR !354 round 3 (354-R2-2): a helper's return that calls another helper of this file is followed the
+  // same way, in the first helper's scope, up to MAX_HELPER_DEPTH (`methodNotAllowed(r)` returning
+  // `sendError(r, 405, "…")`). The response itself, handed back, is adopted as an answering call's is.
   const adopts = (v: ts.Expression, sc: Scope = scope, level = depth): boolean => {
     const u = unwrap(v);
-    if (adoptable(file, v, sc, level)) return true;
+    if (adoptable(file, v, sc, level) || liveRole(file, v, sc) === "response") return true;
     if (!ts.isCallExpression(u) && !ts.isNewExpression(u)) return false;
     if (answering(u.expression, sc)) return true;
     const callee = unwrap(u.expression);
-    if (sc !== scope || !ts.isCallExpression(u) || !ts.isIdentifier(callee)) return false;
-    const fn = resolve(callee);
-    if (fn === undefined || fn.asteriskToken !== undefined || fn.body === undefined || depth >= MAX_HELPER_DEPTH) return false;
+    if (!ts.isCallExpression(u) || !ts.isIdentifier(callee) || file.unstable(callee) || level >= MAX_HELPER_DEPTH) return false;
+    const fn = sc.locals.has(callee.text) ? sc.locals.get(callee.text) : file.functions.get(callee.text);
+    if (fn === undefined || fn.asteriskToken !== undefined || fn.body === undefined) return false;
     if (isAsync(fn)) return true;
-    const inner = calleeScope(fn, ...fills(u.arguments));
-    return returnedValues(fn).every((r) => adopts(r, inner, depth + 1));
+    const inner = calleeScope(fn, ...fills(u.arguments, sc), sc);
+    // Names the helper's body binds shadow the file's: its own functions are read as its own, and any other
+    // name it declares is unknown (`function h(r) { const g = SERVICES.fn; return g(r); }`).
+    if (fn.body !== undefined && ts.isBlock(fn.body)) {
+      const names = new Set<string>();
+      const collect = (x: ts.Node): void => {
+        if (ts.isVariableDeclaration(x)) bindingNames(x.name, names);
+        if ((ts.isClassDeclaration(x) || ts.isFunctionDeclaration(x)) && x.name) names.add(x.name.text);
+        if (!ts.isFunctionLike(x) || x === fn) ts.forEachChild(x, collect);
+      };
+      ts.forEachChild(fn.body, collect);
+      for (const name of names) bindUnknown(inner, name);
+      hoist(file, fn.body.statements, inner);
+    }
+    return returnedValues(fn).every((r) => adopts(r, inner, level + 1));
   };
   const implicit = (n: ts.Node): string | undefined => {
     if (ts.isAwaitExpression(n)) return adopts(n.expression) ? undefined : `the await of ${valueLabel(n.expression)}`;
@@ -1105,9 +1125,15 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
       if (op === ts.SyntaxKind.EqualsToken) {
         if (holdsArrayPattern(n.left)) return iterates(n.right);
         // MR !354 round 2 (354-S1-2): a built-in setter that converts what it is handed (`arr.length = v`,
-        // `url.href = v`), or an element of a typed array or Buffer this file built.
+        // `url.href = v`), or an element of a typed array or Buffer this file built. MR !354 round 3
+        // (354-R2-4): not where the receiver cannot be an array or a URL, a name this file binds only to an
+        // object literal that keeps no setter (objectLiteral).
         const target = unwrap(n.left);
-        if ((ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target)) && (CONVERTING_SETTER.has(memberName(target) ?? "") || (ts.isElementAccessExpression(target) && file.typedArray(target.expression)))) return converts(n.right);
+        if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return undefined;
+        const name = memberName(target) ?? "";
+        const receiver = unwrap(target.expression);
+        const setter = CONVERTING_SETTER.has(name) && !file.objectLiteral(receiver);
+        if (setter || (ts.isElementAccessExpression(target) && file.typedArray(receiver))) return converts(n.right);
         return undefined;
       }
       if (op === ts.SyntaxKind.InstanceOfKeyword) return plain(n.right) || globalConstructor(n.right) ? undefined : `the instanceof check against ${valueLabel(n.right)}`;
@@ -1578,7 +1604,7 @@ const isAssignment = (kind: ts.SyntaxKind): boolean => kind >= ts.SyntaxKind.Fir
 // MR !337 fix round 2, 337-R2-3: `patched` says the file writes a value that may be a function onto a
 // prototype or a global built-in (`RegExp.prototype.test = f`, `Object.defineProperty(String.prototype,
 // …)`); every value of that type, literals included, then runs code of the file's choosing.
-function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier) => boolean; patched: boolean; primitive: (value: ts.Expression) => boolean; typedArray: (value: ts.Expression) => boolean } {
+function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier) => boolean; patched: boolean } & PrimitiveFacts {
   const bindings = new SourceBindings(sf);
   const global = (id: ts.Identifier): boolean => bindings.symbol(id) === undefined;
   const key = (id: ts.Identifier): ts.Symbol | string => bindings.symbol(id) ?? id.text;
@@ -2100,16 +2126,20 @@ function writtenAt(r: ts.Identifier): boolean {
 // It assumes no other module replaces `process.env` or gives it a prototype (MR !354 round 3): an import
 // that does is the cross-file write GitLab #2258 is about, accepted here as it is for String.prototype.
 // What the value's own syntax converts on the way (`a + b`) is read where it stands, as every such step is.
-function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: boolean): { primitive: (value: ts.Expression) => boolean; typedArray: (value: ts.Expression) => boolean } {
+function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: boolean): PrimitiveFacts {
   const global = (id: ts.Identifier): boolean => bindings.symbol(id) === undefined;
   const refs = new Map<ts.Symbol, ts.Identifier[]>();
   let opaque = false;
   let envTrusted = !patched;
+  // MR !354 round 3 (354-R2-4): the file defines code a plain write may run: an accessor, or a name that
+  // installs one or a trap (objectLiteral).
+  let accessors = false;
   const memberNamed = (n: ts.Node, name: string): boolean => (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && memberName(n) === name;
   const readOff = (n: ts.Node): boolean => (ts.isPropertyAccessExpression(n.parent) || ts.isElementAccessExpression(n.parent)) && n.parent.expression === n;
   const processRoot = (n: ts.Node): boolean => ts.isIdentifier(n) && n.text === "process" && global(n);
   const collect = (n: ts.Node): void => {
     if (ts.isWithStatement(n)) opaque = true;
+    if (ts.isAccessor(n) || ((ts.isIdentifier(n) || ts.isStringLiteralLike(n)) && ACCESSOR_MAKER.has(n.text))) accessors = true;
     if (ts.isIdentifier(n)) {
       if (n.text === "eval" && global(n)) opaque = true;
       const sym = bindings.symbol(n);
@@ -2186,6 +2216,10 @@ function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: b
       const callee = unwrap(e.expression);
       return ts.isIdentifier(callee) && global(callee) && DATA_FUNCTION.has(callee.text) && !patched;
     }
+    // MR !354 round 3 (354-R2-3): a primitive's `length` (a string's, or nothing), in an unpatched file; and
+    // a member of an enum of this file whose members are all literals and whose name is only ever read off.
+    if (ts.isPropertyAccessExpression(e) && e.name.text === "length" && !patched && value(e.expression)) return true;
+    if ((ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && literalEnum(e.expression) && !writtenAtExpr(e)) return true;
     if ((ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && envTrusted && !writtenAtExpr(e)) {
       const base = unwrap(e.expression);
       if (!memberNamed(base, "env")) return false;
@@ -2219,8 +2253,59 @@ function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: b
     typedMemo.set(sym, answer);
     return answer;
   };
-  return { primitive: value, typedArray };
+  const literalEnum = (expr: ts.Expression): boolean => {
+    const e = unwrap(expr);
+    const sym = ts.isIdentifier(e) ? bindings.symbol(e) : undefined;
+    const decls = sym?.declarations ?? [];
+    const literal = (m: ts.EnumMember): boolean => {
+      const i = m.initializer === undefined ? undefined : unwrap(m.initializer);
+      return i === undefined || ts.isStringLiteralLike(i) || ts.isNumericLiteral(i) || (ts.isPrefixUnaryExpression(i) && ts.isNumericLiteral(i.operand));
+    };
+    const typeOnly = (r: ts.Node): boolean => {
+      for (let n: ts.Node | undefined = r.parent; n !== undefined && !ts.isStatement(n); n = n.parent) if (ts.isTypeNode(n)) return true;
+      return false;
+    };
+    const literalKey = (r: ts.Identifier): boolean => ts.isPropertyAccessExpression(r.parent) || (ts.isElementAccessExpression(r.parent) && (ts.isStringLiteralLike(r.parent.argumentExpression) || ts.isNumericLiteral(r.parent.argumentExpression)));
+    return sym !== undefined && decls.length > 0 && decls.every((d) => ts.isEnumDeclaration(d) && d.getSourceFile() === sf && !ambient(d) && d.members.every(literal)) &&
+      (refs.get(sym) ?? []).every((r) => (ts.isEnumDeclaration(r.parent) && r.parent.name === r) || typeOnly(r) || (readOff(r) && literalKey(r) && !writtenAtExpr(r.parent)));
+  };
+  // MR !354 round 3 (354-R2-4): a name bound only to object literals with no accessor and no `__proto__`,
+  // never rebound, never given a prototype, in a file that installs no accessor, holds no setter a plain
+  // write could run, so a member named like a converting setter (`opts.port`) is an ordinary property.
+  const objectLiteral = (expr: ts.Expression): boolean => {
+    const e = unwrap(expr);
+    const sym = ts.isIdentifier(e) ? bindings.symbol(e) : undefined;
+    const decls = sym?.declarations ?? [];
+    const literal = (d: ts.Declaration): boolean => {
+      if (!ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || d.initializer === undefined) return false;
+      const init = unwrap(d.initializer);
+      // `__proto__: p` gives the object p's setters (an accessor in the literal is `accessors`).
+      return ts.isObjectLiteralExpression(init) && !init.properties.some((q) => q.name !== undefined && !ts.isComputedPropertyName(q.name) && q.name.getText(sf).replace(/["']/g, "") === "__proto__");
+    };
+    const settles = (r: ts.Identifier): boolean => {
+      if (ts.isVariableDeclaration(r.parent) && r.parent.name === r) return true;
+      if (writtenAt(r)) return false;
+      // `Object.setPrototypeOf(o, p)` gives it p's setters, and so does `o.__proto__ = p`.
+      const call = r.parent;
+      if ((ts.isCallExpression(call) || ts.isNewExpression(call)) && call.expression !== r) {
+        const callee = unwrap(call.expression);
+        if (ts.isPropertyAccessExpression(callee) && callee.name.text === "setPrototypeOf") return false;
+      }
+      return !(readOff(r) && memberName(r.parent as ts.PropertyAccessExpression) === "__proto__" && writtenAtExpr(r.parent));
+    };
+    return !accessors && sym !== undefined && decls.length > 0 && decls.every(literal) && (refs.get(sym) ?? []).every(settles);
+  };
+  return { primitive: value, typedArray, objectLiteral };
 }
+
+interface PrimitiveFacts {
+  primitive: (value: ts.Expression) => boolean;
+  typedArray: (value: ts.Expression) => boolean;
+  objectLiteral: (value: ts.Expression) => boolean;
+}
+
+// The names that install an accessor or a trap (MR !354 round 3).
+const ACCESSOR_MAKER = new Set(["__defineGetter__", "__defineSetter__", "defineProperty", "defineProperties", "Proxy"]);
 
 // The typed array constructors and the Buffer makers, whose element writes convert to a number.
 const TYPED_ARRAY = new Set(["Uint8Array", "Uint8ClampedArray", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "Buffer"]);
