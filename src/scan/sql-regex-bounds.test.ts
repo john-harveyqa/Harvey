@@ -97,7 +97,7 @@ describe("the revoke and grant patterns read a function's statement linearly (Gi
       ["revoke execute on function public.f(uuid) from anon", "f", false, false],
       ["revoke execute on function public.f(uuid) from;", "f", false, false],
       ["revoke execute on function public.f(uuid) from ;", "f", false, false],
-      ["revoke execute on function public.f(uuid) from  ;", "f", true === false, false],
+      ["revoke execute on function public.f(uuid) from  ;", "f", false, false],
       ["REVOKE EXECUTE ON FUNCTION PUBLIC.F(uuid) FROM PUBLIC;", "f", true, false],
       ["revoke execute on function public.other_f(uuid) from public;", "f", false, false],
       ["revoke execute on function public.other(uuid) from public;", "f", false, false],
