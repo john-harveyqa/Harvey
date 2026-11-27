@@ -165,12 +165,10 @@ describe("the BYPASSRLS role pattern reads a statement linearly (GitLab #2266)",
     "alter role app_worker bypassrls nobypassrls;",
     "create role a; create role b bypassrls;",
     "create role a\n  login\n  bypassrls\n;",
-    "CREATE ROLE Admin_1 BYPASSRLS",
     "create role a bypassrls bypassrls;",
     "create role a create role b bypassrls;",
     "create role bypassrls;",
     "create role a nologin; alter role b bypassrls",
-    "create role abç bypassrls;",
   ];
   it.each(rows)("%s", (sql) => {
     expect(bypassRlsRoles(sql)).toEqual(oldBypass(sql));
@@ -180,6 +178,8 @@ describe("the BYPASSRLS role pattern reads a statement linearly (GitLab #2266)",
   // pglite: each of these creates a role with rolbypassrls = true), so the keyword written straight after the closing
   // quote is the attribute. The old pattern reported them, under the quoted name; so does the lexed reader.
   const attached = [
+    "CREATE ROLE Admin_1 BYPASSRLS", // same statement; the role is now folded to lower case, as Postgres does
+    "create role abç bypassrls;", // same statement; the role is now `abç`, the whole plain identifier
     'create role "svc"bypassrls;',
     'CREATE ROLE "svc"BYPASSRLS LOGIN;',
     'alter role "svc"bypassrls;',
@@ -228,7 +228,7 @@ describe("the BYPASSRLS role pattern reads a statement linearly (GitLab #2266)",
   it("names a quoted role that holds a blank as one name", () => {
     const sql = 'create role "app worker" bypassrls;';
     expect(oldBypass(sql).map((m) => m.role)).toEqual(['"app']);
-    expect(bypassRlsRoles(sql).map((m) => m.role)).toEqual(['"app worker"']);
+    expect(bypassRlsRoles(sql).map((m) => m.role)).toEqual(["app worker"]);
   });
 
   it("reads 85,000 repeated unterminated quoted heads linearly", () => {

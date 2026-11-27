@@ -2,9 +2,11 @@
 // `[^;]`, `[^)]` or lazy tail retried from every start, so a run of repeated heads, or a long blank run, cost O(n^2).
 import { forwardIndex, forwardMatch } from "./sql-linear.js";
 
-const ROLE_HEAD = /(?:create|alter)\s+(?:role|user)\s+/gi;
-const PLAIN_NAME = /[a-z0-9_]+/iy;
-const BYPASSRLS_WORD = /\bbypassrls\b/gi;
+const ROLE_HEAD = /(?:create|alter)\s+(role|user)\s+/gi;
+// A plain Postgres identifier: a letter, an underscore or any non-ASCII character, then those, digits and `$`.
+const PLAIN_NAME = /[a-z_\u{80}-\u{10ffff}][a-z0-9_$\u{80}-\u{10ffff}]*/iuy;
+// The attribute starts a token: `svc$bypassrls` and `abçbypassrls` are one identifier each.
+const BYPASSRLS_WORD = /(?<![a-z0-9_$\u{80}-\u{10ffff}])bypassrls(?![a-z0-9_$\u{80}-\u{10ffff}])/giu;
 
 // `(?:create|alter)\s+role\s+(name)([^;]*?)\bbypassrls\b` read in one pass (GitLab #2266): a head with no
 // `bypassrls` before its `;` made that pattern scan to the `;` from every `create role` in a run of them, and
@@ -12,26 +14,39 @@ const BYPASSRLS_WORD = /\bbypassrls\b/gi;
 // escaped quote) or a plain word, and the keyword is looked for after it, so `"svc"bypassrls`, which Postgres
 // accepts with no blank, is found, and a role named "bypassrls" is not read as holding the attribute (the old
 // pattern gave that name back to its lazy part and reported the role under the name `"`). `create user` and
-// `alter user` are the same statement under another keyword and are read too.
+// `alter user` are the same statement under another keyword and are read too; `user mapping` is a different
+// statement and is not. `role` is the name Postgres resolves: a quoted name unescaped with its case kept, a plain
+// name folded to lower case.
 export function bypassRlsRoles(sql: string): { role: string; text: string; index: number }[] {
   const out: { role: string; text: string; index: number }[] = [];
   const head = new RegExp(ROLE_HEAD.source, "gi");
-  const plain = new RegExp(PLAIN_NAME.source, "iy");
+  const plain = new RegExp(PLAIN_NAME.source, "iuy");
   const semicolon = forwardIndex(sql, ";");
   const quote = forwardIndex(sql, '"');
-  const bypass = forwardMatch(sql, new RegExp(BYPASSRLS_WORD.source, "gi"));
+  const bypass = forwardMatch(sql, new RegExp(BYPASSRLS_WORD.source, "giu"));
   for (let m = head.exec(sql); m; m = head.exec(sql)) {
     const nameStart = m.index + m[0].length;
     let nameEnd = -1;
-    if (sql[nameStart] === '"') {
-      let close = quote(nameStart + 1);
+    let role = "";
+    const unicode = /^u&"/i.test(sql.slice(nameStart, nameStart + 3));
+    if (sql[nameStart] === '"' || unicode) {
+      const open = nameStart + (unicode ? 2 : 0);
+      let close = quote(open + 1);
       while (close !== -1 && sql[close + 1] === '"') close = quote(close + 2);
-      if (close !== -1) nameEnd = close + 1;
+      if (close !== -1) {
+        nameEnd = close + 1;
+        const inner = sql.slice(open + 1, close).replace(/""/g, '"');
+        role = unicode ? inner.replace(/\\(?:\\|([0-9a-f]{4})|\+([0-9a-f]{6}))/gi, (_, four?: string, six?: string) => (four ?? six ? String.fromCodePoint(parseInt((four ?? six)!, 16)) : "\\")) : inner;
+      }
     } else {
       plain.lastIndex = nameStart;
       const word = plain.exec(sql);
-      if (word) nameEnd = nameStart + word[0].length;
+      if (word) {
+        nameEnd = nameStart + word[0].length;
+        role = word[0].toLowerCase();
+      }
     }
+    if (m[1]!.toLowerCase() === "user" && role === "mapping" && sql[nameStart] !== '"') nameEnd = -1;
     if (nameEnd === -1) {
       head.lastIndex = m.index + 1;
       continue;
@@ -44,7 +59,7 @@ export function bypassRlsRoles(sql: string): { role: string; text: string; index
       continue;
     }
     const end = word.index + word[0].length;
-    out.push({ role: sql.slice(nameStart, nameEnd), text: sql.slice(m.index, end), index: m.index });
+    out.push({ role, text: sql.slice(m.index, end), index: m.index });
     head.lastIndex = end;
   }
   return out;
@@ -116,4 +131,23 @@ export function executeGrantLookup(sql: string, verb: "grant" | "revoke", prepos
     if (!statements.has(named)) statements.set(named, { client: inList(clientRole(listStart)), anon: inList(anonRole(listStart)) });
   }
   return (name) => statements.get(name.toLowerCase());
+}
+
+// Postgres truncates an identifier to its first 63 bytes; a longer name is cut here so a hostile one cannot fill a report.
+const IDENTIFIER_MAX = 63;
+
+/**
+ * `name` as a Postgres identifier that names that role and nothing else: bare when it is a plain lower-case word,
+ * else double-quoted with embedded quotes doubled. A character a report cannot carry safely (a control character, a
+ * backtick) is written as a Unicode escape (`U&"..."`, `\\` doubled), so the text holds none of them raw and a name
+ * holding `;` or a newline stays one identifier in one statement.
+ */
+export function quoteIdentifier(name: string): string {
+  const bounded = [...name].slice(0, IDENTIFIER_MAX).join("");
+  if (/^[a-z_][a-z0-9_$]*$/.test(bounded)) return bounded;
+  if (!/[\u0000-\u001f\u007f-\u009f\u2028\u2029`]/.test(bounded)) return `"${bounded.replace(/"/g, '""')}"`;
+  const escaped = [...bounded]
+    .map((ch) => (ch === '"' ? '""' : ch === "\\" ? "\\\\" : /[\u0000-\u001f\u007f-\u009f\u2028\u2029`]/.test(ch) ? `\\${ch.codePointAt(0)!.toString(16).padStart(4, "0")}` : ch))
+    .join("");
+  return `U&"${escaped}"`;
 }

@@ -33,7 +33,7 @@ import { mechanicalFinding } from "./common.js";
 import { gateOnAuthMethod, type AuthMethods } from "./supabase-config.js";
 import type { AdmittedFiles } from "./mechanical-context.js";
 import { blankBlockComments, squeezeBlanks } from "./sql-linear.js";
-import { bypassRlsRoles, executeGrantLookup, storageBucketInserts } from "./supabase-sql-statements.js";
+import { bypassRlsRoles, executeGrantLookup, quoteIdentifier, storageBucketInserts } from "./supabase-sql-statements.js";
 
 // What the SQL checks read: a directory they list themselves (a direct caller with no scan context),
 // or a mechanical scan context's admitted files (GitLab #2116).
@@ -224,6 +224,12 @@ export function checkMigrationRlsStatic(target: SqlTarget): Finding[] {
 const FORCE_RLS = /alter\s+table\s+(?:only\s+)?(?:([a-z0-9_]+)\.)?([a-z0-9_]+)\s+force\s+row\s+level\s+security/gi;
 const CREATE_POLICY_ON = /create\s+policy\s+[a-z0-9_"]+\s+on\s+(?:([a-z0-9_]+)\.)?([a-z0-9_]+)/gi;
 
+// The statement as written, for the report: no control character or backtick (a code span's delimiter), and no more than a screenful of a statement that runs on.
+function clipEvidence(text: string): string {
+  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/`/g, "'");
+  return clean.length > 400 ? `${clean.slice(0, 400)}…` : clean;
+}
+
 export function checkMigrationRlsBypass(target: SqlTarget): Finding[] {
   const sources = readRlsSqlSources(target);
   if (sources.length === 0) return [];
@@ -258,7 +264,9 @@ export function checkMigrationRlsBypass(target: SqlTarget): Finding[] {
       policied.add(m[2]!.toLowerCase());
     }
     for (const m of bypassRlsRoles(sql)) {
-      const role = m.role.replace(/"/g, "").toLowerCase();
+      // GitLab #2266: the name is written as a Postgres identifier (case kept, quoted when it is not a plain lower-case
+      // word), so the fix command below names this role and nothing else, whatever the migration called it.
+      const role = quoteIdentifier(m.role);
       // `nobypassrls` contains "bypassrls"; the \b in the pattern does not exclude it because the
       // preceding "no" is a word character run, so reject it explicitly.
       if (/\bnobypassrls\b/i.test(m.text)) continue;
@@ -271,7 +279,7 @@ export function checkMigrationRlsBypass(target: SqlTarget): Finding[] {
           category: "Supabase config",
           taxonomy: "Role with BYPASSRLS defeats row-level security (static)",
           location: `${rel}:${line}`,
-          evidence: `${m.text.trim().replace(/\s+/g, " ")} — in ${rel}.`,
+          evidence: `${clipEvidence(m.text.trim().replace(/\s+/g, " "))} — in ${rel}.`,
           impact:
             "PostgreSQL documents that roles with BYPASSRLS always bypass row security; FORCE ROW LEVEL SECURITY does not constrain them, because FORCE governs the table owner. Any request served over a connection using this role reads and writes every tenant's rows regardless of the policies defined on the table.",
           fix: `Remove BYPASSRLS from ${role} (\`alter role ${role} nobypassrls;\`) and reserve privileged connections for migrations and administrative jobs. If a code path must use one to serve user requests, it has to re-implement tenant scoping itself, because the database will no longer do it.`,
