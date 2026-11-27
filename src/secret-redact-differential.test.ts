@@ -475,8 +475,10 @@ describe("the bounded line redactor shows nothing main's whole-text scrub hid (G
 
   // Review 353-R1-2: the line redactor withholds where the whole-text scrub hides everything (past COVER_BUDGET of its
   // distinct after-pass values), and not before: distinct key blocks and distinct scheme credential values, each a
-  // stream of n units and then a canary line, at the smallest n where the canary is hidden. Each distinct value is counted
-  // once, as the scrub counts it, so a block printed again and again is never withheld.
+  // stream of n units and then a canary line. MEASURED 2026-11-27 by binary search over n from 1 to 1,500: main's scrub
+  // first hides the canary at 573 blocks and 1,155 scheme values, and so does the line redactor (99e34adc7: 651 blocks).
+  // The pinned redactor makes those points fixed, so each side of each is checked here (a search ran past 30 s under
+  // load). Each distinct value is counted once, as the scrub counts it, so a block printed again and again never withholds.
   it("withholds where main's whole-text scrub hides everything, and not before", () => {
     const linesOf = (text: string): string => {
       let out = "";
@@ -485,27 +487,16 @@ describe("the bounded line redactor shows nothing main's whole-text scrub hid (G
       redactor.end();
       return out;
     };
-    const firstHiding = (shows: (n: number) => boolean): number => {
-      let low = 1, high = 1_500;
-      while (low < high) {
-        const middle = (low + high) >> 1;
-        if (shows(middle)) low = middle + 1;
-        else high = middle;
-      }
-      return low;
-    };
-    const streams: [string, (n: number) => string][] = [
-      ["distinct key blocks", (n) => Array.from({ length: n }, (_, i) => ["-----BEGIN EC PRIVATE KEY-----", ...[0, 1, 2].map((k) => `MHc${i.toString(36).padStart(5, "0")}k${k}${"B".repeat(56)}`), "-----END EC PRIVATE KEY-----"].join("\n")).join("\nok\n")],
-      ["distinct scheme values", (n) => Array.from({ length: n }, (_, i) => `Authorization: Bearer = Zq9${i.toString(36).padStart(5, "0")}DistinctBearerValue${"C".repeat(200)}`).join("\n")],
+    const streams: [string, number, (n: number) => string][] = [
+      ["distinct key blocks", 573, (n) => Array.from({ length: n }, (_, i) => ["-----BEGIN EC PRIVATE KEY-----", ...[0, 1, 2].map((k) => `MHc${i.toString(36).padStart(5, "0")}k${k}${"B".repeat(56)}`), "-----END EC PRIVATE KEY-----"].join("\n")).join("\nok\n")],
+      ["distinct scheme values", 1_155, (n) => Array.from({ length: n }, (_, i) => `Authorization: Bearer = Zq9${i.toString(36).padStart(5, "0")}DistinctBearerValue${"C".repeat(200)}`).join("\n")],
     ];
-    const thresholds: Record<string, { whole: number; lines: number }> = {};
-    for (const [name, stream] of streams) {
+    for (const [name, threshold, stream] of streams) {
       const text = (n: number): string => `${stream(n)}\nCANARY after the units\n`;
-      thresholds[name] = { whole: firstHiding((n) => wholeMain(text(n)).includes("CANARY")), lines: firstHiding((n) => linesOf(text(n)).includes("CANARY")) };
-    }
-    for (const { whole, lines } of Object.values(thresholds)) {
-      expect(whole, JSON.stringify(thresholds)).toBeLessThan(1_500);
-      expect(lines, JSON.stringify(thresholds)).toBe(whole);
+      for (const [n, shown] of [[threshold - 1, true], [threshold, false]] as const) {
+        expect(wholeMain(text(n)).includes("CANARY"), `${name}: main's scrub at ${n}`).toBe(shown);
+        expect(linesOf(text(n)).includes("CANARY"), `${name}: the line redactor at ${n}`).toBe(shown);
+      }
     }
     const key = ["-----BEGIN RSA PRIVATE KEY-----", ...Array.from({ length: 25 }, (_, i) => `MIIEfixture${i.toString().padStart(2, "0")}${"A".repeat(53)}`), "-----END RSA PRIVATE KEY-----"].join("\n");
     const repeated = `${Array.from({ length: 400 }, () => key).join("\n")}\nCANARY after the units\n`;
