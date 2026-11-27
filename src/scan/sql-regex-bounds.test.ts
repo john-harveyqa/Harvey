@@ -44,10 +44,13 @@ function timed<T>(run: () => T): { value: T; ms: number } {
   return { value, ms: performance.now() - started };
 }
 
-let root: string;
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+const cleanups: string[] = [];
+afterEach(() => {
+  while (cleanups.length) rmSync(cleanups.pop()!, { recursive: true, force: true });
+});
 function migrations(sql: string): string {
-  root = mkdtempSync(join(tmpdir(), "harvey-sql-bounds-"));
+  const root = mkdtempSync(join(tmpdir(), "harvey-sql-bounds-"));
+  cleanups.push(root);
   const dir = join(root, "supabase", "migrations");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "0001.sql"), sql);
@@ -162,7 +165,6 @@ describe("the BYPASSRLS role pattern reads a statement linearly (GitLab #2266)",
     "alter role app_worker bypassrls nobypassrls;",
     "create role a; create role b bypassrls;",
     "create role a\n  login\n  bypassrls\n;",
-    'create role "app worker" bypassrls;',
     "CREATE ROLE Admin_1 BYPASSRLS",
     "create role a bypassrls bypassrls;",
     "create role a create role b bypassrls;",
@@ -174,10 +176,65 @@ describe("the BYPASSRLS role pattern reads a statement linearly (GitLab #2266)",
     expect(bypassRlsRoles(sql)).toEqual(oldBypass(sql));
   });
 
-  it("no longer reports a role literally named \"bypassrls\" under the name \" (the one difference from the old pattern)", () => {
-    const sql = 'create role "bypassrls" login;';
-    expect(oldBypass(sql).map((m) => m.role)).toEqual(['"']);
+  // Postgres lexes a quoted identifier and then the next token with no blank between (MEASURED by the reviewer in
+  // pglite: each of these creates a role with rolbypassrls = true), so the keyword written straight after the closing
+  // quote is the attribute. The old pattern reported them, under the quoted name; so does the lexed reader.
+  const attached = [
+    'create role "svc"bypassrls;',
+    'CREATE ROLE "svc"BYPASSRLS LOGIN;',
+    'alter role "svc"bypassrls;',
+    'alter role "svc"BYPASSRLS login;',
+    'create role "a""b"bypassrls;',
+    'create role "my svc"bypassrls;',
+    'create role "svc" with bypassrls;',
+    'create role "svc" WITH LOGIN BYPASSRLS;',
+    'create role "bypassrls"bypassrls;',
+  ];
+  it.each(attached)("reports the attached form %s as the old pattern did", (sql) => {
+    const found = bypassRlsRoles(sql);
+    expect(found).toHaveLength(1);
+    expect(found.map((m) => ({ text: m.text, index: m.index }))).toEqual(oldBypass(sql).map((m) => ({ text: m.text, index: m.index })));
+  });
+
+  it("checkMigrationRlsBypass reports the attached forms end to end, under the role's name", () => {
+    const ids = (sql: string) => checkMigrationRlsBypass(migrations(sql)).filter((f) => f.id.startsWith("SB-RLS-BYPASSRLS")).map((f) => f.id);
+    expect(ids('create role "svc"bypassrls login;')).toEqual(["SB-RLS-BYPASSRLS-svc"]);
+    expect(ids('CREATE ROLE "svc"BYPASSRLS;')).toEqual(["SB-RLS-BYPASSRLS-svc"]);
+    expect(ids('create role "svc3"; alter role "svc3"bypassrls;')).toEqual(["SB-RLS-BYPASSRLS-svc3"]);
+  });
+
+  // The statement forms the old pattern did not read at all: CREATE USER and ALTER USER are the same statement.
+  it.each(['create user app_user bypassrls;', 'ALTER USER "svc"BYPASSRLS;', 'create user app_user with login bypassrls;'])("also reads %s", (sql) => {
+    expect(oldBypass(sql)).toEqual([]);
+    expect(bypassRlsRoles(sql)).toHaveLength(1);
+  });
+
+  // The two differences from the old pattern: a role whose NAME holds the word is not given the attribute by it, and a
+  // quoted name with a blank is one name, not cut at the blank.
+  it.each([
+    ['create role "bypassrls" login;', ['"']],
+    ['create role "my bypassrls team" login;', ['"my']],
+    ['alter user "bypassrls" nobypassrls;', undefined],
+  ] as [string, string[] | undefined][])("does not read the name of %s as the attribute", (sql, oldRoles) => {
+    if (oldRoles) expect(oldBypass(sql).map((m) => m.role)).toEqual(oldRoles);
     expect(bypassRlsRoles(sql)).toEqual([]);
+  });
+
+  it("reads the attribute after a quoted name that holds the word, not the word inside it", () => {
+    const sql = 'create role "x y bypassrls z"bypassrls;';
+    expect(bypassRlsRoles(sql).map((m) => m.text)).toEqual([sql.slice(0, -1)]);
+  });
+
+  it("names a quoted role that holds a blank as one name", () => {
+    const sql = 'create role "app worker" bypassrls;';
+    expect(oldBypass(sql).map((m) => m.role)).toEqual(['"app']);
+    expect(bypassRlsRoles(sql).map((m) => m.role)).toEqual(['"app worker"']);
+  });
+
+  it("reads 85,000 repeated unterminated quoted heads linearly", () => {
+    const { value, ms } = timed(() => bypassRlsRoles(`${'create role "'.repeat(Math.ceil(M / 13))}`));
+    expect(value).toEqual([]);
+    expect(ms).toBeLessThan(BOUND_MS);
   });
 });
 
@@ -261,7 +318,8 @@ describe("block-comment blanking is one pass (GitLab #2266)", () => {
 
 describe("readOriginUrl applies its length bound to the url, after the inline comment is stripped (GitLab #2266)", () => {
   function identity(url: string): string | undefined {
-    root = mkdtempSync(join(tmpdir(), "harvey-origin-"));
+    const root = mkdtempSync(join(tmpdir(), "harvey-origin-"));
+    cleanups.push(root);
     mkdirSync(join(root, ".git"), { recursive: true });
     writeFileSync(join(root, ".git", "config"), `[remote "origin"]\n\turl = ${url}\n`);
     return readTargetIdentity(root).gitRemote;

@@ -2,21 +2,40 @@
 // `[^;]`, `[^)]` or lazy tail retried from every start, so a run of repeated heads, or a long blank run, cost O(n^2).
 import { forwardIndex, forwardMatch } from "./sql-linear.js";
 
-const ROLE_HEAD = /(?:create|alter)\s+role\s+([a-z0-9_"]+)/gi;
+const ROLE_HEAD = /(?:create|alter)\s+(?:role|user)\s+/gi;
+const PLAIN_NAME = /[a-z0-9_]+/iy;
 const BYPASSRLS_WORD = /\bbypassrls\b/gi;
 
 // `(?:create|alter)\s+role\s+(name)([^;]*?)\bbypassrls\b` read in one pass (GitLab #2266): a head with no
 // `bypassrls` before its `;` made that pattern scan to the `;` from every `create role` in a run of them, and
-// from every split of a long role name. A `bypassrls` inside the name token itself, which only a quoted name
-// such as "bypassrls" can hold, is no longer read as the attribute: the old pattern gave that name back to the
-// lazy part and reported the role under the name `"`.
+// from every split of a long role name. The name is read as Postgres lexes it, a quoted identifier (`""` is an
+// escaped quote) or a plain word, and the keyword is looked for after it, so `"svc"bypassrls`, which Postgres
+// accepts with no blank, is found, and a role named "bypassrls" is not read as holding the attribute (the old
+// pattern gave that name back to its lazy part and reported the role under the name `"`). `create user` and
+// `alter user` are the same statement under another keyword and are read too.
 export function bypassRlsRoles(sql: string): { role: string; text: string; index: number }[] {
   const out: { role: string; text: string; index: number }[] = [];
   const head = new RegExp(ROLE_HEAD.source, "gi");
+  const plain = new RegExp(PLAIN_NAME.source, "iy");
   const semicolon = forwardIndex(sql, ";");
+  const quote = forwardIndex(sql, '"');
   const bypass = forwardMatch(sql, new RegExp(BYPASSRLS_WORD.source, "gi"));
   for (let m = head.exec(sql); m; m = head.exec(sql)) {
-    const nameEnd = m.index + m[0].length;
+    const nameStart = m.index + m[0].length;
+    let nameEnd = -1;
+    if (sql[nameStart] === '"') {
+      let close = quote(nameStart + 1);
+      while (close !== -1 && sql[close + 1] === '"') close = quote(close + 2);
+      if (close !== -1) nameEnd = close + 1;
+    } else {
+      plain.lastIndex = nameStart;
+      const word = plain.exec(sql);
+      if (word) nameEnd = nameStart + word[0].length;
+    }
+    if (nameEnd === -1) {
+      head.lastIndex = m.index + 1;
+      continue;
+    }
     const word = bypass(nameEnd);
     if (!word) break;
     const stop = semicolon(nameEnd);
@@ -25,7 +44,7 @@ export function bypassRlsRoles(sql: string): { role: string; text: string; index
       continue;
     }
     const end = word.index + word[0].length;
-    out.push({ role: m[1]!, text: sql.slice(m.index, end), index: m.index });
+    out.push({ role: sql.slice(nameStart, nameEnd), text: sql.slice(m.index, end), index: m.index });
     head.lastIndex = end;
   }
   return out;
