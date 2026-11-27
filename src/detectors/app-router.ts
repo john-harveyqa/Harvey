@@ -948,32 +948,72 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false):
   return false;
 }
 
+// GitLab #2210, 356-S1-2: the polarity of a condition on the caller's value `a`. presence(cond) means
+// "cond is truthy only when the caller is present"; absence(cond) means "cond is truthy whenever the
+// caller is absent". `a?.user` holds only for a present value and `!a` for any absent one; a
+// comparison counts only against a literal (`a?.role === "admin"`, `a?.role !== "admin"`) or against
+// null/undefined, never against another value an anonymous caller can also leave undefined
+// (`a?.user?.id === ownerId`). A call that receives the value (`isAllowed(a)`, `Boolean(a)`) is read as
+// a predicate that holds for a present caller: its polarity is not known, and that reading keeps
+// `if (!isAllowed(session)) return` a denial (an open trade-off, recorded in MR !356).
+const NULLISH_EXPR = (x: ts.Expression) => x.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(x) && x.text === "undefined") || ts.isVoidExpression(x);
+const LITERAL_EXPR = (x: ts.Expression) =>
+  ts.isStringLiteral(x) || ts.isNumericLiteral(x) || ts.isBigIntLiteral(x) || ts.isNoSubstitutionTemplateLiteral(x) || x.kind === ts.SyntaxKind.TrueKeyword || x.kind === ts.SyntaxKind.FalseKeyword;
+const EQUALITY = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken]);
+const INEQUALITY = new Set([ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
+
+const stripParens = (x: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(x) ? stripParens(x.expression) : x);
+
+// `x` is the value `a` itself or a read through it (`(await a)`, `a!`, `a as T`, `a?.user.id`).
+function readsValue(x: ts.Node, a: ts.Node): boolean {
+  for (let c: ts.Node = x; ; ) {
+    if (c === a) return true;
+    if (ts.isParenthesizedExpression(c) || ts.isAwaitExpression(c) || ts.isNonNullExpression(c) || ts.isAsExpression(c) || ts.isSatisfiesExpression(c) || ts.isPropertyAccessExpression(c) || ts.isElementAccessExpression(c)) c = c.expression;
+    else return false;
+  }
+}
+
+const comparedTo = (c: ts.BinaryExpression, a: ts.Node, other: (x: ts.Expression) => boolean) =>
+  (readsValue(c.left, a) && other(stripParens(c.right))) || (readsValue(c.right, a) && other(stripParens(c.left)));
+
+function presence(cond: ts.Expression, a: ts.Node): boolean {
+  const c = stripParens(cond);
+  if (readsValue(c, a)) return true;
+  if (ts.isPrefixUnaryExpression(c) && c.operator === ts.SyntaxKind.ExclamationToken) return absence(c.operand, a);
+  if (ts.isBinaryExpression(c)) {
+    const op = c.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return presence(c.left, a) || presence(c.right, a);
+    if (op === ts.SyntaxKind.BarBarToken) return presence(c.left, a) && presence(c.right, a);
+    if (EQUALITY.has(op)) return comparedTo(c, a, (o) => !NULLISH_EXPR(o));
+    if (INEQUALITY.has(op)) return comparedTo(c, a, NULLISH_EXPR);
+    return false;
+  }
+  return ts.isCallExpression(c) && (c.arguments.some((arg) => readsValue(arg, a)) || (ts.isPropertyAccessExpression(c.expression) && readsValue(c.expression.expression, a)));
+}
+
+function absence(cond: ts.Expression, a: ts.Node): boolean {
+  const c = stripParens(cond);
+  if (ts.isPrefixUnaryExpression(c) && c.operator === ts.SyntaxKind.ExclamationToken) return presence(c.operand, a);
+  if (!ts.isBinaryExpression(c)) return false;
+  const op = c.operatorToken.kind;
+  if (op === ts.SyntaxKind.AmpersandAmpersandToken) return absence(c.left, a) && absence(c.right, a);
+  if (op === ts.SyntaxKind.BarBarToken) return absence(c.left, a) || absence(c.right, a);
+  if (EQUALITY.has(op)) return comparedTo(c, a, NULLISH_EXPR);
+  if (INEQUALITY.has(op)) return comparedTo(c, a, LITERAL_EXPR);
+  return false;
+}
+
 // GitLab #1964 fix rounds 2 and 3 (327-R1-2, 327-S1-1, 327-R2-3, 327-S2-2): when the check `a` and
 // the purge `e` share a statement, the decision is taken at their LOWEST COMMON ANCESTOR, on the
 // child holding the purge. Nothing below that ancestor refuses: a branch, loop, try, switch or
-// callback under an accepted child runs, or is created, only after the check passed. At the ancestor:
-// an `if` or `?:` accepts only its then-branch or true arm, and `&&` only its right side, whose
-// condition is the check (or has it as an `&&` operand at any depth, GitLab #2212); a `while`/`for`
-// accepts its body when its condition is the check; `||`, `??`, a `try`, a `switch`, a catch clause
-// and a function (`.then(() => purge)`, a disclosed conservative report) refuse; anything else (a
-// comma, an assignment, call arguments, a literal, a declaration list) runs after the check and
-// accepts, unless `conditionOnly` says the check itself may not have run.
+// callback under an accepted child runs, or is created, only after the check passed. At the ancestor
+// the condition is read by polarity: an `if`'s then-branch, a `?:`'s true arm, the right of `&&` and a
+// loop body need presence(cond); an else-branch, a false arm and the right of `||` need absence(cond)
+// (`s == undefined || purge`); `??`, a `try`, a `switch`, a catch clause and a function
+// (`.then(() => purge)`, a disclosed conservative report) refuse; anything else (a comma, an
+// assignment, call arguments, a literal, a declaration list) runs after the check and accepts, unless
+// `conditionOnly` says the check itself may not have run.
 function purgeOnCheckedPath(a: ts.Node, e: ts.Node, conditionOnly = false): boolean {
-  const isCheck = (cond: ts.Expression): boolean => {
-    let c: ts.Expression = cond;
-    // GitLab #2210: `session?.user` is truthy only when `session` is.
-    while (ts.isParenthesizedExpression(c) || ts.isAwaitExpression(c) || ts.isNonNullExpression(c) || ts.isPropertyAccessExpression(c) || ts.isElementAccessExpression(c)) c = c.expression;
-    if (c === a) return true;
-    if (!ts.isBinaryExpression(c)) return false;
-    const op = c.operatorToken.kind;
-    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return isCheck(c.left) || isCheck(c.right);
-    // GitLab #2210: `session?.role === "admin"` and `session != null` hold only for a present value;
-    // `session == null` and `session?.role !== "admin"` hold for an absent one.
-    const eq = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken;
-    const ne = op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken;
-    const nullish = (x: ts.Expression) => x.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(x) && x.text === "undefined") || ts.isVoidExpression(x);
-    return (eq || ne) && ([[c.left, c.right], [c.right, c.left]] as const).some(([v, other]) => isCheck(v) && nullish(other) === ne);
-  };
   let child: ts.Node = e;
   let p: ts.Node | undefined = e.parent;
   while (p && !encloses(p, a)) {
@@ -981,15 +1021,16 @@ function purgeOnCheckedPath(a: ts.Node, e: ts.Node, conditionOnly = false): bool
     p = p.parent;
   }
   if (!p || ts.isFunctionLike(child)) return false;
-  if (ts.isIfStatement(p)) return child === p.thenStatement && isCheck(p.expression);
-  if (ts.isConditionalExpression(p)) return child === p.whenTrue && isCheck(p.condition);
+  if (ts.isIfStatement(p)) return child === p.thenStatement ? presence(p.expression, a) : child === p.elseStatement && absence(p.expression, a);
+  if (ts.isConditionalExpression(p)) return child === p.whenTrue ? presence(p.condition, a) : child === p.whenFalse && absence(p.condition, a);
   if (ts.isBinaryExpression(p)) {
     const op = p.operatorToken.kind;
-    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return child === p.right && isCheck(p.left);
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return child === p.right && presence(p.left, a);
+    if (op === ts.SyntaxKind.BarBarToken) return child === p.right && absence(p.left, a);
     return !conditionOnly && !SHORT_CIRCUIT.has(op);
   }
-  if (ts.isWhileStatement(p)) return child === p.statement && isCheck(p.expression);
-  if (ts.isForStatement(p)) return child === p.statement && p.condition !== undefined && isCheck(p.condition);
+  if (ts.isWhileStatement(p)) return child === p.statement && presence(p.expression, a);
+  if (ts.isForStatement(p)) return child === p.statement && p.condition !== undefined && presence(p.condition, a);
   if (ts.isDoStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p)) return false;
   if (ts.isTryStatement(p) || ts.isSwitchStatement(p) || ts.isCaseBlock(p) || ts.isCaseClause(p) || ts.isDefaultClause(p) || ts.isCatchClause(p)) return false;
   return !conditionOnly;
@@ -1097,26 +1138,45 @@ function readValues(site: CheckSite, at: ts.Node, fn: ts.Node): ts.Node[] {
   return [at];
 }
 
-// Whether `n` can end the action: a `return`, a `throw`, or a framework denial call, outside any
-// nested function.
-function stops(n: ts.Node): boolean {
-  let found = false;
-  const visit = (x: ts.Node) => {
-    if (found || ts.isFunctionLike(x)) return;
-    if (ts.isReturnStatement(x) || ts.isThrowStatement(x) || (ts.isCallExpression(x) && ts.isIdentifier(x.expression) && DENIAL_CALL.test(x.expression.text))) found = true;
-    else ts.forEachChild(x, visit);
-  };
-  visit(n);
-  return found;
+// 356-S1-2: whether `s` ends the action on every path through it: a `return` or `throw`, a framework
+// denial call (`redirect`, `notFound`, `forbidden`, `unauthorized`), an if/else whose arms both stop,
+// or a try that stops unless its catch swallows the stop. A stop nested under a further condition, or
+// inside `try { redirect() } catch {}`, does not count.
+function alwaysStops(s: ts.Statement): boolean {
+  if (ts.isBlock(s)) return s.statements.some(alwaysStops);
+  if (ts.isReturnStatement(s) || ts.isThrowStatement(s)) return true;
+  if (ts.isExpressionStatement(s)) return stopsExpr(s.expression);
+  if (ts.isIfStatement(s)) return s.elseStatement !== undefined && alwaysStops(s.thenStatement) && alwaysStops(s.elseStatement);
+  if (ts.isTryStatement(s)) return (s.finallyBlock !== undefined && alwaysStops(s.finallyBlock)) || (alwaysStops(s.tryBlock) && (s.catchClause === undefined || alwaysStops(s.catchClause.block)));
+  return false;
 }
 
-// The denial that acts on the value `v`: the `if` whose condition reads it and one of whose branches
-// can stop the action, a `v || redirect(…)` / `v ?? notFound()`, or a `?:` on it with a stopping arm.
+function stopsExpr(x: ts.Expression): boolean {
+  let c = stripParens(x);
+  while (ts.isAwaitExpression(c) || ts.isVoidExpression(c)) c = stripParens(c.expression);
+  if (ts.isCallExpression(c)) return ts.isIdentifier(c.expression) && DENIAL_CALL.test(c.expression.text);
+  return ts.isConditionalExpression(c) && stopsExpr(c.whenTrue) && stopsExpr(c.whenFalse);
+}
+
+// The denial that acts on the value `v` (356-S1-2: with the right polarity). An `if` on it whose
+// then-branch always stops and whose condition holds for an absent caller (`if (!v) redirect(…)`,
+// `if (v?.role !== "admin") throw …`), or whose else-branch always stops and whose condition holds
+// only for a present one; `v || redirect(…)`; `v ?? notFound()`; a `?:` with a stopping arm on the
+// absent side. `if (v) return`, `if (v && v.role !== "admin") throw` and `v && redirect(…)` stop a
+// present caller, not an absent one, and do not count.
 function denialOn(v: ts.Node): ts.Node | undefined {
   for (let c: ts.Node = v, p = v.parent; p; c = p, p = p.parent) {
-    if (ts.isIfStatement(p)) return c === p.expression && (stops(p.thenStatement) || (p.elseStatement !== undefined && stops(p.elseStatement))) ? p : undefined;
-    if (ts.isBinaryExpression(p) && c === p.left && (p.operatorToken.kind === ts.SyntaxKind.BarBarToken || p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) && stops(p.right)) return p;
-    if (ts.isConditionalExpression(p) && c === p.condition && (stops(p.whenTrue) || stops(p.whenFalse))) return p;
+    if (ts.isIfStatement(p)) {
+      if (c !== p.expression) return undefined;
+      const thenDenies = alwaysStops(p.thenStatement) && absence(p.expression, v);
+      const elseDenies = p.elseStatement !== undefined && alwaysStops(p.elseStatement) && presence(p.expression, v);
+      return thenDenies || elseDenies ? p : undefined;
+    }
+    if (ts.isBinaryExpression(p) && c === p.left && stopsExpr(p.right)) {
+      if (p.operatorToken.kind === ts.SyntaxKind.BarBarToken && presence(p.left, v)) return p;
+      if (p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && readsValue(p.left, v)) return p;
+    }
+    if (ts.isConditionalExpression(p) && c === p.condition) return (stopsExpr(p.whenTrue) && absence(p.condition, v)) || (stopsExpr(p.whenFalse) && presence(p.condition, v)) ? p : undefined;
     if (isStatementList(p) || ts.isFunctionLike(p)) return undefined;
   }
   return undefined;

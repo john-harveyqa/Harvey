@@ -295,6 +295,33 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       };
       for (const [name, body] of Object.entries(safe)) expect.soft(titled(action(body), PURGE), name).toEqual([]);
     });
+
+    // 356-S1-2: a denial counts only with the right polarity, and only when its branch stops on every
+    // path. Each pair is the reviewer's row (an anonymous caller reaches the purge: must report) and its
+    // nearest benign twin (must stay silent).
+    it("credits a denial only when an absent caller takes the stopping branch, and that branch always stops (356-S1-2)", () => {
+      const fs = (body: string) => `export async function r(tag: string, ownerId: string) {\n  const s = await getServerSession();\n  ${body}\n}`;
+      const pairs: [string, string, string][] = [
+        ["return on the signed-in branch", "if (s) return;\n  revalidateTag(tag);", "if (!s) return;\n  revalidateTag(tag);"],
+        ["return when admin, anonymous falls through", 'if (s?.user?.role === "admin") { return; }\n  revalidateTag(tag);', 'if (s?.user?.role !== "admin") { return; }\n  revalidateTag(tag);'],
+        ["throw only for a signed-in non-admin", 'if (s && s.user.role !== "admin") throw new Error("Forbidden");\n  revalidateTag(tag);', 'if (!s || s.user.role !== "admin") throw new Error("Forbidden");\n  revalidateTag(tag);'],
+        ["throw when the id differs from a client value", 'if (s?.user?.id !== ownerId) throw new Error("no");\n  revalidateTag(tag);', 'if (!s || s.user.id !== ownerId) throw new Error("no");\n  revalidateTag(tag);'],
+        ["?: that redirects the signed-in caller", 'const r = s ? redirect("/home") : null;\n  revalidateTag(tag);', 'const r = s ? null : redirect("/login");\n  revalidateTag(tag);'],
+        ["&& redirect", 's && redirect("/home");\n  revalidateTag(tag);', 's || redirect("/login");\n  revalidateTag(tag);'],
+        ["a redirect swallowed by its own try", 'if (!s) { try { redirect("/login"); } catch {} }\n  revalidateTag(tag);', 'if (!s) { try { log(); } finally { redirect("/login"); } }\n  revalidateTag(tag);'],
+        ["a stop under a further condition", 'if (!s) { if (ownerId === "x") throw new Error("no"); }\n  revalidateTag(tag);', 'if (!s) { if (ownerId === "x") throw new Error("a"); else throw new Error("b"); }\n  revalidateTag(tag);'],
+        ["a stop in the else of !s", 'if (!s) { console.log("anon"); } else { return; }\n  revalidateTag(tag);', 'if (s) { load(); } else { return; }\n  revalidateTag(tag);'],
+        ["a stop when a predicate on the session holds", "if (isAllowed(s)) return;\n  revalidateTag(tag);", "if (!isAllowed(s)) return;\n  revalidateTag(tag);"],
+        ["the purge after || on a present test", "s != undefined || revalidateTag(tag);", "s == undefined || revalidateTag(tag);"],
+        ["the purge in the else of a presence test", "if (s) { load(); } else { revalidateTag(tag); }", "if (!s) { load(); } else { revalidateTag(tag); }"],
+      ];
+      for (const [name, unsafe, twin] of pairs) {
+        const hits = titled(action(fs(unsafe)), PURGE);
+        expect.soft(hits.length, name).toBe(1);
+        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+        expect.soft(titled(action(fs(twin)), PURGE), `${name} (twin)`).toEqual([]);
+      }
+    });
   });
 });
 
