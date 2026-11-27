@@ -76,7 +76,7 @@ describe("the BYPASSRLS finding names the role exactly, and its fix command is o
     expect(finding.title).toBe(`Role ${quoted} is granted BYPASSRLS, which voids every row-level policy for that role`);
     expect(finding.fix).toContain(`Remove BYPASSRLS from ${quoted} (\`alter role ${quoted} nobypassrls;\`) and reserve`);
     // Nothing raw that a code span or a line could not carry.
-    for (const text of [finding.id, finding.title, finding.fix, finding.evidence]) expect(text).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    for (const text of [finding.id, finding.title, finding.fix, finding.evidence]) expect(text).not.toMatch(/\p{Cc}/u);
     for (const text of [finding.id, finding.title, finding.evidence]) expect(text).not.toContain("`");
     expect(finding.fix.match(/`/g)).toHaveLength(2);
     // Parsed back by the reader, the identifier the command uses names the same single role.

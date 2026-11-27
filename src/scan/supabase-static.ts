@@ -226,7 +226,7 @@ const CREATE_POLICY_ON = /create\s+policy\s+[a-z0-9_"]+\s+on\s+(?:([a-z0-9_]+)\.
 
 // The statement as written, for the report: no control character or backtick (a code span's delimiter), and no more than a screenful of a statement that runs on.
 function clipEvidence(text: string): string {
-  const clean = text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/`/g, "'");
+  const clean = text.replace(/[\p{Cc}\u2028\u2029]/gu, " ").replace(/`/g, "'");
   return clean.length > 400 ? `${clean.slice(0, 400)}…` : clean;
 }
 

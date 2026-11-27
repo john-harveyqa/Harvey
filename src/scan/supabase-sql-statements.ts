@@ -145,9 +145,9 @@ const IDENTIFIER_MAX = 63;
 export function quoteIdentifier(name: string): string {
   const bounded = [...name].slice(0, IDENTIFIER_MAX).join("");
   if (/^[a-z_][a-z0-9_$]*$/.test(bounded)) return bounded;
-  if (!/[\u0000-\u001f\u007f-\u009f\u2028\u2029`]/.test(bounded)) return `"${bounded.replace(/"/g, '""')}"`;
+  if (!/[\p{Cc}\u2028\u2029`]/u.test(bounded)) return `"${bounded.replace(/"/g, '""')}"`;
   const escaped = [...bounded]
-    .map((ch) => (ch === '"' ? '""' : ch === "\\" ? "\\\\" : /[\u0000-\u001f\u007f-\u009f\u2028\u2029`]/.test(ch) ? `\\${ch.codePointAt(0)!.toString(16).padStart(4, "0")}` : ch))
+    .map((ch) => (ch === '"' ? '""' : ch === "\\" ? "\\\\" : /[\p{Cc}\u2028\u2029`]/u.test(ch) ? `\\${ch.codePointAt(0)!.toString(16).padStart(4, "0")}` : ch))
     .join("");
   return `U&"${escaped}"`;
 }
