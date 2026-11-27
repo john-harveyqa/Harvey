@@ -13,5 +13,5 @@ export async function switchOrg(input: unknown) {
   const { orgId } = SwitchOrg.parse(input);
   (await cookies()).delete("active-org");
   const user = await requireUser();
-  await db.member.update({ where: { id: user.id }, data: { orgId } });
+  await db.member.update({ where: { userId: user.id }, data: { orgId } });
 }
