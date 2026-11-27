@@ -13,6 +13,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  symlinkSync,
   rmSync,
   unlinkSync,
   writeFileSync,
@@ -78,26 +79,47 @@ export interface PreparedVitalsRun {
   cleanup(): void;
 }
 
+interface HistoryFiles {
+  db: string;
+  wal?: string;
+  shm?: string;
+}
+
+const NOT_READ = (name: string, why: string): string => `the client checkout's ${name} was not read: ${why}`;
+
 /**
- * Why the client's `.vitals/store.db` (or its -wal or -shm) may not be read, or undefined when each one that exists is a
- * regular file whose real path is inside `root` (GitLab #2259, 348-S3-1). A link there pointed at an operator's database
- * and its digest and rows reached the history binding.
+ * The client's `.vitals/store.db`, `-wal` and `-shm` as the operating system resolves them, or the reason they may not be
+ * read (GitLab #2259, 348-S3-1, 362-S1-1). Each is resolved physically (`realpathSync.native` asks the kernel, so a `..`
+ * after a link is applied to the link's target, not to its text), must be a regular file inside the checkout, and the
+ * RESOLVED path is what is read afterwards, so the check and the read are one object. A path that does not exist is absent;
+ * any other error is "not read" with a fixed, path-free reason, never a throw (362-S1-3).
  */
-function clientHistoryProblem(root: string, db: string): string | undefined {
-  const realRoot = realpathSync(root);
-  for (const path of [db, `${db}-wal`, `${db}-shm`]) {
-    let real: string;
-    try {
-      real = realpathSync(path);
-    } catch (error) {
-      if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
-      throw error;
+function resolveClientHistory(root: string): { files?: HistoryFiles; problem?: string } {
+  const db = join(root, ".vitals", "store.db");
+  const resolved: Array<string | undefined> = [];
+  try {
+    const realRoot = realpathSync.native(root);
+    for (const path of [db, `${db}-wal`, `${db}-shm`]) {
+      let real: string;
+      try {
+        real = realpathSync.native(path);
+      } catch (error) {
+        if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+          resolved.push(undefined);
+          continue;
+        }
+        throw error;
+      }
+      if (isOutside(realRoot, real) || !lstatSync(real).isFile()) {
+        return { problem: NOT_READ(relative(root, path).split(sep).join("/"), "it is not a regular file inside the checkout (a symbolic link out of it, or a special file)") };
+      }
+      resolved.push(real);
     }
-    if (isOutside(realRoot, real) || !lstatSync(real).isFile()) {
-      return `the client checkout's ${relative(root, path).split(sep).join("/")} was not read: it is not a regular file inside the checkout (a symbolic link out of it, or a special file)`;
-    }
+  } catch {
+    return { problem: NOT_READ(".vitals/store.db", "the audit could not examine it (permission denied or unresolvable)") };
   }
-  return undefined;
+  const [realDb, wal, shm] = resolved;
+  return realDb ? { files: { db: realDb, ...(wal ? { wal } : {}), ...(shm ? { shm } : {}) } } : {};
 }
 
 const digestFile = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -124,7 +146,7 @@ const PRIOR_HISTORY_FILES = [
   "conn.close()",
 ].join("\n");
 
-function backupSqlite(source: string, destination: string): void {
+function backupSqlite(source: HistoryFiles, destination: string): void {
   rmSync(destination, { force: true });
   const stagedSource = `${destination}.source`;
   rmSync(stagedSource, { force: true });
@@ -134,9 +156,9 @@ function backupSqlite(source: string, destination: string): void {
     // Copy the main DB and any WAL sidecars into audit scratch first. SQLite may need to create a
     // shared-memory file even for a read-only WAL source; opening this local copy guarantees that
     // recovery/checkpoint work can never touch the client checkout.
-    copyFileSync(source, stagedSource);
-    if (existsSync(`${source}-wal`)) copyFileSync(`${source}-wal`, `${stagedSource}-wal`);
-    if (existsSync(`${source}-shm`)) copyFileSync(`${source}-shm`, `${stagedSource}-shm`);
+    copyFileSync(source.db, stagedSource);
+    if (source.wal) copyFileSync(source.wal, `${stagedSource}-wal`);
+    if (source.shm) copyFileSync(source.shm, `${stagedSource}-shm`);
     chmodSync(stagedSource, 0o600);
     execFileSync("python3", ["-c", SQLITE_BACKUP, stagedSource, destination], {
       encoding: "utf8",
@@ -202,8 +224,11 @@ function knowledgePopulations(repoRoot: string, report: VitalsReport): Pick<Vita
 // trailing `/`), so the caller removes any committed copy of it and names it in M3-UNREAD-00.
 // GitLab #2259: Vitals reads a tracked path through a link (complexity reads the file the link opens), so a working-tree link
 // whose real path is outside `boundary` is left out too, and the clone's own entry for it is removed (HEAD's bytes are not
-// the current file). It is returned, rel to `sourceRoot`, for M3-ALIAS-00. A link that resolves inside, or does not resolve
-// (dangling, looping), is copied as a link: nothing outside the target is behind it.
+// the current file). It is returned, rel to `sourceRoot`, for M3-ALIAS-00.
+// GitLab #2259, 362-S1-1: cpSync copies no link. Each one is resolved by the kernel (`realpathSync.native`, which applies a
+// `..` after a link to the link's target) and, when it resolves inside `boundary`, re-created pointing at the same place in the
+// scratch copy; one that does not resolve (dangling, looping) reads nothing and is left out. Nothing in the clone points
+// back into the client's checkout.
 function isOutside(boundary: string, real: string): boolean {
   const rel = relative(boundary, real);
   return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
@@ -230,17 +255,19 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string, boundary: 
       // that entry is removed first (it is no link, so nothing is followed; its parent is the clone's, top-down).
       if (entry.isSymbolicLink()) {
         if (lstatSync(destination, { throwIfNoEntry: false })) rmSync(destination, { recursive: true, force: true });
-        let real: string | undefined;
+        let real: string;
         try {
-          real = realpathSync(source);
-        } catch {
-          real = undefined;
+          real = realpathSync.native(source);
+        } catch (error) {
+          if (isPermissionError(error)) unreadable.push(rel.split(sep).join("/"));
+          return false;
         }
-        if (real !== undefined && isOutside(boundary, real)) {
+        if (isOutside(boundary, real)) {
           declinedLinks.push(rel.split(sep).join("/"));
           return false;
         }
-        return true;
+        symlinkSync(join(scratchRoot, relative(sourceRoot, real)), destination);
+        return false;
       }
       try {
         accessSync(source, entry.isDirectory() ? fsConstants.R_OK | fsConstants.X_OK : fsConstants.R_OK);
@@ -253,6 +280,51 @@ function copyCurrentCheckout(sourceRoot: string, scratchRoot: string, boundary: 
     },
   });
   return { unreadable, declinedLinks };
+}
+
+/**
+ * GitLab #2259, 362-S1-2: the structural check. Vitals reads the paths git lists for the clone, so after the clone is
+ * assembled every one of them must physically resolve inside the clone. Where one does not (a committed link under
+ * node_modules the copy skips, a skip-worktree path the deletion list does not report, a path beneath a link the clone made),
+ * the first link on its way that leaves the clone is removed and returned, clone-relative. The checks in the copy are a
+ * second line; this one covers what the copy never visits.
+ */
+function sealScratchTree(scratchRepo: string, tracked: readonly string[]): string[] {
+  const realClone = realpathSync.native(scratchRepo);
+  const removed = new Set<string>();
+  const insideDirs = new Set<string>(["."]);
+  const resolvesOutside = (path: string): boolean => {
+    try {
+      return isOutside(realClone, realpathSync.native(path));
+    } catch (error) {
+      if (["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+      throw error;
+    }
+  };
+  const cut = (path: string): void => {
+    let current = scratchRepo;
+    const parts: string[] = [];
+    for (const part of path.split("/")) {
+      current = join(current, part);
+      parts.push(part);
+      const entry = lstatSync(current, { throwIfNoEntry: false });
+      if (!entry) return;
+      if (entry.isSymbolicLink() && resolvesOutside(current)) {
+        unlinkSync(current);
+        removed.add(parts.join("/"));
+        return;
+      }
+    }
+  };
+  for (const path of tracked) {
+    const dir = dirname(path);
+    if (!insideDirs.has(dir)) {
+      if (resolvesOutside(join(scratchRepo, dir))) cut(path);
+      else insideDirs.add(dir);
+    }
+    if (lstatSync(join(scratchRepo, path), { throwIfNoEntry: false })?.isSymbolicLink() && resolvesOutside(join(scratchRepo, path))) cut(path);
+  }
+  return [...removed];
 }
 
 /**
@@ -334,6 +406,13 @@ export function prepareVitalsRun(input: {
       for (const path of deleted.split("\0").filter(Boolean)) {
         if (!existsSync(join(sourceRoot, path))) removeFromScratch(scratchRepo, path);
       }
+      const tracked = (gitText(scratchRepo, ["ls-files", "-z"]) ?? "").split("\0").filter(Boolean);
+      // GitLab #2259, 362-R1-2: only a link on a path Vitals would read is a gap (M1's row does the same): a tracked path, or
+      // a directory above one. An ignored or untracked link (.venv/bin/python) is left out of the copy and not named.
+      const readable = new Set<string>(tracked);
+      for (const path of tracked) for (let dir = dirname(path); dir !== "."; dir = dirname(dir)) readable.add(dir);
+      declined = declined.filter((path) => readable.has(path));
+      declined.push(...sealScratchTree(scratchRepo, tracked));
     } else {
       mkdirSync(scratchRepo, { recursive: true });
       ({ unreadable, declinedLinks: declined } = copyCurrentCheckout(sourceRoot, scratchRepo, requestedTarget));
@@ -360,23 +439,38 @@ export function prepareVitalsRun(input: {
   // into .vitals only (the history database, its backup and Vitals' own snapshot); .git is the clone's own directory and
   // nothing writes into node_modules. HEAD's .vitals, a link out of the clone included, is removed (never through it)
   // before the audit builds its own; before, the history backup and removeScratchHistory deleted and wrote through it.
-  removeFromScratch(scratchRepo, ".vitals");
-  mkdirSync(scratchVitals, { recursive: true });
+  try {
+    removeFromScratch(scratchRepo, ".vitals");
+    mkdirSync(scratchVitals, { recursive: true });
+  } catch (error) {
+    rmSync(scratch, { recursive: true, force: true });
+    throw error;
+  }
 
-  const clientDb = join(sourceRoot, ".vitals", "store.db");
-  // GitLab #2259 (348-S3-1): the client's history is read only where it, its -wal and -shm are regular files inside the checkout.
-  const clientDbProblem = existsSync(cacheDbPath) ? undefined : clientHistoryProblem(sourceRoot, clientDb);
-  const historySource = existsSync(cacheDbPath) ? cacheDbPath : !clientDbProblem && existsSync(clientDb) ? clientDb : undefined;
-  const historyKind = historySource === cacheDbPath ? "audit-cache" : historySource ? "client-checkout" : "none";
-  let history: VitalsHistoryBinding["history"] = historySource
-    ? { status: "usable", source: historyKind, sha256: digestFile(historySource) }
-    : { status: "missing", source: "none", reason: clientDbProblem ?? "no prior Vitals history cache or client snapshot was found" };
-  if (historySource) {
+  // GitLab #2259 (348-S3-1, 362-S1-3): the client's history is read only where it, its -wal and -shm are regular files inside
+  // the checkout; any error choosing or reading it is a disclosed missing/failed history, never a throw past the scratch.
+  let history: VitalsHistoryBinding["history"];
+  let historySource: HistoryFiles | undefined;
+  let historyKind: "audit-cache" | "client-checkout" = "audit-cache";
+  let clientProblem: string | undefined;
+  if (existsSync(cacheDbPath)) {
+    historySource = { db: cacheDbPath, ...(existsSync(`${cacheDbPath}-wal`) ? { wal: `${cacheDbPath}-wal` } : {}), ...(existsSync(`${cacheDbPath}-shm`) ? { shm: `${cacheDbPath}-shm` } : {}) };
+  } else {
+    const client = resolveClientHistory(sourceRoot);
+    historySource = client.files;
+    historyKind = "client-checkout";
+    clientProblem = client.problem;
+  }
+  if (!historySource) {
+    history = { status: "missing", source: "none", reason: clientProblem ?? "no prior Vitals history cache or client snapshot was found" };
+  } else {
     try {
+      const sha256 = digestFile(historySource.db);
       // SQLite backup reads a transactionally consistent view, including a live WAL, without
       // changing the client's journal mode or checkpointing its database.
       backupSqlite(historySource, scratchDb);
       chmodSync(scratchDb, 0o600);
+      history = { status: "usable", source: historyKind, sha256 };
     } catch (error) {
       history = {
         status: "failed",
@@ -429,7 +523,7 @@ export function prepareVitalsRun(input: {
       if (currentUnits <= 0 || !existsSync(scratchDb)) return "retained";
       mkdirSync(dirname(cacheDbPath), { recursive: true });
       const pending = `${cacheDbPath}.${process.pid}.tmp`;
-      backupSqlite(scratchDb, pending);
+      backupSqlite({ db: scratchDb, ...(existsSync(`${scratchDb}-wal`) ? { wal: `${scratchDb}-wal` } : {}), ...(existsSync(`${scratchDb}-shm`) ? { shm: `${scratchDb}-shm` } : {}) }, pending);
       renameSync(pending, cacheDbPath);
       return "published";
     },

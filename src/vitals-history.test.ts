@@ -236,6 +236,8 @@ describe("prepareVitalsRun and a working-tree link out of the target (#2259)", (
     git("commit", "-qm", "fixture");
     symlinkSync(outside, join(repo, "pkg", "out"));
     symlinkSync(join(repo, "sibling.ts"), join(repo, "pkg", "to-sibling.ts"));
+    git("add", ".");
+    git("commit", "-qm", "links");
     const prepared = prepareVitalsRun({ targetDir: join(repo, "pkg"), cacheRoot: cache, toolVersion: "0.2.0" });
     try {
       expect(prepared.declinedLinks.map((alias) => alias.path)).toEqual(["out", "to-sibling.ts"]);
@@ -285,6 +287,158 @@ describe("prepareVitalsRun and a working-tree link out of the target (#2259)", (
     }
   });
 
+  // GitLab #2259, 362-R1-2: a link Vitals never reads (ignored, or not in git) is left out of the copy but is no gap.
+  it("names no link on a path git does not list for the clone (ignored or untracked)", () => {
+    const { outside, repo, cache, git } = fixture();
+    writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(repo, ".gitignore"), ".venv/\n");
+    git("add", ".");
+    git("commit", "-qm", "fixture");
+    mkdirSync(join(repo, ".venv", "bin"), { recursive: true });
+    symlinkSync(join(outside, "python3"), join(repo, ".venv", "bin", "python"));
+    symlinkSync(join(outside, "new.ts"), join(repo, "untracked-link.ts"));
+    const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+    try {
+      expect(prepared.declinedLinks).toEqual([]);
+      expect(lstatSync(join(prepared.targetDir, ".venv", "bin", "python"), { throwIfNoEntry: false })).toBeUndefined();
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  // GitLab #2259, 362-S1-1: the kernel applies `..` to a link's target; Node's lexical realpath applies it to the text.
+  it("declines an absolute link whose text goes through a directory link and `..`", () => {
+    const { outside, repo, cache, git } = fixture();
+    mkdirSync(join(outside, "odir"));
+    writeFileSync(join(outside, "marker.ts"), "export const outsideMarkerQ7 = 1;\n");
+    mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src", "abslex.ts"), "export const a = 1;\n");
+    git("add", ".");
+    git("commit", "-qm", "fixture");
+    symlinkSync(join(outside, "odir"), join(repo, "src", "olnk"));
+    rmSync(join(repo, "src", "abslex.ts"));
+    symlinkSync(`${repo}/src/olnk/../marker.ts`, join(repo, "src", "abslex.ts"));
+    const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+    try {
+      expect(prepared.declinedLinks.map((alias) => alias.path)).toEqual(["src/abslex.ts"]);
+      expect(lstatSync(join(prepared.targetDir, "src", "abslex.ts"), { throwIfNoEntry: false })).toBeUndefined();
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  // GitLab #2259, 362-S1-2: the tree Vitals reads is checked after the copy, not only what the copy visits.
+  describe("the assembled scratch tree", () => {
+    const linkTargets = (dir: string): string[] => readEntriesSafe(dir).entries.flatMap((entry) => {
+      if (lstatSync(entry.path).isSymbolicLink()) return [entry.path];
+      return entry.isDirectory ? linkTargets(entry.path) : [];
+    });
+
+    it("drops a committed link under node_modules, which the copy skips, and names it", () => {
+      const { outside, repo, cache, git } = fixture();
+      writeFileSync(join(outside, "marker.ts"), "export const outsideMarkerQ7 = 1;\n");
+      mkdirSync(join(repo, "node_modules", "pkg"), { recursive: true });
+      symlinkSync(join(outside, "marker.ts"), join(repo, "node_modules", "pkg", "evil.ts"));
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+      git("add", "-f", ".");
+      git("commit", "-qm", "fixture");
+      const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(prepared.declinedLinks.map((alias) => alias.path)).toEqual(["node_modules/pkg/evil.ts"]);
+        expect(lstatSync(join(prepared.targetDir, "node_modules", "pkg", "evil.ts"), { throwIfNoEntry: false })).toBeUndefined();
+      } finally {
+        prepared.cleanup();
+      }
+    });
+
+    it("drops a skip-worktree link the deletion list does not report, and names it", () => {
+      const { outside, repo, cache, git } = fixture();
+      writeFileSync(join(outside, "marker.ts"), "export const outsideMarkerQ7 = 1;\n");
+      mkdirSync(join(repo, "sparse"));
+      symlinkSync(join(outside, "marker.ts"), join(repo, "sparse", "hidden.ts"));
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+      git("add", ".");
+      git("commit", "-qm", "fixture");
+      git("update-index", "--skip-worktree", "sparse/hidden.ts");
+      rmSync(join(repo, "sparse"), { recursive: true });
+      const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(prepared.declinedLinks.map((alias) => alias.path)).toEqual(["sparse/hidden.ts"]);
+        expect(lstatSync(join(prepared.targetDir, "sparse", "hidden.ts"), { throwIfNoEntry: false })).toBeUndefined();
+      } finally {
+        prepared.cleanup();
+      }
+    });
+
+    it("leaves no link in the clone that points back into the client's checkout, and nothing readable beneath an in-target directory link", () => {
+      const { outside, repo, cache, git } = fixture();
+      writeFileSync(join(outside, "marker.ts"), "export const outsideMarkerQ7 = 1;\n");
+      mkdirSync(join(repo, "src", "indir"), { recursive: true });
+      mkdirSync(join(repo, "lib"));
+      writeFileSync(join(repo, "src", "indir", "out.ts"), "export const o = 1;\n");
+      symlinkSync(join(outside, "marker.ts"), join(repo, "lib", "out.ts"));
+      writeFileSync(join(repo, "src", "kept.ts"), "export const kept = 1;\n");
+      git("add", ".");
+      git("commit", "-qm", "fixture");
+      rmSync(join(repo, "src", "indir"), { recursive: true });
+      symlinkSync(join(repo, "lib"), join(repo, "src", "indir"));
+      symlinkSync(join(repo, "src", "kept.ts"), join(repo, "src", "alias-inside.ts"));
+      const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(prepared.declinedLinks.map((alias) => alias.path)).toEqual(["lib/out.ts"]);
+        expect(lstatSync(join(prepared.targetDir, "src", "indir", "out.ts"), { throwIfNoEntry: false })).toBeUndefined();
+        const clone = realpathSync(prepared.targetDir);
+        for (const link of linkTargets(join(clone, "src"))) expect(realpathSync(link).startsWith(`${clone}/`), link).toBe(true);
+        expect(readFileSync(join(clone, "src", "alias-inside.ts"), "utf8")).toBe("export const kept = 1;\n");
+      } finally {
+        prepared.cleanup();
+      }
+    });
+  });
+
+  // GitLab #2259, 362-S1-3 and 362-R1-1: an error while examining the client's history is a disclosed missing or failed
+  // history, and the scratch copy of the client's code never outlives the run.
+  describe.skipIf(process.getuid?.() === 0)("a client history the audit may not open", () => {
+    const withScratchTmp = (run: (tmp: string) => void) => {
+      const tmp = mkdtempSync(join(tmpdir(), "harvey-vitals-tmp-"));
+      roots.push(tmp);
+      const previous = process.env.TMPDIR;
+      process.env.TMPDIR = tmp;
+      try {
+        run(tmp);
+      } finally {
+        if (previous === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = previous;
+      }
+    };
+
+    it.each(["directory", "file"])("reports history missing or failed, and leaves no scratch folder, when the %s is mode 000", (shape) => {
+      const { repo, cache, git } = fixture();
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+      mkdirSync(join(repo, ".vitals"));
+      execFileSync("python3", ["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('create table h(v text)'); c.commit(); c.close()", join(repo, ".vitals", "store.db")]);
+      git("add", "a.ts");
+      git("commit", "-qm", "fixture");
+      const locked = shape === "directory" ? join(repo, ".vitals") : join(repo, ".vitals", "store.db");
+      chmodSync(locked, 0);
+      try {
+        withScratchTmp((tmp) => {
+          const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+          try {
+            expect(prepared.binding.history.status).toBe(shape === "directory" ? "missing" : "failed");
+            expect(prepared.binding.history.sha256).toBeUndefined();
+            expect(prepared.binding.history.reason).toBeTruthy();
+          } finally {
+            prepared.cleanup();
+          }
+          expect(readEntriesSafe(tmp).entries.map((entry) => entry.name).filter((name) => name.startsWith("harvey-vitals-"))).toEqual([]);
+        });
+      } finally {
+        chmodSync(locked, 0o755);
+      }
+    });
+  });
+
   // GitLab !348 348-S3-1: `.vitals -> <outside>` with no audit cache made the run hash and copy the outside store.db.
   describe("the client's own history database", () => {
     const sqlite = (path: string) => execFileSync("python3", ["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('create table h(v text)'); c.commit(); c.close()", path]);
@@ -299,6 +453,28 @@ describe("prepareVitalsRun and a working-tree link out of the target (#2259)", (
       const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
       try {
         expect(prepared.binding.history).toMatchObject({ status: "usable", source: "client-checkout" });
+      } finally {
+        prepared.cleanup();
+      }
+    });
+
+    // GitLab #2259, 362-S1-1: `store.db -> lnk/../x.db` with `lnk` pointing outside. Lexically that is `.vitals/x.db`
+    // (absent); the kernel reads the outside database.
+    it("is treated as absent and disclosed when a link goes through a directory link and `..`", () => {
+      const { outside, repo, cache, git } = fixture();
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+      git("add", "a.ts");
+      git("commit", "-qm", "fixture");
+      mkdirSync(join(outside, "odir"));
+      sqlite(join(outside, "x.db"));
+      mkdirSync(join(repo, ".vitals"));
+      symlinkSync(join(outside, "odir"), join(repo, ".vitals", "lnk"));
+      symlinkSync("lnk/../x.db", join(repo, ".vitals", "store.db"));
+      const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(prepared.binding.history).toMatchObject({ status: "missing", source: "none" });
+        expect(prepared.binding.history.sha256).toBeUndefined();
+        expect(prepared.binding.history.reason).toMatch(/^the client checkout's \.vitals\/store\.db was not read: it is not a regular file inside the checkout/);
       } finally {
         prepared.cleanup();
       }

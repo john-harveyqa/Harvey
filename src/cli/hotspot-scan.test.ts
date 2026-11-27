@@ -345,6 +345,50 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     expect(artifactText).not.toContain(outside);
   });
 
+  // GitLab #2259, 362-S1-1 and 362-S1-2: through the real Vitals, outside content must not be scored under an in-target name by
+  // any of the shapes that reached it: a committed link under node_modules (which the copy skips), a path beneath an in-target
+  // directory link whose target holds a link out, and an absolute link whose text goes through a directory link and `..`.
+  it.skipIf(!realVitals)("scores no outside content through node_modules, an in-target directory link or a `..` link, and names each", () => {
+    const branchy = (name: string) => `export function ${name}(a: number, b: number) {\n  if (a > 1) {\n    for (let i = 0; i < b; i++) {\n      if (i % 2) { a += i; } else { a -= 1; }\n    }\n    return a * 2;\n  }\n  return a;\n}\n`;
+    const deep = Array.from({ length: 30 }, (_, i) => `export function outsideMarkerQ7${i}(a: number[]) {\n  for (const x of a) {\n    if (x) {\n      for (const y of a) {\n        if (y) {\n          while (x > y) {\n            if (x) { return 1; }\n          }\n        }\n      }\n    }\n  }\n  return 0;\n}\n`).join("");
+    const outside = mkdtempSync(join(tmpdir(), "harvey-hotspot-outside-"));
+    const target = mkdtempSync(join(tmpdir(), "harvey-hotspot-seal-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-hotspot-seal-cache-"));
+    dirs.push(outside, target, cache);
+    writeFileSync(join(outside, "marker.ts"), deep);
+    writeFileSync(join(outside, "marker2.ts"), `${deep}// second\n`);
+    mkdirSync(join(outside, "odir"));
+    mkdirSync(join(target, "src", "indir"), { recursive: true });
+    mkdirSync(join(target, "lib"));
+    mkdirSync(join(target, "node_modules", "pkg"), { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: target, stdio: "ignore" });
+    git("init", "-q");
+    // Two commits per path, so each passes Vitals' churn gate; the links change target between them.
+    for (const [round, marker] of [[1, "marker.ts"], [2, "marker2.ts"]] as const) {
+      for (const name of ["one", "two", "abslex"]) writeFileSync(join(target, "src", `${name}.ts`), `${branchy(name)}// round ${round}\n`);
+      writeFileSync(join(target, "src", "indir", "out.ts"), `${branchy("indir")}// round ${round}\n`);
+      for (const link of [join(target, "lib", "out.ts"), join(target, "node_modules", "pkg", "evil.ts")]) {
+        rmSync(link, { force: true });
+        symlinkSync(join(outside, marker), link);
+      }
+      git("add", "-f", ".");
+      git("commit", "-qm", `round ${round}`);
+    }
+    rmSync(join(target, "src", "indir"), { recursive: true });
+    symlinkSync(join(target, "lib"), join(target, "src", "indir"));
+    symlinkSync(join(outside, "odir"), join(target, "src", "olnk"));
+    rmSync(join(target, "src", "abslex.ts"));
+    symlinkSync(`${target}/src/olnk/../marker.ts`, join(target, "src", "abslex.ts"));
+    const outPath = join(cache, "M3.json");
+    execFileSync("node_modules/.bin/tsx", [CLI, target, "--out", outPath, "--history-cache", cache], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const artifactText = readFileSync(outPath, "utf8");
+    const artifact = JSON.parse(artifactText) as M3Artifact & { hotspots: Array<{ file_path: string; complexity?: number }> };
+    expect(artifact.hotspots.map((row) => row.file_path).sort()).toEqual(["src/one.ts", "src/two.ts"]);
+    const evidence = artifact.findings.filter((finding) => finding.id === "M3-ALIAS-00").map((finding) => finding.evidence).join("\n");
+    for (const path of ["lib/out.ts", "node_modules/pkg/evil.ts", "src/abslex.ts"]) expect(evidence, path).toContain(`${path} (symbolic link resolves outside the scanned tree)`);
+    expect(artifactText).not.toContain(outside);
+  });
+
   // GitLab #2259: the reduced tier (no Vitals installed: an empty HOME here) already refused to read a tracked link out
   // of the target, but dropped it without a word. It is named in M3-ALIAS-00 like the Vitals tier names it.
   it("names a tracked link out of the target in M3-ALIAS-00 in the reduced tier", () => {
@@ -366,9 +410,11 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     git("commit", "-qm", "two");
     rmSync(join(target, "src", "app.ts"));
     symlinkSync(join(outside, "marker.ts"), join(target, "src", "app.ts"));
-    const stdout = execFileSync("node_modules/.bin/tsx", [CLI, target, "--history-cache", cache], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
-    // The reduced tier writes no --out artifact (it reports "EMPTY CAPTURE" by design), so the row is read from the console.
+    const outPath = join(cache, "M3.json");
+    const stdout = execFileSync("node_modules/.bin/tsx", [CLI, target, "--out", outPath, "--history-cache", cache], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
     expect(stdout).toContain("M3 REDUCED TIER");
+    // MEASURED 2026-11-27: the reduced tier marks current health not-assessed, so usableCapture is false and `--out` is not
+    // written ("M3 EMPTY CAPTURE", for every row alike, as before this change); the row is read from the console.
     expect(stdout).toContain("Coverage — symbolic link outside the scanned tree not assessed");
     expect(stdout).toMatch(/src\/one\.ts/);
   });
