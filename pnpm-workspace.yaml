@@ -13,3 +13,12 @@ allowBuilds:
   # native binary). Flip one to true only with a measurement showing what it fixes.
   sharp: false
   unrs-resolver: false
+
+# GitLab #2251: tldts-core 7.4.20 (reached through lighthouse -> tldts-icann 7.4.19) is flagged deprecated
+# by the registry, "Partial release ... Use >=7.4.22". MEASURED 2026-11-27: `pnpm update --depth Infinity
+# [--latest]` on tldts-icann and tldts-core left the lockfile on 7.4.20, so the transitive pin is moved
+# here. Falsifier (exits 0 once the registry lifts the flag, 1 while it stands; MEASURED 2026-11-27: 1 for
+# 7.4.20, 0 for the unflagged 7.6.1): test -z "$(npm view tldts-core@7.4.20 deprecated)". When it exits 0,
+# try dropping this override.
+overrides:
+  tldts-core: ^7.4.22

@@ -114,9 +114,9 @@ describe("idConventionDrift (#1527)", () => {
   // GitLab #1944: ws GHSA-37g9-w4hg-h9qr has no CVE id yet (its repository advisory's cve_id is null), so it
   // is the one claim keyed by its GHSA; osv-staleness fails it the day OSV carries it (keptReasonDrift),
   // and then idConventionDrift names the CVE alias.
-  it("reads the production claims' id, which is CVE-keyed today except an osv-missing advisory with no CVE yet", () => {
+  it("reads the production claims' id, which is CVE-keyed today except osv-missing advisories with no CVE yet", () => {
     const ghsaKeyed = CURATED_CLAIMS.filter((c) => c.id?.startsWith("GHSA-"));
-    expect([...new Set(ghsaKeyed.map((c) => c.id))]).toEqual(["GHSA-37g9-w4hg-h9qr"]);
+    expect([...new Set(ghsaKeyed.map((c) => c.id))].sort()).toEqual(["GHSA-37g9-w4hg-h9qr", "GHSA-37m8-qm4g-gxcg", "GHSA-g987-ghpm-49w8", "GHSA-wwgw-vggh-5g74"]);
     expect(ghsaKeyed.every((c) => c.kept === "osv-missing")).toBe(true);
     expect(CURATED_CLAIMS.every((c) => c.id !== undefined)).toBe(true);
   });

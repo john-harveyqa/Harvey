@@ -407,6 +407,48 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     source: "https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr",
     repoAdvisory: "https://github.com/websockets/ws/security/advisories/GHSA-37g9-w4hg-h9qr",
   },
+  // GitLab #2248: three axios advisories published by axios/axios on 2026-11-24, no CVE id yet. Ranges are
+  // each repository advisory's own `vulnerable_version_range`, verbatim (MEASURED 2026-11-27,
+  // api.github.com/repos/axios/axios/security-advisories/<GHSA>); all three rate high, CVSS 4.0 8.3.
+  // Kept `osv-missing`: api.osv.dev/v1/vulns/<GHSA> answered 404 for all three on 2026-11-27 and a waiver
+  // (which must name an advisory OSV delivers) would hide a High advisory from every client. Retire each
+  // once OSV serves it; osv-staleness fails the entry the day it does.
+  {
+    name: "axios",
+    ranges: [{ introduced: "0.31.0", fixed: "0.35.0" }],
+    id: "GHSA-37m8-qm4g-gxcg",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Proxy bypass ignored for npm-style variables (GHSA-37m8-qm4g-gxcg, CVSS 4.0 8.3): axios 0.31.0 through 0.34.0 picks a proxy from `npm_config_http_proxy` but its bypass check reads only `no_proxy` and `NO_PROXY`, so an `npm_config_no_proxy` entry does not exempt loopback-equivalent names such as `localhost.` and the request is sent to the proxy.",
+    fix: "Upgrade axios to >= 0.35.0. Until then set `no_proxy` / `NO_PROXY` rather than the npm_config_ spelling.",
+    source: "https://github.com/axios/axios/security/advisories/GHSA-37m8-qm4g-gxcg",
+    repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-37m8-qm4g-gxcg",
+  },
+  {
+    name: "axios",
+    ranges: [{ introduced: "0.19.0", fixed: "0.35.0" }, { introduced: "1.0.0", fixed: "1.21.0" }],
+    id: "GHSA-g987-ghpm-49w8",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "NO_PROXY entries do not match equivalent host forms (GHSA-g987-ghpm-49w8, CVSS 4.0 8.3): the Node HTTP adapter can route a request through an environment-configured proxy even though NO_PROXY lists the destination, when the destination is written as a Unicode IDN or an expanded IPv6 form. Affects axios 0.19.0 through 0.34.0 and 1.0.0 through 1.20.0.",
+    fix: "Upgrade axios to >= 1.21.0 (or >= 0.35.0 on the 0.x line). Until then write NO_PROXY entries in the exact form the request URL uses.",
+    source: "https://github.com/axios/axios/security/advisories/GHSA-g987-ghpm-49w8",
+    repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-g987-ghpm-49w8",
+  },
+  {
+    name: "axios",
+    ranges: [{ introduced: "0.17.0", fixed: "0.35.0" }, { introduced: "1.0.0", fixed: "1.21.0" }],
+    id: "GHSA-wwgw-vggh-5g74",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "`proxy: false` bypassed by Node's native proxy agent (GHSA-wwgw-vggh-5g74, CVSS 4.0 8.3): with Node's native proxy-agent support enabled (Node 22.21.0+ and 24.5.0+) the Node HTTP adapter can ignore `proxy: false`, so a proxy configured in the environment receives requests the application meant to send directly. Affects axios 0.17.0 through 0.34.0 and 1.0.0 through 1.20.0.",
+    fix: "Upgrade axios to >= 1.21.0 (or >= 0.35.0 on the 0.x line). Until then do not enable Node's native proxy-agent support on a process that depends on `proxy: false`.",
+    source: "https://github.com/axios/axios/security/advisories/GHSA-wwgw-vggh-5g74",
+    repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-wwgw-vggh-5g74",
+  },
   // GitLab #1553 retired the five High undici advisories GitLab #1503 added here as `osv-missing`
   // (CVE-2026-109383, -109829, -109855, -87018, -109869; fixed in 6.29.1, 7.30.1 and 8.12.2). OSV
   // ingested every one on 2026-10-23/27 with the same SEMVER ranges and a HIGH rating (MEASURED
