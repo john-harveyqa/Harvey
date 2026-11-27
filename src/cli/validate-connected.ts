@@ -46,7 +46,7 @@
 import "./sync-stdio.js";
 import { arg, assertKnownFlags } from "./args.js";
 import { buildCoverageMatrix, CORPUS, isLiveTier, LIVE_TIERS, type LiveTier, type MatrixRow } from "../scan/calibration.js";
-import { hasPgGraphql, LOCAL_REST_URL, probeExposedSchemas, readOnlyLocalConnection, runSupabaseScan } from "../scan/supabase.js";
+import { hasPgGraphql, LOCAL_REST_URL, probeExposedSchemas, readLocalExtensions, runSupabaseScan } from "../scan/supabase.js";
 import { checkExposedSchemas, checkGraphqlIntrospection, type ExtensionInfo } from "../scan/supabase-config.js";
 import { connectionTarget, redactConnectionText } from "../scan/pg-connection-display.js";
 import type { Finding } from "../findings.js";
@@ -61,19 +61,6 @@ const restUrl = (arg("--rest-url") ?? LOCAL_REST_URL).replace(/\/$/, "");
 // error about it is printed through redactConnectionText.
 const dbTarget = connectionTarget(dbUrl);
 const errorText = (e: unknown): string => redactConnectionText(e instanceof Error ? e.message : String(e), dbUrl);
-
-const EXTENSIONS_SQL = `select extname as name, extnamespace::regnamespace::text as schema, extversion as installed_version from pg_extension;`;
-
-async function readExtensions(): Promise<ExtensionInfo[]> {
-  const { default: postgres } = await import("postgres");
-  // GitLab #1798: this gate's own catalog read opens its session read-only too, as the scan does.
-  const sql = postgres(readOnlyLocalConnection(dbUrl), { max: 1, idle_timeout: 5 });
-  try {
-    return (await sql.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
-  } finally {
-    await sql.end();
-  }
-}
 
 const findings: Finding[] = [];
 const venues = new Set<LiveTier>();
@@ -95,7 +82,7 @@ let extensions: ExtensionInfo[] = [];
 let dbFindings: Finding[] | undefined;
 let dbRole = "";
 try {
-  extensions = await readExtensions();
+  extensions = await readLocalExtensions(dbUrl);
   // GitLab #887: the product scan dials --db too. It used to dial the default local socket whatever
   // --db said, so against a stack published anywhere else (CI's dind service, a second local stack
   // on other ports) the extensions probe connected and the local venue then scored nothing.

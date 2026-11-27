@@ -1,12 +1,15 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { renderFidelityBreaches } from "../render-fidelity.js";
-import { dedupeAutoExposed, hasPgGraphql, parseExposedSchemas, probeExposedSchemas, runSupabaseScan } from "./supabase.js";
+import { dedupeAutoExposed, hasPgGraphql, parseExposedSchemas, probeExposedSchemas, readLocalExtensions, runSupabaseScan } from "./supabase.js";
+import { connectionTarget, redactConnectionText } from "./pg-connection-display.js";
+import { runDetectDeeper, withReadOnlySession } from "../cli/detect-deeper.js";
+import { collectCapacityPlans, openCapacitySqlSession } from "../capacity-postgres.js";
 import { checkGraphqlIntrospection } from "./supabase-config.js";
 import { mechanicalFinding } from "./common.js";
 import { splitPgPassword } from "../secret-argv.js";
@@ -33,7 +36,7 @@ const { mockExtensions, mockDrift, mockRealtimeLocal, mockSession } = vi.hoisted
   // GitLab #2209: `failQuery` makes the first statement containing it fail; inside a transaction that leaves it
   // aborted, as PostgreSQL does, so every later statement fails with 25P02 until a savepoint rolls back.
   // `abortedRefusals` counts those.
-  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[], failQuery: undefined as string | undefined, inTransaction: false, aborted: false, abortedRefusals: 0, cronExists: false, serverStartedInTransaction: undefined as string | undefined },
+  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[], failQuery: undefined as string | undefined, inTransaction: false, transactionMode: "", aborted: false, abortedRefusals: 0, cronExists: false, serverStartedInTransaction: undefined as string | undefined },
   // GitLab #1609: the local-mode realtime.messages answers, per test; undefined keeps the RLS-on default.
   mockRealtimeLocal: { value: undefined as undefined | { rlsEnabled: boolean; grants: unknown } },
   mockExtensions: { value: [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }] as unknown[] },
@@ -54,6 +57,7 @@ vi.mock("postgres", async (importOriginal) => {
     begin: vi.fn(async (mode: string, fn: (tx: unknown) => unknown) => {
       mockSession.queries.push(`begin ${mode}`);
       mockSession.inTransaction = true;
+      mockSession.transactionMode = mode;
       try {
         const result = await fn(client);
         mockSession.queries.push("commit");
@@ -94,6 +98,9 @@ vi.mock("postgres", async (importOriginal) => {
         // GitLab #1997: the server, database and role the Splinter child is told to confirm.
         return [{ defaultReadOnly: setting, readOnly: setting, role: user, serverStarted: (mockSession.inTransaction ? mockSession.serverStartedInTransaction : undefined) ?? MOCK_SERVER_STARTED, database }];
       }
+      // GitLab #2263: detect-deeper reads its transaction back; the capacity collector reads the database name.
+      if (query.includes("current_setting('transaction_read_only') as \"readOnly\"")) return [{ readOnly: mockSession.inTransaction && mockSession.transactionMode.includes("read only") ? "on" : "off" }];
+      if (query.includes("current_database() as name")) return [{ name: "postgres" }];
       if (query.includes("has_table_privilege") && mockRealtimeLocal.value) return mockRealtimeLocal.value.grants as unknown[];
       if (query.includes("realtime")) return [{ rlsEnabled: mockRealtimeLocal.value?.rlsEnabled ?? true }];
       if (query.includes("catalogAccessible") && mockDrift.value) return [{ schema: "public", catalogAccessible: true }];
@@ -111,6 +118,8 @@ vi.mock("postgres", async (importOriginal) => {
       if (query.includes("prosecdef")) return [];
       return [];
     }),
+    // GitLab #2263: the capacity collector reserves its one connection (src/capacity-postgres.ts).
+    reserve: vi.fn(async () => ({ unsafe: client.unsafe, release: () => {} })),
     end: vi.fn(async () => {}),
     };
     return client;
@@ -179,6 +188,7 @@ afterEach(() => {
   mockSession.queries = [];
   mockSession.failQuery = undefined;
   mockSession.inTransaction = false;
+  mockSession.transactionMode = "";
   mockSession.aborted = false;
   mockSession.abortedRefusals = 0;
   mockSession.cronExists = false;
@@ -1279,11 +1289,16 @@ describe("runSupabaseScan", () => {
 // a typed literal (`text 'x'`) and a literal cast to a reg* type, which must carry its schema. What is not read:
 // a function that takes an object name as text (has_table_privilege(oid, text, text), to_regclass), whose text
 // arguments in the scan's SQL are all schema-qualified ('realtime.messages').
-const SYNTAX_BEFORE_PARENTHESIS = new Set(["as", "and", "or", "not", "on", "where", "select", "from", "join", "exists", "coalesce", "any", "when", "then", "else", "lateral", "over", "filter", "values", "array"]);
+// GitLab #2263: `all` (`x operator(pg_catalog.<>) all (array[...])`) and `explain` (its option list) are syntax too.
+const SYNTAX_BEFORE_PARENTHESIS = new Set(["as", "and", "or", "not", "on", "where", "select", "from", "join", "exists", "coalesce", "any", "all", "when", "then", "else", "lateral", "over", "filter", "values", "array", "explain"]);
+// A utility statement names a setting or nothing, and the `=` of a SET is syntax, not an operator (GitLab #2263: the
+// capacity collector's BEGIN, SET LOCAL, SHOW and ROLLBACK).
+const UTILITY_STATEMENT = /^\s*(set|show|begin|start|rollback|commit|reset)\b/i;
 const OPERATOR_KEYWORDS = new Set(["in", "between", "like", "ilike", "similar", "using", "nullif"]);
 // Words a string literal may follow without being a typed literal.
 const BEFORE_LITERAL = new Set(["then", "else", "when", "zone", "select"]);
 function searchPathNames(sql: string): string[] {
+  if (UTILITY_STATEMENT.test(sql)) return [];
   const tokens = (sql
     .match(/\/\*[\s\S]*?\*\/|--[^\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*"|::|[A-Za-z_][A-Za-z0-9_$]*|[0-9]+|[+\-*/<>=~!@#%^&|`?]+|\S/g) ?? []).filter((t) => !t.startsWith("/*") && !t.startsWith("--"));
   const word = (i: number): string => (tokens[i] ?? "").toLowerCase();
@@ -1324,6 +1339,10 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
     ["select case k when 'r' then 1 end, nullif(a, b), a is distinct from b, x between 1 and 2, y like 'z'", ["case", "nullif", "distinct", "between", "like"]],
     ["select public.f(1), operator(public.=)", ["public.f(", "operator(public.=)"]],
     ["select 'pg_proc'::pg_catalog.regclass, 'pg_catalog.pg_class'::pg_catalog.regclass, date '2026-11-26', x at time zone 'UTC'", ["'pg_proc'::regclass", "date '2026-11-26'"]],
+    ["SET LOCAL statement_timeout = 1500", []],
+    ["EXPLAIN (FORMAT JSON)", []],
+    ["select 1 where n.nspname operator(pg_catalog.<>) all (array['pg_catalog']) and m.nspname <> all (array['x'])", ["<>"]],
+    ["select set_config('a', 'b', true)", ["set_config("]],
   ] as const)("reads %s", (sql, names) => {
     expect(searchPathNames(sql)).toEqual(names);
   });
@@ -1355,6 +1374,54 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
       expect(local.some((q) => q.includes("transaction_read_only"))).toBe(true);
       expect([...local, ...hosted].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // GitLab #2263 — every other postgres.js client in src/. The files that import the driver are discovered, not listed,
+  // so a new client fails here until its statements are collected below. The client's own query in a capacity
+  // EXPLAIN is the client's SQL, resolved as its application resolves it, so only the EXPLAIN's own words are read.
+  it("holds for every statement every other postgres.js client in src/ sends", async () => {
+    const root = join(import.meta.dirname, "..");
+    const importers = (readdirSync(root, { recursive: true }) as string[])
+      .filter((file) => /\.m?ts$/.test(file) && !file.endsWith(".test.ts") && !file.endsWith(".d.ts"))
+      .filter((file) => /from "postgres"|import\("postgres"\)/.test(readFileSync(join(root, file), "utf8")))
+      .map((file) => file.split("\\").join("/"))
+      .sort();
+    expect(importers, "a new postgres.js client: collect its statements in this test").toEqual(["capacity-postgres.ts", "cli/detect-deeper.ts", "scan/pg-connection-display.ts", "scan/supabase.ts"]);
+
+    const sent = (run: () => Promise<unknown>) => async (): Promise<string[]> => {
+      mockSession.queries = [];
+      await run();
+      return mockSession.queries.filter((q) => !/^(begin |commit$)/.test(q));
+    };
+    // scan/supabase.ts: the scan's statements are collected by the test above; this is validate-connected's own read.
+    const extensions = await sent(() => readLocalExtensions("postgresql://postgres:postgres@127.0.0.1:54322/postgres"))();
+    expect(extensions.some((q) => q.includes("pg_extension"))).toBe(true);
+    // cli/detect-deeper.ts: its whole session, with the tenant review on so the policy read is sent too.
+    const detectDeeper = await sent(() => withReadOnlySession("postgresql://postgres:postgres@127.0.0.1:54322/postgres", (sql) => runDetectDeeper(sql, new Set(), { tenantKey: "tenant_id" })))();
+    for (const marker of ["transaction_read_only", "prosecdef", "pg_tables", "has_table_privilege", "pg_policies"]) expect(detectDeeper.some((q) => q.includes(marker)), marker).toBe(true);
+    // scan/pg-connection-display.ts parses a connection string and sends nothing.
+    const display = await sent(async () => {
+      connectionTarget("postgresql://postgres:secret@127.0.0.1:54322/postgres");
+      redactConnectionText("x", "postgresql://postgres:secret@127.0.0.1:54322/postgres");
+    })();
+    expect(display).toEqual([]);
+    // capacity-postgres.ts: the session's opening statements, then one plan with EXPLAIN ANALYZE authorized.
+    const database = { host: "127.0.0.1", port: 54322, name: "postgres" };
+    const opening = await sent(async () => { await (await openCapacitySqlSession("postgresql://postgres:postgres@127.0.0.1:54322/postgres", database)).close(); })();
+    expect(opening.some((q) => q.includes("current_database"))).toBe(true);
+    const planned: string[] = [];
+    await collectCapacityPlans({
+      query: async (text) => {
+        planned.push(text);
+        if (text === "SHOW transaction_read_only") return [{ transaction_read_only: "on" }];
+        return text.startsWith("EXPLAIN") ? [{ "QUERY PLAN": [{ Plan: { "Node Type": "Seq Scan", "Total Cost": 1, "Plan Rows": 1 }, "Execution Time": 1 }] }] : [];
+      },
+      close: async () => {},
+    }, { database, statementTimeoutMs: 1_500, analyzeAuthorization: "made-up-approval", hotQueries: [{ id: "q", sql: "select id from made_up_orders", maxTotalCost: null, analyze: { maxExecutionMs: null } }] });
+    expect(planned.filter((q) => q.startsWith("EXPLAIN"))).toHaveLength(2);
+    const capacity = [...opening, ...planned.map((q) => (q.startsWith("EXPLAIN") ? q.slice(0, q.indexOf(")") + 1) : q))];
+
+    expect([...extensions, ...detectDeeper, ...capacity].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);
   });
 });
 

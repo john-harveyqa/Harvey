@@ -239,6 +239,19 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
   }
   throw new Error("openReadOnlySession needs at least one candidate connection");
 }
+// validate-connected's own catalog read (the pg_graphql check of its connected venue), on a session opened as the scan
+// opens its own: read-only (GitLab #1798), fetch_types off and the scan's schema-qualified statement (GitLab #2263). It
+// lives here so the search_path guard collects it with the scan's statements (supabase.test.ts).
+export async function readLocalExtensions(connectionString: string): Promise<ExtensionInfo[]> {
+  const { default: postgres } = await import("postgres");
+  const sql = postgres(readOnlyLocalConnection(connectionString), { max: 1, idle_timeout: 5, fetch_types: false });
+  try {
+    return (await sql.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
+  } finally {
+    await sql.end();
+  }
+}
+
 // #1494 — `supabase start`'s default REST URL. Exported so a CLI caller can default `--rest-url`
 // to it without hardcoding the port twice.
 export const LOCAL_REST_URL = "http://127.0.0.1:54321/rest/v1";
