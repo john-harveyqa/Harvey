@@ -32,6 +32,8 @@ import { reviewFinding } from "../review-tier.js";
 import { mechanicalFinding } from "./common.js";
 import { gateOnAuthMethod, type AuthMethods } from "./supabase-config.js";
 import type { AdmittedFiles } from "./mechanical-context.js";
+import { blankBlockComments, squeezeBlanks } from "./sql-linear.js";
+import { bypassRlsRoles, executeGrantLookup, quoteIdentifier, storageBucketInserts } from "./supabase-sql-statements.js";
 
 // What the SQL checks read: a directory they list themselves (a direct caller with no scan context),
 // or a mechanical scan context's admitted files (GitLab #2116).
@@ -90,7 +92,7 @@ function resolveRlsState(sources: { file: string; raw: string }[]): Map<string, 
 // statement it's warning about) can't register as a real create/enable/disable. Keep the line count
 // stable by blanking rather than deleting, so reported line numbers stay accurate.
 function stripSqlComments(raw: string): string {
-  return raw.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/--[^\n]*/g, "");
+  return blankBlockComments(raw).replace(/--[^\n]*/g, "");
 }
 
 // #565 — a Supabase Table-Editor / no-code (Lovable/Bolt/v0) export commits its schema as a single
@@ -219,9 +221,15 @@ export function checkMigrationRlsStatic(target: SqlTarget): Finding[] {
 // This is the detector behind the gap we proposed adding to that sheet upstream
 // (OWASP/CheatSheetSeries#2309 item 1) — filed because the sheet documents the FORCE line but not
 // the BYPASSRLS bypass it does not close.
-const BYPASSRLS_ROLE = /(?:create|alter)\s+role\s+([a-z0-9_"]+)([^;]*?)\bbypassrls\b/gi;
 const FORCE_RLS = /alter\s+table\s+(?:only\s+)?(?:([a-z0-9_]+)\.)?([a-z0-9_]+)\s+force\s+row\s+level\s+security/gi;
 const CREATE_POLICY_ON = /create\s+policy\s+[a-z0-9_"]+\s+on\s+(?:([a-z0-9_]+)\.)?([a-z0-9_]+)/gi;
+
+// The statement as written, for the report: no control character or backtick (a code span's delimiter), and no more than a screenful of a statement that runs on.
+function clipEvidence(text: string): string {
+  const clean = text.replace(/[\p{Cc}\u2028\u2029]/gu, " ").replace(/`/g, "'");
+  // The statement ends at its BYPASSRLS keyword, so a long one keeps its start and that end.
+  return clean.length > 400 ? `${clean.slice(0, 200)} … ${clean.slice(-190)}` : clean;
+}
 
 export function checkMigrationRlsBypass(target: SqlTarget): Finding[] {
   const sources = readRlsSqlSources(target);
@@ -256,11 +264,13 @@ export function checkMigrationRlsBypass(target: SqlTarget): Finding[] {
       if ((m[1] ?? "public").toLowerCase() !== "public") continue;
       policied.add(m[2]!.toLowerCase());
     }
-    for (const m of sql.matchAll(BYPASSRLS_ROLE)) {
-      const role = m[1]!.replace(/"/g, "").toLowerCase();
+    for (const m of bypassRlsRoles(sql)) {
+      // GitLab #2266: the name is written as a Postgres identifier (case kept, quoted when it is not a plain lower-case
+      // word), so the fix command below names this role and nothing else, whatever the migration called it.
+      const role = quoteIdentifier(m.role);
       // `nobypassrls` contains "bypassrls"; the \b in the pattern does not exclude it because the
       // preceding "no" is a word character run, so reject it explicitly.
-      if (/\bnobypassrls\b/i.test(m[0])) continue;
+      if (/\bnobypassrls\b/i.test(m.text)) continue;
       const line = sql.slice(0, m.index).split("\n").length;
       findings.push(
         mechanicalFinding({
@@ -270,7 +280,7 @@ export function checkMigrationRlsBypass(target: SqlTarget): Finding[] {
           category: "Supabase config",
           taxonomy: "Role with BYPASSRLS defeats row-level security (static)",
           location: `${rel}:${line}`,
-          evidence: `${m[0].trim().replace(/\s+/g, " ")} — in ${rel}.`,
+          evidence: `${clipEvidence(m.text.trim().replace(/\s+/g, " "))} — in ${rel}.`,
           impact:
             "PostgreSQL documents that roles with BYPASSRLS always bypass row security; FORCE ROW LEVEL SECURITY does not constrain them, because FORCE governs the table owner. Any request served over a connection using this role reads and writes every tenant's rows regardless of the policies defined on the table.",
           fix: `Remove BYPASSRLS from ${role} (\`alter role ${role} nobypassrls;\`) and reserve privileged connections for migrations and administrative jobs. If a code path must use one to serve user requests, it has to re-implement tenant scoping itself, because the database will no longer do it.`,
@@ -449,7 +459,6 @@ export function checkMigrationRlsCommandCoverage(target: SqlTarget): Finding[] {
 // Review tier, per the issue's "static analysis indicates … confirm live" framing: a deliberately
 // public asset bucket (avatars, marketing images) is a legitimate design, and the migration text
 // cannot say which one this is.
-const STORAGE_BUCKET_INSERT = /insert\s+into\s+storage\.buckets\s*\(([^)]*)\)\s*values/gi;
 const CALLER_PREDICATE = /auth\.(uid|jwt|role)\s*\(\)|current_setting\s*\(|\bowner\b/i;
 const ANON_ROLE = /^(anon|public)$/;
 
@@ -479,12 +488,12 @@ export function checkMigrationStorageBuckets(target: SqlTarget): Finding[] {
   const findings: Finding[] = [];
   for (const { file: rel, raw } of sources) {
     const sql = stripSqlComments(raw);
-    for (const m of sql.matchAll(STORAGE_BUCKET_INSERT)) {
-      const cols = columnDefs(m[1]!).map((c) => c.trim().toLowerCase());
+    for (const m of storageBucketInserts(sql)) {
+      const cols = columnDefs(m.columns).map((c) => c.trim().toLowerCase());
       const publicIdx = cols.indexOf("public");
       if (publicIdx === -1) continue; // no `public` column — Postgres defaults it to false
       const idIdx = cols.indexOf("id") === -1 ? cols.indexOf("name") : cols.indexOf("id");
-      for (const tuple of valueTuples(sql, m.index + m[0].length)) {
+      for (const tuple of valueTuples(sql, m.end)) {
         const values = columnDefs(tuple).map((v) => v.trim());
         if (!/^true$/i.test(values[publicIdx] ?? "")) continue;
         const bucket = (values[idIdx] ?? "(unnamed)").replace(/'/g, "");
@@ -573,7 +582,8 @@ function inferTenancyModel(sql: string, table: string | undefined, override?: Te
   if (body === null) return { tenantKey: "", mode: "per-user" };
   const declared = override?.tenantKey && VALID_COLUMN_NAME.test(override.tenantKey) ? override.tenantKey : undefined;
   const candidates = declared ? [declared, ...TENANT_KEY_CANDIDATES] : TENANT_KEY_CANDIDATES;
-  const key = candidates.find((c) => new RegExp(`[(,\\n]\\s*${c}\\s+\\w`, "i").test(body));
+  const squeezed = squeezeBlanks(body);
+  const key = candidates.find((c) => new RegExp(`[(,\\n]\\s*${c}\\s+\\w`, "i").test(squeezed));
   return key ? { tenantKey: key } : { tenantKey: "", mode: "per-user" };
 }
 
@@ -632,7 +642,7 @@ function foreignKeyOf(def: string): [string, string] | null {
 function unrecognisedScopeColumns(sql: string, table: string): string[] {
   const body = tableBody(sql, table);
   if (body === null) return [];
-  const idCols = [...body.matchAll(SCOPE_COLUMN)].map((m) => m[1]!.toLowerCase());
+  const idCols = [...squeezeBlanks(body).matchAll(SCOPE_COLUMN)].map((m) => m[1]!.toLowerCase());
   const fkCols = columnDefs(body)
     .map(foreignKeyOf)
     .filter((fk): fk is [string, string] => fk !== null && TENANT_TABLE.test(fk[1]))
@@ -875,10 +885,11 @@ const ASSUMED_DEFAULT_FUNCTION_EXPOSURE = ["anon", "authenticated"];
 // A `revoke execute on function <name> ... from <role>` for THIS function — the one static signal
 // that contradicts the PUBLIC-grant default above. Only the roles a client can actually hold
 // matter; a revoke from some other role leaves the function client-reachable.
-function revokedFromClient(sql: string, name: string): boolean {
-  const revoke = new RegExp(`revoke\\s+execute\\s+on\\s+function\\s+[\\w.]*\\b${name}\\s*\\([^)]*\\)\\s*from\\s+([^;]+);`, "i").exec(sql);
-  return revoke !== null && /\b(anon|authenticated|public)\b/i.test(revoke[1]!);
+function revokedFromClient(sql: string): (name: string) => boolean {
+  const lookup = executeGrantLookup(sql, "revoke", "from");
+  return (name) => lookup(name)?.client === true;
 }
+
 
 // SECURITY DEFINER caller-authorization review over committed migration SQL (#264) — the source-
 // tier feed for the class definer-review.ts already adjudicates live (detect-deeper.ts's
@@ -897,7 +908,8 @@ export function checkMigrationDefinerAuthz(target: SqlTarget): Finding[] {
   const findings: Finding[] = [];
 
   for (const { file, sql } of migrations) {
-    const parsed = parseDefinerFunctions(sql).filter((fn) => !revokedFromClient(sql, fn.name));
+    const revoked = revokedFromClient(sql);
+    const parsed = parseDefinerFunctions(sql).filter((fn) => !revoked(fn.name));
     const byName = new Map(parsed.map((fn) => [`${fn.schema}.${fn.name}`, fn]));
     const reviewable = parsed.map((fn) => ({ ...fn, exposedTo: ASSUMED_DEFAULT_FUNCTION_EXPOSURE }));
 
@@ -1026,16 +1038,17 @@ const DEFINER_CALLER_AUTH = /auth\.(uid|jwt)\s*\(\)/i;
 const PRIVILEGED_WRITE_BODY = /\b(update|insert\s+into|delete\s+from|grant)\b/i;
 const RETURNS_DATA = /returns\s+(setof|table|record)\b/i;
 
-function grantedToAnon(sql: string, name: string): boolean {
-  const grant = new RegExp(`grant\\s+execute\\s+on\\s+function\\s+[\\w.]*\\b${name}\\s*\\([^)]*\\)\\s*to\\s+([^;]+);`, "i").exec(sql);
-  return grant !== null && /\b(anon|public)\b/i.test(grant[1]!);
+function grantedToAnon(sql: string): (name: string) => boolean {
+  const lookup = executeGrantLookup(sql, "grant", "to");
+  return (name) => lookup(name)?.anon === true;
 }
 
 export function checkMigrationDefinerAnonGrant(target: SqlTarget): Finding[] {
   const findings: Finding[] = [];
   for (const { file, sql } of readMigrations(target)) {
+    const granted = grantedToAnon(sql);
     for (const fn of parseDefinerFunctions(sql)) {
-      if (!grantedToAnon(sql, fn.name)) continue;
+      if (!granted(fn.name)) continue;
       // The write case is the authz pass's job; here we surface the READ/dump case it misses.
       if (PRIVILEGED_WRITE_BODY.test(fn.body)) continue;
       // A definer reader that checks its caller (auth.uid()/auth.jwt()) can be legitimately anon-scoped.
