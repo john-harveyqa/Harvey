@@ -1850,15 +1850,18 @@ const comparesValue = (e: ts.Expression): boolean => {
   return !ts.isTypeOfExpression(x) && !(ts.isPropertyAccessExpression(x) && /^(?:length|byteLength|size)$/.test(x.name.text));
 };
 
-// MR !355 review 355-S1-3: whether a comparison's outcome can deny the request or decides what the
-// code returns, inside `root` (a route's entry or a helper's body). It does when it is returned (or is a
-// concise arrow body), or is the condition of an `if` whose branch returns, throws or calls a deny
-// (redirect, notFound, ...) to a different end than the code after it, or of a `?:` that itself
-// decides, or initializes a local whose read decides. It climbs parentheses, `await`, `!` and `&&`
-// (both sides must hold), and `||` only inside an `if` condition, where either side runs the branch;
-// never `??`. `console.log(a === b)`, a local never read, `return a === b || true` and an `if` whose
-// branch only logs decide nothing.
-function decides(n: ts.Expression, root: ts.Node, viaLocal = false): boolean {
+// MR !355 review 355-S1-3, round 3 (355-R2-1): whether a comparison's outcome can deny the request or
+// decides what the code returns, inside `root` (a route's entry or a helper's body). It does when it
+// is returned (or is a concise arrow body), passed to `assert`/`invariant`, the condition of an `if`
+// that denies (branchDenies), the condition of a `?:` whose two results differ and which itself
+// decides, or the value of a local (declared or assigned: `valid = timingSafeEqual(…)` in a `try`)
+// whose read decides. It climbs parentheses, `await`, `!` and `&&`; `a || b` only where the other
+// side is also a comparison (key rotation: `k === A || k === B`) or denies (`ok || deny()`), and
+// any `||` inside an `if` condition, where either side runs the branch; never `??`.
+// `console.log(a === b)`, a local never read and `return a === b || true` decide nothing.
+const DECIDES_DEPTH = 3;
+function decides(n: ts.Expression, root: ts.Node, depth = 0): boolean {
+  if (depth > DECIDES_DEPTH) return false;
   let x: ts.Node = n;
   let through = false;
   for (;;) {
@@ -1866,7 +1869,9 @@ function decides(n: ts.Expression, root: ts.Node, viaLocal = false): boolean {
     if (ts.isParenthesizedExpression(p) || ts.isAwaitExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken)) x = p;
     else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) x = p;
     else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
-      through = true;
+      const other = p.left === x ? p.right : p.left;
+      if (p.left === x && deniesExpression(other, root)) return true;
+      if (!comparisonLike(other)) through = true;
       x = p;
     } else break;
   }
@@ -1874,38 +1879,117 @@ function decides(n: ts.Expression, root: ts.Node, viaLocal = false): boolean {
   if (ts.isIfStatement(p) && p.expression === x) return branchDenies(p, root);
   if (through) return false;
   if (ts.isReturnStatement(p) || (ts.isArrowFunction(p) && p.body === x)) return true;
-  if (ts.isConditionalExpression(p) && p.condition === x) return !viaLocal && decides(p, root, true);
-  if (!ts.isVariableDeclaration(p) || p.initializer !== x || !ts.isIdentifier(p.name) || viaLocal) return false;
-  const local = p.name;
+  if (ts.isCallExpression(p) && p.arguments[0] === x && /^(?:assert|assert\.ok|assert\.strict|invariant)$/.test(p.expression.getText())) return true;
+  if (ts.isConditionalExpression(p) && p.condition === x) return !sameValue(p.whenTrue, p.whenFalse) && decides(p, root, depth + 1);
+  const local = ts.isVariableDeclaration(p) && p.initializer === x && ts.isIdentifier(p.name) ? p.name
+    : ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === x && ts.isIdentifier(p.left) ? p.left : undefined;
+  if (local === undefined) return false;
   let decided = false;
   const visit = (m: ts.Node): void => {
     if (decided) return;
-    if (ts.isIdentifier(m) && m !== local && m.text === local.text && !(ts.isPropertyAccessExpression(m.parent) && m.parent.name === m)) decided = decides(m, root, true);
+    const written = ts.isBinaryExpression(m.parent) && m.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && m.parent.left === m;
+    if (ts.isIdentifier(m) && m !== local && m.text === local.text && !written && !ts.isVariableDeclaration(m.parent) && !(ts.isPropertyAccessExpression(m.parent) && m.parent.name === m)) decided = decides(m, root, depth + 1);
     else ts.forEachChild(m, visit);
   };
   visit(root);
   return decided;
 }
 
-// An `if` branch that ends the code differently from what follows it: it throws, calls a deny, or
-// returns a value other than the one the enclosing function returns last (`if (a !== b) return true;
-// return true;` decides nothing).
+// A comparison of the kind decides() credits, as an operand of `||` (key rotation).
+function comparisonLike(e0: ts.Expression): boolean {
+  const e = strip(e0);
+  if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) return comparisonLike(e.operand);
+  if (ts.isBinaryExpression(e) && EQUALITY.has(e.operatorToken.kind)) return true;
+  if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.BarBarToken || e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)) return comparisonLike(e.left) && comparisonLike(e.right);
+  return ts.isCallExpression(e) && /(?:^|\.)timingSafeEqual$/.test(e.expression.getText());
+}
+
+// An expression that denies when it runs: a deny call (redirect, notFound, ...), or a function called
+// on the spot whose body throws (`(() => { throw … })()`), neither inside a swallowing `try`.
+function deniesExpression(e0: ts.Expression, root: ts.Node): boolean {
+  const e = strip(e0);
+  if (!ts.isCallExpression(e)) return false;
+  const callee = strip(e.expression);
+  if (ts.isIdentifier(callee) && DENY_CALL.test(callee.text)) return !swallowed(e, root);
+  return (ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) && escapes(callee.body, root);
+}
+const DENY_CALL = /^(?:redirect|permanentRedirect|notFound|forbidden|unauthorized)$/;
+
+// Whether a throw or deny call at `n` is caught by an enclosing `try` (inside `root`) whose `catch`
+// does not throw again: a swallowed throw denies nothing (355-S1-3).
+function swallowed(n: ts.Node, root: ts.Node): boolean {
+  for (let c: ts.Node = n; c !== root && !ts.isSourceFile(c); c = c.parent) {
+    const p = c.parent;
+    if (ts.isTryStatement(p) && p.tryBlock === c && p.catchClause && !escapes(p.catchClause.block, root)) return true;
+    if (isFunctionLike(p) && p !== root) return false;
+  }
+  return false;
+}
+
+// Whether `body` throws or calls a deny that leaves it (not swallowed), outside nested functions.
+function escapes(body: ts.Node, root: ts.Node): boolean {
+  let found = false;
+  const visit = (m: ts.Node): void => {
+    if (found || (m !== body && isFunctionLike(m))) return;
+    if ((ts.isThrowStatement(m) || (ts.isCallExpression(m) && ts.isIdentifier(m.expression) && DENY_CALL.test(m.expression.text))) && !swallowed(m, root)) found = true;
+    else ts.forEachChild(m, visit);
+  };
+  visit(body);
+  return found;
+}
+
+// Two results that are the same value: equal after parentheses, `await` and casts, as source; two
+// literals by their value. Conservative: unknown results that differ as text count as different.
+function sameValue(a: ts.Expression | undefined, b: ts.Expression | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  const x = strip(unwrapAwait(a));
+  const y = strip(unwrapAwait(b));
+  const lit = (e: ts.Expression) => (e.kind === ts.SyntaxKind.TrueKeyword ? "true" : e.kind === ts.SyntaxKind.FalseKeyword ? "false" : e.kind === ts.SyntaxKind.NullKeyword ? "null" : ts.isIdentifier(e) && e.text === "undefined" ? "undefined" : ts.isNumericLiteral(e) ? `n:${Number(e.text)}` : ts.isStringLiteralLike(e) ? `s:${e.text}` : undefined);
+  const lx = lit(x);
+  const ly = lit(y);
+  if (lx !== undefined || ly !== undefined) return lx === ly;
+  return x.getText() === y.getText();
+}
+const unwrapAwait = (e: ts.Expression): ts.Expression => (ts.isAwaitExpression(e) ? unwrapAwait(e.expression) : ts.isParenthesizedExpression(e) ? unwrapAwait(e.expression) : e);
+
+// An `if` that decides: one of its branches throws or calls a deny that leaves the code (not caught
+// by a swallowing `try`), or returns a value other than what the other path returns. The other path
+// is the `else` branch, or the code after the `if`: its next `return`, or, when the function falls off
+// its end, no value, which decides nothing (a helper with no final `return` is not credited; 355-S1-3).
 function branchDenies(stmt: ts.IfStatement, root: ts.Node): boolean {
-  const last = isFunctionLike(root) && root.body && ts.isBlock(root.body) ? root.body.statements[root.body.statements.length - 1] : undefined;
-  const fallThrough = last && ts.isReturnStatement(last) ? (last.expression?.getText() ?? "") : undefined;
-  const ends = (branch: ts.Statement | undefined): boolean => {
-    if (branch === undefined) return false;
-    if (canDeny(branch)) return true;
-    let differs = false;
+  const returned = (branch: ts.Statement): { found: boolean; value?: ts.Expression } => {
+    let r: ts.ReturnStatement | undefined;
     const visit = (m: ts.Node): void => {
-      if (differs || isFunctionLike(m)) return;
-      if (ts.isReturnStatement(m)) differs = fallThrough === undefined || (m.expression?.getText() ?? "") !== fallThrough;
+      if (r !== undefined || isFunctionLike(m)) return;
+      if (ts.isReturnStatement(m)) r = m;
       else ts.forEachChild(m, visit);
     };
     visit(branch);
-    return differs;
+    return r === undefined ? { found: false } : { found: true, value: r.expression };
   };
-  return ends(stmt.thenStatement) || ends(stmt.elseStatement);
+  const after = (): { found: boolean; value?: ts.Expression } => {
+    for (let s: ts.Node = stmt; !ts.isSourceFile(s) && s !== root; s = s.parent) {
+      if (isFunctionLike(s.parent)) return { found: false };
+      const block = s.parent;
+      if (!ts.isBlock(block) && !ts.isSourceFile(block)) continue;
+      for (const next of block.statements.slice(block.statements.indexOf(s as ts.Statement) + 1)) {
+        if (ts.isThrowStatement(next)) return { found: false };
+        const r = returned(next);
+        if (r.found) return r;
+      }
+    }
+    return { found: false };
+  };
+  const decidesFrom = (branch: ts.Statement | undefined, other: () => { found: boolean; value?: ts.Expression }): boolean => {
+    if (branch === undefined) return false;
+    if (escapes(branch, root)) return true;
+    const mine = returned(branch);
+    if (!mine.found) return false;
+    const theirs = other();
+    return theirs.found && !sameValue(mine.value, theirs.value);
+  };
+  const elseOrAfter = (branch: ts.Statement | undefined) => () => (branch !== undefined ? returned(branch) : after());
+  return decidesFrom(stmt.thenStatement, elseOrAfter(stmt.elseStatement)) || decidesFrom(stmt.elseStatement, elseOrAfter(stmt.thenStatement));
 }
 
 /** What comparesSecret needs beyond the module: the environment objects and helper bodies the names resolve to. */
