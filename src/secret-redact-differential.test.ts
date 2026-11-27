@@ -347,51 +347,64 @@ describe("the bounded line redactor shows nothing main's whole-text scrub hid (G
     const pick = <T,>(list: readonly T[]): T => list[Math.floor(rand() * list.length)]!;
     let serial = 0;
     const value = (): string => `Zq9${(serial++).toString(36).padStart(4, "0")}Pl${Math.floor(rand() * 1e6).toString(36)}x`;
-    type Unit = { text: string; planted: string[] };
+    // A value of letters only, which this tree's URL rule releases as a one-word user name (353-R1-1).
+    const letters = (): string => value().replace(/\d/g, (digit) => "qwertyuiop"[Number(digit)]!);
+    type Unit = { kind: string; text: string; planted: string[] };
     const LABELS = ["RSA PRIVATE KEY", "PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "PGP PRIVATE KEY BLOCK", "ENCRYPTED PRIVATE KEY"];
+    const VENDOR_GLUE = "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1";
     const units: (() => Unit)[] = [
       () => {
         const label = pick(LABELS), body = [value(), value(), `MIIE${value()}`], eol = pick(["\n", "\r\n"]);
-        return { text: `-----BEGIN ${label}-----${eol}${body.join(eol)}${eol}-----END ${label}-----`, planted: body };
+        return { kind: "key block", text: `-----BEGIN ${label}-----${eol}${body.join(eol)}${eol}-----END ${label}-----`, planted: body };
       },
       () => {
         const label = pick(LABELS), body = [value(), value()];
-        return { text: `"key":"-----BEGIN ${label}-----\\n${body.join("\\n")}\\n-----END ${label}-----\\n"`, planted: body };
+        return { kind: "escaped key block", text: `"key":"-----BEGIN ${label}-----\\n${body.join("\\n")}\\n-----END ${label}-----\\n"`, planted: body };
       },
       () => {
         const label = pick(LABELS), body = [value()];
-        return { text: `x -----BEGIN ${label}----- ${body[0]} -----END ${label}----- tail`, planted: body };
+        return { kind: "inline key block", text: `x -----BEGIN ${label}----- ${body[0]} -----END ${label}----- tail`, planted: body };
       },
       // An END naming another label, and an END line with a sixth dash, as the security review of !346 probed.
       () => {
         const body = [value(), value()];
-        return { text: `-----BEGIN RSA PRIVATE KEY-----\n${body[0]}\n-----END EC PRIVATE KEY-----\n${body[1]}\n-----END RSA PRIVATE KEY-----`, planted: body };
+        return { kind: "foreign END", text: `-----BEGIN RSA PRIVATE KEY-----\n${body[0]}\n-----END EC PRIVATE KEY-----\n${body[1]}\n-----END RSA PRIVATE KEY-----`, planted: body };
       },
       () => {
         const body = [value()];
-        return { text: `-----BEGIN RSA PRIVATE KEY-----\n${body[0]}\n-----END RSA PRIVATE KEY------`, planted: body };
+        return { kind: "sixth-dash END", text: `-----BEGIN RSA PRIVATE KEY-----\n${body[0]}\n-----END RSA PRIVATE KEY------`, planted: body };
       },
       () => {
         const label = pick(LABELS), body = [value()];
-        return { text: `  key: |\n    -----BEGIN ${label}-----\n    ${body[0]}  "${value()}",x;\n    -----END ${label}----- after`, planted: body };
+        return { kind: "indented key block", text: `  key: |\n    -----BEGIN ${label}-----\n    ${body[0]}  "${value()}",x;\n    -----END ${label}----- after`, planted: body };
       },
-      ...[
-        (v: string) => `Authorization: Bearer = ${v}`,
-        (v: string) => `authorization: Bearer token ${v}`,
-        (v: string) => `{"authorization":"Bearer abc","x-request-id":"r-${Math.floor(rand() * 999)}","x-api-key":"${v}"}`,
-        (v: string) => `Authorization: Basic\n ${v}`,
-        (v: string) => `authorization:\n${"\n".repeat(Math.floor(rand() * 3))}Bearer = ${v}`,
-        (v: string) => `Authorization: Bearer = ${v}\r`,
-        (v: string) => `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token='${v}'`,
+      ...([
+        ["scheme =", (v: string) => `Authorization: Bearer = ${v}`],
+        ["scheme word", (v: string) => `authorization: Bearer token ${v}`],
+        ["JSON headers", (v: string) => `{"authorization":"Bearer abc","x-request-id":"r-${Math.floor(rand() * 999)}","x-api-key":"${v}"}`],
+        ["Basic on the next line", (v: string) => `Authorization: Basic\n ${v}`],
+        ["scheme on the next line", (v: string) => `authorization:\n${"\n".repeat(Math.floor(rand() * 3))}Bearer = ${v}`],
+        ["scheme CRLF", (v: string) => `Authorization: Bearer = ${v}\r`],
+        ["inside value", (v: string) => `${VENDOR_GLUE} secret_key='abc,token='${v}'`],
         // A label ending a line longer than the line cap below, the value on the next line.
-        (v: string) => `${"y ".repeat(30)}password:\n${v}`,
-        (v: string) => `${"y ".repeat(30)}authorization:\n\nBearer = ${v}`,
-      ].map((shape) => (): Unit => {
+        ["label ends a long line", (v: string) => `${"y ".repeat(30)}password:\n${v}`],
+        ["Authorization ends a long line", (v: string) => `${"y ".repeat(30)}authorization:\n\nBearer = ${v}`],
+        // 353-R1-1, 353-S1-1: an inside value whose label ends the line before (a held label or hideNextValue).
+        ["inside value, label on the line before", (v: string) => `${VENDOR_GLUE}\ntoken Zq9tokenvalue,password:\n${v}`],
+        ["inside value after a quote, label on the line before", (v: string) => `${VENDOR_GLUE} secret_key='abc,token=\n'${v}'`],
+        ["inside value, colon label on the line before", (v: string) => `${VENDOR_GLUE} secret_key='abc,token:\n${v}`],
+      ] as const).map(([kind, shape]) => (): Unit => {
         const v = value();
-        return { text: shape(v), planted: [v] };
+        return { kind, text: shape(v), planted: [v] };
       }),
+      // 353-R1-1: the carried path's lost piece, repeated later in a URL's user-name slot (`repeats` below).
+      () => {
+        const v = letters();
+        return { kind: "lost piece", text: `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=${v}`, planted: [v] };
+      },
     ];
-    const repeats = [(v: string) => `retry with ${v}`, (v: string) => `"${v}"`, (v: string) => `x=${v}&y`, (v: string) => v, (v: string) => `\t${v}\r`, (v: string) => `prefix${v}suffix`, (v: string) => `${"y".repeat(500)} ${v}`];
+    const repeats = [(v: string) => `retry with ${v}`, (v: string) => `"${v}"`, (v: string) => `x=${v}&y`, (v: string) => v, (v: string) => `\t${v}\r`, (v: string) => `prefix${v}suffix`, (v: string) => `${"y".repeat(500)} ${v}`,
+      (v: string) => `clone ${pick(["https", "git+ssh", "npm"])}://${v}@example.com/acme/repo.git`];
     const filler = (): string => pick(["ordinary log line", "", "  at foo (bar.js:1:2)", "PASS src/a.test.ts", "token: short", "password reset ok"]);
     const linesOf = (make: typeof createBoundedLineRedactor, text: string, size: (i: number) => number, maxLineChars?: number): string => {
       let out = "";
@@ -404,36 +417,100 @@ describe("the bounded line redactor shows nothing main's whole-text scrub hid (G
       return out;
     };
     const windows = (v: string): string[] => Array.from({ length: v.length - 7 }, (_, i) => v.slice(i, i + 8));
+    const byKind = new Map<string, { wholeHid: number; mainLinesShowed: number; leaked: number }>();
     let wholeHid = 0;
     let mainLinesShowed = 0;
     const sizes = new Set<number>();
     const leaked: string[] = [];
-    for (let run = 0; run < 2_000; run++) {
-      const placed = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick(units)());
-      const parts = placed.flatMap((unit) => [filler(), unit.text]);
-      const planted = placed.flatMap((unit) => unit.planted);
-      for (const v of planted) if (rand() < 0.8) parts.push(filler(), pick(repeats)(v));
-      parts.push("last line");
-      const text = `${parts.join(pick(["\n", "\n", "\r\n"]))}\n`;
-      const fixed = 1 + (run % 1_000);
-      sizes.add(fixed);
-      const size = run % 3 === 1 ? (i: number) => 1 + ((i * 7 + run) % 41) : () => fixed;
-      const maxLineChars = run % 4 === 3 ? 40 : undefined;
+    const judge = (kind: string, planted: readonly string[], text: string, size: (i: number) => number, maxLineChars?: number): void => {
       const whole = wholeMain(text);
       const head = linesOf(createBoundedLineRedactor, text, size, maxLineChars);
       const mainLines = linesOf(linesMain, text, size, maxLineChars);
       for (const v of planted) {
         if (windows(v).some((part) => whole.includes(part))) continue;
+        const row = byKind.get(kind) ?? { wholeHid: 0, mainLinesShowed: 0, leaked: 0 };
+        byKind.set(kind, row);
         wholeHid++;
-        if (windows(v).some((part) => mainLines.includes(part))) mainLinesShowed++;
-        if (windows(v).some((part) => head.includes(part))) leaked.push(`run ${run}: ${JSON.stringify(text)} -> ${JSON.stringify(head)}`);
+        row.wholeHid++;
+        if (windows(v).some((part) => mainLines.includes(part))) {
+          mainLinesShowed++;
+          row.mainLinesShowed++;
+        }
+        if (windows(v).some((part) => head.includes(part))) {
+          row.leaked++;
+          leaked.push(`${kind}: ${JSON.stringify(text.slice(0, 600))} -> ${JSON.stringify(head.slice(0, 600))}`);
+        }
+      }
+    };
+    for (let run = 0; run < 2_000; run++) {
+      const placed = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick(units)());
+      const parts = placed.flatMap((unit) => [filler(), unit.text]);
+      for (const unit of placed) for (const v of unit.planted) if (rand() < 0.8) parts.push(filler(), pick(repeats)(v));
+      parts.push("last line");
+      const text = `${parts.join(pick(["\n", "\n", "\r\n"]))}\n`;
+      const fixed = 1 + (run % 1_000);
+      sizes.add(fixed);
+      const size = run % 3 === 1 ? (i: number) => 1 + ((i * 7 + run) % 41) : () => fixed;
+      for (const unit of placed) judge(unit.kind, unit.planted, text, size, run % 4 === 3 ? 40 : undefined);
+    }
+    // 353-S1-1: a label held from the line before, then a line longer than COVER_BUDGET (280,000 characters) whose first
+    // value it reads: few runs, since each line is long.
+    for (const [index, held] of ["Authorization: Bearer\n= ", "Authorization: Basic\n: ", "authorization:\n\nBearer = "].entries()) {
+      for (const [chunk, maxLineChars] of [[997, undefined], [65_536, undefined], [7, 64]] as const) {
+        const v = value();
+        judge("held label before a line past the budget", [v], `${held}${v} ${"y ".repeat(140_000)}\nlater ${v}\nend\n`, () => chunk + index, maxLineChars);
       }
     }
+    const kinds = JSON.stringify(Object.fromEntries(byKind));
     expect(sizes.size).toBe(1_000);
     expect(wholeHid).toBeGreaterThan(4_000);
-    // The generator reaches the defect: main's own line redactor shows most of these values.
+    // The generator reaches the defect: main's own line redactor shows most of these values, and every shape added for
+    // 353-R1-1 and 353-S1-1 is reached (main's line redactor shows its values).
     expect(mainLinesShowed).toBeGreaterThan(wholeHid / 2);
-    expect(leaked.length, leaked.slice(0, 3).join("\n")).toBe(0);
+    for (const kind of ["lost piece", "inside value, label on the line before", "inside value after a quote, label on the line before", "inside value, colon label on the line before", "held label before a line past the budget"]) {
+      expect(byKind.get(kind)?.mainLinesShowed ?? 0, `${kind}: ${kinds}`).toBeGreaterThan(0);
+    }
+    expect(leaked.length, `${kinds}\n${leaked.slice(0, 3).join("\n")}`).toBe(0);
+  });
+
+  // Review 353-R1-2: the line redactor withholds where the whole-text scrub hides everything (past COVER_BUDGET of its
+  // distinct after-pass values), and not before: distinct key blocks and distinct scheme credential values, each a
+  // stream of n units and then a canary line, at the smallest n where the canary is hidden. Each distinct value is counted
+  // once, as the scrub counts it, so a block printed again and again is never withheld.
+  it("withholds where main's whole-text scrub hides everything, and not before", () => {
+    const linesOf = (text: string): string => {
+      let out = "";
+      const redactor = createBoundedLineRedactor({ write: (chunk) => { out += chunk; } });
+      for (let at = 0; at < text.length; at += 4_096) redactor.write(text.slice(at, at + 4_096));
+      redactor.end();
+      return out;
+    };
+    const firstHiding = (shows: (n: number) => boolean): number => {
+      let low = 1, high = 1_500;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (shows(middle)) low = middle + 1;
+        else high = middle;
+      }
+      return low;
+    };
+    const streams: [string, (n: number) => string][] = [
+      ["distinct key blocks", (n) => Array.from({ length: n }, (_, i) => ["-----BEGIN EC PRIVATE KEY-----", ...[0, 1, 2].map((k) => `MHc${i.toString(36).padStart(5, "0")}k${k}${"B".repeat(56)}`), "-----END EC PRIVATE KEY-----"].join("\n")).join("\nok\n")],
+      ["distinct scheme values", (n) => Array.from({ length: n }, (_, i) => `Authorization: Bearer = Zq9${i.toString(36).padStart(5, "0")}DistinctBearerValue${"C".repeat(200)}`).join("\n")],
+    ];
+    const thresholds: Record<string, { whole: number; lines: number }> = {};
+    for (const [name, stream] of streams) {
+      const text = (n: number): string => `${stream(n)}\nCANARY after the units\n`;
+      thresholds[name] = { whole: firstHiding((n) => wholeMain(text(n)).includes("CANARY")), lines: firstHiding((n) => linesOf(text(n)).includes("CANARY")) };
+    }
+    for (const { whole, lines } of Object.values(thresholds)) {
+      expect(whole, JSON.stringify(thresholds)).toBeLessThan(1_500);
+      expect(lines, JSON.stringify(thresholds)).toBe(whole);
+    }
+    const key = ["-----BEGIN RSA PRIVATE KEY-----", ...Array.from({ length: 25 }, (_, i) => `MIIEfixture${i.toString().padStart(2, "0")}${"A".repeat(53)}`), "-----END RSA PRIVATE KEY-----"].join("\n");
+    const repeated = `${Array.from({ length: 400 }, () => key).join("\n")}\nCANARY after the units\n`;
+    expect(wholeMain(repeated)).toContain("CANARY");
+    expect(linesOf(repeated)).toContain("CANARY");
   });
 });
 

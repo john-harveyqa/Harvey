@@ -974,15 +974,14 @@ const CREDENTIAL_VALUE_AHEAD = new RegExp(CREDENTIAL_WORD + String.raw`["'\s:=]+
 
 // `readInside: false` is redactSecrets without the GitLab #2090 passes, for the line redactor to see which label the
 // redaction before them would have held.
-// `insideShown`, when given, receives the values carryInsideValues would hide by text if this text took the carried or
-// fail-closed path (GitLab #2252: the line redactor carries them to later lines, since that path is decided over the whole
-// text).
-function redactSecretsWith(text: string, configuredSecrets: readonly string[], readInside: boolean, insideShown?: (values: string[]) => void): string {
+// `byText`, when given, receives every value redactCredentialWords hides, or would hide, by its text (GitLab #2252,
+// 353-R1-1: the line redactor carries them to later lines, since whether that path is taken is decided over the whole text).
+function redactSecretsWith(text: string, configuredSecrets: readonly string[], readInside: boolean, byText?: (values: string[]) => void): string {
   const configured = redactConfiguredSecrets(text, configuredSecrets);
   // 283-R3-1: main's rules, as main applied them: every userinfo region hidden whole (URL_USERINFO reads main's regions)
   // and main's token patterns only. Main's credential pass reads this text too, for the values main hid.
   const asMain = rewriteBeforeCredentialWords(configured, (scheme) => `${scheme}[REDACTED]@`, MAIN_SECRET_PATTERNS);
-  return redactCredentialWords(rewriteBeforeCredentialWords(configured, redactUserinfo, SECRET_PATTERNS), asMain, readInside, insideShown);
+  return redactCredentialWords(rewriteBeforeCredentialWords(configured, redactUserinfo, SECRET_PATTERNS), asMain, readInside, byText);
 }
 
 // Whether a credential word's value is hidden. `before` is the character in front of the word, `first` the value's
@@ -1124,10 +1123,12 @@ const insideRanges = (text: string): [number, number][] => [
 // `text` did not find is hidden wherever it is still in the output. A range of `asMain` does not index `text`, so the
 // value is carried by its text, piece by piece around any `[REDACTED]` main's rules left inside it, or the input fails
 // closed (below).
-function redactCredentialWords(text: string, asMain: string, readInside: boolean, insideShown?: (values: string[]) => void): string {
+// `byText` receives the inside values carryInsideValues hides on the carried and fail-closed paths, on every path, and the
+// lost pieces when the carried path hides them by their text.
+function redactCredentialWords(text: string, asMain: string, readInside: boolean, byText?: (values: string[]) => void): string {
   const ranges = credentialRanges(text);
   const inside = readInside ? insideRanges(text) : [];
-  if (insideShown && inside.length > 0) insideShown(insideValuesShown(text, ranges, inside));
+  if (byText && inside.length > 0) byText(insideValuesShown(text, ranges, inside));
   const withInside = (redacted: string): string => carryInsideValues(redacted, text, ranges, inside);
   const out = hideRanges(text, ranges);
   // A value main hid more times than these passes did, counting each place once (the passes overlap).
@@ -1157,6 +1158,7 @@ function redactCredentialWords(text: string, asMain: string, readInside: boolean
   // text would blank that text too. The input fails closed instead, which hides only the place main hid.
   const mainOutput = hideRanges(asMain, mainRanges);
   if (pieces.some((piece) => mainOutput.includes(piece))) return withInside(failClosed(asMain, mainRanges));
+  byText?.(pieces);
   return withInside(redactConfiguredSecrets(out, pieces));
 }
 const CARRIED_BY_TEXT = 64;
@@ -1479,16 +1481,31 @@ function spansConfigured(text: string, at: number, reach: number, configuredSecr
 // its block was hidden there and printed from the line redactor, which read each line alone. Values arrive a line at a
 // time, and rebuilding one automaton per line was quadratic, so they are kept in groups whose sizes fall by powers of two
 // (a group is merged with the one before it while that one is no larger by level): a value is rebuilt once per level it
-// climbs, at most log2(COVER_BUDGET) times, and a line is scanned once per group, at most 19 groups. `work` counts both,
-// the characters each build inserted and each scan read. Past COVER_BUDGET characters of distinct values the whole-text
-// scrub hides the whole text, so `add` returns false there and the line redactor withholds the rest of the output.
+// climbs, at most log2(2 x COVER_BUDGET) times, and a line is scanned once per group, at most 20 groups. `work` counts
+// both, the characters each build inserted and each scan read.
+//
+// Review 353-R1-2: the budget is the whole-text scrub's own total, counted once per distinct value: every key block's text
+// from its BEGIN to its END (`count`, when the block closes, since no single line holds it), every body run and every
+// scheme credential value (`addCounted`). Past COVER_BUDGET of that total the whole-text scrub hides the whole text, so the
+// line redactor withholds the rest. Values hidden by their text that the whole-text scrub does not count (inside values,
+// lost pieces, a value hidden through a label held from an earlier line: `addExtra`) are hidden too and bounded on their
+// own at COVER_BUDGET, the automaton's memory bound; past it the rest is withheld as well.
 interface CarriedWork {
   built: number;
   scanned: number;
 }
-function createCarriedValues(work: CarriedWork = { built: 0, scanned: 0 }): { add(values: readonly string[], weight?: number): boolean; cover(text: string): Uint8Array | undefined } {
-  const seen = new Set<string>();
+interface CarriedValues {
+  addCounted(values: readonly string[]): boolean;
+  count(value: string): boolean;
+  addExtra(values: readonly string[]): boolean;
+  cover(text: string): Uint8Array | undefined;
+}
+function createCarriedValues(work: CarriedWork = { built: 0, scanned: 0 }): CarriedValues {
+  const counted = new Set<string>();
+  const inserted = new Set<string>();
   let total = 0;
+  let extra = 0;
+  let insertedChars = 0;
   const groups: { values: string[]; chars: number; automaton: CoverAutomaton }[] = [];
   const level = (chars: number): number => Math.floor(Math.log2(chars));
   // Once the scans since the last merge read four times the values' length, every group is merged into one, so lines after
@@ -1498,26 +1515,42 @@ function createCarriedValues(work: CarriedWork = { built: 0, scanned: 0 }): { ad
     work.built += chars;
     groups.push({ values, chars, automaton: buildCoverAutomaton(values) });
   };
+  const countOnce = (value: string): void => {
+    if (value.length === 0 || counted.has(value)) return;
+    counted.add(value);
+    total += value.length;
+  };
+  const insert = (values: readonly string[]): void => {
+    const fresh: string[] = [];
+    for (const value of values) {
+      if (value.length === 0 || inserted.has(value)) continue;
+      inserted.add(value);
+      fresh.push(value);
+    }
+    if (fresh.length === 0) return;
+    let group = { values: fresh, chars: fresh.reduce((sum, value) => sum + value.length, 0) };
+    insertedChars += group.chars;
+    while (groups.length > 0 && level(groups.at(-1)!.chars) <= level(group.chars)) {
+      const before = groups.pop()!;
+      group = { values: [...before.values, ...group.values], chars: before.chars + group.chars };
+    }
+    build(group.values, group.chars);
+  };
   return {
-    // `weight` counts text toward the budget that is no value of its own: a key block's lines, the block the whole-text
-    // scrub holds as one value.
-    add(values: readonly string[], weight = 0): boolean {
-      const fresh: string[] = [];
-      for (const value of values) {
-        if (value.length === 0 || seen.has(value)) continue;
-        seen.add(value);
-        fresh.push(value);
-        total += value.length;
-      }
-      total += weight;
+    addCounted(values: readonly string[]): boolean {
+      for (const value of values) countOnce(value);
       if (total > COVER_BUDGET) return false;
-      if (fresh.length === 0) return true;
-      let group = { values: fresh, chars: fresh.reduce((sum, value) => sum + value.length, 0) };
-      while (groups.length > 0 && level(groups.at(-1)!.chars) <= level(group.chars)) {
-        const before = groups.pop()!;
-        group = { values: [...before.values, ...group.values], chars: before.chars + group.chars };
-      }
-      build(group.values, group.chars);
+      insert(values);
+      return true;
+    },
+    count(value: string): boolean {
+      countOnce(value);
+      return total <= COVER_BUDGET;
+    },
+    addExtra(values: readonly string[]): boolean {
+      for (const value of values) if (value.length > 0 && !inserted.has(value)) extra += value.length;
+      if (extra > COVER_BUDGET) return false;
+      insert(values);
       return true;
     },
     cover(text: string): Uint8Array | undefined {
@@ -1530,7 +1563,7 @@ function createCarriedValues(work: CarriedWork = { built: 0, scanned: 0 }): { ad
         if (!covered) covered = marks;
         else for (let i = 0; i < text.length; i++) covered[i]! |= marks[i]!;
       }
-      if (groups.length > 1 && scannedSinceMerge > 4 * total) {
+      if (groups.length > 1 && scannedSinceMerge > 4 * insertedChars) {
         const all = groups.splice(0).flatMap((group) => group.values);
         build(all, all.reduce((sum, value) => sum + value.length, 0));
         scannedSinceMerge = 0;
@@ -1551,21 +1584,60 @@ const MAY_CARRY = /bearer|token|api[_-]?key|passwd|password|pwd|secret|authoriza
 const LINES_WITHHELD_BUDGET = "[REDACTED: the rest of this output is withheld because the earlier output holds more credential-bearing text than Harvey's redaction budget covers]\n";
 const LINES_WITHHELD_LONG_LINE = "[REDACTED: the rest of this output is withheld because a line too long for Harvey to check held credential-bearing text that later lines could repeat]\n";
 
+// Review 353-S1-2: corpus-m8 forwards a child's stdout and stderr into one CI log through two line redactors, so a value
+// one hid printed from the other. Redactors given the same scope share what they hid by value and whether the output is
+// withheld; `withheld` returns the notice once it is (corpus-m8 records it in the target's result).
+export interface LineRedactionScope {
+  readonly withheld: () => string | undefined;
+}
+interface ScopeInternals extends LineRedactionScope {
+  readonly carried: CarriedValues;
+  notice: string | undefined;
+}
+function newScope(work?: CarriedWork): ScopeInternals {
+  const scope: ScopeInternals = { carried: createCarriedValues(work), notice: undefined, withheld: () => scope.notice };
+  return scope;
+}
+export function createLineRedactionScope(): LineRedactionScope {
+  return newScope();
+}
+
+// 353-R1-1, 353-S1-1: the value a label held from an earlier line, or hideNextValue, hides at the start of a line. The
+// whole-text scrub reads it as that label's value, and when the label sits inside a hidden value it is an inside value the
+// scrub hides by its text everywhere, so it is carried. A credential word's separators give `:` and `=` back to a value
+// shorter than eight characters, and the Authorization rule ends a value at `,` or `;`, so those readings are carried too.
+// A key marker (`-----BEGIN`) is not carried: the block tracker reads it, and carrying it would blank every later marker.
+function heldValues(line: string): string[] {
+  const separators = /^["'\s:=]*/.exec(line)![0].length;
+  let end = separators;
+  while (end < line.length && !/[\s"']/.test(line[end]!)) end++;
+  let start = separators;
+  while (end - start < MIN_BARE_SECRET && start > 0 && /[:=]/.test(line[start - 1]!)) start--;
+  const value = line.slice(start, end);
+  return [...new Set([value, value.split(/[,;]/, 1)[0]!])].filter((reading) => reading.length >= MIN_BARE_SECRET && !reading.startsWith("-----"));
+}
+
 export function createBoundedLineRedactor(options: {
   write: (redacted: string) => void;
   maxLineChars?: number;
   onRedacted?: (redacted: string) => void;
+  scope?: LineRedactionScope;
   // GitLab #2252: counts the carried values' work (src/secret-redact.test.ts pins its bound).
   work?: CarriedWork;
 }): BoundedLineRedactor {
   const maxLineChars = options.maxLineChars ?? 64 * 1024;
   if (!Number.isSafeInteger(maxLineChars) || maxLineChars < 1) throw new Error("maxLineChars must be a positive safe integer");
-  const carried = createCarriedValues(options.work);
-  let withheld = false;
-  // A line too long to print: its text while it is no longer than COVER_BUDGET, then whether it may carry (MAY_CARRY).
+  const scope = (options.scope as ScopeInternals | undefined) ?? newScope(options.work);
+  const carried = scope.carried;
+  const withheld = (): boolean => scope.notice !== undefined;
+  // 353-R1-2: the text of the key block followed across lines, from its BEGIN, counted as one value when it closes.
+  let blockText: string | undefined;
+  // A line too long to print: its text while it is no longer than COVER_BUDGET, then whether it may carry (MAY_CARRY);
+  // and whether context held from the line before reaches it (353-S1-1).
   let begunAtLineStart = 0;
   let longLine: string | undefined;
   let longLineLabel = "";
+  let longLineHeld = false;
   let mayCarry = false;
   let mayCarryKeep = "";
   let buffered = "";
@@ -1585,23 +1657,35 @@ export function createBoundedLineRedactor(options: {
   const keyBlocks = createKeyBlockTracker();
 
   const emit = (value: string): void => {
-    if (withheld) return;
+    if (withheld()) return;
     options.write(value);
     options.onRedacted?.(value);
   };
   const withhold = (notice: string): void => {
     emit(notice);
-    withheld = true;
+    scope.notice ??= notice;
   };
   // redactSecrets, with every value an earlier line hid by value hidden too; this text's own after-pass values then join
-  // them, and so do the values the GitLab #2090 inside passes found that its credential words left shown: the whole-text
-  // scrub hides those everywhere when any part of the text takes redactCredentialWords' carried or fail-closed path (the
-  // GitLab #2237 class). Past the budget the rest of the output, this text included, is withheld.
+  // them (counted), and so does every value redactCredentialWords hides by its text (not counted): the inside values the
+  // GitLab #2090 passes found that its credential words left shown, and the lost pieces of its carried path. The whole-text
+  // scrub hides those everywhere when any part of the text takes that path (the GitLab #2237 class, 353-R1-1). A key block
+  // this text leaves open is counted whole when it closes (353-R1-2), not as the part on this line. Past either budget the
+  // rest of the output, this text included, is withheld.
   const redactLine = (text: string): string => {
-    let inside: string[] = [];
+    const byText: string[] = [];
     const own = afterPassValues(text);
-    const redacted = redactCovered(redactSecretsWith(text, [], true, (values) => { inside = values; }), own, (out) => carried.cover(out));
-    if (!carried.add([...own, ...inside])) withhold(LINES_WITHHELD_BUDGET);
+    let counted = own;
+    const open = keyBlocks.open();
+    if (open !== undefined && open !== TO_STREAM_END) {
+      // The open block's part on this line still hides it here (a PGP BEGIN line matches no token pattern).
+      const partial = own.find((value) => value.startsWith("-----BEGIN ") && text.endsWith(value));
+      if (partial !== undefined) {
+        counted = own.filter((value) => value !== partial);
+        blockText = partial;
+      }
+    }
+    const redacted = redactCovered(redactSecretsWith(text, [], true, (values) => { for (const value of values) byText.push(value); }), own, (out) => carried.cover(out));
+    if (!carried.addCounted(counted) || !carried.addExtra(byText)) withhold(LINES_WITHHELD_BUDGET);
     return redacted;
   };
   const suppressLongLine = (): void => {
@@ -1632,13 +1716,24 @@ export function createBoundedLineRedactor(options: {
   // `hiddenTo` is keyBlocks.lineEnd() for this line. The BEGIN line already printed `[REDACTED]` for the block (the
   // shared redaction hides a block with no END to the text's end), so a line inside it prints nothing, and its END line
   // prints only what follows the END, as the whole text redacted at once would.
-  // GitLab #2252: what of the line lies inside a block open when it began is body text, and its runs are carried; the
-  // characters count toward the budget as the block the whole-text scrub holds. The BEGIN line's own runs come from
-  // redactLine. A block that runs to the stream's end prints nothing more, so nothing is carried from it.
+  // GitLab #2252: what of the line lies inside a block open when it began is body text, and its runs are carried. The
+  // BEGIN line's own runs come from redactLine. 353-R1-2: the line joins the block's text, which is counted once, as the
+  // whole-text scrub's one value, when its END closes it; a block passing the budget on its own withholds at once. A block
+  // that runs to the stream's end prints nothing more, so nothing is carried from it.
   const carryBlockBody = (whole: string, hiddenTo: number): void => {
-    if (hiddenTo === -1 || keyBlocks.open() === TO_STREAM_END) return;
-    const body = hiddenTo === Infinity ? whole : whole.slice(0, hiddenTo).replace(KEY_BODY_END, "");
-    if (!carried.add(keyBodyRuns(body), body.length + 1)) withhold(LINES_WITHHELD_BUDGET);
+    if (hiddenTo === -1) return;
+    if (hiddenTo === Infinity && keyBlocks.open() === TO_STREAM_END) {
+      blockText = undefined;
+      return;
+    }
+    const inBlock = hiddenTo === Infinity ? whole : whole.slice(0, hiddenTo);
+    blockText = (blockText ?? "") + inBlock;
+    let fits = carried.addCounted(keyBodyRuns(hiddenTo === Infinity ? inBlock : inBlock.replace(KEY_BODY_END, ""))) && blockText.length <= COVER_BUDGET;
+    if (hiddenTo !== Infinity) {
+      fits = carried.count(blockText) && fits;
+      blockText = undefined;
+    }
+    if (!fits) withhold(LINES_WITHHELD_BUDGET);
   };
   const emitCompleteLine = (whole: string, hiddenTo: number): void => {
     carryBlockBody(whole, hiddenTo);
@@ -1660,8 +1755,10 @@ export function createBoundedLineRedactor(options: {
     // Use the same credential grammar as artifact redaction. Only its unfinished prefix
     // crosses line boundaries; the next line may contain ordinary diagnostic context.
     const raw = pendingPrefix() + line;
+    const held = pendingSecretLabel !== "" || hideNextValue;
     // Redaction adds no space or quote, so the redacted line's first run holds whatever is left of the raw line's first.
     const safe = hideNextValue ? redactLine(raw).replace(/^(["'\s:=]*)[^\s"']+/, "$1[REDACTED]") : redactPending(raw);
+    if (held && !carried.addExtra(heldValues(line))) withhold(LINES_WITHHELD_BUDGET);
     hideNextValue = false;
     const suppressed = suppressedBlankLines;
     clearPending();
@@ -1688,7 +1785,7 @@ export function createBoundedLineRedactor(options: {
   return {
     write(chunk: string): void {
       let offset = 0;
-      while (offset < chunk.length && !withheld) {
+      while (offset < chunk.length && !withheld()) {
         const newline = chunk.indexOf("\n", offset);
         const end = newline === -1 ? chunk.length : newline;
         const segment = chunk.slice(offset, end);
@@ -1697,6 +1794,7 @@ export function createBoundedLineRedactor(options: {
           if (buffered.length + segment.length > maxLineChars) {
             longLine = buffered + segment;
             longLineLabel = pendingPrefix();
+            longLineHeld = pendingSecretLabel !== "" || hideNextValue;
             buffered = "";
             discardingLongLine = true;
             flushPending();
@@ -1725,7 +1823,8 @@ export function createBoundedLineRedactor(options: {
           // Read for what it carries, with the label held before it, and not printed. A label it ends in is held for the
           // next line as a printed line's is (it printed the next line's value on main), and cut from that output.
           carryBlockBody(`${longLine}\n`, hiddenTo);
-          if (hiddenTo !== Infinity && !withheld) {
+          if (hiddenTo === -1 && longLineHeld && !carried.addExtra(heldValues(longLine))) withhold(LINES_WITHHELD_BUDGET);
+          if (hiddenTo !== Infinity && !withheld()) {
             const raw = hiddenTo === -1 ? `${longLineLabel}${longLine}\n` : `${longLine}\n`.slice(hiddenTo);
             const safe = redactLine(raw);
             const label = unfinishedCredentialLabel(safe);
@@ -1736,12 +1835,14 @@ export function createBoundedLineRedactor(options: {
               hideNextValue = unfinishedCredentialLabel(raw) >= 0;
             }
           }
-        } else if ((mayCarry || hiddenTo !== -1 || keyBlocks.begun() !== begunAtLineStart) && keyBlocks.open() !== TO_STREAM_END) {
+        } else if ((mayCarry || longLineHeld || hiddenTo !== -1 || keyBlocks.begun() !== begunAtLineStart) && keyBlocks.open() !== TO_STREAM_END) {
+          // 353-S1-1: a label held from the line before reads this line's first value, which is not known either.
           withhold(LINES_WITHHELD_LONG_LINE);
         }
         begunAtLineStart = keyBlocks.begun();
         longLine = undefined;
         longLineLabel = "";
+        longLineHeld = false;
         mayCarry = false;
         mayCarryKeep = "";
         buffered = "";
@@ -1750,7 +1851,7 @@ export function createBoundedLineRedactor(options: {
       }
     },
     end(): void {
-      if (withheld) return;
+      if (withheld()) return;
       const hiddenTo = keyBlocks.lineEnd();
       if (buffered) emitCompleteLine(buffered, hiddenTo);
       flushPending();
