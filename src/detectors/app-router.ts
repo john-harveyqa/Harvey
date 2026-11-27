@@ -1076,36 +1076,62 @@ interface CheckSite {
 // Per the documented supabase-js and Clerk APIs (read, not run live): `getUser()`/`getSession()`
 // resolve to `{ data: { user | session }, error }` with `data.user`/`data.session` null for a signed-out
 // caller, and Clerk's `auth()`/`getAuth()` return an object whose `userId` is null. A Clerk reader is
-// told apart from NextAuth's `auth()` by its import.
-function envelopeOf(sf: ts.SourceFile, call: ts.CallExpression, viaClerk: ClerkReexport = () => false): readonly string[] {
+// told apart from NextAuth's `auth()` by its import. 356-S3-1: an `auth`/`getAuth` imported from a
+// local module (or a package that is neither) is NextAuth's only when that module positively imports
+// `next-auth`, `next-auth/*` or `@auth/*`; Clerk's when it imports `@clerk/*`; else its kind is unknown
+// and its result is read as an envelope whose members, not the object itself, prove a caller (`*`).
+const AMBIGUOUS_READER = /^(auth|getAuth)$/;
+
+function envelopeOf(sf: ts.SourceFile, call: ts.CallExpression, kindOf?: ReaderKind): readonly string[] {
   const callee = call.expression;
   if (ts.isPropertyAccessExpression(callee) && ts.isPropertyAccessExpression(callee.expression) && callee.expression.name.text === "auth") {
     if (callee.name.text === "getUser") return ["data", "user"];
     if (callee.name.text === "getSession") return ["data", "session"];
   }
-  const spec = ts.isIdentifier(callee) && callee.text !== "currentUser" ? importSpecifierOf(sf, callee.text) : undefined;
-  if (spec !== undefined && (spec.startsWith("@clerk/") || viaClerk(spec, (callee as ts.Identifier).text))) return ["userId"];
-  return [];
+  if (!ts.isIdentifier(callee) || callee.text === "currentUser") return [];
+  const spec = importSpecifierOf(sf, callee.text);
+  if (spec === undefined) return [];
+  const kind = packageKind(spec) ?? (kindOf && AMBIGUOUS_READER.test(callee.text) ? kindOf(spec, callee.text) : undefined);
+  return kind === "clerk" ? ["userId"] : kind === "unknown" ? ["*"] : [];
 }
 
-// 356-S2-1: whether a local module the action imports `name` from re-exports it from `@clerk/*`
-// (`export { auth } from "@clerk/nextjs/server"`, or an import from it exported again). One hop.
-type ClerkReexport = (specifier: string, name: string) => boolean;
+type AuthKind = "clerk" | "nextauth" | "unknown";
+type ReaderKind = (specifier: string, name: string) => AuthKind;
 
-function clerkReexportResolver(sources: Map<string, ts.SourceFile>, path: string, aliases: PathAlias[]): ClerkReexport {
-  return (specifier, name) => {
-    const target = resolveImport(path, specifier, new Set(sources.keys()), aliases);
+function packageKind(spec: string): AuthKind | undefined {
+  if (spec.startsWith("@clerk/")) return "clerk";
+  if (spec === "next-auth" || spec.startsWith("next-auth/") || spec.startsWith("@auth/")) return "nextauth";
+  return undefined;
+}
+
+// 356-S2-1, 356-S3-1: the kind of the module `specifier` names, read from what it imports and
+// re-exports. A module that imports `@clerk/*` (an alias, a wrapper, a re-export) is Clerk's; one that
+// imports `next-auth` / `next-auth/*` / `@auth/*` is NextAuth's; a module that only passes `name` on
+// from another local module (`export { auth } from "./clerk2"`, `export * from "./clerk2"`, an import
+// exported again) is followed one more hop, as GateResolver follows a barrel. Anything else, including
+// a module outside the scan or a module that imports both, is unknown.
+function readerKindResolver(sources: Map<string, ts.SourceFile>, path: string, aliases: PathAlias[]): ReaderKind {
+  const allPaths = new Set(sources.keys());
+  const kindAt = (from: string, specifier: string, name: string, hop: number): AuthKind => {
+    const known = packageKind(specifier);
+    if (known) return known;
+    const target = resolveImport(from, specifier, allPaths, aliases);
     const sf = target === undefined ? undefined : sources.get(target);
-    if (!sf) return false;
-    for (const stmt of sf.statements) {
-      if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier) && stmt.moduleSpecifier.text.startsWith("@clerk/")) {
-        if (!stmt.exportClause || (ts.isNamedExports(stmt.exportClause) && stmt.exportClause.elements.some((el) => el.name.text === name))) return true;
-      }
+    if (!sf || target === undefined) return "unknown";
+    const specs = sf.statements.flatMap((st) => ((ts.isImportDeclaration(st) || ts.isExportDeclaration(st)) && st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier) ? [st.moduleSpecifier.text] : []));
+    const kinds = new Set(specs.map(packageKind).filter((k): k is AuthKind => k !== undefined));
+    if (kinds.size === 1) return [...kinds][0]!;
+    if (kinds.size > 1 || hop >= 1) return "unknown";
+    for (const st of sf.statements) {
+      if (!ts.isExportDeclaration(st) || !st.moduleSpecifier || !ts.isStringLiteral(st.moduleSpecifier)) continue;
+      const clause = st.exportClause;
+      const el = clause && ts.isNamedExports(clause) ? clause.elements.find((e) => e.name.text === name) : undefined;
+      if (!clause || el) return kindAt(target, st.moduleSpecifier.text, el?.propertyName?.text ?? name, hop + 1);
     }
-    const fromClerk = importSpecifierOf(sf, name)?.startsWith("@clerk/") ?? false;
-    const exported = sf.statements.some((stmt) => ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier && stmt.exportClause !== undefined && ts.isNamedExports(stmt.exportClause) && stmt.exportClause.elements.some((el) => el.name.text === name));
-    return fromClerk && exported;
+    const imported = importSpecifierOf(sf, name);
+    return imported === undefined ? "unknown" : kindAt(target, imported, name, hop + 1);
   };
+  return (specifier, name) => kindAt(path, specifier, name, 0);
 }
 
 function importSpecifierOf(sf: ts.SourceFile, local: string): string | undefined {
@@ -1132,12 +1158,12 @@ function calleeName(call: ts.CallExpression): string {
 
 // The calls in `fn` whose callee AUTH_PATTERN names (`requireUser()`, `supabase.auth.getUser()`,
 // `auth()`): the callee's text with `()`, so an argument that mentions a session name does not count.
-function authCallSites(sf: ts.SourceFile, fn: ts.Node, viaClerk?: ClerkReexport): CheckSite[] {
+function authCallSites(sf: ts.SourceFile, fn: ts.Node, kindOf?: ReaderKind): CheckSite[] {
   const out: CheckSite[] = [];
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n)) {
       const callee = stripLiteralsAndComments(sf, n.expression);
-      if (AUTH_PATTERN.test(`${callee}()`)) out.push({ call: n, name: calleeName(n), reads: !DENYING_AUTH_CALL.test(callee), async: !SYNC_AUTH_CALL.test(callee), envelope: envelopeOf(sf, n, viaClerk) });
+      if (AUTH_PATTERN.test(`${callee}()`)) out.push({ call: n, name: calleeName(n), reads: !DENYING_AUTH_CALL.test(callee), async: !SYNC_AUTH_CALL.test(callee), envelope: envelopeOf(sf, n, kindOf) });
     }
     ts.forEachChild(n, visit);
   };
@@ -1397,6 +1423,10 @@ function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node, dc: DeniesCall = 
     const values = readValues(site, at, fn);
     if (values === undefined) return runsBefore(site.call, e, fn);
     if (values.some((v) => !PROXY_VALUES.has(v) && (runsBefore(v, e, fn, true) || denies(denialOn(v, dc)) || denies(throwsWhenEmpty(v))))) return true;
+    // 356-S3-1: for a reader of unknown kind (`*`) the object proves nothing as a condition the purge
+    // sits under, but a denial on it with the right polarity (`if (!s) redirect(…)`) keeps main's
+    // answer for the stored denial forms: credited, as main credited the read before the purge.
+    if (site.envelope[0] === "*" && (readValues({ ...site, envelope: [] }, at, fn) ?? []).some((v) => !PROXY_VALUES.has(v) && denies(denialOn(v, dc)))) return true;
     return values.some((v) => PROXY_VALUES.has(v) && decidesCondition(v)) && runsBefore(site.call, e, fn);
   });
 }
@@ -1666,7 +1696,12 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
       // action (AUTH_PATTERN on its callee) and each call gateIn accepts as a gate is a check site.
       // An AUTH_PATTERN mention that is no call (a value passed along) has no position to order, so
       // it keeps the earlier answer: silent.
-      const checks = anyCheck ? [...authCallSites(sf, action.node, clerkReexportResolver(sources, path, aliases)), ...gates.gateSites(AUTH_PATTERN, path, action.node)] : [];
+      // 356-S3-1: an envelope read (Clerk's or an unknown kind's `auth`) that also resolves to a local
+      // helper which only reads (a wrapper named `auth`) is read once, with the envelope its import gives;
+      // a resolved helper that can deny still counts as the denying check it is.
+      const inline = anyCheck ? authCallSites(sf, action.node, readerKindResolver(sources, path, aliases)) : [];
+      const duplicate = (g: CheckSite) => g.reads && inline.some((c) => c.call === g.call && c.envelope.length > 0);
+      const checks = anyCheck ? [...inline, ...gates.gateSites(AUTH_PATTERN, path, action.node).filter((g) => !duplicate(g))] : [];
       if (anyCheck && checks.length === 0) continue;
       // The data-write check owns an action that writes with no check, or writes before its check
       // (GitLab #2201): one defect, one finding. A write the check guards leaves the purge to this one.

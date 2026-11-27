@@ -383,6 +383,40 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       expect.soft(titled(scan("if (tag && (await auth())) revalidateTag(tag);", NEXTAUTH), PURGE), "NextAuth v5 through a local module").toEqual([]);
     });
 
+    // 356-S3-1: a local `auth` is NextAuth's (its object proves a caller) only when its module imports
+    // next-auth; a module that imports `@clerk/*`, directly, through an alias, a wrapper or one more
+    // re-export hop, is Clerk's; anything else is of unknown kind, whose object proves nothing but whose
+    // members do.
+    it("credits a local auth() object only when its module imports next-auth (356-S3-1)", () => {
+      const NEXT = `import { revalidateTag } from "next/cache";\nimport { redirect } from "next/navigation";`;
+      const scan = (body: string, ...libs: [string, string][]) =>
+        run([src("app/actions.ts", `"use server";\n${NEXT}\nimport { auth } from "../lib/auth";\nexport async function r(tag: string) {\n  ${body}\n}\n`), ...libs.map(([p, t]) => src(p, t))]);
+      const INLINE = "if (tag && (await auth())) revalidateTag(tag);";
+      const reports: Record<string, [string, string][]> = {
+        "a Clerk alias exported as a const": [["lib/auth.ts", `import { auth as clerkAuth } from "@clerk/nextjs/server";\nexport const auth = clerkAuth;\n`]],
+        "a Clerk wrapper function": [["lib/auth.ts", `import { auth as a } from "@clerk/nextjs/server";\nexport async function auth() { return a(); }\n`]],
+        "a Clerk re-export two hops away": [["lib/auth.ts", `export { auth } from "./clerk2";\n`], ["lib/clerk2.ts", `export { auth } from "@clerk/nextjs/server";\n`]],
+        "a Clerk export * two hops away": [["lib/auth.ts", `export * from "./clerk2";\n`], ["lib/clerk2.ts", `export * from "@clerk/nextjs/server";\n`]],
+        "a same-named local function in a module importing neither": [["lib/auth.ts", `export async function auth() { return { userId: null as string | null }; }\n`]],
+        "a module outside the scan": [],
+        "a NextAuth module three hops away (beyond the barrel hop)": [["lib/auth.ts", `export { auth } from "./a2";\n`], ["lib/a2.ts", `export { auth } from "./a3";\n`], ["lib/a3.ts", `import NextAuth from "next-auth";\nexport const { auth } = NextAuth({ providers: [] });\n`]],
+      };
+      for (const [name, libs] of Object.entries(reports)) expect.soft(titled(scan(INLINE, ...libs), PURGE).length, name).toBe(1);
+      const silent: Record<string, [string, [string, string][]]> = {
+        "a NextAuth module": [INLINE, [["lib/auth.ts", `import NextAuth from "next-auth";\nexport const { auth } = NextAuth({ providers: [] });\n`]]],
+        "a NextAuth module one re-export hop away": [INLINE, [["lib/auth.ts", `export { auth } from "./next";\n`], ["lib/next.ts", `import NextAuth from "next-auth";\nexport const { auth } = NextAuth({ providers: [] });\n`]]],
+        "an @auth/* entry point": [INLINE, [["lib/auth.ts", `import { Auth } from "@auth/core";\nexport async function auth() { return null; }\n`]]],
+        "Clerk's userId through a wrapper": ["if (tag && (await auth()).userId) revalidateTag(tag);", [["lib/auth.ts", `import { auth as a } from "@clerk/nextjs/server";\nexport async function auth() { return a(); }\n`]]],
+        "a member of an unknown-kind object": ["if (tag && (await auth())?.user) revalidateTag(tag);", [["lib/auth.ts", `export async function auth() { return { user: null as string | null }; }\n`]]],
+      };
+      for (const [name, [body, libs]] of Object.entries(silent)) expect.soft(titled(scan(body, ...libs), PURGE), name).toEqual([]);
+      // The stored denial on the object keeps main's answer for a reader of unknown kind (silent); for a
+      // known Clerk reader it reports, the object being truthy for a signed-out caller.
+      const STORED = 'const s = await auth();\n  if (!s) redirect("/login");\n  revalidateTag(tag);';
+      expect.soft(titled(scan(STORED), PURGE), "a stored denial on an unknown-kind object").toEqual([]);
+      expect.soft(titled(scan(STORED, ["lib/auth.ts", `import { auth as a } from "@clerk/nextjs/server";\nexport async function auth() { return a(); }\n`]), PURGE).length, "a stored denial on a Clerk object").toBe(1);
+    });
+
     // 356-S1-1: values an anonymous caller can also produce are not proof of a caller. A comparison
     // counts only against a literal, and an envelope reader's result (supabase-js `getUser()` /
     // `getSession()`, Clerk's `auth()`: objects even when signed out, per their documented APIs, not run
@@ -390,7 +424,7 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
     it("takes neither a comparison with a client value nor an envelope reader's object as proof of a caller (356-S1-1)", () => {
       const NEXT = `import { revalidateTag, revalidatePath, updateTag } from "next/cache";\nimport { redirect } from "next/navigation";`;
       const CLERK = `${NEXT}\nimport { auth } from "@clerk/nextjs/server";`;
-      const NEXTAUTH = `${NEXT}\nimport { auth } from "@/auth";`;
+      const NEXTAUTH = `${NEXT}\nimport { auth } from "../auth";`;
       const fs = (body: string) => `export async function r(tag: string, ownerId: string) {\n  ${body}\n}`;
       const pairs: [string, string, string, string][] = [
         // [name, head, unsafe body (must report), benign twin (must stay silent)]
@@ -416,8 +450,10 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
         expect.soft(titled(action(fs(twin), head), PURGE), `${name} (twin)`).toEqual([]);
       }
-      // NextAuth v5's auth() returns null when signed out: there the object IS the proof (told apart by import).
-      expect(titled(action(fs("if (tag && (await auth())) revalidateTag(tag);"), NEXTAUTH), PURGE)).toEqual([]);
+      // NextAuth v5's auth() returns null when signed out: there the object IS the proof, once the module
+      // it comes from is seen to import next-auth (356-S3-1).
+      const nextAuthModule = src("auth.ts", `import NextAuth from "next-auth";\nexport const { auth } = NextAuth({ providers: [] });\n`);
+      expect(titled(run([src("app/actions.ts", `"use server";\n${NEXTAUTH}\n${fs("if (tag && (await auth())) revalidateTag(tag);")}\n`), nextAuthModule]), PURGE)).toEqual([]);
     });
 
     // 356-S1-2: a denial counts only with the right polarity, and only when its branch stops on every
