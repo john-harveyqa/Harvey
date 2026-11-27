@@ -317,7 +317,6 @@ describe("the caller check must run before the action's write (GitLab #2201)", (
   it("reports a check that does not run before the write on every path", () => {
     const shapes: Record<string, string> = {
       "an if branch": `export async function a(id: string, admin: boolean) {\n  if (admin) await requireUser();\n  ${DEL}\n}`,
-      "a callback": `export async function b(id: string) {\n  setTimeout(async () => { await requireUser(); });\n  ${DEL}\n}`,
       "a try whose catch swallows the denial": `export async function c(id: string) {\n  try { await requireUser(); } catch (e) { console.warn(e); }\n  ${DEL}\n}`,
       "a helper that can deny, called after": `export async function d(id: string) {\n  ${DEL}\n  await assertCaller();\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`,
       "the else of the check": `export async function e(id: string) {\n  if (await getServerSession()) { load(); } else { ${DEL} }\n}`,
@@ -333,7 +332,7 @@ describe("the caller check must run before the action's write (GitLab #2201)", (
       expect.soft(hits.length, name).toBe(1);
       expect.soft(hits[0]?.title ?? "", name).toContain(LATE_WRITE);
     }
-    expect(authz(write(shapes["an if branch"]!))[0]?.evidence).toContain("sits in a branch, loop or callback that does not run before this write (`delete`)");
+    expect(authz(write(shapes["an if branch"]!))[0]?.evidence).toContain("`requireUser` sits in a branch, loop, catch clause or short-circuit that does not run before this write (`delete`)");
   });
 
   it("reports the same shape for a Remix route action and a TanStack server function", () => {
@@ -349,9 +348,15 @@ describe("the caller check must run before the action's write (GitLab #2201)", (
   // #2201 criterion 2, "the purge-style branch shapes of #1964 in reverse": every #1964 ordering shape
   // with its purge replaced by a write, held to the same verdict.
   const writeVersion = (body: string) => body.replace(/revalidate(?:Tag|Path)\(([^()]*)\)/g, 'db.from("posts").delete().eq("id", $1)');
+  // 356-R1-1: three shapes differ from the purge check on purpose. A check in a callback handed to an
+  // unknown call may or may not have run before the write, so the write check keeps main's silence;
+  // a write in a `.then` callback of the check runs only after the check resolved.
+  const WRITE_SILENT = new Set(["a callback", "an expression-bodied callback", "a purge in a .then callback of the check"]);
   it("holds the write to every #1964 ordering shape, with the purge replaced by a write", () => {
+    const all: Record<string, string> = { ...ORDER_BRANCH_REPORTS, ...ORDER_SAME_STATEMENT_REPORTS };
+    for (const name of WRITE_SILENT) expect.soft(authz(write(writeVersion(all[name]!))), name).toEqual([]);
     for (const table of [ORDER_BRANCH_REPORTS, ORDER_SAME_STATEMENT_REPORTS]) {
-      for (const [name, body] of Object.entries(table)) {
+      for (const [name, body] of Object.entries(table).filter(([n]) => !WRITE_SILENT.has(n))) {
         const hits = authz(write(writeVersion(body)));
         expect.soft(hits.length, name).toBe(1);
         expect.soft(hits[0]?.title ?? "", name).toContain(LATE_WRITE);
@@ -394,6 +399,51 @@ describe("the caller check must run before the action's write (GitLab #2201)", (
       "a write in each branch, each after its own check": `export async function p(id: string, x: boolean) {\n  if (x) {\n    await requireUser();\n    ${DEL}\n  } else {\n    await requireUser();\n    await db.from("posts").insert({ id });\n  }\n}`,
     };
     for (const [name, body] of Object.entries(safe)) expect.soft(authz(write(body)), name).toEqual([]);
+  });
+
+  // 356-R1-1: a check counts by when it RUNS, not where its call sits. Each silent row beside the
+  // nearest unsafe sibling, which must still report.
+  it("places a check by when it runs: wrapper callbacks, the write's own arguments and chain, both arms, a local closure (356-R1-1)", () => {
+    const withAuth = `async function withAuth(fn: (u: { id: string }) => Promise<unknown>) { const u = await getCurrentUser(); if (!u) throw new Error("no"); return fn(u); }`;
+    const action = (body: string, extra = "") => `export async function a(id: string, x: boolean) {\n  ${body}\n}\n${extra}`;
+    const silent: Record<string, string> = {
+      "a write in a callback handed to an auth wrapper": action(`return withAuth(async (user) => { await db.post.delete({ where: { id, authorId: user.id } }); });`, withAuth),
+      "a write in a .then callback of the check": action(`await requireUser().then((u) => db.post.delete({ where: { id, authorId: u.id } }));`),
+      "the check inside the write's arguments": action(`await db.post.update({ where: { id }, data: { editorId: (await requireUser()).id } });`),
+      "the check later in the write's builder chain": action(`await db.from("posts").update({ title: "x" }).eq("user_id", (await requireUser()).id);`),
+      "a builder bound before the check and awaited after it": action(`const q = db.from("posts").delete().eq("id", id);\n  await requireUser();\n  await q;`),
+      "a check on both arms of an if/else": action(`if (x) { await requireAdmin(); } else { await requireUser(); }\n  ${'await db.post.delete({ where: { id } });'}`),
+      "a check on both arms of a ?:": action(`const u = x ? await requireAdmin() : await requireUser();\n  await db.post.delete({ where: { id, authorId: u.id } });`),
+      "both arms with AUTH_PATTERN checks": action(`if (x) { await requireSession(); } else { await requireUser(); }\n  await db.post.delete({ where: { id } });`),
+      // A guard-shaped call the vocabulary does not know may be the real check: it guards what follows.
+      "a guard-shaped call first, the known check in a branch": action(`await requireOrgAdmin(id);\n  if (x) await requireUser();\n  await db.post.delete({ where: { id } });`),
+      "a check in every arm of an else-if chain": action(`if (x) { await requireAdmin(); } else if (id) { await requireUser(); } else { await requireSession(); }\n  await db.post.delete({ where: { id } });`),
+      "a local closure that does the check, awaited first": action(`const ensure = async () => { await requireUser(); };\n  await ensure();\n  await db.post.delete({ where: { id } });`),
+      "a session read after the write for a log line, the real gate in a package": action(`await requireOrgAccess(id);\n  await db.post.update({ where: { id }, data: {} });\n  const u = await getCurrentUser();\n  return { by: u?.name };`),
+    };
+    for (const [name, text] of Object.entries(silent)) {
+      const hits = authz(write(`import { requireOrgAccess } from "@acme/authz";\n${text}`));
+      expect.soft(hits, name).toEqual([]);
+    }
+    const unsafe: Record<string, string> = {
+      "a write before the auth wrapper is called": action(`await db.post.delete({ where: { id } });\n  return withAuth(async () => null);`, withAuth),
+      "a write in a callback handed to a call that is not a check": action(`await withRetry(async () => { await db.post.delete({ where: { id } }); });\n  await requireUser();`),
+      "a write inside the check's arguments": action(`await requireUser(await db.post.delete({ where: { id } }));`),
+      "a builder given .then before the check": action(`const p = db.from("posts").delete().eq("id", id).then(() => 1);\n  await requireUser();\n  await p;`),
+      "a builder awaited before the check": action(`const q = db.from("posts").delete().eq("id", id);\n  await q;\n  await requireUser();`),
+      "a check on one arm only": action(`if (x) { await requireUser(); } else { load(); }\n  await db.post.delete({ where: { id } });`),
+      "a check on one arm of a ?: only": action(`const u = x ? await requireUser() : null;\n  await db.post.delete({ where: { id } });`),
+      "a local closure that does the check, called after the write": action(`const ensure = async () => { await requireUser(); };\n  await db.post.delete({ where: { id } });\n  await ensure();`),
+      "a session read after the write with a denial on it": action(`await db.post.update({ where: { id }, data: {} });\n  const s = await auth();\n  if (!s) redirect("/login");`),
+    };
+    for (const [name, text] of Object.entries(unsafe)) {
+      const hits = authz(write(text));
+      expect.soft(hits.length, name).toBe(1);
+      expect.soft(hits[0]?.title ?? "", name).toContain(LATE_WRITE);
+    }
+    // The evidence names what was measured.
+    expect(authz(write(unsafe["a write inside the check's arguments"]!))[0]?.evidence).toContain("`delete` runs inside the arguments of `requireUser`");
+    expect(authz(write(unsafe["a write before the auth wrapper is called"]!))[0]?.evidence).toContain("`withAuth` is called after `delete`");
   });
 
   // 356-R1-2: a write is a MUTATION_PATTERN call on a database-shaped receiver, not any `.delete()`.

@@ -1197,13 +1197,171 @@ function writeSites(fn: ts.Node): ts.CallExpression[] {
   return out.sort((x, y) => x.getStart() - y.getStart());
 }
 
-// The action's first write that no check call runs before on every path (GitLab #2201), else
-// undefined. Every write is held to it, not only the first: a check in one branch leaves a write in
-// the other unguarded. The write check orders the check CALL (#1964's rule), not the denial on a
-// read's result (#2210's, which the purge check uses): a write is routinely scoped by the identity the
-// read returned (`.eq("user_id", user.id)`), which denies an anonymous caller without any branch on it.
-function unguardedWrite(sf: ts.SourceFile, fn: ts.Node, checks: CheckSite[]): ts.CallExpression | undefined {
-  return writeSites(fn).find((w) => !checks.some((c) => runsBefore(c.call, w, fn)));
+// A write as it runs (356-R1-1). A query builder is lazy until it is awaited or given `.then`, so
+// `top` is the call at the head of its chain (`db.from(…).update(…).eq(…)`) and `at` is where it runs:
+// the chain itself, or the first use of a name the unawaited chain was bound to (`const q = …; await
+// requireUser(); await q`). A bare `db.x.delete(…);` statement is taken to run where it stands.
+interface WriteSite {
+  call: ts.CallExpression;
+  verb: string;
+  top: ts.Node;
+  at: ts.Node;
+}
+
+const functionBetween = (inner: ts.Node, outer: ts.Node): boolean => {
+  for (let n = inner.parent; n && n !== outer; n = n.parent) if (ts.isFunctionLike(n)) return true;
+  return false;
+};
+
+function enclosingFunction(n: ts.Node, fn: ts.Node): ts.Node | undefined {
+  for (let p = n.parent; p && p !== fn; p = p.parent) if (ts.isFunctionLike(p)) return p;
+  return undefined;
+}
+
+function writeSiteOf(w: ts.CallExpression, fn: ts.Node): WriteSite | undefined {
+  let top: ts.Node = w;
+  let runsNow = false;
+  for (;;) {
+    const up = skipParensUp(top);
+    const p = up.parent;
+    if (!(ts.isPropertyAccessExpression(p) && p.expression === up && ts.isCallExpression(p.parent) && p.parent.expression === p)) break;
+    if (/^(then|catch|finally)$/.test(p.name.text)) runsNow = true;
+    top = p.parent;
+  }
+  let u = skipParensUp(top);
+  while (ts.isAsExpression(u.parent) || ts.isNonNullExpression(u.parent) || ts.isSatisfiesExpression(u.parent)) u = skipParensUp(u.parent);
+  const verb = (w.expression as ts.PropertyAccessExpression).name.text;
+  const p = u.parent;
+  if (!runsNow && ts.isVariableDeclaration(p) && p.initializer === u && ts.isIdentifier(p.name)) {
+    const first = bindingReads(p, fn).filter((r) => r.pos > p.end)[0];
+    return first ? { call: w, verb, top, at: first } : undefined;
+  }
+  return { call: w, verb, top, at: top };
+}
+
+// `call` is the callee of `g`, or the receiver its callee is read from (`requireUser().then(cb)`).
+function calleeReaches(g: ts.CallExpression, call: ts.Node): boolean {
+  for (let e: ts.Node = g; ; ) {
+    if (e === call) return true;
+    if (ts.isCallExpression(e) || ts.isPropertyAccessExpression(e) || ts.isParenthesizedExpression(e) || ts.isAwaitExpression(e)) e = e.expression;
+    else return false;
+  }
+}
+
+// Whether `a`, inside `arm`, runs whenever `arm` runs: nothing between them is conditional.
+function unconditionalIn(a: ts.Node, arm: ts.Node): boolean {
+  let child: ts.Node = a;
+  for (let p = a.parent; p && child !== arm; child = p, p = p.parent) {
+    if (ts.isFunctionLike(p)) return false;
+    if (ts.isIfStatement(p) && child !== p.expression) return false;
+    if (ts.isConditionalExpression(p) && child !== p.condition) return false;
+    if (ts.isBinaryExpression(p) && child === p.right && SHORT_CIRCUIT.has(p.operatorToken.kind)) return false;
+    if ((ts.isForStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && child === p.statement) return false;
+    if (ts.isCatchClause(p) || ts.isCaseClause(p) || ts.isDefaultClause(p)) return false;
+    if (ts.isTryStatement(p) && (child !== p.tryBlock || !(p.catchClause === undefined || p.catchClause.block.statements.some((s) => ts.isReturnStatement(s) || ts.isThrowStatement(s))))) return false;
+  }
+  return true;
+}
+
+// 356-R1-1: whether the check `c` has run before the write on every path. Besides #1964's rule on the
+// check call, a check inside the write's own arguments or builder chain is evaluated before the query
+// is sent (`db.post.update({ data: { editorId: (await requireUser()).id } })`), and a write inside a
+// callback handed to the check runs only after it (`withAuth(async (user) => write)`,
+// `requireUser().then(() => write)`).
+function guardsWrite(c: CheckSite, ws: WriteSite, fn: ts.Node): boolean {
+  if (runsBefore(c.call, ws.at, fn)) return true;
+  if (encloses(ws.top, c.call) && !functionBetween(c.call, ws.top)) return true;
+  for (let f = enclosingFunction(ws.call, fn); f; f = enclosingFunction(f, fn)) {
+    const arg = skipParensUp(f);
+    if (ts.isCallExpression(arg.parent) && arg.parent.arguments.includes(arg as ts.Expression) && calleeReaches(arg.parent, c.call)) return true;
+  }
+  return false;
+}
+
+// 356-R1-1: an if/else or `?:` that runs before the write and has a check on every arm guards it
+// (`if (x) await requireAdmin(); else await requireUser();`).
+function armsGuard(checks: CheckSite[], at: ts.Node, fn: ts.Node): boolean {
+  const checked = (arm: ts.Node): boolean =>
+    ts.isIfStatement(arm) && arm.elseStatement !== undefined ? checked(arm.thenStatement) && checked(arm.elseStatement) : checks.some((c) => encloses(arm, c.call) && unconditionalIn(c.call, arm));
+  let hit = false;
+  const visit = (n: ts.Node) => {
+    if (hit || (n !== fn && ts.isFunctionLike(n))) return;
+    if (ts.isIfStatement(n) && n.elseStatement !== undefined && checked(n.thenStatement) && checked(n.elseStatement) && runsBefore(n, at, fn)) hit = true;
+    else if (ts.isConditionalExpression(n) && checked(n.whenTrue) && checked(n.whenFalse) && runsBefore(n, at, fn)) hit = true;
+    else ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return hit;
+}
+
+// Whether a check found after a write is a check at all: one that denies on its own, or a read with a
+// denial acting on its value. A session read after the write for a log line is not.
+function actsAsCheck(c: CheckSite, fn: ts.Node): boolean {
+  return !c.reads || settledAt(c, fn).some((at) => readValues(c, at, fn).some((v) => denialOn(v) !== undefined || throwsWhenEmpty(v) !== undefined));
+}
+
+interface WriteVerdict {
+  write: WriteSite;
+  // "late": a check starts after the write (or holds it in its arguments) and none runs before it.
+  // "branch": a check comes before the write but sits in a branch, loop, catch or short-circuit that
+  // does not run on every path to it.
+  reason: "late" | "branch";
+  check: CheckSite;
+}
+
+// GitLab #2201: the first write no check runs before on every path, when the order is clear. The
+// write check orders the check CALL (#1964's rule), not the denial on a read's result (#2210's, which
+// the purge check uses): a write is routinely scoped by the identity the read returned
+// (`.eq("user_id", user.id)`), which denies an anonymous caller without any branch on it (GitLab
+// #2281). Every write is held to it, not only the first. When the only checks before a write sit in a
+// nested function (a callback or closure the walk does not follow), the order is not decided and the
+// check keeps main's answer: silent (356-R1-1).
+// A call named like a guard the AUTH_PATTERN vocabulary does not know (`requireAdmin()`,
+// `ensureMember(id)`, `assertOwner(post)`): it may be the real check, so it guards a write it runs
+// before, though on its own it never makes the action checked (356-R1-1).
+const CHECK_SHAPED = /^(require|assert|ensure|verify|check|authori[sz]e|guard|protect)[A-Z_]/;
+
+function checkShapedCalls(fn: ts.Node): CheckSite[] {
+  const out: CheckSite[] = [];
+  const visit = (n: ts.Node) => {
+    if (n !== fn && ts.isFunctionLike(n)) return;
+    if (ts.isCallExpression(n) && CHECK_SHAPED.test(calleeName(n))) out.push({ call: n, name: calleeName(n), reads: false, async: true });
+    ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return out;
+}
+
+function unguardedWrite(fn: ts.Node, found: CheckSite[]): WriteVerdict | undefined {
+  // A check inside a function the action only defines runs where that function is called; gateSites
+  // places it there (`await ensure()`), so its body's own call has no position of its own.
+  const defined = (c: CheckSite) => {
+    const f = enclosingFunction(c.call, fn);
+    const u = f && skipParensUp(f);
+    return u !== undefined && (ts.isFunctionDeclaration(u) || (ts.isVariableDeclaration(u.parent) && u.parent.initializer === u));
+  };
+  const checks = found.filter((c) => !defined(c));
+  const guards = [...checks, ...checkShapedCalls(fn)];
+  for (const w of writeSites(fn)) {
+    const ws = writeSiteOf(w, fn);
+    if (!ws || guards.some((c) => guardsWrite(c, ws, fn)) || armsGuard(guards, ws.at, fn)) continue;
+    const before = checks.filter((c) => c.call.getEnd() <= ws.at.getStart());
+    if (before.length === 0) {
+      const late = checks.find((c) => (c.call.getStart() >= ws.at.getEnd() || (encloses(c.call, ws.call) && !functionBetween(ws.call, c.call))) && actsAsCheck(c, fn));
+      if (late) return { write: ws, reason: "late", check: late };
+      continue;
+    }
+    if (before.some((c) => ((f) => f !== undefined && !encloses(f, ws.at))(enclosingFunction(c.call, fn)))) continue;
+    return { write: ws, reason: "branch", check: before[0]! };
+  }
+  return undefined;
+}
+
+function writeReason(v: WriteVerdict): string {
+  const { check, write } = v;
+  if (v.reason === "branch") return `The check runs only on some paths: \`${check.name}\` sits in a branch, loop, catch clause or short-circuit that does not run before this write (\`${write.verb}\`).`;
+  if (encloses(check.call, write.call)) return `The check runs after the write: \`${write.verb}\` runs inside the arguments of \`${check.name}\`, so the write has already run for any caller by the time the check can deny.`;
+  return `The check runs after the write: \`${check.name}\` is called after \`${write.verb}\`, so the write has already run for any caller by the time the check can deny.`;
 }
 
 // The statement holding `n`: its ancestor whose parent is a statement list.
@@ -1213,10 +1371,9 @@ function statementOf(n: ts.Node): ts.Node {
   return u;
 }
 
-// Why no check guards `e`, in a sentence for the finding's evidence. `call` is `e`'s own name and
-// `every` names what the check had to precede. `byCall` is the write check's rule, which orders only
-// the check calls themselves.
-function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string, call: string, every: string, byCall = false): string {
+// Why no check guards the purge `e`, in a sentence for the finding's evidence. `call` is `e`'s own name
+// and `every` names what the check had to precede.
+function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string, call: string, every: string): string {
   const before = checks.filter((c) => c.call.getEnd() <= e.getStart());
   const first = before[0];
   if (first === undefined) {
@@ -1224,7 +1381,6 @@ function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string,
     return `The check runs after the ${noun}: \`${late.name}\` is called after \`${call}\`, so the ${noun} has already run for any caller by the time the check can deny.`;
   }
   const branch = `The check runs after the ${noun} or only on some paths: \`${first.name}\` sits in a branch, loop or callback that does not run before ${every}.`;
-  if (byCall) return branch;
   const unsettled = before.find((c) => !c.reads && settledAt(c, fn).length === 0 && !encloses(statementOf(c.call), e));
   if (unsettled) return `The check does not settle before the ${noun}: \`${unsettled.name}\` is called without \`await\`, so \`${call}\` runs before the check has decided and a rejection cannot stop it.`;
   const read = before.find((c) => c.reads);
@@ -1255,7 +1411,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
       if (anyCheck && checks.length === 0) continue;
       // The data-write check owns an action that writes with no check, or writes before its check
       // (GitLab #2201): one defect, one finding. A write the check guards leaves the purge to this one.
-      if (isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node) && (!anyCheck || unguardedWrite(sf, action.node, checks) !== undefined)) continue;
+      if (isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node) && (!anyCheck || unguardedWrite(action.node, checks) !== undefined)) continue;
       const params = collectParamRootNames(action.node);
       const clientNames = new Set([...params, ...collectDerivedClientNames(action.node, params)]);
       for (const site of calledSites(action.node)) {
@@ -2197,9 +2353,14 @@ export class GateResolver {
   // own (gateIn stops at the first), so the caller can ask WHERE the check runs. Additive: gateIn
   // and gateWhere are unchanged for their other callers. GitLab #2210: each site also says whether
   // the helper can deny (a throw or denial call in it, a denying AUTH_PATTERN call, or a callee that
-  // can), else it only reads, and whether it is declared `async`.
+  // can), else it only reads, and whether it is declared `async`. 356-R1-1: a helper whose only
+  // denial is a denying AUTH_PATTERN call it makes (`const ensure = async () => { await
+  // requireUser(); }`) is a gate too, so `await ensure()` places the check.
   gateSites(pattern: RegExp, path: string, fn: ts.Node): CheckSite[] {
-    const test = (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node) => pattern.test(stripLiteralsAndComments(sf, node)) && (canDeny(node) || resultIsConsumed(site.node, caller));
+    const test = (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node) => {
+      const text = stripLiteralsAndComments(sf, node);
+      return pattern.test(text) && (canDeny(node) || DENYING_AUTH_CALL.test(text) || resultIsConsumed(site.node, caller));
+    };
     const out: CheckSite[] = [];
     for (const site of calledSites(fn)) {
       const hit = this.resolve(path, site);
@@ -2244,9 +2405,9 @@ function detectServerActionAuthAndValidation(
       // every path (#1964's rule; unguardedWrite says why not #2210's). An AUTH_PATTERN mention that
       // is no call has no position to order, so it keeps the earlier answer: no finding.
       const checks = anyCheck ? [...authCallSites(sf, action.node), ...gates.gateSites(AUTH_PATTERN, path, action.node)] : [];
-      const lateWrite = checks.length > 0 ? unguardedWrite(sf, action.node, checks) : undefined;
+      const lateWrite = checks.length > 0 ? unguardedWrite(action.node, checks) : undefined;
       if (lateWrite) {
-        const verb = (lateWrite.expression as ts.PropertyAccessExpression).name.text;
+        const verb = lateWrite.write.verb;
         findings.push(
           makeFinding(nextId, {
             title: `${noun} \`${action.name}\` writes data before its caller check runs`,
@@ -2254,8 +2415,8 @@ function detectServerActionAuthAndValidation(
             confidence: "Likely",
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
-            location: loc(path, sf, lateWrite),
-            evidence: `\`${action.name}\` is a ${noun} that writes data (\`${verb}\`) and calls a caller check, but not first. ${orderReason(checks, lateWrite, action.node, "write", verb, `this write (\`${verb}\`)`, true)} (GitLab #2201.)`,
+            location: loc(path, sf, lateWrite.write.call),
+            evidence: `\`${action.name}\` is a ${noun} that writes data (\`${verb}\`) and calls a caller check, but not first. ${writeReason(lateWrite)} (GitLab #2201.)`,
             impact: `${noun}s are public POST endpoints, invocable directly with a crafted request. The write runs for a caller the check would reject: by the time it denies, the data has already changed.`,
             fix: "Run the caller check (`await requireUser()`, or the session read and the denial that acts on it) before every write, on every path that reaches it.",
             value: 5,
