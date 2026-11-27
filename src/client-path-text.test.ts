@@ -215,19 +215,46 @@ describe("the finished text is checked for the operator's own directories", () =
     expect(result.toLowerCase()).not.toContain("jane");
   });
 
-  it("withholds a decomposed spelling of an ancestor, and a label that carries a second path inside it", () => {
+  it("withholds a decomposed spelling of an ancestor", () => {
     const composed = reportFrame("/Users/zoë/acme");
     expect(renderClientText(["open '/Users/zoë/acme/x.json'"], composed)).toMatch(/^detail withheld/);
-    // A label is written by this module and is still checked: a path argument split at the wrong place holds the
-    // next argument's absolute path after its own.
-    const carried = said("File '", { absolutePath: `${scope}/dir' is not under 'rootDir' '/Users/jane/secret/y.json` }, "' is not under 'rootDir'.");
-    expect(carried).toMatch(/^detail withheld/);
-    expect(carried).not.toContain("secret");
+  });
+
+  // GitLab #2233 item 1: round 5 held a folder only where a path starts, so one with a name glued onto its front read
+  // as a relative path and printed. Text that is not a label is searched for the folders as substrings again.
+  it.each([
+    ["a name glued onto the front", "x/Users/jane/.npmrc"],
+    ["a word and a hyphen glued onto the front", "prefix-/Users/jane/Client Work/other-client/x.json"],
+    ["a `../` chain from a folder outside the home", "../../../Users/jane/.npmrc"],
+    ["an @", "@/Users/jane/x"],
+    ["a closing parenthesis", ")/Users/jane/x"],
+    ["a closing bracket", "]/Users/jane/x"],
+    ["a tilde", "~/Users/jane/x"],
+    ["a digit", "1/Users/jane/x"],
+    ["an ANSI colour code", "\u001b[31m/Users/jane/x\u001b[0m"],
+    ["the firmlinked spelling of the home's folder", "open '/System/Volumes/Data/Users/jane/Client Work/acme/x.json'"],
+    ["a YAML parser's excerpt of a client line", "Flow sequence in block collection must be sufficiently indented and end with a ] at line 2, column 1:\n\npackages: [x/Users/jane/Client Work/acm…\n\n^\n"],
+  ])("withholds text holding the folders after %s", (_why, text) => {
+    const result = said(text);
+    expect(result).toMatch(/^detail withheld/);
+    expect(result.toLowerCase()).not.toContain("jane");
+  });
+
+  // The neighbours of that rule, which must still print: no folder of the operator's in them, or only a name that
+  // starts like one.
+  it.each([
+    ["a longer account name", "x/Users/janet/.npmrc"],
+    ["a folder beside the home that only shares `/Users`", "x/Users/Shared/acme/x.json"],
+    ["`/Users` alone", "/Users is a system folder"],
+    ["a client route", "route /api/users is invalid"],
+  ])("shows %s", (_why, text) => {
+    expect(said(text)).toBe(text);
   });
 
   // 335-R4-1: the check matched each directory as a substring, so a path in the client's own tree that passes through
-  // the same names was withheld, with a sentence saying it was not confirmed to be inside the target. A directory is
-  // held only as an absolute path: from where a path starts, to the end of a whole name.
+  // the same names was withheld, with a sentence saying it was not confirmed to be inside the target. A label this
+  // module wrote is not searched at all (GitLab #2233), so a folder name ending in any character before those names
+  // prints (item 3: a TanStack `{-$locale}` route under a home of `/Users/admin`).
   it.each([
     // [why, the target, the file inside it, what the client reads]
     ["the account folder's names inside the target", "/Users/admin/clients/acme", "app/users/admin/tsconfig.base.json"],
@@ -238,6 +265,14 @@ describe("the finished text is checked for the operator's own directories", () =
     ["a route folder in brackets before the names", "/Users/admin/clients/acme", "app/[id]/users/admin/page.tsx"],
     ["a route group in parentheses before the names", "/Users/admin/clients/acme", "app/(group)/users/admin/page.tsx"],
     ["a hyphen, a dot or an underscore before the names", "/Users/admin/clients/acme", "my-app/v1.2/a_b/users/admin/x.ts"],
+    ["a TanStack optional route segment", "/Users/admin/clients/acme", "src/routes/{-$locale}/users/admin.tsx"],
+    ["a folder ending in $", "/Users/admin/clients/acme", "src/$/users/admin/x.ts"],
+    ["a folder ending in a comma", "/Users/admin/clients/acme", "a,/users/admin/x.ts"],
+    ["a folder ending in a space", "/Users/admin/clients/acme", "old /users/admin/x.ts"],
+    ["a folder ending in !, # or %", "/Users/admin/clients/acme", "a!/b#/c%/users/admin/x.ts"],
+    ["a folder ending in & or =", "/Users/admin/clients/acme", "a&/b=/users/admin/x.ts"],
+    ["a folder ending in a quote", "/Users/admin/clients/acme", "it's'/users/admin/x.ts"],
+    ["a folder ending in a colon", "/Users/admin/clients/acme", "c:/users/admin/x.ts"],
   ])("shows a client path through %s", (_why, target, file) => {
     const shown = renderClientText(["Cannot read file '", { absolutePath: `${target}/${file}` }, "'."], reportFrame(target));
     expect(shown).toBe(`Cannot read file '${file}'.`);
@@ -247,13 +282,15 @@ describe("the finished text is checked for the operator's own directories", () =
     const repo = "/Users/admin/clients/acme";
     const member = reportFrame(`${repo}/packages/web`, repo);
     expect(renderClientText(["Cannot read file '", { absolutePath: `${repo}/packages/users/admin/x.json` }, "'."], member)).toBe("Cannot read file '../users/admin/x.json'.");
-    // A compiler argument or a parser's echo is the client's text too, not a label: the same rule holds for it.
+    // A compiler argument or a parser's echo is not a label: nothing tells the client's `app/users/admin` from the
+    // operator's `/Users/admin` glued onto a name, so it is withheld (GitLab #2233, the price of item 1). A longer name
+    // that only starts like the folder's is not the folder.
     for (const text of [
       "Matched by include pattern 'app/users/admin/**/*' in 'tsconfig.json'",
       "File specification '**/users/admin/*.ts' matched nothing",
       "Unexpected token 'x', ...\"./app/users/admin/x\"... is not valid JSON",
-      "\"/users/administrators/list\" is not a valid route",
-    ]) expect(renderClientText([text], member), text).toBe(text);
+    ]) expect(renderClientText([text], member), text).toMatch(/^detail withheld/);
+    expect(renderClientText(["\"/users/administrators/list\" is not a valid route"], member)).toBe("\"/users/administrators/list\" is not a valid route");
     const target = "/srv/acme";
     expect(renderClientText(["open '", { absolutePath: `${target}/src${homedir()}/base.json` }, "'"], reportFrame(target))).toBe(`open 'src${homedir()}/base.json'`);
     // Two causes on one file stay two lines: withheld, both read the same sentence and the inventory kept one.
@@ -262,11 +299,22 @@ describe("the finished text is checked for the operator's own directories", () =
     expect(lines).toEqual(["EACCES: permission denied, open 'app/users/admin/tsconfig.json'", "Cannot read file 'app/users/admin/tsconfig.json'."]);
   });
 
-  // The price of 335-R4-1, stated: an absolute path with a name glued straight onto its front reads, character for
-  // character, as a relative path through the same names, so this check no longer withholds it. No producer writes
-  // one; round 4 withheld these two rows and with them every client path of the same shape.
-  it("reads a name glued onto the front of a path as a relative path", () => {
-    for (const text of ["x/Users/jane/.npmrc", "prefix-/Users/jane/Client Work/other-client/x.json"]) expect(said(text)).toBe(text);
+  // GitLab !359 359-R1-1: the source inventory's own sentences carry the paths it computed. As a path value such a path
+  // prints even where it repeats the operator's folder names; the same operator path written into the words is
+  // withheld, and given as a path value outside the target it prints as the placeholder only.
+  it.each([
+    ["Source alias ", " resolves outside the selected source tree; its external population is not assessed"],
+    ["Source directory alias ", " forms a cycle; its recursive population is not assessed"],
+    ["TypeScript output ", " overlaps 2 effective compiler input file(s); exact emitted artifacts that are not compiler inputs are excluded and other paths are retained as candidate source"],
+    ["Configured output ", " overlaps 1 effective TypeScript compiler input file(s); the ambiguous directory is retained as candidate source"],
+    ["Staged install overlay ", " overlaps 1 effective TypeScript compiler input file(s); those live inputs are retained and 2 inactive staged file(s) are excluded individually. Installer evidence: 2 staged overlay files are copied over backed-up live product files by install.sh"],
+  ])("writes the inventory's own path in %j as a path value", (lead, rest) => {
+    const repo = "/Users/admin/clients/acme";
+    const frame = reportFrame(repo);
+    expect(renderClientText([lead, { absolutePath: `${repo}/lib/users/admin` }, rest], frame)).toBe(`${lead}lib/users/admin${rest}`);
+    expect(renderClientText([`${lead}lib/users/admin${rest}`], frame)).toMatch(/^detail withheld/);
+    expect(renderClientText([`${lead}/Users/admin/elsewhere${rest}`], frame)).toMatch(/^detail withheld/);
+    expect(renderClientText([lead, { absolutePath: "/Users/admin/elsewhere/out" }, rest], frame)).toBe(`${lead}${OUTSIDE}/out${rest}`);
   });
 
   it("leaves a parser's echo of the client's own file as it is", () => {

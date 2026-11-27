@@ -113,6 +113,11 @@ function messageCause(code: number, message: string): ClientText {
   const cause: (string | { absolutePath: string })[] = [parsed.literals[0]!];
   for (const [index, value] of parsed.values.entries()) {
     if (isAbsolute(value)) {
+      // A path label is not searched for the operator's folders (client-path-text.ts), so it must be the argument and
+      // nothing more. An argument ends at the first match of the literal after it, so only one that starts early, after
+      // a path that held that literal, runs on over the message's next literal and argument (GitLab #2233). Such a value
+      // goes back to being text: foreignText withholds it, and whatever it shows is searched like any other text.
+      if (index > 0 && parsed.literals[index] && value.includes(parsed.literals[index])) return [foreignText(value, source)];
       cause.push({ absolutePath: value });
     } else {
       // TS5012 carries the operating system's own sentence as an argument, path and all.
@@ -839,10 +844,10 @@ function canonicalPathIsInside(parent: string, child: string): boolean {
   return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !rel.startsWith("/"));
 }
 
-function configuredInactiveOverlays(root: string, sourceFiles: readonly string[], read: (path: string) => string): Record<string, string> {
+function configuredInactiveOverlays(root: string, sourceFiles: readonly string[], read: (path: string) => string): Record<string, { evidence: string; script: string }> {
   const scripts = sourceFiles.filter((path) => path.endsWith(".sh")).map((path) => join(root, path));
 
-  const exclusions: Record<string, string> = {};
+  const exclusions: Record<string, { evidence: string; script: string }> = {};
   for (const scriptPath of scripts) {
     const steps = staticCopySteps(scriptPath, read);
     const overlayDestinations = new Map<string, Set<string>>();
@@ -886,7 +891,7 @@ function configuredInactiveOverlays(root: string, sourceFiles: readonly string[]
     const script = posix(relative(root, scriptPath));
     for (const directory of maximal) {
       const count = filesBelow(sourceFiles, directory).length;
-      exclusions[directory] = `${count} staged overlay files are copied over backed-up live product files by ${script}`;
+      exclusions[directory] = { evidence: `${count} staged overlay files are copied over backed-up live product files by `, script };
     }
   }
   return exclusions;
@@ -896,6 +901,13 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const exclusions: Record<string, string> = {};
   const exactFiles: Record<string, string> = {};
   const gaps: RawGap[] = [];
+  // A path this function computed goes into a gap's cause as a path value, not as words: client text is searched for
+  // the operator's folders and a path value is not, so a client folder that repeats those names still prints (GitLab
+  // !359 359-R1-1).
+  const at = (rel: string): { absolutePath: string } => ({ absolutePath: resolve(root, ...rel.split("/")) });
+  // TypeScript output directories already disclosed as overlapping compiler inputs, so a configured output at the same
+  // path is not disclosed twice.
+  const disclosedOutputs = new Set<string>();
   const pnpm = existsSync(join(root, "pnpm-lock.yaml")) || existsSync(join(root, "pnpm-workspace.yaml"))
     || (typeof pkg?.packageManager === "string" && pkg.packageManager.startsWith("pnpm@"));
   if (pnpm) {
@@ -929,7 +941,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
   const goModules: string[] = [];
   const npmrcConfigs: string[] = [];
   const candidateFiles: string[] = [];
-  const sourceAliases: Array<{ path: string; directory: boolean; reason: string }> = [];
+  const sourceAliases: Array<{ path: string; directory: boolean; reason: string; cause: ClientText }> = [];
   const internalAliases: Array<{ path: string; target: string; directory: boolean }> = [];
   const unreadableDirectories: string[] = [];
   const canonicalRoot = canonicalExistingPath(root) ?? resolve(root);
@@ -954,9 +966,10 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       const outside = identity !== undefined && !canonicalPathIsInside(canonicalRoot, identity);
       const cycle = entry.isDirectory && identity !== undefined && ancestors.has(identity);
       if (outside || cycle) {
-        sourceAliases.push({ path: rel, directory: entry.isDirectory, reason: outside
-          ? `Source alias ${rel} resolves outside the selected source tree; its external population is not assessed`
-          : `Source directory alias ${rel} forms a cycle; its recursive population is not assessed` });
+        const [lead, rest] = outside
+          ? ["Source alias ", " resolves outside the selected source tree; its external population is not assessed"]
+          : ["Source directory alias ", " forms a cycle; its recursive population is not assessed"];
+        sourceAliases.push({ path: rel, directory: entry.isDirectory, reason: `${lead}${rel}${rest}`, cause: [lead, at(rel), rest] });
         continue;
       }
       if (identity && lstatSync(entry.path).isSymbolicLink()) internalAliases.push({
@@ -1006,7 +1019,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (plan.cause) gaps.push({ path: configLabel, cause: ["TypeScript effective configuration is incomplete: ", ...plan.cause] });
     for (const link of plan.refusedLinks ?? []) {
       const linkLabel = posix(relative(root, link));
-      gaps.push({ kind: "source-alias", path: linkLabel, cause: [`Source alias ${linkLabel} resolves outside the selected source tree; its external population is not assessed`] });
+      gaps.push({ kind: "source-alias", path: linkLabel, cause: ["Source alias ", at(linkLabel), " resolves outside the selected source tree; its external population is not assessed"] });
     }
     const declaredAt = plan.outputDeclaredAt ? posix(relative(root, plan.outputDeclaredAt)) : configLabel;
     const reason = `TypeScript compiler output declared by ${declaredAt}`;
@@ -1025,11 +1038,12 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
       }
       // Preserve inputs selected by another config and limit exclusions to observed emitted files.
       // Disabled emission leaves output-shaped filenames without generated-artifact provenance.
+      if (overlappingInputs.length > 0) disclosedOutputs.add(outputPath);
       gaps.push({
         path: configLabel,
-        cause: [overlappingInputs.length > 0
-          ? `TypeScript output ${outputPath} overlaps ${overlappingInputs.length} effective compiler input file(s); ${plan.emissionDisabled ? `${plan.emissionDisabled}, so no emitted artifacts are excluded` : "exact emitted artifacts that are not compiler inputs are excluded"} and other paths are retained as candidate source`
-          : `TypeScript output ${outputPath} cannot establish an exclusion because ${plan.emissionDisabled ?? "the effective configuration is incomplete"}; candidate source is retained`],
+        cause: ["TypeScript output ", at(outputPath), overlappingInputs.length > 0
+          ? ` overlaps ${overlappingInputs.length} effective compiler input file(s); ${plan.emissionDisabled ? `${plan.emissionDisabled}, so no emitted artifacts are excluded` : "exact emitted artifacts that are not compiler inputs are excluded"} and other paths are retained as candidate source`
+          : ` cannot establish an exclusion because ${plan.emissionDisabled ?? "the effective configuration is incomplete"}; candidate source is retained`],
       });
     }
   }
@@ -1125,15 +1139,15 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     const overlappingInputs = inputsWithin(absolute);
     if (overlappingInputs.length === 0) continue;
     delete exclusions[path];
-    const alreadyDisclosed = gaps.some((gap) => gap.cause.some((part) => typeof part === "string" && part.includes(`output ${path} overlaps`)));
-    if (!alreadyDisclosed) gaps.push({
+    if (!disclosedOutputs.has(path)) gaps.push({
       path,
-      cause: [`Configured output ${path} overlaps ${overlappingInputs.length} effective TypeScript compiler input file(s); the ambiguous directory is retained as candidate source`],
+      cause: ["Configured output ", at(path), ` overlaps ${overlappingInputs.length} effective TypeScript compiler input file(s); the ambiguous directory is retained as candidate source`],
     });
   }
   let aliasesByIdentity: Map<string, string[]> | undefined;
   const sourceFiles = candidateFiles.map((path) => posix(relative(root, path)));
-  for (const [path, reason] of Object.entries(configuredInactiveOverlays(root, sourceFiles, reads.text))) {
+  for (const [path, { evidence, script }] of Object.entries(configuredInactiveOverlays(root, sourceFiles, reads.text))) {
+    const reason = `${evidence}${script}`;
     const population = filesBelow(sourceFiles, path);
     const liveFiles = population.filter((file) => isCompilerInput(resolve(root, file)));
     if (liveFiles.length === 0) {
@@ -1158,7 +1172,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     }
     gaps.push({
       path,
-      cause: [`Staged install overlay ${path} overlaps ${liveFiles.length} effective TypeScript compiler input file(s); those live inputs are retained and ${inactiveFiles.length} inactive staged file(s) are excluded individually. Installer evidence: ${reason}`],
+      cause: ["Staged install overlay ", at(path), ` overlaps ${liveFiles.length} effective TypeScript compiler input file(s); those live inputs are retained and ${inactiveFiles.length} inactive staged file(s) are excluded individually. Installer evidence: ${evidence}`, at(script)],
     });
   }
   for (const alias of sourceAliases) {
@@ -1167,7 +1181,7 @@ function configuredOutputDirectories(root: string, pkg: Record<string, unknown> 
     if (dependency) continue;
     if (alias.directory) exclusions[alias.path] = alias.reason;
     else exactFiles[alias.path] = alias.reason;
-    gaps.push({ kind: "source-alias", path: alias.path, cause: [alias.reason] });
+    gaps.push({ kind: "source-alias", path: alias.path, cause: alias.cause });
   }
   for (const path of unreadableDirectories) {
     gaps.push({ kind: "unreadable", path, cause: ["the audit was not permitted to list this directory, so no configuration or source file beneath it was read and the inventory used its defaults for whatever it holds"] });

@@ -11,7 +11,7 @@
 
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { getSystemErrorMessage } from "node:util";
 import { RefusedTargetFileError } from "./fs-walk.js";
 
@@ -64,14 +64,19 @@ export function reportFrame(scope: string, boundary = scope): ReportFrame {
   const spellings = [logical, ...(realScope ? [{ scope: realScope, boundary: realPath(logical.boundary) ?? realScope }] : [])];
   // A member linked in from elsewhere has a real path outside the repository's: that spelling stands alone.
   const views = spellings.map((view) => (isInside(view.boundary, view.scope) ? view : { scope: view.scope, boundary: view.scope }));
+  // The home folder as given and as its real path (a home on another volume, or reached through a link): GitLab #2233.
+  const homes = [...new Set([homedir(), realPath(homedir()) ?? homedir()])];
   const operatorDirectories = new Set<string>();
-  for (const start of [...views.map((view) => view.boundary), homedir()]) {
+  for (const start of [...views.map((view) => view.boundary), ...homes]) {
     // `/Users` or `/tmp` alone names nobody; from two segments down a directory is the operator's own.
     for (let dir = resolve(start); dir.split(sep).filter(Boolean).length >= 2; dir = dirname(dir)) operatorDirectories.add(folded(dir));
   }
+  // macOS reaches the home folder through a firmlink, so `/Users/<name>` is also `/System/Volumes/Data/Users/<name>`, a
+  // spelling realpath does not return.
+  for (const home of homes) operatorDirectories.add(folded(join("/System/Volumes/Data", home)));
   // The home directory's names as well as the target's ancestors': an outside path that is the home folder itself
   // would otherwise print the account name (335-S4-1).
-  const namedDirectories = [...views.map((view) => view.boundary), homedir(), realPath(homedir()) ?? homedir()];
+  const namedDirectories = [...views.map((view) => view.boundary), ...homes];
   return {
     views,
     ancestorNames: new Set(namedDirectories.flatMap((dir) => dir.split(sep).filter(Boolean))),
@@ -134,32 +139,34 @@ export function errorCause(error: unknown): ClientText {
   ];
 }
 
-// What a relative path puts before a `/`: the end of a name. The same class, negated, opens ABSOLUTE_PATH_START.
-const NAME_BEFORE_SLASH = /[\p{L}\p{N}._\-*~@+)\]]$/u;
 const NAME_CONTINUES = /^[\p{L}\p{N}]/u;
 
 /**
- * Whether `comparable` holds `directory` (both folded) as an absolute path: starting where a path starts and ending
- * on a whole segment. A substring match withheld the client's own paths (335-R4-1): `app/users/admin/x.ts` under a
- * home of `/Users/admin` passes through the same names inside the target, and `/users/dev` is not `/users/devices`.
- * Only a letter or digit after the match continues its last name, so anything less clear counts as a hit.
+ * Whether `comparable` holds `directory` (both folded) anywhere, a name glued onto its front included
+ * (`x/Users/jane`, `../../Users/jane`, an ANSI colour code before it: GitLab #2233). Only a letter or digit after the
+ * match continues its last name (`/users/dev` is not `/users/devices`), so anything less clear counts as a hit.
  */
 function holdsDirectory(comparable: string, directory: string): boolean {
   for (let at = comparable.indexOf(directory); at !== -1; at = comparable.indexOf(directory, at + 1)) {
     const end = at + directory.length;
-    // Two code units either side, so a letter outside the basic plane is read whole.
-    if (!NAME_BEFORE_SLASH.test(comparable.slice(Math.max(0, at - 2), at)) && !NAME_CONTINUES.test(comparable.slice(end, end + 2))) return true;
+    // Two code units, so a letter outside the basic plane is read whole.
+    if (!NAME_CONTINUES.test(comparable.slice(end, end + 2))) return true;
   }
   return false;
 }
 
 /**
- * The text a client reads, with every path written for `frame`. The whole result, the labels written here included,
- * is then checked for the operator's own directories as absolute paths (the target's chain of ancestors and the home
- * directory): none can be there if the parts were built as above, and if one is, the detail is withheld whole.
+ * The text a client reads, with every path written for `frame`. A label this module writes is a path inside the
+ * client's tree or the outside placeholder, so it is not searched: a client folder can repeat the names of the
+ * operator's (`app/users/admin/x.ts` under a home of `/Users/admin`, 335-R4-1; `src/routes/{-$locale}/users/admin.tsx`,
+ * GitLab #2233), and a label is only as exact as the path it was given, which errorCause and the TypeScript reader
+ * take whole. Every other part (Harvey's words, a parser's message, a compiler argument, an error's own text) is
+ * searched for the operator's own directories (the target's chain of ancestors and the home folder) as substrings,
+ * and if one is there, the detail is withheld whole.
  */
 export function renderClientText(cause: ClientText, frame: ReportFrame): string {
-  const text = cause.map((part) => (typeof part === "string" ? part : pathLabel(part.absolutePath, frame))).join("");
-  const comparable = folded(text);
-  return frame.operatorDirectories.some((dir) => holdsDirectory(comparable, dir)) ? WITHHELD : text;
+  // A label's place is held by NUL, which no directory contains, so no match runs across it.
+  const words = folded(cause.map((part) => (typeof part === "string" ? part : "\0")).join(""));
+  if (frame.operatorDirectories.some((dir) => holdsDirectory(words, dir))) return WITHHELD;
+  return cause.map((part) => (typeof part === "string" ? part : pathLabel(part.absolutePath, frame))).join("");
 }

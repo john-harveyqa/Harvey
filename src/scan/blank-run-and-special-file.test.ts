@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
+import ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
 import { diffCatalog } from "../brief-freshness.js";
 import { inspectCorpusDependencyInputs } from "../corpus-dependency-preparation.js";
@@ -670,6 +671,113 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
       `${config}: TypeScript configuration is not statically readable: EACCES: permission denied, open '${config}'`,
       `${config}: ${INCOMPLETE}: Cannot read file '${config}'.`,
     ]);
+  });
+
+  // GitLab #2233 item 3: a folder name ending in `}` or `$` before the names of the folders above the target read as
+  // the start of an absolute path, and the file's whole reason was withheld. A label is a path inside the target.
+  it("names a file under a TanStack route folder whose path repeats the names of the folders above the target", () => {
+    const target = join(scratch(), "acme");
+    const inside = join("src", "routes", "{-$locale}", ...target.split("/").filter(Boolean).slice(0, 2));
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, "tsconfig.json"), JSON.stringify({ extends: `./${inside}/base.json` }));
+    expect(gapLines(productSourceInventory(target))).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file '${inside}/base.json'.`]);
+  });
+
+  // GitLab !359 359-R1-1: the inventory wrote paths it computed into its own sentences, which are searched for the
+  // operator's folders, so a configured output or a link in the target whose path repeats the folders above the target
+  // withheld the whole reason. Each path is a path value now. The folder names below are the target's first two.
+  it("names a configured output directory and a source alias whose paths repeat the names of the folders above the target", () => {
+    const target = join(realpathSync(scratch()), "acme");
+    const repeated = target.split("/").filter(Boolean).slice(0, 2);
+    const out = ["lib", ...repeated].join("/");
+    mkdirSync(join(target, out), { recursive: true });
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, out, "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(target, "tsconfig.json"), JSON.stringify({ include: ["lib/**/*.ts"] }));
+    writeFileSync(join(target, "vite.config.ts"), `export default { build: { outDir: "${out}" } };\n`);
+    const outside = scratch();
+    const alias = ["src", ...repeated].join("/");
+    mkdirSync(join(target, "src", repeated[0]!), { recursive: true });
+    symlinkSync(outside, join(target, alias));
+    const lines = gapLines(productSourceInventory(target));
+    expect(lines).toContain(`${out}: Configured output ${out} overlaps 1 effective TypeScript compiler input file(s); the ambiguous directory is retained as candidate source`);
+    expect(lines).toContain(`${alias}: Source alias ${alias} resolves outside the selected source tree; its external population is not assessed`);
+    expect(lines.join("\n")).not.toContain("detail withheld");
+  });
+
+  // The configured-output disclosure stays out when the TypeScript output disclosure already names the same directory;
+  // it was found by searching the written words for `output <path> overlaps`, and the path is a path value now.
+  it("discloses an output directory shared by TypeScript and Vite once", () => {
+    const target = scratch();
+    for (const dir of ["build", "src", "other"]) mkdirSync(join(target, dir));
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, "build", "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(target, "src", "b.ts"), "export const b = 1;\n");
+    // The root config emits into build/, which another config reads as input; Vite declares build/ as its output too.
+    writeFileSync(join(target, "tsconfig.json"), JSON.stringify({ compilerOptions: { outDir: "build" }, include: ["src/**/*.ts"] }));
+    writeFileSync(join(target, "other", "tsconfig.json"), JSON.stringify({ compilerOptions: { noEmit: true }, include: ["../build/**/*.ts"] }));
+    writeFileSync(join(target, "vite.config.ts"), "export default { build: { outDir: \"build\" } };\n");
+    expect(gapLines(productSourceInventory(target))).toEqual([
+      "tsconfig.json: TypeScript output build overlaps 1 effective compiler input file(s); exact emitted artifacts that are not compiler inputs are excluded and other paths are retained as candidate source",
+    ]);
+  });
+
+  // GitLab #2233 item 1: a parser's excerpt of a client file that holds the target's path with a character glued onto
+  // its front printed, because round 5 held a folder only where a path starts. The YAML parser cuts the line at 80
+  // characters, so the check is for the first two folders of the target's path. A plain YAML error still prints.
+  it("withholds a parser's excerpt that holds the target's path after a glued character", () => {
+    const target = realpathSync(scratch());
+    const twoDown = `/${target.split("/").filter(Boolean).slice(0, 2).join("/")}`;
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    for (const glued of ["x", "../../..", "@", "\u001b[31m"]) {
+      writeFileSync(join(target, "pnpm-workspace.yaml"), `packages: [${glued}${target}\n`);
+      const reasons = JSON.stringify(discoverWorkspaceInventory(target).observations);
+      expect(reasons, glued).toContain("pnpm-workspace.yaml could not be parsed: detail withheld, because");
+      expect(reasons, glued).not.toContain(twoDown);
+    }
+    writeFileSync(join(target, "pnpm-workspace.yaml"), "packages: [x/elsewhere/acme\n");
+    expect(JSON.stringify(discoverWorkspaceInventory(target).observations)).toContain("packages: [x/elsewhere/acme");
+  });
+
+  // A label is not searched for the operator's folders, so a TypeScript path argument must be the path and nothing
+  // more. A client folder named with TS6059's own words, followed by folders that repeat the target's path, made the
+  // rootDir argument start inside the file argument and carry the target's absolute path (GitLab #2233).
+  it("withholds a compiler message whose path argument runs on over the message's own words", () => {
+    const target = join(realpathSync(scratch()), "acme");
+    const carried = join(target, "x' is not under 'rootDir' '", ...target.split("/").filter(Boolean));
+    mkdirSync(carried, { recursive: true });
+    mkdirSync(join(target, "src"));
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, "src", "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(carried, "y.ts"), "export const y = 1;\n");
+    writeFileSync(join(target, "tsconfig.json"), JSON.stringify({ compilerOptions: { rootDir: "src", outDir: "dist" }, include: ["**/*.ts"] }));
+    const lines = gapLines(productSourceInventory(target));
+    expect(lines[0]).toMatch(/^tsconfig\.json: TypeScript effective configuration is incomplete: TS6059: detail withheld, because /);
+    expect(lines.join("\n")).not.toContain(target);
+  });
+
+  // The guard above holds for the compiler's message table as installed (security review of !359): an argument cut at the
+  // first match of the next literal can carry a later argument without holding its own preceding literal only when that
+  // literal and an earlier one, two or more places back, end alike, and the argument is not the last. No template has
+  // that shape on TypeScript 5.9.3; one added by an upgrade fails here, and the guard needs a fresh look.
+  it("finds no compiler message template with a literal shape the run-on guard does not cover", () => {
+    const unguarded = (messages: readonly string[]): string[] => messages.filter((message) => {
+      const literals = message.split(/\{\d+\}/);
+      const lastValue = literals.length - 2;
+      for (let k = 1; k < lastValue; k++) {
+        for (let j = 1; j + 2 <= k; j++) {
+          const [a, b] = [literals[j]!, literals[k]!];
+          if (a && b && (a.endsWith(b) || b.endsWith(a))) return true;
+        }
+      }
+      return false;
+    });
+    const table = Object.values((ts as unknown as { Diagnostics: Record<string, { message?: unknown }> }).Diagnostics).flatMap((entry) => (typeof entry.message === "string" ? [entry.message] : []));
+    expect(table.length).toBeGreaterThan(2000);
+    expect(unguarded(table)).toEqual([]);
+    // The shape the check looks for, so it is seen to fail: `' and '` before the second and the fourth argument, the fourth not the last.
+    expect(unguarded(["File '{0}' and '{1}' and '{2}' and '{3}' and '{4}' were read."])).toHaveLength(1);
   });
 
   // Round 3's tokenizer rewrote the client's own content as if it were an operator path (`packages:

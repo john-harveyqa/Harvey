@@ -347,37 +347,45 @@ describe("runAudit findings capture (#312/#420)", () => {
 // GitLab #2195: probes wrote the operator's absolute target path into client rows (`pnpm detect-static /Users/<operator>/
 // app exited non-zero`, `detect-static scanned 0 product source files under /Users/<operator>/app`). A real absolute
 // directory, every probe failing or finding nothing, through the coverage ledger to the rendered report.
+// GitLab #2243: the document is assembled from the whole runAudit result, as src/cli/run-audit.ts assembles it, so
+// the M8 journey tier's not-assessed record (its reason and its re-run command) is in the rendered report too.
 describe("client coverage rows name no absolute target path (GitLab #2195)", () => {
   // The target as given and as its real path, each with and without macOS's /private.
-  const audited = async (exec: RunContext["exec"]): Promise<{ forms: string[]; html: string; rows: string }> => {
+  const audited = async (exec: RunContext["exec"]): Promise<{ forms: string[]; html: string; rows: string; journey: string }> => {
     const root = mkdtempSync(join(tmpdir(), "harvey-2195-target-"));
     try {
       const forms = [...new Set([root, realpathSync(root)].flatMap((path) => [path, path.replace(/^\/private\//, "/")]))];
-      const { recorded, findings } = await runAudit(AUDIT_RUNNERS, ctx({ targetDir: root, exists: (path) => path === root, exec }));
-      const doc = assembleEngagementDocument(recorded, { connected: false, dynamic: false, llm: false }, findings, meta);
+      const { recorded, findings, hotspots, dataMap, testQuality, journeyCoverage } = await runAudit(AUDIT_RUNNERS, ctx({ targetDir: root, exists: (path) => path === root, exec }));
+      const doc = assembleEngagementDocument(recorded, { connected: false, dynamic: false, llm: false }, findings, meta, hotspots, dataMap, testQuality, undefined, undefined, undefined, journeyCoverage);
       expect(validateFindings(doc).ok).toBe(true);
-      return { forms, html: buildHtml(doc), rows: JSON.stringify(doc.coverage) };
+      expect(doc.journeyCoverage?.state).toBe("not-assessed");
+      return { forms, html: buildHtml(doc), rows: JSON.stringify(doc.coverage), journey: JSON.stringify(doc.journeyCoverage) };
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   };
 
   it("keeps it out of every row when each child fails, and the re-run command names <target>", async () => {
-    const { forms, html, rows } = await audited(async (_command, argv) => ({ ok: false, output: `Error: EACCES: permission denied, open '${argv.at(-1)}/src/locked.ts'` }));
+    const { forms, html, rows, journey } = await audited(async (_command, argv) => ({ ok: false, output: `Error: EACCES: permission denied, open '${argv.at(-1)}/src/locked.ts'` }));
     for (const form of forms) {
       expect(rows, form).not.toContain(form);
+      expect(journey, form).not.toContain(form);
       expect(html, form).not.toContain(form);
     }
     expect(rows).toContain("pnpm detect-static <target>");
+    expect(journey).toMatch(/pnpm grade-journeys --target <target> --run-out <tmp>\/harvey-m8-journeys-\*\/M8-journey-run/);
+    expect(html).toContain("pnpm grade-journeys --target &lt;target&gt;");
   });
 
   it("keeps it out of every row when each child finds nothing", async () => {
-    const { forms, html, rows } = await audited(async () => ({ ok: true, output: "loaded 0 source files (0 product source, 0 config, 0 test/story)\nScanned 0 columns" }));
+    const { forms, html, rows, journey } = await audited(async () => ({ ok: true, output: "loaded 0 source files (0 product source, 0 config, 0 test/story)\nScanned 0 columns" }));
     expect(rows).toContain("under <target>");
     for (const form of forms) {
       expect(rows, form).not.toContain(form);
+      expect(journey, form).not.toContain(form);
       expect(html, form).not.toContain(form);
     }
+    expect(journey).toContain("pnpm grade-journeys --target <target>");
   });
 });
 
