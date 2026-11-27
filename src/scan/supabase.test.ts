@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readRecursiveSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1425,7 +1426,7 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
   // EXPLAIN is the client's SQL, resolved as its application resolves it, so only the EXPLAIN's own words are read.
   it("holds for every statement every other postgres.js client in src/ sends", async () => {
     const root = join(import.meta.dirname, "..");
-    const importers = (readdirSync(root, { recursive: true }) as string[])
+    const importers = readRecursiveSafe(root)
       .filter((file) => /\.m?ts$/.test(file) && !file.endsWith(".test.ts") && !file.endsWith(".d.ts"))
       .filter((file) => /from "postgres"|import\("postgres"\)/.test(readFileSync(join(root, file), "utf8")))
       .map((file) => file.split("\\").join("/"))
