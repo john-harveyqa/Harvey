@@ -973,13 +973,10 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
 
   // MR !316 round 2, 316-R2-2 and 316-S2-2: a guarded route that answers a wrong method with a constant.
   const IMPORTS_405 = 'import { StatusCodes } from "http-status-codes";\nimport { METHOD_MSG, ERRORS } from "@/lib/errors";\n';
-  it("clears a 405 answer built from a block const, an imported constant or a module literal const (parts 2, 5 and 6)", () => {
+  // GitLab #2256 moved rows 18 to 21 (an imported status code or message answered) to the table below.
+  it("clears a 405 answer built from a block const or a module literal const (parts 2 and 6)", () => {
     for (const [label, content] of [
       ["17 block const", H(`if (req.method !== "POST") { const msg = "x"; return res.status(405).json({ error: msg }); }\n${GUARD}\nres.json({});`)],
-      ["18 imported status code", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(StatusCodes.METHOD_NOT_ALLOWED).end();\n${GUARD}\nres.json({});`)],
-      ["19 imported message", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json({ error: METHOD_MSG });\n${GUARD}\nres.json({});`)],
-      ["20 imported message table", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json(ERRORS.method);\n${GUARD}\nres.json({});`)],
-      ["21 NextResponse.json", 'import { NextResponse } from "next/server";\n' + IMPORTS_405 + H(`if (req.method !== "POST") return NextResponse.json({ e: METHOD_MSG }, { status: 405 });\n${GUARD}\nres.json({});`)],
       ["22 module string const", 'const MSG = "nope";\n' + H(`if (req.method !== "POST") return res.status(405).json({ error: MSG });\n${GUARD}\nres.json({});`)],
       ["23 module object const", 'const M = { bad: "nope" };\n' + H(`if (req.method !== "POST") return res.status(405).json(M.bad);\n${GUARD}\nres.json({});`)],
       ["24 module URL const", 'const BASE_URL = "https://x";\n' + H(`console.log(BASE_URL, req.url);\nconst u = new URL(req.url, BASE_URL);\n${GUARD}\nres.json({ u: String(u) });`)],
@@ -987,6 +984,44 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ] as const) {
       expect(row(content), label).toBeUndefined();
     }
+  });
+
+  // GitLab #2256 (operator ruling 2026-11-27, "precision first, if cheap"): an answering or console call
+  // serialises or formats what it is handed, which runs an imported value's toJSON, getters,
+  // util.inspect.custom or toString, so it takes no name or member read on trust. Rows 18 to 21, E3, N2
+  // and K-c3 cleared before (316-R2-2, 316-R3-2, MR !347 round 1); MEASURED 2026-11-27, no handler of the
+  // 17-target census or the 324 corpus handlers moves. A constant object answered by `res.json` (K-c3) is
+  // one whose reference leaves the file's reach by main's own escape rule, and in G4 the write after the guard
+  // unpins `req` (MR !316, 316-R3-1: a value that may be a function written onto it); the leniency hid both.
+  it.each([
+    ["the issue's res.json of an import", H(`res.status(400).json({ e: SERVICES.a });\n${GUARD}\nres.json({});`)],
+    ["the issue's console.log of an import", H(`console.log(SERVICES.a);\n${GUARD}\nres.json({});`)],
+    ["the issue's console.log %s of an import", H(`console.log("%s", SERVICES.a);\n${GUARD}\nres.json({});`)],
+    ["the issue's new Response of an import", H(`const r = new Response(SERVICES.a);\n${GUARD}\nres.json({});`)],
+    ["the issue's NextResponse.json of an import", 'import { NextResponse } from "next/server";\n' + H(`const r = NextResponse.json(SERVICES.a);\n${GUARD}\nres.json({});`)],
+    ["18 an imported status code", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(StatusCodes.METHOD_NOT_ALLOWED).end();\n${GUARD}\nres.json({});`)],
+    ["19 an imported message", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json({ error: METHOD_MSG });\n${GUARD}\nres.json({});`)],
+    ["20 an imported message table", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json(ERRORS.method);\n${GUARD}\nres.json({});`)],
+    ["21 NextResponse.json of an imported message", 'import { NextResponse } from "next/server";\n' + IMPORTS_405 + H(`if (req.method !== "POST") return NextResponse.json({ e: METHOD_MSG }, { status: 405 });\n${GUARD}\nres.json({});`)],
+    ["E3 console.error of a catch variable", H(`try { JSON.parse(req.body); } catch (e) { console.error(e); return res.status(400).end(); }\n${GUARD}\nres.json({});`)],
+    ["N2 an App Router answer of an imported message", 'import { NextResponse } from "next/server";\nimport { METHOD_MSG } from "@/lib/msg";\n' + H(`if (!req.body.id) return NextResponse.json({ error: METHOD_MSG }, { status: 400 });\n${GUARD}\nres.json({});`)],
+    ["K-c3 a constant object answered", 'const ERRORS = { method: { error: "x" } };\n' + H(`if (req.method !== "POST") return res.status(405).json(ERRORS.method);\n${GUARD}\nres.json({});`)],
+    ["G4 the request logged, where a call result is written onto it after the guard", H(`console.log(req.method, req.url);\n${GUARD}\nreq.user = await AdminAuth.user(req);\nres.json({});`)],
+  ])("reports %s before the guard (GitLab #2256)", (_label, content) => {
+    expect(reported('import { SERVICES } from "@/lib/services";\n' + content)).toBe(true);
+  });
+
+  // GitLab #2256 criterion 2: the benign twins keep clearing: request data, literals, pinned constants.
+  it.each([
+    ["request data answered", H(`res.status(400).json({ e: req.query.a, m: req.method });\n${GUARD}\nres.json({});`)],
+    ["request data logged", H(`console.log(req.method, req.url, req.body.id);\n${GUARD}\nres.json({});`)],
+    ["literals logged and answered", H(`console.log("start", 1, null, undefined);\nif (req.method !== "POST") return res.status(405).json({ error: "x", n: 1 });\n${GUARD}\nres.json({});`)],
+    ["a pinned string constant answered and logged", 'const MSG = "nope";\n' + H(`console.warn(MSG);\nif (req.method !== "POST") return res.status(405).json({ error: MSG });\n${GUARD}\nres.json({});`)],
+    ["a pinned constant's string member answered", 'const M = { bad: "nope" };\n' + H(`if (req.method !== "POST") return res.status(405).json(M.bad);\n${GUARD}\nres.json({});`)],
+    ["NextResponse.json and new Response of request data", 'import { NextResponse } from "next/server";\n' + H(`const a = NextResponse.json({ q: req.query.a });\nconst b = new Response(req.query.a);\n${GUARD}\nres.json({});`)],
+    ["the request handed whole to the console", H(`console.log(req);\n${GUARD}\nres.json({});`)],
+  ])("clears %s before the guard (GitLab #2256)", (_label, content) => {
+    expect(row(content)).toBeUndefined();
   });
 
   it("keeps the answering-call and constant rules narrow (parts 5 and 6 boundaries)", () => {
@@ -1017,13 +1052,11 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
       ["U5 res.statusCode after a 405 end", H(`if (req.method !== "POST") return res.status(405).end();\n${GUARD}\nres.statusCode = 201;\nres.end();`)],
       ["U6 req.user = 1 after the guard", H(`console.log(req.url);\n${GUARD}\nreq.user = 1;\nres.json({});`)],
       ["G2 a helper's res parameter", "function fail(res) { res.statusCode = 500; res.end(); }\n" + H(`${M405}\n${GUARD}\nres.json({});`)],
-      ["G4 req.user = a call result after the guard", H(`console.log(req.method, req.url);\n${GUARD}\nreq.user = await AdminAuth.user(req);\nres.json({});`)],
       ["G5 req.body.updatedAt", H(`const { id } = req.query;\nconst n = Number(id);\n${GUARD}\nreq.body.updatedAt = 1;\nres.json({});`)],
       ["S2 a template answer after the guard", H(`${M405}\n${GUARD}\nres.statusCode = 200;\nres.setHeader("Content-Type", "application/json");\nres.end(JSON.stringify({ name: "x" }));`)],
       ["V1 req.body = JSON.parse(...)", H(`const n = Number(req.query.id);\n${GUARD}\nreq.body = JSON.parse(req.body);\nres.json({ n });`)],
       ["E1 Object.keys", H(`const keys = Object.keys(req.query);\nconst n = Number(keys.length);\n${GUARD}\nres.json({});`)],
       ["E2 for-of over the body", H(`const out = [];\nfor (const x of req.body.ids) out.push(Number(x));\n${GUARD}\nres.json({});`)],
-      ["E3 console.error in a catch", H(`try { JSON.parse(req.body); } catch (e) { console.error(e); return res.status(400).end(); }\n${GUARD}\nres.json({});`)],
     ] as const) {
       expect(row(content), label).toBeUndefined();
     }
@@ -1067,7 +1100,6 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
   it("clears an App Router answer through NextResponse imported from next/server, and only from there", () => {
     for (const [label, pre] of [
       ["N1 literal error", `if (!body.id) return NextResponse.json({ error: "missing" }, { status: 400 });`],
-      ["N2 imported message", `if (!body.id) return NextResponse.json({ error: METHOD_MSG }, { status: 400 });`],
       ["N11 no status", `if (!body.id) return NextResponse.json({ error: "x" });`],
     ] as const) {
       expect(routeRow(ROUTE(pre)), label).toBeUndefined();
@@ -1532,7 +1564,6 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["S12 typeof of an import in an answer", `res.status(400).json({ e: typeof SERVICES.a });`, ""],
     // The benign twins of the constant rows: reviewed reads.
     ["K-c1 a constant list's includes", `if (!ALLOWED.includes(req.method)) return res.status(405).end();`, "const ALLOWED = [\"GET\", \"POST\"];\n"],
-    ["K-c3 a constant object answered", `if (req.method !== "POST") return res.status(405).json(ERRORS.method);`, "const ERRORS = { method: { error: \"x\" } };\n"],
     ["K-c4 a constant mapped by an inline function", `ROLES.map((r) => r.toUpperCase()).join(",");`, "const ROLES = [\"a\", \"b\"];\n"],
     ["K-c5 a constant copied into a Set", `if (!new Set(METHODS).has(req.method)) return res.status(405).end();`, "const METHODS = [\"GET\"];\n"],
     ["K-c6 a constant's keys", `Object.keys(CFG).join(",");`, "const CFG = { a: 1 };\n"],

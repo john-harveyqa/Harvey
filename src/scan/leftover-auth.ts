@@ -446,7 +446,8 @@ interface GuardFile {
 // does not. Rebinding a name to a pure value (`let page = 1; page = 2`) still reports: that is the
 // accepted cost of reading names without following values.
 // MR !316, 316-R2-2: a call that only answers the caller (`res.status(405).json(x)`,
-// `NextResponse.json(x)`, `new Response(x)`) never calls its arguments, so any read is accepted there;
+// `NextResponse.json(x)`, `new Response(x)`) never calls its arguments, but it serialises them, which
+// runs their toJSON, getters or toString, so since GitLab #2256 its arguments are read as any call's;
 // an inline function or object method handed to it is still read (JSON.stringify runs `toJSON`).
 // `res.end`, `res.write` and `res.on` take callbacks and are not answering calls. `console.log`,
 // `error`, `warn`, `info` and `debug` print their arguments and are read the same way. A top-level
@@ -912,8 +913,12 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   // a value that is never a function (arithmetic, a comparison, a negation); or an object, array or
   // conditional built only from these. An imported function, a method reference (`db.user.delete`),
   // an unknown local or another call's result is not, and the call stays unproven.
-  // `lenient` (an answering call's arguments, 316-R2-2): a name or property read is accepted, since the
-  // callee never calls it; a function written inline is still read.
+  // GitLab #2256 (operator ruling 2026-11-27, "precision first, if cheap"): an answering or console call
+  // takes no name or member read on trust any more. MR !316 (316-R2-2) accepted one there because the
+  // callee never calls it, but the callee serialises or formats it, which runs the value's toJSON, its
+  // getters, its util.inspect.custom or its toString. So its arguments are read as any call's are: plain
+  // data (request data, a literal, a module constant built from literals), or a function the scan reads.
+  // MEASURED 2026-11-27: no handler of the 17-target census or the 324 corpus handlers moves.
   // MR !337 fix round 2, 337-R2-1 and 337-S2-3: `feed` says whether the callee can hand a function it
   // runs only plain data (the call's receiver is pure and every other argument is plain data, see
   // check); otherwise that function's parameters are unknown, not pure.
@@ -921,16 +926,16 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   // (an iterator, a thenable, a value it coerces or serialises), so the function must also return plain
   // data; only a top-level argument at an IGNORED_RETURN position, or one handed to a function of this
   // file (whose body is read with it), is exempt. A function nested in an object or array always matters.
-  const safeArg = (arg: ts.Expression, lenient: boolean, feed: boolean, returnMatters = true): boolean => {
-    const safe = (x: ts.Expression): boolean => safeArg(x, lenient, feed);
+  const safeArg = (arg: ts.Expression, feed: boolean, returnMatters = true): boolean => {
+    const safe = (x: ts.Expression): boolean => safeArg(x, feed);
     const returns = (fn: ts.FunctionLikeDeclaration): boolean => !returnMatters || functionReturnsData(file, fn, scope, depth, feed);
     const e = ts.isParenthesizedExpression(arg) || ts.isAsExpression(arg) || ts.isNonNullExpression(arg) || ts.isAwaitExpression(arg) ? arg.expression : arg;
-    if (e !== arg) return safeArg(e, lenient, feed, returnMatters);
+    if (e !== arg) return safeArg(e, feed, returnMatters);
     if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return body(e, () => feed) === undefined && returns(e);
     if (ts.isIdentifier(e)) {
       const fn = resolve(e);
       if (fn !== undefined) return body(fn, () => feed) === undefined && returns(fn);
-      return lenient || isPureBase(e);
+      return isPureBase(e);
     }
     if (ts.isSpreadElement(e)) return safe(e.expression);
     if (ts.isArrayLiteralExpression(e)) return e.elements.every((el) => ts.isOmittedExpression(el) || safe(el));
@@ -945,22 +950,21 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
         return false;
       });
     }
-    if (ts.isConditionalExpression(e)) return readOnly(file, e.condition, scope, depth) && safeArg(e.whenTrue, lenient, feed, returnMatters) && safeArg(e.whenFalse, lenient, feed, returnMatters);
+    if (ts.isConditionalExpression(e)) return readOnly(file, e.condition, scope, depth) && safeArg(e.whenTrue, feed, returnMatters) && safeArg(e.whenFalse, feed, returnMatters);
     // GitLab #2235, MR !347 fix round 1: every syntax that converts an operand (a template, an operator,
     // a computed key) runs the operand's toString or valueOf here, before the callee sees anything, so
-    // even an answering call takes it only when the operand is plain data; what is only read needs
-    // plain keys.
+    // it is taken only when the operand is plain data; what is only read needs plain keys.
     if (ts.isTypeOfExpression(e) || ts.isVoidExpression(e)) return readOnly(file, e.expression, scope, depth);
     if (ts.isTemplateExpression(e) || ts.isPrefixUnaryExpression(e) || ts.isPostfixUnaryExpression(e)) return plain(e);
     if (ts.isBinaryExpression(e)) {
       const op = e.operatorToken.kind;
       return op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.QuestionQuestionToken ? safe(e.left) && safe(e.right) : op !== ts.SyntaxKind.CommaToken && plain(e);
     }
-    return (lenient && keysPlain(file, e, scope, depth)) || isPureBase(e);
+    return isPureBase(e);
   };
   // An answering call: an ANSWER_METHOD on the handler's response, a CONSOLE_METHOD on the global
   // console, or `NextResponse.json`/`.redirect` and `new Response(…)`/`new NextResponse(…)` while
-  // those names are the built-ins.
+  // those names are the built-ins. What it hands back is adopted without running code (adopts).
   const answering = (callee: ts.Expression): boolean => {
     const base = chainBase(callee);
     if (!ts.isIdentifier(base) || file.unstable(base)) return false;
@@ -976,7 +980,6 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
   };
   const check = (callee: ts.Expression, args: readonly ts.Expression[]): string | undefined => {
     const label = callLabel(callee);
-    const lenient = answering(callee);
     // A function handed to a method is fed only plain data when the receiver is pure (or the live request
     // or response, GitLab #2235) and every other argument is plain data; a local helper or any other callee may feed it anything.
     const feed = ts.isPropertyAccessExpression(callee) && (isPureBase(callee.expression) || liveRole(file, callee.expression, scope) !== undefined) && args.every((a) => functionValue(a) || plain(a));
@@ -986,7 +989,7 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     // GitLab #2235: the request or response itself may be handed to a call the scan has shown free of
     // side effects (a function of this file reads it as live), as it was when they were pure roots.
     const live = (a: ts.Expression): boolean => liveRole(file, a, scope) !== undefined;
-    const argsSafe = (): boolean => args.every((a, i) => safeArg(a, lenient, feed, !ignored(i)) || live(a));
+    const argsSafe = (): boolean => args.every((a, i) => safeArg(a, feed, !ignored(i)) || live(a));
     // MR !337 fix round 2, 337-R2-2 and 337-S2-1: a call that may write its arguments onto an object
     // (Object.assign and kin on any receiver, an array mutator, or their `.call`/`.apply`) is unproven
     // unless everything it hands over is plain data, so no function is planted on the request, the
