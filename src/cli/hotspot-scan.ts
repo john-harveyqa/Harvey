@@ -288,7 +288,7 @@ function loadReport(): LoadedReport {
   let raw: string;
   let prepared: PreparedVitalsRun | undefined;
   try {
-    prepared = prepareVitalsRun({ targetDir, toolVersion: EXPECTED_VITALS_VERSION, ...(historyCacheRoot ? { cacheRoot: historyCacheRoot } : {}) });
+    prepared = prepareVitalsRun({ targetDir, toolVersion: EXPECTED_VITALS_VERSION, ...(vitals.scriptPath ? { vitalsScriptPath: vitals.scriptPath } : {}), ...(historyCacheRoot ? { cacheRoot: historyCacheRoot } : {}) });
     const cleanupPrepared = prepared;
     process.once("exit", () => cleanupPrepared.cleanup());
     if (vitals.scriptPath) initializeHistorySchema(vitals.scriptPath, prepared.historyDbPath, prepared.targetDir);

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { readEntriesSafe } from "./fs-walk.js";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { VitalsReport } from "./hotspot-scan.js";
@@ -301,6 +301,206 @@ describe("prepareVitalsRun and a working-tree link out of the target (#2259)", (
     try {
       expect(prepared.declinedLinks).toEqual([]);
       expect(lstatSync(join(prepared.targetDir, ".venv", "bin", "python"), { throwIfNoEntry: false })).toBeUndefined();
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  // GitLab #2259, 362-S2-1: git's output passed execFileSync's 1 MiB default, the failure read as an empty file list, and the
+  // seal checked nothing while the declined links vanished from the row. A failed listing now ends the run, and a long one is read.
+  describe("the file listing the seal depends on", () => {
+    const padded = (repo: string, git: (...args: string[]) => void) => {
+      // 9,500 paths of about 140 bytes: well over 1 MiB of `git ls-files -z` output (counted below, no clock involved).
+      const dir = join(repo, "d".repeat(100));
+      mkdirSync(dir);
+      for (let i = 0; i < 9500; i++) writeFileSync(join(dir, `${"f".repeat(30)}${i}.txt`), "x");
+      git("add", ".");
+    };
+
+    it("reads a listing past 1 MiB and still seals and names a link on a path in it", () => {
+      const { outside, repo, cache, git } = fixture();
+      writeFileSync(join(outside, "marker.ts"), "export const outsideMarkerQ7 = 1;\n");
+      mkdirSync(join(repo, "node_modules", "pkg"), { recursive: true });
+      symlinkSync(join(outside, "marker.ts"), join(repo, "node_modules", "pkg", "evil.ts"));
+      padded(repo, git);
+      git("add", "-f", ".");
+      git("commit", "-qm", "fixture");
+      expect(execFileSync("git", ["ls-files", "-z"], { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).length).toBeGreaterThan(1024 * 1024);
+      const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(prepared.declinedLinks.map((alias) => alias.path)).toEqual(["node_modules/pkg/evil.ts"]);
+        expect(lstatSync(join(prepared.targetDir, "node_modules", "pkg", "evil.ts"), { throwIfNoEntry: false })).toBeUndefined();
+        expect(prepared.binding.sourceDirty).toBe(false);
+      } finally {
+        prepared.cleanup();
+      }
+    });
+
+    // A `git` that fails for one subcommand, found first on PATH.
+    const withFailingGit = (subcommand: string, run: () => void) => {
+      const bin = mkdtempSync(join(tmpdir(), "harvey-fakegit-"));
+      roots.push(bin);
+      const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+      writeFileSync(join(bin, "git"), `#!/bin/bash\nfor a in "$@"; do if [ "$a" = "${subcommand}" ]; then echo boom >&2; exit 1; fi; done\nexec ${real} "$@"\n`, { mode: 0o755 });
+      const previous = process.env.PATH;
+      process.env.PATH = `${bin}:${previous ?? ""}`;
+      try {
+        run();
+      } finally {
+        process.env.PATH = previous;
+      }
+    };
+
+    it("ends the run, with a path-free reason and no scratch folder, when git cannot list the clone's files", () => {
+      const { repo, cache, git } = fixture();
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+      git("add", ".");
+      git("commit", "-qm", "fixture");
+      const tmp = mkdtempSync(join(tmpdir(), "harvey-vitals-tmp-"));
+      roots.push(tmp);
+      const previousTmp = process.env.TMPDIR;
+      process.env.TMPDIR = tmp;
+      try {
+        withFailingGit("ls-files", () => {
+          expect(() => prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" })).toThrow(/git could not list the files of the scratch clone/);
+        });
+      } finally {
+        if (previousTmp === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = previousTmp;
+      }
+      expect(readEntriesSafe(tmp).entries.map((entry) => entry.name).filter((name) => name.startsWith("harvey-vitals-"))).toEqual([]);
+    });
+
+    it("does not read a status it could not obtain as a clean tree", () => {
+      const { repo, cache, git } = fixture();
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+      git("add", ".");
+      git("commit", "-qm", "fixture");
+      withFailingGit("status", () => {
+        const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+        try {
+          expect(prepared.binding.sourceDirty).toBe(true);
+        } finally {
+          prepared.cleanup();
+        }
+      });
+    });
+  });
+
+  // GitLab #2259, 362-R2-2: a link into a folder the copy leaves out would dangle in the scratch.
+  describe("a link into node_modules, .git or .vitals", () => {
+    it("copies a linked regular file to the link's path and names a linked directory", () => {
+      const { repo, cache, git } = fixture();
+      mkdirSync(join(repo, "node_modules", "pk", "sub"), { recursive: true });
+      writeFileSync(join(repo, "node_modules", "pk", "i.ts"), "export const inner = 1;\n");
+      mkdirSync(join(repo, "src"));
+      symlinkSync(join(repo, "node_modules", "pk", "i.ts"), join(repo, "src", "l6.ts"));
+      symlinkSync(join(repo, "node_modules", "pk", "sub"), join(repo, "src", "ldir"));
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+      git("add", "-f", ".");
+      git("commit", "-qm", "fixture");
+      const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(readFileSync(join(prepared.targetDir, "src", "l6.ts"), "utf8")).toBe("export const inner = 1;\n");
+        expect(prepared.declinedLinks.map((alias) => alias.path)).toEqual(["src/ldir"]);
+        expect(prepared.declinedLinks[0]!.reason).toMatch(/^symbolic link into a folder the audit copy leaves out/);
+      } finally {
+        prepared.cleanup();
+      }
+    });
+  });
+
+  // GitLab #2259, 362-R1-2: for a target that is not a Git checkout, the links named are the ones Vitals' own walk reads.
+  describe("a target that is not a Git checkout", () => {
+    const script = join(homedir(), ".claude", "plugins", "marketplaces", "vitals", "scripts", "vitals_cli.py");
+    const build = () => {
+      const outside = mkdtempSync(join(tmpdir(), "harvey-vitals-outside-"));
+      const target = mkdtempSync(join(tmpdir(), "harvey-vitals-nogit-"));
+      const cache = mkdtempSync(join(tmpdir(), "harvey-vitals-cache-"));
+      roots.push(outside, target, cache);
+      writeFileSync(join(outside, "tool.py"), "x = 1\n");
+      writeFileSync(join(outside, "python3"), "binary\n");
+      mkdirSync(join(target, ".venv", "bin"), { recursive: true });
+      symlinkSync(join(outside, "python3"), join(target, ".venv", "bin", "python"));
+      symlinkSync(join(outside, "tool.py"), join(target, "tool.py"));
+      symlinkSync(join(outside, "python3"), join(target, "noext"));
+      symlinkSync(outside, join(target, "dirlink"));
+      writeFileSync(join(target, "a.py"), "y = 2\n");
+      return { target, cache };
+    };
+
+    it.skipIf(!existsSync(script))("names only the links Vitals' own is_source_file accepts (not hidden, extensionless or directory links)", () => {
+      const { target, cache } = build();
+      const prepared = prepareVitalsRun({ targetDir: target, cacheRoot: cache, toolVersion: "0.2.0", vitalsScriptPath: script });
+      try {
+        expect(prepared.declinedLinks.map((alias) => alias.path)).toEqual(["tool.py"]);
+      } finally {
+        prepared.cleanup();
+      }
+    });
+
+    it("names every link when Vitals could not be asked", () => {
+      const { target, cache } = build();
+      const prepared = prepareVitalsRun({ targetDir: target, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(prepared.declinedLinks.map((alias) => alias.path)).toEqual([".venv/bin/python", "dirlink", "noext", "tool.py"]);
+      } finally {
+        prepared.cleanup();
+      }
+    });
+  });
+
+  // GitLab #2259, 362-R2-3: the target is canonicalised once, by the same resolver the links use.
+  describe("a target path typed in a different case", () => {
+    const caseFlipped = (path: string): string | undefined => {
+      const parent = dirname(path);
+      const swapped = join(parent, path.slice(parent.length + 1).replace(/[a-z]/g, (c) => c.toUpperCase()));
+      return swapped !== path && existsSync(swapped) ? swapped : undefined;
+    };
+
+    it.each(["git", "non-git"])("keeps an in-target link and its relative target for a %s target", (kind) => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-vitals-case-")));
+      roots.push(root);
+      const repo = join(root, "target-dir");
+      const cache = join(root, "cache");
+      mkdirSync(join(repo, "src"), { recursive: true });
+      writeFileSync(join(repo, "src", "kept.ts"), "export const kept = 1;\n");
+      writeFileSync(join(repo, "src", "kept2.ts"), "export const kept2 = 1;\n");
+      if (kind === "git") {
+        const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
+        git("init", "-q");
+        git("add", ".");
+        git("commit", "-qm", "fixture");
+      }
+      symlinkSync(join(repo, "src", "kept.ts"), join(repo, "src", "alias.ts"));
+      const flipped = caseFlipped(repo);
+      // Skipped where the volume is case-sensitive: `TARGET-DIR` is then a different, absent path.
+      if (!flipped) return;
+      const prepared = prepareVitalsRun({ targetDir: flipped, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(prepared.declinedLinks).toEqual([]);
+        expect(lstatSync(join(prepared.targetDir, "src", "alias.ts")).isSymbolicLink()).toBe(true);
+        expect(readFileSync(join(prepared.targetDir, "src", "kept.ts"), "utf8")).toBe("export const kept = 1;\n");
+      } finally {
+        prepared.cleanup();
+      }
+    });
+  });
+
+  // GitLab #2259: a tracked directory the working tree replaced with a link to an in-target FILE made the seal throw ENOTDIR.
+  it("completes, naming the link, when a tracked directory became a link to an in-target file", () => {
+    const { repo, cache, git } = fixture();
+    mkdirSync(join(repo, "lib"));
+    writeFileSync(join(repo, "lib", "x.ts"), "export const x = 1;\n");
+    writeFileSync(join(repo, "other.ts"), "export const other = 1;\n");
+    git("add", ".");
+    git("commit", "-qm", "lib is a directory");
+    rmSync(join(repo, "lib"), { recursive: true });
+    symlinkSync(join(repo, "other.ts"), join(repo, "lib"));
+    const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+    try {
+      expect(prepared.declinedLinks).toEqual([{ path: "lib", reason: "a directory the working tree replaced with a link to a file, so no file beneath it was read" }]);
+      expect(readFileSync(join(prepared.targetDir, "other.ts"), "utf8")).toBe("export const other = 1;\n");
     } finally {
       prepared.cleanup();
     }
