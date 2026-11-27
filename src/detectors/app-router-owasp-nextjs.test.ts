@@ -228,6 +228,63 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         }
       }
     });
+
+    // GitLab #2210: a call that only READS the session denies nothing. Its check position is the
+    // first denial that acts on its result; an async check that is never awaited has none.
+    it("reports a session read whose denial comes after the purge, and an un-awaited check (GitLab #2210)", () => {
+      const shapes: Record<string, [string, string]> = {
+        "a read, the purge, then the redirect": [`export async function a(tag: string) {\n  const s = await getServerSession();\n  revalidateTag(tag);\n  if (!s) redirect("/login");\n}`, "`getServerSession` only reads the session"],
+        "a read started before and awaited after": [`export async function b(tag: string) {\n  const p = getServerSession();\n  revalidateTag(tag);\n  if (!(await p)) throw new Error("no");\n}`, "`getServerSession` only reads the session"],
+        "a deny call not awaited": [`export async function c(tag: string) {\n  requireUser();\n  revalidateTag(tag);\n}`, "`requireUser` is called without `await`"],
+        "a read nothing acts on": [`export async function d(tag: string) {\n  const session = await auth();\n  revalidateTag(tag);\n}`, "`auth` only reads the session"],
+        "a destructured read denied after": [`export async function e(tag: string) {\n  const { data: { user } } = await supabase.auth.getUser();\n  revalidateTag(tag);\n  if (!user) throw new Error("no");\n}`, "`getUser` only reads the session"],
+        "a read acted on by an if that does not deny": [`export async function f(tag: string) {\n  const s = await getServerSession();\n  if (!s) console.warn("anonymous");\n  revalidateTag(tag);\n}`, "`getServerSession` only reads the session"],
+        "a read never awaited, in a condition": [`export async function g(tag: string) {\n  if (!getServerSession()) return;\n  revalidateTag(tag);\n}`, "`getServerSession` only reads the session"],
+        "a void deny call": [`export async function h(tag: string) {\n  void requireUser();\n  revalidateTag(tag);\n}`, "`requireUser` is called without `await`"],
+        "an async helper that can deny, not awaited": [`export async function i(tag: string) {\n  assertCaller();\n  revalidateTag(tag);\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`, "`assertCaller` is called without `await`"],
+        "a purge inside the denying branch": [`export async function j(tag: string) {\n  const s = await auth();\n  if (!s) { revalidateTag(tag); return; }\n}`, "`auth` only reads the session"],
+        "a property read on the session after the purge": [`export async function k(tag: string) {\n  const s = await auth();\n  revalidateTag(tag);\n  log(s.user.id);\n}`, "`auth` only reads the session"],
+        "an optional property read in the purge target": ["export async function l(tag: string) {\n  const s = await auth();\n  revalidateTag(`${s?.user?.id}-${tag}`);\n}", "`auth` only reads the session"],
+        // A resolved helper that does not deny is a read too: its result is consumed, so it is a gate.
+        "a read helper denied after the purge": [`export async function m(tag: string) {\n  const u = await currentCaller();\n  revalidateTag(tag);\n  if (!u) return;\n}\nasync function currentCaller() { return getCurrentUser(); }`, "`currentCaller` only reads the session"],
+        "the purge under a role mismatch": [`export async function n(tag: string) {\n  const s = await auth();\n  if (s?.user.role !== "admin") { revalidateTag(tag); }\n}`, "`auth` only reads the session"],
+        "the purge under a null comparison": [`export async function o(tag: string) {\n  const s = await auth();\n  if (s === null) { revalidateTag(tag); }\n}`, "`auth` only reads the session"],
+      };
+      for (const [name, [body, why]] of Object.entries(shapes)) {
+        const hits = titled(action(body), PURGE);
+        expect.soft(hits.length, name).toBe(1);
+        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+        expect.soft(hits[0]?.evidence ?? "", name).toContain(why);
+      }
+    });
+
+    it("stays silent when a denial that acts on the read runs first, and on an awaited or synchronous check (GitLab #2210)", () => {
+      const safe: Record<string, string> = {
+        "an early return on the session": `export async function a(tag: string) {\n  const session = await auth();\n  if (!session) return;\n  revalidateTag(tag);\n}`,
+        "an awaited requireUser first": `export async function b(tag: string) {\n  await requireUser();\n  revalidateTag(tag);\n}`,
+        "a redirect on the read first": `export async function c(tag: string) {\n  const s = await getServerSession();\n  if (!s) redirect("/login");\n  revalidateTag(tag);\n}`,
+        "a read started early and denied before": `export async function d(tag: string) {\n  const p = getServerSession();\n  if (!(await p)) throw new Error("no");\n  revalidateTag(tag);\n}`,
+        "the purge under the read's truthy branch": `export async function e(tag: string) {\n  const s = await auth();\n  if (s?.user) { revalidateTag(tag); }\n}`,
+        "a destructured read denied first": `export async function f(tag: string) {\n  const { data: { user } } = await supabase.auth.getUser();\n  if (!user) throw new Error("no");\n  revalidateTag(tag);\n}`,
+        "a role denial on the read": `export async function g(tag: string) {\n  const s = await auth();\n  if (s?.user.role !== "admin") return { error: "forbidden" };\n  revalidateTag(tag);\n}`,
+        "a deny call bound, awaited before": `export async function h(tag: string) {\n  const p = requireUser();\n  await p;\n  revalidateTag(tag);\n}`,
+        "a synchronous assertion": `export async function i(tag: string) {\n  assertAuthorized();\n  revalidateTag(tag);\n}`,
+        "a synchronous helper that can deny": `export async function j(tag: string) {\n  assertCaller();\n  revalidateTag(tag);\n}\nfunction assertCaller() { if (!checkAuth()) throw new Error("no"); }`,
+        "a deny call awaited through Promise.all": `export async function k(tag: string) {\n  await Promise.all([requireUser(), load()]);\n  revalidateTag(tag);\n}`,
+        "a read in an awaited Promise.all, denied first": `export async function l(tag: string) {\n  const [s] = await Promise.all([auth(), load()]);\n  if (!s) return;\n  revalidateTag(tag);\n}`,
+        "a read helper whose result is denied first": `export async function m(tag: string) {\n  const u = await currentCaller();\n  if (!u) return;\n  revalidateTag(tag);\n}\nasync function currentCaller() { return getCurrentUser(); }`,
+        "a denial in the else branch, the purge in then": `export async function n(tag: string) {\n  const s = await auth();\n  if (s) { revalidateTag(tag); } else { redirect("/login"); }\n}`,
+        // A property read that throws for an absent caller denies it as an explicit throw would.
+        "a property read on the session before the purge": `export async function o(tag: string) {\n  const s = await auth();\n  const uid = s.user.id;\n  revalidateTag(tag + uid);\n}`,
+        "a property read on the session in the purge target": "export async function p(tag: string) {\n  const user = await getCurrentUser();\n  revalidateTag(`orders-${user.id}-${tag}`);\n}",
+        "a non-null property read": `export async function q(tag: string) {\n  const s = await getServerSession();\n  const id = s!.user;\n  revalidateTag(tag);\n}`,
+        // A comparison that holds only for a present value guards the branch it opens.
+        "the purge under a role comparison": `export async function r(tag: string) {\n  const s = await auth();\n  if (s?.user.role === "admin") { revalidateTag(tag); }\n}`,
+        "the purge under a non-null comparison": `export async function s2(tag: string) {\n  const s = await auth();\n  if (s != null) { revalidateTag(tag); }\n}`,
+        "a denying check compared inside an && chain": `export async function t(tag: string, owner: string) {\n  if (tag && (await requireUser()).id === owner) revalidateTag(tag);\n}`,
+      };
+      for (const [name, body] of Object.entries(safe)) expect.soft(titled(action(body), PURGE), name).toEqual([]);
+    });
   });
 });
 

@@ -878,8 +878,9 @@ function detectNextReturnLeaks(sources: Map<string, ts.SourceFile>, nextId: Next
 // POST endpoint. An action that purges a path or tag it took from its own parameters, with no caller
 // check, lets anyone invalidate any cache entry. Only a purge TARGET that derives from a parameter is
 // reported: a fixed `revalidatePath("/dashboard")` after a write is an ordinary use. An action that
-// also writes data without an auth check already draws the missing-authorization finding (one code
-// defect, one finding), and an AUTH_PATTERN gate in the action or a helper it calls clears it.
+// also writes data with no check, or before its check (GitLab #2201), already draws the data-write
+// finding (one code defect, one finding), and a caller check that has decided before the purge, in
+// the action or a helper it calls, clears it (GitLab #1964, #2210).
 const CACHE_PURGE_FUNCTIONS = new Set(["revalidatePath", "revalidateTag", "updateTag"]);
 
 function nextCachePurgeBindings(sf: ts.SourceFile): Map<string, string> {
@@ -960,9 +961,18 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false):
 function purgeOnCheckedPath(a: ts.Node, e: ts.Node, conditionOnly = false): boolean {
   const isCheck = (cond: ts.Expression): boolean => {
     let c: ts.Expression = cond;
-    while (ts.isParenthesizedExpression(c) || ts.isAwaitExpression(c)) c = c.expression;
+    // GitLab #2210: `session?.user` is truthy only when `session` is.
+    while (ts.isParenthesizedExpression(c) || ts.isAwaitExpression(c) || ts.isNonNullExpression(c) || ts.isPropertyAccessExpression(c) || ts.isElementAccessExpression(c)) c = c.expression;
     if (c === a) return true;
-    return ts.isBinaryExpression(c) && c.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && (isCheck(c.left) || isCheck(c.right));
+    if (!ts.isBinaryExpression(c)) return false;
+    const op = c.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return isCheck(c.left) || isCheck(c.right);
+    // GitLab #2210: `session?.role === "admin"` and `session != null` hold only for a present value;
+    // `session == null` and `session?.role !== "admin"` hold for an absent one.
+    const eq = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken;
+    const ne = op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken;
+    const nullish = (x: ts.Expression) => x.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(x) && x.text === "undefined") || ts.isVoidExpression(x);
+    return (eq || ne) && ([[c.left, c.right], [c.right, c.left]] as const).some(([v, other]) => isCheck(v) && nullish(other) === ne);
   };
   let child: ts.Node = e;
   let p: ts.Node | undefined = e.parent;
@@ -985,16 +995,175 @@ function purgeOnCheckedPath(a: ts.Node, e: ts.Node, conditionOnly = false): bool
   return !conditionOnly;
 }
 
+// GitLab #2210: a call that checks the caller, and what that call can do on its own.
+interface CheckSite {
+  call: ts.CallExpression;
+  name: string;
+  // It only returns the caller's identity (`auth()`, `getServerSession()`, a helper that does not deny),
+  // so it stops nothing itself: its position is the first denial that acts on its result.
+  reads: boolean;
+  // It returns a promise: until awaited, the code after it runs whatever the check decides.
+  async: boolean;
+}
+
+// AUTH_PATTERN names two kinds of call. These deny on their own (`requireUser()` throws or redirects);
+// the rest (`auth()`, `getServerSession()`, `supabase.auth.getUser()`, `getCurrentUser()`) return the
+// caller and deny nothing. TypeScript assertion functions are synchronous by definition, so an `assert…` call is
+// taken as synchronous; any other check this pass does not resolve is taken as async, as the
+// session-reading calls of every framework it reads are.
+const DENYING_AUTH_CALL = /require(Auth|User|Session)|assert(Permission|Authorized)|checkAuth|verifySession/i;
+const SYNC_AUTH_CALL = /(^|\.)\s*assert/i;
+
+function calleeName(call: ts.CallExpression): string {
+  const c = call.expression;
+  return ts.isPropertyAccessExpression(c) ? c.name.text : ts.isIdentifier(c) ? c.text : "a call";
+}
+
 // The calls in `fn` whose callee AUTH_PATTERN names (`requireUser()`, `supabase.auth.getUser()`,
 // `auth()`): the callee's text with `()`, so an argument that mentions a session name does not count.
-function authCallSites(sf: ts.SourceFile, fn: ts.Node): ts.CallExpression[] {
-  const out: ts.CallExpression[] = [];
+function authCallSites(sf: ts.SourceFile, fn: ts.Node): CheckSite[] {
+  const out: CheckSite[] = [];
   const visit = (n: ts.Node) => {
-    if (ts.isCallExpression(n) && AUTH_PATTERN.test(`${stripLiteralsAndComments(sf, n.expression)}()`)) out.push(n);
+    if (ts.isCallExpression(n)) {
+      const callee = stripLiteralsAndComments(sf, n.expression);
+      if (AUTH_PATTERN.test(`${callee}()`)) out.push({ call: n, name: calleeName(n), reads: !DENYING_AUTH_CALL.test(callee), async: !SYNC_AUTH_CALL.test(callee) });
+    }
     ts.forEachChild(n, visit);
   };
   visit(fn);
   return out;
+}
+
+const skipParensUp = (n: ts.Node): ts.Node => {
+  let u = n;
+  while (ts.isParenthesizedExpression(u.parent)) u = u.parent;
+  return u;
+};
+
+// The identifiers in `fn` that read a name `decl` binds.
+function bindingReads(decl: ts.VariableDeclaration, fn: ts.Node, only?: ts.BindingName): ts.Identifier[] {
+  const names = new Set<string>();
+  bindingNames(only ?? decl.name, names);
+  const out: ts.Identifier[] = [];
+  const visit = (n: ts.Node) => {
+    if (n === decl.name) return;
+    if (ts.isIdentifier(n) && names.has(n.text) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n)) out.push(n);
+    ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return out;
+}
+
+// `await Promise.all([… call …])`: the awaited `Promise.all` call and the call's index in it.
+function awaitedPromiseAll(call: ts.Node): { all: ts.CallExpression; index: number } | undefined {
+  const u = skipParensUp(call);
+  const arr = u.parent;
+  if (!ts.isArrayLiteralExpression(arr) || !ts.isCallExpression(arr.parent) || arr.parent.arguments[0] !== arr) return undefined;
+  const all = arr.parent;
+  if (!(ts.isPropertyAccessExpression(all.expression) && all.expression.name.text === "all" && ts.isIdentifier(all.expression.expression) && all.expression.expression.text === "Promise")) return undefined;
+  return ts.isAwaitExpression(skipParensUp(all).parent) ? { all, index: arr.elements.indexOf(u as ts.Expression) } : undefined;
+}
+
+// Where the result of the check call is known: the call itself when it is synchronous or awaited
+// (or awaited through `Promise.all`), each awaited read of a name it was bound to unawaited
+// (`const p = auth(); … await p`), and nowhere when it is never awaited.
+function settledAt(site: CheckSite, fn: ts.Node): ts.Node[] {
+  if (!site.async) return [site.call];
+  const u = skipParensUp(site.call);
+  if (ts.isAwaitExpression(u.parent)) return [site.call];
+  const all = awaitedPromiseAll(site.call);
+  if (all) return [all.all];
+  if (ts.isVariableDeclaration(u.parent) && u.parent.initializer === u && ts.isIdentifier(u.parent.name)) {
+    return bindingReads(u.parent, fn).filter((r) => ts.isAwaitExpression(skipParensUp(r).parent));
+  }
+  return [];
+}
+
+// The expressions holding a settled read's VALUE: the reads of the names it is bound to, or the
+// settled node itself when it is not bound. A read awaited through `Promise.all` is bound through
+// its own slot of the array pattern.
+function readValues(site: CheckSite, at: ts.Node, fn: ts.Node): ts.Node[] {
+  if (ts.isCallExpression(at) && at !== site.call) {
+    const all = awaitedPromiseAll(site.call);
+    const d = skipParensUp(skipParensUp(at).parent).parent;
+    if (!all || !ts.isVariableDeclaration(d) || !ts.isArrayBindingPattern(d.name)) return [];
+    const slot = d.name.elements[all.index];
+    return slot && ts.isBindingElement(slot) ? bindingReads(d, fn, slot.name) : [];
+  }
+  let u = skipParensUp(at);
+  if (ts.isAwaitExpression(u.parent)) u = skipParensUp(u.parent);
+  const d = u.parent;
+  if (ts.isVariableDeclaration(d) && d.initializer === u) return bindingReads(d, fn).flatMap((r) => (r.pos > d.end ? [r] : []));
+  return [at];
+}
+
+// Whether `n` can end the action: a `return`, a `throw`, or a framework denial call, outside any
+// nested function.
+function stops(n: ts.Node): boolean {
+  let found = false;
+  const visit = (x: ts.Node) => {
+    if (found || ts.isFunctionLike(x)) return;
+    if (ts.isReturnStatement(x) || ts.isThrowStatement(x) || (ts.isCallExpression(x) && ts.isIdentifier(x.expression) && DENIAL_CALL.test(x.expression.text))) found = true;
+    else ts.forEachChild(x, visit);
+  };
+  visit(n);
+  return found;
+}
+
+// The denial that acts on the value `v`: the `if` whose condition reads it and one of whose branches
+// can stop the action, a `v || redirect(…)` / `v ?? notFound()`, or a `?:` on it with a stopping arm.
+function denialOn(v: ts.Node): ts.Node | undefined {
+  for (let c: ts.Node = v, p = v.parent; p; c = p, p = p.parent) {
+    if (ts.isIfStatement(p)) return c === p.expression && (stops(p.thenStatement) || (p.elseStatement !== undefined && stops(p.elseStatement))) ? p : undefined;
+    if (ts.isBinaryExpression(p) && c === p.left && (p.operatorToken.kind === ts.SyntaxKind.BarBarToken || p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) && stops(p.right)) return p;
+    if (ts.isConditionalExpression(p) && c === p.condition && (stops(p.whenTrue) || stops(p.whenFalse))) return p;
+    if (isStatementList(p) || ts.isFunctionLike(p)) return undefined;
+  }
+  return undefined;
+}
+
+// A property read on the value that throws when the caller is absent (`user.id`, `session!.user`; not
+// `user?.id`): an anonymous caller stops there as surely as on an explicit `throw`.
+function throwsWhenEmpty(v: ts.Node): ts.Node | undefined {
+  let u = skipParensUp(v);
+  while (ts.isNonNullExpression(u.parent)) u = skipParensUp(u.parent);
+  const p = u.parent;
+  return (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === u && p.questionDotToken === undefined ? p : undefined;
+}
+
+// GitLab #1964, #2210: whether the check `site` has decided before `e` on every path to it. A check
+// that can deny counts where it settles. A read counts where a denial acting on its value runs (or
+// inside `e`'s own arguments, which are read before `e` runs), or where `e` sits under a condition on
+// that value.
+function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node): boolean {
+  const settled = settledAt(site, fn);
+  if (!site.reads) return settled.some((n) => runsBefore(n, e, fn));
+  const denies = (d: ts.Node | undefined) => d !== undefined && (runsBefore(d, e, fn) || encloses(e, d));
+  return settled.some((at) => readValues(site, at, fn).some((v) => runsBefore(v, e, fn, true) || denies(denialOn(v)) || denies(throwsWhenEmpty(v))));
+}
+
+// The statement holding `n`: its ancestor whose parent is a statement list.
+function statementOf(n: ts.Node): ts.Node {
+  let u = n;
+  while (u.parent && !isStatementList(u.parent)) u = u.parent;
+  return u;
+}
+
+// Why no check guards `e`, in a sentence for the finding's evidence. `call` is `e`'s own name and
+// `every` names what the check had to precede.
+function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string, call: string, every: string): string {
+  const before = checks.filter((c) => c.call.getEnd() <= e.getStart());
+  const first = before[0];
+  if (first === undefined) {
+    const late = checks.find((c) => c.call.getStart() >= e.getEnd()) ?? checks[0]!;
+    return `The check runs after the ${noun}: \`${late.name}\` is called after \`${call}\`, so the ${noun} has already run for any caller by the time the check can deny.`;
+  }
+  const branch = `The check runs after the ${noun} or only on some paths: \`${first.name}\` sits in a branch, loop or callback that does not run before ${every}.`;
+  const unsettled = before.find((c) => !c.reads && settledAt(c, fn).length === 0 && !encloses(statementOf(c.call), e));
+  if (unsettled) return `The check does not settle before the ${noun}: \`${unsettled.name}\` is called without \`await\`, so \`${call}\` runs before the check has decided and a rejection cannot stop it.`;
+  const read = before.find((c) => c.reads);
+  if (read) return `The check runs after the ${noun} or only on some paths: \`${read.name}\` only reads the session, and nothing that acts on its result (a return, throw or redirect on it, a property read that throws when it is empty, or a condition the ${noun} sits under) runs before ${every}.`;
+  return branch;
 }
 
 // The statement of `block` that holds `n`, or undefined when `block` does not enclose `n`.
@@ -1026,10 +1195,8 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
         const arg = site.node.arguments[0];
         const from = purge && arg ? mentionsAny(arg, clientNames) : undefined;
         if (!purge || !from) continue;
-        if (checks.some((c) => runsBefore(c, site.node, action.node))) continue;
-        const late = checks.find((c) => c.getStart() >= site.node.getEnd());
-        const checkName = (c: ts.CallExpression) => (ts.isPropertyAccessExpression(c.expression) ? c.expression.name.text : ts.isIdentifier(c.expression) ? c.expression.text : "a call");
-        const order = checks.length === 0 ? undefined : late ? `The check runs after the purge: \`${checkName(late)}\` is called after \`${purge}\`, so the purge has already run for any caller by the time the check can deny.` : `The check runs after the purge or only on some paths: \`${checkName(checks[0]!)}\` sits in a branch, loop or callback that does not run before every \`${purge}\` call.`;
+        if (checks.some((c) => checkGuards(c, site.node, action.node))) continue;
+        const order = checks.length === 0 ? undefined : orderReason(checks, site.node, action.node, "purge", purge, `every \`${purge}\` call`);
         // Identifiers only in the evidence: the argument's source text can hold a literal, and no
         // redaction runs on this path (redactSecrets leaves sk_live_ and whsec_ shapes, GitLab #1848).
         findings.push(
@@ -1960,15 +2127,20 @@ export class GateResolver {
 
   // GitLab #1964: every call site in `fn` that gateIn would accept as the gate, each judged on its
   // own (gateIn stops at the first), so the caller can ask WHERE the check runs. Additive: gateIn
-  // and gateWhere are unchanged for their other callers.
-  gateSites(pattern: RegExp, path: string, fn: ts.Node): ts.CallExpression[] {
+  // and gateWhere are unchanged for their other callers. GitLab #2210: each site also says whether
+  // the helper can deny (a throw or denial call in it, a denying AUTH_PATTERN call, or a callee that
+  // can), else it only reads, and whether it is declared `async`.
+  gateSites(pattern: RegExp, path: string, fn: ts.Node): CheckSite[] {
     const test = (sf: ts.SourceFile, node: ts.Node, site: CallSite, caller: ts.Node) => pattern.test(stripLiteralsAndComments(sf, node)) && (canDeny(node) || resultIsConsumed(site.node, caller));
-    const out: ts.CallExpression[] = [];
+    const out: CheckSite[] = [];
     for (const site of calledSites(fn)) {
       const hit = this.resolve(path, site);
       if (!hit || hit.node === fn) continue;
       const sf = this.sources.get(hit.path);
-      if (sf && (test(sf, hit.node, site, fn) || this.firstCallee(hit.path, hit.node, test, GATE_DEPTH - 1, new Set([`${path}#${site.qualifier ?? ""}#${site.name}`])))) out.push(site.node);
+      if (!sf || !(test(sf, hit.node, site, fn) || this.firstCallee(hit.path, hit.node, test, GATE_DEPTH - 1, new Set([`${path}#${site.qualifier ?? ""}#${site.name}`])))) continue;
+      const denies = canDeny(hit.node) || DENYING_AUTH_CALL.test(stripLiteralsAndComments(sf, hit.node)) || this.throwingCallee(hit.path, hit.node) !== undefined;
+      const async = ts.isFunctionLike(hit.node) && (ts.getCombinedModifierFlags(hit.node as ts.Declaration) & ts.ModifierFlags.Async) !== 0;
+      out.push({ call: site.node, name: site.name, reads: !denies, async });
     }
     return out;
   }
