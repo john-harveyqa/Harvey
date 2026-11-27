@@ -1142,6 +1142,35 @@ function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node): boolean {
   return settled.some((at) => readValues(site, at, fn).some((v) => runsBefore(v, e, fn, true) || denies(denialOn(v)) || denies(throwsWhenEmpty(v))));
 }
 
+// GitLab #2201: the action's data writes in source order, each a MUTATION_PATTERN call on a receiver
+// that is not a built-in collection (#1681). A write inside a function the action only defines (a
+// local helper bound to a name) runs where that helper is called, which this pass does not follow, so
+// it is left out; a callback passed straight to a call (`db.transaction(async (tx) => …)`, `.map(…)`)
+// runs there and counts.
+function writeSites(sf: ts.SourceFile, fn: ts.Node): ts.CallExpression[] {
+  const locals = builtinCollectionLocals(sf);
+  const out: ts.CallExpression[] = [];
+  const visit = (n: ts.Node) => {
+    if (n !== fn && ts.isFunctionLike(n)) {
+      const u = skipParensUp(n);
+      if (!((ts.isCallExpression(u.parent) || ts.isNewExpression(u.parent)) && u.parent.arguments?.includes(u as ts.Expression))) return;
+    }
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && MUTATION_PATTERN.test(`.${n.expression.name.text}(`) && !isBuiltinCollectionReceiver(n.expression.expression, locals)) out.push(n);
+    ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return out.sort((x, y) => x.getStart() - y.getStart());
+}
+
+// The action's first write that no check call runs before on every path (GitLab #2201), else
+// undefined. Every write is held to it, not only the first: a check in one branch leaves a write in
+// the other unguarded. The write check orders the check CALL (#1964's rule), not the denial on a
+// read's result (#2210's, which the purge check uses): a write is routinely scoped by the identity the
+// read returned (`.eq("user_id", user.id)`), which denies an anonymous caller without any branch on it.
+function unguardedWrite(sf: ts.SourceFile, fn: ts.Node, checks: CheckSite[]): ts.CallExpression | undefined {
+  return writeSites(sf, fn).find((w) => !checks.some((c) => runsBefore(c.call, w, fn)));
+}
+
 // The statement holding `n`: its ancestor whose parent is a statement list.
 function statementOf(n: ts.Node): ts.Node {
   let u = n;
@@ -1150,8 +1179,9 @@ function statementOf(n: ts.Node): ts.Node {
 }
 
 // Why no check guards `e`, in a sentence for the finding's evidence. `call` is `e`'s own name and
-// `every` names what the check had to precede.
-function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string, call: string, every: string): string {
+// `every` names what the check had to precede. `byCall` is the write check's rule, which orders only
+// the check calls themselves.
+function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string, call: string, every: string, byCall = false): string {
   const before = checks.filter((c) => c.call.getEnd() <= e.getStart());
   const first = before[0];
   if (first === undefined) {
@@ -1159,6 +1189,7 @@ function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string,
     return `The check runs after the ${noun}: \`${late.name}\` is called after \`${call}\`, so the ${noun} has already run for any caller by the time the check can deny.`;
   }
   const branch = `The check runs after the ${noun} or only on some paths: \`${first.name}\` sits in a branch, loop or callback that does not run before ${every}.`;
+  if (byCall) return branch;
   const unsettled = before.find((c) => !c.reads && settledAt(c, fn).length === 0 && !encloses(statementOf(c.call), e));
   if (unsettled) return `The check does not settle before the ${noun}: \`${unsettled.name}\` is called without \`await\`, so \`${call}\` runs before the check has decided and a rejection cannot stop it.`;
   const read = before.find((c) => c.reads);
@@ -1187,7 +1218,9 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
       // it keeps the earlier answer: silent.
       const checks = anyCheck ? [...authCallSites(sf, action.node), ...gates.gateSites(AUTH_PATTERN, path, action.node)] : [];
       if (anyCheck && checks.length === 0) continue;
-      if (isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node)) continue;
+      // The data-write check owns an action that writes with no check, or writes before its check
+      // (GitLab #2201): one defect, one finding. A write the check guards leaves the purge to this one.
+      if (isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node) && (!anyCheck || unguardedWrite(sf, action.node, checks) !== undefined)) continue;
       const params = collectParamRootNames(action.node);
       const clientNames = new Set([...params, ...collectDerivedClientNames(action.node, params)]);
       for (const site of calledSites(action.node)) {
@@ -2171,10 +2204,36 @@ function detectServerActionAuthAndValidation(
       // scope to mutating actions per the brief; #1681 subtracts the built-in-collection `.delete()`
       if (!isDbMutationChain(text) || onlyBuiltinCollectionMutations(sf, action.node)) continue;
 
+      const anyCheck = AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node) !== undefined;
+      // GitLab #2201: a check counts only where its call runs before each of the action's writes, on
+      // every path (#1964's rule; unguardedWrite says why not #2210's). An AUTH_PATTERN mention that
+      // is no call has no position to order, so it keeps the earlier answer: no finding.
+      const checks = anyCheck ? [...authCallSites(sf, action.node), ...gates.gateSites(AUTH_PATTERN, path, action.node)] : [];
+      const lateWrite = checks.length > 0 ? unguardedWrite(sf, action.node, checks) : undefined;
+      if (lateWrite) {
+        const verb = (lateWrite.expression as ts.PropertyAccessExpression).name.text;
+        findings.push(
+          makeFinding(nextId, {
+            title: `${noun} \`${action.name}\` writes data before its caller check runs`,
+            severity: "High",
+            confidence: "Likely",
+            category: "Security",
+            taxonomy: `M1 — ${noun} missing authorization check`,
+            location: loc(path, sf, lateWrite),
+            evidence: `\`${action.name}\` is a ${noun} that writes data (\`${verb}\`) and calls a caller check, but not first. ${orderReason(checks, lateWrite, action.node, "write", verb, `this write (\`${verb}\`)`, true)} (GitLab #2201.)`,
+            impact: `${noun}s are public POST endpoints, invocable directly with a crafted request. The write runs for a caller the check would reject: by the time it denies, the data has already changed.`,
+            fix: "Run the caller check (`await requireUser()`, or the session read and the denial that acts on it) before every write, on every path that reaches it.",
+            value: 5,
+            ease: 3,
+            safety: 4,
+          }),
+        );
+      }
+
       // The client-supplied-owner-id detector already fired on this no-auth action with a
       // strictly more specific finding (its evidence carries the no-auth fact) — one code
       // defect, one finding (#465).
-      if (!AUTH_PATTERN.test(text) && !gates.gateIn(AUTH_PATTERN, path, action.node) && !subsumedNoAuthActions.has(action.node)) {
+      if (!anyCheck && !subsumedNoAuthActions.has(action.node)) {
         findings.push(
           makeFinding(nextId, {
             title: `${noun} \`${action.name}\` mutates data with no visible auth check`,
