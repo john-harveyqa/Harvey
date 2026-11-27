@@ -1151,9 +1151,17 @@ function awaitedPromiseAll(call: ts.Node): { all: ts.CallExpression; index: numb
 // Where the result of the check call is known: the call itself when it is synchronous or awaited
 // (or awaited through `Promise.all`), each awaited read of a name it was bound to unawaited
 // (`const p = auth(); … await p`), and nowhere when it is never awaited.
+// The check call with any `.catch(h)` / `.finally(h)` it is chained into (`await auth().catch(() =>
+// null)`): the awaited expression whose value is the read's, or null (356-R1-3).
+function settledExpr(call: ts.Node): ts.Node {
+  let u = skipParensUp(call);
+  while (ts.isPropertyAccessExpression(u.parent) && u.parent.expression === u && /^(catch|finally)$/.test(u.parent.name.text) && ts.isCallExpression(u.parent.parent) && u.parent.parent.expression === u.parent) u = skipParensUp(u.parent.parent);
+  return u;
+}
+
 function settledAt(site: CheckSite, fn: ts.Node): ts.Node[] {
   if (!site.async) return [site.call];
-  const u = skipParensUp(site.call);
+  const u = settledExpr(site.call);
   if (ts.isAwaitExpression(u.parent)) return [site.call];
   const all = awaitedPromiseAll(site.call);
   if (all) return [all.all];
@@ -1169,77 +1177,148 @@ function settledAt(site: CheckSite, fn: ts.Node): ts.Node[] {
 // `envelope` path names, read off the result or off a binding or destructuring of it (`res.data.user`,
 // `const { data } = …; data.user`, `const { data: { user } } = …`); the envelope itself, and any other
 // property of it, is never the value, so neither its truthiness nor a read of it proves a caller.
-function readValues(site: CheckSite, at: ts.Node, fn: ts.Node): ts.Node[] {
+// 356-R1-3: the value is followed through a cast (`await auth() as Session | null`, `satisfies`, `!`),
+// a `?? {}` default (`const { user } = (await auth()) ?? {}`: the object is not the value, its members
+// are), a `let` assigned later (`let s; s = await auth()`) up to its next reassignment, and a call it is
+// handed to (`const ok = isAllowed(session)`: the call's result stands in for it). A name an inner scope
+// redeclares is not the value. Returns undefined when the read's own result goes somewhere this does not
+// model (spread, array or object literal, a return), so the caller keeps main's call-position answer.
+function readValues(site: CheckSite, at: ts.Node, fn: ts.Node): ts.Node[] | undefined {
   if (ts.isCallExpression(at) && at !== site.call) {
     const all = awaitedPromiseAll(site.call);
     const d = skipParensUp(skipParensUp(at).parent).parent;
     if (!all || !ts.isVariableDeclaration(d) || !ts.isArrayBindingPattern(d.name)) return [];
     const slot = d.name.elements[all.index];
-    return slot && ts.isBindingElement(slot) ? fromBinding(d, slot.name, site.envelope, fn) : [];
+    return slot && ts.isBindingElement(slot) ? fromBinding(d, slot.name, site.envelope, fn, 1) : [];
   }
-  return valuesFrom(at, site.envelope, fn);
+  return valuesFrom(at === site.call ? settledExpr(at) : at, site.envelope, fn, 0);
 }
 
 const pathStep = (name: string, step: string | undefined) => step !== undefined && (step === "*" || step.split("|").includes(name));
 
-function valuesFrom(x: ts.Node, path: readonly string[], fn: ts.Node): ts.Node[] {
-  let u = skipParensUp(x);
-  if (ts.isAwaitExpression(u.parent)) u = skipParensUp(u.parent);
+const isCast = (n: ts.Node) => ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n) || ts.isTypeAssertionExpression(n);
+
+function valuesFrom(x: ts.Node, path: readonly string[], fn: ts.Node, depth: number): ts.Node[] | undefined {
+  if (depth > 6) return [];
+  let u = x;
+  while (isCast(u.parent)) u = u.parent;
+  if (ts.isAwaitExpression(u.parent)) for (u = u.parent; isCast(u.parent); ) u = u.parent;
   const p = u.parent;
-  if (ts.isVariableDeclaration(p) && p.initializer === u) return fromBinding(p, p.name, path, fn);
-  if (path.length === 0) return [x];
-  if (ts.isPropertyAccessExpression(p) && p.expression === u && pathStep(p.name.text, path[0])) return valuesFrom(p, path.slice(1), fn);
-  return [];
+  if (ts.isVariableDeclaration(p) && p.initializer === u) return fromBinding(p, p.name, path, fn, depth + 1);
+  if (ts.isBinaryExpression(p) && p.right === u && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(p.left)) {
+    return readsOf(p.left.text, p.end, fn, p).flatMap((r) => valuesFrom(r, path, fn, depth + 1) ?? []);
+  }
+  if (ts.isBinaryExpression(p) && p.left === u && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(p.operatorToken.kind) && ts.isObjectLiteralExpression(stripParens(p.right))) {
+    return valuesFrom(p, path.length > 0 ? path : ["*"], fn, depth + 1);
+  }
+  if (ts.isCallExpression(p) && p.arguments.includes(u as ts.Expression)) return [...(path.length === 0 ? [x] : []), ...(valuesFrom(p, [], fn, depth + 1) ?? [])];
+  if (depth === 0 && (ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || ts.isArrayLiteralExpression(p) || ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isReturnStatement(p))) return undefined;
+  if (path.length > 0) return ts.isPropertyAccessExpression(p) && p.expression === u && pathStep(p.name.text, path[0]) ? valuesFrom(p, path.slice(1), fn, depth + 1) : [];
+  return [x];
 }
 
-function fromBinding(decl: ts.VariableDeclaration, name: ts.BindingName, path: readonly string[], fn: ts.Node): ts.Node[] {
-  if (ts.isIdentifier(name) || path.length === 0) return bindingReads(decl, fn, name).flatMap((r) => (r.pos > decl.end ? valuesFrom(r, path, fn) : []));
-  if (!ts.isObjectBindingPattern(name)) return [];
+function fromBinding(decl: ts.VariableDeclaration, name: ts.BindingName, path: readonly string[], fn: ts.Node, depth: number): ts.Node[] {
+  if (ts.isIdentifier(name)) return readsOf(name.text, decl.end, fn, decl).flatMap((r) => valuesFrom(r, path, fn, depth) ?? []);
+  if (ts.isArrayBindingPattern(name)) return [];
   return name.elements.flatMap((el) => {
+    if (path.length === 0) return fromBinding(decl, el.name, [], fn, depth);
     const key = el.propertyName ?? el.name;
-    return (ts.isIdentifier(key) || ts.isStringLiteral(key)) && pathStep(key.text, path[0]) ? fromBinding(decl, el.name, path.slice(1), fn) : [];
+    return (ts.isIdentifier(key) || ts.isStringLiteral(key)) && pathStep(key.text, path[0]) ? fromBinding(decl, el.name, path.slice(1), fn, depth) : [];
   });
 }
 
+// Whether `scope` itself declares `name` (a block's own variables, a function's parameters, a catch
+// variable) somewhere other than `origin`.
+function declaresName(scope: ts.Node, name: string, origin: ts.Node): boolean {
+  const names = new Set<string>();
+  const add = (d: ts.VariableDeclaration | ts.ParameterDeclaration) => {
+    if (d !== origin && !encloses(d, origin)) bindingNames(d.name, names);
+  };
+  if (ts.isBlock(scope) || ts.isSourceFile(scope)) for (const st of scope.statements) if (ts.isVariableStatement(st)) st.declarationList.declarations.forEach(add);
+  if (ts.isFunctionLike(scope)) (scope as ts.SignatureDeclarationBase).parameters.forEach(add);
+  if (ts.isCatchClause(scope) && scope.variableDeclaration) add(scope.variableDeclaration);
+  if ((ts.isForStatement(scope) || ts.isForOfStatement(scope) || ts.isForInStatement(scope)) && scope.initializer && ts.isVariableDeclarationList(scope.initializer)) scope.initializer.declarations.forEach(add);
+  return names.has(name);
+}
+
+// Reads of `name` in `fn` after `from`, up to the end of its next reassignment (a read in that
+// assignment's right side still sees the old value), outside any inner scope that redeclares it.
+function readsOf(name: string, from: number, fn: ts.Node, origin: ts.Node): ts.Identifier[] {
+  let cut = Number.POSITIVE_INFINITY;
+  const targets = new Set<ts.Node>();
+  const findAssignments = (n: ts.Node) => {
+    if (ts.isBinaryExpression(n) && n.pos >= from && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ts.isIdentifier(n.left) && n.left.text === name) {
+      targets.add(n.left);
+      cut = Math.min(cut, n.end);
+    }
+    ts.forEachChild(n, findAssignments);
+  };
+  findAssignments(fn);
+  const out: ts.Identifier[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isIdentifier(n) && n.text === name && n.pos >= from && n.end <= cut && !targets.has(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !ts.isBindingElement(n.parent) && !ts.isVariableDeclaration(n.parent)) {
+      let shadowed = false;
+      for (let a = n.parent; a && a !== fn.parent && !shadowed; a = a.parent) if (!encloses(a, origin) && declaresName(a, name, origin)) shadowed = true;
+      if (!shadowed) out.push(n);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return out;
+}
+
+// Whether a call made by the action denies on its own. Known assertions (`assert`, `invariant`, `ok`,
+// `assert.ok`) always count; a helper this pass resolves counts when it can deny (#1439) or is declared
+// `asserts` (356-R1-3). The resolver comes from the caller, which knows the file.
+type DeniesCall = (call: ts.CallExpression) => boolean;
+const KNOWN_ASSERTION = /^(assert|invariant|ok|assert\.ok|assert\.strict)$/;
+const noResolver: DeniesCall = () => false;
+
 // 356-S1-2: whether `s` ends the action on every path through it: a `return` or `throw`, a framework
-// denial call (`redirect`, `notFound`, `forbidden`, `unauthorized`), an if/else whose arms both stop,
-// or a try that stops unless its catch swallows the stop. A stop nested under a further condition, or
-// inside `try { redirect() } catch {}`, does not count.
-function alwaysStops(s: ts.Statement): boolean {
-  if (ts.isBlock(s)) return s.statements.some(alwaysStops);
+// denial call (`redirect`, `notFound`, `forbidden`, `unauthorized`) or a resolved helper that can deny,
+// an if/else whose arms both stop, or a try that stops unless its catch swallows the stop. A stop
+// nested under a further condition, or inside `try { redirect() } catch {}`, does not count.
+function alwaysStops(s: ts.Statement, dc: DeniesCall): boolean {
+  if (ts.isBlock(s)) return s.statements.some((st) => alwaysStops(st, dc));
   if (ts.isReturnStatement(s) || ts.isThrowStatement(s)) return true;
-  if (ts.isExpressionStatement(s)) return stopsExpr(s.expression);
-  if (ts.isIfStatement(s)) return s.elseStatement !== undefined && alwaysStops(s.thenStatement) && alwaysStops(s.elseStatement);
-  if (ts.isTryStatement(s)) return (s.finallyBlock !== undefined && alwaysStops(s.finallyBlock)) || (alwaysStops(s.tryBlock) && (s.catchClause === undefined || alwaysStops(s.catchClause.block)));
+  if (ts.isExpressionStatement(s)) return stopsExpr(s.expression, dc);
+  if (ts.isIfStatement(s)) return s.elseStatement !== undefined && alwaysStops(s.thenStatement, dc) && alwaysStops(s.elseStatement, dc);
+  if (ts.isTryStatement(s)) return (s.finallyBlock !== undefined && alwaysStops(s.finallyBlock, dc)) || (alwaysStops(s.tryBlock, dc) && (s.catchClause === undefined || alwaysStops(s.catchClause.block, dc)));
   return false;
 }
 
-function stopsExpr(x: ts.Expression): boolean {
+function stopsExpr(x: ts.Expression, dc: DeniesCall): boolean {
   let c = stripParens(x);
   while (ts.isAwaitExpression(c) || ts.isVoidExpression(c)) c = stripParens(c.expression);
-  if (ts.isCallExpression(c)) return ts.isIdentifier(c.expression) && DENIAL_CALL.test(c.expression.text);
-  return ts.isConditionalExpression(c) && stopsExpr(c.whenTrue) && stopsExpr(c.whenFalse);
+  if (ts.isCallExpression(c)) return (ts.isIdentifier(c.expression) && DENIAL_CALL.test(c.expression.text)) || dc(c);
+  return ts.isConditionalExpression(c) && stopsExpr(c.whenTrue, dc) && stopsExpr(c.whenFalse, dc);
 }
 
 // The denial that acts on the value `v` (356-S1-2: with the right polarity). An `if` on it whose
 // then-branch always stops and whose condition holds for an absent caller (`if (!v) redirect(…)`,
 // `if (v?.role !== "admin") throw …`), or whose else-branch always stops and whose condition holds
 // only for a present one; `v || redirect(…)`; `v ?? notFound()`; a `?:` with a stopping arm on the
-// absent side. `if (v) return`, `if (v && v.role !== "admin") throw` and `v && redirect(…)` stop a
-// present caller, not an absent one, and do not count.
-function denialOn(v: ts.Node): ts.Node | undefined {
+// absent side; an assertion on it (`invariant(v)`, `assert(v?.user)`) or a resolved denying helper
+// handed it (`ensureUser(v)`, 356-R1-3). `if (v) return`, `if (v && v.role !== "admin") throw` and
+// `v && redirect(…)` stop a present caller, not an absent one, and do not count.
+function denialOn(v: ts.Node, dc: DeniesCall = noResolver): ts.Node | undefined {
   for (let c: ts.Node = v, p = v.parent; p; c = p, p = p.parent) {
     if (ts.isIfStatement(p)) {
       if (c !== p.expression) return undefined;
-      const thenDenies = alwaysStops(p.thenStatement) && absence(p.expression, v);
-      const elseDenies = p.elseStatement !== undefined && alwaysStops(p.elseStatement) && presence(p.expression, v);
+      const thenDenies = alwaysStops(p.thenStatement, dc) && absence(p.expression, v);
+      const elseDenies = p.elseStatement !== undefined && alwaysStops(p.elseStatement, dc) && presence(p.expression, v);
       return thenDenies || elseDenies ? p : undefined;
     }
-    if (ts.isBinaryExpression(p) && c === p.left && stopsExpr(p.right)) {
+    if (ts.isBinaryExpression(p) && c === p.left && stopsExpr(p.right, dc)) {
       if (p.operatorToken.kind === ts.SyntaxKind.BarBarToken && presence(p.left, v)) return p;
       if (p.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && readsValue(p.left, v)) return p;
     }
-    if (ts.isConditionalExpression(p) && c === p.condition) return (stopsExpr(p.whenTrue) && absence(p.condition, v)) || (stopsExpr(p.whenFalse) && presence(p.condition, v)) ? p : undefined;
+    if (ts.isConditionalExpression(p) && c === p.condition) return (stopsExpr(p.whenTrue, dc) && absence(p.condition, v)) || (stopsExpr(p.whenFalse, dc) && presence(p.condition, v)) ? p : undefined;
+    if (ts.isCallExpression(p) && p.arguments.includes(c as ts.Expression)) {
+      const callee = p.expression.getText();
+      if (KNOWN_ASSERTION.test(callee) && p.arguments[0] === c && presence(c as ts.Expression, v)) return p;
+      if (dc(p) && readsValue(c, v)) return p;
+    }
     if (isStatementList(p) || ts.isFunctionLike(p)) return undefined;
   }
   return undefined;
@@ -1258,11 +1337,15 @@ function throwsWhenEmpty(v: ts.Node): ts.Node | undefined {
 // that can deny counts where it settles. A read counts where a denial acting on its value runs (or
 // inside `e`'s own arguments, which are read before `e` runs), or where `e` sits under a condition on
 // that value.
-function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node): boolean {
+function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node, dc: DeniesCall = noResolver): boolean {
   const settled = settledAt(site, fn);
   if (!site.reads) return settled.some((n) => runsBefore(n, e, fn, false, true));
   const denies = (d: ts.Node | undefined) => d !== undefined && (runsBefore(d, e, fn) || encloses(e, d));
-  return settled.some((at) => readValues(site, at, fn).some((v) => runsBefore(v, e, fn, true) || denies(denialOn(v)) || denies(throwsWhenEmpty(v))));
+  return settled.some((at) => {
+    const values = readValues(site, at, fn);
+    if (values === undefined) return runsBefore(site.call, e, fn);
+    return values.some((v) => runsBefore(v, e, fn, true) || denies(denialOn(v, dc)) || denies(throwsWhenEmpty(v)));
+  });
 }
 
 // GitLab #2201 (356-R1-2): a write's receiver must look like a database handle, not merely carry a
@@ -1420,7 +1503,7 @@ function armsGuard(checks: CheckSite[], at: ts.Node, fn: ts.Node): boolean {
 // Whether a check found after a write is a check at all: one that denies on its own, or a read with a
 // denial acting on its value. A session read after the write for a log line is not.
 function actsAsCheck(c: CheckSite, fn: ts.Node): boolean {
-  return !c.reads || settledAt(c, fn).some((at) => readValues(c, at, fn).some((v) => denialOn(v) !== undefined || throwsWhenEmpty(v) !== undefined));
+  return !c.reads || settledAt(c, fn).some((at) => (readValues(c, at, fn) ?? []).some((v) => denialOn(v) !== undefined || throwsWhenEmpty(v) !== undefined));
 }
 
 interface WriteVerdict {
@@ -1537,12 +1620,16 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
       if (isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node) && (!anyCheck || unguardedWrite(action.node, checks) !== undefined)) continue;
       const params = collectParamRootNames(action.node);
       const clientNames = new Set([...params, ...collectDerivedClientNames(action.node, params)]);
+      const deniesCall: DeniesCall = (call) => {
+        const decl = gates.declarationOf(path, call);
+        return decl !== undefined && (canDeny(decl) || (ts.isFunctionLike(decl) && (decl as ts.SignatureDeclarationBase).type !== undefined && ts.isTypePredicateNode((decl as ts.SignatureDeclarationBase).type!) && (decl as ts.SignatureDeclarationBase).type!.getText().startsWith("asserts")));
+      };
       for (const site of calledSites(action.node)) {
         const purge = site.qualifier === undefined ? purgers.get(site.name) : undefined;
         const arg = site.node.arguments[0];
         const from = purge && arg ? mentionsAny(arg, clientNames) : undefined;
         if (!purge || !from) continue;
-        if (checks.some((c) => checkGuards(c, site.node, action.node))) continue;
+        if (checks.some((c) => checkGuards(c, site.node, action.node, deniesCall))) continue;
         const order = checks.length === 0 ? undefined : orderReason(checks, site.node, action.node, "purge", purge, `every \`${purge}\` call`);
         // Identifiers only in the evidence: the argument's source text can hold a literal, and no
         // redaction runs on this path (redactSecrets leaves sk_live_ and whsec_ shapes, GitLab #1848).
@@ -2470,6 +2557,17 @@ export class GateResolver {
     // must consume what it returns. A logger that reads the session, and a boolean nobody looks
     // at, are not gates.
     return this.firstCallee(path, fn, (sf, node, site, caller) => test(sf, node) && (canDeny(node) || resultIsConsumed(site.node, caller)), depth, seen);
+  }
+
+  // 356-R1-3: the declaration a call made in `path` resolves to, for the denial reader.
+  declarationOf(path: string, call: ts.CallExpression): ts.Node | undefined {
+    const callee = call.expression;
+    const site: CallSite | undefined = ts.isIdentifier(callee)
+      ? { name: callee.text, node: call }
+      : ts.isPropertyAccessExpression(callee)
+        ? { name: callee.name.text, qualifier: ts.isIdentifier(callee.expression) ? callee.expression.text : undefined, node: call }
+        : undefined;
+    return site && this.resolve(path, site)?.node;
   }
 
   // GitLab #1964: every call site in `fn` that gateIn would accept as the gate, each judged on its

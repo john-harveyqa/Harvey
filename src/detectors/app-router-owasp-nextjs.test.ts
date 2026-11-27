@@ -302,6 +302,36 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       for (const [name, body] of Object.entries(safe)) expect.soft(titled(action(body), PURGE), name).toEqual([]);
     });
 
+    // 356-R1-3: the session value is followed through the forms ordinary code binds it with, and a
+    // denial made by a call counts. Each benign row (silent) beside its nearest unsafe sibling (reports).
+    it("follows the session through casts, defaults, later assignment and assertion calls (356-R1-3)", () => {
+      const NEXT = `import { revalidateTag, revalidatePath } from "next/cache";\nimport { redirect } from "next/navigation";\nimport invariant from "tiny-invariant";\nimport assert from "node:assert";`;
+      const ENSURE = `\nfunction ensureUser(s: unknown): asserts s { if (!s) throw new Error("no"); }\nfunction logUser(s: unknown): void { console.log(s); }`;
+      const fs = (body: string) => `export async function r(tag: string, id: string) {\n  ${body}\n}${ENSURE}`;
+      const pairs: [string, string, string][] = [
+        ["a cast without parentheses", 'const session = await auth() as Session | null;\n  if (!session) redirect("/login");\n  revalidateTag(tag);', 'const session = await auth() as Session | null;\n  revalidateTag(tag);\n  if (!session) redirect("/login");'],
+        ["a parenthesized cast", 'const session = (await getServerSession(authOptions)) as AppSession | null;\n  if (!session) redirect("/login");\n  revalidateTag(tag);', 'const session = (await getServerSession(authOptions)) as AppSession | null;\n  revalidateTag(tag);\n  if (!session) redirect("/login");'],
+        ["satisfies", 'const session = (await auth()) satisfies unknown;\n  if (!session) redirect("/login");\n  revalidateTag(tag);', "const session = (await auth()) satisfies unknown;\n  revalidateTag(tag);"],
+        ["a ?? {} default, destructured", 'const { user } = (await auth()) ?? {};\n  if (!user) redirect("/login");\n  revalidateTag(tag);', 'const s = (await auth()) ?? {};\n  if (!s) redirect("/login");\n  revalidateTag(tag);'],
+        ["a ?? {} default, member read", 'const s = (await auth()) ?? {};\n  if (!s.user) redirect("/login");\n  revalidateTag(tag);', "const s = (await auth()) ?? {};\n  const u = (s as any).user;\n  revalidateTag(tag);"],
+        ["a let assigned later", 'let session;\n  session = await auth();\n  if (!session) redirect("/login");\n  revalidateTag(tag);', 'let s = await getServerSession();\n  s = s || { user: { id: "guest" } };\n  if (!s) redirect("/login");\n  revalidateTag(tag);'],
+        [".catch(() => null) on the read", 'const session = await auth().catch(() => null);\n  if (!session) redirect("/login");\n  revalidateTag(tag);', "const session = await auth().catch(() => null);\n  revalidateTag(tag);"],
+        ["invariant(session)", 'const session = await auth();\n  invariant(session, "unauthorized");\n  revalidateTag(tag);', 'const session = await auth();\n  invariant(id, "missing id");\n  revalidateTag(tag);'],
+        ["assert(session?.user)", "const session = await auth();\n  assert(session?.user);\n  revalidateTag(tag);", "const session = await auth();\n  revalidateTag(tag);\n  assert(session?.user);"],
+        ["a local asserts helper", "const session = await auth();\n  ensureUser(session);\n  revalidateTag(tag);", "const session = await auth();\n  logUser(session);\n  revalidateTag(tag);"],
+        ["a predicate result bound and denied", "const session = await auth();\n  const ok = await isAllowed(session);\n  if (!ok) return;\n  revalidateTag(tag);", "const session = await auth();\n  const ok = await isAllowed(session);\n  revalidateTag(tag);\n  if (!ok) return;"],
+        ["a denial on a name an inner block redeclares", 'const s = await auth();\n  if (!s) return;\n  { const s = { user: 1 }; console.log(s); }\n  revalidateTag(tag);', "const s = await auth();\n  { const s = { user: 1 }; if (!s) return; }\n  revalidateTag(tag);"],
+        ["a write between the denial and the purge", 'const session = (await getServerSession(authOptions)) as AppSession | null;\n  if (!session) redirect("/login");\n  await db.post.update({ where: { id, authorId: session.user.id }, data: {} });\n  revalidatePath(`/posts/${id}`);', 'const session = (await getServerSession(authOptions)) as AppSession | null;\n  await db.post.update({ where: { id }, data: {} });\n  revalidatePath(`/posts/${id}`);\n  if (!session) redirect("/login");'],
+      ];
+      for (const [name, twin, unsafe] of pairs) {
+        expect.soft(titled(action(fs(twin), NEXT), PURGE), `${name} (benign)`).toEqual([]);
+        const hits = titled(action(fs(unsafe), NEXT), PURGE);
+        expect.soft(hits.length, name).toBe(1);
+      }
+      // A read whose result goes where this does not model keeps main's call-position answer: silent.
+      expect(titled(action(fs('const ctx = { session: await auth() };\n  if (!ctx.session) redirect("/login");\n  revalidateTag(tag);'), NEXT), PURGE)).toEqual([]);
+    });
+
     // 356-S1-1: values an anonymous caller can also produce are not proof of a caller. A comparison
     // counts only against a literal, and an envelope reader's result (supabase-js `getUser()` /
     // `getSession()`, Clerk's `auth()`: objects even when signed out, per their documented APIs, not run
