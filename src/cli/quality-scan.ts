@@ -42,7 +42,7 @@ import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, who
 import type { Finding } from "../findings.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
-import { runJscpd as runJscpdLive } from "../scan/duplication.js";
+import { jscpdFailureReason, runJscpd as runJscpdLive } from "../scan/duplication.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
@@ -184,6 +184,12 @@ function gapReason(err: unknown): string {
   const e = err as { stderr?: Buffer | string; message?: string };
   const detail = (e.stderr ? e.stderr.toString() : undefined) || e.message || String(err);
   return detail.trim().slice(0, 300);
+}
+
+// Decision (GitLab #2253): the M4 row reaches the client, so jscpd's own stderr is shown only when it names no absolute
+// path, and execFileSync's command line never is; see jscpdFailureReason. Knip's reasons keep gapReason's text.
+function jscpdGapReason(err: unknown): string {
+  return isTimeout(err) ? gapReason(err) : jscpdFailureReason(err, targetDir).trim().slice(0, 300);
 }
 
 function runJscpd(dir: string): JscpdReport {
@@ -767,7 +773,7 @@ const unresolvedUnlistedImportPaths = new Set<string>();
 try {
   jscpdReports.push(runJscpd(targetDir));
 } catch (err) {
-  const reason = gapReason(err);
+  const reason = jscpdGapReason(err);
   jscpdGaps.push({ scope: "(whole repo)", reason });
   console.error(`⚠ jscpd ${isTimeout(err) ? "timed out" : "failed"} on the whole repo — M4 coverage incomplete: ${reason}`);
 }

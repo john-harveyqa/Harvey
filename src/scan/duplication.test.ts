@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { matchesGlob } from "../quality-scan.js";
 import { productSourceInventory, sourceExclusionGlob } from "../source-inventory.js";
-import { literalIgnoreGlobs, runJscpd } from "./duplication.js";
+import { jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "./duplication.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -291,5 +291,93 @@ if(mode==='timeout')setInterval(()=>{},1000);
     const { result, error } = invocation("timeout");
     expect(result).toBeUndefined();
     expect(error).toMatchObject({ code: "ETIMEDOUT", signal: "SIGKILL" });
+  });
+});
+
+// GitLab #2253: execFileSync's message is `Command failed: <command line>`, which names Harvey's checkout and its scratch
+// directory, and quick-scan and quality-scan printed it into the client's report. Each case runs a real child that fails.
+describe("jscpdFailureReason: what a client reads when jscpd fails (#2253)", () => {
+  function failed(stderrCode: string): { reason: string; root: string } {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-reason-")));
+    dirs.push(root);
+    writeFileSync(join(root, "package.json"), "{}\n");
+    const executable = join(root, "jscpd.cjs");
+    writeFileSync(executable, `#!/usr/bin/env node\n${stderrCode}\nprocess.exitCode = 7;\n`);
+    chmodSync(executable, 0o755);
+    try {
+      runJscpd(root, { timeoutMs: 5_000, sourceFileCount: () => 2, jscpdBin: executable });
+    } catch (error) {
+      // The raw failure is what the callers used to print: it does name the operator's paths.
+      expect((error as Error).message).toContain(root);
+      return { reason: jscpdFailureReason(error, root), root };
+    }
+    throw new Error("runJscpd did not fail");
+  }
+
+  it("states the exit status and nothing of the command line when jscpd printed nothing", () => {
+    const { reason, root } = failed("");
+    expect(reason).toBe("the jscpd duplication engine exited with status 7");
+    expect(reason).not.toContain(root);
+  });
+
+  it("shows jscpd's own stderr when it names no path", () => {
+    expect(failed(`process.stderr.write("unsupported format option\\n");`).reason).toBe("unsupported format option");
+  });
+
+  it("withholds jscpd's stderr whole when it names an absolute path", () => {
+    const { reason, root } = failed(`process.stderr.write("cannot read " + process.cwd() + "/src/a.ts\\n");`);
+    expect(reason).toMatch(/^the jscpd duplication engine exited with status 7: detail withheld/);
+    expect(reason).not.toContain(root);
+  });
+
+  it("writes a file-system error with its path relative to the target", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-reason-fs-")));
+    dirs.push(root);
+    const error = Object.assign(new Error(`EACCES: permission denied, open '${join(root, ".jscpd.json")}'`), { code: "EACCES", errno: -13, syscall: "open", path: join(root, ".jscpd.json") });
+    const reason = jscpdFailureReason(error, root);
+    expect(reason).toContain(".jscpd.json");
+    expect(reason).not.toContain(root);
+  });
+});
+
+// GitLab #2265. The quadratic cost is bounded by counted work, not a clock: an entry over the limit is refused before
+// the rebasing that costs time (MEASURED 2026-11-27, 400,000 characters of `../`: 2,272 ms), and jscpd is never started.
+describe("a client jscpd ignore entry Harvey cannot apply is refused in words (#2265)", () => {
+  function attempt(entry: string): { error: Error | undefined; started: boolean } {
+    const root = mkdtempSync(join(tmpdir(), "harvey-jscpd-refuse-"));
+    dirs.push(root);
+    const started = join(root, "started");
+    writeFileSync(join(root, "package.json"), "{}\n");
+    writeFileSync(join(root, ".jscpd.json"), JSON.stringify({ ignore: [entry] }));
+    const fake = join(root, "jscpd.cjs");
+    writeFileSync(fake, `#!/usr/bin/env node\nrequire("node:fs").writeFileSync(${JSON.stringify(started)}, "1");\n`);
+    chmodSync(fake, 0o755);
+    let error: Error | undefined;
+    try {
+      runJscpd(root, { timeoutMs: 5_000, sourceFileCount: () => 1, jscpdBin: fake });
+    } catch (cause) { error = cause as Error; }
+    return { error, started: existsSync(started) };
+  }
+
+  it("refuses a 400,000-character chain of ../ and names its length, without starting jscpd", () => {
+    const { error, started } = attempt("../".repeat(133_334));
+    expect(error?.message).toMatch(/is 400002 characters long, over the 4096-character limit/);
+    expect(started).toBe(false);
+  });
+
+  it("applies an entry of exactly the limit and refuses one character more", () => {
+    expect(attempt("x".repeat(4096))).toEqual({ error: undefined, started: true });
+    expect(attempt("x".repeat(4097)).error?.message).toContain("is 4097 characters long");
+  });
+
+  it.each(["!src/**", "!**/a.ts", "!src/a.ts"])("refuses the negation %s and says why, without starting jscpd", (entry) => {
+    const { error, started } = attempt(entry);
+    expect(error?.message).toContain(`the jscpd ignore entry ${JSON.stringify(entry)} starts with "!"`);
+    expect(error?.message).toContain("the duplication pass was not run");
+    expect(started).toBe(false);
+  });
+
+  it("leaves an entry that merely holds a ! alone", () => {
+    expect(attempt("src/a!b.ts")).toEqual({ error: undefined, started: true });
   });
 });

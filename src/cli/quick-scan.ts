@@ -42,10 +42,10 @@ import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-clas
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { isPermissionError, readEntriesLstatSafe, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
-import { literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
+import { jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
 import { runMechanicalScanDetailed, type MechanicalSourcePopulation } from "../scan/mechanical.js";
-import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
+import { checkUnassessedAliases, checkUnreadablePaths, isConfigurationInput } from "../scan/path-identity-coverage.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { CI_PIPELINE_CATEGORY } from "../scan/semgrep.js";
 import { buildSbom } from "../sbom.js";
@@ -279,13 +279,15 @@ function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: r
   } catch (err) {
     // Same three shapes src/cli/quality-scan.ts distinguishes: our own SIGKILL, a missing binary,
     // and anything else. Every one becomes a stated reason on the row — never a silent clean 0%.
-    const e = err as { code?: string; stderr?: Buffer | string; message?: string };
+    const e = err as { code?: string };
     const reason =
       e.code === "ETIMEDOUT"
         ? `the duplication pass did not complete within ${JSCPD_TIMEOUT_MS / 1000}s and was stopped`
         : e.code === "ENOENT"
           ? "the jscpd duplication engine is not installed on the machine that ran this scan"
-          : ((e.stderr ? e.stderr.toString() : undefined) || e.message || String(err)).trim().slice(0, 300);
+          // Decision (GitLab #2253): jscpd's own stderr is the only account of why it failed, so it is shown, but only when
+          // it names no absolute path; the command line execFileSync puts in its message never is. See jscpdFailureReason.
+          : jscpdFailureReason(err, dir).trim().slice(0, 300);
     return { duplicationGap: reason };
   }
 }
@@ -635,12 +637,20 @@ async function main(): Promise<void> {
   // The report passes' extra paths join the mechanical scan's in its one M1-UNREAD-00 row.
   const unreadablePaths = [...new Set([...mechanical.unreadablePaths, ...outsideScope])].sort();
   const unreadableRow = outsideScope.length > 0 ? checkUnreadablePaths(unreadablePaths) : [];
+  // GitLab #2254: the inventory also finds a link out of the target the scope copy never held (an untracked one in a Git
+  // checkout), so M1-ALIAS-00 names those as well, in the one row, and the scorecard's rows say they were not read.
+  const inventoryAliases = sourceInventory.unresolvedConfigurations
+    .filter((gap) => gap.kind === "source-alias" && !gap.path.startsWith("../") && !mechanical.unassessedAliases.some((alias) => alias.path === gap.path))
+    .map((gap) => ({ path: gap.path, reason: gap.reason }));
+  const unfollowed = [...mechanical.unassessedAliases, ...inventoryAliases];
+  const aliasRow = inventoryAliases.length > 0 ? checkUnassessedAliases(unfollowed) : [];
   const rawFindings = [
-    ...mechanical.findings.filter((f) => unreadableRow.length === 0 || f.id !== "M1-UNREAD-00").map((f) => ({
+    ...mechanical.findings.filter((f) => (unreadableRow.length === 0 || f.id !== "M1-UNREAD-00") && (aliasRow.length === 0 || f.id !== "M1-ALIAS-00")).map((f) => ({
       ...f,
       location: relativizeScanScope(f.location),
     })),
     ...unreadableRow,
+    ...aliasRow,
   ];
   const sourceScope = { root: absDir, inventory: sourceInventory, disclosedUnreadable };
   const size = measureCodebaseSize(absDir, sourceInventory, disclosedUnreadable);
@@ -662,8 +672,15 @@ async function main(): Promise<void> {
       ].join(" ")
     : undefined;
   const report = buildQuickScanReport(rawFindings, { size, m1SourcePopulation, m1AssessmentGap });
-  const inventoryGap = sourceInventory.unresolvedConfigurations.length > 0
-    ? sourceInventory.unresolvedConfigurations
+  // GitLab #2254: a link out of the target puts nothing in the scanned tree, and the inventory already keeps it out of
+  // jscpd's input, so it does not stop M4 from grading the rest; the scorecard's rows name it instead. A link that is
+  // itself a configuration file does stop it: what that file declares (an output directory, jscpd's own ignore list,
+  // which jscpd reads through the link) is outside what the audit can see.
+  const stopsDuplication = (gap: { kind?: string; path: string }): boolean =>
+    gap.kind !== "source-alias" || isConfigurationInput(gap.path) || gap.path.split("/").at(-1) === ".jscpd.json";
+  const duplicationGaps = sourceInventory.unresolvedConfigurations.filter(stopsDuplication);
+  const inventoryGap = duplicationGaps.length > 0
+    ? duplicationGaps
       .map((gap) => `${gap.path}: ${gap.reason}`)
       .join("; ")
     : undefined;
@@ -724,6 +741,8 @@ async function main(): Promise<void> {
     ...("gap" in pii ? { piiGap: pii.gap } : { pii }),
     ...(unwalkableAll.length > 0 ? { unwalkableSources: unwalkableAll.map(({ path, reason }) => ({ path, reason })) } : {}),
     ...(unreadablePaths.length > 0 ? { unreadablePaths } : {}),
+    ...(unfollowed.length > 0 ? { unfollowedPaths: unfollowed.map((alias) => alias.path).sort() } : {}),
+    ...(mechanical.unadmittedPaths.length > 0 ? { unadmittedPaths: [...mechanical.unadmittedPaths].sort() } : {}),
   });
 
   const findingsOut = arg("--findings-out");
