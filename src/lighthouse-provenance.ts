@@ -149,7 +149,7 @@ function redactOne(raw: string, isBase: boolean): string {
 
 // A git-config `url =` value: quoted (userinfo is read BEFORE any "#"/"?" cut, so a password
 // containing one leaves no prefix), or followed by an inline ` ; comment` / ` # comment`.
-function redactGitRemote(raw: string): string {
+function gitRemoteValue(raw: string): string {
   let v = raw.trim();
   const quote = /^["']/.exec(v)?.[0];
   if (quote) {
@@ -158,7 +158,7 @@ function redactGitRemote(raw: string): string {
   } else {
     v = beforeInlineComment(v);
   }
-  return redactUrl(v);
+  return v;
 }
 
 // What `v.replace(/\s+[;#].*$/, "")` kept, found in one pass (GitLab !348 348-S1-2): that pattern retried a blank run in
@@ -239,8 +239,13 @@ function readOriginUrl(gitDir: string): string | undefined {
       // GitLab !348 348-S1-2: redactUrl, shared with the Lighthouse CLI's client text, is quadratic in a blank run inside
       // the value (MEASURED: 598 ms at 40,000 blanks). It is bounded here rather than changed: no remote a host serves
       // is anywhere near this long, and a longer one is named as not read, never cut, so no password prefix is kept.
-      if (url && url.length > GIT_REMOTE_URL_MAX) return `[remote url not read: longer than ${GIT_REMOTE_URL_MAX} characters]`;
-      if (url) return redactGitRemote(url);
+      // GitLab #2266: the bound is on the url itself, after the quote and the inline comment are taken off, so a short
+      // remote followed by a long `; comment` is read and redacted, not reported as too long.
+      if (url) {
+        const value = gitRemoteValue(url);
+        if (value.length > GIT_REMOTE_URL_MAX) return `[remote url not read: longer than ${GIT_REMOTE_URL_MAX} characters]`;
+        return redactUrl(value);
+      }
     }
   }
   return undefined;

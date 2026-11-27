@@ -1,0 +1,100 @@
+// Statement readers over client migration SQL that read in one pass (GitLab #2266). Each replaces a regex whose
+// `[^;]`, `[^)]` or lazy tail retried from every start, so a run of repeated heads, or a long blank run, cost O(n^2).
+import { forwardIndex, forwardMatch } from "./sql-linear.js";
+
+const ROLE_HEAD = /(?:create|alter)\s+role\s+([a-z0-9_"]+)/gi;
+const BYPASSRLS_WORD = /\bbypassrls\b/gi;
+
+// `(?:create|alter)\s+role\s+(name)([^;]*?)\bbypassrls\b` read in one pass (GitLab #2266): a head with no
+// `bypassrls` before its `;` made that pattern scan to the `;` from every `create role` in a run of them, and
+// from every split of a long role name. A `bypassrls` inside the name token itself, which only a quoted name
+// such as "bypassrls" can hold, is no longer read as the attribute: the old pattern gave that name back to the
+// lazy part and reported the role under the name `"`.
+export function bypassRlsRoles(sql: string): { role: string; text: string; index: number }[] {
+  const out: { role: string; text: string; index: number }[] = [];
+  const head = new RegExp(ROLE_HEAD.source, "gi");
+  const semicolon = forwardIndex(sql, ";");
+  const bypass = forwardMatch(sql, new RegExp(BYPASSRLS_WORD.source, "gi"));
+  for (let m = head.exec(sql); m; m = head.exec(sql)) {
+    const nameEnd = m.index + m[0].length;
+    const word = bypass(nameEnd);
+    if (!word) break;
+    const stop = semicolon(nameEnd);
+    if (stop !== -1 && stop < word.index) {
+      head.lastIndex = m.index + 1;
+      continue;
+    }
+    const end = word.index + word[0].length;
+    out.push({ role: m[1]!, text: sql.slice(m.index, end), index: m.index });
+    head.lastIndex = end;
+  }
+  return out;
+}
+
+const STORAGE_BUCKET_HEAD = /insert\s+into\s+storage\.buckets\s*\(/gi;
+const VALUES_AFTER_CLOSE = /\s*values/iy;
+
+// `insert\s+into\s+storage\.buckets\s*\(([^)]*)\)\s*values` read in one pass (GitLab #2266): a run of heads with
+// no `)` made that pattern scan to the end from each of them. Heads that share a `)` that no `values` follows
+// are decided once.
+export function storageBucketInserts(sql: string): { columns: string; index: number; end: number }[] {
+  const out: { columns: string; index: number; end: number }[] = [];
+  const head = new RegExp(STORAGE_BUCKET_HEAD.source, "gi");
+  const close = forwardIndex(sql, ")");
+  const values = new RegExp(VALUES_AFTER_CLOSE.source, "iy");
+  let refused = -1;
+  for (let m = head.exec(sql); m; m = head.exec(sql)) {
+    const open = m.index + m[0].length;
+    const at = close(open);
+    if (at === -1) break;
+    if (at !== refused) {
+      values.lastIndex = at + 1;
+      const tail = values.exec(sql);
+      if (tail) {
+        out.push({ columns: sql.slice(open, at), index: m.index, end: at + 1 + tail[0].length });
+        head.lastIndex = at + 1 + tail[0].length;
+        continue;
+      }
+      refused = at;
+    }
+    head.lastIndex = m.index + 1;
+  }
+  return out;
+}
+
+// `<verb>\s+execute\s+on\s+function\s+[\w.]*\b<name>\s*\([^)]*\)\s*<preposition>\s+([^;]+);` for each function name,
+// read once per file in one pass (GitLab #2266). That pattern, built per function, retried a blank run before the
+// role list from every split, and rescanned to the `)` and the `;` from every repeated head. The lookup answers for
+// the first such statement naming the function, as the pattern's leftmost match did: whether its role list holds a
+// role a client can hold (`client`: anon, authenticated, public) or the anonymous one (`anon`: anon, public).
+export function executeGrantLookup(sql: string, verb: "grant" | "revoke", preposition: "from" | "to"): (name: string) => { client: boolean; anon: boolean } | undefined {
+  const statements = new Map<string, { client: boolean; anon: boolean }>();
+  const head = new RegExp(`${verb}\\s+execute\\s+on\\s+function\\s+([\\w.]*)\\s*\\(`, "gi");
+  const tail = new RegExp(`\\s*${preposition}(?=\\s)`, "iy");
+  const close = forwardIndex(sql, ")");
+  const semicolon = forwardIndex(sql, ";");
+  const clientRole = forwardMatch(sql, /\b(?:anon|authenticated|public)\b/gi);
+  const anonRole = forwardMatch(sql, /\b(?:anon|public)\b/gi);
+  let refused = -1;
+  for (let m = head.exec(sql); m; m = head.exec(sql)) {
+    head.lastIndex = m.index + 1;
+    const at = close(m.index + m[0].length);
+    if (at === -1) break;
+    if (at === refused) continue;
+    tail.lastIndex = at + 1;
+    const found = tail.exec(sql);
+    // The role list is the text after the preposition up to the `;`: it opens with a blank and holds a character more.
+    const listStart = found ? at + 1 + found[0].length : -1;
+    const stop = found ? semicolon(listStart) : -1;
+    if (!found || stop === -1 || stop - listStart < 2 || !/\s/.test(sql[listStart]!)) {
+      if (found && stop === -1) break;
+      refused = at;
+      continue;
+    }
+    const inList = (hit: RegExpExecArray | null): boolean => hit !== null && hit.index < stop;
+    // The name the pattern's `[\w.]*\b<name>` matched is the token's last dotted part, and the first statement wins.
+    const named = m[1]!.toLowerCase().split(".").pop()!;
+    if (!statements.has(named)) statements.set(named, { client: inList(clientRole(listStart)), anon: inList(anonRole(listStart)) });
+  }
+  return (name) => statements.get(name.toLowerCase());
+}

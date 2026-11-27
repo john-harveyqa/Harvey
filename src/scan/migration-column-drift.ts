@@ -26,6 +26,7 @@ import type { Finding } from "../findings.js";
 import { loc, parse, type SourceInput } from "../detectors/common.js";
 import { mechanicalFinding } from "./common.js";
 import { leftOutOfQueryScan, LEGACY_QUERY_FILES, LEGACY_QUERY_FOLDERS } from "./shipping-path.js";
+import { blankBlockComments } from "./sql-linear.js";
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 
 const IDENT = String.raw`"?([a-zA-Z_][a-zA-Z0-9_]*)"?`;
@@ -49,7 +50,7 @@ interface DroppedColumn {
 // Blank comments rather than delete them, so a commented-out DROP can't register while line
 // numbers stay accurate — the same handling checkMigrationRlsStatic uses.
 export function stripComments(raw: string): string {
-  return raw.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " ")).replace(/--[^\n]*/g, "");
+  return blankBlockComments(raw).replace(/--[^\n]*/g, "");
 }
 
 function lineAt(sql: string, index: number): number {
