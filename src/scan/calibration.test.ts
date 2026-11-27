@@ -631,8 +631,12 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
     // GitLab #1944: ws@7.4.6 clears the CVE-2021-32640 fix its twin exhibits, but ws GHSA-37g9-w4hg-h9qr (published
     // 2026-11-12, fixed 7.5.14, curated because OSV had no record of it) is a LATER advisory against that version, so
     // it is the one curated row the patched manifest now draws (GROUND-TRUTH §B10: later advisories are legitimate).
-    expect(findings.filter((f) => f.location.startsWith(patchedLabel)).map((f) => f.id)).toEqual([
+    // GitLab #2248: axios@1.8.2 clears GHSA-jr5f-v2jv-69x6 but is inside the 1.x ranges of two axios advisories
+    // published 2026-11-24 (fixed 1.21.0, curated because OSV had no record), so they are later advisories too.
+    expect(findings.filter((f) => f.location.startsWith(patchedLabel)).map((f) => f.id).sort()).toEqual([
       "DEP-GHSA-37g9-w4hg-h9qr#fixtures/b10-patched-deps/package.json",
+      "DEP-GHSA-g987-ghpm-49w8#fixtures/b10-patched-deps/package.json",
+      "DEP-GHSA-wwgw-vggh-5g74#fixtures/b10-patched-deps/package.json",
     ]);
     expect(findings.filter((f) => f.location.includes("b10-patched-deps/package-lock.json")).map((f) => f.id).sort()).toEqual([
       "DEP-OSV-GHSA-3h5v-q93c-6h6q-ws@7.4.6#fixtures/b10-patched-deps/package-lock.json",

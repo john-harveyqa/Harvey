@@ -70,7 +70,8 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
     expect(CURATED_CLAIMS.filter((claim) => RETIRED_FREE_TIER.includes(claim.advisory) || OSV_INGESTED.includes(claim.advisory))).toEqual([]);
     // GitLab #1776 added the first live osv-missing entry: undici GHSA-mqg3-3v4r-cm32, which OSV lists under no package.
     // GitLab #1944 added the second: ws GHSA-37g9-w4hg-h9qr, which OSV did not carry at all on 2026-11-18.
-    expect(new Set(CURATED_CLAIMS.map((claim) => `${claim.pkg} ${claim.kept}`))).toEqual(new Set(["jsonwebtoken severity-divergence", "undici osv-missing", "ws osv-missing"]));
+    // GitLab #2248 added the third package: three axios advisories OSV did not carry on 2026-11-27.
+    expect(new Set(CURATED_CLAIMS.map((claim) => `${claim.pkg} ${claim.kept}`))).toEqual(new Set(["jsonwebtoken severity-divergence", "undici osv-missing", "ws osv-missing", "axios osv-missing"]));
     expect(CURATED_CLAIMS.some((claim) => claim.advisory === "GHSA-qwph-4952-7xr6")).toBe(true);
   });
 
@@ -223,6 +224,44 @@ describe("ws GHSA-37g9-w4hg-h9qr, curated while OSV carries no record of it", ()
   });
 });
 
+// GitLab #2248: three axios advisories published 2026-11-24 (CVSS 4.0 8.3), High, no CVE id, OSV answered 404.
+// Without these entries no target's OSV pass reports them and a client on an old axios is told nothing.
+describe("axios GHSA-37m8-qm4g-gxcg, GHSA-g987-ghpm-49w8 and GHSA-wwgw-vggh-5g74, curated while OSV carries no record", () => {
+  const ids = (v: string) => checkKnownDependencyCVEs({ axios: v }).map((f) => f.id).sort();
+  const proxy = ["DEP-GHSA-g987-ghpm-49w8", "DEP-GHSA-wwgw-vggh-5g74"];
+
+  it.each([
+    ["0.16.2", []],
+    ["0.17.0", ["DEP-GHSA-wwgw-vggh-5g74"]],
+    ["0.19.0", proxy],
+    ["0.31.0", ["DEP-GHSA-37m8-qm4g-gxcg", ...proxy]],
+    ["0.34.0", ["DEP-GHSA-37m8-qm4g-gxcg", ...proxy]],
+    ["0.35.0", []],
+    ["1.0.0", proxy],
+    ["1.7.2", proxy],
+    ["1.20.9", proxy],
+    ["1.21.0", []],
+  ])("axios@%s draws %j", async (version, expected) => {
+    expect(ids(version)).toEqual(expected);
+  });
+
+  it("reaches the report at high tier with the advisory's own fix text", () => {
+    const row = checkKnownDependencyCVEs({ axios: "1.7.2" }).find((f) => f.id === "DEP-GHSA-wwgw-vggh-5g74");
+    expect(row?.precisionTier).toBe("high");
+    expect(row?.severity).toBe("High");
+    expect(row?.fix).toContain("1.21.0");
+  });
+
+  it("restates every release line as a claim against its repository advisory", () => {
+    const lines = (advisory: string) => CURATED_CLAIMS.filter((claim) => claim.advisory === advisory);
+    expect(lines("GHSA-37m8-qm4g-gxcg").map((c) => [c.introduced, c.fixed])).toEqual([["0.31.0", "0.35.0"]]);
+    expect(lines("GHSA-g987-ghpm-49w8").map((c) => [c.introduced, c.fixed])).toEqual([["0.19.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
+    expect(lines("GHSA-wwgw-vggh-5g74").map((c) => [c.introduced, c.fixed])).toEqual([["0.17.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
+    const all = CURATED_CLAIMS.filter((claim) => claim.pkg === "axios");
+    expect(all.every((claim) => claim.kept === "osv-missing" && claim.repoAdvisory?.endsWith(`/${claim.advisory}`))).toBe(true);
+  });
+});
+
 describe("checkKnownDependencyCVEs", () => {
   // GitLab #1503: react-dom CVE-2018-6341 left the curated table — its span was knowingly
   // approximate and never free-tier, and OSV's GHSA-mvjj-gqq2-p4hw models every backported fix. The
@@ -239,7 +278,6 @@ describe("checkKnownDependencyCVEs", () => {
     ["minimist", "1.2.5", []],
     ["next-auth", "4.19.0", []],
     ["follow-redirects", "1.15.4", []],
-    ["axios", "1.7.2", []],
     ["cookie", "0.5.0", []],
     ["sharp", "0.31.3", []],
     ["undici", "5.7.0", []],
