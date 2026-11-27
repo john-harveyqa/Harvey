@@ -1599,3 +1599,127 @@ export function secureCompareBuffers(a, b) {
     }
   });
 });
+
+// MR !355 round 2 (355-S1-1, 355-R1-2, 355-S1-2, 355-R1-3, 355-S1-3) and GitLab #2279. Every row
+// below is one the reviewers measured clearing at the round-1 head (or on main), each beside the
+// nearest real check of the caller through the same shape, which must still clear.
+describe("a secret check credits only request input against a named, non-public secret, with an outcome that decides (GitLab #2279, MR !355 round 2)", () => {
+  const ROUTE = "app/api/report/route.ts";
+  const PKG = withPackages({ "@t3-oss/env-nextjs": "0.13.11" });
+  const ENV = `import { createEnv } from "@t3-oss/env-nextjs";\nimport { z } from "zod";\nexport const env = createEnv({ server: { PRO_PRODUCT_ID: z.string(), CRON_SECRET: z.string() }, client: { NEXT_PUBLIC_APP_URL: z.string() }, experimental__runtimeEnv: {} });`;
+  const READ = `const { data } = await admin.from("reports").select("*");`;
+  const route = (check: string, imports = "") => `import { admin } from "../../../lib/admin";\n${imports}\nexport async function GET(req) {\n  const { data: plan } = await admin.from("plans").select("product_id").single();\n  ${check}\n  ${READ}\n  return Response.json(data);\n}`;
+  const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files({ "package.json": PKG, ...extra }, MW_ALL));
+  const HEADER = `req.headers.get("authorization")`;
+  const TIER = `import { isPro } from "../../../lib/tier";`;
+  const SAME = `export const same = (a, b) => a === b;`;
+  const COMPARE = `import { timingSafeEqual } from "node:crypto";\nexport function secureCompare(a, b) {\n  if (typeof a !== "string" || typeof b !== "string") return false;\n  return secureCompareBuffers(Buffer.from(a), Buffer.from(b));\n}\nexport function secureCompareBuffers(a, b) {\n  if (a.length !== b.length) return false;\n  return timingSafeEqual(a, b);\n}`;
+  const CHECK = `import { check } from "../../../lib/chk";`;
+  const DENY = `return new Response("no", { status: 401 });`;
+  // [reports, clears]: the shape that compares no caller value, or whose outcome cannot deny, and its twin.
+  const pairs: Record<string, [Record<string, string>, Record<string, string>]> = {
+    "#2279: helper param === process.env.X, called with a DB value / with the header": [
+      { "lib/tier.ts": `export function isPro(productId) { return productId === process.env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(plan.product_id)) return Response.json({ tier: "free" });`, TIER) },
+      { "lib/tier.ts": `export function isPro(productId) { return productId === process.env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+    ],
+    "#2279: the same helper called with a literal": [
+      { "lib/tier.ts": `export function isPro(productId) { return productId === process.env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
+      { "lib/tier.ts": `export function isPro(productId) { return productId === process.env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(req.headers.get("x-plan"))) ${DENY}`, TIER) },
+    ],
+    "W1 helper param === T3 env.X, DB value / header": [
+      { "env.ts": ENV, "lib/tier.ts": `import { env } from "../env";\nexport function isPro(productId) { return productId === env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(plan.product_id)) return Response.json({ tier: "free" });`, TIER) },
+      { "env.ts": ENV, "lib/tier.ts": `import { env } from "../env";\nexport function isPro(productId) { return productId === env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+    ],
+    "W2 helper param === a name destructured from process.env, literal / header": [
+      { "lib/tier.ts": `const { PRO_PRODUCT_ID } = process.env;\nexport function isPro(productId) { return productId === PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
+      { "lib/tier.ts": `const { PRO_PRODUCT_ID } = process.env;\nexport function isPro(productId) { return productId === PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+    ],
+    "W3 helper -> same(param, process.env.X), literal / header": [
+      { "lib/eq.ts": SAME, "lib/tier.ts": `import { same } from "./eq";\nexport function isPro(productId) { return same(productId, process.env.PRO_PRODUCT_ID); }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
+      { "lib/eq.ts": SAME, "lib/tier.ts": `import { same } from "./eq";\nexport function isPro(productId) { return same(productId, process.env.PRO_PRODUCT_ID); }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+    ],
+    "helper -> secureCompare(param, process.env.X), literal / header": [
+      { "lib/crypto-compare.ts": COMPARE, "lib/tier.ts": `import { secureCompare } from "./crypto-compare";\nexport function isPro(id) { return secureCompare(id, process.env.PRO_PRODUCT_ID); }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
+      { "lib/crypto-compare.ts": COMPARE, "lib/tier.ts": `import { secureCompare } from "./crypto-compare";\nexport function isPro(id) { return secureCompare(id, process.env.PRO_PRODUCT_ID); }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+    ],
+    "W4 route: same(dbValue, env) / same(header, env)": [
+      { "lib/eq.ts": SAME, [ROUTE]: route(`if (!same(plan.product_id, process.env.PRO_PRODUCT_ID)) return Response.json({ tier: "free" });`, `import { same } from "../../../lib/eq";`) },
+      { "lib/eq.ts": SAME, [ROUTE]: route(`if (!same(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { same } from "../../../lib/eq";`) },
+    ],
+    "W6 a parameter that only indexes the compared value / one that is compared": [
+      { "lib/eq.ts": `const PLANS = { pro: "p" };\nexport function planIs(name, key) { return name === PLANS[key]; }`, [ROUTE]: route(`if (!planIs(req.nextUrl.searchParams.get("plan"), process.env.DEFAULT_PLAN)) ${DENY}`, `import { planIs } from "../../../lib/eq";`) },
+      { "lib/eq.ts": `export function planIs(name, key) { return name.trim() === \`\${key}\`; }`, [ROUTE]: route(`if (!planIs(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { planIs } from "../../../lib/eq";`) },
+    ],
+    "a wrapper whose returned handler checks: a DB value / the request it receives": [
+      { "lib/wrap.ts": `import { same } from "./eq";\nexport function withKey(handler) { return async (request) => { const { data } = await (globalThis.db).get(); if (!same(data.key, process.env.CRON_SECRET)) return new Response("no", { status: 401 }); return handler(request); }; }`, "lib/eq.ts": SAME, [ROUTE]: `import { admin } from "../../../lib/admin";\nimport { withKey } from "../../../lib/wrap";\nexport const GET = withKey(async () => {\n  ${READ}\n  return Response.json(data);\n});` },
+      { "lib/wrap.ts": `import { same } from "./eq";\nexport function withKey(handler) { return async (request) => { if (!same(request.headers.get("x-api-key"), process.env.CRON_SECRET)) return new Response("no", { status: 401 }); return handler(request); }; }`, "lib/eq.ts": SAME, [ROUTE]: `import { admin } from "../../../lib/admin";\nimport { withKey } from "../../../lib/wrap";\nexport const GET = withKey(async () => {\n  ${READ}\n  return Response.json(data);\n});` },
+    ],
+    "E1 parseConfig(process.env).region / a named process.env value": [
+      { [ROUTE]: route(`if (req.headers.get("x-region") !== config.region) return new Response("wrong region", { status: 400 });`, `const parseConfig = (e) => ({ region: e.REGION ?? "us" });\nconst config = parseConfig(process.env);`) },
+      { [ROUTE]: route(`if (req.headers.get("x-region-key") !== config.key) ${DENY}`, `const config = { key: process.env.REGION_KEY };`) },
+    ],
+    "N1 T3 env.NEXT_PUBLIC_APP_URL / T3 env.CRON_SECRET": [
+      { "env.ts": ENV, [ROUTE]: route(`if (req.headers.get("origin") !== env.NEXT_PUBLIC_APP_URL) return new Response("no", { status: 403 });`, `import { env } from "../../../env";`) },
+      { "env.ts": ENV, [ROUTE]: route(`if (${HEADER} !== env.CRON_SECRET) ${DENY}`, `import { env } from "../../../env";`) },
+    ],
+    "N1-main process.env.NEXT_PUBLIC_APP_URL / a secret destructured from process.env": [
+      { [ROUTE]: route(`if (req.headers.get("origin") !== process.env.NEXT_PUBLIC_APP_URL) return new Response("no", { status: 403 });`) },
+      { [ROUTE]: route(`const { CRON_SECRET } = process.env;\n  if (${HEADER} !== CRON_SECRET) ${DENY}`) },
+    ],
+    "D1 helper: if (a !== b) console.warn(); return true / if (a !== b) return false; return true": [
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) console.warn("mismatch"); return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) return false; return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "D2 helper: const ok = a === b; if (ok) log; return true / if (!ok) return false": [
+      { "lib/chk.ts": `export function check(a, b) { const ok = a === b; if (ok) console.log("ok"); return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { const ok = a === b; if (!ok) return false; return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "D2b helper: if (a !== b) return true; return true (same end) / throw": [
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) return true; return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) throw new Error("401"); return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "D5 helper: return a === b || true / return !!a && a === b": [
+      { "lib/chk.ts": `export function check(a, b) { return a === b || true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { return !!a && a === b; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "D3 route: console.log(same(header, env)) / if (!same(header, env)) deny": [
+      { "lib/eq.ts": SAME, [ROUTE]: route(`console.log(same(${HEADER}, process.env.CRON_SECRET));`, `import { same } from "../../../lib/eq";`) },
+      { "lib/eq.ts": SAME, [ROUTE]: route(`if (!same(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { same } from "../../../lib/eq";`) },
+    ],
+    "D3-main route: console.log(header === env) / if (header !== env) deny": [
+      { [ROUTE]: route(`console.log(${HEADER} === process.env.CRON_SECRET);`) },
+      { [ROUTE]: route(`if (${HEADER} !== process.env.CRON_SECRET) ${DENY}`) },
+    ],
+    "D4 route: const ok = same(header, env) never read / read in the deny": [
+      { "lib/eq.ts": SAME, [ROUTE]: route(`const ok = same(${HEADER}, process.env.CRON_SECRET);`, `import { same } from "../../../lib/eq";`) },
+      { "lib/eq.ts": SAME, [ROUTE]: route(`const ok = same(${HEADER}, process.env.CRON_SECRET);\n  if (!ok) ${DENY}`, `import { same } from "../../../lib/eq";`) },
+    ],
+    "a timingSafeEqual whose result only logs / denies": [
+      { [ROUTE]: route(`console.log(timingSafeEqual(Buffer.from(${HEADER}), Buffer.from(process.env.CRON_SECRET)));`, `import { timingSafeEqual } from "node:crypto";`) },
+      { [ROUTE]: route(`if (!timingSafeEqual(Buffer.from(${HEADER}), Buffer.from(process.env.CRON_SECRET))) ${DENY}`, `import { timingSafeEqual } from "node:crypto";`) },
+    ],
+  };
+
+  // GitLab #2279 criterion 2: inbox-zero's internal-API check, through the wrapper that returns the
+  // handler (apps/web/utils/qstash.ts, utils/internal-api.ts at the corpus pin), stays cleared; the same
+  // wrapper checking a stored key instead of the request's reports.
+  it("keeps inbox-zero's withQstashOrInternal -> isValidInternalApiKey(request.headers) cleared (GitLab #2279)", () => {
+    const internal = (arg: string) => `import { env } from "../env";\nimport { secureCompare } from "./crypto-compare";\nexport const isValidInternalApiKey = (headers, logger) => {\n  if (!env.CRON_SECRET) { logger.error("No internal API key set"); return false; }\n  const apiKey = ${arg};\n  const isValid = secureCompare(apiKey, env.CRON_SECRET);\n  if (!isValid) logger.error("Invalid API key");\n  return isValid;\n};`;
+    const QSTASH = `import { isValidInternalApiKey } from "./internal-api";\nexport function withQstashOrInternal(handler) {\n  return async (request, context) => {\n    if (request.headers.has("x-api-key") && isValidInternalApiKey(request.headers, request.logger)) return handler(request, context);\n    if (!isValidInternalApiKey(request.headers, request.logger)) return new Response("Unauthorized", { status: 401 });\n    return handler(request, context);\n  };\n}`;
+    const R = `import { admin } from "../../../lib/admin";\nimport { withQstashOrInternal } from "../../../utils/qstash";\nexport const POST = withQstashOrInternal(async (request) => {\n  ${READ}\n  return Response.json(data);\n});`;
+    const shape = (arg: string) => ({ "env.ts": ENV, "utils/crypto-compare.ts": COMPARE, "utils/internal-api.ts": internal(arg), "utils/qstash.ts": QSTASH, [ROUTE]: R });
+    expect(run(shape(`headers.get("x-api-key")`)).census).toMatchObject({ covered: 1, selfAuthenticated: 1, selfAuthenticatedByName: 0, emitted: 0 });
+    expect(run(shape(`globalThis.storedKey`)).census).toMatchObject({ covered: 1, selfAuthenticated: 0, emitted: 1 });
+  });
+
+  for (const [name, [reports, clears]] of Object.entries(pairs)) {
+    it(`${name}: the first reports, its twin clears`, () => {
+      const bad = run(reports);
+      expect(soleRows(bad.findings), "reports").toEqual([`${ROUTE}:${(reports[ROUTE] ?? "").split("\n").findIndex((l) => l.includes("admin.from(")) + 1}`]);
+      expect(bad.census, "reports").toMatchObject({ covered: 1, selfAuthenticated: 0, emitted: 1 });
+      const good = run(clears);
+      expect(soleRows(good.findings), "clears").toEqual([]);
+      expect(good.census, "clears").toMatchObject({ covered: 1, selfAuthenticated: 1, selfAuthenticatedByName: 0 });
+    });
+  }
+});
