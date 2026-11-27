@@ -67,7 +67,7 @@ function refuseUnusableClientIgnore(entry: string): void {
   // left src/a.ts out and "!src/**" left every file out (no report), where .gitignore would re-include them. Dropping the
   // entry would grade files the client may have meant to leave out, and passing it on would grade a set they did not write.
   if (entry.startsWith("!")) {
-    throw new Error(`the jscpd ignore entry ${head} starts with "!", a negation this scan does not apply as .gitignore does (it left the named files, or every file, out), so the duplication pass was not run; remove the entry in .jscpd.json (or the jscpd key of package.json) and list the paths to exclude instead`);
+    throw new Error(`the jscpd ignore entry ${head} starts with "!", a negation this scan does not apply as .gitignore does, so the duplication pass was not run; remove the entry in .jscpd.json (or the jscpd key of package.json) and list the paths to exclude instead`);
   }
 }
 

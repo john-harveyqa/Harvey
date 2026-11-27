@@ -377,6 +377,13 @@ describe("a client jscpd ignore entry Harvey cannot apply is refused in words (#
     expect(started).toBe(false);
   });
 
+  // quick-scan and quality-scan cut a reason at 300 characters, so the advice at the end must survive the longest entry head.
+  it.each(["!" + "x".repeat(5000), "x".repeat(5000)])("keeps the refusal of a long entry under the 300 characters the reports keep", (entry) => {
+    const message = attempt(entry).error!.message;
+    expect(message.length).toBeLessThanOrEqual(300);
+    expect(message).toMatch(/(remove|shorten or remove) the entry in \.jscpd\.json \(or the jscpd key of package\.json\)/);
+  });
+
   it("leaves an entry that merely holds a ! alone", () => {
     expect(attempt("src/a!b.ts")).toEqual({ error: undefined, started: true });
   });
