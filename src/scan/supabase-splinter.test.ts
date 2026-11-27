@@ -254,6 +254,26 @@ describe("runSplinter argv (#1297)", () => {
     expect(argv.slice(1, argv.indexOf("-f"))).toContain("-w");
   });
 
+  // GitLab #2264 item 1: the operator's PGSSLMODE asks for TLS, and the server the scan's session read has it off.
+  it.each([
+    ["require", "off", true],
+    ["verify-full", "off", true],
+    ["prefer", "off", false],
+    ["require", "on", false],
+    ["require", undefined, false],
+  ] as const)("with the child at sslmode %s and the server's ssl %s, does not start psql: %s", (sslmode, serverSsl, refused) => {
+    vi.mocked(execFileSync).mockClear();
+    psqlConfirming();
+    const result = runSplinter(`host='127.0.0.1' port='54322' dbname='postgres' user='postgres' sslmode='${sslmode}'`, { ...SESSION, ...(serverSsl === undefined ? {} : { serverSsl }) });
+    if (refused) {
+      expect(result).toEqual({ lints: [], failure: `the Advisor pass did not start because its PostgreSQL client session must use TLS (sslmode ${sslmode}, from the PGSSLMODE environment variable on the operator machine) and the database server has TLS turned off, so the client would refuse to connect`, failureCause: "tls-unavailable" });
+      expect(execFileSync).not.toHaveBeenCalled();
+    } else {
+      expect(result.failureCause).toBeUndefined();
+      expect(execFileSync).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it("sets ON_ERROR_STOP=1 so a query error in splinter.sql cannot exit 0", () => {
     vi.mocked(execFileSync).mockReturnValue("");
     runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);

@@ -17,7 +17,7 @@ import type { FindingsDocument, ReportMeta } from "../findings.js";
 
 const MOCK_SERVER_STARTED = "2026-11-23T20:58:25.658000";
 // What the mocked read-back reports for a session signed in as `role` (GitLab #1997).
-const verifiedAs = (role: string) => ({ serverStarted: MOCK_SERVER_STARTED, database: "postgres", role });
+const verifiedAs = (role: string) => ({ serverStarted: MOCK_SERVER_STARTED, database: "postgres", role, serverSsl: "off" });
 
 const RENDER_META: ReportMeta = {
   client: "Acme", subtitle: "Supabase pass", date: "2026-07-30", commit: "abc1234", auditor: "Harvey",
@@ -96,7 +96,7 @@ vi.mock("postgres", async (importOriginal) => {
         const last = startup.default_transaction_read_only ?? [...options.matchAll(/(?:-c\s*|--)default_transaction_read_only=(\w+)/g)].map((m) => m[1]).at(-1);
         const setting = last === "on" ? "on" : "off";
         // GitLab #1997: the server, database and role the Splinter child is told to confirm.
-        return [{ defaultReadOnly: setting, readOnly: setting, role: user, serverStarted: (mockSession.inTransaction ? mockSession.serverStartedInTransaction : undefined) ?? MOCK_SERVER_STARTED, database }];
+        return [{ defaultReadOnly: setting, readOnly: setting, role: user, serverStarted: (mockSession.inTransaction ? mockSession.serverStartedInTransaction : undefined) ?? MOCK_SERVER_STARTED, database , serverSsl: "off" }];
       }
       // GitLab #2260: the tables the scan reads that row-level security filters for the signed-in role.
       if (query.includes("c.relrowsecurity and")) return mockSession.rlsFiltered;
@@ -677,7 +677,7 @@ describe("runSupabaseScan", () => {
         await runSupabaseScan({ local: true, connectionString: "postgresql://127.0.0.1:54322?default_transaction_read_only=on#@127.0.0.1:54322/postgres", splinterImpl });
       } finally { vi.unstubAllEnvs(); }
       const child = "host='127.0.0.1' port='54322' dbname='scanner' user='scanner' sslmode='prefer' options='-c default_transaction_read_only=on' password='dummy-pg-env-2207'";
-      expect(splinterImpl).toHaveBeenCalledWith(child, { serverStarted: MOCK_SERVER_STARTED, database: "scanner", role: "scanner" });
+      expect(splinterImpl).toHaveBeenCalledWith(child, { serverStarted: MOCK_SERVER_STARTED, database: "scanner", role: "scanner", serverSsl: "off" });
       expect(child).not.toContain("54322?");
     });
 
@@ -1271,8 +1271,32 @@ describe("runSupabaseScan", () => {
       expect(html).toContain(esc(failure));
       expect(html).toContain(esc("Cause class: the shape of storage.buckets in your database"));
       expect(html).toContain(esc("Falsifier: a re-run against a database whose storage.buckets has that shape completes the Advisor pass, and this row is absent."));
+      // GitLab #2264 (round-3 defect review, item 12): the two sentences used to run together as "never ran.Falsifier:".
+      expect(html).toContain(esc("The Advisor lint query never ran. Falsifier: a re-run against a database whose storage.buckets"));
       expect(row.fix).toContain("Restore storage.buckets");
       expect(row.fix).not.toMatch(/retry/);
+    });
+
+    // GitLab #2264 item 1: the operator's PGSSLMODE asks for TLS and the server has it off; the row names that cause.
+    it("a Splinter pass that did not start for want of TLS reaches the rendered report as an operator-side gap with its falsifier", async () => {
+      const failure = "the Advisor pass did not start because its PostgreSQL client session must use TLS (sslmode require, from the PGSSLMODE environment variable on the operator machine) and the database server has TLS turned off, so the client would refuse to connect";
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [], failure, failureCause: "tls-unavailable" }) });
+      const row = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")!;
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc(failure));
+      expect(html).toContain(esc("Cause class: the audit operator's environment, not your database (MEASURED on this pass: the scan's own session read the server's ssl setting as off"));
+      expect(html).toContain(esc("Falsifier: a re-run with PGSSLMODE unset, or set to prefer, against this server completes the Advisor pass, and this row is absent."));
+      expect(row.fix).toContain("unsets PGSSLMODE");
+      expect(row.fix).not.toMatch(/retry/);
+    });
+
+    it("hands the Advisor pass the server's ssl setting as the scan's own session read it", async () => {
+      let seen: unknown;
+      await runSupabaseScan({ local: true, splinterImpl: (_c, session) => { seen = session.serverSsl; return { lints: [] }; } });
+      expect(mockSession.queries.some((q) => q.includes("pg_catalog.current_setting('ssl') as \"serverSsl\""))).toBe(true);
+      expect(seen).toBe("off");
     });
 
     it("stays silent when the Splinter pass completed, so the row means something when it appears", async () => {
@@ -1300,6 +1324,9 @@ const UTILITY_STATEMENT = /^\s*(set|show|begin|start|rollback|commit|reset)\b/i;
 const OPERATOR_KEYWORDS = new Set(["in", "between", "like", "ilike", "similar", "using", "nullif"]);
 // Words a string literal may follow without being a typed literal.
 const BEFORE_LITERAL = new Set(["then", "else", "when", "zone", "select"]);
+// GitLab #2264 item 2: a FROM list runs from its `from` to the first of these at the same parenthesis depth, and each
+// relation after a comma in it is looked up like the first. A collation name (`collate "C"`) is looked up too.
+const FROM_LIST_END = new Set(["where", "group", "order", "limit", "having", "union", "except", "intersect", "window", "returning", "offset", "fetch", "for"]);
 function searchPathNames(sql: string): string[] {
   if (UTILITY_STATEMENT.test(sql)) return [];
   const tokens = (sql
@@ -1307,9 +1334,19 @@ function searchPathNames(sql: string): string[] {
   const word = (i: number): string => (tokens[i] ?? "").toLowerCase();
   const ctes = new Set(tokens.flatMap((t, i) => (/^[a-z_]/i.test(t) && word(i + 1) === "as" && tokens[i + 2] === "(" ? [t.toLowerCase()] : [])));
   const found: string[] = [];
+  let depth = 0;
+  const fromLists: number[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]!;
     const w = word(i);
+    if (t === "(") depth++;
+    else if (t === ")") {
+      depth--;
+      while (fromLists.length > 0 && fromLists.at(-1)! > depth) fromLists.pop();
+    } else if (fromLists.at(-1) === depth && (FROM_LIST_END.has(w) || t === ";")) fromLists.pop();
+    else if (t === "," && fromLists.at(-1) === depth && /^[a-z_]/i.test(tokens[i + 1] ?? "") && word(i + 1) !== "lateral" && tokens[i + 2] !== "." && !ctes.has(word(i + 1))) found.push(`, ${tokens[i + 1]}`);
+    if (w === "from" && word(i - 1) !== "distinct") fromLists.push(depth);
+    if (w === "collate" && (word(i + 1) !== "pg_catalog" || tokens[i + 2] !== ".")) found.push(`collate ${tokens[i + 1] ?? ""}`);
     if (w === "operator" && tokens[i + 1] === "(") {
       if (word(i + 2) !== "pg_catalog" || tokens[i + 3] !== "." || tokens[i + 5] !== ")") found.push(`operator(${tokens.slice(i + 2, i + 5).join("")})`);
       i += 5;
@@ -1343,6 +1380,10 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
     ["select public.f(1), operator(public.=)", ["public.f(", "operator(public.=)"]],
     ["select 'pg_proc'::pg_catalog.regclass, 'pg_catalog.pg_class'::pg_catalog.regclass, date '2026-11-26', x at time zone 'UTC'", ["'pg_proc'::regclass", "date '2026-11-26'"]],
     ["SET LOCAL statement_timeout = 1500", []],
+    ["select 1 from pg_catalog.pg_class c, pg_namespace n, pg_catalog.pg_proc p where c.relname operator(pg_catalog.=) 'x'", [", pg_namespace"]],
+    ["select 1 from pg_catalog.pg_class c, lateral pg_catalog.unnest(c.a, c.b) u, (select 1) s, pg_catalog.pg_proc p", []],
+    ["select pg_catalog.substring(x from 1 for 2), y from pg_catalog.pg_class c where c.a operator(pg_catalog.=) any (array[1, 2])", []],
+    ["select x collate \"C\", y collate pg_catalog.\"C\" from pg_catalog.pg_class", ["collate \"C\""]],
     ["EXPLAIN (FORMAT JSON)", []],
     ["select 1 where n.nspname operator(pg_catalog.<>) all (array['pg_catalog']) and m.nspname <> all (array['x'])", ["<>"]],
     ["select set_config('a', 'b', true)", ["set_config("]],
@@ -1425,6 +1466,26 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
     const capacity = [...opening, ...planned.map((q) => (q.startsWith("EXPLAIN") ? q.slice(0, q.indexOf(")") + 1) : q))];
 
     expect([...extensions, ...detectDeeper, ...capacity].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);
+  });
+});
+
+// GitLab #2264 item 6 — postgres.js 3.4.9 reads an IPv6 literal host as the host `[`; the scan refuses it before connecting.
+describe("local mode refuses an IPv6 literal host before connecting (GitLab #2264)", () => {
+  it.each([
+    "postgresql://postgres:pw@[::1]:54322/postgres",
+    "postgresql://[::1]/postgres",
+    "postgresql://postgres:pw@127.0.0.1:54322,[::1]:54322/postgres",
+  ])("%s", async (connectionString) => {
+    const postgres = (await import("postgres")).default as unknown as ReturnType<typeof vi.fn>;
+    postgres.mockClear();
+    await expect(runSupabaseScan({ local: true, connectionString, splinterImpl: () => ({ lints: [] }) })).rejects.toThrow("Local mode does not connect to an IPv6 address written in brackets in the connection URI: the database driver reads it as the host `[`");
+    expect(postgres).not.toHaveBeenCalled();
+  });
+
+  it("still connects to a host name, a bracket-free address and a query parameter holding a bracket", async () => {
+    for (const connectionString of ["postgresql://postgres:pw@localhost:54322/postgres", "postgresql://postgres:pw@127.0.0.1:54322/postgres?application_name=%5Bx%5D", "postgresql://postgres:p%5Bw@127.0.0.1/postgres"]) {
+      await expect(runSupabaseScan({ local: true, connectionString, splinterImpl: () => ({ lints: [] }) })).resolves.toBeInstanceOf(Array);
+    }
   });
 });
 
