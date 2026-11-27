@@ -112,22 +112,29 @@ export const LEGACY_QUERY_FILES = /\.(test|spec)([.-]|$)|\.stories\./i;
 
 /** The client-facing statement of leftOutOfQueryScan, for each detector's examined-unit scope. */
 export const QUERY_SCAN_PATH_RULE =
-  "shared inventory source files outside test, example, docs, sample, playground, benchmark, seed and script folders and outside test- or story-named files; a tooling-named folder below the root of a framework route tree (app/, pages/, routes/, api/, functions/) is a served URL and is read, while a route tree inside such a folder, and any test folder or test-named file, is left out (GitLab #2013)";
+  "shared inventory source files outside test, example, docs, sample, playground, benchmark, seed and script folders and outside test- or story-named files; a tooling- or test-named folder below the root of a framework route tree (app/, pages/, routes/, api/, functions/) is a served URL and is read, while a route tree inside such a folder, a __tests__, __mocks__ or __fixtures__ folder and any test-named file is left out (GitLab #2013, #2211)";
+
+// The test folders a route tree does not serve by their name: Jest's `__tests__`, `__mocks__` and
+// `__fixtures__`, which the App Router also treats as private folders (an `_` prefix opts a folder
+// out of routing).
+const UNSERVED_TEST_FOLDER = /(^|\/)(__tests__|__mocks__|__fixtures__)\//;
 
 // GitLab #2013: does an M1 query detector leave this file out by its path? The folder list keeps
 // test, example and tooling code out (GitHub #896 (archived) measured 1031 false tenant-scope findings
 // there), but a framework route tree is served by its path, so a tooling-named folder BELOW the tree's
 // root is a URL segment: `src/pages/api/docs/[id].ts` and `app/api/scripts/route.ts` are deployed
 // endpoints. A route tree that sits INSIDE a tooling folder (`examples/next-app/pages/api/users.ts`,
-// `apps/docs/app/api/...`) is an example or a separate app and stays out, and a test folder or
-// test-named file is test code wherever it sits (isTestPath). Only ever narrows the folder skip.
+// `apps/docs/app/api/...`) is an example or a separate app and stays out. GitLab #2211 (operator
+// ruling 2026-11-24 on #2013): a `tests/`, `fixtures/`, `e2e/` or `spec/` folder below the root is a
+// URL segment too (`app/api/email/test/route.ts` serves /api/email/test); only a test-named file and
+// an UNSERVED_TEST_FOLDER below the root are test code there. Only ever narrows the folder skip.
 export function leftOutOfQueryScan(path: string, folders: RegExp = NON_SHIPPING_PATH, files: RegExp = NON_SHIPPING_FILE): boolean {
   if (files.test(path)) return true;
   if (!folders.test(path)) return false;
   const tree = FRAMEWORK_ROUTE_PATH.exec(path);
   if (tree === null) return true;
   const rootEnd = tree.index + (tree[1] ?? "").length;
-  return folders.test(path.slice(0, rootEnd)) || TEST_SEGMENT.test(path.slice(rootEnd));
+  return folders.test(path.slice(0, rootEnd)) || UNSERVED_TEST_FOLDER.test(path.slice(rootEnd));
 }
 const PATCH_FILE = /\.(?:patch|diff)$/i;
 const PROJECT_ROOT_PREFIX = /^(?:[^/]+\/){0,2}(?:src\/)?$/;

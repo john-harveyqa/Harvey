@@ -27,14 +27,22 @@ const SERVED = [
   "src/pages/api/benchmarks/[id].ts",
   "app/api/docs/[id]/route.ts",
   "apps/web/app/api/scripts/route.ts",
+  // GitLab #2211 (operator ruling 2026-11-24 on #2013): a test-named folder below the root is a URL
+  // segment too. The last two are the served shapes a corpus census found (`app/api/email/test/route.ts`).
+  "src/pages/api/tests/[id].ts",
+  "src/pages/api/fixtures/[id].ts",
+  "app/api/e2e/route.ts",
+  "app/api/email/test/route.ts",
 ];
 // Controls: a test file under a route tree, a route tree inside a tooling folder (an example or fixture
 // app, GitHub #896 (archived)), and tooling outside any route tree. All stay out.
 const LEFT_OUT = [
   "src/pages/api/docs/[id].test.ts",
+  "src/pages/api/tests/[id].spec.ts",
   "src/pages/api/__tests__/docs.ts",
   "app/api/docs/__tests__/route.ts",
-  "src/pages/api/tests/[id].ts",
+  "app/api/__mocks__/route.ts",
+  "tests/app/api/route.ts",
   "examples/next-app/pages/api/users.ts",
   "test/fixtures/app/api/route.ts",
   "docs/app/api/route.ts",
@@ -50,7 +58,7 @@ describe("leftOutOfQueryScan (GitLab #2013)", () => {
     expect(leftOutOfQueryScan(path)).toBe(false);
     expect(leftOutOfQueryScan(path, LEGACY_QUERY_FOLDERS, LEGACY_QUERY_FILES)).toBe(false);
   });
-  it.each(LEFT_OUT)("leaves %s out", (path) => {
+  it.each([...LEFT_OUT, "src/pages/api/__fixtures__/[id].ts"])("leaves %s out", (path) => {
     expect(leftOutOfQueryScan(path)).toBe(true);
   });
   it("only narrows the folder skip: the forked lists still read what they read before", () => {
