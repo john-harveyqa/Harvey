@@ -2528,29 +2528,47 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
   // allowance can only add).
   const judged = new Map<string, { depth: number; r: InlineCheck }>();
   const signature = (node: ts.Node, params: Params) => `${pathOf.get(node.getSourceFile()) ?? ""}:${node.pos}|${[...params].map(([k, b]) => `${k}=${b.kind === "body" ? `${b.path}:${b.node.pos}` : b.kind === "library" ? `${b.module}#${b.member.join(".")}` : b.kind}`).join(",")}`;
-  const judge = (hpath: string, hsf: ts.SourceFile, node: ts.Node, depth: number, params: Params, inputs: ReadonlySet<string>): InlineCheck => {
-    const key = `${signature(node, params)}|${[...inputs].sort().join(",")}`;
+  const judge = (hpath: string, hsf: ts.SourceFile, node: ts.Node, depth: number, params: Params, inputs: ReadonlySet<string>, returnsHandler = false): InlineCheck => {
+    const key = `${signature(node, params)}|${[...inputs].sort().join(",")}|${returnsHandler}`;
     const memo = judged.get(key);
     if (memo && memo.depth >= depth) return memo.r;
     if (depth <= 0) return { hit: false };
     judged.set(key, { depth, r: { hit: false } }); // a recursive helper: the inner visit sees no check
     const bindingOf = (name: string) => params.get(name) ?? bindings.read(hpath, name);
-    const own = (b: Binding & { kind: "body" }, call: ts.CallExpression) => helperCheck(b, call, node, depth - 1, hpath, hsf, bindingOf, inputs);
+    const own = (b: Binding & { kind: "body" }, call: ts.CallExpression) => helperCheck(b, call, node, depth - 1, hpath, hsf, bindingOf, inputs, returnsHandler);
     const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberIsSessionApi(hpath, member), own, (b) => bindings.comparedParams(b), inputs);
     judged.set(key, { depth, r });
     return r;
   };
   // GitLab #2279: a helper's parameter holds request input only when the call site passes request
-  // input for it (an input of the caller, `headers()`/`cookies()`, or a value derived from them); so do
-  // the parameters of a function the helper returns, which its caller exports as the handler
-  // (inbox-zero's withQstashOrInternal). `isPro("prod_1")` compares no caller value with a secret.
-  const helperCheck = (body: Binding & { kind: "body" }, call: ts.CallExpression, caller: ts.Node, depth: number, callerPath: string, callerSf: ts.SourceFile, callerBinding: (name: string) => Binding, callerInputs: ReadonlySet<string>): InlineCheck => {
+  // input for it (an input of the caller, `headers()`/`cookies()`, or a value derived from them: an
+  // identifier argument is read through the caller's own scope first, so a GET and a POST that each
+  // declare `authHeader` still bind it, 355-R2-2). The parameters of a function the helper returns hold
+  // request input only when that function becomes the route's handler (355-R2-3): the call is what
+  // the route exports, or an argument of a call that is (`withError("x", withQstashOrInternal(…))`),
+  // or what a helper whose own result becomes the handler returns. A factory whose returned comparer
+  // the route calls itself (`const isPro = makeGuard(); isPro("prod_1")`) binds nothing.
+  const becomesHandler = (call: ts.CallExpression, callerReturnsHandler: boolean): boolean => {
+    let c: ts.Node = call;
+    for (;;) {
+      const p = c.parent;
+      if (ts.isAwaitExpression(p) || ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p)) c = p;
+      else if (ts.isCallExpression(p) && p.arguments.some((a) => a === c)) c = p;
+      else break;
+    }
+    const p = c.parent;
+    if (ts.isExportAssignment(p)) return true;
+    if (ts.isVariableDeclaration(p) && p.initializer === c && ts.isVariableDeclarationList(p.parent) && ts.isVariableStatement(p.parent.parent) && isExported(p.parent.parent)) return true;
+    return callerReturnsHandler && (ts.isReturnStatement(p) || (ts.isArrowFunction(p) && p.body === c));
+  };
+  const helperCheck = (body: Binding & { kind: "body" }, call: ts.CallExpression, caller: ts.Node, depth: number, callerPath: string, callerSf: ts.SourceFile, callerBinding: (name: string) => Binding, callerInputs: ReadonlySet<string>, callerReturnsHandler = false): InlineCheck => {
     const hsf = sources.get(body.path);
     if (hsf === undefined || !(canDeny(body.node) || resultIsConsumed(call, caller) || isExportedInitializer(call))) return { hit: false };
     const params = new Map<string, Binding>();
     const inputs = new Set<string>();
+    const handler = becomesHandler(call, callerReturnsHandler);
     if (isFunctionLike(body.node)) {
-      for (const n of returnedFunctionParams(body.node)) inputs.add(n);
+      if (handler) for (const n of returnedFunctionParams(body.node)) inputs.add(n);
       const envObject = (name: string) => {
         const b = callerBinding(name);
         return b.kind === "instance" && ENV_OBJECT_LIBRARY.test(b.module);
@@ -2558,26 +2576,29 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
       body.node.parameters.forEach((p, i) => {
         const arg = call.arguments[i];
         if (arg === undefined) return;
-        if (derives(callerSf, arg, "input", callerInputs, envObject)) for (const n of boundNames(p.name)) inputs.add(n);
+        const a0 = unwrapValue(arg);
+        const local = ts.isIdentifier(a0) && !callerInputs.has(a0.text) ? localDeclaration(a0)?.initializer : undefined;
+        if (derives(callerSf, local ?? arg, "input", callerInputs, envObject)) for (const n of boundNames(p.name)) inputs.add(n);
         if (!ts.isIdentifier(p.name)) return;
         const a = unwrapValue(arg);
         if (ts.isArrowFunction(a) || ts.isFunctionExpression(a)) params.set(p.name.text, { kind: "body", path: callerPath, node: a });
         else if (ts.isIdentifier(a)) params.set(p.name.text, callerBinding(a.text));
       });
     }
-    return judge(body.path, hsf, body.node, depth, params, inputs);
+    return judge(body.path, hsf, body.node, depth, params, inputs, handler);
   };
   // A helper GateResolver finds without a call this pass reads: no parameter is known to hold request
-  // input, only those of a function it returns (GitLab #2279).
-  const unboundInputs = (node: ts.Node) => new Set(isFunctionLike(node) ? returnedFunctionParams(node) : []);
+  // input, not even one of a function it returns, since nothing shows that function becomes the
+  // handler (GitLab #2279, 355-R2-3).
+  const unboundInputs: ReadonlySet<string> = new Set<string>();
   const structural = (hsf: ts.SourceFile, node: ts.Node) => {
     const hpath = pathOf.get(hsf);
-    return hpath !== undefined && judge(hpath, hsf, node, HELPER_DEPTH, NO_PARAMS, unboundInputs(node)).hit;
+    return hpath !== undefined && judge(hpath, hsf, node, HELPER_DEPTH, NO_PARAMS, unboundInputs).hit;
   };
   let nameOnly: string | undefined;
   const byNameOnly = (hsf: ts.SourceFile, node: ts.Node) => {
     const hpath = pathOf.get(hsf);
-    const label = hpath === undefined ? undefined : judge(hpath, hsf, node, HELPER_DEPTH, NO_PARAMS, unboundInputs(node)).byName;
+    const label = hpath === undefined ? undefined : judge(hpath, hsf, node, HELPER_DEPTH, NO_PARAMS, unboundInputs).byName;
     nameOnly ??= label;
     return label !== undefined;
   };
