@@ -16,15 +16,17 @@ vi.mock("postgres", async (importOriginal) => {
   return {
   default: vi.fn((connection: string) => {
     db.opened.push(connection);
-    const role = decodeURIComponent(new URL(connection).username);
+    const options = actual.default(connection).options as { user: string };
+    const role = options.user;
     const client = {
-      options: actual.default(connection).options,
+      options,
       // GitLab #2209: the scan's statements run inside one transaction; here it runs them on the same client.
       begin: vi.fn(async (_mode: string, fn: (tx: unknown) => unknown) => fn(client)),
       savepoint: vi.fn(async (fn: (savepoint: unknown) => unknown) => fn(client)),
       unsafe: vi.fn(async (query: string) => {
         if (db.refuse && role === "supabase_read_only_user") throw Object.assign(new Error("password authentication failed"), { code: "28P01" });
         if (query.includes("current_setting('default_transaction_read_only')")) return [{ defaultReadOnly: "on", readOnly: "on", role }];
+        if (query.includes("c.relrowsecurity and")) return []; // GitLab #2260: no read is filtered by row-level security
         if (query.includes("storage.buckets")) {
           const buckets = [{ id: "avatars", name: "avatars", public: true }, { id: "exports", name: "exports", public: true }];
           return db.shrink && role === "supabase_read_only_user" ? buckets.slice(0, 1) : buckets;
@@ -115,6 +117,25 @@ describe("validate:connected scores the product's default role (262-R1-1)", () =
     const out = printed.join("\n");
     expect(out).toContain("GATE FAIL — the local scan's default path did not run against docker:6543: the stack refused sign-in as supabase_read_only_user");
     expect(out).toContain("SQLSTATE 28P01");
-    expect(db.opened.filter((c) => c.startsWith("postgresql://postgres:postgres@docker:6543/"))).toHaveLength(2); // the extensions read and the --db scan; no fallback scan
+    // The extensions read and the --db scan, both opened read-only; no fallback scan. (GitLab #2262: the gate also
+    // hands --db to the driver to name its target, which opens no connection and carries no `options`.)
+    expect(db.opened.filter((c) => c.startsWith("postgresql://postgres:postgres@docker:6543/") && c.includes("options="))).toHaveLength(2);
+  });
+
+  // GitLab #2262: the driver reads a string with several hosts, WHATWG does not, and the gate used to end on that
+  // TypeError, which Node prints with the whole string (`input`), password included.
+  it("fails with a reason, and without printing the password, when --db names several hosts", async () => {
+    let thrown: unknown;
+    let code: number | undefined;
+    try {
+      code = await runGate("postgresql://postgres:S3ntinel-2262-pw@docker:6543,docker2:6543/postgres");
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeUndefined();
+    expect(code).toBe(1);
+    const out = printed.join("\n");
+    expect(out).toContain("GATE FAIL — --db (role postgres at docker:6543,docker2:6543, database postgres) is not a single-host URL");
+    expect(out).not.toContain("S3ntinel-2262-pw");
   });
 });

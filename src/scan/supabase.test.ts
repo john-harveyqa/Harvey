@@ -1,12 +1,16 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readRecursiveSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { renderFidelityBreaches } from "../render-fidelity.js";
-import { dedupeAutoExposed, hasPgGraphql, parseExposedSchemas, probeExposedSchemas, runSupabaseScan } from "./supabase.js";
+import { dedupeAutoExposed, hasPgGraphql, parseExposedSchemas, probeExposedSchemas, readLocalExtensions, runSupabaseScan } from "./supabase.js";
+import { connectionTarget, redactConnectionText } from "./pg-connection-display.js";
+import { runDetectDeeper, withReadOnlySession } from "../cli/detect-deeper.js";
+import { collectCapacityPlans, openCapacitySqlSession } from "../capacity-postgres.js";
 import { checkGraphqlIntrospection } from "./supabase-config.js";
 import { mechanicalFinding } from "./common.js";
 import { splitPgPassword } from "../secret-argv.js";
@@ -14,7 +18,7 @@ import type { FindingsDocument, ReportMeta } from "../findings.js";
 
 const MOCK_SERVER_STARTED = "2026-11-23T20:58:25.658000";
 // What the mocked read-back reports for a session signed in as `role` (GitLab #1997).
-const verifiedAs = (role: string) => ({ serverStarted: MOCK_SERVER_STARTED, database: "postgres", role });
+const verifiedAs = (role: string) => ({ serverStarted: MOCK_SERVER_STARTED, database: "postgres", role, serverSsl: "off" });
 
 const RENDER_META: ReportMeta = {
   client: "Acme", subtitle: "Supabase pass", date: "2026-07-30", commit: "abc1234", auditor: "Harvey",
@@ -33,7 +37,7 @@ const { mockExtensions, mockDrift, mockRealtimeLocal, mockSession } = vi.hoisted
   // GitLab #2209: `failQuery` makes the first statement containing it fail; inside a transaction that leaves it
   // aborted, as PostgreSQL does, so every later statement fails with 25P02 until a savepoint rolls back.
   // `abortedRefusals` counts those.
-  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[], failQuery: undefined as string | undefined, inTransaction: false, aborted: false, abortedRefusals: 0, cronExists: false, serverStartedInTransaction: undefined as string | undefined },
+  mockSession: { dropsOptions: false, refusedSignIn: undefined as string | undefined, queries: [] as string[], failQuery: undefined as string | undefined, inTransaction: false, transactionMode: "", aborted: false, abortedRefusals: 0, cronExists: false, serverStartedInTransaction: undefined as string | undefined, rlsFiltered: [] as { schema: string; name: string }[] },
   // GitLab #1609: the local-mode realtime.messages answers, per test; undefined keeps the RLS-on default.
   mockRealtimeLocal: { value: undefined as undefined | { rlsEnabled: boolean; grants: unknown } },
   mockExtensions: { value: [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }] as unknown[] },
@@ -54,6 +58,7 @@ vi.mock("postgres", async (importOriginal) => {
     begin: vi.fn(async (mode: string, fn: (tx: unknown) => unknown) => {
       mockSession.queries.push(`begin ${mode}`);
       mockSession.inTransaction = true;
+      mockSession.transactionMode = mode;
       try {
         const result = await fn(client);
         mockSession.queries.push("commit");
@@ -92,8 +97,13 @@ vi.mock("postgres", async (importOriginal) => {
         const last = startup.default_transaction_read_only ?? [...options.matchAll(/(?:-c\s*|--)default_transaction_read_only=(\w+)/g)].map((m) => m[1]).at(-1);
         const setting = last === "on" ? "on" : "off";
         // GitLab #1997: the server, database and role the Splinter child is told to confirm.
-        return [{ defaultReadOnly: setting, readOnly: setting, role: user, serverStarted: (mockSession.inTransaction ? mockSession.serverStartedInTransaction : undefined) ?? MOCK_SERVER_STARTED, database }];
+        return [{ defaultReadOnly: setting, readOnly: setting, role: user, serverStarted: (mockSession.inTransaction ? mockSession.serverStartedInTransaction : undefined) ?? MOCK_SERVER_STARTED, database , serverSsl: "off" }];
       }
+      // GitLab #2260: the tables the scan reads that row-level security filters for the signed-in role.
+      if (query.includes("c.relrowsecurity and")) return mockSession.rlsFiltered;
+      // GitLab #2263: detect-deeper reads its transaction back; the capacity collector reads the database name.
+      if (query.includes("current_setting('transaction_read_only') as \"readOnly\"")) return [{ readOnly: mockSession.inTransaction && mockSession.transactionMode.includes("read only") ? "on" : "off" }];
+      if (query.includes("current_database() as name")) return [{ name: "postgres" }];
       if (query.includes("has_table_privilege") && mockRealtimeLocal.value) return mockRealtimeLocal.value.grants as unknown[];
       if (query.includes("realtime")) return [{ rlsEnabled: mockRealtimeLocal.value?.rlsEnabled ?? true }];
       if (query.includes("catalogAccessible") && mockDrift.value) return [{ schema: "public", catalogAccessible: true }];
@@ -111,6 +121,8 @@ vi.mock("postgres", async (importOriginal) => {
       if (query.includes("prosecdef")) return [];
       return [];
     }),
+    // GitLab #2263: the capacity collector reserves its one connection (src/capacity-postgres.ts).
+    reserve: vi.fn(async () => ({ unsafe: client.unsafe, release: () => {} })),
     end: vi.fn(async () => {}),
     };
     return client;
@@ -179,10 +191,12 @@ afterEach(() => {
   mockSession.queries = [];
   mockSession.failQuery = undefined;
   mockSession.inTransaction = false;
+  mockSession.transactionMode = "";
   mockSession.aborted = false;
   mockSession.abortedRefusals = 0;
   mockSession.cronExists = false;
   mockSession.serverStartedInTransaction = undefined;
+  mockSession.rlsFiltered = [];
   mockExtensions.value = [{ name: "pg_net", schema: "extensions", installed_version: "0.20.3" }];
   mockDrift.value = undefined;
   mockRealtimeLocal.value = undefined;
@@ -664,7 +678,7 @@ describe("runSupabaseScan", () => {
         await runSupabaseScan({ local: true, connectionString: "postgresql://127.0.0.1:54322?default_transaction_read_only=on#@127.0.0.1:54322/postgres", splinterImpl });
       } finally { vi.unstubAllEnvs(); }
       const child = "host='127.0.0.1' port='54322' dbname='scanner' user='scanner' sslmode='prefer' options='-c default_transaction_read_only=on' password='dummy-pg-env-2207'";
-      expect(splinterImpl).toHaveBeenCalledWith(child, { serverStarted: MOCK_SERVER_STARTED, database: "scanner", role: "scanner" });
+      expect(splinterImpl).toHaveBeenCalledWith(child, { serverStarted: MOCK_SERVER_STARTED, database: "scanner", role: "scanner", serverSsl: "off" });
       expect(child).not.toContain("54322?");
     });
 
@@ -1258,8 +1272,32 @@ describe("runSupabaseScan", () => {
       expect(html).toContain(esc(failure));
       expect(html).toContain(esc("Cause class: the shape of storage.buckets in your database"));
       expect(html).toContain(esc("Falsifier: a re-run against a database whose storage.buckets has that shape completes the Advisor pass, and this row is absent."));
+      // GitLab #2264 (round-3 defect review, item 12): the two sentences used to run together as "never ran.Falsifier:".
+      expect(html).toContain(esc("The Advisor lint query never ran. Falsifier: a re-run against a database whose storage.buckets"));
       expect(row.fix).toContain("Restore storage.buckets");
       expect(row.fix).not.toMatch(/retry/);
+    });
+
+    // GitLab #2264 item 1: the operator's PGSSLMODE asks for TLS and the server has it off; the row names that cause.
+    it("a Splinter pass that did not start for want of TLS reaches the rendered report as an operator-side gap with its falsifier", async () => {
+      const failure = "the Advisor pass did not start because its PostgreSQL client session must use TLS (sslmode require, from the PGSSLMODE environment variable on the operator machine) and the database server has TLS turned off, so the client would refuse to connect";
+      const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [], failure, failureCause: "tls-unavailable" }) });
+      const row = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00")!;
+      const doc = { meta: RENDER_META, findings } as FindingsDocument;
+      const html = buildHtml(doc);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
+      expect(html).toContain(esc(failure));
+      expect(html).toContain(esc("Cause class: the audit operator's environment, not your database (MEASURED on this pass: the scan's own session read the server's ssl setting as off"));
+      expect(html).toContain(esc("Falsifier: a re-run with PGSSLMODE unset, or set to prefer, against this server completes the Advisor pass, and this row is absent."));
+      expect(row.fix).toContain("unsets PGSSLMODE");
+      expect(row.fix).not.toMatch(/retry/);
+    });
+
+    it("hands the Advisor pass the server's ssl setting as the scan's own session read it", async () => {
+      let seen: unknown;
+      await runSupabaseScan({ local: true, splinterImpl: (_c, session) => { seen = session.serverSsl; return { lints: [] }; } });
+      expect(mockSession.queries.some((q) => q.includes("pg_catalog.current_setting('ssl') as \"serverSsl\""))).toBe(true);
+      expect(seen).toBe("off");
     });
 
     it("stays silent when the Splinter pass completed, so the row means something when it appears", async () => {
@@ -1279,19 +1317,37 @@ describe("runSupabaseScan", () => {
 // a typed literal (`text 'x'`) and a literal cast to a reg* type, which must carry its schema. What is not read:
 // a function that takes an object name as text (has_table_privilege(oid, text, text), to_regclass), whose text
 // arguments in the scan's SQL are all schema-qualified ('realtime.messages').
-const SYNTAX_BEFORE_PARENTHESIS = new Set(["as", "and", "or", "not", "on", "where", "select", "from", "join", "exists", "coalesce", "any", "when", "then", "else", "lateral", "over", "filter", "values", "array"]);
+// GitLab #2263: `all` (`x operator(pg_catalog.<>) all (array[...])`) and `explain` (its option list) are syntax too.
+const SYNTAX_BEFORE_PARENTHESIS = new Set(["as", "and", "or", "not", "on", "where", "select", "from", "join", "exists", "coalesce", "any", "all", "when", "then", "else", "lateral", "over", "filter", "values", "array", "explain"]);
+// A utility statement names a setting or nothing, and the `=` of a SET is syntax, not an operator (GitLab #2263: the
+// capacity collector's BEGIN, SET LOCAL, SHOW and ROLLBACK).
+const UTILITY_STATEMENT = /^\s*(set|show|begin|start|rollback|commit|reset)\b/i;
 const OPERATOR_KEYWORDS = new Set(["in", "between", "like", "ilike", "similar", "using", "nullif"]);
 // Words a string literal may follow without being a typed literal.
 const BEFORE_LITERAL = new Set(["then", "else", "when", "zone", "select"]);
+// GitLab #2264 item 2: a FROM list runs from its `from` to the first of these at the same parenthesis depth, and each
+// relation after a comma in it is looked up like the first. A collation name (`collate "C"`) is looked up too.
+const FROM_LIST_END = new Set(["where", "group", "order", "limit", "having", "union", "except", "intersect", "window", "returning", "offset", "fetch", "for"]);
 function searchPathNames(sql: string): string[] {
+  if (UTILITY_STATEMENT.test(sql)) return [];
   const tokens = (sql
     .match(/\/\*[\s\S]*?\*\/|--[^\n]*|'(?:[^']|'')*'|"(?:[^"]|"")*"|::|[A-Za-z_][A-Za-z0-9_$]*|[0-9]+|[+\-*/<>=~!@#%^&|`?]+|\S/g) ?? []).filter((t) => !t.startsWith("/*") && !t.startsWith("--"));
   const word = (i: number): string => (tokens[i] ?? "").toLowerCase();
   const ctes = new Set(tokens.flatMap((t, i) => (/^[a-z_]/i.test(t) && word(i + 1) === "as" && tokens[i + 2] === "(" ? [t.toLowerCase()] : [])));
   const found: string[] = [];
+  let depth = 0;
+  const fromLists: number[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i]!;
     const w = word(i);
+    if (t === "(") depth++;
+    else if (t === ")") {
+      depth--;
+      while (fromLists.length > 0 && fromLists.at(-1)! > depth) fromLists.pop();
+    } else if (fromLists.at(-1) === depth && (FROM_LIST_END.has(w) || t === ";")) fromLists.pop();
+    else if (t === "," && fromLists.at(-1) === depth && /^[a-z_]/i.test(tokens[i + 1] ?? "") && word(i + 1) !== "lateral" && tokens[i + 2] !== "." && !ctes.has(word(i + 1))) found.push(`, ${tokens[i + 1]}`);
+    if (w === "from" && word(i - 1) !== "distinct") fromLists.push(depth);
+    if (w === "collate" && (word(i + 1) !== "pg_catalog" || tokens[i + 2] !== ".")) found.push(`collate ${tokens[i + 1] ?? ""}`);
     if (w === "operator" && tokens[i + 1] === "(") {
       if (word(i + 2) !== "pg_catalog" || tokens[i + 3] !== "." || tokens[i + 5] !== ")") found.push(`operator(${tokens.slice(i + 2, i + 5).join("")})`);
       i += 5;
@@ -1324,6 +1380,14 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
     ["select case k when 'r' then 1 end, nullif(a, b), a is distinct from b, x between 1 and 2, y like 'z'", ["case", "nullif", "distinct", "between", "like"]],
     ["select public.f(1), operator(public.=)", ["public.f(", "operator(public.=)"]],
     ["select 'pg_proc'::pg_catalog.regclass, 'pg_catalog.pg_class'::pg_catalog.regclass, date '2026-11-26', x at time zone 'UTC'", ["'pg_proc'::regclass", "date '2026-11-26'"]],
+    ["SET LOCAL statement_timeout = 1500", []],
+    ["select 1 from pg_catalog.pg_class c, pg_namespace n, pg_catalog.pg_proc p where c.relname operator(pg_catalog.=) 'x'", [", pg_namespace"]],
+    ["select 1 from pg_catalog.pg_class c, lateral pg_catalog.unnest(c.a, c.b) u, (select 1) s, pg_catalog.pg_proc p", []],
+    ["select pg_catalog.substring(x from 1 for 2), y from pg_catalog.pg_class c where c.a operator(pg_catalog.=) any (array[1, 2])", []],
+    ["select x collate \"C\", y collate pg_catalog.\"C\" from pg_catalog.pg_class", ["collate \"C\""]],
+    ["EXPLAIN (FORMAT JSON)", []],
+    ["select 1 where n.nspname operator(pg_catalog.<>) all (array['pg_catalog']) and m.nspname <> all (array['x'])", ["<>"]],
+    ["select set_config('a', 'b', true)", ["set_config("]],
   ] as const)("reads %s", (sql, names) => {
     expect(searchPathNames(sql)).toEqual(names);
   });
@@ -1355,6 +1419,113 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
       expect(local.some((q) => q.includes("transaction_read_only"))).toBe(true);
       expect([...local, ...hosted].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // GitLab #2263 — every other postgres.js client in src/. The files that import the driver are discovered, not listed,
+  // so a new client fails here until its statements are collected below. The client's own query in a capacity
+  // EXPLAIN is the client's SQL, resolved as its application resolves it, so only the EXPLAIN's own words are read.
+  it("holds for every statement every other postgres.js client in src/ sends", async () => {
+    const root = join(import.meta.dirname, "..");
+    const importers = readRecursiveSafe(root)
+      .filter((file) => /\.m?ts$/.test(file) && !file.endsWith(".test.ts") && !file.endsWith(".d.ts"))
+      .filter((file) => /from "postgres"|import\("postgres"\)/.test(readFileSync(join(root, file), "utf8")))
+      .map((file) => file.split("\\").join("/"))
+      .sort();
+    expect(importers, "a new postgres.js client: collect its statements in this test").toEqual(["capacity-postgres.ts", "cli/detect-deeper.ts", "scan/pg-connection-display.ts", "scan/supabase.ts"]);
+
+    const sent = (run: () => Promise<unknown>) => async (): Promise<string[]> => {
+      mockSession.queries = [];
+      await run();
+      return mockSession.queries.filter((q) => !/^(begin |commit$)/.test(q));
+    };
+    // scan/supabase.ts: the scan's statements are collected by the test above; this is validate-connected's own read.
+    const extensions = await sent(() => readLocalExtensions("postgresql://postgres:postgres@127.0.0.1:54322/postgres"))();
+    expect(extensions.some((q) => q.includes("pg_extension"))).toBe(true);
+    // cli/detect-deeper.ts: its whole session, with the tenant review on so the policy read is sent too.
+    const detectDeeper = await sent(() => withReadOnlySession("postgresql://postgres:postgres@127.0.0.1:54322/postgres", (sql) => runDetectDeeper(sql, new Set(), { tenantKey: "tenant_id" })))();
+    for (const marker of ["transaction_read_only", "prosecdef", "pg_tables", "has_table_privilege", "pg_policies"]) expect(detectDeeper.some((q) => q.includes(marker)), marker).toBe(true);
+    // scan/pg-connection-display.ts parses a connection string and sends nothing.
+    const display = await sent(async () => {
+      connectionTarget("postgresql://postgres:secret@127.0.0.1:54322/postgres");
+      redactConnectionText("x", "postgresql://postgres:secret@127.0.0.1:54322/postgres");
+    })();
+    expect(display).toEqual([]);
+    // capacity-postgres.ts: the session's opening statements, then one plan with EXPLAIN ANALYZE authorized.
+    const database = { host: "127.0.0.1", port: 54322, name: "postgres" };
+    const opening = await sent(async () => { await (await openCapacitySqlSession("postgresql://postgres:postgres@127.0.0.1:54322/postgres", database)).close(); })();
+    expect(opening.some((q) => q.includes("current_database"))).toBe(true);
+    const planned: string[] = [];
+    await collectCapacityPlans({
+      query: async (text) => {
+        planned.push(text);
+        if (text === "SHOW transaction_read_only") return [{ transaction_read_only: "on" }];
+        return text.startsWith("EXPLAIN") ? [{ "QUERY PLAN": [{ Plan: { "Node Type": "Seq Scan", "Total Cost": 1, "Plan Rows": 1 }, "Execution Time": 1 }] }] : [];
+      },
+      close: async () => {},
+    }, { database, statementTimeoutMs: 1_500, analyzeAuthorization: "made-up-approval", hotQueries: [{ id: "q", sql: "select id from made_up_orders", maxTotalCost: null, analyze: { maxExecutionMs: null } }] });
+    expect(planned.filter((q) => q.startsWith("EXPLAIN"))).toHaveLength(2);
+    const capacity = [...opening, ...planned.map((q) => (q.startsWith("EXPLAIN") ? q.slice(0, q.indexOf(")") + 1) : q))];
+
+    expect([...extensions, ...detectDeeper, ...capacity].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);
+  });
+});
+
+// GitLab #2264 item 6 — postgres.js 3.4.9 reads an IPv6 literal host as the host `[`; the scan refuses it before connecting.
+describe("local mode refuses an IPv6 literal host before connecting (GitLab #2264)", () => {
+  it.each([
+    "postgresql://postgres:pw@[::1]:54322/postgres",
+    "postgresql://[::1]/postgres",
+    "postgresql://postgres:pw@127.0.0.1:54322,[::1]:54322/postgres",
+  ])("%s", async (connectionString) => {
+    const postgres = (await import("postgres")).default as unknown as ReturnType<typeof vi.fn>;
+    postgres.mockClear();
+    await expect(runSupabaseScan({ local: true, connectionString, splinterImpl: () => ({ lints: [] }) })).rejects.toThrow("Local mode does not connect to an IPv6 address written in brackets in the connection URI: the database driver reads it as the host `[`");
+    expect(postgres).not.toHaveBeenCalled();
+  });
+
+  it("still connects to a host name, a bracket-free address and a query parameter holding a bracket", async () => {
+    for (const connectionString of ["postgresql://postgres:pw@localhost:54322/postgres", "postgresql://postgres:pw@127.0.0.1:54322/postgres?application_name=%5Bx%5D", "postgresql://postgres:p%5Bw@127.0.0.1/postgres"]) {
+      await expect(runSupabaseScan({ local: true, connectionString, splinterImpl: () => ({ lints: [] }) })).resolves.toBeInstanceOf(Array);
+    }
+  });
+});
+
+// GitLab #2260 — a scanning role without BYPASSRLS reads storage.buckets and cron.job through the target's row-level
+// security policies, and PostgreSQL filters the rows with no error. The scan says so in the deliverable.
+describe("local mode discloses its reads filtered by row-level security (GitLab #2260)", () => {
+  it("names each filtered table, the role and the checks it feeds, and the row reaches the rendered report", async () => {
+    mockSession.rlsFiltered = [{ schema: "cron", name: "job" }, { schema: "storage", name: "buckets" }];
+    const findings = await runSupabaseScan({ local: true, connectionString: "postgresql://auditor:pw@127.0.0.1:54322/postgres", splinterImpl: () => ({ lints: [] }) });
+    const row = findings.find((f) => f.id === "SB-RLS-READ-00")!;
+    expect(row).toMatchObject({ severity: "Info", confidence: "N/A", location: "cron.job, storage.buckets" });
+    const doc = { meta: RENDER_META, findings } as FindingsDocument;
+    const html = buildHtml(doc);
+    expect(renderFidelityBreaches(doc, html)).toEqual([]);
+    expect(html).toContain(esc("2 table(s) the local Supabase scan read through row-level security"));
+    expect(html).toContain(esc("The scan signed in as the role auditor, which is not a superuser, does not have the BYPASSRLS attribute and does not own cron.job and storage.buckets"));
+    expect(html).toContain(esc("so the scheduled-job (pg_cron) checks and the public-storage-bucket checks covered those rows only."));
+    expect(html).toContain(esc("Falsifier: a re-run signed in as a role with BYPASSRLS (the scan's default role, supabase_read_only_user, has it) reports no such row."));
+    // Read inside the scan's one read-only transaction, before the reads it qualifies.
+    const reads = mockSession.queries;
+    expect(reads.findIndex((q) => q.includes("c.relrowsecurity and"))).toBeGreaterThan(reads.findIndex((q) => q.startsWith("begin read only")));
+    expect(reads.findIndex((q) => q.includes("c.relrowsecurity and"))).toBeLessThan(reads.findIndex((q) => q === "select id, name, public from storage.buckets;"));
+  });
+
+  it("stays silent when no read is filtered", async () => {
+    const findings = await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }) });
+    expect(findings.some((f) => f.id === "SB-RLS-READ-00")).toBe(false);
+  });
+
+  // The check covers the tables it names; this keeps that list the whole set. Every relation a local-scan statement
+  // reads outside pg_catalog is one the check asks about, so a new read of a target table fails here until it is added.
+  it("asks about every non-catalog relation the local scan reads", async () => {
+    mockSession.cronExists = true;
+    await runSupabaseScan({ local: true, splinterImpl: () => ({ lints: [] }) });
+    const rlsQuery = mockSession.queries.find((q) => q.includes("c.relrowsecurity and"))!;
+    const checked = [...rlsQuery.matchAll(/to_regclass\('([a-z_]+\.[a-z_]+)'\)/g)].map((m) => m[1]);
+    const read = [...new Set(mockSession.queries.filter((q) => q !== rlsQuery).flatMap((q) => [...q.matchAll(/\b(?:from|join) ([a-z_]+)\.([a-z_]+)/g)].filter((m) => m[1] !== "pg_catalog").map((m) => `${m[1]}.${m[2]}`)))].sort();
+    expect(read).toEqual(["cron.job", "storage.buckets"]);
+    expect(read.every((r) => checked.includes(r))).toBe(true);
   });
 });
 

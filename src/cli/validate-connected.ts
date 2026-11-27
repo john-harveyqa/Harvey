@@ -46,8 +46,9 @@
 import "./sync-stdio.js";
 import { arg, assertKnownFlags } from "./args.js";
 import { buildCoverageMatrix, CORPUS, isLiveTier, LIVE_TIERS, type LiveTier, type MatrixRow } from "../scan/calibration.js";
-import { hasPgGraphql, LOCAL_REST_URL, probeExposedSchemas, readOnlyLocalConnection, runSupabaseScan } from "../scan/supabase.js";
+import { hasPgGraphql, LOCAL_REST_URL, probeExposedSchemas, readLocalExtensions, runSupabaseScan } from "../scan/supabase.js";
 import { checkExposedSchemas, checkGraphqlIntrospection, type ExtensionInfo } from "../scan/supabase-config.js";
+import { connectionTarget, redactConnectionText } from "../scan/pg-connection-display.js";
 import type { Finding } from "../findings.js";
 
 const FLAGS = ["--db", "--rest-url"] as const;
@@ -56,25 +57,16 @@ assertKnownFlags(FLAGS);
 const DEFAULT_DB = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
 const dbUrl = arg("--db") ?? DEFAULT_DB;
 const restUrl = (arg("--rest-url") ?? LOCAL_REST_URL).replace(/\/$/, "");
-
-const EXTENSIONS_SQL = `select extname as name, extnamespace::regnamespace::text as schema, extversion as installed_version from pg_extension;`;
-
-async function readExtensions(): Promise<ExtensionInfo[]> {
-  const { default: postgres } = await import("postgres");
-  // GitLab #1798: this gate's own catalog read opens its session read-only too, as the scan does.
-  const sql = postgres(readOnlyLocalConnection(dbUrl), { max: 1, idle_timeout: 5 });
-  try {
-    return (await sql.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
-  } finally {
-    await sql.end();
-  }
-}
+// GitLab #2262: --db can carry a password, so the gate names its target as role, host, port and database, and an
+// error about it is printed through redactConnectionText.
+const dbTarget = connectionTarget(dbUrl);
+const errorText = (e: unknown): string => redactConnectionText(e instanceof Error ? e.message : String(e), dbUrl);
 
 const findings: Finding[] = [];
 const venues = new Set<LiveTier>();
 const unavailable: { venue: LiveTier; why: string }[] = [];
 
-console.log(`Live corpus gate (#1428) — db ${dbUrl}, rest ${restUrl}\n`);
+console.log(`Live corpus gate (#1428) — db ${dbTarget}, rest ${restUrl}\n`);
 
 // 262-R1-1 — the findings that differ between the two local runs, by id: present in one only, or
 // present in both with different content.
@@ -90,13 +82,13 @@ let extensions: ExtensionInfo[] = [];
 let dbFindings: Finding[] | undefined;
 let dbRole = "";
 try {
-  extensions = await readExtensions();
+  extensions = await readLocalExtensions(dbUrl);
   // GitLab #887: the product scan dials --db too. It used to dial the default local socket whatever
   // --db said, so against a stack published anywhere else (CI's dind service, a second local stack
   // on other ports) the extensions probe connected and the local venue then scored nothing.
   dbFindings = await runSupabaseScan({ local: true, connectionString: dbUrl, restUrl, onSignedIn: (role) => { dbRole = role; } });
 } catch (e) {
-  unavailable.push({ venue: "local", why: `${dbUrl} unreachable — ${e instanceof Error ? e.message : String(e)}. Bring the stack up: \`cd targets/calibration && supabase start\`` });
+  unavailable.push({ venue: "local", why: `${dbTarget} unreachable — ${errorText(e)}. Bring the stack up: \`cd targets/calibration && supabase start\`` });
 }
 
 if (dbFindings) {
@@ -105,14 +97,22 @@ if (dbFindings) {
   // with no fallback to `postgres`, and the gate scores THAT run and fails when it differs from `--db`'s.
   // The stack is reachable by now (the `--db` run completed), so a refused sign-in or any other failure
   // here is a gate failure, never an unavailable venue.
-  const target = new URL(dbUrl);
+  // A string the driver reads but WHATWG does not (several hosts) would otherwise end the gate with an error whose
+  // rendering carries the whole string (`input`).
+  let target: URL;
+  try {
+    target = new URL(dbUrl);
+  } catch {
+    console.log(`\nGATE FAIL — --db (${dbTarget}) is not a single-host URL, so the product's default path cannot be run against its host and port`);
+    process.exit(1);
+  }
   const stack = { host: target.hostname, port: target.port || "5432" };
   let defaultRole = "";
   let defaultFindings: Finding[];
   try {
     defaultFindings = await runSupabaseScan({ local: true, localStack: stack, requireReadOnlyRole: true, restUrl, onSignedIn: (role) => { defaultRole = role; } });
   } catch (e) {
-    console.log(`\nGATE FAIL — the local scan's default path did not run against ${stack.host}:${stack.port}: ${e instanceof Error ? e.message : String(e)}`);
+    console.log(`\nGATE FAIL — the local scan's default path did not run against ${stack.host}:${stack.port}: ${errorText(e)}`);
     process.exit(1);
   }
   const differing = findingsDifference(defaultFindings, dbFindings);

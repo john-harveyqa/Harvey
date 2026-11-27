@@ -154,6 +154,13 @@ export function readOnlyLocalConnection(connectionString: string): string {
   let authority = prefix.length;
   while (authority < connectionString.length && connectionString[authority] !== "@" && connectionString[authority] !== "/") authority++;
   const queryStart = connectionString.indexOf("?", connectionString[authority] === "@" ? authority + 1 : prefix.length);
+  // GitLab #2264 item 6: postgres.js 3.4.9 reads an IPv6 literal host (`[::1]`) as the host `[`, so the sign-in failed
+  // with "getaddrinfo ENOTFOUND [" (MEASURED 2026-11-27). Refused before any connection, with the way round it.
+  const hostsStart = connectionString[authority] === "@" ? authority + 1 : prefix.length;
+  const hostsEnd = connectionString.slice(hostsStart).search(/[/?]/);
+  if (connectionString.slice(hostsStart, hostsEnd === -1 ? undefined : hostsStart + hostsEnd).split(",").some((host) => host.startsWith("["))) {
+    throw new Error("Local mode does not connect to an IPv6 address written in brackets in the connection URI: the database driver reads it as the host `[`, so the scan's sign-in would fail. Name the server by a host name that resolves to that address (`localhost` for ::1) and re-run (GitLab #2264).");
+  }
   const base = queryStart === -1 ? connectionString : connectionString.slice(0, queryStart);
   let callerOptions = "";
   const kept: string[] = [];
@@ -185,7 +192,7 @@ export function readOnlyLocalConnection(connectionString: string): string {
 // its own session is the one verified here. Every function is named in pg_catalog: a role whose
 // search_path puts public first, beside a public.current_setting that answers 'on', otherwise passed a
 // writable session (MEASURED 2026-11-23 on the calibration stack).
-const READ_ONLY_SESSION_SQL = `select pg_catalog.current_setting('default_transaction_read_only') as "defaultReadOnly", pg_catalog.current_setting('transaction_read_only') as "readOnly", current_user as "role", ${SERVER_STARTED_SQL} as "serverStarted", pg_catalog.current_database() as "database";`;
+const READ_ONLY_SESSION_SQL = `select pg_catalog.current_setting('default_transaction_read_only') as "defaultReadOnly", pg_catalog.current_setting('transaction_read_only') as "readOnly", current_user as "role", ${SERVER_STARTED_SQL} as "serverStarted", pg_catalog.current_database() as "database", pg_catalog.current_setting('ssl') as "serverSsl";`;
 
 type PgClient = ReturnType<typeof import("postgres")>;
 
@@ -212,7 +219,7 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
       await sql.end();
       throw e;
     }
-    let session: { defaultReadOnly?: unknown; readOnly?: unknown; role?: unknown; serverStarted?: unknown; database?: unknown } | undefined;
+    let session: { defaultReadOnly?: unknown; readOnly?: unknown; role?: unknown; serverStarted?: unknown; database?: unknown; serverSsl?: unknown } | undefined;
     try {
       session = ((await sql.unsafe(READ_ONLY_SESSION_SQL)) as unknown as (typeof session)[])[0];
     } catch (e) {
@@ -235,10 +242,23 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
       );
     }
     const role = String(session.role);
-    return { sql, splinterTarget, role, session: { serverStarted: String(session.serverStarted), database: String(session.database), role } };
+    return { sql, splinterTarget, role, session: { serverStarted: String(session.serverStarted), database: String(session.database), role, ...(typeof session.serverSsl === "string" ? { serverSsl: session.serverSsl } : {}) } };
   }
   throw new Error("openReadOnlySession needs at least one candidate connection");
 }
+// validate-connected's own catalog read (the pg_graphql check of its connected venue), on a session opened as the scan
+// opens its own: read-only (GitLab #1798), fetch_types off and the scan's schema-qualified statement (GitLab #2263). It
+// lives here so the search_path guard collects it with the scan's statements (supabase.test.ts).
+export async function readLocalExtensions(connectionString: string): Promise<ExtensionInfo[]> {
+  const { default: postgres } = await import("postgres");
+  const sql = postgres(readOnlyLocalConnection(connectionString), { max: 1, idle_timeout: 5, fetch_types: false });
+  try {
+    return (await sql.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
+  } finally {
+    await sql.end();
+  }
+}
+
 // #1494 — `supabase start`'s default REST URL. Exported so a CLI caller can default `--rest-url`
 // to it without hardcoding the port twice.
 export const LOCAL_REST_URL = "http://127.0.0.1:54321/rest/v1";
@@ -257,6 +277,19 @@ export const LOCAL_REST_URL = "http://127.0.0.1:54321/rest/v1";
 const TABLES_SQL = `select schemaname as schema, tablename as name, rowsecurity as "rlsEnabled" from pg_catalog.pg_tables where schemaname operator(pg_catalog.=) 'public';`;
 const EXTENSIONS_SQL = `select extname as name, extnamespace::pg_catalog.regnamespace::pg_catalog.text as schema, extversion as installed_version from pg_catalog.pg_extension;`;
 const BUCKETS_SQL = `select id, name, public from storage.buckets;`;
+// GitLab #2260 — the two tables the scan reads that the target can put row-level security on (every other statement
+// reads pg_catalog, which carries none), and which of them filter the scanning role's read: RLS is enabled there,
+// row_security is on, and the role is not a superuser, has no BYPASSRLS and does not own the table (or the table forces
+// RLS on its owner). PostgreSQL then returns only the rows that role's policies allow, with no error. MEASURED
+// 2026-11-26 on the calibration stack: a role with pg_read_all_data and no BYPASSRLS got 0 public-bucket findings where
+// `postgres` got 3. The scan still reads through RLS, as before, and discloses each filtered read (SB-RLS-READ-00):
+// row_security off would turn the under-read into a refusal that ends the whole scan for such a role.
+const RLS_FILTERED_READS_SQL = `select n.nspname as schema, c.relname as name from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace join pg_catalog.pg_roles r on r.rolname operator(pg_catalog.=) current_user where c.oid operator(pg_catalog.=) any (array[pg_catalog.to_regclass('storage.buckets'), pg_catalog.to_regclass('cron.job')]::pg_catalog.oid[]) and c.relrowsecurity and pg_catalog.current_setting('row_security') operator(pg_catalog.=) 'on' and not r.rolsuper and not r.rolbypassrls and (c.relforcerowsecurity or not pg_catalog.pg_has_role(current_user, c.relowner, 'USAGE')) order by 1, 2;`;
+// What each of those reads feeds, for the disclosure row.
+const RLS_READ_CHECKS: Record<string, string> = {
+  "storage.buckets": "the public-storage-bucket checks",
+  "cron.job": "the scheduled-job (pg_cron) checks",
+};
 const BUCKET_POLICY_COUNTS_SQL = `select (pg_catalog.regexp_match(qual, 'bucket_id = ''([^'']+)'''))[1] as bucket_id, pg_catalog.count(*) from pg_catalog.pg_policies where schemaname operator(pg_catalog.=) 'storage' and tablename operator(pg_catalog.=) 'objects' group by 1;`;
 const REALTIME_MESSAGES_SQL = `select rowsecurity as "rlsEnabled" from pg_catalog.pg_tables where schemaname operator(pg_catalog.=) 'realtime' and tablename operator(pg_catalog.=) 'messages';`;
 const REALTIME_GRANTS_SQL = `select r.rolname as role, pg_catalog.has_table_privilege(r.oid, 'realtime.messages', 'SELECT') as "select", pg_catalog.has_table_privilege(r.oid, 'realtime.messages', 'INSERT') as "insert" from pg_catalog.pg_roles r where r.rolname operator(pg_catalog.=) any (array['anon', 'authenticated']) and pg_catalog.to_regclass('realtime.messages') is not null;`;
@@ -721,6 +754,37 @@ function localScopeFinding(restProbe?: { schemas: string[] } | { unavailable: st
   ];
 }
 
+// GitLab #2260 — the scan's own reads that row-level security filtered for the role it signed in as. An N/A row renders
+// its title and evidence only, so the cause and the falsifier are in the evidence.
+function rlsFilteredReadFinding(role: string, tables: string[]): Finding[] {
+  if (tables.length === 0) return [];
+  const list = tables.join(" and ");
+  const checks = tables.map((t) => RLS_READ_CHECKS[t] ?? `the checks that read ${t}`).join(" and ");
+  return [
+    {
+      id: "SB-RLS-READ-00",
+      title: `${tables.length} table(s) the local Supabase scan read through row-level security`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Coverage",
+      taxonomy: "Coverage — Supabase local-scan reads filtered by row-level security",
+      location: tables.join(", "),
+      status: "Open",
+      evidence:
+        `The scan signed in as the role ${role}, which is not a superuser, does not have the BYPASSRLS attribute and does not own ${list}, and row-level security is enabled on ${list} (MEASURED on this pass, from the database's own catalog). ` +
+        `PostgreSQL returned only the rows that role's policies allow, so ${checks} covered those rows only. ` +
+        "Cause class: the role the scan signed in as, not a defect in your database. " +
+        "Falsifier: a re-run signed in as a role with BYPASSRLS (the scan's default role, supabase_read_only_user, has it) reports no such row.",
+      impact: "A storage bucket or scheduled job that the role's policies hide was not checked, and its absence from this report is not evidence that it is safe.",
+      fix: "Re-run the connected scan signed in as a role with the BYPASSRLS attribute, such as the default `supabase_read_only_user`, and confirm the SB-RLS-READ-00 row is gone.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    },
+  ];
+}
+
 // #1264. The Splinter lint set arrives as delimited text, so a lint whose detail/metadata/cache_key
 // contains the field separator does not split back into its 10 columns. Those rows used to be
 // dropped by a bare `continue` — no finding, no count, no row — which is the exact silent-omission
@@ -790,10 +854,14 @@ const SESSION_UNPROVEN_EVIDENCE =
 const ROW_SECURITY_EVIDENCE =
   " Cause class: the role the scan signed in as, not a defect in your database (MEASURED on this pass: PostgreSQL refused the Advisor's read of the table named above because row-level security applies to that role there). The Advisor pass turns row-level security off, so that no policy function from your database runs inside it and changes which functions the lint query uses; PostgreSQL refuses such a read for a role without the BYPASSRLS attribute rather than filter it. The Advisor lint query never ran. " +
   "Falsifier: a re-run signed in as a role with BYPASSRLS (the scan's default role, supabase_read_only_user, has it) completes the Advisor pass, and this row is absent.";
+// GitLab #2264 item 1: the operator's PGSSLMODE asks for TLS and the server has none.
+const TLS_UNAVAILABLE_EVIDENCE =
+  " Cause class: the audit operator's environment, not your database (MEASURED on this pass: the scan's own session read the server's ssl setting as off, and the Advisor session's TLS mode, taken from the PGSSLMODE environment variable on the operator machine, requires TLS). The PostgreSQL command-line client was not started, and the Advisor lint query never ran. " +
+  "Falsifier: a re-run with PGSSLMODE unset, or set to prefer, against this server completes the Advisor pass, and this row is absent.";
 // GitLab #2229 (349-S1-1): the pass refuses a storage.buckets whose read could run your database's code inside it.
 const BUCKETS_UNPROVEN_EVIDENCE =
   " Cause class: the shape of storage.buckets in your database (MEASURED on this pass, before any lint query was sent). The Advisor lint query reads storage.buckets, and a view, a child table, a column of a custom or domain type, a computed column, an index on an expression or with a WHERE clause, a statistics object on an expression, an expression partition key or a CHECK constraint there can run a function from your database inside the Advisor pass and change which functions answer the lint query, which can hide lints. The pass runs only when storage.buckets is absent, or is a plain table with none of these whose id, name and public columns have PostgreSQL's own text, text and boolean types, on PostgreSQL 14 or later. The Advisor lint query never ran." +
-  "Falsifier: a re-run against a database whose storage.buckets has that shape completes the Advisor pass, and this row is absent.";
+  " Falsifier: a re-run against a database whose storage.buckets has that shape completes the Advisor pass, and this row is absent.";
 
 function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failureCause"]): Finding[] {
   const operatorSide = cause === "operator-environment";
@@ -801,6 +869,7 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
   const unproven = cause === "session-unproven";
   const rowSecurity = cause === "row-security";
   const bucketsUnproven = cause === "storage-buckets-unproven";
+  const tlsUnavailable = cause === "tls-unavailable";
   return [
     {
       id: "SB-SPLINTER-FAIL-00",
@@ -823,7 +892,9 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
                 ? ROW_SECURITY_EVIDENCE
                 : bucketsUnproven
                   ? BUCKETS_UNPROVEN_EVIDENCE
-                  : ""),
+                  : tlsUnavailable
+                    ? TLS_UNAVAILABLE_EVIDENCE
+                    : ""),
       impact: "Every rls_disabled_in_public, security_definer_view and other Advisor-sourced finding this pass would normally report is absent from this deliverable, and that absence is not evidence the underlying objects are clean.",
       fix: operatorSide
         ? "No action is needed from you. This is a gap in the audit operator's environment: the operator installs a PostgreSQL client (`psql`) and re-runs the connected scan, then confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
@@ -833,6 +904,8 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
             ? "No action is needed from you. This is a gap in the audit operator's environment: the operator runs the connected scan with a PostgreSQL command-line client of version 9.6 or later, unwrapped, and confirms the SB-SPLINTER-FAIL-00 row is gone. Until then the Advisor lints are not assessed."
             : rowSecurity
               ? "Re-run the connected scan signed in as a role with the BYPASSRLS attribute, such as the default `supabase_read_only_user`, and confirm the SB-SPLINTER-FAIL-00 row is gone."
+              : tlsUnavailable
+                ? "No action is needed from you. This is a gap in the audit operator's environment: the operator unsets PGSSLMODE, or sets it to prefer, for a database server without TLS, re-runs the connected scan and confirms the SB-SPLINTER-FAIL-00 row is gone."
               : bucketsUnproven
                 ? "Restore storage.buckets to the plain table Supabase Storage creates (id text, name text, public boolean; no view, child table, custom column type, computed column, expression or partial index, expression statistics, expression partition key or CHECK constraint), then re-run the connected scan and confirm the SB-SPLINTER-FAIL-00 row is gone."
                 : "Re-run the connected scan against the same database — a transient connection issue or a locked catalog table usually clears on retry — and confirm the SB-SPLINTER-FAIL-00 row is gone.",
@@ -889,6 +962,7 @@ async function scanLocal(
       const recoverable = (query: string): Promise<unknown> => tx.savepoint((savepoint) => savepoint.unsafe(query));
       const tables = (await tx.unsafe(TABLES_SQL)) as unknown as TableInfo[];
       const extensions = (await tx.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
+      const rlsFiltered = ((await tx.unsafe(RLS_FILTERED_READS_SQL)) as unknown as { schema: string; name: string }[]).map((t) => `${t.schema}.${t.name}`);
       const buckets = (await tx.unsafe(BUCKETS_SQL)) as unknown as StorageBucket[];
       const policyRows = (await tx.unsafe(BUCKET_POLICY_COUNTS_SQL)) as unknown as { bucket_id: string; count: number }[];
       const realtime = (await tx.unsafe(REALTIME_MESSAGES_SQL)) as unknown as { rlsEnabled: boolean }[];
@@ -907,9 +981,9 @@ async function scanLocal(
 
       const drift = migrations.length > 0 ? await queryDriftCatalog(recoverable, driftSchemas) : undefined;
       const authorization = await loadEffectiveAuthorization(recoverable, exposedSchemas);
-      return { tables, extensions, buckets, policyRows, realtime, realtimeGrants, published, defaultAclGrants, columnGrants, cronFindings, drift, authorization };
+      return { tables, extensions, rlsFiltered, buckets, policyRows, realtime, realtimeGrants, published, defaultAclGrants, columnGrants, cronFindings, drift, authorization };
     });
-    const { tables, extensions, buckets, policyRows, realtime, realtimeGrants, published, defaultAclGrants, columnGrants, cronFindings, drift, authorization } = read;
+    const { tables, extensions, rlsFiltered, buckets, policyRows, realtime, realtimeGrants, published, defaultAclGrants, columnGrants, cronFindings, drift, authorization } = read;
 
     // After the scan's transaction has committed: the psql child runs in a session and transaction of its
     // own (GitLab #2208), and the scan's transaction holds no lock while it does.
@@ -922,6 +996,7 @@ async function scanLocal(
       ...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope),
       ...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope),
       ...localScopeFinding(restProbe),
+      ...rlsFilteredReadFinding(role, rlsFiltered),
       ...restScopeFindings,
       ...(splinterResponse.failure ? splinterFailureFinding(splinterResponse.failure, splinterResponse.failureCause) : []),
       ...unparsedSplinterFinding(splinterResponse.unparsedRows ?? 0),

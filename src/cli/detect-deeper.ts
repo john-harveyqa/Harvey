@@ -43,31 +43,40 @@ import {
 } from "../grant-classifier.js";
 import { definerReviewFindings } from "../definer-review.js";
 import { policyReviewFindings, type LivePolicy, type TenancyModel } from "../rls-policy-review.js";
+import { redactConnectionText } from "../scan/pg-connection-display.js";
+import { readOnlyLocalConnection } from "../scan/supabase.js";
 
+// GitLab #2263 — every function, operator, type and relation below is named in pg_catalog, as the scan's own SQL is
+// since GitLab #2229 (src/scan/supabase.ts): the client's database sets the session's search_path (a role or database
+// default), and a public.pg_policies view, public.has_table_privilege or public.= ahead of pg_catalog's would answer in
+// its place, changing the findings and running the target's code as the scanning role. Arrays come back as jsonb,
+// because the session reads no type catalog (fetch_types off: the driver's own array-type query compares with an
+// unqualified `=`), and so has no parser for a PostgreSQL array.
+// The rule is checked over every statement this file sends (src/search-path-guard.test.ts).
 const DEFINER_FUNCTIONS_QUERY = `
   select
     n.nspname as schema,
     p.proname as name,
-    coalesce(p.proargnames, '{}') as arg_names,
-    pg_get_functiondef(p.oid) as full_definition,
-    coalesce(array_agg(distinct r.rolname) filter (where a.privilege_type = 'EXECUTE'), '{}') as exposed_to
-  from pg_proc p
-  join pg_namespace n on n.oid = p.pronamespace
-  left join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a on true
-  left join pg_roles r on r.oid = a.grantee
-  where p.prosecdef = true
-    and n.nspname not in ('pg_catalog', 'information_schema')
+    pg_catalog.to_jsonb(coalesce(p.proargnames, '{}')) as arg_names,
+    pg_catalog.pg_get_functiondef(p.oid) as full_definition,
+    pg_catalog.to_jsonb(coalesce(pg_catalog.array_agg(distinct r.rolname::pg_catalog.text) filter (where a.privilege_type operator(pg_catalog.=) 'EXECUTE'), '{}')) as exposed_to
+  from pg_catalog.pg_proc p
+  join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) p.pronamespace
+  left join lateral pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a on true
+  left join pg_catalog.pg_roles r on r.oid operator(pg_catalog.=) a.grantee
+  where p.prosecdef
+    and n.nspname operator(pg_catalog.<>) all (array['pg_catalog', 'information_schema'])
   group by n.nspname, p.proname, p.proargnames, p.oid
 `;
 
 const NO_POLICY_TABLES_QUERY = `
   select t.schemaname as schema, t.tablename as table
-  from pg_tables t
-  where t.rowsecurity = true
-    and t.schemaname not in ('pg_catalog', 'information_schema')
+  from pg_catalog.pg_tables t
+  where t.rowsecurity
+    and t.schemaname operator(pg_catalog.<>) all (array['pg_catalog', 'information_schema'])
     and not exists (
-      select 1 from pg_policies pol
-      where pol.schemaname = t.schemaname and pol.tablename = t.tablename
+      select 1 from pg_catalog.pg_policies pol
+      where pol.schemaname operator(pg_catalog.=) t.schemaname and pol.tablename operator(pg_catalog.=) t.tablename
     )
 `;
 
@@ -75,27 +84,27 @@ const NO_POLICY_TABLES_QUERY = `
 // gated on schema USAGE, plus the attributes that decide whether RLS binds the role at all (#1308).
 const AUTHORITY_QUERY = `
   select r.rolname as role, r.rolsuper as superuser, r.rolbypassrls as bypass_rls,
-    pg_has_role(r.oid, c.relowner, 'USAGE') as owner_access, c.relforcerowsecurity as forced,
-    has_schema_privilege(r.oid, c.relnamespace, 'USAGE') as schema_usage,
-    array_remove(array[
-      case when has_table_privilege(r.oid, c.oid, 'SELECT') then 'SELECT' end,
-      case when has_table_privilege(r.oid, c.oid, 'INSERT') then 'INSERT' end,
-      case when has_table_privilege(r.oid, c.oid, 'UPDATE') then 'UPDATE' end,
-      case when has_table_privilege(r.oid, c.oid, 'DELETE') then 'DELETE' end,
-      case when has_table_privilege(r.oid, c.oid, 'TRUNCATE') then 'TRUNCATE' end,
-      case when has_table_privilege(r.oid, c.oid, 'REFERENCES') then 'REFERENCES' end
-    ], null) as privileges
-  from pg_class c
-  join pg_namespace n on n.oid = c.relnamespace
-  cross join pg_roles r
-  where n.nspname = $1 and c.relname = $2
-    and r.rolname in ('anon', 'authenticated', 'service_role')
+    pg_catalog.pg_has_role(r.oid, c.relowner, 'USAGE') as owner_access, c.relforcerowsecurity as forced,
+    pg_catalog.has_schema_privilege(r.oid, c.relnamespace, 'USAGE') as schema_usage,
+    pg_catalog.to_jsonb(pg_catalog.array_remove(array[
+      case when pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT') then 'SELECT' end,
+      case when pg_catalog.has_table_privilege(r.oid, c.oid, 'INSERT') then 'INSERT' end,
+      case when pg_catalog.has_table_privilege(r.oid, c.oid, 'UPDATE') then 'UPDATE' end,
+      case when pg_catalog.has_table_privilege(r.oid, c.oid, 'DELETE') then 'DELETE' end,
+      case when pg_catalog.has_table_privilege(r.oid, c.oid, 'TRUNCATE') then 'TRUNCATE' end,
+      case when pg_catalog.has_table_privilege(r.oid, c.oid, 'REFERENCES') then 'REFERENCES' end
+    ]::pg_catalog.text[], null)) as privileges
+  from pg_catalog.pg_class c
+  join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
+  cross join pg_catalog.pg_roles r
+  where n.nspname operator(pg_catalog.=) $1 and c.relname operator(pg_catalog.=) $2
+    and r.rolname operator(pg_catalog.=) any (array['anon', 'authenticated', 'service_role'])
 `;
 
 const POLICIES_QUERY = `
   select schemaname as schema, tablename as table, policyname as name, cmd, qual, with_check
-  from pg_policies
-  where schemaname not in ('pg_catalog', 'information_schema')
+  from pg_catalog.pg_policies
+  where schemaname operator(pg_catalog.<>) all (array['pg_catalog', 'information_schema'])
 `;
 
 // pg_get_functiondef returns the full CREATE statement; the classifier only
@@ -180,6 +189,30 @@ export async function runDetectDeeper(
   return { definer, grants, findings };
 }
 
+// GitLab #2263 / #1985 — the client's database is read in one read-only transaction, on a session opened with
+// default_transaction_read_only=on (readOnlyLocalConnection) and fetch_types off. The transaction is the guarantee:
+// it is read back as read-only before any statement runs, and once it has run a query PostgreSQL refuses to make it
+// read-write (SQLSTATE 25001), so code the target runs inside a statement (an RLS policy, a SECURITY DEFINER
+// function) does not turn a later statement into a write. The session default is not required to read back `on`:
+// whether the Supavisor pooler forwards the `options` startup parameter is not measured (GitLab #1985), and BEGIN
+// READ ONLY holds on whichever server connection a pooler gives the transaction.
+const READ_ONLY_TRANSACTION_SQL = `select pg_catalog.current_setting('transaction_read_only') as "readOnly"`;
+
+export async function withReadOnlySession<T>(dbUrl: string, run: (sql: Sql) => Promise<T>): Promise<T> {
+  const sql = postgres(readOnlyLocalConnection(dbUrl), { max: 1, idle_timeout: 5, fetch_types: false });
+  try {
+    return await sql.begin("read only", async (tx) => {
+      const [state] = (await tx.unsafe(READ_ONLY_TRANSACTION_SQL)) as unknown as { readOnly?: unknown }[];
+      if (state?.readOnly !== "on") {
+        throw new Error("Refusing to run detect-deeper: the database did not confirm a read-only transaction (transaction_read_only is not on), so a write statement would not be refused. Connect to the database directly, not through a pooler, and re-run (GitLab #2263).");
+      }
+      return run(tx as unknown as Sql);
+    }) as T;
+  } finally {
+    await sql.end();
+  }
+}
+
 async function main() {
   const dbUrl = process.env.SUPABASE_DB_URL;
   if (!dbUrl) {
@@ -204,29 +237,28 @@ async function main() {
   const findingsOutIdx = args.indexOf("--findings-out");
   const findingsOutPath = findingsOutIdx >= 0 ? args[findingsOutIdx + 1] : undefined;
 
-  const sql = postgres(dbUrl, { max: 1, idle_timeout: 5 }) as unknown as Sql;
-  try {
-    const { definer, grants, findings } = await runDetectDeeper(sql, queriedTables, tenancyModel);
+  const { definer, grants, findings } = await withReadOnlySession(dbUrl, (sql) => runDetectDeeper(sql, queriedTables, tenancyModel));
 
-    const okCount = definer.filter((v) => v.verdict === "ok").length + grants.filter((v) => v.verdict === "ok").length;
-    const ambiguousCount =
-      definer.filter((v) => v.verdict === "ambiguous").length + grants.filter((v) => v.verdict === "ambiguous").length;
-    console.error(
-      `M1 detect-deeper: ${findings.length} flagged, ${okCount} checked & ruled out, ${ambiguousCount} ambiguous (needs manual review)`,
-    );
-    console.log(JSON.stringify({ definer, grants, findings }, null, 2));
-    if (findingsOutPath) {
-      writeFileSync(findingsOutPath, `${JSON.stringify(findings, null, 2)}\n`);
-      console.error(`${findings.length} finding(s) → ${findingsOutPath} (feed to \`pnpm record-pass --module M1 --pass live --findings ${findingsOutPath}\`)`);
-    }
-  } finally {
-    await (sql as unknown as { end: () => Promise<void> }).end();
+  const okCount = definer.filter((v) => v.verdict === "ok").length + grants.filter((v) => v.verdict === "ok").length;
+  const ambiguousCount =
+    definer.filter((v) => v.verdict === "ambiguous").length + grants.filter((v) => v.verdict === "ambiguous").length;
+  console.error(
+    `M1 detect-deeper: ${findings.length} flagged, ${okCount} checked & ruled out, ${ambiguousCount} ambiguous (needs manual review)`,
+  );
+  console.log(JSON.stringify({ definer, grants, findings }, null, 2));
+  if (findingsOutPath) {
+    writeFileSync(findingsOutPath, `${JSON.stringify(findings, null, 2)}\n`);
+    console.error(`${findings.length} finding(s) → ${findingsOutPath} (feed to \`pnpm record-pass --module M1 --pass live --findings ${findingsOutPath}\`)`);
   }
 }
 
 if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+  // GitLab #2262: never Node's rendering of the error object, which carries the whole SUPABASE_DB_URL for an
+  // "Invalid URL" (`input`); its class, SQLSTATE or system code and message, with the connection's password hidden.
   main().catch((err: unknown) => {
-    console.error(err);
+    const code = (err as { code?: unknown } | null)?.code;
+    const text = `${err instanceof Error ? err.name : "Error"}${typeof code === "string" ? ` [${code}]` : ""}: ${err instanceof Error ? err.message : String(err)}`;
+    console.error(`M1 detect-deeper failed — ${redactConnectionText(text, process.env.SUPABASE_DB_URL)}`);
     process.exit(1);
   });
 }

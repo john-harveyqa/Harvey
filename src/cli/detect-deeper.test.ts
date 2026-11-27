@@ -6,7 +6,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildPassArtifact, findFreshPass, ranFromPass, writePassArtifact } from "../audit-pass-artifact.js";
 import type { RunContext } from "../audit-runner.js";
 import { definerFindings } from "../definer-classifier.js";
@@ -65,5 +65,48 @@ describe("detect-deeper --findings-out → record-pass → M1 (live) round trip 
     } finally {
       wallClock.mockRestore();
     }
+  });
+});
+
+// GitLab #2263 / #1985 — detect-deeper reads the client's database in one read-only transaction, on a session opened
+// read-only with fetch_types off, and refuses when the server does not confirm the transaction is read-only.
+const { driver } = vi.hoisted(() => ({
+  driver: { opened: [] as { connection: string; options: Record<string, unknown> }[], modes: [] as string[], statements: [] as string[], readOnly: "on" },
+}));
+vi.mock("postgres", () => ({
+  default: (connection: string, options: Record<string, unknown>) => {
+    driver.opened.push({ connection, options });
+    const tx = {
+      unsafe: async (text: string) => {
+        driver.statements.push(text);
+        return text.includes("transaction_read_only") ? [{ readOnly: driver.readOnly }] : [];
+      },
+    };
+    return {
+      begin: async (mode: string, fn: (t: typeof tx) => unknown) => { driver.modes.push(mode); return fn(tx); },
+      end: async () => {},
+    };
+  },
+}));
+
+describe("detect-deeper's session is read-only (GitLab #2263, #1985)", () => {
+  beforeEach(() => { driver.opened = []; driver.modes = []; driver.statements = []; driver.readOnly = "on"; });
+
+  it("opens the connection read-only with fetch_types off, and sends every statement inside a read-only transaction it read back first", async () => {
+    const { runDetectDeeper, withReadOnlySession } = await import("./detect-deeper.js");
+    await withReadOnlySession("postgresql://scanner:pw@db.example:5432/app", (sql) => runDetectDeeper(sql, new Set(), { tenantKey: "tenant_id" }));
+    expect(driver.opened).toHaveLength(1);
+    expect(driver.opened[0]!.connection).toContain("options=-c%20default_transaction_read_only%3Don");
+    expect(driver.opened[0]!.options).toMatchObject({ fetch_types: false });
+    expect(driver.modes).toEqual(["read only"]);
+    expect(driver.statements[0]).toContain("current_setting('transaction_read_only')");
+    expect(driver.statements.some((s) => s.includes("prosecdef"))).toBe(true);
+  });
+
+  it("refuses, sending no catalog read, when the server does not confirm a read-only transaction", async () => {
+    driver.readOnly = "off";
+    const { runDetectDeeper, withReadOnlySession } = await import("./detect-deeper.js");
+    await expect(withReadOnlySession("postgresql://scanner:pw@db.example:5432/app", (sql) => runDetectDeeper(sql))).rejects.toThrow("Refusing to run detect-deeper: the database did not confirm a read-only transaction");
+    expect(driver.statements).toHaveLength(1);
   });
 });

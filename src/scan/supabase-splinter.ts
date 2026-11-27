@@ -232,6 +232,7 @@ export interface SplinterSession {
   serverStarted: string; // SERVER_STARTED_SQL as the scan's own session read it
   database: string;
   role: string;
+  serverSsl?: string; // the server's `ssl` setting as the scan's own session read it (GitLab #2264 item 1)
 }
 
 // When the server process started, as UTC text: it tells two servers apart and reads the same in both
@@ -504,6 +505,14 @@ export function runSplinter(connectionString: string, session: SplinterSession):
   // prompts, and with no terminal reads the prompt's answer from stdin, which holds the session check.
   const argv = [conninfo, "-X", "-w", "-1", "-v", "ON_ERROR_STOP=1", ...expected, "-t", "-A", "-F", FIELD_SEP, "-f", "-", "-f", SPLINTER_SQL_PATH];
   assertNoSecretInArgv("runSplinter", argv, extractedPasswords);
+  // GitLab #2264 item 1: a session that must use TLS, against a server with TLS turned off, is refused by libpq ("server
+  // does not support SSL, but SSL was required", MEASURED 2026-11-26 on the calibration stack), which read as a generic
+  // failure. The scan's own session connected, so it used no TLS, and a TLS mode of require or stricter here came from
+  // the operator's PGSSLMODE (splinterConnection). The pass is not started, and the cause is named.
+  const sslmode = /(?:^| )sslmode='([a-z-]+)'/.exec(conninfo)?.[1];
+  if (session.serverSsl === "off" && sslmode !== undefined && SSLMODES.indexOf(sslmode) >= SSLMODES.indexOf("require")) {
+    return { lints: [], failure: `the Advisor pass did not start because its PostgreSQL client session must use TLS (sslmode ${sslmode}, from the PGSSLMODE environment variable on the operator machine) and the database server has TLS turned off, so the client would refuse to connect`, failureCause: "tls-unavailable" };
+  }
   try {
     const out = execFileSync("psql", argv, {
       encoding: "utf8",

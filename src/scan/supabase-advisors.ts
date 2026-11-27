@@ -46,8 +46,9 @@ export interface AdvisorsResponse {
   // results were discarded, and the cause is on the operator's machine (a psql older than 9.6, a
   // wrapper, a changed argv). GitLab #2229: "row-security" is PostgreSQL refusing the pass's read of a table
   // the scanning role reads through RLS, because the pass runs with row_security off. "storage-buckets-unproven" is the pass refusing a storage.buckets
-  // that could run the audited database's code inside it.
-  failureCause?: "operator-environment" | "session-unconfirmed" | "session-unproven" | "row-security" | "storage-buckets-unproven";
+  // that could run the audited database's code inside it. GitLab #2264 item 1: "tls-unavailable" is the pass not
+  // starting because its session must use TLS (the operator's PGSSLMODE) and the server has TLS turned off.
+  failureCause?: "operator-environment" | "session-unconfirmed" | "session-unproven" | "row-security" | "storage-buckets-unproven" | "tls-unavailable";
 }
 
 // Severity for the lints the issue calls out by name, curated from the product's blast-radius
