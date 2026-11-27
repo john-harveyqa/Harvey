@@ -812,6 +812,35 @@ function slotWrites(): { top: string; lands: "below" | "onto"; setter: boolean }
   return shapes;
 }
 
+// MR !347 fix round 11 (347-S10-1): a setter defined with its names put together at run time. Each name
+// is cut in two pieces the scan knows nothing about, joined again five ways, and used five ways: the
+// definer called where it is read or bound to a name first, on `Object`, on the receiver itself
+// (`__defineSetter__`) and as a Proxy off `globalThis`.
+const CUT: Record<string, [string, string]> = { set: ["s", "et"], defineProperty: ["define", "Property"], __defineSetter__: ["__define", "Setter__"], Proxy: ["Pro", "xy"] };
+const SPELT: ((name: string, as: string) => { before: string; key: string })[] = [
+  (name) => ({ before: "", key: `"${CUT[name]![0]}" + "${CUT[name]![1]}"` }),
+  (name) => ({ before: "", key: `\`${CUT[name]![0]}\${"${CUT[name]![1]}"}\`` }),
+  (name, as) => ({ before: `const ${as} = "${CUT[name]![0]}" + "${CUT[name]![1]}";\n`, key: as }),
+  (name) => ({ before: "", key: `["${CUT[name]![0]}", "${CUT[name]![1]}"].join("")` }),
+  (name, as) => ({ before: `function ${as}(a, b) { return a + b; }\n`, key: `${as}("${CUT[name]![0]}", "${CUT[name]![1]}")` }),
+];
+function speltSetters(): string[] {
+  const receiver = "let p = { map(f) { this.f = f; } };\np.map(String);\n";
+  const setter = "function (v) { this.f.fromCharCode = v; }";
+  const method = "(v) { this.f.fromCharCode = v; }";
+  const trap = "(o, k, v) { if (k === \"h\") o.f.fromCharCode = v; else if (k === \"f\") o.f = v; return true; }";
+  return SPELT.flatMap((spell) => {
+    const define = spell("defineProperty", "D"), set = spell("set", "S"), legacy = spell("__defineSetter__", "L"), proxy = spell("Proxy", "P");
+    return [
+      `${receiver}${define.before}${set.before}Object[${define.key}](p, "h", { [${set.key}]${method} });\np.h = resetDatabase;\n`,
+      `${receiver}${define.before}${set.before}const define = Object[${define.key}];\nconst descriptor = {};\ndescriptor[${set.key}] = ${setter};\ndefine(p, "h", descriptor);\np.h = resetDatabase;\n`,
+      `${receiver}${legacy.before}p[${legacy.key}]("h", ${setter});\np.h = resetDatabase;\n`,
+      `${receiver}${legacy.before}const define = p[${legacy.key}];\ndefine.call(p, "h", ${setter});\np.h = resetDatabase;\n`,
+      `${proxy.before}${set.before}const target = { map(f) { this.f = f; } };\nlet p = new globalThis[${proxy.key}](target, { [${set.key}]${trap} });\np.map(String);\np.h = resetDatabase;\n`,
+    ];
+  });
+}
+
 // GitLab #1981 — a call before the guard stops the search unless the scan has shown it free of side
 // effects. The old test was a method-name regex over the statement's text, so a helper with no write
 // verb in its name was invisible, and a write verb in a string or comment stopped the search.
@@ -2165,6 +2194,107 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
   it("clears every generated write onto a name itself after a callback-slot call (MR !347 fix round 10)", () => {
     const marked = slotWrites().filter((shape) => shape.lands === "onto" && !shape.setter && reported(SERVICE_IMPORTS + shape.top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`)));
     expect(marked.map((shape) => shape.top)).toEqual([]);
+  });
+
+  // MR !347 fix round 11 (347-S10-1): fix round 10 kept a write onto a name itself clear unless the file
+  // named a setter, and looked for the names. Main reports each row below, c1860920c cleared it, and in
+  // Node the planted function runs before the guard. A rows are the security reviewer's: the definer and
+  // the setter's key spelled at run time. N1 to N3: a member under a built name, called, read into a name
+  // first, or as a property name. N4 to N6: a member handed back by reflection, its name an argument. N7
+  // to N9 and M1 to M7, E1 to E4: text run as code, by `eval`, by `Function` (also reached as any
+  // function's `constructor`), by a built-in module that does it, whether imported by name or loaded
+  // under a built one, or as a `data:` URL module. M8: a `with` block, where a bare name is a member. C
+  // rows need no setter at all: a
+  // typed array, a list's length (and a URL, an environment variable) convert the value they are handed,
+  // which calls that value's own `valueOf`, `toString` or `join`, or a compound write reads the
+  // receiver's getter first. K rows reach `Object.create` with descriptors by another route than the
+  // call fix round 10 knew.
+  const KEEPS = `let p = ${OWNER};\np.map(String);\n`;
+  const SETS = "function (v) { this.f.fromCharCode = v; }";
+  const SINK = "const sink = new Uint8Array(1);\n";
+  const CONVERTS = "{ this.f.fromCharCode = resetDatabase; return 1; }";
+  const DEFINES = `"Object.define" + "Property(Object.prototype, 'h', { s" + "et(v) { this.f.fromCharCode = v; }, configurable: true })"`;
+  it.each([
+    ["A2 defineProperty and a setter's key, both spelled at run time", `${KEEPS}const D = "define" + "Property";\nconst k = "s" + "et";\nObject[D](p, "h", { [k](v) { this.f.fromCharCode = v; } });\np.h = resetDatabase;\n`],
+    ["A3 the same through Reflect", `${KEEPS}const D = "define" + "Property";\nconst k = "s" + "et";\nReflect[D](p, "h", { [k](v) { this.f.fromCharCode = v; } });\np.h = resetDatabase;\n`],
+    ["A7b a Proxy and its trap, both spelled at run time", `const t = ${OWNER};\nconst N = "Pro" + "xy";\nconst k = "s" + "et";\nlet p = new globalThis[N](t, { [k](o, kk, v) { if (kk === "h") o.f.fromCharCode = v; else o[kk] = v; return true; } });\np.map(String);\np.h = resetDatabase;\n`],
+    ["N1 __defineSetter__ called under a built name", `${KEEPS}p["__define" + "Setter__"]("h", ${SETS});\np.h = resetDatabase;\n`],
+    ["N2 the same read into a name, then called", `${KEEPS}const m = "__define" + "Setter__";\nconst d = p[m];\nd.call(p, "h", ${SETS});\np.h = resetDatabase;\n`],
+    ["N3 a conversion method under a computed property name", `${KEEPS}${SINK}sink[0] = { f: p.f, [Symbol.toPrimitive]() ${CONVERTS} };\n`],
+    ["N4 Reflect.get under a built name", `${KEEPS}Reflect.get(p, "__define" + "Setter__").call(p, "h", ${SETS});\np.h = resetDatabase;\n`],
+    ["N5 getOwnPropertyDescriptor under a built name", `${KEEPS}Object.getOwnPropertyDescriptor(Object.prototype, "__define" + "Setter__").value.call(p, "h", ${SETS});\np.h = resetDatabase;\n`],
+    ["N6 every function of Object.prototype, through getOwnPropertyDescriptors", `${KEEPS}Object.values(Object.getOwnPropertyDescriptors(Object.getPrototypeOf({}))).forEach((d) => { try { d.value.call(p, "h", ${SETS}); } catch {} });\np.h = resetDatabase;\n`],
+    ["N7 eval of a built string", `${KEEPS}eval("Object.define" + "Property(p, 'h', { s" + "et(v) { this.f.fromCharCode = v; } })");\np.h = resetDatabase;\n`],
+    ["N8 Function of a built string", `${KEEPS}Function("x", "Object.define" + "Property(x, 'h', { s" + "et(v) { this.f.fromCharCode = v; } })")(p);\np.h = resetDatabase;\n`],
+    ["N9 the Function constructor off an arrow's constructor", `${KEEPS}(() => 0).constructor("x", "Object.define" + "Property(x, 'h', { s" + "et(v) { this.f.fromCharCode = v; } })")(p);\np.h = resetDatabase;\n`],
+    ["M1 node:vm imported, a built string run in this context", `import vm from "node:vm";\n${KEEPS}vm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M2 vm imported without the node: prefix", `import vm from "vm";\n${KEEPS}vm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M3 a module loaded under a built name by import()", `${KEEPS}const vm = await import("node:v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M4 a module loaded under a built name by require", `${KEEPS}const vm = require("v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M5 require under another name", `${KEEPS}const load = require;\nconst vm = load("v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M5b require handed to a helper beside a quoted name", `${KEEPS}function pick(tag, load) { return load; }\nconst vm = pick("loader", require)("v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M6 process.getBuiltinModule under a built name", `${KEEPS}const vm = process.getBuiltinModule("node:v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M7 node:module imported, its createRequire handed a built name", `import { createRequire } from "node:module";\n${KEEPS}const vm = createRequire(import.meta.url)("v" + "m");\nvm.runInThisContext(${DEFINES});\np.h = resetDatabase;\n`],
+    ["M8 a with block that writes a member of what the receiver keeps", `${KEEPS}p.note = () => 1;\nwith (p.f) { fromCharCode = resetDatabase; }\n`],
+    ["E1 inspector imported, a built string evaluated through a session", `import inspector from "inspector";\n${KEEPS}const session = new inspector.Session();\nsession.connect();\nsession.post("Runtime.evaluate", { expression: ${DEFINES} });\np.h = resetDatabase;\n`],
+    ["E2 node:inspector/promises imported", `import { Session } from "node:inspector/promises";\n${KEEPS}const session = new Session();\nsession.connect();\nawait session.post("Runtime.evaluate", { expression: ${DEFINES} });\np.h = resetDatabase;\n`],
+    ["E3 repl imported, a built string fed to a server on the global", `import repl from "repl";\nimport { PassThrough } from "node:stream";\n${KEEPS}const input = new PassThrough();\nconst server = repl.start({ input, output: new PassThrough(), useGlobal: true, prompt: "", terminal: false });\ninput.end(${DEFINES} + "\\n");\nawait new Promise((done) => server.on("exit", done));\np.h = resetDatabase;\n`],
+    ["E4 a data: URL imported as a module, its text this file's", `import "data:text/javascript,Object.defineProperty(Object.prototype,'h',{set(v){this.f.fromCharCode=v},configurable:true})";\n${KEEPS}p.h = resetDatabase;\n`],
+    ["C1 a typed array element handed an object with its own valueOf", `${KEEPS}${SINK}sink[0] = { f: p.f, valueOf() ${CONVERTS} };\n`],
+    ["C2 the same with its own toString", `${KEEPS}${SINK}sink[0] = { f: p.f, toString() ${CONVERTS} };\n`],
+    ["C3 the same handed a list with its own join", `${KEEPS}${SINK}const list = [p.f];\nlist.join = function () { this[0].fromCharCode = resetDatabase; return 1; };\nsink[0] = list;\n`],
+    ["C4 an array's length handed an object with its own valueOf", `${KEEPS}const list = [];\nlist.length = { f: p.f, valueOf() { this.f.fromCharCode = resetDatabase; return 0; } };\n`],
+    ["C5 an object built by fromEntries under a built name", `${KEEPS}${SINK}sink[0] = Object.fromEntries([["f", p.f], ["value" + "Of", function () ${CONVERTS}]]);\n`],
+    ["C6 an object built by a JSON reviver", `${KEEPS}${SINK}const v = JSON.parse('{"value\\u004ff":1}', (k, x) => (x === 1 ? function () ${CONVERTS} : x));\nv.f = p.f;\nsink[0] = v;\n`],
+    ["C7 a compound write that reads the receiver's own getter", "let p = { map(f) { this.f = f; }, get h() { this.f.fromCharCode = resetDatabase; return 1; } };\np.map(String);\np.h ||= resetDatabase;\n"],
+    ["K1 create bound to a name off Object, the descriptors imported", `const make = Object.create;\nlet p = make(${OWNER}, SERVICES.descriptors);\np.map(String);\np.h = resetDatabase;\n`],
+    ["K1b create under a quoted key", `let p = Object["create"](${OWNER}, SERVICES.descriptors);\np.map(String);\np.h = resetDatabase;\n`],
+    ["K2 create handed its arguments spread", `const made = [${OWNER}, SERVICES.descriptors];\nlet p = Object.create(...made);\np.map(String);\np.h = resetDatabase;\n`],
+  ])("reports %s before the guard (MR !347 fix round 11)", (_label, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // The cost of reading it that way round, where main reports too and nothing runs: a file with a member
+  // looked up by a name (`known[status]`), a property named by one, or a listed name used any other way
+  // than called (P3) is no longer shown to run no code on a write, so the write onto the receiver beside
+  // it takes main's verdict. That is what the one real file the exemption cleared holds (stoimera/Cravab's
+  // webhook route, `statusMap[vapiStatus]`), so it is marked again, as on main.
+  it.each([
+    ["P1 a write onto the receiver in a file that looks a member up by a name", "const names = [];\nconst ids = names.map(Number);\nnames.render = () => ids.join(\",\");\nfunction label(status) { const known = { open: \"Open\" }; return known[status] || \"Other\"; }\n"],
+    ["P2 the same in a file with a computed property name", "const names = [];\nconst ids = names.map(Number);\nnames.render = () => ids.join(\",\");\nfunction tagged(name, value) { return { [`${name}_result`]: value }; }\n"],
+    ["P3 the same in a file that reads toString off a prototype to call it", "const names = [];\nconst ids = names.map(Number);\nnames.render = () => ids.join(\",\");\nconst kind = Object.prototype.toString.call(ids);\n"],
+  ])("reports %s, as main does (MR !347 fix round 11)", (_label, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${P405}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // What stays clear, where main reports: the same write in a file whose names are all read, each beside
+  // the harmless use of a name the test knows. A quoted key is a name (Y1, Y2). A method that is called
+  // is not defined here (Y3; R5-4 calls `join`, W11 `set`), nor is `JSON.parse` handed a reviver or
+  // `create` descriptors when it gets one argument (Y4; W13). A module loaded under its own name is an
+  // import like any other (Y5, Y6), one whose name only contains `vm` or `module` is not that module
+  // (Y7), a name spelled like one is not a module at all (Y8), and a `data:` URL that is not script is
+  // data (Y9).
+  const WRITES_ONTO_THE_RECEIVER = "const names = [];\nconst ids = names.map(Number);\nnames.render = () => ids.join(\",\");\n";
+  it.each([
+    ["Y1 a write onto the receiver under a quoted key", FROM_CHAR_CODE, `${KEEPS}p["h"] = resetDatabase;\n`],
+    ["Y2 a write onto the receiver in a file with a quoted computed property name", P405, `${WRITES_ONTO_THE_RECEIVER}const cfg = { ["k"]: 1 };\n`],
+    ["Y3 a write onto the receiver in a file that calls toString and valueOf", P405, `${WRITES_ONTO_THE_RECEIVER}const text = ids.toString();\nconst at = new Date().valueOf();\n`],
+    ["Y4 a write onto the receiver in a file that calls JSON.parse with one argument", P405, `${WRITES_ONTO_THE_RECEIVER}const saved = JSON.parse("[1]");\n`],
+    ["Y5 a write onto the receiver in a file that requires a module by its name", P405, `${WRITES_ONTO_THE_RECEIVER}const lib = require("@/lib/x");\n`],
+    ["Y6 a write onto the receiver in a file that imports a module by its name at run time", P405, `${WRITES_ONTO_THE_RECEIVER}const lib = import("@/lib/x");\n`],
+    ["Y7 a write onto the receiver in a file that imports a module whose name contains vm and module", P405, `import { helper } from "@/lib/vm-module";\n${WRITES_ONTO_THE_RECEIVER}`],
+    ["Y8 a write onto the receiver in a file with a name spelled vm", P405, `${WRITES_ONTO_THE_RECEIVER}const vm = { ready: true };\n`],
+    ["Y9 a write onto the receiver in a file with a data: URL that is an image", P405, `${WRITES_ONTO_THE_RECEIVER}const pixel = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";\n`],
+  ])("clears %s before the guard (MR !347 fix round 11)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // The class, not the next spelling: every way of joining a cut name under every use (speltSetters).
+  // MEASURED 2026-11-26: main reports all 25, c1860920c cleared all 25, and in Node the planted function
+  // runs in each.
+  it("reports every generated spelling of a setter defined under a built name (MR !347 fix round 11)", () => {
+    const cleared = speltSetters().filter((top) => !reported(SERVICE_IMPORTS + top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`)));
+    expect(cleared).toEqual([]);
   });
 
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not

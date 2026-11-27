@@ -1752,11 +1752,11 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   // (`x.k = g`) two reaches are left out, because the property goes on the object that name holds: the
   // name (`names.render = g` writes onto the receiver, not onto what it keeps) and what the name only
   // stores (`update.address = address` does not write onto `address`). What the name is, or is part of,
-  // is still followed. Both rest on a plain property write running no code: a file that names a setter
-  // takes main's verdict whole, and a setter in code this file does not show is the implicit execution
-  // main does not read either (GitLab #2255).
+  // is still followed. Both rest on a plain property write running no code of this file: a file in which
+  // one may (writeMayRunCode) takes main's verdict whole, and a setter in code this file does not show is
+  // the implicit execution main does not read either (GitLab #2255).
   if (keepers.size > 0) {
-    const plain = !definesSetter(sf);
+    const plain = !writeMayRunCode(sf);
     const reaching = planted.flatMap((p) => (plain && onto.has(p) ? [...(isOf.get(key(p)) ?? []), ...parameterSources(p)] : [p]));
     follow(reaching, (_id, k) => {
       if (keepers.has(k)) patched = true;
@@ -2006,21 +2006,51 @@ function escapingConstants(sf: ts.SourceFile, bindings: SourceBindings): (ts.Sym
   return escaped;
 }
 
-// What a file names when it gives an object a setter or another prototype (whose setters it then has).
-const SETTER_MAKER = new Set(["set", "Proxy", "__defineSetter__", "defineProperty", "defineProperties", "setPrototypeOf", "__proto__"]);
+// The names a file reaches code that a plain property write runs through. An identifier or a string
+// spelling one counts wherever it stands, so an aliased, quoted or destructured one does too.
+const WRITE_HOOK = new Set([
+  // defines a setter or a trap, or gives an object another prototype (whose setters it then has)
+  "Proxy", "Reflect", "__defineSetter__", "defineProperty", "defineProperties", "setPrototypeOf", "__proto__",
+  // hands back a member, or builds an object, under a name made at run time
+  "getOwnPropertyDescriptor", "getOwnPropertyDescriptors", "fromEntries",
+  // runs text as code
+  "eval", "Function", "constructor", "getBuiltinModule",
+]);
+// The modules that run text as code, as an import or require names them: Node's own, and a `data:` URL,
+// whose text is the module.
+const CODE_RUNNING_MODULE = /^(?:(?:node:)?(?:vm|module|inspector|inspector\/promises|repl)$|data:text\/javascript)/;
+// A hook only where it is defined: a setter's `set`, and what a built-in setter calls to turn the value it
+// is handed into a string or a number (`url.href = v` runs `v.toString`, and a list's `join`). Calling
+// one defines none (`headers.set(k, v)`, `ids.join(",")`).
+const HOOK_UNLESS_CALLED = new Set(["set", "toString", "valueOf", "join"]);
+// The same, as long as the call hands over one thing: a second can be descriptors (`Object.create`) or a
+// reviver that builds the object (`JSON.parse`).
+const HOOK_UNLESS_CALLED_WITH_ONE = new Set(["create", "parse"]);
 
-// Whether this file may define code that runs on a plain property write: a setter written as an accessor,
-// a mention of one of the names above in an identifier or a string (so an aliased or quoted one counts),
-// or `Object.create` with descriptors. A method named `set` that is only called defines none
-// (`headers.set(k, v)`).
-function definesSetter(node: ts.Node): boolean {
-  if (ts.isSetAccessorDeclaration(node)) return true;
-  if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && SETTER_MAKER.has(node.text)) {
-    const called = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node && ts.isCallExpression(node.parent.parent) && node.parent.parent.expression === node.parent;
-    if (node.text !== "set" || !called) return true;
+// MR !347 fix round 11 (347-S10-1): whether a plain property write (`x.k = v`) may run code of this file,
+// read as "whatever is not shown harmless counts". Fix round 10 looked for a setter's spellings, and a
+// name built at run time passed (`Object["define" + "Property"](p, "h", { ["s" + "et"](v) { ... } })`).
+// Code runs on such a write through an accessor (a compound write runs a getter too), a setter or trap
+// defined by a call, or a built-in setter converting the value with a method of this file. Each needs a
+// member reached by name, so the file passes only when every member name in it is one the scan reads (no
+// key or property name computed from anything but a literal, no `with` block, where a bare name is a
+// member), none is a name listed above outside its harmless use, and no module is loaded under a built
+// name. An import's own code is GitLab #2255.
+function writeMayRunCode(node: ts.Node): boolean {
+  if (ts.isAccessor(node) || ts.isWithStatement(node)) return true;
+  const literal = (key: ts.Expression | undefined): boolean => key !== undefined && (ts.isStringLiteralLike(key) || ts.isNumericLiteral(key));
+  if ((ts.isElementAccessExpression(node) && !literal(node.argumentExpression)) || (ts.isComputedPropertyName(node) && !literal(node.expression))) return true;
+  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && !literal(node.arguments[0])) return true;
+  if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
+    const member = ts.isPropertyAccessExpression(node.parent) ? node.parent : undefined;
+    const call = member !== undefined && ts.isCallExpression(member.parent) && member.parent.expression === member ? member.parent : undefined;
+    if (WRITE_HOOK.has(node.text) || (ts.isStringLiteralLike(node) && CODE_RUNNING_MODULE.test(node.text))) return true;
+    if (HOOK_UNLESS_CALLED.has(node.text)) return call === undefined;
+    if (HOOK_UNLESS_CALLED_WITH_ONE.has(node.text)) return call === undefined || call.arguments.length > 1 || call.arguments.some(ts.isSpreadElement);
+    // `require("x")` names its module; any other use of it may not.
+    return node.text === "require" && !(ts.isCallExpression(node.parent) && node.parent.expression === node && literal(node.parent.arguments[0]));
   }
-  if (ts.isCallExpression(node) && node.arguments.length > 1 && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "create") return true;
-  return ts.forEachChild(node, (child) => definesSetter(child) || undefined) ?? false;
+  return ts.forEachChild(node, (child) => writeMayRunCode(child) || undefined) ?? false;
 }
 
 function bindingIds(name: ts.BindingName, into: ts.Identifier[]): void {
