@@ -92,6 +92,12 @@ const CONFIGURATION_INPUTS: readonly [RegExp, string][] = [
   [/^(?:vite|vitest|next|nuxt|svelte|astro|stryker)\.config\.[\w.]+$|^stryker\.config\.json$/, "its build and output settings were not read, so the source inventory excluded no output directory it declares"],
 ];
 
+/** Whether the file's content can declare settings (output directories, workspaces, module roots) the audit would otherwise apply. */
+export function isConfigurationInput(path: string): boolean {
+  const name = path.split("/").at(-1) ?? path;
+  return CONFIGURATION_INPUTS.some(([pattern]) => pattern.test(name));
+}
+
 function unreadableConsequence(path: string): string | undefined {
   if (path.endsWith("/")) return "a directory the audit was not permitted to list or search: no file beneath it was read";
   const name = path.split("/").at(-1) ?? path;

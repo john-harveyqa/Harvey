@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -713,5 +713,151 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       // The client's own report names what no row read, not only the raw feed.
       expect(row.scope, module).toContain("src/secret.ts");
     }
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  const distinct = (name: string, factor: number) => `export function ${name}(a: number): number {\n  let total = ${factor};\n  for (let i = 0; i < a; i++) {\n    total += i * ${factor};\n  }\n  return total;\n}\n`;
+  function writeSources(repo: string, files: Record<string, string>): void {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    }
+  }
+  type Row = { module: string; status: string; measure?: string; reason?: string; scope: string };
+  const scorecardRows = (out: string): Row[] => (JSON.parse(readFileSync(out, "utf8")) as { scorecard: { dimensions: Row[] } }).scorecard.dimensions;
+
+  // GitLab #2254: a link out of the target was named only in M4's not-graded reason, which it also caused, and M5, M7
+  // and M9 graded with no word that a file was left out. The outside file is a copy of src/main.ts, so a scan that
+  // followed the link would count 7 more comparable lines and a clone.
+  it("grades M4 over a target with a link out and a file the identity contract refuses, and every assessed row names both", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "harvey-quick-link-outside-"));
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-link-"));
+    dirs.push(outside, repo);
+    writeSources(outside, { "clone.ts": distinct("main", 3) });
+    writeSources(repo, {
+      "package.json": JSON.stringify({ name: "x", version: "1.0.0", scripts: { test: "vitest" } }),
+      "src/main.ts": distinct("main", 3),
+      "src/other.ts": distinct("other", 5),
+      "src/third.ts": distinct("third", 7),
+      "notes\u0001.txt": "a file whose name holds a control character\n",
+    });
+    symlinkSync(join(outside, "clone.ts"), join(repo, "src", "linked.ts"));
+    const out = join(repo, "quick.json");
+    const findingsOut = join(repo, "raw.json");
+    await run([CLI, "--dir", repo, "--json", "--out", out, "--findings-out", findingsOut]);
+    const raw = JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[];
+    expect(raw.filter((finding) => finding.id === "M1-ALIAS-00").map((finding) => finding.evidence).join("\n")).toContain("src/linked.ts");
+    expect(raw.find((finding) => finding.id === "M1-PATH-00")?.evidence).toContain("notes%01.txt");
+    const rows = scorecardRows(out);
+    expect(rows.find((row) => row.module === "M4")).toMatchObject({ status: "graded", measure: expect.stringContaining("of 21 comparable lines") });
+    for (const row of rows.filter((candidate) => candidate.status !== "not-assessed")) {
+      expect(row.scope, row.module).toContain("(src/linked.ts); M1-ALIAS-00 names each");
+      expect(row.scope, row.module).toContain("(notes%01.txt); M1-PATH-00 names each");
+    }
+    for (const row of rows) expect(JSON.stringify(row), row.module).not.toContain(outside);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // The link is a configuration file the audit would have applied, so what it declares is unseen and M4 stays ungraded.
+  it("keeps M4 not graded over a link out that is a configuration file", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "harvey-quick-link-config-outside-"));
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-link-config-"));
+    dirs.push(outside, repo);
+    writeSources(outside, { "tsconfig.json": JSON.stringify({ compilerOptions: { outDir: "dist" } }) });
+    writeSources(repo, {
+      "package.json": JSON.stringify({ name: "x", version: "1.0.0" }),
+      "src/main.ts": distinct("main", 3),
+      "src/other.ts": distinct("other", 5),
+    });
+    symlinkSync(join(outside, "tsconfig.json"), join(repo, "tsconfig.json"));
+    const out = join(repo, "quick.json");
+    await run([CLI, "--dir", repo, "--json", "--out", out]);
+    expect(scorecardRows(out).find((row) => row.module === "M4")).toMatchObject({ status: "not-assessed", reason: expect.stringContaining("tsconfig.json") });
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // GitLab #2253: jscpd fails and prints a command line holding the operator's paths.
+  it("names no path of the operator's machine in M4's reason when jscpd exits non-zero", async () => {
+    const fixture = mkdtempSync(join(tmpdir(), "harvey-quick-jscpd-failure-"));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    writeSources(repo, {
+      "package.json": JSON.stringify({ name: "x", version: "1.0.0" }),
+      "src/main.ts": distinct("main", 3),
+      "src/other.ts": distinct("other", 5),
+    });
+    const executable = join(fixture, "jscpd.cjs");
+    writeFileSync(executable, `#!/usr/bin/env node
+process.stderr.write("jscpd failed in " + process.cwd() + ": " + process.argv.slice(1).join(" ") + "\\n");process.exitCode = 7;
+`);
+    chmodSync(executable, 0o755);
+    const preload = join(fixture, "native-jscpd.cjs");
+    writeFileSync(preload, `const cp=require('node:child_process');const {syncBuiltinESMExports}=require('node:module');
+const original=cp.execFileSync;cp.execFileSync=function(file,args,options){return original.call(this,String(file).endsWith('/jscpd')?${JSON.stringify(executable)}:file,args,options);};syncBuiltinESMExports();`);
+    const out = join(fixture, "quick.json");
+    const { stderr } = await run(["--require", preload, CLI, "--dir", repo, "--json", "--out", out]);
+    // 361-R1-4: the operator's log keeps jscpd's own output, the client's scorecard does not.
+    expect(stderr).toContain("jscpd's own output: jscpd failed in ");
+    expect(stderr).toContain(realpathSync(repo));
+    const m4 = scorecardRows(out).find((row) => row.module === "M4")!;
+    expect(m4.status).toBe("not-assessed");
+    expect(m4.reason).toContain("the jscpd duplication engine exited with status 7");
+    for (const operatorPath of [fixture, realpathSync(fixture), dirname(dirname(dirname(CLI)))]) expect(readFileSync(out, "utf8")).not.toContain(operatorPath);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // 361-R1-1: jscpd reads the target's .gitignore through a link, so the outside file would decide which client files are
+  // compared (MEASURED by the reviewer: 48.33% without the link, 0% with it). M4 stays not assessed.
+  it("keeps M4 not graded over a root .gitignore that is a link out of the target", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "harvey-quick-gitignore-outside-"));
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-gitignore-"));
+    dirs.push(outside, repo);
+    writeSources(outside, { "gi": "src/b.ts\n" });
+    const same = distinct("same", 3);
+    writeSources(repo, {
+      "package.json": JSON.stringify({ name: "x", version: "1.0.0" }),
+      "src/a.ts": same,
+      "src/b.ts": same,
+      "src/c.ts": distinct("c", 9),
+    });
+    symlinkSync(join(outside, "gi"), join(repo, ".gitignore"));
+    const out = join(repo, "quick.json");
+    await run([CLI, "--dir", repo, "--json", "--out", out]);
+    const m4 = scorecardRows(out).find((row) => row.module === "M4")!;
+    expect(m4.status).toBe("not-assessed");
+    expect(m4.reason).toContain(".gitignore");
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // 361-R1-3: the refusal sentence reaches the scorecard whole for entries that look like paths or hold braces.
+  it.each(["!/generated/**", "!src/{a,b}/keep.ts"])("delivers the refusal of the ignore entry %s whole to the M4 row", async (entry) => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-refusal-"));
+    dirs.push(repo);
+    writeSources(repo, {
+      "package.json": JSON.stringify({ name: "x", version: "1.0.0" }),
+      ".jscpd.json": JSON.stringify({ ignore: [entry] }),
+      "src/main.ts": distinct("main", 3),
+      "src/other.ts": distinct("other", 5),
+    });
+    const out = join(repo, "quick.json");
+    await run([CLI, "--dir", repo, "--json", "--out", out]);
+    const m4 = scorecardRows(out).find((row) => row.module === "M4")!;
+    expect(m4.status).toBe("not-assessed");
+    expect(m4.reason).toContain(`the jscpd ignore entry ${JSON.stringify(entry)} starts with "!"`);
+    expect(m4.reason).toContain("list the paths to exclude instead");
+    expect(m4.reason).not.toContain("detail withheld");
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // GitLab #2265: a negated client ignore entry is refused in words, and the other modules are graded as before.
+  it("discloses M4 as not assessed with a readable reason for a negated .jscpd.json ignore entry", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-quick-negation-"));
+    dirs.push(repo);
+    writeSources(repo, {
+      "package.json": JSON.stringify({ name: "x", version: "1.0.0" }),
+      ".jscpd.json": JSON.stringify({ ignore: ["!src/**"] }),
+      "src/main.ts": distinct("main", 3),
+      "src/other.ts": distinct("other", 5),
+      "src/third.ts": distinct("third", 7),
+    });
+    const out = join(repo, "quick.json");
+    await run([CLI, "--dir", repo, "--json", "--out", out]);
+    const rows = scorecardRows(out);
+    expect(rows.find((row) => row.module === "M4")).toMatchObject({ status: "not-assessed", reason: expect.stringContaining('the jscpd ignore entry "!src/**" starts with "!"') });
+    expect(rows.find((row) => row.module === "M5")?.status).toBe("graded");
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });

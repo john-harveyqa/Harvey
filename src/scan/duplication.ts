@@ -10,6 +10,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { errorCause, foreignText, renderClientText, reportFrame } from "../client-path-text.js";
 import { JSCPD_IGNORE_GLOBS, jscpdAnalysedNothingReason, type JscpdReport } from "../quality-scan.js";
 import { literalGlob } from "../source-inventory.js";
 
@@ -48,6 +49,32 @@ function anchoredIgnore(targetDir: string, pattern: string): string {
 function ignoreRelativeToTemporaryConfig(configDir: string, targetDir: string, pattern: string): string {
   if (isAbsolute(pattern) || pattern.startsWith("**/")) return pattern;
   return join(relative(configDir, targetDir), pattern).split("\\").join("/");
+}
+
+// ASSUMED: no real ignore entry is longer than a path can be (PATH_MAX is 4096 on Linux and macOS). Rebasing an entry
+// through path.join costs time that grows with the square of its length when it is a chain of `../` (MEASURED
+// 2026-11-27: 100,000 characters 242 ms, 200,000 556 ms, 400,000 2,272 ms), and it runs before jscpd's timeout starts.
+const MAX_IGNORE_ENTRY_LENGTH = 4096;
+
+// A client entry is refused, not rewritten, when Harvey would not apply it as written: the caller's catch turns the throw
+// into a not-assessed M4 row that quotes this sentence (GitLab #2265).
+/** Harvey's own sentence about a client's own configuration, so it reaches the client as written (GitLab #2265, 361-R1-3). */
+class JscpdConfigRefusal extends Error {}
+
+function refuseUnusableClientIgnore(entry: string): void {
+  // Bounded after escaping, so control characters (six characters each once escaped) would push the advice past the 300
+  // characters the reports keep.
+  const quoted = JSON.stringify(entry);
+  const head = quoted.length <= 60 ? quoted : `${quoted.slice(0, 56)}..."`;
+  if (entry.length > MAX_IGNORE_ENTRY_LENGTH) {
+    throw new JscpdConfigRefusal(`the jscpd ignore entry ${head} is ${entry.length} characters long, over the ${MAX_IGNORE_ENTRY_LENGTH}-character limit this scan applies, so the duplication pass was not run; shorten or remove the entry in .jscpd.json (or the jscpd key of package.json)`);
+  }
+  // MEASURED 2026-11-27 through runJscpd (this rebasing and jscpd 4.3.0 together) on four files under src/: "!src/a.ts"
+  // left src/a.ts out and "!src/**" left every file out (no report), where .gitignore would re-include them. Dropping the
+  // entry would grade files the client may have meant to leave out, and passing it on would grade a set they did not write.
+  if (entry.startsWith("!")) {
+    throw new JscpdConfigRefusal(`the jscpd ignore entry ${head} starts with "!", a negation this scan does not apply as .gitignore does, so the duplication pass was not run; remove the entry in .jscpd.json (or the jscpd key of package.json) and list the paths to exclude instead`);
+  }
 }
 
 function readJscpdConfig(dir: string): Record<string, unknown> {
@@ -90,6 +117,7 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdReport {
       throw new Error("Invalid jscpd ignore configuration: expected an array of strings");
     }
     const targetIgnore = configuredIgnore as string[] | undefined ?? [];
+    targetIgnore.forEach(refuseUnusableClientIgnore);
     const configPath = join(outDir, "jscpd.harvey.json");
     writeFileSync(configPath, JSON.stringify({
       ...targetConfig,
@@ -165,4 +193,56 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdReport {
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Files jscpd itself reads from the scan root and every directory it walks, as rules: a link out of the target under one
+ * of these names would change which client files are compared, so the inventory's source-alias gap for it must keep M4
+ * ungraded (GitLab #2254, 361-R1-1). `.gitignore` is read by jscpd 4.3.0 by default (@jscpd/finder).
+ */
+export function isJscpdRuleFile(path: string): boolean {
+  return [".gitignore", ".jscpdignore", ".jscpd.json"].includes(path.split("/").at(-1) ?? path);
+}
+
+/**
+ * What a client reads when runJscpd threw (GitLab #2253, 361-R1-4), one true sentence per kind of failure: did not start
+ * (a missing or non-executable binary), killed by us for time, ended by a signal, a non-zero exit, a report that is not
+ * JSON, Harvey's own refusal of a client entry (shown as written), or a file-system error with its path written relative
+ * to `dir`. jscpd's own stderr is shown only when it names no absolute path (foreignText withholds it whole otherwise: a
+ * path can sit anywhere in prose, client-path-text.ts); the command line execFileSync puts in its message never is. The
+ * raw error stays with the caller's operator log.
+ */
+export function jscpdFailureReason(err: unknown, dir: string, timeoutSeconds?: number): string {
+  if (err instanceof JscpdConfigRefusal) return err.message;
+  if (err instanceof SyntaxError) return "the jscpd duplication engine wrote a report that is not valid JSON";
+  const failure = err as { code?: unknown; status?: unknown; signal?: unknown; stderr?: Buffer | string } | null;
+  if (failure !== null && typeof failure === "object") {
+    // Only an error from launching or timing the jscpd child carries a `spawn...` syscall (execFileSync's spawnSync). Any
+    // other ENOENT or EACCES (a missing temp folder, a target that has gone) is a file-system error of Harvey's own and
+    // falls through to errorCause below (361-R2-1).
+    const launch = typeof (failure as { syscall?: unknown }).syscall === "string" && (failure as { syscall: string }).syscall.startsWith("spawn");
+    if (launch && failure.code === "ETIMEDOUT") return `the jscpd duplication engine did not complete${timeoutSeconds === undefined ? "" : ` within ${timeoutSeconds}s`} and was stopped`;
+    if (launch && failure.code === "ENOENT") return "the jscpd duplication engine is not installed on the machine that ran this scan";
+    if (launch && typeof failure.code === "string") {
+      return `the jscpd duplication engine could not be started on the machine that ran this scan (${/^[A-Z][A-Z0-9_]*$/.test(failure.code) ? failure.code : "spawn error"})`;
+    }
+    if ("status" in failure && "stderr" in failure) {
+      const ended = typeof failure.status === "number" ? `exited with status ${failure.status}` : `was ended by signal ${String(failure.signal)}`;
+      const lead = `the jscpd duplication engine ${ended}`;
+      const stderr = failure.stderr?.toString().trim();
+      return stderr ? foreignText(stderr, lead) : lead;
+    }
+  }
+  return renderClientText(errorCause(err), reportFrame(dir));
+}
+
+/**
+ * The line a CLI writes to its own stderr when jscpd fails, so a failure can be diagnosed from what jscpd printed (its
+ * stderr, or the command line when it printed none). It is for the operator's log only: never the scorecard, a finding
+ * or any client artifact, which take jscpdFailureReason (361-R1-4).
+ */
+export function jscpdOperatorLine(err: unknown): string {
+  const e = err as { stderr?: Buffer | string; message?: string } | null;
+  const detail = (e?.stderr ? e.stderr.toString() : undefined) || e?.message || String(err);
+  return `  jscpd's own output: ${detail.trim().slice(0, 300)}`;
 }

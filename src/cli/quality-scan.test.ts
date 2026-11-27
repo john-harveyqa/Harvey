@@ -7,7 +7,7 @@
 // the cross-workspace pair. A regression back to per-workspace jscpd fails this test.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -116,6 +116,78 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
       expect(gap?.impact).toContain("not a finding of zero duplication");
     }
   }, 30_000);
+});
+
+// GitLab #2253 and #2265: the M4 gap row's evidence reaches the client, so a failed duplication pass must not quote the
+// operator's checkout or scratch directory, and a client entry the pass would not apply must say so in words.
+describe("quality-scan CLI — the M4 gap reason a client reads (#2253, #2265)", () => {
+  function duplicationFixture(extra: Record<string, string> = {}): { fixture: string; repo: string } {
+    const fixture = mkdtempSync(join(tmpdir(), "harvey-quality-m4-reason-"));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    mkdirSync(repo);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "m4-reason-control", private: true }));
+    writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(repo, "b.ts"), "export const b = 2;\n");
+    for (const [name, text] of Object.entries(extra)) writeFileSync(join(repo, name), text);
+    return { fixture, repo };
+  }
+
+  async function m4Run(repo: string, fixture: string, preload?: string): Promise<{ gap: Finding | undefined; stderr: string }> {
+    const output = join(fixture, "findings.json");
+    const stderr = await spawnCli(process.execPath, [...(preload ? ["--require", preload] : []), "--import", "tsx", CLI, repo, "--timeout", "5", "--out", output], REPO_ROOT);
+    return { gap: (JSON.parse(readFileSync(output, "utf8")) as Finding[]).find((finding) => finding.id === "M4-99"), stderr };
+  }
+  const m4Gap = async (repo: string, fixture: string, preload?: string): Promise<Finding | undefined> => (await m4Run(repo, fixture, preload)).gap;
+
+  // 361-R1-4: the client's reason is safe, and the operator's own log keeps what jscpd printed.
+  it("keeps jscpd's own output in the operator's log and out of the client's M4 row", async () => {
+    const { fixture, repo } = duplicationFixture();
+    const executable = join(fixture, "jscpd.cjs");
+    writeFileSync(executable, `#!/usr/bin/env node
+process.stderr.write("jscpd crash at " + process.cwd() + "\\n");process.exitCode = 9;
+`);
+    chmodSync(executable, 0o755);
+    const preload = join(fixture, "native-jscpd.cjs");
+    writeFileSync(preload, `const cp=require('node:child_process');const {syncBuiltinESMExports}=require('node:module');
+const original=cp.execFileSync;cp.execFileSync=function(file,args,options){return original.call(this,String(file).endsWith('/jscpd')?${JSON.stringify(executable)}:file,args,options);};syncBuiltinESMExports();`);
+    const { gap, stderr } = await m4Run(repo, fixture, preload);
+    expect(stderr).toContain("jscpd crash at ");
+    expect(stderr).toContain(realpathSync(repo));
+    expect(JSON.stringify(gap)).not.toContain(realpathSync(repo));
+    expect(gap?.evidence).toContain("the jscpd duplication engine exited with status 9: detail withheld");
+  }, 60_000);
+
+  // 361-R1-3: every refused shape reaches the report as the sentence, never the withheld fallback.
+  it.each(["!/generated/**", "!src/{a,b}/keep.ts", "!\\\\windows\\\\path", "!\u0001control", "/" + "a/".repeat(3000)])("delivers the refusal of the entry %j whole to the M4 gap row", async (entry) => {
+    const { fixture, repo } = duplicationFixture({ ".jscpd.json": JSON.stringify({ ignore: [entry] }) });
+    const gap = await m4Gap(repo, fixture);
+    expect(gap?.evidence).toMatch(/the jscpd ignore entry ".*" (starts with "!"|is \d+ characters long)/);
+    expect(gap?.evidence).not.toContain("detail withheld");
+    expect(gap?.evidence).toMatch(/(remove|shorten or remove) the entry in \.jscpd\.json/);
+  }, 60_000);
+
+  it("names no path of the operator's machine when jscpd exits non-zero and prints its own command line", async () => {
+    const { fixture, repo } = duplicationFixture();
+    const executable = join(fixture, "jscpd.cjs");
+    writeFileSync(executable, `#!/usr/bin/env node
+process.stderr.write("jscpd failed: " + process.argv.slice(1).join(" ") + " in " + process.cwd() + "\\n");process.exitCode = 7;
+`);
+    chmodSync(executable, 0o755);
+    const preload = join(fixture, "native-jscpd.cjs");
+    writeFileSync(preload, `const cp=require('node:child_process');const {syncBuiltinESMExports}=require('node:module');
+const original=cp.execFileSync;cp.execFileSync=function(file,args,options){return original.call(this,String(file).endsWith('/jscpd')?${JSON.stringify(executable)}:file,args,options);};syncBuiltinESMExports();`);
+    const gap = await m4Gap(repo, fixture, preload);
+    expect(gap?.evidence).toContain("the jscpd duplication engine exited with status 7");
+    for (const operatorPath of [fixture, realpathSync(fixture), REPO_ROOT, tmpdir()]) expect(JSON.stringify(gap)).not.toContain(operatorPath);
+  }, 60_000);
+
+  it("refuses a negated client ignore entry in words instead of an analysed-nothing message", async () => {
+    const { fixture, repo } = duplicationFixture({ ".jscpd.json": JSON.stringify({ ignore: ["!**/a.ts"] }) });
+    const gap = await m4Gap(repo, fixture);
+    expect(gap).toMatchObject({ taxonomy: "M4 — Duplication", evidence: expect.stringContaining('starts with "!"') });
+    expect(gap?.evidence).toContain("the duplication pass was not run");
+  }, 60_000);
 });
 
 describe("quality-scan CLI — jscpd runs whole-repo so cross-workspace clones are detected (#544)", () => {

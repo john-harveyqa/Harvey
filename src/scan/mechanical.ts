@@ -28,7 +28,7 @@ import {
   type MechanicalPhaseRecord,
   type MechanicalPhaseValue,
 } from "./mechanical-phase-cache.js";
-import { MechanicalScanContext, type MechanicalContextMetrics } from "./mechanical-context.js";
+import { MechanicalScanContext, type ContextAlias, type MechanicalContextMetrics } from "./mechanical-context.js";
 import { runRegisteredMechanicalDetectors, type DetectorExecutionRecord } from "./mechanical-detector-registry.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { observeOsvInputs, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
@@ -128,6 +128,9 @@ interface MechanicalScanResult {
    * the original target afterwards and must leave the same paths out (GitLab #2218).
    */
   unreadablePaths: readonly string[];
+  /** Entries this scan named in M1-ALIAS-00 and files it named in M1-PATH-00, for the free scorecard's per-row notes (GitLab #2254). */
+  unassessedAliases: readonly ContextAlias[];
+  unadmittedPaths: readonly string[];
   semgrepDiagnostics: SemgrepDiagnosticEvidence;
   /** Compatibility success-only view; absent for a partial family outcome. */
   semgrepExecution?: SemgrepExecutionPlanReceipt;
@@ -419,6 +422,8 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
       context: context.metrics(),
       sourcePopulation,
       unreadablePaths: context.unreadablePaths,
+      unassessedAliases: context.unassessedAliases,
+      unadmittedPaths: context.unadmittedPaths,
       semgrepDiagnostics,
       ...(semgrepOutcome ? { semgrepOutcome } : {}),
       ...(semgrepOutcome?.status === "succeeded" ? { semgrepExecution: semgrepOutcome } : {}),
