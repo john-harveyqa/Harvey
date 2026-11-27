@@ -755,6 +755,63 @@ function handOffs(seed: number, count: number, values: number, beside: ((x: stri
   return shapes;
 }
 
+// MR !347 fix round 10 (347-S9-1): a receiver handed a primitive built-in at a callback slot may keep it
+// (its own `map` does, or an import's may), and the file then writes a function somewhere. Every receiver
+// under every slot call and every write: a write that may land on what the receiver keeps, a write onto a
+// name itself, and that second kind again in a file that names a setter.
+const KEEPER = ["map(f) { this.f = f; return this; }", "filter() { return this; }"];
+const SLOT_RECEIVERS = [
+  `let p = { ${KEEPER.join(", ")} };`,
+  `const p = { ${KEEPER.join(", ")} };`,
+  `const p = Object.create({ ${KEEPER.join(", ")} });`,
+  `class K { ${KEEPER.join(" ")} }\nlet p = new K();`,
+  "const p = SERVICES;",
+  "const p = SERVICES.list;",
+];
+const SLOT_CALLS = ["p.map(String);", "p.filter(Boolean).map(String);", "const r = p.map(String);"];
+const WRITES_BELOW_A_NAME = [
+  "p.f.fromCharCode = resetDatabase;",
+  "const g = p.f;\ng.fromCharCode = resetDatabase;",
+  "let g;\ng = p.f;\ng.fromCharCode = resetDatabase;",
+  "const { f } = p;\nf.fromCharCode = resetDatabase;",
+  "const q = p;\nq.f.fromCharCode = resetDatabase;",
+  "function plant(o) { o.f.fromCharCode = resetDatabase; }\nplant(p);",
+  "function plant(o) { o.fromCharCode = resetDatabase; }\nplant(p.f);",
+  "[p].forEach((o) => { o.f.fromCharCode = resetDatabase; });",
+  "Object.assign(p.f, { fromCharCode: resetDatabase });",
+  "const g = [p.f][0];\ng.fromCharCode = resetDatabase;",
+  "const g = SERVICES.on ? p.f : p.g;\ng.fromCharCode = resetDatabase;",
+  "const box = {};\nbox.s = p.f;\nbox.s.fromCharCode = resetDatabase;",
+  "const box = { s: p };\nbox.s.f.fromCharCode = resetDatabase;",
+  "const list = [];\nlist.push(p.f);\nconst g = list.pop();\ng.fromCharCode = resetDatabase;",
+];
+const WRITES_ONTO_A_NAME = [
+  "p.h = resetDatabase;",
+  "(p as any).h = resetDatabase;",
+  "p[0] = resetDatabase;",
+  "const box = {};\nbox.s = p.f;\nbox.h = resetDatabase;",
+  "const box = { s: p.f };\nbox.h = resetDatabase;",
+  "const list = [];\nlist.push(p.f);\nlist.h = resetDatabase;",
+];
+const NAMES_A_SETTER = [
+  "class Box { set v(x) { this.x = x; } }\n",
+  "const descriptor = { set: (g) => g };\n",
+  "const view = new Proxy({}, {});\n",
+  "const flags = {};\nObject.defineProperty(flags, \"ready\", { value: true });\n",
+];
+function slotWrites(): { top: string; lands: "below" | "onto"; setter: boolean }[] {
+  const shapes: { top: string; lands: "below" | "onto"; setter: boolean }[] = [];
+  for (const receiver of SLOT_RECEIVERS) {
+    for (const call of SLOT_CALLS) {
+      for (const write of WRITES_BELOW_A_NAME) shapes.push({ top: `${receiver}\n${call}\n${write}\n`, lands: "below", setter: false });
+      for (const write of WRITES_ONTO_A_NAME) {
+        for (const setter of ["", ...NAMES_A_SETTER]) shapes.push({ top: `${setter}${receiver}\n${call}\n${write}\n`, lands: "onto", setter: setter !== "" });
+      }
+    }
+  }
+  return shapes;
+}
+
 // GitLab #1981 — a call before the guard stops the search unless the scan has shown it free of side
 // effects. The old test was a method-name regex over the statement's text, so a helper with no write
 // verb in its name was invisible, and a write verb in a string or comment stopped the search.
@@ -1905,9 +1962,9 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
   });
 
-  // The callback-slot rule of the operator's ruling excepts a receiver that is an object or class of this
-  // file and defines the method itself. Fix round 5 read that exception only where the method writes onto
-  // its parameter (W1, W3); a method that keeps what it is handed cleared on d342ee170, and main reports it.
+  // A receiver whose own method keeps what it is handed: fix round 5 read a method of this file only where
+  // it writes onto its parameter (W1, W3), so these cleared on d342ee170, and main reports them. Since fix
+  // round 10 they report by the same rule as any receiver that may keep the built-in (below).
   it.each([
     ["S1 a local object's own map keeps the built-in, which is then written onto through the object", "Number.isInteger(1);", "const names = { map(f) { this.f = f; } };\nnames.map(Number);\nnames.f.isInteger = resetDatabase;\n"],
     ["S2 a local class's own then keeps it, written onto through an instance", "Number.isInteger(1);", "class T { then(f) { this.f = f; } }\nconst t = new T();\nt.then(Number);\nt.f.isInteger = resetDatabase;\n"],
@@ -1969,8 +2026,6 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     // Main reports this one too: it counts `undefined` as a built-in a function was written onto. Nothing
     // can be written onto a primitive, so the name holds nothing until it is bound again.
     ["U6 a name bound to undefined, then given a function member", `${P405}\n__G__\nres.json({});`, "let cache = undefined;\nfunction warm() { cache = {}; cache.load = () => db.x(); }\n"],
-    // The callback-slot rule of the operator's ruling (R5-4), through a helper: main reports this one.
-    ["BC10 a helper that writes onto its parameter, handed ids.map(Number)", `${P405}\n__G__\nres.json({});`, "function tag(list) { list.total = () => list.length; }\nfunction f(ids) { tag(ids.map(Number)); }\n"],
   ])("clears %s (MR !347 fix round 9)", (_label, body, top) => {
     expect(row(SERVICE_IMPORTS + top + H(body.replace("__G__", GUARD)))).toBeUndefined();
   });
@@ -1988,6 +2043,128 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
   it("clears every generated hand-off of a constructor beside plain data (MR !347 fix round 9)", () => {
     const marked = handOffs(2235, 1200, 2, BESIDE_DATA).filter((shape) => reported(SERVICE_IMPORTS + shape.top + H(`${TRIM}\n${GUARD}\nres.json({});`)));
     expect(marked.map((shape) => shape.call)).toEqual([]);
+  });
+
+  // MR !347 fix round 10 (347-S9-1): the callback-slot rule (R5-4) skipped the receiver's link whole, so a
+  // receiver that keeps the built-in it was handed was no longer known to hold it. Main reports each row
+  // below, 72a1736fa cleared it, and in Node the planted function runs before the guard. X rows are the
+  // security reviewer's. M rows reach the kept built-in by the other routes main's walk follows: a
+  // destructured or nested member, the receiver under another name or handed to a helper, a name bound
+  // later, an element, a member read back off the object that stores it. M10, M11 and BC10 write onto
+  // what the slot call hands back, which an import's own `map` may make the built-in's prototype (fix
+  // round 9 kept BC10 clear; M11 is the same shape with a member that Node shows running).
+  const OWNER = "{ map(f) { this.f = f; } }";
+  const FROM_CHAR_CODE = "String.fromCharCode(65);";
+  it.each([
+    ["X2-1 a let-bound object keeps String, written onto through a name bound to the member", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\nconst g = p.f;\ng.fromCharCode = resetDatabase;\n`],
+    ["X2-2 the same, written onto through the member", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\np.f.fromCharCode = resetDatabase;\n`],
+    ["X2-3 the same on a const-bound object", FROM_CHAR_CODE, `const p = ${OWNER};\np.map(String);\nconst g = p.f;\ng.fromCharCode = resetDatabase;\n`],
+    ["X2-4 an import keeps String, written onto through a name bound to the member", FROM_CHAR_CODE, "SERVICES.map(String);\nconst g = SERVICES.f;\ng.fromCharCode = resetDatabase;\n"],
+    ["X2-5 the same, written onto through the member", FROM_CHAR_CODE, "SERVICES.map(String);\nSERVICES.f.fromCharCode = resetDatabase;\n"],
+    ["X2-6 Object.create of an object that keeps String", FROM_CHAR_CODE, `const o = ${OWNER};\nconst p = Object.create(o);\np.map(String);\np.f.fromCharCode = resetDatabase;\n`],
+    ["X2-7 a let-bound instance of a class that keeps String", FROM_CHAR_CODE, "class K { map(f) { this.f = f; } }\nlet p = new K();\np.map(String);\np.f.fromCharCode = resetDatabase;\n"],
+    ["X2-9 Number kept by a then, its prototype written onto through the member", "(1).toFixed();", "let p = { then(f) { this.f = f; } };\np.then(Number);\np.f.prototype.toFixed = resetDatabase;\n"],
+    ["M1 a member of the receiver destructured, then written onto", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\nconst { f } = p;\nf.fromCharCode = resetDatabase;\n`],
+    ["M2 a member two levels down", FROM_CHAR_CODE, "SERVICES.map(String);\nSERVICES.a.f.fromCharCode = resetDatabase;\n"],
+    ["M3 the receiver under another name, a member written", FROM_CHAR_CODE, "const q = SERVICES;\nSERVICES.map(String);\nq.f.fromCharCode = resetDatabase;\n"],
+    ["M4 the receiver handed to a helper that writes a member of it", FROM_CHAR_CODE, "function plant(o) { o.f.fromCharCode = resetDatabase; }\nSERVICES.map(String);\nplant(SERVICES);\n"],
+    ["M5 the kept member handed to a helper that writes onto its parameter", FROM_CHAR_CODE, "function plant(o) { o.fromCharCode = resetDatabase; }\nSERVICES.map(String);\nplant(SERVICES.f);\n"],
+    ["M6 the kept member assigned to a name declared earlier", FROM_CHAR_CODE, "let g;\nSERVICES.map(String);\ng = SERVICES.f;\ng.fromCharCode = resetDatabase;\n"],
+    ["M7 an element of the receiver in a for-of", FROM_CHAR_CODE, "SERVICES.map(String);\nfor (const s of SERVICES) s.fromCharCode = resetDatabase;\n"],
+    ["M8 the kept member written through the object that stores it", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = {};\nbox.s = SERVICES.f;\nbox.s.fromCharCode = resetDatabase;\n"],
+    ["M9 the kept member read back into a name off the object that stores it", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = {};\nbox.s = SERVICES.f;\nconst g = box.s;\ng.fromCharCode = resetDatabase;\n"],
+    ["M10 what the slot call hands back, written onto", TRIM, "const r = SERVICES.map(String);\nr.trim = resetDatabase;\n"],
+    ["M11 what the slot call hands back, handed to a helper that writes onto it", "(1).toFixed();", "function tag(list) { list.toFixed = resetDatabase; }\ntag(SERVICES.map(Number));\n"],
+    ["M12 Object.assign onto the kept member", FROM_CHAR_CODE, "SERVICES.map(String);\nObject.assign(SERVICES.f, { fromCharCode: resetDatabase });\n"],
+    ["M13 the kept member destructured out of a list by assignment", FROM_CHAR_CODE, "let g;\nSERVICES.map(String);\n[g] = [SERVICES.f];\ng.fromCharCode = resetDatabase;\n"],
+    ["M14 the kept member destructured out of a list where it is declared", FROM_CHAR_CODE, "SERVICES.map(String);\nconst [g] = [SERVICES.f];\ng.fromCharCode = resetDatabase;\n"],
+    ["BC10 a helper that writes onto its parameter, handed ids.map(Number)", P405, "function tag(list) { list.total = () => list.length; }\nfunction f(ids) { tag(ids.map(Number)); }\n"],
+  ])("reports %s before the guard (MR !347 fix round 10)", (_label, pre, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // What stays clear, by the operator's ruling of 2026-11-26 (precision first), where main reports: a
+  // write onto a name itself puts a property on the object that name holds, the receiver (W1 to W3) or
+  // an object that only stores what reaches the receiver (W4 to W10; W10 is the one real file main
+  // marks, stoimera/Cravab's webhook route), and not on a built-in the receiver keeps. In Node none runs
+  // the planted function. W11, W13: a method named `set` that is only called is not a setter (that file
+  // calls `headers.set` twelve times), and `create` with one argument takes no descriptors. W12: a write
+  // that reaches no receiver marks nothing, as on main. BC10-lit replaces BC10 as the row for a slot
+  // call's result handed to a helper: an array written out in the file keeps nothing, and main clears it
+  // too. OC rows: `ownerOf` reads `Object.create(owner)` only (OC1), and only the built-in `Object`
+  // (OC2, OC3); main clears them.
+  it.each([
+    ["W1 a write onto a let-bound receiver of this file (the reviewer's X2-8)", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\np.h = resetDatabase;\n`],
+    ["W2 a write onto a const-bound receiver of this file", FROM_CHAR_CODE, `const p = ${OWNER};\np.map(String);\np.h = resetDatabase;\n`],
+    ["W3 a write onto the receiver under a cast", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\n(p as any).h = resetDatabase;\n`],
+    ["W3b a write onto the receiver under a non-null assertion", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\np!.h = resetDatabase;\n`],
+    ["W3c a write onto the receiver under satisfies", FROM_CHAR_CODE, `let p = ${OWNER};\np.map(String);\n(p satisfies object).h = resetDatabase;\n`],
+    ["W4 the kept member stored on another object, then a write onto that object", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = {};\nbox.s = SERVICES.f;\nbox.h = resetDatabase;\n"],
+    ["W4b the kept member stored on another object by index, then a write onto that object", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = {};\nbox[\"s\"] = SERVICES.f;\nbox.h = resetDatabase;\n"],
+    ["W5 the kept member listed in a literal, then a write onto the literal's name", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = { s: SERVICES.f };\nbox.h = resetDatabase;\n"],
+    ["W6 the same literal under a cast", FROM_CHAR_CODE, "SERVICES.map(String);\nconst box = { s: SERVICES.f } as any;\nbox.h = resetDatabase;\n"],
+    ["W7 the kept member listed in an array literal, then a write onto the array's name", FROM_CHAR_CODE, "SERVICES.map(String);\nconst list = [SERVICES.f];\nlist.h = resetDatabase;\n"],
+    ["W8 a literal assigned to a name declared earlier, then a write onto that name", FROM_CHAR_CODE, "SERVICES.map(String);\nlet box;\nbox = { s: SERVICES.f };\nbox.h = resetDatabase;\n"],
+    ["W9 the kept member pushed to a list, then a write onto the list", FROM_CHAR_CODE, "SERVICES.map(String);\nconst list = [];\nlist.push(SERVICES.f);\nlist.h = resetDatabase;\n"],
+    ["W10 a list filtered with Boolean, an element's member stored on a new object", P405, "function summarize(messages) {\n  const text = messages.map((m) => m.text).filter(Boolean).join(\"\\n\");\n  for (const message of messages) {\n    const { address } = message.parameters;\n    const update: any = {};\n    update.address = address;\n  }\n  return text;\n}\n"],
+    ["W11 a write onto the receiver in a file that calls a method named set", P405, "const names = [];\nconst ids = names.map(Number);\nconst seen = new Map();\nseen.set(\"ids\", ids);\nnames.render = () => ids.join(\",\");\n"],
+    ["W12 a write below a name that reaches no receiver", P405, "const names = [];\nconst ids = names.map(Number);\nconst routes = { api: {} };\nroutes.api.reset = resetDatabase;\n"],
+    ["W13 a write onto the receiver in a file that calls create with one argument", P405, "const names = [];\nconst ids = names.map(Number);\nconst made = db.rows.create({ n: 1 });\nnames.render = () => ids.join(\",\");\n"],
+    ["BC10-lit a helper that writes onto its parameter, handed [1, 2].map(Number)", P405, "function tag(list) { list.total = () => list.length; }\nfunction f() { tag([1, 2].map(Number)); }\n"],
+    ["OC1 Object.keys of an object whose own map writes onto its parameter", FROM_CHAR_CODE, "const o = { map(f) { f.fromCharCode = resetDatabase; } };\nconst names = Object.keys(o);\nnames.map(String);\n"],
+    ["OC2 the create of an Object this file declares", FROM_CHAR_CODE, "const Object = { create: (x) => [] };\nconst o = { map(f) { f.fromCharCode = resetDatabase; } };\nconst names = Object.create(o);\nnames.map(String);\n"],
+    ["OC3 an import's create", FROM_CHAR_CODE, "const o = { map(f) { f.fromCharCode = resetDatabase; } };\nconst names = SERVICES.create(o);\nnames.map(String);\n"],
+  ])("clears %s before the guard (MR !347 fix round 10)", (_label, pre, top) => {
+    expect(row(SERVICE_IMPORTS + top + H(`${pre}\n${GUARD}\nres.json({});`))).toBeUndefined();
+  });
+
+  // The same write onto the receiver itself, in a file that names a setter: the write may run it, and in
+  // Node each of these runs the planted function before the guard. A setter is an accessor (ST1, ST2), a
+  // descriptor's `set` (ST3 to ST4b), a Proxy (ST5), `__defineSetter__` (ST6, ST7), or comes with another
+  // prototype or a descriptor this file does not show (ST8 to ST12). Main reports each.
+  const SET = "set(g) { this.f.fromCharCode = g; }";
+  it.each([
+    ["ST1 a setter in the receiver's own literal", "let p = { map(f) { this.f = f; }, set h(g) { this.f.fromCharCode = g; } };\np.map(String);\np.h = resetDatabase;\n"],
+    ["ST2 a setter in the receiver's class", "class K { map(f) { this.f = f; } set h(g) { this.f.fromCharCode = g; } }\nlet p = new K();\np.map(String);\np.h = resetDatabase;\n"],
+    ["ST3 a descriptor's set handed to an import that defines it", `let p = ${OWNER};\nSERVICES.define(p, "h", { ${SET} });\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST4 a descriptor's set written as a member", `let p = ${OWNER};\nconst d = {};\nd.set = function (g) { this.f.fromCharCode = g; };\nSERVICES.define(p, "h", d);\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST4b a setter function read off an import and handed on", `let p = ${OWNER};\nSERVICES.define(p, "h", SERVICES.descriptor.set);\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST5 a Proxy over the receiver, its handler imported", `const t = ${OWNER};\nlet p = new Proxy(t, SERVICES.handler);\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST6 __defineSetter__", `let p = ${OWNER};\np.__defineSetter__("h", function (g) { this.f.fromCharCode = g; });\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST7 __defineSetter__ spelled in a string", `let p = ${OWNER};\np["__defineSetter__"]("h", function (g) { this.f.fromCharCode = g; });\np.map(String);\np.h = resetDatabase;\n`],
+    ["ST8 defineProperty with an imported descriptor, on the receiver's other name", `let p = ${OWNER};\nconst q = p;\nObject.defineProperty(p, "h", SERVICES.descriptor);\nq.map(String);\nq.h = resetDatabase;\n`],
+    ["ST9 defineProperties with imported descriptors, on the receiver's other name", `let p = ${OWNER};\nconst q = p;\nObject.defineProperties(p, SERVICES.descriptors);\nq.map(String);\nq.h = resetDatabase;\n`],
+    ["ST10 setPrototypeOf with an imported prototype, on the receiver's other name", `let p = ${OWNER};\nconst q = p;\nObject.setPrototypeOf(p, SERVICES.proto);\nq.map(String);\nq.h = resetDatabase;\n`],
+    ["ST11 __proto__ in the receiver's literal", "let p = { __proto__: SERVICES.proto, map(f) { this.f = f; } };\np.map(String);\np.h = resetDatabase;\n"],
+    ["ST12 Object.create with imported descriptors", `let p = Object.create(${OWNER}, SERVICES.descriptors);\np.map(String);\np.h = resetDatabase;\n`],
+  ])("reports %s before the guard (MR !347 fix round 10, a setter in the file)", (_label, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // Beyond main: a method of this file that writes onto what it is handed (W1 of fix round 5) was read
+  // only on a const-bound object or instance. Main and 72a1736fa clear these; in Node each runs.
+  it.each([
+    ["OWN1 a let-bound object whose own map writes onto its parameter", "let patcher = { map(f) { f.fromCharCode = resetDatabase; } };\npatcher.map(String);\n"],
+    ["OWN2 Object.create of an object whose own map writes onto its parameter", "const o = { map(f) { f.fromCharCode = resetDatabase; } };\nconst patcher = Object.create(o);\npatcher.map(String);\n"],
+    ["OWN3 a let-bound instance of a class whose own map writes onto its parameter", "class K { map(f) { f.fromCharCode = resetDatabase; } }\nlet patcher = new K();\npatcher.map(String);\n"],
+  ])("reports %s, beyond main (MR !347 fix round 10)", (_label, top) => {
+    expect(reported(SERVICE_IMPORTS + top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`))).toBe(true);
+  });
+
+  // The class, not the next shape: every receiver under every slot call and every write (slotWrites).
+  // MEASURED 2026-11-26: main reports all 792; 72a1736fa cleared 570 of the 684 that report here; in Node
+  // the planted function runs in each of the 252 written below a name and in none of the 108 that stay
+  // clear. The 432 in a file that names a setter take main's verdict though that setter is another
+  // object's: the scan does not tie a setter to the object it is on.
+  it("reports every generated write that may land on what a callback-slot receiver keeps (MR !347 fix round 10)", () => {
+    const cleared = slotWrites().filter((shape) => (shape.lands === "below" || shape.setter) && !reported(SERVICE_IMPORTS + shape.top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`)));
+    expect(cleared.map((shape) => shape.top)).toEqual([]);
+  });
+
+  // The other direction: a write onto a name itself, in a file that names no setter, stays clear.
+  it("clears every generated write onto a name itself after a callback-slot call (MR !347 fix round 10)", () => {
+    const marked = slotWrites().filter((shape) => shape.lands === "onto" && !shape.setter && reported(SERVICE_IMPORTS + shape.top + H(`${FROM_CHAR_CODE}\n${GUARD}\nres.json({});`)));
+    expect(marked.map((shape) => shape.top)).toEqual([]);
   });
 
   // MR !337 fix round 3: an argument that nests data-method calls is walked once. Work is counted, not

@@ -1360,16 +1360,25 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   const declaredHere = (id: ts.Identifier): boolean => bindings.symbol(id)?.declarations?.some((d) => d.getSourceFile() === sf) ?? false;
   const builtin = (id: ts.Identifier): boolean => BUILTIN_GLOBAL.has(id.text) && !declaredHere(id);
   // A primitive built-in (Number, Boolean, String, ...) at the callback position of a reviewed array or
-  // promise method is called there, never written onto, and its receiver does not hold it: `ids.map(Number).filter(Boolean)` (GitLab #2185).
-  // Operator ruling 2026-11-26 (precision first): on any receiver but an object or class of this file,
-  // whose own `map` may keep what it is handed (`{ map(f) { this.f = f; } }`, fix round 9), so that
-  // receiver holds the built-in, as on main. A method of this file that writes onto its parameter is read
-  // by functionSources (`{ map(f) { f.x = g; } }.map(String)`); an imported receiver's own `map` is
-  // GitLab #2258.
+  // promise method is called there: `ids.map(Number).filter(Boolean)` (GitLab #2185). Main links the
+  // receiver to it like any other argument; by the operator's ruling of 2026-11-26 (precision first) this
+  // does not. MR !347 fix round 10 (347-S9-1): the receiver may still keep it (`{ map(f) { this.f = f; } }`,
+  // or an import's own `map`), so it is recorded in `keepers` and judged by where the file's writes land
+  // (the keeper pass below). A method of this file that writes onto its parameter is read by
+  // functionSources (`{ map(f) { f.x = g; } }.map(String)`).
+  const keepers = new Set<ts.Symbol | string>();
+  // The planted names a write lands on itself (`x.k = v`), not somewhere below it (`x.a.k = v`).
+  const onto = new WeakSet<ts.Identifier>();
+  // What a name is or is part of, as opposed to what it stores: aliasOf less the values written into it
+  // (`x.k = v`), handed to its methods (`x.push(v)`) or listed in a literal it is bound to (`x = { k: v }`).
+  const isOf = new Map<ts.Symbol | string, ts.Identifier[]>();
+  // An expression under its parentheses and type-only wrappers.
+  const bare = (expr: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isNonNullExpression(expr) ? bare(expr.expression) : expr);
+  const literal = (value: ts.Expression): boolean => ts.isObjectLiteralExpression(bare(value)) || ts.isArrayLiteralExpression(bare(value));
   const builtinCallback = (call: ts.CallExpression | ts.NewExpression, a: ts.Expression, i: number): boolean => {
     const callee = unwrap(call.expression);
     const u = unwrap(a);
-    if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(u) || !builtin(u) || !DATA_FUNCTION.has(u.text) || ownerOf(callee.expression, 0) !== undefined) return false;
+    if (!ts.isPropertyAccessExpression(callee) || !ts.isIdentifier(u) || !builtin(u) || !DATA_FUNCTION.has(u.text)) return false;
     return (CALLBACK_METHOD.get(callee.name.text) ?? MAPPING_METHOD.get(callee.name.text) ?? []).includes(i);
   };
   // The function a name is bound to in this file, if any.
@@ -1384,19 +1393,28 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     const d = bindings.symbol(id)?.valueDeclaration;
     return d !== undefined && ts.isClassDeclaration(d) && d.getSourceFile() === sf ? d : undefined;
   };
+  // The initializer a name is declared with, `const` or not.
+  const declaredInit = (id: ts.Identifier): ts.Expression | undefined => {
+    const d = bindings.symbol(id)?.valueDeclaration;
+    return d !== undefined && ts.isVariableDeclaration(d) ? d.initializer : undefined;
+  };
   // The `const` initializer a name stands for.
   const constInit = (id: ts.Identifier): ts.Expression | undefined => {
     const d = bindings.symbol(id)?.valueDeclaration;
-    return d !== undefined && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && (d.parent.flags & ts.NodeFlags.Const) !== 0 ? d.initializer : undefined;
+    return d !== undefined && ts.isVariableDeclaration(d) && (d.parent.flags & ts.NodeFlags.Const) !== 0 ? declaredInit(id) : undefined;
   };
-  // The object literal or class of this file a value is: the literal or a const bound to it, the class, or
-  // an instance of it.
+  // The object literal or class of this file a value is: the literal or a name declared with it (MR !347
+  // fix round 10: `let` as well as `const`), the class, an instance of it, or `Object.create` of one.
   const ownerOf = (expr: ts.Expression, depth: number): ts.Node | undefined => {
     const e = unwrap(expr);
     if (depth > 8) return undefined;
     if (ts.isObjectLiteralExpression(e) || ts.isClassExpression(e)) return e;
     if (ts.isNewExpression(e)) return ownerOf(e.expression, depth + 1);
-    const init = ts.isIdentifier(e) ? constInit(e) : undefined;
+    if (ts.isCallExpression(e) && e.arguments[0] !== undefined) {
+      const callee = unwrap(e.expression);
+      if (ts.isPropertyAccessExpression(callee) && callee.name.text === "create" && ts.isIdentifier(callee.expression) && callee.expression.text === "Object" && !declaredHere(callee.expression)) return ownerOf(e.arguments[0], depth + 1);
+    }
+    const init = ts.isIdentifier(e) ? declaredInit(e) : undefined;
     return ts.isIdentifier(e) ? localClass(e) ?? (init === undefined ? undefined : ownerOf(init, depth + 1)) : undefined;
   };
   const isGetPrototypeOf = (expr: ts.Expression, depth: number): boolean => {
@@ -1460,7 +1478,7 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
   const hold = (name: ts.Identifier, kind: ValueKind): void => {
     if (kind !== undefined && kind !== "primitive") holders.set(key(name), kind);
   };
-  const link = (names: readonly ts.Identifier[], value: ts.Expression): void => {
+  const link = (names: readonly ts.Identifier[], value: ts.Expression, stores = false): void => {
     const kind = prototypeIn(value, true) ? "prototype" : kindOf(value);
     for (const name of names) hold(name, kind);
     // MR !347 fix round 4 (347-R3-1): main's rule, read only where main read it (a function planted onto
@@ -1473,15 +1491,23 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     const roots: ts.Identifier[] = [];
     valueRoots(value, roots);
     if (roots.length === 0) return;
-    for (const name of names) aliasOf.set(key(name), [...(aliasOf.get(key(name)) ?? []), ...roots]);
+    for (const name of names) {
+      aliasOf.set(key(name), [...(aliasOf.get(key(name)) ?? []), ...roots]);
+      if (!stores) isOf.set(key(name), [...(isOf.get(key(name)) ?? []), ...roots]);
+    }
   };
   const visit = (n: ts.Node): void => {
     if (ts.isBinaryExpression(n) && isAssignment(n.operatorToken.kind)) {
       const mayStoreFunction = STORING_ASSIGNMENT.has(n.operatorToken.kind) && !dataValue(n.right, global);
+      const before = planted.length;
       assignedNames(n.left, mayStoreFunction, ids, planted);
       if (mayStoreFunction && (touchesPrototype(n.left) || writesBuiltinThroughNamespace(n.left))) patched = true;
       const target = unwrap(n.left);
-      if (mayStoreFunction && (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target))) writes.push({ object: target.expression, name: memberName(target) });
+      if (mayStoreFunction && (ts.isPropertyAccessExpression(target) || ts.isElementAccessExpression(target))) {
+        writes.push({ object: target.expression, name: memberName(target) });
+        const root = planted[before];
+        if (root !== undefined && root === bare(target.expression)) onto.add(root);
+      }
     }
     else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) assignedNames(n.operand, false, ids, planted);
     else if ((ts.isForInStatement(n) || ts.isForOfStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) assignedNames(n.initializer, true, ids, planted);
@@ -1493,11 +1519,12 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     if (ts.isBinaryExpression(n) && STORING_ASSIGNMENT.has(n.operatorToken.kind)) {
       const targets: ts.Identifier[] = [];
       targetIds(n.left, targets);
-      link(targets, n.right);
+      const left = unwrap(n.left);
+      link(targets, n.right, ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left) || (ts.isIdentifier(left) && literal(n.right)));
     } else if (ts.isVariableDeclaration(n) && n.initializer !== undefined) {
       const names: ts.Identifier[] = [];
       bindingIds(n.name, names);
-      link(names, n.initializer);
+      link(names, n.initializer, ts.isIdentifier(n.name) && literal(n.initializer));
       // `const { Math: M } = globalThis`, `const { prototype: P } = String`.
       if (ts.isObjectBindingPattern(n.name)) {
         const base = kindOf(n.initializer);
@@ -1517,7 +1544,7 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     } else if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
       calls.push(n);
       const receiver = ts.isPropertyAccessExpression(n.expression) || ts.isElementAccessExpression(n.expression) ? chainBase(n.expression) : undefined;
-      if (receiver !== undefined && ts.isIdentifier(receiver)) (n.arguments ?? []).forEach((arg, i) => builtinCallback(n, arg, i) || link([receiver], arg));
+      if (receiver !== undefined && ts.isIdentifier(receiver)) (n.arguments ?? []).forEach((arg, i) => (builtinCallback(n, arg, i) ? keepers.add(key(receiver)) : link([receiver], arg, true)));
       // GitLab #2185: `Object.defineProperty(req, "h", { get: () => f })` and its kin write onto their
       // first argument like an assignment does.
       const callee = unwrap(n.expression);
@@ -1719,6 +1746,22 @@ function unstableNames(sf: ts.SourceFile): { unstable: (reference: ts.Identifier
     if (held === "prototype" || held === "builtin" || held === "constructor" || prototypeSources.has(k)) patched = true;
     unstable.add(k);
   });
+  // MR !347 fix round 10 (347-S9-1): main marks the file when a function-valued write reaches a receiver
+  // that was handed a built-in, and so does this, since the receiver may keep it and the write may land
+  // on it (`p.f.x = g`, `const h = p.f; h.x = g`, `p.map(String).x = g`). For a write onto a name itself
+  // (`x.k = g`) two reaches are left out, because the property goes on the object that name holds: the
+  // name (`names.render = g` writes onto the receiver, not onto what it keeps) and what the name only
+  // stores (`update.address = address` does not write onto `address`). What the name is, or is part of,
+  // is still followed. Both rest on a plain property write running no code: a file that names a setter
+  // takes main's verdict whole, and a setter in code this file does not show is the implicit execution
+  // main does not read either (GitLab #2255).
+  if (keepers.size > 0) {
+    const plain = !definesSetter(sf);
+    const reaching = planted.flatMap((p) => (plain && onto.has(p) ? [...(isOf.get(key(p)) ?? []), ...parameterSources(p)] : [p]));
+    follow(reaching, (_id, k) => {
+      if (keepers.has(k)) patched = true;
+    });
+  }
   // MR !347 fix round 1 (347-S1-4): a member written onto a prototype or a built-in, or a built-in
   // written onto a namespace, by any route kindOf reads (`proto().trim = f`, `""[k].trim = f`,
   // `const M = globalThis.Math; M.random = f`), and the target of an Object.assign-style writer.
@@ -1961,6 +2004,23 @@ function escapingConstants(sf: ts.SourceFile, bindings: SourceBindings): (ts.Sym
     }
   }
   return escaped;
+}
+
+// What a file names when it gives an object a setter or another prototype (whose setters it then has).
+const SETTER_MAKER = new Set(["set", "Proxy", "__defineSetter__", "defineProperty", "defineProperties", "setPrototypeOf", "__proto__"]);
+
+// Whether this file may define code that runs on a plain property write: a setter written as an accessor,
+// a mention of one of the names above in an identifier or a string (so an aliased or quoted one counts),
+// or `Object.create` with descriptors. A method named `set` that is only called defines none
+// (`headers.set(k, v)`).
+function definesSetter(node: ts.Node): boolean {
+  if (ts.isSetAccessorDeclaration(node)) return true;
+  if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && SETTER_MAKER.has(node.text)) {
+    const called = ts.isPropertyAccessExpression(node.parent) && node.parent.name === node && ts.isCallExpression(node.parent.parent) && node.parent.parent.expression === node.parent;
+    if (node.text !== "set" || !called) return true;
+  }
+  if (ts.isCallExpression(node) && node.arguments.length > 1 && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "create") return true;
+  return ts.forEachChild(node, (child) => definesSetter(child) || undefined) ?? false;
 }
 
 function bindingIds(name: ts.BindingName, into: ts.Identifier[]): void {
