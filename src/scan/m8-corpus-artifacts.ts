@@ -18,6 +18,8 @@ export interface M8TargetResult {
   phases: Record<M8TargetPhase, number> | null;
   scorecard: { rows: unknown[]; findings: Record<string, unknown[]> } | null;
   error?: string;
+  // Review 353-R1-3: the line redactor withheld the rest of the child's CI log; its notice.
+  logWithheld?: string;
 }
 
 interface M8AggregateReport {
@@ -29,6 +31,22 @@ interface M8AggregateReport {
   passed: number;
   failed: number;
   ok: boolean;
+}
+
+// Review 353-R1-3: Harvey's two timing markers, read from a child's raw output line so a line redactor that withheld the
+// rest of the CI log does not lose them. Client output can imitate a marker, so only numbers are taken from the line (at
+// most seven digits and one decimal each) and the marker is rebuilt from them and fixed words; no other text of the line
+// passes. Undefined for any other line.
+export function canonicalM8Marker(line: string, target: string): string | undefined {
+  const text = line.endsWith("\r") ? line.slice(0, -1) : line;
+  const phases = /^M8 PHASES: test baseline (\d{1,7}\.\d)s, mutation (\d{1,7}\.\d)s, line coverage (\d{1,7}\.\d)s$/.exec(text);
+  if (phases) return `M8 PHASES: test baseline ${phases[1]}s, mutation ${phases[2]}s, line coverage ${phases[3]}s`;
+  const prefix = `${target}: `;
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith(prefix)) return undefined;
+  const banner = /^(\d{1,7})s — (.*)$/.exec(trimmed.slice(prefix.length));
+  const clone = banner?.[2]!.split(", ").map((part) => /^clone (\d{1,7}\.\d)s$/.exec(part)).find(Boolean);
+  return banner && clone ? `  ${target}: ${banner[1]}s — clone ${clone[1]}s` : undefined;
 }
 
 export function m8PhasesFromOutput(
@@ -106,6 +124,7 @@ export function parseM8TargetResult(raw: string, source: string): M8TargetResult
   if (!Number.isInteger(value.exitCode)) throw new Error(`${source}: exitCode must be an integer`);
   if (!finiteNonNegative(value.durationMs)) throw new Error(`${source}: durationMs must be finite and non-negative`);
   if (value.error !== undefined && typeof value.error !== "string") throw new Error(`${source}: error must be a string when present`);
+  if (value.logWithheld !== undefined && typeof value.logWithheld !== "string") throw new Error(`${source}: logWithheld must be a string when present`);
 
   let phases: M8TargetResult["phases"] = null;
   if (value.phases !== null) {
@@ -136,6 +155,7 @@ export function parseM8TargetResult(raw: string, source: string): M8TargetResult
     phases,
     scorecard,
     ...(value.error === undefined ? {} : { error: value.error }),
+    ...(value.logWithheld === undefined ? {} : { logWithheld: value.logWithheld }),
   };
 }
 

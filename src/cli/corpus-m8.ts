@@ -7,13 +7,14 @@ import { EXTERNAL_CORPUS } from "../scan/external-corpus.js";
 import {
   aggregateM8TargetResults,
   buildM8CorpusPlan,
+  canonicalM8Marker,
   m8PhasesFromOutput,
   parseM8TargetResult,
   type M8TargetResult,
 } from "../scan/m8-corpus-artifacts.js";
 import { M8_CORPUS_CONFIGS } from "../scan/m8-corpus.js";
 import { readRecursiveSafe } from "../fs-walk.js";
-import { createBoundedLineRedactor, redactSecrets } from "../secret-redact.js";
+import { createBoundedLineRedactor, createLineRedactionScope, redactSecrets } from "../secret-redact.js";
 
 try {
   const flags = ["--github-output", "--target", "--out", "--artifacts"];
@@ -45,6 +46,7 @@ try {
   }
 
   const MAX_FORWARDED_LINE_CHARS = 64 * 1024;
+  const MAX_MARKER_LINE_CHARS = 512;
   const MAX_CAPTURED_TAIL_CHARS = 32 * 1024;
 
   interface DiagnosticCapture {
@@ -95,19 +97,24 @@ try {
     const markerTail = { stdout: "", stderr: "" };
     const mutationMarker = "src/cli/mutation-scan.ts";
     let mutationCliStartedMs: number | undefined;
+    // Review 353-S1-2: both streams go to one CI log, so their redactors share what they hid and whether they withheld.
+    const redaction = createLineRedactionScope();
+    // Review 353-R1-3: the timing markers are rebuilt from each raw line (canonicalM8Marker), not taken from the redacted
+    // output, which stops once the forwarder withholds. A marker is short, so a line is kept to MAX_MARKER_LINE_CHARS.
+    const rawLine = { stdout: "", stderr: "" };
+    const takeMarker = (line: string): void => {
+      const marker = canonicalM8Marker(line, target);
+      if (marker !== undefined) timingOutput = `${timingOutput}${marker}\n`.slice(-8 * 1024);
+    };
     for (const [name, stream] of [["stdout", run.stdout], ["stderr", run.stderr]] as const) {
       // Complete lines are held until they can be scrubbed as one unit, so a credential split across
       // arbitrary pipe chunks never reaches CI output. Lines over the fixed cap are replaced with a
       // progress marker and discarded through their newline; final partial lines are scrubbed at EOF.
       const forwarder = createBoundedLineRedactor({
         maxLineChars: MAX_FORWARDED_LINE_CHARS,
+        scope: redaction,
         write: (redacted) => process.stderr.write(redacted),
-        onRedacted: (redacted) => {
-          captureDiagnostic(streamCapture[name], redacted);
-          if (redacted.includes(`${target}:`) || redacted.includes("M8 PHASES:")) {
-            timingOutput = `${timingOutput}${redacted}`.slice(-8 * 1024);
-          }
-        },
+        onRedacted: (redacted) => captureDiagnostic(streamCapture[name], redacted),
       });
       stream.setEncoding("utf8");
       stream.on("data", (chunk: string) => {
@@ -116,9 +123,15 @@ try {
           mutationCliStartedMs = performance.now() - started;
         }
         markerTail[name] = markerProbe.slice(-(mutationMarker.length - 1));
+        const lines = (rawLine[name] + chunk).split("\n");
+        rawLine[name] = lines.pop()!.slice(0, MAX_MARKER_LINE_CHARS + 1);
+        for (const line of lines) if (line.length <= MAX_MARKER_LINE_CHARS) takeMarker(line);
         forwarder.write(chunk);
       });
-      stream.once("end", () => forwarder.end());
+      stream.once("end", () => {
+        if (rawLine[name].length <= MAX_MARKER_LINE_CHARS) takeMarker(rawLine[name]);
+        forwarder.end();
+      });
     }
     const { exitCode, signal, error: runError } = await new Promise<{ exitCode: number; signal: string | null; error?: string }>((done) => {
       let error: string | undefined;
@@ -144,6 +157,9 @@ try {
         ? `child ${name} (redacted excerpt): ${failureExcerpt(capturedDiagnostic(streamCapture[name]))}`
         : undefined).filter(Boolean).join("; ")
       : undefined;
+    // Review 353-R1-3: a withheld CI log is recorded, so a failure is not read as the child's silence.
+    const logWithheld = redaction.withheld()?.trim();
+    const withheldCause = logWithheld === undefined ? undefined : `the CI log forwarder withheld the rest of the child's output: ${logWithheld}`;
     const result: M8TargetResult = {
       schemaVersion: 1,
       target,
@@ -152,7 +168,8 @@ try {
       durationMs,
       phases,
       scorecard,
-      ...(status === "failed" ? { error: redactSecrets([parseError, runError, signal ? `terminated by ${signal}` : undefined, `child exited ${exitCode}`, childEvidence].filter(Boolean).join("; ")) } : {}),
+      ...(status === "failed" ? { error: redactSecrets([parseError, runError, signal ? `terminated by ${signal}` : undefined, `child exited ${exitCode}`, withheldCause, childEvidence].filter(Boolean).join("; ")) } : {}),
+      ...(logWithheld === undefined ? {} : { logWithheld }),
     };
     writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`);
     console.error(`M8 TARGET ${status.toUpperCase()}: ${target} in ${(durationMs / 1000).toFixed(1)}s — verdict deferred to aggregate`);
@@ -170,7 +187,11 @@ try {
     try {
       results = paths.map((path) => {
         const result = parseM8TargetResult(readFileSync(path, "utf8"), basename(resolve(path, "..")));
-        return result.error === undefined ? result : { ...result, error: redactSecrets(result.error) };
+        return {
+          ...result,
+          ...(result.error === undefined ? {} : { error: redactSecrets(result.error) }),
+          ...(result.logWithheld === undefined ? {} : { logWithheld: redactSecrets(result.logWithheld) }),
+        };
       });
     } catch (error) {
       const detail = redactSecrets(error instanceof Error ? error.message : String(error));
@@ -184,6 +205,7 @@ try {
         ? Object.entries(target.phases).map(([phase, ms]) => `${phase} ${(ms / 1000).toFixed(1)}s`).join(", ")
         : "phase timings unavailable because the target failed before writing a scorecard";
       console.error(`  ${target.status === "passed" ? "✓" : "✗"} ${target.target}: ${phases}`);
+      if (target.logWithheld !== undefined) console.error(`    ${target.target}: CI log withheld part-way: ${target.logWithheld}`);
     }
     for (const target of report.unconfiguredTargets) console.error(`  ↷ ${target.target}: COUNTED NOT MUTATION-SCORED — ${target.reason}`);
     console.error(`M8 CRITICAL PATH: ${report.criticalPath.target} ${(report.criticalPath.durationMs / 1000).toFixed(1)}s`);

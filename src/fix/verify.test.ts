@@ -576,9 +576,13 @@ describe("the 50-line evidence tail reads a bounded window (GitLab #2188)", () =
     }
     return `${parts.join("")}FAIL src/reset.test.ts > resets\n[harvey] stopped waiting after 900000ms`;
   };
+  // GitLab #2250: a JSON headers log whose per-request id comes after `authorization` gives every line a different scheme
+  // tail, each read in full until the tails were read from their first credential value.
+  const ID_AFTER_AUTHORIZATION = (i: number): string => `{"level":"debug","headers":{"authorization":"Bearer Zq9test-token-fixture","x-request-id":"req-${i.toString(16).padStart(8, "0")}","x-api-key":"Zq9test_api_key_fixture"}}\n`;
   const REQUEST_LOGS: [string, (i: number) => string, string][] = [
     ["curl -v", (i) => `> GET /api/v1/items/${i} HTTP/1.1\n> Authorization: Bearer Zq9fixture.jwt.value; password reset flow id=${i}\n`, "Zq9fixture.jwt.value"],
     ["JSON headers", (i) => `{"level":"debug","msg":"request","req":{"method":"GET","url":"/api/v1/items/${i}","headers":{"authorization":"Bearer Zq9test-token-fixture","x-api-key":"Zq9test_api_key_fixture","accept":"application/json"}}}\n`, "Zq9test_api_key_fixture"],
+    ["JSON headers with a request id after authorization", ID_AFTER_AUTHORIZATION, "Zq9test_api_key_fixture"],
   ];
   it.each(REQUEST_LOGS)("prints the tail of a %s request log of 8 and 32 MiB however slow the clock says the read is", (_shape, line, secret) => {
     let now = 0;
@@ -595,11 +599,15 @@ describe("the 50-line evidence tail reads a bounded window (GitLab #2188)", () =
     }
   });
 
-  // The residual GitLab #2250 names, pinned so a change to it is seen: a headers log whose every scheme tail differs (a
-  // request id) and holds a credential word with a value is read in full per line, so at 16 MiB it passes the budget.
-  it("withholds a request log whose scheme tails all differ, past the work budget (GitLab #2250 residual)", () => {
-    const log = requestLog((i) => `{"level":"debug","headers":{"authorization":"Bearer Zq9test-token-fixture","x-request-id":"req-${i.toString(16).padStart(8, "0")}","x-api-key":"Zq9test_api_key_fixture"}}\n`, 16 * MiB);
-    expect(redactSecretsTail(log, 50)).toBe(WITHHELD);
+  // GitLab #2250: the shape above at 16 MiB too, where the read in full per line passed the budget (16 and 32 MiB were
+  // withheld on main 1a3353729).
+  it("prints the tail of a request log whose scheme tails all differ before their credential value, at 8, 16 and 32 MiB", () => {
+    for (const size of [8 * MiB, 16 * MiB, 32 * MiB]) {
+      const tail = redactSecretsTail(requestLog(ID_AFTER_AUTHORIZATION, size), 50);
+      expect(tail.endsWith("FAIL src/reset.test.ts > resets\n[harvey] stopped waiting after 900000ms"), `${size / MiB} MiB`).toBe(true);
+      expect(tail).not.toContain("Zq9test_api_key_fixture");
+      expect(tail).not.toContain("Zq9test-token-fixture");
+    }
   });
 
   it("returns exactly the whole-text tail for a capture inside the window", () => {
@@ -620,7 +628,7 @@ describe("the 50-line evidence tail reads a bounded window (GitLab #2188)", () =
     expect(took, `${took.toFixed(0)} ms`).toBeLessThan(2_000);
     expect(tail.split("\n")).toHaveLength(50);
     expect(tail.split("\n").every((line) => line === "Authorization: Bearer [REDACTED]")).toBe(true);
-    // GitLab #2241: the two request logs above, at 32 MiB, inside the same budget.
+    // GitLab #2241 and #2250: the request logs above, at 32 MiB, inside the same budget.
     for (const [shape, line] of REQUEST_LOGS) {
       const log = requestLog(line, 32 * MiB);
       const began = performance.now();
@@ -746,6 +754,15 @@ describe("runCommand — the timeout bound", () => {
   // arrives in practice, since extractCiRunSteps emits a multi-line `run: |` block as one command
   // and client scripts chain with `&&`. Reverting `detached` + the group kill in runCommand turns
   // this red at ~5s.
+  // GitLab #2250: the timeout line is Harvey's own and is added after the scrub. Added before it, a capture ending in a
+  // credential label gave the line to the label as its value (`[REDACTED] stopped waiting ...`), and a tail withheld for the
+  // redaction budget lost it. The only timing here is the shell printing ten bytes within 1.5 s of its start.
+  it("keeps its timeout line whole after a capture that ends in a credential label", async () => {
+    const slow = await runCommand(`printf 'password:\\n'; sleep 30`, process.cwd(), 1_500);
+    expect(slow.exitCode).not.toBe(0);
+    expect(slow.outputTail).toBe("password:\n\n[harvey] stopped waiting after 1500ms — command exceeded the client-check timeout");
+  }, 20_000);
+
   it("bounds a COMPOUND command too — inherited pipes cannot hold the verification open", async () => {
     const start = Date.now();
     const slow = await runCommand(`${node} -e "setTimeout(() => {}, 5000)" ; true`, process.cwd(), 300);

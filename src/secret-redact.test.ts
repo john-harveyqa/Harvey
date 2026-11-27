@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { createBoundedLineRedactor, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
+import { createBoundedLineRedactor, createLineRedactionScope, credentialSecretsFromUrl, environmentCredentialValues, redactAdjacentHexTokens, redactConfiguredSecrets, redactJsonStrings, redactSecrets, routeCredentialSecrets, spilledBaseSecrets } from "./secret-redact.js";
 
 // GitLab #1470/#1571: the value-based layer lighthouse-scan applies to every output. It must find the
 // credential wherever a tool copied it (a raw LHR repeats the --url's userinfo on each resource URL)
@@ -1572,6 +1572,169 @@ describe("the line redactor carries an open private-key block across lines (GitL
     ];
     const rand = seeded(0x2179);
     for (const text of keep) for (let run = 0; run < 20; run++) expect(inChunks(text, rand)).toBe(text);
+  });
+});
+
+// GitLab #2252: the whole-text scrub hides each key block, body run and scheme credential value wherever it occurs, and the
+// line redactor read each line alone, so a value it hid on one line printed when it came again on a later one (corpus-m8
+// forwards a child's output to the CI log through it). Made-up values.
+describe("the line redactor hides on later lines what an earlier line hid by value (GitLab #2252)", () => {
+  const inChunks = (text: string, size: number, options: { maxLineChars?: number; work?: { built: number; scanned: number } } = {}): string => {
+    let out = "";
+    const redactor = createBoundedLineRedactor({ write: (chunk) => { out += chunk; }, ...options });
+    for (let at = 0; at < text.length; at += size) redactor.write(text.slice(at, at + size));
+    redactor.end();
+    return out;
+  };
+  const SIZES = [1, 2, 3, 5, 7, 13, 1_000];
+
+  it.each([
+    // The issue's input: a body run, then the same run on a later line.
+    ["a key body run", "-----BEGIN RSA PRIVATE KEY-----\nMIIEbodySecret0123abcdefXYZ\n-----END RSA PRIVATE KEY-----\nMIIEbodySecret0123abcdefXYZ4 shown?\n", "MIIEbodySecret0123abcdefXYZ"],
+    ["the credential after an Authorization scheme's `=`", "Authorization: Bearer = Zq9SchemeValue02\nretry Zq9SchemeValue02 now\n", "Zq9SchemeValue02"],
+    // The Authorization rule and the scheme tail read across a line break.
+    ["an Authorization scheme on the line after its header", "authorization:\nBearer = Zq9SchemeValue01\nretry Zq9SchemeValue01\n", "Zq9SchemeValue01"],
+    ["a Basic credential on the line after its scheme", "Authorization: Basic\n Zq9BasicValue001\nnext\n", "Zq9BasicValue001"],
+    // The GitLab #2237 class: a credential word glued to a vendor key sends the text down the path that hides the inside
+    // passes' values by their text.
+    ["an inside value on the carried path", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token='Hu9ter2hu8ter'\nretry with Hu9ter2hu8ter\n", "Hu9ter2hu8ter"],
+    // Review 353-R1-1: the carried path's lost piece, hidden by its text, then in a URL's user-name slot, which this
+    // tree's URL rule releases as a word.
+    ...["clone https://deploykeyvalue@example.com/acme/repo.git", "git+ssh://deploykeyvalue@example.com/x", "npm://deploykeyvalue@registry.example.com"].map((repeat) =>
+      [`a lost piece repeated as ${repeat.split("://")[0]} user name`, `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=deploykeyvalue\nordinary\n${repeat}\nlast\n`, "deploykeyvalue"] as [string, string, string]),
+    // 353-R1-1, 353-S1-1: an inside value whose label ends the line before; the value is hidden through a held label or
+    // hideNextValue, and the whole-text scrub hides it by its text.
+    ["an inside value whose label ends the line before", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1\ntoken Zq9tokenvalue,password:\nHu9ter2hu8terX\nretry with Hu9ter2hu8terX\n", "Hu9ter2hu8terX"],
+    ["an inside value after a quote, its label ending the line before", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token=\n'Hu9ter2hu8ter'\nretry with Hu9ter2hu8ter\n", "Hu9ter2hu8ter"],
+    ["an inside value after a colon label ending the line before", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token:\nHu9ter2hu8ter\nretry with Hu9ter2hu8ter\n", "Hu9ter2hu8ter"],
+    // 353-S2-1, 353-R2-1: a held value that starts with dashes, even with `BEGIN` after them, is no key marker.
+    ...["-----Hu9ter2hu8ter", "------Hu9ter2", "-----BEGINHu9ter2hu8ter"].flatMap((value) => [
+      [`a dash-led inside value ${value} after a quote`, `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token=\n'${value}'\nretry with ${value}\n`, value],
+      [`a dash-led inside value ${value} after a hidden label`, `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1\ntoken Zq9tokenvalue,password:\n${value}\nretry with ${value}\n`, value],
+    ] as [string, string, string][]),
+    // Review 353-R2-2: an inside value is hidden by its text once main has hidden a value the passes lost, here on a line
+    // after the inside value and before its repeat.
+    ["an inside value whose path is decided by a later line", "token Zq9tokenvalue,password:\nHu9ter2hu8terX\nsk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1\nretry with Hu9ter2hu8terX\n", "Hu9ter2hu8terX"],
+    // 353-R2-2: once main's own rules show a lost piece the whole text fails closed, and a later line is rendered as its
+    // fail-closed path is: the URL user name this tree releases is hidden there by main's rule.
+    ["a lost piece in a URL after the whole text failed closed", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=deploykeyvalue\nretry deploykeyvalue\nclone https://deploykeyvalue@example.com/r.git\n", "deploykeyvalue@"],
+  ])("prints what the whole-text scrub prints for %s, at every chunk size", (_label, text, secret) => {
+    const whole = redactSecrets(text);
+    expect(whole).not.toContain(secret);
+    for (const size of SIZES) expect(inChunks(text, size), `chunks of ${size}`).toBe(whole);
+  });
+
+  // Found under GitLab #2252, on main too: a line too long to print was not read, so a credential label it ended in was
+  // not held, and the value on the next line printed.
+  it.each([
+    ["a credential word", `${"y ".repeat(40)}password:\n\nZq9LabelValue01x\nnext\n`, "[diagnostic line exceeded 64 characters; content suppressed]\n\n[REDACTED]\nnext\n"],
+    ["an Authorization header", `${"y ".repeat(40)}authorization:\nBearer = Zq9LabelValue02x\nretry Zq9LabelValue02x\n`, "[diagnostic line exceeded 64 characters; content suppressed]\nBearer [REDACTED] [REDACTED]\nretry [REDACTED]\n"],
+  ])("holds the label %s ends a line too long to print in", (_label, text, expected) => {
+    for (const size of SIZES) expect(inChunks(text, size, { maxLineChars: 64 }), `chunks of ${size}`).toBe(expected);
+  });
+
+  it("reads a line too long to print for the values it carries", () => {
+    const text = `${"y ".repeat(200)}authorization: Bearer = Zq9SchemeValue03\n-----BEGIN EC PRIVATE KEY-----\n${"MHcC".repeat(40)} Zq9LongBodyRun04\n-----END EC PRIVATE KEY-----\nretry Zq9SchemeValue03 and Zq9LongBodyRun04\n`;
+    for (const size of SIZES) {
+      expect(inChunks(text, size, { maxLineChars: 64 })).toBe("[diagnostic line exceeded 64 characters; content suppressed]\n[REDACTED][diagnostic line exceeded 64 characters; content suppressed]\n\nretry [REDACTED] and [REDACTED]\n");
+    }
+  });
+
+  // Criterion 2: past the budget the rest is withheld, and the output says so. A line too long to read whole withholds the
+  // rest only when it can carry something.
+  const BUDGET = "[REDACTED: the rest of this output is withheld because the earlier output holds more credential-bearing text than Harvey's redaction budget covers]\n";
+  const LONG_LINE = "[REDACTED: the rest of this output is withheld because a line too long for Harvey to check held credential-bearing text that later lines could repeat]\n";
+  it("withholds the rest of the output, and says so, past the budget the whole-text scrub hides everything at", () => {
+    const values = Array.from({ length: 12_000 }, (_, i) => `Authorization: Bearer = Zq9${i.toString(36).padStart(4, "0")}DistinctBearerValue`).join("\n");
+    const text = `${values}\nretry Zq90000DistinctBearerValue\nlast line\n`;
+    expect(redactSecrets(text)).toBe("[REDACTED]");
+    const out = inChunks(text, 4_096);
+    expect(out.endsWith(`Authorization: Bearer [REDACTED] [REDACTED]\n${BUDGET}`)).toBe(true);
+    expect(out.split("\n").length).toBeLessThan(12_000);
+    // Below the budget nothing is withheld.
+    const fewer = `${values.split("\n").slice(0, 5_000).join("\n")}\nretry Zq90000DistinctBearerValue\nlast line\n`;
+    expect(inChunks(fewer, 4_096).endsWith("retry [REDACTED]\nlast line\n")).toBe(true);
+  });
+
+  it.each([
+    ["a credential word", `${"x".repeat(300_000)} secret_key='abc,token='Zq9LongValue05'\nretry Zq9LongValue05\n`, LONG_LINE],
+    ["an Authorization scheme", `${"y ".repeat(150_000)}authorization: Bearer = Zq9LongValue06\nretry Zq9LongValue06\n`, LONG_LINE],
+    ["a key body", `-----BEGIN RSA PRIVATE KEY-----\n${"MIIE".repeat(70_000)}\nZq9LongValue07\n-----END RSA PRIVATE KEY-----\nretry Zq9LongValue07\n`, "[REDACTED][diagnostic line exceeded 65536 characters; content suppressed]\n" + LONG_LINE],
+    ["nothing that can carry", `${"x".repeat(300_000)}\nretry Zq9LongValue08\n`, "retry Zq9LongValue08\n"],
+    // 353-S1-1: the line holds nothing that carries, but the label held from the line before reads its first value.
+    ["a value read through a label held from the line before", `Authorization: Bearer\n= Zq9LongValue09 ${"y ".repeat(140_000)}\nlater Zq9LongValue09\n`, LONG_LINE],
+  ])("withholds the rest after a line longer than the budget only when it can carry: %s", (_label, text, ending) => {
+    for (const size of [997, 65_536]) expect(inChunks(text, size).endsWith(ending), `chunks of ${size}`).toBe(true);
+  });
+
+  // Review 353-R1-2: the budget counts each distinct value once, as the whole-text scrub does, so a test that prints the
+  // same fixture key 200 times (about 347,000 characters of key text) withholds nothing; on 99e34adc7 it withheld after
+  // copy 153. The differential pins the withhold point to the whole-text scrub's hide-all point.
+  // Review 353-R2-2: the line redactor hides on a later line nothing the whole-text scrub shows there. A word after an
+  // ordinary trailing label is hidden in place only, as the whole text hides it; an inside value is not hidden by its text
+  // while main has hidden no lost value; a lost piece main's own output shows elsewhere fails the whole text closed, so it
+  // is not hidden in prose (on aba15aed1 `here, there,` printed as `her[REDACTED] ther[REDACTED]`).
+  it.each([
+    ["a vitest line ending in `token`", " ✓ src/auth.test.ts > rotates the refresh token\nIntegration suite for billing\n Test Files  2 passed (2)\nIntegration suite finished\n"],
+    ["a pnpm line ending in `token`", "Fetching the registry auth token\nProgress: resolved 1, reused 0, downloaded 0, added 0\nProgress: resolved 57, reused 50, downloaded 7, added 0\nSuccessfully installed dependencies\n"],
+    ["a password prompt", "Enter password:\nAuthentication succeeded\nAuthentication succeeded for the second host\n"],
+    ["an inside value with no lost value anywhere", "token Zq9tokenvalue,password:\nHu9ter2hu8terX\nretry with Hu9ter2hu8terX\n"],
+    ["a lost piece main's output shows on a later line", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=deploykeyvalue\nretry deploykeyvalue now\nlast\n"],
+  ])("prints on later lines what the whole-text scrub prints after %s", (_label, text) => {
+    for (const size of SIZES) expect(inChunks(text, size), `chunks of ${size}`).toBe(redactSecrets(text));
+  });
+
+  it("does not hide a short lost piece in later prose", () => {
+    const text = "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=e,ghp_ABCDEFGHIJKLMNOPQRSTUV\nsome ordinary line\nhere, there, everywhere, more\n";
+    const whole = redactSecrets(text).split("\n");
+    for (const size of SIZES) expect(inChunks(text, size).split("\n").slice(1), `chunks of ${size}`).toEqual(whole.slice(1));
+  });
+
+  it("counts a key block printed again and again once", () => {
+    const key = ["-----BEGIN RSA PRIVATE KEY-----", ...Array.from({ length: 25 }, (_, i) => `MIIEfixture${i.toString().padStart(2, "0")}${"A".repeat(53)}`), "-----END RSA PRIVATE KEY-----"].join("\n");
+    const text = `${Array.from({ length: 200 }, (_, i) => `test ${i} prints its fixture key\n${key}`).join("\n")}\nM8 PHASES: test baseline 1.0s, mutation 2.0s, line coverage 3.0s\n`;
+    expect(redactSecrets(text)).toContain("M8 PHASES:");
+    const out = inChunks(text, 4_096);
+    expect(out).toBe(redactSecrets(text));
+  });
+
+  // Review 353-S1-2: redactors given one scope share what they hid and whether they withheld (corpus-m8's stdout and
+  // stderr reach one CI log).
+  it("shares what it hid, and a withhold, with the other redactors of its scope", () => {
+    let log = "";
+    const scope = createLineRedactionScope();
+    const [stdout, stderr] = [0, 1].map(() => createBoundedLineRedactor({ scope, write: (chunk) => { log += chunk; } }));
+    stdout!.write("-----BEGIN RSA PRIVATE KEY-----\nZq9FakeBodyVal0123xyz\n-----END RSA PRIVATE KEY-----\n");
+    stderr!.write("Error: bad key Zq9FakeBodyVal0123xyz\n");
+    expect(log).toBe("[REDACTED]\nError: bad key [REDACTED]\n");
+    expect(scope.withheld()).toBeUndefined();
+    stdout!.write(`${"x".repeat(300_000)} token=abc\n`);
+    stderr!.write("printed after the withhold\n");
+    stdout!.end();
+    stderr!.end();
+    expect(log.endsWith(LONG_LINE)).toBe(true);
+    expect(scope.withheld()).toBe(LONG_LINE);
+  });
+
+  // Criterion 4, by count: every value inserted into an automaton, every line scan. Values are rebuilt once per level a
+  // group climbs (at most 19 levels under the budget) plus the merges scanning paid for (a quarter of the scanning), and
+  // each line is scanned by at most 19 groups, so the work is linear in the input. Rebuilding one automaton per line, the
+  // quadratic shape, builds about 4,000 times the values' length here.
+  it("does work linear in its input, counted", () => {
+    const measure = (count: number): { input: number; distinct: number; built: number; scanned: number } => {
+      const lines = Array.from({ length: count }, (_, i) => `Authorization: Bearer = Zq9${i.toString(36).padStart(5, "0")}Value\nsome text line ${i}\n`);
+      const text = `${lines.join("")}${"ordinary line after the values\n".repeat(count)}`;
+      const work = { built: 0, scanned: 0 };
+      inChunks(text, 65_536, { work });
+      return { input: text.length, distinct: count * "Zq900000Value".length, ...work };
+    };
+    for (const count of [2_000, 8_000]) {
+      const { input, distinct, built, scanned } = measure(count);
+      expect(built, `${count} values`).toBeLessThanOrEqual(19 * distinct + scanned / 4);
+      expect(scanned, `${count} values`).toBeLessThanOrEqual(19 * input);
+    }
+    const small = measure(2_000), large = measure(8_000);
+    expect((large.built + large.scanned) / (small.built + small.scanned)).toBeLessThan(4 * 1.5);
   });
 });
 
