@@ -1628,11 +1628,11 @@ describe("a secret check credits only request input against a named, non-public 
     ],
     "W1 helper param === T3 env.X, DB value / header": [
       { "env.ts": ENV, "lib/tier.ts": `import { env } from "../env";\nexport function isPro(productId) { return productId === env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(plan.product_id)) return Response.json({ tier: "free" });`, TIER) },
-      { "env.ts": ENV, "lib/tier.ts": `import { env } from "../env";\nexport function isPro(productId) { return productId === env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+      { "env.ts": ENV, "lib/tier.ts": `import { env } from "../env";\nexport function isPro(productId) { return productId === env.CRON_SECRET; }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
     ],
     "W2 helper param === a name destructured from process.env, literal / header": [
       { "lib/tier.ts": `const { PRO_PRODUCT_ID } = process.env;\nexport function isPro(productId) { return productId === PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
-      { "lib/tier.ts": `const { PRO_PRODUCT_ID } = process.env;\nexport function isPro(productId) { return productId === PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+      { "lib/tier.ts": `const { CRON_SECRET } = process.env;\nexport function isPro(productId) { return productId === CRON_SECRET; }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
     ],
     "W3 helper -> same(param, process.env.X), literal / header": [
       { "lib/eq.ts": SAME, "lib/tier.ts": `import { same } from "./eq";\nexport function isPro(productId) { return same(productId, process.env.PRO_PRODUCT_ID); }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
@@ -1712,7 +1712,74 @@ describe("a secret check credits only request input against a named, non-public 
     expect(run(shape(`globalThis.storedKey`)).census).toMatchObject({ covered: 1, selfAuthenticated: 0, emitted: 1 });
   });
 
-  for (const [name, [reports, clears]] of Object.entries(pairs)) {
+  // MR !355 round 3: the must-decide rule credits the deciding shapes main credited (355-R2-1) and still
+  // refuses the ones that do not decide (355-S1-3); a helper's input binds through the caller's own
+  // scope (355-R2-2); a returned function's parameters are input only for the exported handler
+  // (355-R2-3). Each pair is [the unsafe sibling that reports, the real check that clears].
+  const CRON = `import { isCron } from "../../../lib/cron";`;
+  const TSE = `import { timingSafeEqual } from "node:crypto";`;
+  const VERIFY = `const expected = Buffer.from(process.env.CRON_SECRET ?? "");\n  const given = Buffer.from(req.headers.get("x-signature") ?? "");\n  let valid = false;\n  try {\n    valid = timingSafeEqual(given, expected);\n  } catch {\n    valid = false;\n  }`;
+  const twoHandlers = (value: string) => `import { admin } from "../../../lib/admin";\n${CRON}\nexport async function GET(request) {\n  const authHeader = ${value};\n  if (!isCron(authHeader)) ${DENY}\n  ${READ}\n  return Response.json(data);\n}\nexport async function POST(request) {\n  const authHeader = ${value};\n  if (!isCron(authHeader)) ${DENY}\n  return Response.json({});\n}`;
+  const round3: typeof pairs = {
+    "R2-1 D1 webhook: valid = timingSafeEqual(…) in a try, never read / read in the deny": [
+      { [ROUTE]: route(VERIFY, TSE) },
+      { [ROUTE]: route(`${VERIFY}\n  if (!valid) ${DENY}`, TSE) },
+    ],
+    "R2-1 D2b a local read in a ?: whose results match / differ": [
+      { "lib/chk.ts": `export function check(req) { const ok = req.headers.get("a") === process.env.CRON_SECRET; return ok ? true : true; }`, [ROUTE]: route(`if (!check(req)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(req) { const ok = req.headers.get("a") === process.env.CRON_SECRET; return ok ? true : false; }`, [ROUTE]: route(`if (!check(req)) ${DENY}`, CHECK) },
+    ],
+    "R2-1 D3 ok || throw: a throw swallowed in its own try / a throw that leaves": [
+      { [ROUTE]: route(`const ok = ${HEADER} === process.env.CRON_SECRET;\n  ok || (() => { try { throw new Error("no"); } catch { return; } })();`) },
+      { [ROUTE]: route(`const ok = ${HEADER} === process.env.CRON_SECRET;\n  ok || (() => { throw new Error("no"); })();`) },
+    ],
+    "R2-1 D4 console.assert (does not throw) / assert": [
+      { [ROUTE]: route(`console.assert(${HEADER} === process.env.CRON_SECRET);`) },
+      { [ROUTE]: route(`assert(${HEADER} === process.env.CRON_SECRET);`, `import assert from "node:assert";`) },
+    ],
+    "R2-1 D5 key rotation: k === A || true / k === A || k === B": [
+      { "lib/key.ts": `export function validKey(k) { return k === process.env.API_KEY || true; }`, [ROUTE]: route(`if (!validKey(${HEADER})) ${DENY}`, `import { validKey } from "../../../lib/key";`) },
+      { "lib/key.ts": `export function validKey(k) { return k === process.env.API_KEY || k === process.env.API_KEY_OLD; }`, [ROUTE]: route(`if (!validKey(${HEADER})) ${DENY}`, `import { validKey } from "../../../lib/key";`) },
+    ],
+    "R2-2 GET and POST each declare authHeader: from a stored value / from the request": [
+      { "lib/cron.ts": `export function isCron(h) { return h === \`Bearer \${process.env.CRON_SECRET}\`; }`, [ROUTE]: twoHandlers(`globalThis.storedHeader`) },
+      { "lib/cron.ts": `export function isCron(h) { return h === \`Bearer \${process.env.CRON_SECRET}\`; }`, [ROUTE]: twoHandlers(`request.headers.get("authorization")`) },
+    ],
+    "R2-3 a factory's comparer the route calls with a constant / a wrapper the route exports": [
+      { "lib/guard.ts": `export function makeGuard() { return (value) => value === process.env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`const isPro = makeGuard();\n  if (!isPro("prod_1")) ${DENY}`, `import { makeGuard } from "../../../lib/guard";`) },
+      pairs["a wrapper whose returned handler checks: a DB value / the request it receives"]![1],
+    ],
+    "S1-3 R1 a throw swallowed by the helper's own try / a throw that leaves": [
+      { "lib/chk.ts": `export function check(a, b) { try { if (a !== b) throw new Error("no"); } catch (e) { console.warn(e); } return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { try { if (a !== b) throw new Error("no"); } catch (e) { console.warn(e); throw e; } return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "S1-3 R2 both branches return the same / different values": [
+      { "lib/chk.ts": `export function check(a, b) { if (a === b) { return true; } else { return true; } }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { if (a === b) { return true; } else { return false; } }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "S1-3 R9 return await ok() vs return ok() / return false vs return ok()": [
+      { "lib/chk.ts": `async function ok() { return true; }\nexport async function check(a, b) { if (a !== b) return await ok(); return ok(); }`, [ROUTE]: route(`if (!(await check(${HEADER}, process.env.CRON_SECRET))) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export async function check(a, b) { if (a !== b) return false; return true; }`, [ROUTE]: route(`if (!(await check(${HEADER}, process.env.CRON_SECRET))) ${DENY}`, CHECK) },
+    ],
+    "S1-3 R10 a branch return with no final return / with one": [
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) { console.warn("mismatch"); return true; } }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) { console.warn("mismatch"); return false; } return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "E2 T3 env.APP_URL (configuration) / T3 env.CRON_SECRET (credential)": [
+      { "env.ts": ENV.replace("CRON_SECRET: z.string()", "CRON_SECRET: z.string(), APP_URL: z.string()"), [ROUTE]: route(`if (req.headers.get("origin") !== env.APP_URL) ${DENY}`, `import { env } from "../../../env";`) },
+      { "env.ts": ENV, [ROUTE]: route(`if (${HEADER} !== env.CRON_SECRET) ${DENY}`, `import { env } from "../../../env";`) },
+    ],
+    "E4 a destructured secret with a default, compared loosely / without a default": [
+      { [ROUTE]: route(`const { CRON_SECRET = undefined } = process.env;\n  if (${HEADER} != CRON_SECRET) ${DENY}`) },
+      { [ROUTE]: route(`const { CRON_SECRET } = process.env;\n  if (${HEADER} !== CRON_SECRET) ${DENY}`) },
+    ],
+    "S1-3 R5 route-level throw swallowed by a try / a throw that leaves": [
+      { [ROUTE]: route(`try {\n    if (${HEADER} !== process.env.CRON_SECRET) throw new Error("no");\n  } catch (e) {\n    console.warn(e);\n  }`) },
+      { [ROUTE]: route(`if (${HEADER} !== process.env.CRON_SECRET) throw new Error("no");`) },
+    ],
+  };
+
+  for (const [name, [reports, clears]] of Object.entries({ ...pairs, ...round3 })) {
     it(`${name}: the first reports, its twin clears`, () => {
       const bad = run(reports);
       expect(soleRows(bad.findings), "reports").toEqual([`${ROUTE}:${(reports[ROUTE] ?? "").split("\n").findIndex((l) => l.includes("admin.from(")) + 1}`]);

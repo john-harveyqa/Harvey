@@ -1786,9 +1786,11 @@ function derives(sf: ts.SourceFile, e: ts.Node, origin: "env" | "input", params:
   let hit = false;
   const visit = (n: ts.Node) => {
     if (hit) return;
-    const envName = origin === "env" && ts.isExpression(n) ? (envReadName(n) ?? envMemberName(n, envObject)) : undefined;
+    const direct = origin === "env" && ts.isExpression(n) ? envReadName(n) : undefined;
+    const member = origin === "env" && ts.isExpression(n) && direct === undefined ? envMemberName(n, envObject) : undefined;
+    const envName = direct ?? member;
     if (envName !== undefined) {
-      hit = !PUBLIC_ENV.test(envName);
+      hit = !PUBLIC_ENV.test(envName) && (direct !== undefined || CREDENTIAL_NAME.test(envName));
       return;
     }
     if (origin === "input" && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && /^(?:headers|cookies)$/.test(n.expression.text)) hit = true;
@@ -1797,7 +1799,7 @@ function derives(sf: ts.SourceFile, e: ts.Node, origin: "env" | "input", params:
       else {
         const destructured = origin === "env" ? destructuredEnvName(sf, n.text, envObject) : undefined;
         const init = destructured === undefined ? variableInitializer(sf, n.text) : undefined;
-        if (destructured !== undefined) hit = !PUBLIC_ENV.test(destructured);
+        if (destructured !== undefined) hit = !PUBLIC_ENV.test(destructured) && CREDENTIAL_NAME.test(destructured);
         else if (init && derives(sf, init, origin, params, envObject, depth + 1)) hit = true;
       }
     }
@@ -1808,6 +1810,13 @@ function derives(sf: ts.SourceFile, e: ts.Node, origin: "env" | "input", params:
 }
 
 const PUBLIC_ENV = /^NEXT_PUBLIC_/;
+// MR !355 round 3: the two environment sources #2204 added (an env object's member, a name destructured
+// from process.env without a default) count only for a credential-named value, so they never clear a
+// route main reported on configuration such as `env.APP_URL` (sr2 E2). A `process.env.NAME` read keeps
+// main's rule, any non-public name (GitLab #2294 tracks configuration names counted there). A
+// destructured default (`{ CRON_SECRET = undefined }`) is refused: an unset secret then compares equal
+// to a missing header under `!=` (sr2 E4).
+const CREDENTIAL_NAME = /SECRET|TOKEN|KEY|PASSWORD|PASSWD|SIGNING|SIGNATURE|CREDENTIAL|HMAC|SALT|CLIENT_STATE|AUTH/i;
 
 // `<env>.NAME` or `<env>["NAME"]` on an environment object (envObject): the member's name.
 function envMemberName(e0: ts.Expression, envObject: (name: string) => boolean): string | undefined {
@@ -1828,7 +1837,7 @@ function destructuredEnvName(sf: ts.SourceFile, name: string, envObject: (name: 
       if (ts.isObjectBindingPattern(n.name) && n.initializer) {
         const init = strip(n.initializer);
         const fromEnv = isProcessEnv(init) || (ts.isIdentifier(init) && envObject(init.text));
-        const el = n.name.elements.find((x) => ts.isIdentifier(x.name) && x.name.text === name && !x.dotDotDotToken);
+        const el = n.name.elements.find((x) => ts.isIdentifier(x.name) && x.name.text === name && !x.dotDotDotToken && !x.initializer);
         if (fromEnv && el) found.push(el);
       }
     }
