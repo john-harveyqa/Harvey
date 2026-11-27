@@ -858,6 +858,9 @@ function inAssignmentTarget(n: ts.Node): boolean {
   for (let p = n.parent; p !== undefined; child = p, p = p.parent) {
     if (ts.isBinaryExpression(p)) return p.left === child && p.operatorToken.kind === ts.SyntaxKind.EqualsToken;
     if ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer === child) return true;
+    // MR !354 round 2 (354-R1-4, 354-S1-1): a shorthand's default (`{ a = [...xs] } = o`) runs as an
+    // ordinary expression when the member is missing.
+    if (ts.isShorthandPropertyAssignment(p) && p.objectAssignmentInitializer === child) return false;
     if (!ts.isArrayLiteralExpression(p) && !ts.isObjectLiteralExpression(p) && !ts.isSpreadElement(p) && !ts.isSpreadAssignment(p) && !ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p) && !ts.isParenthesizedExpression(p)) return false;
   }
   return false;
@@ -1075,6 +1078,8 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     if (ts.isForOfStatement(n)) return iterates(n.expression);
     if (ts.isSpreadElement(n) && !inAssignmentTarget(n)) return iterates(n.expression);
     if (ts.isVariableDeclaration(n) && n.initializer !== undefined && holdsArrayPattern(n.name)) return iterates(n.initializer);
+    // MR !354 round 2 (354-S1-1): a catch clause's array pattern iterates whatever was thrown.
+    if (ts.isCatchClause(n) && n.variableDeclaration !== undefined && holdsArrayPattern(n.variableDeclaration.name)) return "the iteration of a caught value";
     if (ts.isTemplateExpression(n) && !ts.isTaggedTemplateExpression(n.parent)) {
       for (const s of n.templateSpans) {
         const why = converts(s.expression);
@@ -1294,8 +1299,12 @@ function assignedNames(target: ts.Expression, mayStoreFunction: boolean, into: t
     into.push(...roots);
     planted.push(...roots);
   } else {
+    // MR !354 round 2: a default in the pattern (`{ a = d }`, `[b = d]`) is evaluated, not assigned, so
+    // only the target beside it is written (its own writes are visited where they stand).
     const visit = (n: ts.Node): void => {
       if (ts.isIdentifier(n)) into.push(n);
+      else if (ts.isShorthandPropertyAssignment(n)) into.push(n.name);
+      else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) visit(n.left);
       else {
         if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) valueRoots(n.expression, planted);
         ts.forEachChild(n, visit);

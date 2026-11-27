@@ -2407,6 +2407,8 @@ describe("leftover-auth: code that runs without a call before the guard (GitLab 
     ["an await of a mutated module constant's element", MUTATED, "await L[0];"],
     ["a for-of over a mutated module constant's element", MUTATED, "for (const x of L[0]) {}"],
     ["a template of a req.app.locals member", "", "const s = `${req.app.locals.svc}`;"],
+    ["S1 a spread in a shorthand default of an assignment pattern (MR !354 round 2, 354-S1-1)", "", "let a;\n({ a = [...SERVICES.list] } = req.body);"],
+    ["A7 an array pattern in a catch clause over a thrown import (MR !354 round 2, 354-S1-1)", "", "try { throw SERVICES.list; } catch ([a]) {}"],
   ])("reports %s before the guard (GitLab #2255 criterion 1)", (_label, top, pre) => {
     expect(row(IMPORTS + top + H(pre))).toBeDefined();
   });
@@ -2557,6 +2559,10 @@ describe("leftover-auth: MR !354 round 2 twins and siblings", () => {
     ["C twin new Response of a constant", R("return new Response(JSON.stringify(BODY), { headers: HDR });", 'const BODY = { ok: false };\nconst HDR = { "x-a": "1" };\n'), "app/api/admin/env/route.ts"],
     ["C twin spread constant in an answer", H('return res.status(405).json({ ...BASE, error: "x" });', 'const BASE = { ok: false };\n')],
     ["C twin constant answered by NextResponse after the guard, logged before", `${IMPORTS}${NR}const C = { e: 1 };\nexport default async function handler(req, res) {\nconsole.log(C);\n${GUARD}\nreturn NextResponse.json(C);\n}`],
+    ["D twin shorthand default of request data", H("let a;\n({ a = [...req.body.l] } = req.body);")],
+    ["D twin rest element target", H("let a, rest;\n({ a, ...rest } = req.body);")],
+    ["D twin default reading the request in an array pattern", H("let a;\n[a = req.body.x] = req.body.l;")],
+    ["E twin catch object pattern", H("try { JSON.parse(req.body); } catch ({ message }) {}")],
     ["K twin catch e.message answered", H("try { JSON.parse(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }")],
     ["K twin console.error of a caught parse error", H("try { JSON.parse(req.body); } catch (e) { console.error(e); return res.status(400).end(); }")],
     ["N1 a process.env template, logged", H("console.log(`[admin] ${process.env.NODE_ENV}`);")],
@@ -2604,6 +2610,13 @@ describe("leftover-auth: MR !354 round 2 twins and siblings", () => {
     ["C sib constant assigned into", H("return res.status(405).json(C);", 'const C = { error: "x" };\nObject.assign(C, { toJSON: SERVICES.f });\n')],
     ["C sib constant answered by a response rebound after the guard", `${IMPORTS}const C = { e: 1 };\nexport default async function handler(req, res) {\nconsole.log(C);\n${GUARD}\nres = SERVICES.wrap(res);\nres.json(C);\n}`],
     ["C sib constant answered by a NextResponse of another module after the guard", `${IMPORTS}import { NextResponse } from "@/lib/fake";\nconst C = { e: 1 };\nexport default async function handler(req, res) {\nconsole.log(C);\n${GUARD}\nreturn NextResponse.json(C);\n}`],
+    ["D sib shorthand default spread", H("let a;\n({ a = [...SERVICES.list] } = req.body);")],
+    ["D sib shorthand default spread in a for-of head", H("let a;\nfor ({ a = [...SERVICES.list] } of req.body.items) {}")],
+    ["D sib nested shorthand default spread", H("let a;\n({ q: { a = [...SERVICES.list] } } = req.body);")],
+    ["D sib default that writes a function onto the request", H("let a;\n({ a = (req.x = SERVICES.f) } = req.body);\nreq.x();")],
+    ["D sib member target with a default", H("({ a: req.json = 1 } = SERVICES);\nawait req.json();")],
+    ["E sib catch array pattern", H("try { throw SERVICES.list; } catch ([a]) {}")],
+    ["E sib catch nested array pattern", H("try { JSON.parse(req.body); } catch ({ a: [b] }) {}")],
     ["K sib try that throws an import", H("try { if (req.query.x) throw SERVICES.err; } catch (e) { console.error(e); }")],
     ["K sib try calling a local function", H("try { parse(req.body); } catch (e) { console.error(e); }", "function parse(b) { if (!b) throw SERVICES.err; return 1; }\n")],
     ["K sib try with a callback that throws", H("try { req.body.ids.forEach(() => { throw SERVICES.err; }); } catch (e) { console.error(e); }")],
