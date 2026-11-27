@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildHtml } from "../report-template/render.mjs";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { auditContextDigest, beginFreshAuditContext } from "./audit-context.js";
 import { diffAgainstBaseline } from "./audit-diff.js";
@@ -126,6 +127,34 @@ describe("fresh audit execution context", () => {
     const bound = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [], meta, undefined, undefined, undefined, observed);
     expect(bound.auditContext).toEqual(observed);
     expect(bound.meta.auditContext).toEqual(observed);
+  });
+
+  // GitLab #2233: an inventory gap reason reaches the client as a Scope limitation row of the rendered report. A file
+  // under a TanStack route folder whose path repeats the names of the folders above the target is named there (round
+  // 5 withheld it), and a compiler message whose path argument runs on over its own words is withheld whole.
+  it("names a client path through the operator's folder names in the rendered report and withholds a run-on argument", () => {
+    const { target, engineRoot, configuration } = fixture();
+    const real = realpathSync(target);
+    const route = join("src", "routes", "{-$locale}", ...real.split("/").filter(Boolean).slice(0, 2));
+    const runOn = join(real, "x' is not under 'rootDir' '", ...real.split("/").filter(Boolean));
+    mkdirSync(join(real, "web"));
+    writeFileSync(join(real, "web", "package.json"), "{\"name\":\"web\"}\n");
+    writeFileSync(join(real, "web", "tsconfig.json"), JSON.stringify({ extends: `./${route}/base.json` }));
+    mkdirSync(runOn, { recursive: true });
+    writeFileSync(join(runOn, "y.ts"), "export const y = 1;\n");
+    mkdirSync(join(real, "src"));
+    writeFileSync(join(real, "src", "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(real, "tsconfig.json"), JSON.stringify({ compilerOptions: { rootDir: "src", outDir: "dist" }, include: ["**/*.ts"], exclude: ["web"] }));
+    writeFileSync(join(real, "package.json"), "{\"name\":\"t\",\"workspaces\":[\"web\"]}\n");
+    const context = complete(beginFreshAuditContext({ target, engineRoot, configuration }));
+    const meta = { client: "C", subtitle: "s", date: "2026-11-27", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" } as ReportMeta;
+    const html = buildHtml(assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [], meta, undefined, undefined, undefined, context));
+    expect(html).toContain(`<b>Scope limitation</b> Source configuration web/tsconfig.json is unresolved: TypeScript effective configuration is incomplete: Cannot read file 'web/${route}/base.json'.`);
+    expect(html).toMatch(/<b>Scope limitation<\/b> Source configuration tsconfig\.json is unresolved: TypeScript effective configuration is incomplete: [^<]*TS6059: detail withheld, because /);
+    // The section heading names context.target.id, which is the target's path: a separate issue, so only the rows here.
+    const limitations = html.match(/<div class="context-limit">.*?<\/div>/gs) ?? [];
+    expect(limitations.length).toBeGreaterThan(2);
+    for (const row of limitations) expect(row).not.toContain(real);
   });
 
   it("binds raw scope identities separately from secret-safe display text", () => {

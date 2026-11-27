@@ -672,6 +672,51 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     ]);
   });
 
+  // GitLab #2233 item 3: a folder name ending in `}` or `$` before the names of the folders above the target read as
+  // the start of an absolute path, and the file's whole reason was withheld. A label is a path inside the target.
+  it("names a file under a TanStack route folder whose path repeats the names of the folders above the target", () => {
+    const target = join(scratch(), "acme");
+    const inside = join("src", "routes", "{-$locale}", ...target.split("/").filter(Boolean).slice(0, 2));
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, "tsconfig.json"), JSON.stringify({ extends: `./${inside}/base.json` }));
+    expect(gapLines(productSourceInventory(target))).toEqual([`tsconfig.json: ${INCOMPLETE}: Cannot read file '${inside}/base.json'.`]);
+  });
+
+  // GitLab #2233 item 1: a parser's excerpt of a client file that holds the target's path with a character glued onto
+  // its front printed, because round 5 held a folder only where a path starts. The YAML parser cuts the line at 80
+  // characters, so the check is for the first two folders of the target's path. A plain YAML error still prints.
+  it("withholds a parser's excerpt that holds the target's path after a glued character", () => {
+    const target = realpathSync(scratch());
+    const twoDown = `/${target.split("/").filter(Boolean).slice(0, 2).join("/")}`;
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    for (const glued of ["x", "../../..", "@", "\u001b[31m"]) {
+      writeFileSync(join(target, "pnpm-workspace.yaml"), `packages: [${glued}${target}\n`);
+      const reasons = JSON.stringify(discoverWorkspaceInventory(target).observations);
+      expect(reasons, glued).toContain("pnpm-workspace.yaml could not be parsed: detail withheld, because");
+      expect(reasons, glued).not.toContain(twoDown);
+    }
+    writeFileSync(join(target, "pnpm-workspace.yaml"), "packages: [x/elsewhere/acme\n");
+    expect(JSON.stringify(discoverWorkspaceInventory(target).observations)).toContain("packages: [x/elsewhere/acme");
+  });
+
+  // A label is not searched for the operator's folders, so a TypeScript path argument must be the path and nothing
+  // more. A client folder named with TS6059's own words, followed by folders that repeat the target's path, made the
+  // rootDir argument start inside the file argument and carry the target's absolute path (GitLab #2233).
+  it("withholds a compiler message whose path argument runs on over the message's own words", () => {
+    const target = join(realpathSync(scratch()), "acme");
+    const carried = join(target, "x' is not under 'rootDir' '", ...target.split("/").filter(Boolean));
+    mkdirSync(carried, { recursive: true });
+    mkdirSync(join(target, "src"));
+    writeFileSync(join(target, "package.json"), "{\"name\":\"c\"}\n");
+    writeFileSync(join(target, "src", "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(carried, "y.ts"), "export const y = 1;\n");
+    writeFileSync(join(target, "tsconfig.json"), JSON.stringify({ compilerOptions: { rootDir: "src", outDir: "dist" }, include: ["**/*.ts"] }));
+    const lines = gapLines(productSourceInventory(target));
+    expect(lines[0]).toMatch(/^tsconfig\.json: TypeScript effective configuration is incomplete: TS6059: detail withheld, because /);
+    expect(lines.join("\n")).not.toContain(target);
+  });
+
   // Round 3's tokenizer rewrote the client's own content as if it were an operator path (`packages:
   // <outside the scanned target>/x`). A parser sees only the file's text, so its message is left as written; a
   // TypeScript argument that is not itself a path is withheld whole rather than edited.

@@ -113,6 +113,11 @@ function messageCause(code: number, message: string): ClientText {
   const cause: (string | { absolutePath: string })[] = [parsed.literals[0]!];
   for (const [index, value] of parsed.values.entries()) {
     if (isAbsolute(value)) {
+      // A path label is not searched for the operator's folders (client-path-text.ts), so it must be the argument and
+      // nothing more. An argument ends at the first match of the literal after it, so only one that starts early, after
+      // a path that held that literal, runs on over the message's next literal and argument (GitLab #2233). Such a value
+      // goes back to being text: foreignText withholds it, and whatever it shows is searched like any other text.
+      if (index > 0 && parsed.literals[index] && value.includes(parsed.literals[index])) return [foreignText(value, source)];
       cause.push({ absolutePath: value });
     } else {
       // TS5012 carries the operating system's own sentence as an argument, path and all.
