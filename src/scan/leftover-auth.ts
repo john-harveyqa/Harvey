@@ -1011,9 +1011,12 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     const ignored = (i: number): boolean => helper || (method !== undefined && (IGNORED_RETURN.get(method)?.includes(i) ?? false));
     // GitLab #2235: the request or response itself may be handed to a call the scan has shown free of
     // side effects (a function of this file reads it as live), as it was when they were pure roots.
+    // GitLab #2256, MR !354 round 2 (354-S1-4): not to an answering or console call, which serialises or
+    // formats it whole and so runs util.inspect.custom, toJSON or a getter on whatever a middleware
+    // attached to it. MEASURED 2026-11-27: no handler of the 17-target census or the 324 moves.
     const live = (a: ts.Expression): boolean => liveRole(file, a, scope) !== undefined;
     const answers = answering(callee);
-    const argsSafe = (): boolean => args.every((a, i) => safeArg(a, feed, !ignored(i), answers) || live(a));
+    const argsSafe = (): boolean => args.every((a, i) => safeArg(a, feed, !ignored(i), answers) || (live(a) && !answers));
     // MR !337 fix round 2, 337-R2-2 and 337-S2-1: a call that may write its arguments onto an object
     // (Object.assign and kin on any receiver, an array mutator, or their `.call`/`.apply`) is unproven
     // unless everything it hands over is plain data, so no function is planted on the request, the

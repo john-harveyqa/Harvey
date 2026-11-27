@@ -1004,6 +1004,10 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["20 an imported message table", IMPORTS_405 + H(`if (req.method !== "POST") return res.status(405).json(ERRORS.method);\n${GUARD}\nres.json({});`)],
     ["21 NextResponse.json of an imported message", 'import { NextResponse } from "next/server";\n' + IMPORTS_405 + H(`if (req.method !== "POST") return NextResponse.json({ e: METHOD_MSG }, { status: 405 });\n${GUARD}\nres.json({});`)],
     ["N2 an App Router answer of an imported message", 'import { NextResponse } from "next/server";\nimport { METHOD_MSG } from "@/lib/msg";\n' + H(`if (!req.body.id) return NextResponse.json({ error: METHOD_MSG }, { status: 400 });\n${GUARD}\nres.json({});`)],
+    ["354-S1-4 the request logged whole (MR !354 round 2)", H(`console.log(req);\n${GUARD}\nres.json({});`)],
+    ["354-S1-4 the response logged whole (MR !354 round 2)", H(`console.log(res);\n${GUARD}\nres.json({});`)],
+    ["354-S1-4 the request answered whole (MR !354 round 2)", H(`res.json(req);\n${GUARD}\nres.json({});`)],
+    ["354-S1-4 the response sent whole (MR !354 round 2)", H(`res.send(res);\n${GUARD}\nres.json({});`)],
     ["G4 the request logged, where a call result is written onto it after the guard", H(`console.log(req.method, req.url);\n${GUARD}\nreq.user = await AdminAuth.user(req);\nres.json({});`)],
   ])("reports %s before the guard (GitLab #2256)", (_label, content) => {
     expect(reported('import { SERVICES } from "@/lib/services";\n' + content)).toBe(true);
@@ -1017,7 +1021,7 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     ["a pinned string constant answered and logged", 'const MSG = "nope";\n' + H(`console.warn(MSG);\nif (req.method !== "POST") return res.status(405).json({ error: MSG });\n${GUARD}\nres.json({});`)],
     ["a pinned constant's string member answered", 'const M = { bad: "nope" };\n' + H(`if (req.method !== "POST") return res.status(405).json(M.bad);\n${GUARD}\nres.json({});`)],
     ["NextResponse.json and new Response of request data", 'import { NextResponse } from "next/server";\n' + H(`const a = NextResponse.json({ q: req.query.a });\nconst b = new Response(req.query.a);\n${GUARD}\nres.json({});`)],
-    ["the request handed whole to the console", H(`console.log(req);\n${GUARD}\nres.json({});`)],
+    ["members of the request and response logged and answered (354-S1-4 twins)", H(`console.log(req.method, req.query, res.statusCode);\nif (req.method !== "POST") return res.status(405).json({ m: req.method });\n${GUARD}\nres.json({});`)],
     ["E3 console.error of a caught parse error (MR !354 round 2)", H(`try { JSON.parse(req.body); } catch (e) { console.error(e); return res.status(400).end(); }\n${GUARD}\nres.json({});`)],
     ["K-c3 a constant object answered (MR !354 round 2, 354-R1-3)", 'const ERRORS = { method: { error: "x" } };\n' + H(`if (req.method !== "POST") return res.status(405).json(ERRORS.method);\n${GUARD}\nres.json({});`)],
   ])("clears %s before the guard (GitLab #2256)", (_label, content) => {
