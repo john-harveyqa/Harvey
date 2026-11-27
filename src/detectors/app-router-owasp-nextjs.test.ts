@@ -319,7 +319,6 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         ["invariant(session)", 'const session = await auth();\n  invariant(session, "unauthorized");\n  revalidateTag(tag);', 'const session = await auth();\n  invariant(id, "missing id");\n  revalidateTag(tag);'],
         ["assert(session?.user)", "const session = await auth();\n  assert(session?.user);\n  revalidateTag(tag);", "const session = await auth();\n  revalidateTag(tag);\n  assert(session?.user);"],
         ["a local asserts helper", "const session = await auth();\n  ensureUser(session);\n  revalidateTag(tag);", "const session = await auth();\n  logUser(session);\n  revalidateTag(tag);"],
-        ["a predicate result bound and denied", "const session = await auth();\n  const ok = await isAllowed(session);\n  if (!ok) return;\n  revalidateTag(tag);", "const session = await auth();\n  const ok = await isAllowed(session);\n  revalidateTag(tag);\n  if (!ok) return;"],
         ["a denial on a name an inner block redeclares", 'const s = await auth();\n  if (!s) return;\n  { const s = { user: 1 }; console.log(s); }\n  revalidateTag(tag);', "const s = await auth();\n  { const s = { user: 1 }; if (!s) return; }\n  revalidateTag(tag);"],
         ["a write between the denial and the purge", 'const session = (await getServerSession(authOptions)) as AppSession | null;\n  if (!session) redirect("/login");\n  await db.post.update({ where: { id, authorId: session.user.id }, data: {} });\n  revalidatePath(`/posts/${id}`);', 'const session = (await getServerSession(authOptions)) as AppSession | null;\n  await db.post.update({ where: { id }, data: {} });\n  revalidatePath(`/posts/${id}`);\n  if (!session) redirect("/login");'],
       ];
@@ -330,6 +329,58 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       }
       // A read whose result goes where this does not model keeps main's call-position answer: silent.
       expect(titled(action(fs('const ctx = { session: await auth() };\n  if (!ctx.session) redirect("/login");\n  revalidateTag(tag);'), NEXT), PURGE)).toEqual([]);
+    });
+
+    // 356-R2-1, 356-S2-1: a call of unknown polarity on the session (`isGuest(s)`, `isAllowed(s)`,
+    // `String(s)`) proves nothing either way, so a read it decides gets main's answer for the shape:
+    // silent for the stored-session denials (main credited the read call before the purge), reported
+    // for the inline forms whose purge sits under the call (main did not read the call as a check).
+    // `Boolean(s)` has a known polarity and the known wrong-direction shapes (`if (s) return`) report.
+    it("gives a read decided by a predicate of unknown polarity main's answer (356-R2-1, 356-S2-1)", () => {
+      const NEXT = `import { revalidateTag } from "next/cache";\nimport { redirect } from "next/navigation";`;
+      const fs = (body: string) => `export async function r(tag: string) {\n  ${body}\n}`;
+      const silent: Record<string, string> = {
+        "a stored session denied when a guest predicate holds": 'const session = await auth();\n  if (isGuest(session)) redirect("/login");\n  revalidateTag(tag);',
+        "a stored session denied when an anonymous predicate holds": "const session = await auth();\n  if (isAnonymous(session)) return;\n  revalidateTag(tag);",
+        "a stored session denied unless an allowed predicate holds": "const session = await auth();\n  if (!isAllowed(session)) return;\n  revalidateTag(tag);",
+        "a stored session with a predicate of the other direction": "const s = await getServerSession();\n  if (isAllowed(s)) return;\n  revalidateTag(tag);",
+        "a predicate result bound and denied": "const session = await auth();\n  const ok = await isAllowed(session);\n  if (!ok) return;\n  revalidateTag(tag);",
+        "a predicate result bound and denied after the purge": "const session = await auth();\n  const ok = await isAllowed(session);\n  revalidateTag(tag);\n  if (!ok) return;",
+        "an inline predicate denial before the purge": 'if (isGuest(await getServerSession())) redirect("/login");\n  revalidateTag(tag);',
+        "Boolean() on the inline read": "if (Boolean(await getServerSession())) revalidateTag(tag);",
+        "the inline read itself in an && chain": "if (tag && (await getServerSession())) revalidateTag(tag);",
+      };
+      for (const [name, body] of Object.entries(silent)) expect.soft(titled(action(fs(body), NEXT), PURGE), name).toEqual([]);
+      const reports: Record<string, string> = {
+        "the purge under an inline guest predicate": "if (isGuest(await getServerSession())) revalidateTag(tag);",
+        "the purge in the true arm of an inline predicate": "isGuest(await getServerSession()) ? revalidateTag(tag) : null;",
+        "the purge after tag && an inline predicate": "if (tag && isGuest(await auth())) revalidateTag(tag);",
+        "the purge under JSON.stringify of the read": "if (JSON.stringify(await getServerSession())) revalidateTag(tag);",
+        "the purge under String() of the read": "if (String(await getServerSession())) revalidateTag(tag);",
+        "the purge under a negated inline predicate": "if (!isAdmin(await getServerSession())) revalidateTag(tag);",
+        "a stored session returning when present (known polarity)": "const s = await getServerSession();\n  if (s) return;\n  revalidateTag(tag);",
+        "a stored session throwing only for a signed-in non-admin (known polarity)": 'const s = await getServerSession();\n  if (s && s.user.role !== "admin") throw new Error("Forbidden");\n  revalidateTag(tag);',
+      };
+      for (const [name, body] of Object.entries(reports)) {
+        const hits = titled(action(fs(body), NEXT), PURGE);
+        expect.soft(hits.length, name).toBe(1);
+        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+      }
+    });
+
+    // 356-S2-1: Clerk's `auth` re-exported through a scanned local module is still Clerk's.
+    it("follows one re-export hop before taking a local auth() for NextAuth's (356-S2-1)", () => {
+      const NEXT = `import { revalidateTag } from "next/cache";\nimport { redirect } from "next/navigation";`;
+      const scan = (body: string, lib: [string, string]) =>
+        run([src("app/actions.ts", `"use server";\n${NEXT}\nimport { auth } from "../lib/auth";\nexport async function r(tag: string) {\n  ${body}\n}\n`), src(lib[0], lib[1])]);
+      const CLERK_REEXPORT: [string, string] = ["lib/auth.ts", `export { auth } from "@clerk/nextjs/server";\n`];
+      const CLERK_IMPORT_EXPORT: [string, string] = ["lib/auth.ts", `import { auth } from "@clerk/nextjs/server";\nexport { auth };\n`];
+      const NEXTAUTH: [string, string] = ["lib/auth.ts", `import NextAuth from "next-auth";\nexport const { auth, handlers } = NextAuth({ providers: [] });\n`];
+      expect.soft(titled(scan("if (tag && (await auth())) revalidateTag(tag);", CLERK_REEXPORT), PURGE).length, "Clerk re-export, object truthiness").toBe(1);
+      expect.soft(titled(scan("if (tag && (await auth())) revalidateTag(tag);", CLERK_IMPORT_EXPORT), PURGE).length, "Clerk imported then exported, object truthiness").toBe(1);
+      expect.soft(titled(scan('const x = await auth();\n  if (!x) redirect("/x");\n  revalidateTag(tag);', CLERK_REEXPORT), PURGE).length, "Clerk re-export, bound object denied").toBe(1);
+      expect.soft(titled(scan("if (tag && (await auth()).userId) revalidateTag(tag);", CLERK_REEXPORT), PURGE), "Clerk re-export, userId").toEqual([]);
+      expect.soft(titled(scan("if (tag && (await auth())) revalidateTag(tag);", NEXTAUTH), PURGE), "NextAuth v5 through a local module").toEqual([]);
     });
 
     // 356-S1-1: values an anonymous caller can also produce are not proof of a caller. A comparison
@@ -384,7 +435,6 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         ["a redirect swallowed by its own try", 'if (!s) { try { redirect("/login"); } catch {} }\n  revalidateTag(tag);', 'if (!s) { try { log(); } finally { redirect("/login"); } }\n  revalidateTag(tag);'],
         ["a stop under a further condition", 'if (!s) { if (ownerId === "x") throw new Error("no"); }\n  revalidateTag(tag);', 'if (!s) { if (ownerId === "x") throw new Error("a"); else throw new Error("b"); }\n  revalidateTag(tag);'],
         ["a stop in the else of !s", 'if (!s) { console.log("anon"); } else { return; }\n  revalidateTag(tag);', 'if (s) { load(); } else { return; }\n  revalidateTag(tag);'],
-        ["a stop when a predicate on the session holds", "if (isAllowed(s)) return;\n  revalidateTag(tag);", "if (!isAllowed(s)) return;\n  revalidateTag(tag);"],
         ["the purge after || on a present test", "s != undefined || revalidateTag(tag);", "s == undefined || revalidateTag(tag);"],
         ["the purge in the else of a presence test", "if (s) { load(); } else { revalidateTag(tag); }", "if (!s) { load(); } else { revalidateTag(tag); }"],
       ];

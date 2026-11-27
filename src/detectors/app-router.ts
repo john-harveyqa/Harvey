@@ -954,9 +954,10 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, 
 // comparison counts only against a literal (`a?.role === "admin"`, `a?.role !== "admin"`) or against
 // null/undefined, never against another value an anonymous caller can also leave undefined
 // (`a?.user?.id === ownerId`: an anonymous caller who omits `ownerId` gets undefined === undefined,
-// 356-S1-1). A call that receives the value (`isAllowed(a)`, `Boolean(a)`) is read as
-// a predicate that holds for a present caller: its polarity is not known, and that reading keeps
-// `if (!isAllowed(session)) return` a denial (an open trade-off, recorded in MR !356).
+// 356-S1-1). A method called on the value is truthy only for a present caller. Of the calls that
+// receive the value as an argument only `Boolean(a)` has a known polarity. Any other
+// (`isGuest(a)`, `isAllowed(a)`, `String(a)`, `JSON.stringify(a)`) proves nothing here; checkGuards
+// gives a read that such a call decides main's call-position answer instead (356-R2-1, 356-S2-1).
 const NULLISH_EXPR = (x: ts.Expression) => x.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(x) && x.text === "undefined") || ts.isVoidExpression(x);
 const LITERAL_EXPR = (x: ts.Expression) =>
   ts.isStringLiteral(x) || ts.isNumericLiteral(x) || ts.isBigIntLiteral(x) || ts.isNoSubstitutionTemplateLiteral(x) || x.kind === ts.SyntaxKind.TrueKeyword || x.kind === ts.SyntaxKind.FalseKeyword;
@@ -989,8 +990,13 @@ function presence(cond: ts.Expression, a: ts.Node): boolean {
     if (INEQUALITY.has(op)) return comparedTo(c, a, NULLISH_EXPR);
     return false;
   }
-  return ts.isCallExpression(c) && (c.arguments.some((arg) => readsValue(arg, a)) || (ts.isPropertyAccessExpression(c.expression) && readsValue(c.expression.expression, a)));
+  // A method called ON the value (`s?.isExpired()`, `s.can("x")`) is truthy only when the value is
+  // there: undefined through `?.`, a throw without it.
+  if (ts.isCallExpression(c) && ts.isPropertyAccessExpression(c.expression) && readsValue(c.expression.expression, a)) return true;
+  return isBooleanCall(c) && readsValue(c.arguments[0]!, a);
 }
+
+const isBooleanCall = (c: ts.Expression): c is ts.CallExpression => ts.isCallExpression(c) && ts.isIdentifier(c.expression) && c.expression.text === "Boolean" && c.arguments.length === 1;
 
 function absence(cond: ts.Expression, a: ts.Node): boolean {
   const c = stripParens(cond);
@@ -1071,14 +1077,35 @@ interface CheckSite {
 // resolve to `{ data: { user | session }, error }` with `data.user`/`data.session` null for a signed-out
 // caller, and Clerk's `auth()`/`getAuth()` return an object whose `userId` is null. A Clerk reader is
 // told apart from NextAuth's `auth()` by its import.
-function envelopeOf(sf: ts.SourceFile, call: ts.CallExpression): readonly string[] {
+function envelopeOf(sf: ts.SourceFile, call: ts.CallExpression, viaClerk: ClerkReexport = () => false): readonly string[] {
   const callee = call.expression;
   if (ts.isPropertyAccessExpression(callee) && ts.isPropertyAccessExpression(callee.expression) && callee.expression.name.text === "auth") {
     if (callee.name.text === "getUser") return ["data", "user"];
     if (callee.name.text === "getSession") return ["data", "session"];
   }
-  if (ts.isIdentifier(callee) && callee.text !== "currentUser" && importSpecifierOf(sf, callee.text)?.startsWith("@clerk/")) return ["userId"];
+  const spec = ts.isIdentifier(callee) && callee.text !== "currentUser" ? importSpecifierOf(sf, callee.text) : undefined;
+  if (spec !== undefined && (spec.startsWith("@clerk/") || viaClerk(spec, (callee as ts.Identifier).text))) return ["userId"];
   return [];
+}
+
+// 356-S2-1: whether a local module the action imports `name` from re-exports it from `@clerk/*`
+// (`export { auth } from "@clerk/nextjs/server"`, or an import from it exported again). One hop.
+type ClerkReexport = (specifier: string, name: string) => boolean;
+
+function clerkReexportResolver(sources: Map<string, ts.SourceFile>, path: string, aliases: PathAlias[]): ClerkReexport {
+  return (specifier, name) => {
+    const target = resolveImport(path, specifier, new Set(sources.keys()), aliases);
+    const sf = target === undefined ? undefined : sources.get(target);
+    if (!sf) return false;
+    for (const stmt of sf.statements) {
+      if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier) && stmt.moduleSpecifier.text.startsWith("@clerk/")) {
+        if (!stmt.exportClause || (ts.isNamedExports(stmt.exportClause) && stmt.exportClause.elements.some((el) => el.name.text === name))) return true;
+      }
+    }
+    const fromClerk = importSpecifierOf(sf, name)?.startsWith("@clerk/") ?? false;
+    const exported = sf.statements.some((stmt) => ts.isExportDeclaration(stmt) && !stmt.moduleSpecifier && stmt.exportClause !== undefined && ts.isNamedExports(stmt.exportClause) && stmt.exportClause.elements.some((el) => el.name.text === name));
+    return fromClerk && exported;
+  };
 }
 
 function importSpecifierOf(sf: ts.SourceFile, local: string): string | undefined {
@@ -1105,12 +1132,12 @@ function calleeName(call: ts.CallExpression): string {
 
 // The calls in `fn` whose callee AUTH_PATTERN names (`requireUser()`, `supabase.auth.getUser()`,
 // `auth()`): the callee's text with `()`, so an argument that mentions a session name does not count.
-function authCallSites(sf: ts.SourceFile, fn: ts.Node): CheckSite[] {
+function authCallSites(sf: ts.SourceFile, fn: ts.Node, viaClerk?: ClerkReexport): CheckSite[] {
   const out: CheckSite[] = [];
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n)) {
       const callee = stripLiteralsAndComments(sf, n.expression);
-      if (AUTH_PATTERN.test(`${callee}()`)) out.push({ call: n, name: calleeName(n), reads: !DENYING_AUTH_CALL.test(callee), async: !SYNC_AUTH_CALL.test(callee), envelope: envelopeOf(sf, n) });
+      if (AUTH_PATTERN.test(`${callee}()`)) out.push({ call: n, name: calleeName(n), reads: !DENYING_AUTH_CALL.test(callee), async: !SYNC_AUTH_CALL.test(callee), envelope: envelopeOf(sf, n, viaClerk) });
     }
     ts.forEachChild(n, visit);
   };
@@ -1194,6 +1221,23 @@ function readValues(site: CheckSite, at: ts.Node, fn: ts.Node): ts.Node[] | unde
   return valuesFrom(at === site.call ? settledExpr(at) : at, site.envelope, fn, 0);
 }
 
+// Values that stand in for the read through a call it was handed to (`isGuest(session)`, `const ok =
+// await isAllowed(session)`): the call's polarity is unknown.
+const PROXY_VALUES = new WeakSet<ts.Node>();
+
+// Whether `v` decides a condition or a short-circuit: an if/?:/loop condition or an `||`, `&&` or `??`
+// operand, reached through `!`, parentheses, `await` and property reads.
+function decidesCondition(v: ts.Node): boolean {
+  for (let c: ts.Node = v, p = v.parent; p; c = p, p = p.parent) {
+    if ((ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && c === p.expression) return true;
+    if (ts.isConditionalExpression(p) && c === p.condition) return true;
+    if (ts.isForStatement(p) && c === p.condition) return true;
+    if (ts.isBinaryExpression(p) && SHORT_CIRCUIT.has(p.operatorToken.kind)) return true;
+    if (!(ts.isParenthesizedExpression(p) || ts.isAwaitExpression(p) || ts.isNonNullExpression(p) || ts.isAsExpression(p) || ts.isPropertyAccessExpression(p) || (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken))) return false;
+  }
+  return false;
+}
+
 const pathStep = (name: string, step: string | undefined) => step !== undefined && (step === "*" || step.split("|").includes(name));
 
 const isCast = (n: ts.Node) => ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isNonNullExpression(n) || ts.isTypeAssertionExpression(n);
@@ -1211,7 +1255,11 @@ function valuesFrom(x: ts.Node, path: readonly string[], fn: ts.Node, depth: num
   if (ts.isBinaryExpression(p) && p.left === u && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(p.operatorToken.kind) && ts.isObjectLiteralExpression(stripParens(p.right))) {
     return valuesFrom(p, path.length > 0 ? path : ["*"], fn, depth + 1);
   }
-  if (ts.isCallExpression(p) && p.arguments.includes(u as ts.Expression)) return [...(path.length === 0 ? [x] : []), ...(valuesFrom(p, [], fn, depth + 1) ?? [])];
+  if (ts.isCallExpression(p) && p.arguments.includes(u as ts.Expression) && !isBooleanCall(p)) {
+    const proxies = valuesFrom(p, [], fn, depth + 1) ?? [];
+    for (const v of proxies) PROXY_VALUES.add(v);
+    return [...(path.length === 0 ? [x] : []), ...proxies];
+  }
   if (depth === 0 && (ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || ts.isArrayLiteralExpression(p) || ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isReturnStatement(p))) return undefined;
   if (path.length > 0) return ts.isPropertyAccessExpression(p) && p.expression === u && pathStep(p.name.text, path[0]) ? valuesFrom(p, path.slice(1), fn, depth + 1) : [];
   return [x];
@@ -1336,7 +1384,11 @@ function throwsWhenEmpty(v: ts.Node): ts.Node | undefined {
 // GitLab #1964, #2210: whether the check `site` has decided before `e` on every path to it. A check
 // that can deny counts where it settles. A read counts where a denial acting on its value runs (or
 // inside `e`'s own arguments, which are read before `e` runs), or where `e` sits under a condition on
-// that value.
+// that value. 356-R2-1, 356-S2-1: when nothing of known polarity credits the read and a call of
+// unknown polarity on it decides a condition (`if (isGuest(session)) redirect(…)`, `if
+// (!isAllowed(session)) return`, `if (isGuest(await getServerSession())) revalidateTag(tag)`), the
+// read keeps main's call-position answer: silent for the stored-session denials, reported for the
+// inline forms whose purge sits under the call.
 function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node, dc: DeniesCall = noResolver): boolean {
   const settled = settledAt(site, fn);
   if (!site.reads) return settled.some((n) => runsBefore(n, e, fn, false, true));
@@ -1344,7 +1396,8 @@ function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node, dc: DeniesCall = 
   return settled.some((at) => {
     const values = readValues(site, at, fn);
     if (values === undefined) return runsBefore(site.call, e, fn);
-    return values.some((v) => runsBefore(v, e, fn, true) || denies(denialOn(v, dc)) || denies(throwsWhenEmpty(v)));
+    if (values.some((v) => !PROXY_VALUES.has(v) && (runsBefore(v, e, fn, true) || denies(denialOn(v, dc)) || denies(throwsWhenEmpty(v))))) return true;
+    return values.some((v) => PROXY_VALUES.has(v) && decidesCondition(v)) && runsBefore(site.call, e, fn);
   });
 }
 
@@ -1503,7 +1556,7 @@ function armsGuard(checks: CheckSite[], at: ts.Node, fn: ts.Node): boolean {
 // Whether a check found after a write is a check at all: one that denies on its own, or a read with a
 // denial acting on its value. A session read after the write for a log line is not.
 function actsAsCheck(c: CheckSite, fn: ts.Node): boolean {
-  return !c.reads || settledAt(c, fn).some((at) => (readValues(c, at, fn) ?? []).some((v) => denialOn(v) !== undefined || throwsWhenEmpty(v) !== undefined));
+  return !c.reads || settledAt(c, fn).some((at) => (readValues(c, at, fn) ?? []).some((v) => !PROXY_VALUES.has(v) && (denialOn(v) !== undefined || throwsWhenEmpty(v) !== undefined)));
 }
 
 interface WriteVerdict {
@@ -1613,7 +1666,7 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
       // action (AUTH_PATTERN on its callee) and each call gateIn accepts as a gate is a check site.
       // An AUTH_PATTERN mention that is no call (a value passed along) has no position to order, so
       // it keeps the earlier answer: silent.
-      const checks = anyCheck ? [...authCallSites(sf, action.node), ...gates.gateSites(AUTH_PATTERN, path, action.node)] : [];
+      const checks = anyCheck ? [...authCallSites(sf, action.node, clerkReexportResolver(sources, path, aliases)), ...gates.gateSites(AUTH_PATTERN, path, action.node)] : [];
       if (anyCheck && checks.length === 0) continue;
       // The data-write check owns an action that writes with no check, or writes before its check
       // (GitLab #2201): one defect, one finding. A write the check guards leaves the purge to this one.
