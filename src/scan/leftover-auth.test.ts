@@ -2315,3 +2315,129 @@ describe("leftover-auth: calls before the service guard (GitLab #1981)", () => {
     expect(large / small).toBeLessThan(3);
   });
 });
+
+// GitLab #2255: JavaScript runs code with no call node. An await or an async return calls the value's
+// `then`, an iteration its Symbol.iterator, a conversion its Symbol.toPrimitive, valueOf or toString, and
+// `instanceof` its right side's Symbol.hasInstance. Before the guard, each needs a value that is plain
+// data. MEASURED 2026-11-27: every "reports" row below clears on main 1a3353729.
+describe("leftover-auth: code that runs without a call before the guard (GitLab #2255)", () => {
+  const SENSITIVE = "Unauthenticated debug/admin route";
+  const IMPORTS = 'import { AdminAuth } from "@/lib/auth/admin";\nimport { SERVICES } from "@/lib/services";\n';
+  const GUARD = "if (!AdminAuth.isAdmin(req)) return res.status(401).end();";
+  const H = (body: string) => `export default async function handler(req, res) {\n${body}\n${GUARD}\nres.json({});\n}`;
+  const row = (content: string, path = "pages/api/admin/env.ts") => classifyLeftoverAuth({ path, content }).find((f) => f.taxonomy === SENSITIVE);
+  const MUTATED = "const L = [];\nL.push(SERVICES.t);\n";
+
+  // Criterion 1: an imported value, then the issue's two more values the scan does not trust (an element
+  // of a module constant something was pushed into, a member of `req.app.locals`).
+  it.each([
+    ["an await of an import", "", "await SERVICES.a;"],
+    ["a for-of over an import", "", "for (const x of SERVICES.list) {}"],
+    ["a spread of an import", "", "const l = [...SERVICES.list];"],
+    ["a template of an import", "", "const s = `${SERVICES.a}`;"],
+    ["a concatenation of an import", "", 'const s = SERVICES.a + "";'],
+    ["a loose comparison of an import", "", "if (SERVICES.a == 1) {}"],
+    ["a unary plus of an import", "", "const n = +SERVICES.a;"],
+    ["an await of a mutated module constant's element", MUTATED, "await L[0];"],
+    ["a for-of over a mutated module constant's element", MUTATED, "for (const x of L[0]) {}"],
+    ["a template of a req.app.locals member", "", "const s = `${req.app.locals.svc}`;"],
+  ])("reports %s before the guard (GitLab #2255 criterion 1)", (_label, top, pre) => {
+    expect(row(IMPORTS + top + H(pre))).toBeDefined();
+  });
+
+  // The same steps under other spellings and in other places the walk reads.
+  it.each([
+    ["an await of the import itself", "await SERVICES;"],
+    ["an await of an alias of an import", "const x = SERVICES.a;\nawait x;"],
+    ["an await through parentheses, a comma, a choice, `as` and `!`", "await (0, SERVICES.a);\nawait (req.query.x ? SERVICES.a : 1);\nawait (SERVICES.a as any);\nawait SERVICES.a!;"],
+    ["an await in a condition", "if (await SERVICES.ready) {}"],
+    ["a for await over an import", "for await (const x of SERVICES.list) {}"],
+    ["an array pattern over an import", "const [a] = SERVICES.list;"],
+    ["an array pattern assigned from an import", "let a;\n[a] = SERVICES.list;"],
+    ["an array pattern nested in an object pattern", "let a;\n({ q: [a] } = SERVICES);"],
+    ["a spread argument", "console.log(...SERVICES.list);"],
+    ["a computed key read", "const v = req.query[SERVICES.k];"],
+    ["a computed property name", "const o = { [SERVICES.k]: 1 };"],
+    ["a class method's computed name", "class K { [SERVICES.k]() {} }"],
+    ["a relational comparison", "if (SERVICES.a < 1) {}"],
+    ["a compound assignment", 'let s = "";\ns += SERVICES.a;'],
+    ["a minus, a tilde and an increment", "const n = -SERVICES.a;\nconst m = ~SERVICES.a;\nlet k = SERVICES.a;\nk++;"],
+    ["a loose inequality against a string", 'if (SERVICES.a != "x") {}'],
+    ["an `in` whose key is an import", "const b = SERVICES.k in req.body;"],
+    ["an instanceof against an import", "const b = req.body instanceof SERVICES.K;"],
+    ["an instanceof against a local named like a built-in error", "const SyntaxError = SERVICES.E;\nconst b = req.body instanceof SyntaxError;"],
+    ["a template in a switch case", "switch (req.method) { case `${SERVICES.a}`: break; }"],
+    ["a template thrown", "if (req.query.x) throw `${SERVICES.a}`;"],
+    ["a comparison in a callback the call runs", "req.query.ids.forEach((x) => { if (x == SERVICES.a) {} });"],
+    ["a template in a class's static field", "class K { static x = `${SERVICES.a}`; }"],
+    ["an await in a local helper", "async function h() { await SERVICES.a; }\nawait h();"],
+    ["an import returned by a local async helper", "async function h() { return SERVICES.a; }\nh();"],
+    ["an import returned by an async arrow", "const h = async () => SERVICES.a;\nh();"],
+    ["an import returned by a local helper and awaited", "function h() { return SERVICES.a; }\nawait h();"],
+    ["an import the handler returns early", "if (req.query.x) return SERVICES.a;"],
+    ["an iteration and an await of res.locals members", "for (const x of res.locals.list) {}\nawait res.locals.svc;"],
+  ])("reports %s before the guard (GitLab #2255)", (_label, pre) => {
+    expect(row(IMPORTS + H(pre))).toBeDefined();
+  });
+
+  // Criterion 2: the same steps over plain values: request data, literals, the parsed body, the App
+  // Router's params, a template of request strings, a module constant built from literals.
+  it.each([
+    ["an await of the parsed body", "const body = await req.json();"],
+    ["an await of request data and of literals", "await req.query.a;\nawait 1;\nawait null;\nawait undefined;"],
+    ["a for-of and a spread over request data", "for (const id of req.body.ids) {}\nconst ids = [...req.body.ids];"],
+    ["a for-of and a spread over literals", "for (const x of [1, 2]) {}\nconst l = [...[1, 2]];"],
+    ["an array pattern over request data", "const [first] = req.body.ids;"],
+    ["a default that is an array literal, which is no pattern", "const { list = [] } = SERVICES;"],
+    ["a rest element assigned from request data", "let a, rest;\n[a, ...rest] = req.body.ids;"],
+    ["a template of request strings", "const s = `${req.query.a}-${req.method}`;"],
+    ["a concatenation, a loose comparison and a unary plus of request data", 'const s = req.query.a + "";\nif (req.query.n == 1) {}\nconst n = +req.query.n;'],
+    ["a template of a module constant", "const s = `${PREFIX}`;"],
+    ["a loose comparison of an import with null or undefined, which converts nothing", "if (SERVICES.a == null) {}\nif (SERVICES.a != undefined) {}\nif (null == SERVICES.a) {}"],
+    ["a strict comparison, a truth test, typeof, a switch and a negation of an import", 'if (SERVICES.a === 1) {}\nif (SERVICES.a) {}\nif (typeof SERVICES.a === "string") {}\nswitch (SERVICES.a) { case 1: break; }\nconst b = !SERVICES.a;'],
+    ["an instanceof against a built-in error", "const b = req.body instanceof Error;\ntry { JSON.parse(req.body); } catch (e) { if (e instanceof SyntaxError) {} }"],
+    ["a well-known symbol as a key", "const it = req.body.ids[Symbol.iterator];\nclass K { [Symbol.iterator]() {} }"],
+    ["a for-in key, a string wherever it walks, used as a key", "for (const k in SERVICES) req.body[k];"],
+    ["an early return of an answer", 'if (req.method !== "POST") return res.status(405).json({ error: "no" });\nif (req.method !== "PUT") return res.status(405).end();\nif (req.method !== "GET") return new Response(null, { status: 405 });'],
+    ["a local async helper, awaited: a promise of the language's own", "async function h(r) { return r.query.id; }\nconst id = await h(req);"],
+  ])("clears %s before the guard (GitLab #2255 criterion 2)", (_label, pre) => {
+    expect(row(IMPORTS + 'const PREFIX = "a";\n' + H(pre))).toBeUndefined();
+  });
+
+  it("reports an import a handler that is not async returns before the guard: the framework awaits it", () => {
+    const sync = (pre: string) => `${IMPORTS}export default function handler(req, res) {\n${pre}\n${GUARD}\nres.json({});\n}`;
+    expect(row(sync("if (req.query.x) return SERVICES.a;"))).toBeDefined();
+    expect(row(sync('if (req.method !== "POST") return res.status(405).end();'))).toBeUndefined();
+  });
+
+  it("clears an await of the App Router's params, by name and destructured (GitLab #2255 criterion 2)", () => {
+    const route = (params: string, read: string) =>
+      `import { AdminAuth } from "@/lib/auth/admin";\nimport { SERVICES } from "@/lib/services";\nexport async function GET(req, ${params}) {\n${read}\nif (!AdminAuth.isAdmin(req)) return new Response(null, { status: 401 });\nreturn Response.json({ id });\n}`;
+    expect(row(route("context", "const { id } = await context.params;"), "app/api/admin/env/route.ts")).toBeUndefined();
+    expect(row(route("{ params }", "const { id } = await params;"), "app/api/admin/env/route.ts")).toBeUndefined();
+    // A default the scan does not trust leaves the name unknown.
+    expect(row(route("{ params = SERVICES }", "const { id } = await params;"), "app/api/admin/env/route.ts")).toBeDefined();
+  });
+
+  // Criterion 3's decision: a read or write that runs code only through an accessor or a Proxy trap is
+  // still taken as read (the accepted cost, measured in the comment above `implicit` in leftover-auth.ts).
+  it.each([
+    ["a property read", "const v = SERVICES.a.b;"],
+    ["an object pattern", "const { a } = SERVICES;"],
+    ["an object spread", "const o = { ...SERVICES };"],
+    ["a for-in", "for (const k in SERVICES) {}"],
+    ["an `in` whose object is an import", 'const b = "a" in SERVICES;'],
+    ["a delete", "delete SERVICES.a;"],
+    ["an import on the left of instanceof", "const b = SERVICES.a instanceof Error;"],
+    ["a property write", "SERVICES.h = 1;"],
+  ])("clears %s of an import: a getter, setter or trap is the accepted cost (GitLab #2255 criterion 3)", (_label, pre) => {
+    expect(row(IMPORTS + H(pre))).toBeUndefined();
+  });
+
+  it("names the step and the value in the row, and keeps a call's own label", () => {
+    expect(row(IMPORTS + H("await SERVICES.a;"))?.evidence).toContain("would guard the handler, but the await of `SERVICES.a` runs before it");
+    expect(row(IMPORTS + H("for (const x of SERVICES.list) {}"))?.evidence).toContain("but the iteration of `SERVICES.list` runs before it");
+    expect(row(IMPORTS + H("const s = `${SERVICES.a}`;"))?.evidence).toContain("but the conversion of `SERVICES.a` to a primitive runs before it");
+    expect(row(IMPORTS + H("await SERVICES.load();"))?.evidence).toContain("but `SERVICES.load(…)` runs before it");
+  });
+});
