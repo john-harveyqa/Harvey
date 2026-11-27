@@ -2520,9 +2520,11 @@ describe("leftover-auth: code that runs without a call before the guard (GitLab 
 // converts and answers as itself. 354-R1-2: a local helper that answers the caller is adopted. 354-R1-3: an
 // answer reads a module constant handed to it. 354-R1-4 and 354-S1-1: a shorthand default and a catch
 // clause's array pattern. 354-S1-2: decorators, `using` and the converting built-in setters. 354-S1-3: the
-// native and internal loaders. Each clearing row clears on main 1a3353729 and, where it is one of the
-// precision rows, reported at 495d5142; each reporting row is its nearest unsafe sibling (MEASURED
-// 2026-11-27, own-rows.mts in the executor's scratch, three columns).
+// native and internal loaders. Each clearing row clears on main 1a3353729, except N1, N2 and "an alias of
+// the response answers a primitive", which report there (main reads neither process.env nor an alias of
+// the response as an answer); where it is one of the precision rows, it reported at 495d5142. Each
+// reporting row is its nearest unsafe sibling (MEASURED 2026-11-27, own-rows.mts in the executor's scratch,
+// three columns).
 describe("leftover-auth: MR !354 round 2 twins and siblings", () => {
   const SENSITIVE = "Unauthenticated debug/admin route";
   const IMPORTS = 'import { AdminAuth } from "@/lib/auth/admin";\nimport { SERVICES } from "@/lib/services";\nimport { resetDatabase, db } from "@/lib/db";\n';
@@ -2650,6 +2652,84 @@ describe("leftover-auth: MR !354 round 2 twins and siblings", () => {
     ["N sib globalThis process under a computed name (347-S2-1)", H("const base = `${process.env.BASE_URL}`;", 'globalThis["pro" + "cess"] = SERVICES.fake;\n')],
     ["N sib env destructured off process", H("const base = `${process.env.BASE_URL}`;", "const { env } = process;\nenv.BASE_URL = 1;\nObject.setPrototypeOf(env, SERVICES.p);\n")],
   ] as [string, string, string?][])("reports %s (MR !354 round 2)", (_label, content, path) => {
+    expect(row(content, path)).toBeDefined();
+  });
+});
+
+// MR !354 round 3: what the round-2 reviews found, and the neighbourhood of each rule. False clears
+// (354-S2-1, 354-R2-1, 354-S2-2): a default inside a destructuring target, an ambient declaration, a rebound
+// primitive built-in, and a caught error a getter, setter or trap of the file or an import may have thrown.
+// False reports (354-R2-2, 354-R2-3, 354-R2-4): nested answering helpers, enum members and a primitive's
+// length, and a converting setter on a receiver that is no array or URL. Rows named "cost" are the
+// measured precision this head still gives up (MR body, "Open trade-offs for the operator"). MEASURED
+// 2026-11-27 four ways (main 1a3353729, 495d5142, d5c63e7fc, this head; r3/own-rows.mts in the executor's
+// scratch): each "sib" row clears at d5c63e7fc or earlier and reports here, each "twin" row clears here.
+describe("leftover-auth: MR !354 round 3 twins and siblings", () => {
+  const SENSITIVE = "Unauthenticated debug/admin route";
+  const IMPORTS = 'import { AdminAuth } from "@/lib/auth/admin";\nimport { SERVICES } from "@/lib/services";\nimport { resetDatabase, db } from "@/lib/db";\n';
+  const GUARD = "if (!AdminAuth.isAdmin(req)) return res.status(401).end();";
+  const H = (body: string, top = "") => `${IMPORTS}${top}export default async function handler(req, res) {\n${body}\n${GUARD}\nres.json({});\n}`;
+  const NR = 'import { NextResponse } from "next/server";\n';
+  const R = (body: string, top = "") => `${IMPORTS}${NR}${top}export async function GET(req, context) {\n${body}\nif (!AdminAuth.isAdmin(req)) return new Response(null, { status: 401 });\nreturn Response.json({});\n}`;
+  const T = "const s = `${x}`;";
+  const row = (content: string, path = "pages/api/admin/env.ts") => classifyLeftoverAuth({ path, content }).find((f) => f.taxonomy === SENSITIVE);
+
+  it.each([
+    ["P twin a plain reassignment", H("let x = 1;\nx = 2;\n" + T)],
+    ["P twin another name destructured beside it", H("let x = 1;\nlet y;\n({ a: y = 1 } = req.body);\n" + T)],
+    ["P twin default in a declaration of request data", H("const { a = 1 } = req.body;\nconst s = `${a}`;")],
+    ["G twin let with no initializer, never written", H("let G;\nconst s = `${G}`;")],
+    ["G twin module let with a literal", H("const s = `${G}`;", "let G: number = 1;\n")],
+    ["G twin module var with a literal", H("const s = `${G}`;", "var G = 1;\n")],
+    ["S twin String not rebound", H("const s = `${q}`;", "const q = String(1);\n")],
+    ["S twin Number of request data", H("let n = Number(req.query.n);\nn = n + 1;\nconst s = `${n}`;")],
+    ["E twin parse error answered", H("try { JSON.parse(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }")],
+    ["E twin parse error awaited", H("try { JSON.parse(req.body); } catch (e) { await e; }")],
+    ["E twin parsed body read in try", H("try { const b = JSON.parse(req.body); const id = b.id; } catch (e) { return res.status(400).json({ error: e.message }); }")],
+    ["E twin URL parse error logged", H("try { new URL(req.query.u); } catch (e) { console.error(e); }")],
+    ["E twin request members read in try", H("try { const q = req.query.q.trim(); } catch (e) { console.error(e); }")],
+  ] as [string, string, string?][])("clears %s (MR !354 round 3)", (_label, content, path) => {
+    expect(row(content, path)).toBeUndefined();
+  });
+
+  it.each([
+    ["P sib property default, template", H("let x = 1;\n({ a: x = 1 } = SERVICES);\n" + T)],
+    ["P sib property default, await", H("let x = 1;\n({ a: x = 1 } = SERVICES);\nawait x;")],
+    ["P sib property default, answered", H("let x = 1;\n({ a: x = 1 } = SERVICES);\nconsole.log(x);")],
+    ["P sib nested default", H("let x = 1;\n({ a: { b: x = 1 } } = SERVICES);\n" + T)],
+    ["P sib module-level default", H(T, "let x = 1;\n({ a: x = 1 } = SERVICES);\n")],
+    ["P sib computed key default", H("let x = 1;\n({ ['a']: x = 1 } = SERVICES);\n" + T)],
+    ["P sib array target default", H("let x = 1;\n[x = 1] = req.body.l;\n" + T)],
+    ["P sib default in a for-of head", H("let x = 1;\nfor ({ a: x = 1 } of req.body.list) {}\n" + T)],
+    ["P sib helper returning the name", H("if (req.method !== 'POST') return h();", "let x = 1;\n({ a: x = 1 } = SERVICES);\nfunction h() { return x; }\n")],
+    ["G sib declare global var, template", H("const s = `${G}`;", "declare global { var G: any }\n")],
+    ["G sib declare global var, await", H("await G;", "declare global { var G: any }\n")],
+    ["G sib declare let, template", H("const s = `${G}`;", "declare let G: any;\n")],
+    ["G sib declare const, answered", H("if (req.query.x) return res.json(G);", "declare const G: any;\n")],
+    ["G sib declare var, operator", H("const n = G + 1;", "declare var G: any;\n")],
+    ["G sib declare module", H("const s = `${G}`;", "declare module \"x\" { let G: any; }\nlet G2 = 1;\n").replace("${G}", "${G2}").replace("let G2 = 1;", "declare var G2: any;")],
+    ["S sib String rebound", H("const s = `${q}`;", "String = SERVICES.wrap;\nconst q = String(1);\n")],
+    ["S sib globalThis.Number rebound", H("await n;", "globalThis.Number = SERVICES.wrap;\nconst n = Number(\"1\");\n")],
+    ["S sib Object.assign onto globalThis", H("const s = `${q}`;", "Object.assign(globalThis, { String: SERVICES.wrap });\nconst q = String(1);\n")],
+    ["E sib in-file getter throws an import", H("try { o.x; } catch (e) { const s = `${e}`; }", "const o = { get x() { throw SERVICES.err; } };\n")],
+    ["E sib in-file setter throws an import", H("try { o.x = 1; } catch (e) { const s = `${e}`; }", "const o = { set x(v) { throw SERVICES.err; } };\n")],
+    ["E sib class getter throws, awaited", H("try { k.x; } catch (e) { await e; }", "class K { get x() { throw SERVICES.err; } }\nconst k = new K();\n")],
+    ["E sib import getter read in try", H("try { SERVICES.a.b; } catch (e) { const s = `${e}`; }")],
+    ["E sib for-in over an import in try", H("try { for (const k in SERVICES) {} } catch (e) { await e; }")],
+    ["E sib in over an import in try", H('try { const b = "a" in SERVICES; } catch (e) { await e; }')],
+    ["E sib object pattern off an import in try", H("try { const { a } = SERVICES; } catch (e) { await e; }")],
+    ["E sib object spread of an import in try", H("try { const o = { ...SERVICES }; } catch (e) { await e; }")],
+    ["E sib a module Proxy read in try", H("try { P.x; } catch (e) { await e; }", "const P = new Proxy({}, { get() { throw SERVICES.err; } });\n")],
+    ["E sib a file with defineProperty", H("try { JSON.parse(req.body); } catch (e) { await e; }", "Object.defineProperty(Object.prototype, \"q\", { get() { throw SERVICES.err; } });\n")],
+    ["E sib a middleware member read in try", H("try { req.session.user; } catch (e) { await e; }")],
+    ["E sib instanceof of an import in try", H("try { const b = SERVICES.a instanceof Error; } catch (e) { await e; }")],
+    ["E sib delete off an import in try", H("try { delete SERVICES.a; } catch (e) { await e; }")],
+    ["E sib write onto an import in try", H("try { SERVICES.a = 1; } catch (e) { await e; }")],
+    ["E sib callback reading an import in try", H("try { req.body.ids.forEach((x) => SERVICES.a); } catch (e) { await e; }")],
+    ["E sib a middleware member alone in try", H("try { const s = req.session; } catch (e) { await e; }")],
+    ["E sib instanceof of the import itself in try", H("try { const b = SERVICES instanceof Error; } catch (e) { await e; }")],
+    ["E sib the import itself thrown in try", H("try { if (req.query.x) throw SERVICES; } catch (e) { await e; }")],
+  ] as [string, string, string?][])("reports %s (MR !354 round 3)", (_label, content, path) => {
     expect(row(content, path)).toBeDefined();
   });
 });

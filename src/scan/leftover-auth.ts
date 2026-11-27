@@ -1117,9 +1117,32 @@ function unprovenCall(file: GuardFile, node: ts.Node, scope: Scope, depth: numbe
     }
     return undefined;
   };
+  // MR !354 round 3 (354-S2-2): a getter or setter of this file runs unnamed on a plain read or write, and a
+  // read off anything that is not plain data may run an import's getter or trap, either of which can throw
+  // what it likes. So the try block is read statement by statement in a scope of its own: nothing in it may
+  // throw, name a function of this file, or read a member (or walk keys, test `in` or `instanceof`, spread or
+  // destructure) off anything but plain data or a request or response member. That covers every accessor of
+  // this file too: one sits on an object literal (which is not plain), on a defineProperty target (which
+  // escapes) or on a prototype (which patches the file).
   const thrownByLanguage = (block: ts.Block): boolean => {
-    const clean = (x: ts.Node): boolean => !ts.isThrowStatement(x) && !(ts.isIdentifier(x) && resolve(x) !== undefined) && !(ts.forEachChild(x, (c) => !clean(c) || undefined) ?? false);
-    return clean(block);
+    const sc = childScope(scope);
+    hoist(file, block.statements, sc);
+    const plainIn = (x: ts.Expression): boolean => pureValue(file, x, sc, depth) || file.primitive(x);
+    const clean = (x: ts.Node): boolean => {
+      if (ts.isThrowStatement(x) || (ts.isIdentifier(x) && resolve(x) !== undefined)) return false;
+      if ((ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && !plainIn(x.expression) && !liveMember(file, x, sc)) return false;
+      if (ts.isForInStatement(x) && !plainIn(x.expression)) return false;
+      if (ts.isBinaryExpression(x) && x.operatorToken.kind === ts.SyntaxKind.InKeyword && !plainIn(x.right)) return false;
+      if (ts.isBinaryExpression(x) && x.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword && !plainIn(x.left)) return false;
+      if (ts.isSpreadAssignment(x) && !plainIn(x.expression)) return false;
+      if (ts.isVariableDeclaration(x) && x.initializer !== undefined && ts.isObjectBindingPattern(x.name) && !plainIn(x.initializer) && liveRole(file, x.initializer, sc) === undefined) return false;
+      return !(ts.forEachChild(x, (c) => !clean(c) || undefined) ?? false);
+    };
+    for (const stmt of block.statements) {
+      if (!clean(stmt)) return false;
+      if (ts.isVariableStatement(stmt)) for (const d of stmt.declarationList.declarations) declare(file, d, sc, depth);
+    }
+    return true;
   };
   // A global built-in constructor the module does not rebind: its Symbol.hasInstance is the language's.
   const globalConstructor = (x: ts.Expression): boolean => {
@@ -2074,6 +2097,8 @@ function writtenAt(r: ts.Identifier): boolean {
 // syntax does not show. `process.env` is trusted only in an unpatched file that uses `process`,
 // `process.env` and any member named `process` (`globalThis.process`) solely to read members off them, and
 // hands no call the string "process": anything else could replace it, or give it a prototype with getters.
+// It assumes no other module replaces `process.env` or gives it a prototype (MR !354 round 3): an import
+// that does is the cross-file write GitLab #2258 is about, accepted here as it is for String.prototype.
 // What the value's own syntax converts on the way (`a + b`) is read where it stands, as every such step is.
 function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: boolean): { primitive: (value: ts.Expression) => boolean; typedArray: (value: ts.Expression) => boolean } {
   const global = (id: ts.Identifier): boolean => bindings.symbol(id) === undefined;
@@ -2100,6 +2125,15 @@ function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: b
     ts.forEachChild(n, collect);
   };
   collect(sf);
+  // MR !354 round 3 (354-S2-1): `declare let G`, `declare global { var G }` and every declaration in an
+  // ambient context bind nothing at run time; the name reads the global object, which an import can set
+  // (the `declare global { var prisma }` singleton).
+  const ambient = (d: ts.Node): boolean => {
+    for (let n: ts.Node | undefined = d; n !== undefined; n = n.parent) {
+      if (ts.canHaveModifiers(n) && (ts.getModifiers(n) ?? []).some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)) return true;
+    }
+    return false;
+  };
   const memo = new Map<ts.Symbol, boolean>();
   const binding = (id: ts.Identifier): boolean => {
     const sym = bindings.symbol(id);
@@ -2110,7 +2144,7 @@ function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: b
     const decls = sym.declarations ?? [];
     const declared = decls.length > 0 && decls.every((d) => {
       if (!ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || d.getSourceFile() !== sf || !ts.isVariableDeclarationList(d.parent)) return false;
-      if ((d.parent.flags & ts.NodeFlags.Using) !== 0) return false;
+      if ((d.parent.flags & ts.NodeFlags.Using) !== 0 || ambient(d)) return false;
       const owner = d.parent.parent;
       if (ts.isForOfStatement(owner)) return false;
       if (ts.isForInStatement(owner)) return true;
@@ -2125,6 +2159,9 @@ function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: b
       if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) return true;
       if (ts.isForInStatement(p) && p.initializer === e) return true;
       if (!ts.isBinaryExpression(p) || p.left !== e) return false;
+      // MR !354 round 3 (354-S2-1, 354-R2-1): `x = 1` inside a destructuring target (`({ a: x = 1 } = o)`)
+      // is a default; the name takes the member when there is one, so it is destructuring-written.
+      if (inAssignmentTarget(p)) return false;
       return STORING_ASSIGNMENT.has(p.operatorToken.kind) ? value(p.right) : true;
     });
     memo.set(sym, answer);
@@ -2147,7 +2184,7 @@ function primitiveValues(sf: ts.SourceFile, bindings: SourceBindings, patched: b
     }
     if (ts.isCallExpression(e)) {
       const callee = unwrap(e.expression);
-      return ts.isIdentifier(callee) && global(callee) && DATA_FUNCTION.has(callee.text);
+      return ts.isIdentifier(callee) && global(callee) && DATA_FUNCTION.has(callee.text) && !patched;
     }
     if ((ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && envTrusted && !writtenAtExpr(e)) {
       const base = unwrap(e.expression);
