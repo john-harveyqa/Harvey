@@ -120,7 +120,7 @@ const NO_FILE = /(?!)/;
 const notProduct = (path: string): boolean => /(?:^|\/)node_modules\//.test(path) || leftOutOfQueryScan(path, NON_PRODUCT_SEGMENT, NO_FILE);
 // The same rule, in the deliverable's words (M1-MWSOLE-SCOPE-00).
 const PRODUCT_PATH_TEXT =
-  "Files under a test, example or fixture folder, and under node_modules, are not read as product code. An example folder below the root of a framework route tree (app/, pages/, routes/, api/, functions/) is a URL segment and is read; a test, e2e or fixture folder there is read only for a file the path itself shows is a served route (an App Router route or page file under app/, or a module under a project-root pages/), and a __tests__ or __mocks__ folder never is (GitLab #2199, #2211).";
+  "Files under a test, example or fixture folder, and under node_modules, are not read as product code. An example folder below the root of a framework route tree (app/, pages/, routes/, api/, functions/) is a URL segment and is read; a test, e2e or fixture folder there is read only for a file the path itself shows is a served route (an App Router route or page file under app/, or a module under a project-root pages/), and a __tests__ or __mocks__ folder never is (GitLab #2199, GitLab #2211).";
 // The only modules a confirmed gate may import: anything else runs load-time code this pass does
 // not read (it could patch NextResponse or the verifier: probes C1, C2). `server-only` is the
 // marker package whose only effect is to fail a client bundle.

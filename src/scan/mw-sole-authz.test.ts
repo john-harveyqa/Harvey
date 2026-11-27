@@ -1482,7 +1482,7 @@ describe("a route under a test-, example- or fixture-named URL segment is judged
     const r = run(["app/api/__tests__/route.ts", "app/admin/node_modules/x/page.tsx", "app/api/reports/route.ts"]);
     expect(soleRows(r.findings)).toEqual(["app/api/reports/route.ts:3"]);
     expect(r.census).toMatchObject({ routes: 1, emitted: 1 });
-    expect(scope(r)).toContain("Files under a test, example or fixture folder, and under node_modules, are not read as product code. An example folder below the root of a framework route tree (app/, pages/, routes/, api/, functions/) is a URL segment and is read; a test, e2e or fixture folder there is read only for a file the path itself shows is a served route (an App Router route or page file under app/, or a module under a project-root pages/), and a __tests__ or __mocks__ folder never is (GitLab #2199, #2211).");
+    expect(scope(r)).toContain("Files under a test, example or fixture folder, and under node_modules, are not read as product code. An example folder below the root of a framework route tree (app/, pages/, routes/, api/, functions/) is a URL segment and is read; a test, e2e or fixture folder there is read only for a file the path itself shows is a served route (an App Router route or page file under app/, or a module under a project-root pages/), and a __tests__ or __mocks__ folder never is (GitLab #2199, GitLab #2211).");
     // An example app with its own gate: the middleware is disclosed as not product code, no route is judged.
     const example = analyzeMiddlewareSoleAuthz(files({ "examples/next-app/middleware.ts": MW_ALL, "examples/next-app/app/admin/page.tsx": at("examples/next-app/app/admin/page.tsx") }, null));
     expect(soleRows(example.findings)).toEqual([]);
@@ -1616,7 +1616,7 @@ describe("a secret check credits only request input against a named, non-public 
   const COMPARE = `import { timingSafeEqual } from "node:crypto";\nexport function secureCompare(a, b) {\n  if (typeof a !== "string" || typeof b !== "string") return false;\n  return secureCompareBuffers(Buffer.from(a), Buffer.from(b));\n}\nexport function secureCompareBuffers(a, b) {\n  if (a.length !== b.length) return false;\n  return timingSafeEqual(a, b);\n}`;
   const CHECK = `import { check } from "../../../lib/chk";`;
   const DENY = `return new Response("no", { status: 401 });`;
-  // [reports, clears]: the shape that compares no caller value, or whose outcome cannot deny, and its twin.
+  // [reports, clears]: the shape that compares no caller value, or whose outcome does not deny, and its twin.
   const pairs: Record<string, [Record<string, string>, Record<string, string>]> = {
     "#2279: helper param === process.env.X, called with a DB value / with the header": [
       { "lib/tier.ts": `export function isPro(productId) { return productId === process.env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(plan.product_id)) return Response.json({ tier: "free" });`, TIER) },
