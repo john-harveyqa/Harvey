@@ -1868,15 +1868,18 @@ const comparesValue = (e: ts.Expression): boolean => {
 // side is also a comparison (key rotation: `k === A || k === B`) or denies (`ok || deny()`), and
 // any `||` inside an `if` condition, where either side runs the branch; never `??`.
 // `console.log(a === b)`, a local never read and `return a === b || true` decide nothing.
+// `guarded` false (a call to an application compare helper, which #2204 added): `cond && !same(h, s)`
+// is refused, since the check runs only when `cond` holds (`req.method === "POST"`): main reports that
+// shape, and the general case is GitLab #2284's.
 const DECIDES_DEPTH = 3;
-function decides(n: ts.Expression, root: ts.Node, depth = 0): boolean {
+function decides(n: ts.Expression, root: ts.Node, depth = 0, entry = false, guarded = true): boolean {
   if (depth > DECIDES_DEPTH) return false;
   let x: ts.Node = n;
   let through = false;
   for (;;) {
     const p = x.parent;
     if (ts.isParenthesizedExpression(p) || ts.isAwaitExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken)) x = p;
-    else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) x = p;
+    else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && (guarded || p.left === x)) x = p;
     else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
       const other = p.left === x ? p.right : p.left;
       if (p.left === x && deniesExpression(other, root)) return true;
@@ -1885,11 +1888,11 @@ function decides(n: ts.Expression, root: ts.Node, depth = 0): boolean {
     } else break;
   }
   const p = x.parent;
-  if (ts.isIfStatement(p) && p.expression === x) return branchDenies(p, root);
+  if (ts.isIfStatement(p) && p.expression === x) return branchDenies(p, root, entry);
   if (through) return false;
   if (ts.isReturnStatement(p) || (ts.isArrowFunction(p) && p.body === x)) return true;
   if (ts.isCallExpression(p) && p.arguments[0] === x && /^(?:assert|assert\.ok|assert\.strict|invariant)$/.test(p.expression.getText())) return true;
-  if (ts.isConditionalExpression(p) && p.condition === x) return !sameValue(p.whenTrue, p.whenFalse) && decides(p, root, depth + 1);
+  if (ts.isConditionalExpression(p) && p.condition === x) return !sameValue(p.whenTrue, p.whenFalse) && decides(p, root, depth + 1, entry, guarded);
   const local = ts.isVariableDeclaration(p) && p.initializer === x && ts.isIdentifier(p.name) ? p.name
     : ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === x && ts.isIdentifier(p.left) ? p.left : undefined;
   if (local === undefined) return false;
@@ -1897,7 +1900,7 @@ function decides(n: ts.Expression, root: ts.Node, depth = 0): boolean {
   const visit = (m: ts.Node): void => {
     if (decided) return;
     const written = ts.isBinaryExpression(m.parent) && m.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && m.parent.left === m;
-    if (ts.isIdentifier(m) && m !== local && m.text === local.text && !written && !ts.isVariableDeclaration(m.parent) && !(ts.isPropertyAccessExpression(m.parent) && m.parent.name === m)) decided = decides(m, root, depth + 1);
+    if (ts.isIdentifier(m) && m !== local && m.text === local.text && !written && !ts.isVariableDeclaration(m.parent) && !(ts.isPropertyAccessExpression(m.parent) && m.parent.name === m)) decided = decides(m, root, depth + 1, entry, guarded);
     else ts.forEachChild(m, visit);
   };
   visit(root);
@@ -1965,7 +1968,8 @@ const unwrapAwait = (e: ts.Expression): ts.Expression => (ts.isAwaitExpression(e
 // by a swallowing `try`), or returns a value other than what the other path returns. The other path
 // is the `else` branch, or the code after the `if`: its next `return`, or, when the function falls off
 // its end, no value, which decides nothing (a helper with no final `return` is not credited; 355-S1-3).
-function branchDenies(stmt: ts.IfStatement, root: ts.Node): boolean {
+// `entry`: the `if` is in the route's own code (not a helper), where any early return denies.
+function branchDenies(stmt: ts.IfStatement, root: ts.Node, entry = false): boolean {
   const returned = (branch: ts.Statement): { found: boolean; value?: ts.Expression } => {
     let r: ts.ReturnStatement | undefined;
     const visit = (m: ts.Node): void => {
@@ -1994,6 +1998,9 @@ function branchDenies(stmt: ts.IfStatement, root: ts.Node): boolean {
     if (escapes(branch, root)) return true;
     const mine = returned(branch);
     if (!mine.found) return false;
+    // In the route's own code a return ends the request before the code after it: a Pages Router
+    // `return res.status(401).end()` with no final `return` denies (calibration N-CRON-SECRET).
+    if (entry) return true;
     const theirs = other();
     return theirs.found && !sameValue(mine.value, theirs.value);
   };
@@ -2031,15 +2038,15 @@ const VALUE_TRANSFORM = /^(?:Buffer\.from|String|encodeURIComponent|decodeURICom
 // judged by body and never by the helper's name. `inputs` are the names that hold request input: a
 // route's entry parameters, or, in a helper, only the parameters its call site bound to request input
 // (GitLab #2279) and those of a function it returns. Every comparison must decide (355-S1-3).
-function comparesSecret(sf: ts.SourceFile, root: ts.Node, reader: SecretReader = NO_SECRET_READER, inputs: ReadonlySet<string> = entryParams(root)): boolean {
+function comparesSecret(sf: ts.SourceFile, root: ts.Node, reader: SecretReader = NO_SECRET_READER, inputs: ReadonlySet<string> = entryParams(root), entry = false): boolean {
   const from = (e: ts.Node, origin: "env" | "input") => derives(sf, e, origin, inputs, reader.envObject);
   const pair = (a: ts.Node | undefined, b: ts.Node | undefined) => a !== undefined && b !== undefined && ((from(a, "env") && from(b, "input")) || (from(b, "env") && from(a, "input")));
   let hit = false;
   const visit = (n: ts.Node) => {
     if (hit) return;
-    if (ts.isBinaryExpression(n) && EQUALITY.has(n.operatorToken.kind) && decides(n, root) && pair(n.left, n.right)) hit = true;
-    else if (ts.isCallExpression(n) && n.arguments.length === 2 && /(?:^|\.)timingSafeEqual$/.test(n.expression.getText(sf)) && decides(n, root) && pair(n.arguments[0], n.arguments[1])) hit = true;
-    else if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && decides(n, root)) {
+    if (ts.isBinaryExpression(n) && EQUALITY.has(n.operatorToken.kind) && decides(n, root, 0, entry) && pair(n.left, n.right)) hit = true;
+    else if (ts.isCallExpression(n) && n.arguments.length === 2 && /(?:^|\.)timingSafeEqual$/.test(n.expression.getText(sf)) && decides(n, root, 0, entry) && pair(n.arguments[0], n.arguments[1])) hit = true;
+    else if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && decides(n, root, 0, entry, false)) {
       const compared = reader.comparedParams(n.expression);
       if (compared !== undefined && pair(n.arguments[compared[0]], n.arguments[compared[1]])) hit = true;
     }
@@ -2479,7 +2486,7 @@ interface InlineCheck {
 // of its package (SESSION_APIS, GitLab #1968), and anything else (an unread binding, an app object's
 // method, a package LibraryPackages does not prove is the library, a name nothing declares or
 // imports, GitLab #1788) by the name the code calls, recorded in `byName` and disclosed.
-function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberIsSessionApi: (member: ts.PropertyAccessExpression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, compare: (body: Binding & { kind: "body" }) => readonly [number, number] | undefined, inputs: ReadonlySet<string>): InlineCheck {
+function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberIsSessionApi: (member: ts.PropertyAccessExpression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, compare: (body: Binding & { kind: "body" }) => readonly [number, number] | undefined, inputs: ReadonlySet<string>, entry = false): InlineCheck {
   let hit = false;
   let byName: string | undefined;
   const visit = (n: ts.Node) => {
@@ -2507,7 +2514,7 @@ function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string
     envObject: (name) => { const b = bindingOf(name); return b.kind === "instance" && ENV_OBJECT_LIBRARY.test(b.module); },
     comparedParams: (callee) => { const b = bindingOf(callee.text); return b.kind === "body" ? compare(b) : undefined; },
   };
-  return hit || comparesSecret(sf, root, reader, inputs) ? { hit: true } : { hit: false, byName };
+  return hit || comparesSecret(sf, root, reader, inputs, entry) ? { hit: true } : { hit: false, byName };
 }
 
 // How deep a helper's own helpers are judged (the route's direct callee is depth 1).
@@ -2615,7 +2622,7 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
   let byName: string | undefined;
   for (const root of routeRoots(sf)) {
     const rootInputs = entryParams(root);
-    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberIsSessionApi(path, member), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), (b) => bindings.comparedParams(b), rootInputs);
+    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberIsSessionApi(path, member), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), (b) => bindings.comparedParams(b), rootInputs, true);
     if (inline.hit || gates.gateWhere(structural, path, root) !== undefined) return {};
     byName ??= inline.byName;
     if (byName === undefined && gates.gateWhere(byNameOnly, path, root) !== undefined) byName = nameOnly;

@@ -1773,11 +1773,23 @@ describe("a secret check credits only request input against a named, non-public 
       { [ROUTE]: route(`const { CRON_SECRET = undefined } = process.env;\n  if (${HEADER} != CRON_SECRET) ${DENY}`) },
       { [ROUTE]: route(`const { CRON_SECRET } = process.env;\n  if (${HEADER} !== CRON_SECRET) ${DENY}`) },
     ],
+    "B1 a compare helper only on POST / on every request": [
+      { "lib/eq.ts": SAME, [ROUTE]: route(`if (req.method === "POST" && !same(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { same } from "../../../lib/eq";`) },
+      { "lib/eq.ts": SAME, [ROUTE]: route(`if (!${HEADER} || !same(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { same } from "../../../lib/eq";`) },
+    ],
     "S1-3 R5 route-level throw swallowed by a try / a throw that leaves": [
       { [ROUTE]: route(`try {\n    if (${HEADER} !== process.env.CRON_SECRET) throw new Error("no");\n  } catch (e) {\n    console.warn(e);\n  }`) },
       { [ROUTE]: route(`if (${HEADER} !== process.env.CRON_SECRET) throw new Error("no");`) },
     ],
   };
+
+  // Round 3: in the route's own code an early return denies even when the handler has no final
+  // `return` (a Pages Router handler ends with `res.json(…)`): calibration's N-CRON-SECRET shape.
+  it("clears a Pages Router handler that returns 401 early with no final return; reports one that only sets the status", () => {
+    const pagesRoute = (check: string) => `import { admin } from "../../../lib/admin";\nexport default async function handler(req, res) {\n  if (req.headers.authorization !== \`Bearer \${process.env.CRON_SECRET}\`) {\n    ${check}\n  }\n  const { data } = await admin.from("invoices").select("amount_cents");\n  res.json({ total: data.length });\n}`;
+    expect(run({ "pages/api/cron/rollup.js": pagesRoute("return res.status(401).end();") }).census).toMatchObject({ covered: 1, selfAuthenticated: 1, emitted: 0 });
+    expect(run({ "pages/api/cron/rollup.js": pagesRoute("res.status(401);") }).census).toMatchObject({ covered: 1, selfAuthenticated: 0, emitted: 1 });
+  });
 
   for (const [name, [reports, clears]] of Object.entries({ ...pairs, ...round3 })) {
     it(`${name}: the first reports, its twin clears`, () => {
