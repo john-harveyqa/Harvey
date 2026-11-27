@@ -9,6 +9,11 @@
       "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 2280 2>/dev/null) || exit 127; printf %s \"$out\" | grep -q '^Should-have-caught: none' && exit 1; exit 0"
     },
     {
+      "issue": 2279,
+      "reason": "ASSUMED 2026-11-27, by construction: GitLab #2279 (Introduced-by: !179, commit dd53217d8 began running comparesSecret on helper bodies with every helper parameter read as request input) was filed by the sweep batch m1-2199 and reproduced on main f1ded8550 with a constructed route only (probe-helperparam.mts: a gated route that calls `isProPlan(\"prod_1\")`, a helper comparing its parameter with process.env.PRO_PRODUCT_ID, is cleared). No corpus route clears through it on the batch's gated census; one did only under an experiment the batch did not ship. A positive case needs !179's head, the helper-judging lines at that head and !179's description as GitLab held it then; the limit is time, the batch spent its budget on GitLab #2199, #2202, #2204 and #2211.",
+      "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 2279 2>/dev/null) || exit 127; printf %s \"$out\" | grep -qiE '^state:[[:space:]]*closed' || exit 1"
+    },
+    {
       "issue": 2199,
       "reason": "ASSUMED 2026-11-23, by reading: GitLab #2199 (Introduced-by: !113) was filed by the sweep batch m1-2013 from reading src/scan/mw-sole-authz.ts, where NON_PRODUCT_SEGMENT (added by !113's commit 6694dd318) leaves a route under an examples/, test/ or fixtures/ URL segment out of the sole-middleware judgement. It was not probed: #2199's first criterion is to reproduce it and to check whether the skip's reason string reaches the report, which would make it a disclosed scope limit rather than a silent miss. Until it is reproduced, a positive case would score a reviewer on a defect not yet shown to exist. The limit is time: the batch spent its budget on the fifteen query detectors GitLab #2013 named.",
       "falsifier": "command -v glab >/dev/null || exit 127; out=$(glab issue view 2199 --comments 2>/dev/null) || exit 127; printf %s \"$out\" | grep -qiE '^state:[[:space:]]*closed|reproduced' || exit 1"
