@@ -133,12 +133,12 @@ export function executeGrantLookup(sql: string, verb: "grant" | "revoke", prepos
   return (name) => statements.get(name.toLowerCase());
 }
 
-// Postgres truncates an identifier to its first 63 bytes; a longer name is cut here so a hostile one cannot fill a report.
+// Postgres truncates an identifier to its first 63 bytes; a longer name is cut here, so a hostile one does not fill a report.
 const IDENTIFIER_MAX = 63;
 
 /**
  * `name` as a Postgres identifier that names that role and nothing else: bare when it is a plain lower-case word,
- * else double-quoted with embedded quotes doubled. A character a report cannot carry safely (a control character, a
+ * else double-quoted with embedded quotes doubled. A character unsafe in a report (a control character, a
  * backtick) is written as a Unicode escape (`U&"..."`, `\\` doubled), so the text holds none of them raw and a name
  * holding `;` or a newline stays one identifier in one statement.
  */
