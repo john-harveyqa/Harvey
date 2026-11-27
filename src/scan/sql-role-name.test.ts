@@ -97,3 +97,72 @@ describe("the BYPASSRLS finding names the role exactly, and its fix command is o
     expect(long.evidence.length).toBeLessThan(600);
   });
 });
+
+// GitLab #2266, review round 3: client text must never make the reader throw (a RangeError from an out-of-range
+// U&"\+110000" escape stopped every Supabase migration check for the target), and a broken file must not hide a real
+// finding in another file.
+describe("the role-name reader never throws on client text", () => {
+  it.each([
+    ["\\+110000", "\\+110000"],
+    ["\\+ffffff", "\\+ffffff"],
+    ["\\d800", "\\d800"],
+    ["\\dfff", "\\dfff"],
+    ["\\+000000", "\\+000000"],
+    ["\\0000", "\\0000"],
+    ["\\+0061", "\\+0061"],
+    ["\\00", "\\00"],
+    ["a\\0062c", "abc"],
+    ["\\+01f600", "\u{1f600}"],
+  ])('reads U&"%s" as %j without throwing', (inner, role) => {
+    expect(bypassRlsRoles(`create role U&"${inner}" bypassrls;`).map((m) => m.role)).toEqual([role]);
+  });
+
+  it("shows a name with a custom UESCAPE character as written", () => {
+    expect(bypassRlsRoles(`create role U&"d!0061t" UESCAPE '!' bypassrls;`).map((m) => m.role)).toEqual(["d!0061t"]);
+  });
+
+  it("does not throw on 4,000 generated inputs (random text, truncated and oversized escapes, lone surrogates, huge names)", () => {
+    let seed = 20263;
+    const next = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pieces = ["create role ", "alter user ", 'U&"', '"', '""', "\\", "\\+", "\\+11", "\\+110000", "\\+ffffff", "\\d800", "\\0", "\\00", "\\+0", "\\\\", "\ud800", "\udfff", "\u{1f600}", "é", "$", " ", "\n", ";", "bypassrls", " UESCAPE '", "x".repeat(70_000), "\0", " ", "`"];
+    for (let i = 0; i < 4000; i++) {
+      let sql = "";
+      for (let k = 1 + Math.floor(next() * 14); k > 0; k--) sql += pieces[Math.floor(next() * pieces.length)]!;
+      for (const found of bypassRlsRoles(sql)) expect(typeof quoteIdentifier(found.role)).toBe("string");
+      expect(typeof quoteIdentifier(sql)).toBe("string");
+    }
+  });
+
+  it("still reports the real role in one file when another file holds an out-of-range escape", () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-role-name-"));
+    cleanups.push(root);
+    mkdirSync(join(root, "supabase", "migrations"), { recursive: true });
+    writeFileSync(join(root, "supabase", "migrations", "0001_roles.sql"), "create role app_worker login bypassrls;\n");
+    writeFileSync(join(root, "supabase", "migrations", "0002_broken.sql"), 'create role U&"\\+110000" login;\nalter role U&"\\d800" login;\n');
+    expect(checkMigrationRlsBypass(root).filter((f) => f.id.startsWith("SB-RLS-BYPASSRLS")).map((f) => f.id)).toEqual(["SB-RLS-BYPASSRLS-app_worker"]);
+  });
+});
+
+describe("the BYPASSRLS finding, review round 3 notes", () => {
+  it("keeps the BYPASSRLS keyword in the evidence of a statement that runs on", () => {
+    const finding = bypassFinding(`create role r ${"x ".repeat(2000)} BYPASSRLS;`);
+    expect(finding.evidence).toContain("BYPASSRLS");
+    expect(finding.evidence.startsWith("create role r")).toBe(true);
+    expect(finding.evidence.length).toBeLessThan(600);
+  });
+
+  it.each([
+    ["create role Ädmin bypassrls;", '"Ädmin"'],
+    ["create user ÉCOLE bypassrls;", '"École"'],
+    ["create role ADMIN_1 bypassrls;", "admin_1"],
+  ])("names the unquoted %s as Postgres does (ASCII letters fold, others stay)", (sql, quoted) => {
+    const finding = bypassFinding(sql);
+    expect(finding.id).toBe(`SB-RLS-BYPASSRLS-${quoted}`);
+    expect(finding.fix).toContain(`\`alter role ${quoted} nobypassrls;\``);
+  });
+});

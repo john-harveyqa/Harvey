@@ -3,6 +3,17 @@
 import { forwardIndex, forwardMatch } from "./sql-linear.js";
 
 const ROLE_HEAD = /(?:create|alter)\s+(role|user)\s+/gi;
+// The text of a `U&"..."` name with its `\XXXX`, `\+XXXXXX` and `\\` escapes decoded. An escape that is not a valid
+// scalar value (above U+10FFFF, a surrogate, NUL) is left as written: Postgres rejects the statement, a scan of the
+// client's text must not throw on it, and a name with a custom UESCAPE character is shown raw for the same reason.
+function decodeUnicodeEscapes(inner: string): string {
+  return inner.replace(/\\(?:\\|([0-9a-f]{4})|\+([0-9a-f]{6}))/gi, (escape, four?: string, six?: string) => {
+    if (four === undefined && six === undefined) return "\\";
+    const code = parseInt((four ?? six)!, 16);
+    return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? escape : String.fromCodePoint(code);
+  });
+}
+
 // A plain Postgres identifier: a letter, an underscore or any non-ASCII character, then those, digits and `$`.
 const PLAIN_NAME = /[a-z_\u{80}-\u{10ffff}][a-z0-9_$\u{80}-\u{10ffff}]*/iuy;
 // The attribute starts a token: `svc$bypassrls` and `abçbypassrls` are one identifier each.
@@ -36,14 +47,15 @@ export function bypassRlsRoles(sql: string): { role: string; text: string; index
       if (close !== -1) {
         nameEnd = close + 1;
         const inner = sql.slice(open + 1, close).replace(/""/g, '"');
-        role = unicode ? inner.replace(/\\(?:\\|([0-9a-f]{4})|\+([0-9a-f]{6}))/gi, (_, four?: string, six?: string) => (four ?? six ? String.fromCodePoint(parseInt((four ?? six)!, 16)) : "\\")) : inner;
+        role = unicode && !/^\s*uescape\b/i.test(sql.slice(close + 1, close + 40)) ? decodeUnicodeEscapes(inner) : inner;
       }
     } else {
       plain.lastIndex = nameStart;
       const word = plain.exec(sql);
       if (word) {
         nameEnd = nameStart + word[0].length;
-        role = word[0].toLowerCase();
+        // Postgres folds ASCII letters only in a UTF-8 database, so `Ädmin` is the role `Ädmin`, not `ädmin`.
+        role = word[0].replace(/[A-Z]/g, (c) => c.toLowerCase());
       }
     }
     if (m[1]!.toLowerCase() === "user" && role === "mapping" && sql[nameStart] !== '"') nameEnd = -1;
