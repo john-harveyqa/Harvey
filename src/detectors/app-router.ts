@@ -1142,20 +1142,55 @@ function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node): boolean {
   return settled.some((at) => readValues(site, at, fn).some((v) => runsBefore(v, e, fn, true) || denies(denialOn(v)) || denies(throwsWhenEmpty(v))));
 }
 
-// GitLab #2201: the action's data writes in source order, each a MUTATION_PATTERN call on a receiver
-// that is not a built-in collection (#1681). A write inside a function the action only defines (a
-// local helper bound to a name) runs where that helper is called, which this pass does not follow, so
-// it is left out; a callback passed straight to a call (`db.transaction(async (tx) => …)`, `.map(…)`)
-// runs there and counts.
-function writeSites(sf: ts.SourceFile, fn: ts.Node): ts.CallExpression[] {
-  const locals = builtinCollectionLocals(sf);
+// GitLab #2201 (356-R1-2): a write's receiver must look like a database handle, not merely carry a
+// MUTATION_PATTERN method name: a `.from(…)` query chain (Supabase, Drizzle, Knex), a handle or
+// model under a database name (`db.post`, `prisma.user`, `ctx.db`, `ordersRepo`), or the parameter of
+// a callback passed to `transaction`/`$transaction`. `cookies().delete("org")`, `cookieStore.delete`,
+// an LRU `cache.delete(id)` and a `Set` are not writes. A database client under another name is left
+// out, so the ordering check stays silent on it, as main was.
+const DB_RECEIVER_NAME = /^(db|prisma|orm|knex|sql|database|drizzle|tx|trx)$|(Db|DB|Repo|Repository|Dao|Prisma)$/;
+
+function transactionParams(fn: ts.Node): Set<string> {
+  const out = new Set<string>();
+  const visit = (n: ts.Node) => {
+    if (ts.isCallExpression(n) && /^\$?transaction$/.test(calleeName(n))) {
+      for (const arg of n.arguments) if (ts.isFunctionLike(arg)) for (const p of (arg as ts.SignatureDeclarationBase).parameters) bindingNames(p.name, out);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return out;
+}
+
+function isDbReceiver(recv: ts.Expression, txParams: ReadonlySet<string>): boolean {
+  for (let r: ts.Expression = recv; ; ) {
+    if (ts.isCallExpression(r)) {
+      if (calleeName(r) === "from") return true;
+      r = r.expression;
+    } else if (ts.isPropertyAccessExpression(r)) {
+      if (DB_RECEIVER_NAME.test(r.name.text)) return true;
+      r = r.expression;
+    } else if (ts.isParenthesizedExpression(r) || ts.isAwaitExpression(r) || ts.isNonNullExpression(r)) {
+      r = r.expression;
+    } else {
+      return ts.isIdentifier(r) && (DB_RECEIVER_NAME.test(r.text) || txParams.has(r.text));
+    }
+  }
+}
+
+// GitLab #2201: the action's data writes in source order. A write inside a function the action only
+// defines (a local helper bound to a name) runs where that helper is called, which this pass does not
+// follow, so it is left out; a callback passed straight to a call (`db.transaction(async (tx) => …)`,
+// `.map(…)`) runs there and counts.
+function writeSites(fn: ts.Node): ts.CallExpression[] {
+  const txParams = transactionParams(fn);
   const out: ts.CallExpression[] = [];
   const visit = (n: ts.Node) => {
     if (n !== fn && ts.isFunctionLike(n)) {
       const u = skipParensUp(n);
       if (!((ts.isCallExpression(u.parent) || ts.isNewExpression(u.parent)) && u.parent.arguments?.includes(u as ts.Expression))) return;
     }
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && MUTATION_PATTERN.test(`.${n.expression.name.text}(`) && !isBuiltinCollectionReceiver(n.expression.expression, locals)) out.push(n);
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && MUTATION_PATTERN.test(`.${n.expression.name.text}(`) && isDbReceiver(n.expression.expression, txParams)) out.push(n);
     ts.forEachChild(n, visit);
   };
   visit(fn);
@@ -1168,7 +1203,7 @@ function writeSites(sf: ts.SourceFile, fn: ts.Node): ts.CallExpression[] {
 // read's result (#2210's, which the purge check uses): a write is routinely scoped by the identity the
 // read returned (`.eq("user_id", user.id)`), which denies an anonymous caller without any branch on it.
 function unguardedWrite(sf: ts.SourceFile, fn: ts.Node, checks: CheckSite[]): ts.CallExpression | undefined {
-  return writeSites(sf, fn).find((w) => !checks.some((c) => runsBefore(c.call, w, fn)));
+  return writeSites(fn).find((w) => !checks.some((c) => runsBefore(c.call, w, fn)));
 }
 
 // The statement holding `n`: its ancestor whose parent is a statement list.

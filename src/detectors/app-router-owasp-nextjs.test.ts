@@ -395,6 +395,29 @@ describe("the caller check must run before the action's write (GitLab #2201)", (
     };
     for (const [name, body] of Object.entries(safe)) expect.soft(authz(write(body)), name).toEqual([]);
   });
+
+  // 356-R1-2: a write is a MUTATION_PATTERN call on a database-shaped receiver, not any `.delete()`.
+  it("does not read a cookie, cache or HTTP-client delete before the check as a data write (356-R1-2)", () => {
+    const real = `const user = await requireUser();\n  await db.member.update({ where: { id: user.id }, data: { orgId: id } });`;
+    const notWrites: Record<string, string> = {
+      "cookies().delete": `cookies().delete("org");\n  ${real}`,
+      "(await cookies()).delete": `(await cookies()).delete("org");\n  ${real}`,
+      "a cookie store bound from cookies()": `const cookieStore = await cookies();\n  cookieStore.delete("org");\n  ${real}`,
+      "an imported LRU cache": `lru.delete(id);\n  ${real}`,
+      "an HTTP client": `await api.delete(\`/orgs/\${id}\`);\n  ${real}`,
+    };
+    for (const [name, body] of Object.entries(notWrites)) expect.soft(authz(write(`import { cookies } from "next/headers";\nexport async function a(id: string) {\n  ${body}\n}`)), name).toEqual([]);
+    // The unsafe neighbours: a database write under each receiver shape still reports.
+    const writes: Record<string, string> = {
+      "a cookie delete beside a real write before the check": `cookies().delete("org");\n  await db.member.delete({ where: { id } });\n  await requireUser();`,
+      "a model under ctx.db": `await ctx.db.member.delete({ where: { id } });\n  await requireUser();`,
+      "a client under a Prisma name": `await ctx.prisma.member.delete({ where: { id } });\n  await requireUser();`,
+      "a repository": `await membersRepo.delete(id);\n  await requireUser();`,
+      "a .from chain on any client": `await client.from("members").delete().eq("id", id);\n  await requireUser();`,
+      "a transaction parameter": `await db.$transaction(async (t) => { await t.member.delete({ where: { id } }); });\n  await requireUser();`,
+    };
+    for (const [name, body] of Object.entries(writes)) expect.soft(authz(write(`import { cookies } from "next/headers";\nexport async function a(id: string, ctx: Ctx) {\n  ${body}\n}`)).length, name).toBe(1);
+  });
 });
 
 describe("#1884 raw cookie or bearer credential as a cache key", () => {
