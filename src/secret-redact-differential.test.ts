@@ -397,6 +397,15 @@ describe("the bounded line redactor shows nothing main's whole-text scrub hid (G
         const v = value();
         return { kind, text: shape(v), planted: [v] };
       }),
+      // 353-S2-1, 353-R2-1: held values that start with dashes, `BEGIN` after them or not.
+      ...([
+        ["dash-led inside value after a quote", (v: string) => `${VENDOR_GLUE} secret_key='abc,token=\n'${v}'`],
+        ["dash-led inside value, colon label", (v: string) => `${VENDOR_GLUE} secret_key='abc,token:\n${v}`],
+        ["dash-led inside value, hidden label", (v: string) => `${VENDOR_GLUE}\ntoken Zq9tokenvalue,password:\n${v}`],
+      ] as const).map(([kind, shape]) => (): Unit => {
+        const v = `${pick(["-----", "------", "-----BEGIN"])}${value()}`;
+        return { kind, text: shape(v), planted: [v] };
+      }),
       // 353-R1-1: the carried path's lost piece, repeated later in a URL's user-name slot (`repeats` below).
       () => {
         const v = letters();
@@ -467,10 +476,82 @@ describe("the bounded line redactor shows nothing main's whole-text scrub hid (G
     // The generator reaches the defect: main's own line redactor shows most of these values, and every shape added for
     // 353-R1-1 and 353-S1-1 is reached (main's line redactor shows its values).
     expect(mainLinesShowed).toBeGreaterThan(wholeHid / 2);
-    for (const kind of ["lost piece", "inside value, label on the line before", "inside value after a quote, label on the line before", "inside value, colon label on the line before", "held label before a line past the budget"]) {
+    for (const kind of ["lost piece", "inside value, label on the line before", "inside value after a quote, label on the line before", "inside value, colon label on the line before", "held label before a line past the budget",
+      "dash-led inside value after a quote", "dash-led inside value, colon label", "dash-led inside value, hidden label"]) {
       expect(byKind.get(kind)?.mainLinesShowed ?? 0, `${kind}: ${kinds}`).toBeGreaterThan(0);
     }
     expect(leaked.length, `${kinds}\n${leaked.slice(0, 3).join("\n")}`).toBe(0);
+  });
+
+  // Review 353-R2-2, the other side of the invariant: the line redactor hides on a later line nothing main's whole-text
+  // scrub shows there. Over generated streams of ordinary CI-log lines that end in a label word (vitest, pnpm, a password
+  // prompt), short lost pieces, and the credential shapes whose values are carried, followed by prose that repeats their
+  // words, every line the line redactor prints equals main's whole-text line, or main's own line redactor's line (its
+  // in-place hiding of a value right after a label, and its rendering of a lost piece's own line). Nothing planted prints.
+  // Key blocks and lines past the cap are left out: their lines are printed differently by design (GitLab #2176, the cap).
+  it("hides on later lines nothing main's whole-text scrub shows, over generated CI-log streams", () => {
+    let seed = 0x3532;
+    const rand = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T,>(list: readonly T[]): T => list[Math.floor(rand() * list.length)]!;
+    let serial = 0;
+    const value = (): string => `Zq9${(serial++).toString(36).padStart(4, "0")}Ov${Math.floor(rand() * 1e6).toString(36)}x`;
+    const glue = "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1";
+    const units: (() => { text: string; planted: string[] })[] = [
+      () => ({ text: " ✓ src/auth.test.ts > rotates the refresh token\nIntegration suite for billing", planted: [] }),
+      () => ({ text: "Fetching the registry auth token\nProgress: resolved 1, reused 0, downloaded 0, added 0", planted: [] }),
+      () => ({ text: "Enter password:\nAuthentication succeeded", planted: [] }),
+      () => ({ text: "Checking the secret store\nConnection established to vault", planted: [] }),
+      () => ({ text: `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=${pick(["e,", "ab", ", t"])}ghp_ABCDEFGHIJKLMNOPQRSTUV`, planted: [] }),
+      () => { const v = value(); return { text: `Authorization: Bearer = ${v}`, planted: [v] }; },
+      () => { const v = value(); return { text: `token Zq9tokenvalue,password:\n${v}`, planted: [v] }; },
+      () => { const v = value(); return { text: `${glue} secret_key='abc,token='${v}'`, planted: [v] }; },
+      () => { const v = value().replace(/\d/g, (digit) => "qwertyuiop"[Number(digit)]!); return { text: `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=${v}`, planted: [v] }; },
+      () => { const v = `-----${value()}`; return { text: `${glue} secret_key='abc,token=\n'${v}'`, planted: [v] }; },
+    ];
+    const prose = ["Progress: resolved 57, reused 50, downloaded 7, added 0", "Integration suite finished", "Authentication succeeded for the second host",
+      "here, there, everywhere, more", "Connection established to vault again", " Test Files  2 passed (2)", "ordinary log line", "Successfully installed dependencies"];
+    const repeats = [(v: string) => `retry with ${v}`, (v: string) => `clone https://${v}@example.com/acme/repo.git`, (v: string) => `x=${v}&y`];
+    const linesOf = (make: typeof createBoundedLineRedactor, text: string, size: number): string => {
+      let out = "";
+      const redactor = make({ write: (chunk) => { out += chunk; } });
+      for (let at = 0; at < text.length; at += size) redactor.write(text.slice(at, at + size));
+      redactor.end();
+      return out;
+    };
+    const windows = (v: string): string[] => Array.from({ length: v.length - 7 }, (_, i) => v.slice(i, i + 8));
+    let compared = 0;
+    let wholeHid = 0;
+    const overHidden: string[] = [];
+    const leaked: string[] = [];
+    for (let run = 0; run < 1_500; run++) {
+      const placed = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick(units)());
+      const parts = placed.flatMap((unit) => [pick(prose), unit.text]);
+      for (const unit of placed) for (const v of unit.planted) if (rand() < 0.8) parts.push(pick(prose), pick(repeats)(v));
+      parts.push(pick(prose), pick(prose), pick(prose));
+      const text = `${parts.join("\n")}\n`;
+      const size = 1 + ((run * 13) % 997);
+      const whole = wholeMain(text), head = linesOf(createBoundedLineRedactor, text, size), mainLines = linesOf(linesMain, text, size);
+      const w = whole.split("\n"), h = head.split("\n"), m = mainLines.split("\n");
+      expect(h.length, JSON.stringify(text)).toBe(w.length);
+      for (let i = 0; i < w.length; i++) {
+        compared++;
+        if (h[i] !== w[i] && h[i] !== m[i]) overHidden.push(`line ${i} of ${JSON.stringify(text)}: whole ${JSON.stringify(w[i])}, head ${JSON.stringify(h[i])}, main's lines ${JSON.stringify(m[i])}`);
+      }
+      for (const v of placed.flatMap((unit) => unit.planted)) {
+        if (windows(v).some((part) => whole.includes(part))) continue;
+        wholeHid++;
+        if (windows(v).some((part) => head.includes(part))) leaked.push(`${JSON.stringify(text)} -> ${JSON.stringify(head)}`);
+      }
+    }
+    expect(compared).toBeGreaterThan(10_000);
+    expect(wholeHid).toBeGreaterThan(500);
+    expect(leaked.length, leaked.slice(0, 3).join("\n")).toBe(0);
+    expect(overHidden.length, overHidden.slice(0, 5).join("\n")).toBe(0);
   });
 
   // Review 353-R1-2: the line redactor withholds where the whole-text scrub hides everything (past COVER_BUDGET of its

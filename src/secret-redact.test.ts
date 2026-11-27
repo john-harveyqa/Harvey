@@ -1607,6 +1607,17 @@ describe("the line redactor hides on later lines what an earlier line hid by val
     ["an inside value whose label ends the line before", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1\ntoken Zq9tokenvalue,password:\nHu9ter2hu8terX\nretry with Hu9ter2hu8terX\n", "Hu9ter2hu8terX"],
     ["an inside value after a quote, its label ending the line before", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token=\n'Hu9ter2hu8ter'\nretry with Hu9ter2hu8ter\n", "Hu9ter2hu8ter"],
     ["an inside value after a colon label ending the line before", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token:\nHu9ter2hu8ter\nretry with Hu9ter2hu8ter\n", "Hu9ter2hu8ter"],
+    // 353-S2-1, 353-R2-1: a held value that starts with dashes, even with `BEGIN` after them, is no key marker.
+    ...["-----Hu9ter2hu8ter", "------Hu9ter2", "-----BEGINHu9ter2hu8ter"].flatMap((value) => [
+      [`a dash-led inside value ${value} after a quote`, `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1 secret_key='abc,token=\n'${value}'\nretry with ${value}\n`, value],
+      [`a dash-led inside value ${value} after a hidden label`, `sk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1\ntoken Zq9tokenvalue,password:\n${value}\nretry with ${value}\n`, value],
+    ] as [string, string, string][]),
+    // Review 353-R2-2: an inside value is hidden by its text once main has hidden a value the passes lost, here on a line
+    // after the inside value and before its repeat.
+    ["an inside value whose path is decided by a later line", "token Zq9tokenvalue,password:\nHu9ter2hu8terX\nsk_live_Mn4Bv8Cx2Zq7Lk9apassword=Zq9decoyvalue1\nretry with Hu9ter2hu8terX\n", "Hu9ter2hu8terX"],
+    // 353-R2-2: once main's own rules show a lost piece the whole text fails closed, and a later line is rendered as its
+    // fail-closed path is: the URL user name this tree releases is hidden there by main's rule.
+    ["a lost piece in a URL after the whole text failed closed", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=deploykeyvalue\nretry deploykeyvalue\nclone https://deploykeyvalue@example.com/r.git\n", "deploykeyvalue@"],
   ])("prints what the whole-text scrub prints for %s, at every chunk size", (_label, text, secret) => {
     const whole = redactSecrets(text);
     expect(whole).not.toContain(secret);
@@ -1659,6 +1670,26 @@ describe("the line redactor hides on later lines what an earlier line hid by val
   // Review 353-R1-2: the budget counts each distinct value once, as the whole-text scrub does, so a test that prints the
   // same fixture key 200 times (about 347,000 characters of key text) withholds nothing; on 99e34adc7 it withheld after
   // copy 153. The differential pins the withhold point to the whole-text scrub's hide-all point.
+  // Review 353-R2-2: the line redactor hides on a later line nothing the whole-text scrub shows there. A word after an
+  // ordinary trailing label is hidden in place only, as the whole text hides it; an inside value is not hidden by its text
+  // while main has hidden no lost value; a lost piece main's own output shows elsewhere fails the whole text closed, so it
+  // is not hidden in prose (on aba15aed1 `here, there,` printed as `her[REDACTED] ther[REDACTED]`).
+  it.each([
+    ["a vitest line ending in `token`", " ✓ src/auth.test.ts > rotates the refresh token\nIntegration suite for billing\n Test Files  2 passed (2)\nIntegration suite finished\n"],
+    ["a pnpm line ending in `token`", "Fetching the registry auth token\nProgress: resolved 1, reused 0, downloaded 0, added 0\nProgress: resolved 57, reused 50, downloaded 7, added 0\nSuccessfully installed dependencies\n"],
+    ["a password prompt", "Enter password:\nAuthentication succeeded\nAuthentication succeeded for the second host\n"],
+    ["an inside value with no lost value anywhere", "token Zq9tokenvalue,password:\nHu9ter2hu8terX\nretry with Hu9ter2hu8terX\n"],
+    ["a lost piece main's output shows on a later line", "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=deploykeyvalue\nretry deploykeyvalue now\nlast\n"],
+  ])("prints on later lines what the whole-text scrub prints after %s", (_label, text) => {
+    for (const size of SIZES) expect(inChunks(text, size), `chunks of ${size}`).toBe(redactSecrets(text));
+  });
+
+  it("does not hide a short lost piece in later prose", () => {
+    const text = "sk_live_Mn4Bv8Cx2Zq7Lk9apassword=e,ghp_ABCDEFGHIJKLMNOPQRSTUV\nsome ordinary line\nhere, there, everywhere, more\n";
+    const whole = redactSecrets(text).split("\n");
+    for (const size of SIZES) expect(inChunks(text, size).split("\n").slice(1), `chunks of ${size}`).toEqual(whole.slice(1));
+  });
+
   it("counts a key block printed again and again once", () => {
     const key = ["-----BEGIN RSA PRIVATE KEY-----", ...Array.from({ length: 25 }, (_, i) => `MIIEfixture${i.toString().padStart(2, "0")}${"A".repeat(53)}`), "-----END RSA PRIVATE KEY-----"].join("\n");
     const text = `${Array.from({ length: 200 }, (_, i) => `test ${i} prints its fixture key\n${key}`).join("\n")}\nM8 PHASES: test baseline 1.0s, mutation 2.0s, line coverage 3.0s\n`;
