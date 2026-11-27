@@ -1914,7 +1914,7 @@ const SESSION_APIS: { module: RegExp; member: RegExp }[] = [
 ];
 // The same list, in the deliverable's words (M1-MWSOLE-SCOPE-00).
 const SESSION_APIS_TEXT =
-  "next-auth getServerSession, getSession and auth; Clerk auth, currentUser and getAuth; better-auth api.getSession; iron-session getIronSession; Lucia validateSession; Auth0 getSession; WorkOS AuthKit withAuth; jsonwebtoken verify; jose jwtVerify; Stripe webhooks.constructEvent; auth on a NextAuth() instance; and Supabase auth.getUser, auth.getClaims and auth.getSession on a client a Supabase package builds, directly or in an application function whose every return builds one";
+  "next-auth getServerSession, getSession and auth; Clerk auth, currentUser and getAuth; better-auth api.getSession; iron-session getIronSession; Lucia validateSession; Auth0 getSession; WorkOS AuthKit withAuth; jsonwebtoken verify; jose jwtVerify; Stripe webhooks.constructEvent; auth on a NextAuth() instance; and Supabase auth.getUser and auth.getClaims, and auth.getSession (credited, though on the server it does not re-verify the session token: GitLab #2283), on a client a Supabase package builds, directly or in an application function whose every return builds one";
 function knownSessionApi(module: string, member: readonly string[]): boolean {
   const path = member.join(".");
   return SESSION_APIS.some((api) => api.module.test(module) && api.member.test(path));
