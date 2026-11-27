@@ -53,7 +53,7 @@ export function createQuickScanTestHarness(options: { timeoutMs?: number; afterF
   let cleanupFailure: Error | undefined;
   let cleaning = false;
 
-  async function run(args: string[], onFirstByte?: () => void): Promise<{ stdout: string }> {
+  async function run(args: string[], onFirstByte?: () => void): Promise<{ stdout: string; stderr: string }> {
     if (cleaning) throw new Error("quick-scan fixture cleanup has already started");
     const outputDir = mkdtempSync(join(tmpdir(), "harvey-quick-child-"));
     dirs.push(outputDir);
@@ -87,7 +87,7 @@ export function createQuickScanTestHarness(options: { timeoutMs?: number; afterF
         throw new Error(`quick-scan ${result.state} (exit ${result.exitCode}, signal ${result.signal}, bound ${result.boundReached ?? "none"}, ${result.cpu === null ? "no CPU record" : `${result.cpu.usedMs}ms CPU`}): ${result.error ?? ""}\n${result.stderr.tail}`);
       }
       // Decode the complete byte stream once, preserving characters split across pipe chunks.
-      return { stdout: readFileSync(join(outputDir, result.stdout.path), "utf8") };
+      return { stdout: readFileSync(join(outputDir, result.stdout.path), "utf8"), stderr: readFileSync(join(outputDir, result.stderr.path), "utf8") };
     })();
     invocations.set(controller, invocation);
     try { return await invocation; } finally { invocations.delete(controller); }

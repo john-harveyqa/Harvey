@@ -785,14 +785,17 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     });
     const executable = join(fixture, "jscpd.cjs");
     writeFileSync(executable, `#!/usr/bin/env node
-process.stderr.write("jscpd failed: " + process.argv.slice(1).join(" ") + " in " + process.cwd() + "\\n");process.exitCode = 7;
+process.stderr.write("jscpd failed in " + process.cwd() + ": " + process.argv.slice(1).join(" ") + "\\n");process.exitCode = 7;
 `);
     chmodSync(executable, 0o755);
     const preload = join(fixture, "native-jscpd.cjs");
     writeFileSync(preload, `const cp=require('node:child_process');const {syncBuiltinESMExports}=require('node:module');
 const original=cp.execFileSync;cp.execFileSync=function(file,args,options){return original.call(this,String(file).endsWith('/jscpd')?${JSON.stringify(executable)}:file,args,options);};syncBuiltinESMExports();`);
     const out = join(fixture, "quick.json");
-    await run(["--require", preload, CLI, "--dir", repo, "--json", "--out", out]);
+    const { stderr } = await run(["--require", preload, CLI, "--dir", repo, "--json", "--out", out]);
+    // 361-R1-4: the operator's log keeps jscpd's own output, the client's scorecard does not.
+    expect(stderr).toContain("jscpd's own output: jscpd failed in ");
+    expect(stderr).toContain(realpathSync(repo));
     const m4 = scorecardRows(out).find((row) => row.module === "M4")!;
     expect(m4.status).toBe("not-assessed");
     expect(m4.reason).toContain("the jscpd duplication engine exited with status 7");

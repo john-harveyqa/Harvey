@@ -217,9 +217,13 @@ export function jscpdFailureReason(err: unknown, dir: string, timeoutSeconds?: n
   if (err instanceof SyntaxError) return "the jscpd duplication engine wrote a report that is not valid JSON";
   const failure = err as { code?: unknown; status?: unknown; signal?: unknown; stderr?: Buffer | string } | null;
   if (failure !== null && typeof failure === "object") {
-    if (failure.code === "ETIMEDOUT") return `the jscpd duplication engine did not complete${timeoutSeconds === undefined ? "" : ` within ${timeoutSeconds}s`} and was stopped`;
-    if (failure.code === "ENOENT") return "the jscpd duplication engine is not installed on the machine that ran this scan";
-    if (typeof failure.code === "string" && failure.status === null && failure.signal === null) {
+    // Only an error from launching or timing the jscpd child carries a `spawn...` syscall (execFileSync's spawnSync). Any
+    // other ENOENT or EACCES (a missing temp folder, a target that has gone) is a file-system error of Harvey's own and
+    // falls through to errorCause below (361-R2-1).
+    const launch = typeof (failure as { syscall?: unknown }).syscall === "string" && (failure as { syscall: string }).syscall.startsWith("spawn");
+    if (launch && failure.code === "ETIMEDOUT") return `the jscpd duplication engine did not complete${timeoutSeconds === undefined ? "" : ` within ${timeoutSeconds}s`} and was stopped`;
+    if (launch && failure.code === "ENOENT") return "the jscpd duplication engine is not installed on the machine that ran this scan";
+    if (launch && typeof failure.code === "string") {
       return `the jscpd duplication engine could not be started on the machine that ran this scan (${/^[A-Z][A-Z0-9_]*$/.test(failure.code) ? failure.code : "spawn error"})`;
     }
     if ("status" in failure && "stderr" in failure) {
@@ -230,4 +234,15 @@ export function jscpdFailureReason(err: unknown, dir: string, timeoutSeconds?: n
     }
   }
   return renderClientText(errorCause(err), reportFrame(dir));
+}
+
+/**
+ * The line a CLI writes to its own stderr when jscpd fails, so a failure can be diagnosed from what jscpd printed (its
+ * stderr, or the command line when it printed none). It is for the operator's log only: never the scorecard, a finding
+ * or any client artifact, which take jscpdFailureReason (361-R1-4).
+ */
+export function jscpdOperatorLine(err: unknown): string {
+  const e = err as { stderr?: Buffer | string; message?: string } | null;
+  const detail = (e?.stderr ? e.stderr.toString() : undefined) || e?.message || String(err);
+  return `  jscpd's own output: ${detail.trim().slice(0, 300)}`;
 }

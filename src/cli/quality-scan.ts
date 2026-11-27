@@ -42,7 +42,7 @@ import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, who
 import type { Finding } from "../findings.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
-import { jscpdFailureReason, runJscpd as runJscpdLive } from "../scan/duplication.js";
+import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive } from "../scan/duplication.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
@@ -777,7 +777,7 @@ try {
   jscpdGaps.push({ scope: "(whole repo)", reason });
   console.error(`⚠ jscpd ${isTimeout(err) ? "timed out" : "failed"} on the whole repo — M4 coverage incomplete: ${reason}`);
   // The operator's own log keeps jscpd's raw error output (stderr, or the command line), as before; it never reaches the client.
-  console.error(`  jscpd's own output: ${gapReason(err)}`);
+  console.error(jscpdOperatorLine(err));
 }
 
 // A configured graph has one invocation, even when the requested subtree contains additional

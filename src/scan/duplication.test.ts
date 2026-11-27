@@ -361,6 +361,41 @@ describe("jscpdFailureReason: what a client reads when jscpd fails (#2253)", () 
     expect(outcome(script("setInterval(() => {}, 1000);"), 300).reason).toBe("the jscpd duplication engine did not complete within 5s and was stopped");
   });
 
+  // 361-R2-1: each sentence can only be produced by the cause it names. A missing temp folder and a vanished target are
+  // ENOENT too, but Harvey's own, raised before jscpd is launched.
+  it("gives a missing temp folder and a vanished target their own sentences, never 'not installed'", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-cause-")));
+    dirs.push(root);
+    writeFileSync(join(root, "package.json"), "{}\n");
+    const reasonOf = (run: () => unknown): string => {
+      try { run(); } catch (error) { return jscpdFailureReason(error, root, 5); }
+      throw new Error("runJscpd did not fail");
+    };
+    const saved = process.env.TMPDIR;
+    let badTmp: string;
+    try {
+      process.env.TMPDIR = join(root, "no-such-temp-folder");
+      badTmp = reasonOf(() => runJscpd(root, { timeoutMs: 5_000, sourceFileCount: () => 2 }));
+    } finally {
+      if (saved === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = saved;
+    }
+    const gone = join(root, "gone");
+    const vanished = reasonOf(() => runJscpd(gone, { timeoutMs: 5_000, sourceFileCount: () => 2 }));
+    const bySpawn = {
+      missingBinary: outcome(() => undefined).reason,
+      notExecutable: outcome((path) => writeFileSync(path, "#!/usr/bin/env node\n")).reason,
+    };
+    const rows = { badTmp, vanished, ...bySpawn };
+    expect(bySpawn.missingBinary).toBe("the jscpd duplication engine is not installed on the machine that ran this scan");
+    expect(bySpawn.notExecutable).toContain("could not be started");
+    for (const [cause, reason] of [["badTmp", badTmp], ["vanished", vanished]]) {
+      expect(reason, cause).toContain("ENOENT");
+      expect(reason, cause).not.toMatch(/not installed|could not be started|exited with status|ended by signal/);
+      expect(reason, cause).not.toContain(root);
+    }
+    expect(new Set(Object.values(rows)).size).toBe(Object.keys(rows).length);
+  });
+
   it("writes a file-system error with its path relative to the target", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-reason-fs-")));
     dirs.push(root);

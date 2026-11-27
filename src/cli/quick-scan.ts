@@ -42,7 +42,7 @@ import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-clas
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { isPermissionError, readEntriesLstatSafe, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
-import { isJscpdRuleFile, jscpdFailureReason, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
+import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
 import { runMechanicalScanDetailed, type MechanicalSourcePopulation } from "../scan/mechanical.js";
 import { checkUnassessedAliases, checkUnreadablePaths, isConfigurationInput } from "../scan/path-identity-coverage.js";
@@ -281,6 +281,8 @@ function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: r
     // stderr is the only account of why it failed, so it is shown, but only when it names no absolute path; the command
     // line execFileSync puts in its message never is. See jscpdFailureReason.
     const reason = jscpdFailureReason(err, dir, JSCPD_TIMEOUT_MS / 1000).trim().slice(0, 300);
+    // The operator's own stderr keeps what jscpd printed; the scorecard and every client artifact take only `reason`.
+    console.error(jscpdOperatorLine(err));
     return { duplicationGap: reason };
   }
 }
