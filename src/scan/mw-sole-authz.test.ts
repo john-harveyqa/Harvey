@@ -1489,3 +1489,49 @@ describe("a route under a test-, example- or fixture-named URL segment is judged
     expect(example.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("examples/next-app/middleware.ts (not confirmed to block a caller with no session: it sits under a test, fixture or example directory");
   });
 });
+
+// GitLab #2202: a call through any `.auth` member was credited as a session read whatever its root.
+// The root must now be a client a Supabase package builds (directly, or returned by an app function
+// every `return` of which builds one) or a NextAuth() instance; anything else clears only by name.
+describe("an `.auth` member is credited only on a Supabase client or a NextAuth() instance (GitLab #2202)", () => {
+  const PAGE = "app/admin/users/page.tsx";
+  const page = (body: string, imports: string) => `import { admin } from "../../../lib/admin";\n${imports}\nimport { notFound } from "next/navigation";\nexport default async function Page({ searchParams }) {\n  ${body}\n  const { data } = await admin.from("audit").select("id");\n  return <pre>{JSON.stringify(data)}</pre>;\n}`;
+  const PACKAGES = withPackages({ "firebase-admin": "^12.7.0", "@supabase/auth-helpers-nextjs": "^0.10.0", "@supabase/supabase-js": "^2.45.0" });
+  const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files({ "package.json": PACKAGES, ...extra }));
+  const SSR = `import { createServerClient } from "@supabase/ssr";\nimport { cookies } from "next/headers";`;
+  const USER = "const { data: { user } } = await supabase.auth.getUser();\n  if (!user) notFound();";
+
+  it("clears a route through `.auth` on an app object or another package only by name, and names it", () => {
+    const shapes: Record<string, [string, Record<string, string>]> = {
+      "usersRepo.auth.getUser(id) on an app object": ["usersRepo.auth.getUser", { "lib/repo.ts": `export const usersRepo = { auth: { async getUser(id) { return { id }; } } };`, [PAGE]: page("const u = await usersRepo.auth.getUser(searchParams.id);\n  if (!u) notFound();", `import { usersRepo } from "../../../lib/repo";`) }],
+      "api.auth.getUser(id) on an app object": ["api.auth.getUser", { "lib/api.ts": `export const api = { auth: { getUser: async (id) => ({ id }) } };`, [PAGE]: page("const u = await api.auth.getUser(searchParams.id);\n  if (!u) notFound();", `import { api } from "../../../lib/api";`) }],
+      "firebase-admin's admin.auth().getUser(id), an arbitrary-user admin read": ["firebase.auth(…).getUser", { [PAGE]: page("const u = await firebase.auth().getUser(searchParams.id);\n  if (!u) notFound();", `import firebase from "firebase-admin";`) }],
+      "a client an app function builds on one path and not on another": ["supabase.auth.getUser", { "lib/supabase.ts": `${SSR}\nexport function createClient(useMock) { if (useMock) return { auth: { getUser: async () => ({ data: { user: {} } }) } }; return createServerClient("u", "k", { cookies: {} }); }`, [PAGE]: page(`const supabase = createClient(false);\n  ${USER}`, `import { createClient } from "../../../lib/supabase";`) }],
+      "a client two app functions away (one hop only)": ["supabase.auth.getUser", { "lib/supabase.ts": `${SSR}\nfunction build() { return createServerClient("u", "k", { cookies: {} }); }\nexport function createClient() { return build(); }`, [PAGE]: page(`const supabase = createClient();\n  ${USER}`, `import { createClient } from "../../../lib/supabase";`) }],
+      "a client handed in as a parameter": ["client.auth.getUser", { "lib/guard.ts": `export async function currentUser(client) { const { data } = await client.auth.getUser(); if (!data.user) throw new Error("401"); return data.user; }`, [PAGE]: page("const u = await currentUser(globalThis.sb);\n  if (!u) notFound();", `import { currentUser } from "../../../lib/guard";`) }],
+    };
+    for (const [name, [label, extra]] of Object.entries(shapes)) {
+      const r = run(extra);
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census, name).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1 });
+      expect.soft(scope(r), name).toContain(`\`${label}\` in ${PAGE}`);
+    }
+  });
+
+  it("keeps Supabase's documented server-client shapes and a NextAuth() instance cleared with no by-name disclosure", () => {
+    const shapes: Record<string, Record<string, string>> = {
+      "an app createClient() over createServerClient, awaited into a local": { "lib/supabase/server.ts": `${SSR}\nexport async function createClient() { const store = await cookies(); return createServerClient("u", "k", { cookies: { getAll: () => store.getAll() } }); }`, [PAGE]: page(`const supabase = await createClient();\n  ${USER}`, `import { createClient } from "../../../lib/supabase/server";`) },
+      "the same helper returning a local client, called inline": { "lib/supabase/server.ts": `${SSR}\nexport const createClient = async () => {\n  const client = createServerClient("u", "k", { cookies: {} });\n  return client;\n};`, [PAGE]: page("const { data: { user } } = await (await createClient()).auth.getUser();\n  if (!user) notFound();", `import { createClient } from "../../../lib/supabase/server";`) },
+      "createRouteHandlerClient({ cookies })": { [PAGE]: page(`const supabase = createRouteHandlerClient({ cookies });\n  ${USER}`, `import { createRouteHandlerClient } from "@supabase/auth-helpers-nextjs";\nimport { cookies } from "next/headers";`) },
+      "createServerComponentClient({ cookies })": { [PAGE]: page(`const supabase = createServerComponentClient({ cookies });\n  ${USER}`, `import { createServerComponentClient } from "@supabase/auth-helpers-nextjs";\nimport { cookies } from "next/headers";`) },
+      "a module-level supabase-js client": { "lib/sb.ts": `import { createClient } from "@supabase/supabase-js";\nexport const supabase = createClient("u", "k");`, [PAGE]: page(USER, `import { supabase } from "../../../lib/sb";`) },
+      "auth on a NextAuth() instance from the app's auth.ts": { "auth.ts": `import NextAuth from "next-auth";\nexport const nextAuth = NextAuth({ providers: [] });`, [PAGE]: page("const s = await nextAuth.auth();\n  if (!s) notFound();", `import { nextAuth } from "../../../auth";`) },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = run(extra);
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census, name).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 0 });
+      expect.soft(scope(r), name).not.toContain("matched by its name");
+    }
+  });
+});

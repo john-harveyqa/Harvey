@@ -1847,11 +1847,13 @@ function isExportedInitializer(call: ts.CallExpression): boolean {
 // from that package's export (`member`: `["auth"]` for Clerk's `auth`, `["userManagement", "getUser"]`
 // for `workos.userManagement.getUser`), and an instance carries its package, so a session-like call
 // is credited as a session read only when (package, member path) is a known session API
-// (SESSION_APIS). AUTH_MEMBER stands for a chain through an `.auth` member, credited as before.
+// (SESSION_APIS). GitLab #2202: a chain through an `.auth` member belongs to the package that built
+// the value it is read from (authOwner): Supabase's client or a NextAuth() instance; any other root
+// (`usersRepo.auth`, firebase-admin's `admin.auth()`) is the app's or another package's, judged by name.
 type Binding = { kind: "body"; path: string; node: ts.Node } | { kind: "library"; name: string; module: string; member: string[] } | { kind: "instance"; module: string } | { kind: "unread"; name?: string };
 const UNREAD: Binding = { kind: "unread" };
 const BINDING_HOPS = 6;
-const AUTH_MEMBER = "(.auth member)";
+const AUTH_OWNER = /^(?:@supabase\/|next-auth(?:\/|$))/;
 
 // GitLab #1968: the session reads and verifiers credited without disclosure, by package and member
 // path. Every other library or instance member with a session-like name (an admin SDK's
@@ -1867,12 +1869,12 @@ const SESSION_APIS: { module: RegExp; member: RegExp }[] = [
   { module: /^jsonwebtoken$/, member: /^verify$/ },
   { module: /^jose$/, member: /^jwtVerify$/ },
   { module: /^stripe$/, member: /^webhooks\.constructEvent$/ },
+  { module: /^@supabase\//, member: /^auth\.(?:getUser|getClaims|getSession)$/ },
 ];
 // The same list, in the deliverable's words (M1-MWSOLE-SCOPE-00).
 const SESSION_APIS_TEXT =
-  "next-auth getServerSession, getSession and auth; Clerk auth, currentUser and getAuth; better-auth api.getSession; iron-session getIronSession; Lucia validateSession; Auth0 getSession; WorkOS AuthKit withAuth; jsonwebtoken verify; jose jwtVerify; Stripe webhooks.constructEvent; and any call through an `.auth` member, such as Supabase's auth.getUser()";
+  "next-auth getServerSession, getSession and auth; Clerk auth, currentUser and getAuth; better-auth api.getSession; iron-session getIronSession; Lucia validateSession; Auth0 getSession; WorkOS AuthKit withAuth; jsonwebtoken verify; jose jwtVerify; Stripe webhooks.constructEvent; auth on a NextAuth() instance; and Supabase auth.getUser, auth.getClaims and auth.getSession on a client a Supabase package builds, directly or in an application function whose every return builds one";
 function knownSessionApi(module: string, member: readonly string[]): boolean {
-  if (module === AUTH_MEMBER) return true;
   const path = member.join(".");
   return SESSION_APIS.some((api) => api.module.test(module) && api.member.test(path));
 }
@@ -1959,6 +1961,37 @@ function isNextAuthValue(sf: ts.SourceFile, expr: ts.Expression): boolean {
   return decl !== undefined && ts.isVariableDeclaration(decl) && decl.initializer !== undefined && !ts.isIdentifier(unwrapValue(decl.initializer)) && isNextAuthValue(sf, decl.initializer);
 }
 
+// GitLab #2202: the declaration an identifier reads inside a function: a `const`/`let`/`var` of an
+// enclosing block, or a parameter (no initializer: its value is the caller's). Undefined when the name
+// is declared at module level or not at all, which BindingReader.bindingIn reads instead.
+function localDeclaration(id: ts.Identifier): { initializer?: ts.Expression } | undefined {
+  for (let n: ts.Node = id.parent; !ts.isSourceFile(n); n = n.parent) {
+    if (isFunctionLike(n) && n.parameters.some((p) => boundNames(p.name).includes(id.text))) return {};
+    if (!ts.isBlock(n) && !ts.isCaseClause(n) && !ts.isDefaultClause(n)) continue;
+    for (const s of n.statements) {
+      if (!ts.isVariableStatement(s)) continue;
+      for (const d of s.declarationList.declarations) {
+        if (ts.isIdentifier(d.name) ? d.name.text === id.text : boundNames(d.name).includes(id.text)) return ts.isIdentifier(d.name) ? { initializer: d.initializer } : {};
+      }
+    }
+  }
+  return undefined;
+}
+
+// What a function returns: its concise body, or every `return` outside its nested functions (a bare
+// `return;` as undefined).
+function returnedExpressions(fn: ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration): (ts.Expression | undefined)[] {
+  if (fn.body === undefined) return [];
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const out: (ts.Expression | undefined)[] = [];
+  const visit = (n: ts.Node): void => {
+    if (ts.isReturnStatement(n)) out.push(n.expression);
+    else if (!isFunctionLike(n) && !ts.isClassLike(n)) ts.forEachChild(n, visit);
+  };
+  ts.forEachChild(fn.body, visit);
+  return out;
+}
+
 class BindingReader {
   private readonly memo = new Map<string, Binding>();
   constructor(
@@ -1975,16 +2008,17 @@ class BindingReader {
     return lib !== undefined && knownSessionApi(lib.module, lib.member);
   }
 
-  // The package a member belongs to and its path from that package's export: through `.auth`
-  // (`supabase.auth.getUser`, `nextAuth.auth`: AUTH_MEMBER), or from a root that is a next-auth
-  // instance, a library import, or a value a library built (`lucia` from `new Lucia()`, `auth` from
-  // `betterAuth()`). Undefined for any other root (`usersRepo`, an app class, a workspace package, a
-  // request object), which is the app's own (GitLab #1788).
+  // The package a member belongs to and its path from that package's export: through `.auth` on a
+  // value Supabase or NextAuth() built (`supabase.auth.getUser`, `nextAuth.auth`: authOwner), or from a
+  // root that is a next-auth instance, a library import, or a value a library built (`lucia` from
+  // `new Lucia()`, `auth` from `betterAuth()`). Undefined for any other root (`usersRepo`, an app class,
+  // a workspace package, a request object), which is the app's own (GitLab #1788).
   private memberLibrary(path: string, sf: ts.SourceFile, member: ts.PropertyAccessExpression, hops: number): { module: string; member: string[] } | undefined {
     const names: string[] = [];
     let e: ts.Expression = member;
     while (ts.isPropertyAccessExpression(e)) {
-      if (e.name.text === "auth") return { module: AUTH_MEMBER, member: ["auth", ...names] };
+      const owner = e.name.text === "auth" ? this.authOwner(path, sf, e.expression) : undefined;
+      if (owner !== undefined) return { module: owner, member: ["auth", ...names] };
       names.unshift(e.name.text);
       e = unwrapValue(e.expression);
     }
@@ -1993,6 +2027,37 @@ class BindingReader {
     const root = this.bindingIn(path, e.text, hops - 1);
     if (root.kind === "library") return { module: root.module, member: [...root.member, ...names] };
     return root.kind === "instance" ? { module: root.module, member: names } : undefined;
+  }
+
+  // GitLab #2202: the package whose value an `.auth` member is read from, when that package is
+  // Supabase or next-auth: a Supabase client (`createServerClient(…)`, `createRouteHandlerClient(…)`,
+  // `createClient(…)` of @supabase/*) or a NextAuth() instance, read directly, through a variable
+  // (module-level or local to the function), or as the call of an application function every
+  // `return` of which builds a Supabase client itself (one hop). Undefined for anything else.
+  // Names are read through `read` (memoized, a full hop budget, a cycle reads as unread), so an
+  // `.auth` chain deep in a binding chain is judged the same as one in the route.
+  private authOwner(path: string, sf: ts.SourceFile, expr: ts.Expression, depth = 0, appHop = true): string | undefined {
+    if (depth > BINDING_HOPS) return undefined;
+    const e = unwrapValue(expr);
+    if (ts.isIdentifier(e)) {
+      if (isNextAuthValue(sf, e)) return "next-auth";
+      const local = localDeclaration(e);
+      if (local !== undefined) return local.initializer ? this.authOwner(path, sf, local.initializer, depth + 1, appHop) : undefined;
+      const b = this.read(path, e.text);
+      return b.kind === "instance" && AUTH_OWNER.test(b.module) ? b.module : undefined;
+    }
+    if (!ts.isCallExpression(e) && !ts.isNewExpression(e)) return undefined;
+    const callee = unwrapValue(e.expression);
+    if (!ts.isIdentifier(callee) || localDeclaration(callee) !== undefined) return undefined;
+    const fn = this.read(path, callee.text);
+    if (fn.kind === "library") return AUTH_OWNER.test(fn.module) ? fn.module : undefined;
+    if (!appHop || fn.kind !== "body" || !isFunctionLike(fn.node)) return undefined;
+    const fsf = this.sources.get(fn.path);
+    const returned = returnedExpressions(fn.node);
+    if (fsf === undefined || returned.length === 0) return undefined;
+    const owners = new Set(returned.map((r) => (r === undefined ? undefined : this.authOwner(fn.path, fsf, r, depth + 1, false))));
+    const [only] = owners;
+    return owners.size === 1 && only !== undefined && /^@supabase\//.test(only) ? only : undefined;
   }
 
   // `new C(…)` or `C(…)` where C is a library export: the value it returns belongs to that library.
@@ -2010,6 +2075,8 @@ class BindingReader {
     const key = `${path}#${name}`;
     let hit = this.memo.get(key);
     if (!hit) {
+      // In progress: a name an `.auth` chain reads back to itself (authOwner) reads as unread.
+      this.memo.set(key, UNREAD);
       hit = this.bindingIn(path, name, BINDING_HOPS);
       this.memo.set(key, hit);
     }
