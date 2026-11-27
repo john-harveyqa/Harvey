@@ -1587,7 +1587,7 @@ const LINES_WITHHELD_LONG_LINE = "[REDACTED: the rest of this output is withheld
 // Review 353-S1-2: corpus-m8 forwards a child's stdout and stderr into one CI log through two line redactors, so a value
 // one hid printed from the other. Redactors given the same scope share what they hid by value and whether the output is
 // withheld; `withheld` returns the notice once it is (corpus-m8 records it in the target's result).
-export interface LineRedactionScope {
+interface LineRedactionScope {
   readonly withheld: () => string | undefined;
 }
 interface ScopeInternals extends LineRedactionScope {
