@@ -1775,26 +1775,68 @@ function entryParams(root: ts.Node): Set<string> {
 
 // Whether `e` carries a value of the given origin: an environment read, or request input (an entry
 // parameter, or next/headers' `headers()`/`cookies()`), following a variable to its initializer.
-// GitLab #2204: an environment read is also `process.env` itself (`const { CRON_SECRET } = process.env`)
-// and an environment object the app builds with T3 Env's createEnv (`env.CRON_SECRET`, envObject).
+// GitLab #2204: an environment read is a NAMED member read, never an expression that merely mentions
+// the environment (MR !355 review 355-S1-2: `parseConfig(process.env).region` is configuration): a
+// `process.env.NAME` read, a name destructured from `process.env`, or a member of an environment object
+// the app builds with T3 Env's createEnv (`env.CRON_SECRET`, envObject), each through a variable. A
+// `NEXT_PUBLIC_*` value is inlined into the client bundle, so every visitor holds it and it is never a
+// secret, the rule secretEnv applies to a gate (355-S1-2, 355-R1-3).
 function derives(sf: ts.SourceFile, e: ts.Node, origin: "env" | "input", params: ReadonlySet<string>, envObject: (name: string) => boolean = () => false, depth = 0): boolean {
   if (depth > 4) return false;
   let hit = false;
   const visit = (n: ts.Node) => {
     if (hit) return;
-    if (origin === "env" && ts.isExpression(n) && (envReadName(n) !== undefined || isProcessEnv(n))) hit = true;
-    else if (origin === "input" && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && /^(?:headers|cookies)$/.test(n.expression.text)) hit = true;
+    const envName = origin === "env" && ts.isExpression(n) ? (envReadName(n) ?? envMemberName(n, envObject)) : undefined;
+    if (envName !== undefined) {
+      hit = !PUBLIC_ENV.test(envName);
+      return;
+    }
+    if (origin === "input" && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && /^(?:headers|cookies)$/.test(n.expression.text)) hit = true;
     else if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
       if (origin === "input" && params.has(n.text)) hit = true;
       else {
-        const init = variableInitializer(sf, n.text);
-        if (init ? derives(sf, init, origin, params, envObject, depth + 1) : origin === "env" && envObject(n.text)) hit = true;
+        const destructured = origin === "env" ? destructuredEnvName(sf, n.text, envObject) : undefined;
+        const init = destructured === undefined ? variableInitializer(sf, n.text) : undefined;
+        if (destructured !== undefined) hit = !PUBLIC_ENV.test(destructured);
+        else if (init && derives(sf, init, origin, params, envObject, depth + 1)) hit = true;
       }
     }
     if (!hit) ts.forEachChild(n, visit);
   };
   visit(e);
   return hit;
+}
+
+const PUBLIC_ENV = /^NEXT_PUBLIC_/;
+
+// `<env>.NAME` or `<env>["NAME"]` on an environment object (envObject): the member's name.
+function envMemberName(e0: ts.Expression, envObject: (name: string) => boolean): string | undefined {
+  const e = strip(e0);
+  if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && envObject(e.expression.text)) return e.name.text;
+  if (ts.isElementAccessExpression(e) && ts.isIdentifier(e.expression) && envObject(e.expression.text) && ts.isStringLiteralLike(e.argumentExpression)) return e.argumentExpression.text;
+  return undefined;
+}
+
+// The environment name `name` was destructured from (`const { CRON_SECRET } = process.env`, `const
+// { KEY: k } = env` on an environment object), when the module declares `name` once; else undefined.
+function destructuredEnvName(sf: ts.SourceFile, name: string, envObject: (name: string) => boolean): string | undefined {
+  const found: ts.BindingElement[] = [];
+  let declarations = 0;
+  const visit = (n: ts.Node) => {
+    if (ts.isVariableDeclaration(n) && boundNames(n.name).includes(name)) {
+      declarations++;
+      if (ts.isObjectBindingPattern(n.name) && n.initializer) {
+        const init = strip(n.initializer);
+        const fromEnv = isProcessEnv(init) || (ts.isIdentifier(init) && envObject(init.text));
+        const el = n.name.elements.find((x) => ts.isIdentifier(x.name) && x.name.text === name && !x.dotDotDotToken);
+        if (fromEnv && el) found.push(el);
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  const [el] = found;
+  return declarations === 1 && el ? (propName(el) ?? name) : undefined;
 }
 
 // GitLab #2204: the environment object of T3 Env (`export const env = createEnv({ … })`), whose every
