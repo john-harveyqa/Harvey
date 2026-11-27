@@ -923,12 +923,12 @@ const SHORT_CIRCUIT = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxK
 // GitLab #2212: the right side of `&&` runs only when its left side was truthy, so a check there
 // counts only where the `&&` chain is itself the condition `e` sits under (`conditionOnly`), which
 // purgeOnCheckedPath's isCheck reads at the ancestor.
-function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false): boolean {
+function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, denies = false): boolean {
   let child: ts.Node = a;
   for (let p = a.parent; p && p !== fn.parent; child = p, p = p.parent) {
     if (encloses(p, e)) {
       if (isStatementList(p)) return !conditionOnly && p.statements.indexOf(child as ts.Statement) < p.statements.indexOf(enclosingChildOf(e, p)!);
-      return a.getEnd() <= e.getStart() && purgeOnCheckedPath(a, e, conditionOnly);
+      return a.getEnd() <= e.getStart() && purgeOnCheckedPath(a, e, conditionOnly, denies);
     }
     if (ts.isFunctionLike(p)) return false;
     if (ts.isIfStatement(p) && child !== p.expression) return false;
@@ -953,7 +953,8 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false):
 // caller is absent". `a?.user` holds only for a present value and `!a` for any absent one; a
 // comparison counts only against a literal (`a?.role === "admin"`, `a?.role !== "admin"`) or against
 // null/undefined, never against another value an anonymous caller can also leave undefined
-// (`a?.user?.id === ownerId`). A call that receives the value (`isAllowed(a)`, `Boolean(a)`) is read as
+// (`a?.user?.id === ownerId`: an anonymous caller who omits `ownerId` gets undefined === undefined,
+// 356-S1-1). A call that receives the value (`isAllowed(a)`, `Boolean(a)`) is read as
 // a predicate that holds for a present caller: its polarity is not known, and that reading keeps
 // `if (!isAllowed(session)) return` a denial (an open trade-off, recorded in MR !356).
 const NULLISH_EXPR = (x: ts.Expression) => x.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(x) && x.text === "undefined") || ts.isVoidExpression(x);
@@ -984,7 +985,7 @@ function presence(cond: ts.Expression, a: ts.Node): boolean {
     const op = c.operatorToken.kind;
     if (op === ts.SyntaxKind.AmpersandAmpersandToken) return presence(c.left, a) || presence(c.right, a);
     if (op === ts.SyntaxKind.BarBarToken) return presence(c.left, a) && presence(c.right, a);
-    if (EQUALITY.has(op)) return comparedTo(c, a, (o) => !NULLISH_EXPR(o));
+    if (EQUALITY.has(op)) return comparedTo(c, a, LITERAL_EXPR);
     if (INEQUALITY.has(op)) return comparedTo(c, a, NULLISH_EXPR);
     return false;
   }
@@ -1012,8 +1013,22 @@ function absence(cond: ts.Expression, a: ts.Node): boolean {
 // (`s == undefined || purge`); `??`, a `try`, a `switch`, a catch clause and a function
 // (`.then(() => purge)`, a disclosed conservative report) refuse; anything else (a comma, an
 // assignment, call arguments, a literal, a declaration list) runs after the check and accepts, unless
-// `conditionOnly` says the check itself may not have run.
-function purgeOnCheckedPath(a: ts.Node, e: ts.Node, conditionOnly = false): boolean {
+// `conditionOnly` says the check itself may not have run. A check that `denies` on its own
+// (`requireUser()`) has guarded whatever runs after it was evaluated, so for it the question is only
+// whether the side holding `e` implies that it ran: any condition that evaluated it, or the truthy side
+// of an `&&` chain it is a conjunct of (`if (tag && (await requireUser()).id === owner)`).
+function purgeOnCheckedPath(a: ts.Node, e: ts.Node, conditionOnly = false, denies = false): boolean {
+  const ran = (cond: ts.Expression): boolean => {
+    const c = stripParens(cond);
+    if (ts.isBinaryExpression(c) && c.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return encloses(c.left, a) ? ran(c.left) : encloses(c.right, a) && ran(c.right);
+    if (!encloses(c, a)) return false;
+    for (let child: ts.Node = a, q = a.parent; q && child !== c; child = q, q = q.parent) {
+      if (ts.isBinaryExpression(q) && child === q.right && q.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return false;
+    }
+    return true;
+  };
+  const presence_ = (cond: ts.Expression) => (denies ? ran(cond) : presence(cond, a));
+  const absence_ = (cond: ts.Expression) => (denies ? !conditionOnly && encloses(cond, a) : absence(cond, a));
   let child: ts.Node = e;
   let p: ts.Node | undefined = e.parent;
   while (p && !encloses(p, a)) {
@@ -1021,16 +1036,16 @@ function purgeOnCheckedPath(a: ts.Node, e: ts.Node, conditionOnly = false): bool
     p = p.parent;
   }
   if (!p || ts.isFunctionLike(child)) return false;
-  if (ts.isIfStatement(p)) return child === p.thenStatement ? presence(p.expression, a) : child === p.elseStatement && absence(p.expression, a);
-  if (ts.isConditionalExpression(p)) return child === p.whenTrue ? presence(p.condition, a) : child === p.whenFalse && absence(p.condition, a);
+  if (ts.isIfStatement(p)) return child === p.thenStatement ? presence_(p.expression) : child === p.elseStatement && absence_(p.expression);
+  if (ts.isConditionalExpression(p)) return child === p.whenTrue ? presence_(p.condition) : child === p.whenFalse && absence_(p.condition);
   if (ts.isBinaryExpression(p)) {
     const op = p.operatorToken.kind;
-    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return child === p.right && presence(p.left, a);
-    if (op === ts.SyntaxKind.BarBarToken) return child === p.right && absence(p.left, a);
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return child === p.right && presence_(p.left);
+    if (op === ts.SyntaxKind.BarBarToken) return child === p.right && absence_(p.left);
     return !conditionOnly && !SHORT_CIRCUIT.has(op);
   }
-  if (ts.isWhileStatement(p)) return child === p.statement && presence(p.expression, a);
-  if (ts.isForStatement(p)) return child === p.statement && p.condition !== undefined && presence(p.condition, a);
+  if (ts.isWhileStatement(p)) return child === p.statement && presence_(p.expression);
+  if (ts.isForStatement(p)) return child === p.statement && p.condition !== undefined && presence_(p.condition);
   if (ts.isDoStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p)) return false;
   if (ts.isTryStatement(p) || ts.isSwitchStatement(p) || ts.isCaseBlock(p) || ts.isCaseClause(p) || ts.isDefaultClause(p) || ts.isCatchClause(p)) return false;
   return !conditionOnly;
@@ -1045,6 +1060,34 @@ interface CheckSite {
   reads: boolean;
   // It returns a promise: until awaited, the code after it runs whatever the check decides.
   async: boolean;
+  // 356-S1-1: for a read whose result is an object even for an anonymous caller, the property path to
+  // the part that is empty for one: `data.user` (`supabase.auth.getUser()`), `data.session`
+  // (`supabase.auth.getSession()`), `userId` (Clerk's `auth()`). Empty when the result itself is
+  // null for an anonymous caller (`getServerSession()`, NextAuth v5's `auth()`).
+  envelope: readonly string[];
+}
+
+// Per the documented supabase-js and Clerk APIs (read, not run live): `getUser()`/`getSession()`
+// resolve to `{ data: { user | session }, error }` with `data.user`/`data.session` null for a signed-out
+// caller, and Clerk's `auth()`/`getAuth()` return an object whose `userId` is null. A Clerk reader is
+// told apart from NextAuth's `auth()` by its import.
+function envelopeOf(sf: ts.SourceFile, call: ts.CallExpression): readonly string[] {
+  const callee = call.expression;
+  if (ts.isPropertyAccessExpression(callee) && ts.isPropertyAccessExpression(callee.expression) && callee.expression.name.text === "auth") {
+    if (callee.name.text === "getUser") return ["data", "user"];
+    if (callee.name.text === "getSession") return ["data", "session"];
+  }
+  if (ts.isIdentifier(callee) && callee.text !== "currentUser" && importSpecifierOf(sf, callee.text)?.startsWith("@clerk/")) return ["userId"];
+  return [];
+}
+
+function importSpecifierOf(sf: ts.SourceFile, local: string): string | undefined {
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const named = stmt.importClause?.namedBindings;
+    if (stmt.importClause?.name?.text === local || (named && ts.isNamedImports(named) && named.elements.some((el) => el.name.text === local))) return stmt.moduleSpecifier.text;
+  }
+  return undefined;
 }
 
 // AUTH_PATTERN names two kinds of call. These deny on their own (`requireUser()` throws or redirects);
@@ -1067,7 +1110,7 @@ function authCallSites(sf: ts.SourceFile, fn: ts.Node): CheckSite[] {
   const visit = (n: ts.Node) => {
     if (ts.isCallExpression(n)) {
       const callee = stripLiteralsAndComments(sf, n.expression);
-      if (AUTH_PATTERN.test(`${callee}()`)) out.push({ call: n, name: calleeName(n), reads: !DENYING_AUTH_CALL.test(callee), async: !SYNC_AUTH_CALL.test(callee) });
+      if (AUTH_PATTERN.test(`${callee}()`)) out.push({ call: n, name: calleeName(n), reads: !DENYING_AUTH_CALL.test(callee), async: !SYNC_AUTH_CALL.test(callee), envelope: envelopeOf(sf, n) });
     }
     ts.forEachChild(n, visit);
   };
@@ -1122,20 +1165,40 @@ function settledAt(site: CheckSite, fn: ts.Node): ts.Node[] {
 
 // The expressions holding a settled read's VALUE: the reads of the names it is bound to, or the
 // settled node itself when it is not bound. A read awaited through `Promise.all` is bound through
-// its own slot of the array pattern.
+// its own slot of the array pattern. 356-S1-1: for an envelope reader the value is the property its
+// `envelope` path names, read off the result or off a binding or destructuring of it (`res.data.user`,
+// `const { data } = …; data.user`, `const { data: { user } } = …`); the envelope itself, and any other
+// property of it, is never the value, so neither its truthiness nor a read of it proves a caller.
 function readValues(site: CheckSite, at: ts.Node, fn: ts.Node): ts.Node[] {
   if (ts.isCallExpression(at) && at !== site.call) {
     const all = awaitedPromiseAll(site.call);
     const d = skipParensUp(skipParensUp(at).parent).parent;
     if (!all || !ts.isVariableDeclaration(d) || !ts.isArrayBindingPattern(d.name)) return [];
     const slot = d.name.elements[all.index];
-    return slot && ts.isBindingElement(slot) ? bindingReads(d, fn, slot.name) : [];
+    return slot && ts.isBindingElement(slot) ? fromBinding(d, slot.name, site.envelope, fn) : [];
   }
-  let u = skipParensUp(at);
+  return valuesFrom(at, site.envelope, fn);
+}
+
+const pathStep = (name: string, step: string | undefined) => step !== undefined && (step === "*" || step.split("|").includes(name));
+
+function valuesFrom(x: ts.Node, path: readonly string[], fn: ts.Node): ts.Node[] {
+  let u = skipParensUp(x);
   if (ts.isAwaitExpression(u.parent)) u = skipParensUp(u.parent);
-  const d = u.parent;
-  if (ts.isVariableDeclaration(d) && d.initializer === u) return bindingReads(d, fn).flatMap((r) => (r.pos > d.end ? [r] : []));
-  return [at];
+  const p = u.parent;
+  if (ts.isVariableDeclaration(p) && p.initializer === u) return fromBinding(p, p.name, path, fn);
+  if (path.length === 0) return [x];
+  if (ts.isPropertyAccessExpression(p) && p.expression === u && pathStep(p.name.text, path[0])) return valuesFrom(p, path.slice(1), fn);
+  return [];
+}
+
+function fromBinding(decl: ts.VariableDeclaration, name: ts.BindingName, path: readonly string[], fn: ts.Node): ts.Node[] {
+  if (ts.isIdentifier(name) || path.length === 0) return bindingReads(decl, fn, name).flatMap((r) => (r.pos > decl.end ? valuesFrom(r, path, fn) : []));
+  if (!ts.isObjectBindingPattern(name)) return [];
+  return name.elements.flatMap((el) => {
+    const key = el.propertyName ?? el.name;
+    return (ts.isIdentifier(key) || ts.isStringLiteral(key)) && pathStep(key.text, path[0]) ? fromBinding(decl, el.name, path.slice(1), fn) : [];
+  });
 }
 
 // 356-S1-2: whether `s` ends the action on every path through it: a `return` or `throw`, a framework
@@ -1197,7 +1260,7 @@ function throwsWhenEmpty(v: ts.Node): ts.Node | undefined {
 // that value.
 function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node): boolean {
   const settled = settledAt(site, fn);
-  if (!site.reads) return settled.some((n) => runsBefore(n, e, fn));
+  if (!site.reads) return settled.some((n) => runsBefore(n, e, fn, false, true));
   const denies = (d: ts.Node | undefined) => d !== undefined && (runsBefore(d, e, fn) || encloses(e, d));
   return settled.some((at) => readValues(site, at, fn).some((v) => runsBefore(v, e, fn, true) || denies(denialOn(v)) || denies(throwsWhenEmpty(v))));
 }
@@ -1329,7 +1392,7 @@ function unconditionalIn(a: ts.Node, arm: ts.Node): boolean {
 // callback handed to the check runs only after it (`withAuth(async (user) => write)`,
 // `requireUser().then(() => write)`).
 function guardsWrite(c: CheckSite, ws: WriteSite, fn: ts.Node): boolean {
-  if (runsBefore(c.call, ws.at, fn)) return true;
+  if (runsBefore(c.call, ws.at, fn, false, !c.reads)) return true;
   if (encloses(ws.top, c.call) && !functionBetween(c.call, ws.top)) return true;
   for (let f = enclosingFunction(ws.call, fn); f; f = enclosingFunction(f, fn)) {
     const arg = skipParensUp(f);
@@ -1385,7 +1448,7 @@ function checkShapedCalls(fn: ts.Node): CheckSite[] {
   const out: CheckSite[] = [];
   const visit = (n: ts.Node) => {
     if (n !== fn && ts.isFunctionLike(n)) return;
-    if (ts.isCallExpression(n) && CHECK_SHAPED.test(calleeName(n))) out.push({ call: n, name: calleeName(n), reads: false, async: true });
+    if (ts.isCallExpression(n) && CHECK_SHAPED.test(calleeName(n))) out.push({ call: n, name: calleeName(n), reads: false, async: true, envelope: [] });
     ts.forEachChild(n, visit);
   };
   visit(fn);
@@ -2429,7 +2492,7 @@ export class GateResolver {
       if (!sf || !(test(sf, hit.node, site, fn) || this.firstCallee(hit.path, hit.node, test, GATE_DEPTH - 1, new Set([`${path}#${site.qualifier ?? ""}#${site.name}`])))) continue;
       const denies = canDeny(hit.node) || DENYING_AUTH_CALL.test(stripLiteralsAndComments(sf, hit.node)) || this.throwingCallee(hit.path, hit.node) !== undefined;
       const async = ts.isFunctionLike(hit.node) && (ts.getCombinedModifierFlags(hit.node as ts.Declaration) & ts.ModifierFlags.Async) !== 0;
-      out.push({ call: site.node, name: site.name, reads: !denies, async });
+      out.push({ call: site.node, name: site.name, reads: !denies, async, envelope: [] });
     }
     return out;
   }

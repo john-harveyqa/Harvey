@@ -221,8 +221,6 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       const shapes: Record<string, string> = {
         "if (tag || check)": "if (tag || S) { revalidateTag(tag); }",
         "(tag || check) && purge": "(tag || S) && revalidateTag(tag);",
-        "!check && purge": "!S && revalidateTag(tag);",
-        "tag && !check && purge": "tag && !S && revalidateTag(tag);",
         "the chain as its own statement": "tag && S;\n  revalidateTag(tag);",
         "the chain as an if condition with an empty branch": "if (tag && S) {}\n  revalidateTag(tag);",
         "the else of a chained if": "if (tag && S) { load(); } else { revalidateTag(tag); }",
@@ -236,6 +234,14 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
           expect.soft(hits.length, `${name} #${k}`).toBe(1);
           expect.soft(hits[0]?.title ?? "", `${name} #${k}`).toContain(LATE);
         }
+      }
+      // A negated session READ guards nothing; a negated check that denies on its own has already
+      // thrown for an anonymous caller by the time `!` is applied (356-S1-1), so only the read reports.
+      const negated: Record<string, string> = { "!check && purge": "!S && revalidateTag(tag);", "tag && !check && purge": "tag && !S && revalidateTag(tag);" };
+      for (const [name, body] of Object.entries(negated)) {
+        const [read, deny] = both(body);
+        expect.soft(titled(action(read!), PURGE).length, `${name} (read)`).toBe(1);
+        expect.soft(titled(action(deny!), PURGE), `${name} (denying check)`).toEqual([]);
       }
     });
 
@@ -294,6 +300,43 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         "a denying check compared inside an && chain": `export async function t(tag: string, owner: string) {\n  if (tag && (await requireUser()).id === owner) revalidateTag(tag);\n}`,
       };
       for (const [name, body] of Object.entries(safe)) expect.soft(titled(action(body), PURGE), name).toEqual([]);
+    });
+
+    // 356-S1-1: values an anonymous caller can also produce are not proof of a caller. A comparison
+    // counts only against a literal, and an envelope reader's result (supabase-js `getUser()` /
+    // `getSession()`, Clerk's `auth()`: objects even when signed out, per their documented APIs, not run
+    // live) proves a caller only through `data.user` / `data.session` / `userId`.
+    it("takes neither a comparison with a client value nor an envelope reader's object as proof of a caller (356-S1-1)", () => {
+      const NEXT = `import { revalidateTag, revalidatePath, updateTag } from "next/cache";\nimport { redirect } from "next/navigation";`;
+      const CLERK = `${NEXT}\nimport { auth } from "@clerk/nextjs/server";`;
+      const NEXTAUTH = `${NEXT}\nimport { auth } from "@/auth";`;
+      const fs = (body: string) => `export async function r(tag: string, ownerId: string) {\n  ${body}\n}`;
+      const pairs: [string, string, string, string][] = [
+        // [name, head, unsafe body (must report), benign twin (must stay silent)]
+        ["an inline comparison with a client value", NEXT, "if ((await getServerSession())?.user?.id === ownerId) revalidateTag(tag);", 'if ((await getServerSession())?.user?.id === "u_1") revalidateTag(tag);'],
+        ["a loose comparison with a client value", NEXT, "if ((await auth())?.user?.id == ownerId) revalidateTag(tag);", 'if ((await auth())?.user?.id == "u_1") revalidateTag(tag);'],
+        ["a comparison with a client value inside an && chain", NEXT, "if (tag && (await auth())?.user?.id === ownerId) revalidateTag(tag);", "if (tag && (await auth()) && (await auth())?.user?.id === ownerId) revalidateTag(tag);"],
+        ["a comparison with a client value as a ?: condition", NEXT, "(await auth())?.user?.id === ownerId ? revalidateTag(tag) : null;", "(await auth())?.user?.role === \"admin\" ? revalidateTag(tag) : null;"],
+        ["a bound session compared with a client value", NEXT, "const s = await getServerSession();\n  if (s?.user?.id === ownerId) revalidateTag(tag);", "const s = await getServerSession();\n  if (s && s.user.id === ownerId) revalidateTag(tag);"],
+        ["the supabase envelope in an && chain", NEXT, "if (tag && (await supabase.auth.getUser())) revalidateTag(tag);", "if (tag && (await supabase.auth.getUser()).data.user) revalidateTag(tag);"],
+        ["the supabase envelope's data, first operand", NEXT, "if ((await supabase.auth.getUser()).data) revalidateTag(tag);", "if ((await supabase.auth.getUser()).data.user) revalidateTag(tag);"],
+        ["the supabase envelope, first operand", NEXT, "if (await supabase.auth.getUser()) revalidateTag(tag);", "if ((await supabase.auth.getUser()).data?.user?.id) revalidateTag(tag);"],
+        ["a destructured supabase data, truthiness", NEXT, "const { data } = await supabase.auth.getSession();\n  if (data) revalidateTag(tag);", "const { data } = await supabase.auth.getSession();\n  if (data.session) revalidateTag(tag);"],
+        ["a supabase response read, no denial", NEXT, "const res = await supabase.auth.getUser();\n  const u = res.data.user;\n  revalidateTag(tag);", "const res = await supabase.auth.getUser();\n  if (!res.data.user) return;\n  revalidateTag(tag);"],
+        ["a supabase user denied after the purge", NEXT, 'const { data } = await supabase.auth.getUser();\n  const user = data.user;\n  revalidateTag(tag);\n  if (!user) redirect("/login");', 'const { data } = await supabase.auth.getUser();\n  if (!data.user) redirect("/login");\n  revalidateTag(tag);'],
+        ["a supabase user read optionally in the purge target", NEXT, "const { data } = await supabase.auth.getUser();\n  revalidateTag(`${data.user?.id}-${tag}`);", "const { data } = await supabase.auth.getUser();\n  revalidateTag(`${data.user.id}-${tag}`);"],
+        ["Clerk's auth() object in an && chain", CLERK, "if (tag && (await auth())) revalidateTag(tag);", "if (tag && (await auth()).userId) revalidateTag(tag);"],
+        ["Clerk's userId denied after the purge", CLERK, 'const a = await auth();\n  const uid = a.userId;\n  revalidateTag(tag);\n  if (!uid) redirect("/login");', 'const { userId } = await auth();\n  if (!userId) redirect("/login");\n  revalidateTag(tag);'],
+        ["Clerk's userId in the purge target", CLERK, "const a = await auth();\n  revalidateTag(`${a.userId}-${tag}`);", 'const a = await auth();\n  if (!a.userId) return;\n  revalidateTag(`${a.userId}-${tag}`);'],
+      ];
+      for (const [name, head, unsafe, twin] of pairs) {
+        const hits = titled(action(fs(unsafe), head), PURGE);
+        expect.soft(hits.length, name).toBe(1);
+        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+        expect.soft(titled(action(fs(twin), head), PURGE), `${name} (twin)`).toEqual([]);
+      }
+      // NextAuth v5's auth() returns null when signed out: there the object IS the proof (told apart by import).
+      expect(titled(action(fs("if (tag && (await auth())) revalidateTag(tag);"), NEXTAUTH), PURGE)).toEqual([]);
     });
 
     // 356-S1-2: a denial counts only with the right polarity, and only when its branch stops on every
