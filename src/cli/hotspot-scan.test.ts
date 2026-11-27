@@ -8,7 +8,7 @@
 // The fake also answers the `version` subcommand (#808) so the CLI's version assertion passes.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -310,6 +310,39 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
         chmodSync(join(target, "locked"), 0o755);
       }
     }
+  });
+
+  // GitLab #2259: measured with the real Vitals, a working-tree link in place of a tracked file was scored with the
+  // complexity of the file outside the target (73 against the committed file's 51). The link is left out of the copy,
+  // so nothing outside is scored, and the path is named in M3-ALIAS-00 in the artifact the report is built from.
+  it.skipIf(!realVitals)("does not score a file a working-tree link points to outside the target, and names the link in M3-ALIAS-00", () => {
+    const branchy = (name: string) => `export function ${name}(a: number, b: number) {\n  if (a > 1) {\n    for (let i = 0; i < b; i++) {\n      if (i % 2) { a += i; } else { a -= 1; }\n    }\n    return a * 2;\n  }\n  return a;\n}\n`;
+    const deep = Array.from({ length: 30 }, (_, i) => `export function outsideMarkerQ7${i}(a: number[]) {\n  for (const x of a) {\n    if (x) {\n      for (const y of a) {\n        if (y) {\n          while (x > y) {\n            if (x) { return 1; }\n          }\n        }\n      }\n    }\n  }\n  return 0;\n}\n`).join("");
+    const outside = mkdtempSync(join(tmpdir(), "harvey-hotspot-outside-"));
+    const target = mkdtempSync(join(tmpdir(), "harvey-hotspot-link-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-hotspot-link-cache-"));
+    dirs.push(outside, target, cache);
+    writeFileSync(join(outside, "marker.ts"), deep);
+    mkdirSync(join(target, "src"));
+    for (const name of ["app", "one", "two"]) writeFileSync(join(target, "src", `${name}.ts`), branchy(name));
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: target, stdio: "ignore" });
+    git("init", "-q");
+    git("add", ".");
+    git("commit", "-qm", "one");
+    for (const name of ["app", "one", "two"]) writeFileSync(join(target, "src", `${name}.ts`), `${branchy(name)}// edited\n`);
+    git("add", ".");
+    git("commit", "-qm", "two");
+    rmSync(join(target, "src", "app.ts"));
+    symlinkSync(join(outside, "marker.ts"), join(target, "src", "app.ts"));
+    const outPath = join(cache, "M3.json");
+    execFileSync("node_modules/.bin/tsx", [CLI, target, "--out", outPath, "--history-cache", cache], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const artifactText = readFileSync(outPath, "utf8");
+    const artifact = JSON.parse(artifactText) as M3Artifact & { hotspots: Array<{ file_path: string }> };
+    expect(artifact.hotspots.map((row) => row.file_path).sort()).toEqual(["src/one.ts", "src/two.ts"]);
+    const rows = artifact.findings.filter((finding) => finding.id === "M3-ALIAS-00");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.evidence).toContain("src/app.ts (symbolic link resolves outside the scanned tree)");
+    expect(artifactText).not.toContain(outside);
   });
 
   it("fails cache writability preflight before invoking the Vitals report", () => {

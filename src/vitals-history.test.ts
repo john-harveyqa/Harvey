@@ -189,6 +189,153 @@ describe("prepareVitalsRun never writes or removes through a link in the scratch
   });
 });
 
+// GitLab #2259: the scratch copy keeps a working-tree link as a link, and Vitals reads a tracked path through it (a
+// measured real run scored `src/app.py` with the complexity of a file outside the target). A link whose real path is outside
+// the target is left out of the copy, HEAD's bytes for the path with it, and is named for M3-ALIAS-00.
+describe("prepareVitalsRun and a working-tree link out of the target (#2259)", () => {
+  const fixture = () => {
+    const outside = mkdtempSync(join(tmpdir(), "harvey-vitals-outside-"));
+    const repo = mkdtempSync(join(tmpdir(), "harvey-vitals-link-out-"));
+    const cache = mkdtempSync(join(tmpdir(), "harvey-vitals-cache-"));
+    roots.push(outside, repo, cache);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
+    git("init", "-q");
+    return { outside, repo, cache, git };
+  };
+
+  it("leaves out a link to a file outside the target, and HEAD's bytes for that path, and names it", () => {
+    const { outside, repo, cache, git } = fixture();
+    writeFileSync(join(outside, "marker.ts"), "export const outsideMarkerQ7 = 1;\n");
+    mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src", "app.ts"), "export const app = 1;\n");
+    writeFileSync(join(repo, "src", "kept.ts"), "export const kept = 1;\n");
+    writeFileSync(join(repo, "src", "inner-target.ts"), "export const inner = 1;\n");
+    git("add", ".");
+    git("commit", "-qm", "fixture");
+    rmSync(join(repo, "src", "app.ts"));
+    symlinkSync(join(outside, "marker.ts"), join(repo, "src", "app.ts"));
+    // A link that stays inside the target is a link to a file Harvey may read, so it is kept.
+    symlinkSync(join(repo, "src", "kept.ts"), join(repo, "src", "alias-inside.ts"));
+    const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+    try {
+      expect(prepared.declinedLinks).toEqual([{ path: "src/app.ts", reason: "symbolic link resolves outside the scanned tree" }]);
+      expect(lstatSync(join(prepared.targetDir, "src", "app.ts"), { throwIfNoEntry: false })).toBeUndefined();
+      expect(lstatSync(join(prepared.targetDir, "src", "alias-inside.ts")).isSymbolicLink()).toBe(true);
+      expect(readFileSync(join(prepared.targetDir, "src", "kept.ts"), "utf8")).toBe("export const kept = 1;\n");
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  it("names a link in a sub-target relative to that target", () => {
+    const { outside, repo, cache, git } = fixture();
+    mkdirSync(join(repo, "pkg", "src"), { recursive: true });
+    writeFileSync(join(repo, "pkg", "src", "a.ts"), "export const a = 1;\n");
+    writeFileSync(join(repo, "sibling.ts"), "export const sibling = 1;\n");
+    git("add", ".");
+    git("commit", "-qm", "fixture");
+    symlinkSync(outside, join(repo, "pkg", "out"));
+    symlinkSync(join(repo, "sibling.ts"), join(repo, "pkg", "to-sibling.ts"));
+    const prepared = prepareVitalsRun({ targetDir: join(repo, "pkg"), cacheRoot: cache, toolVersion: "0.2.0" });
+    try {
+      expect(prepared.declinedLinks.map((alias) => alias.path)).toEqual(["out", "to-sibling.ts"]);
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  // GitLab !348 348-R2-2 leftover: `lib -> pkg` replaced a tracked lib/ and a tracked file under it was deleted, so
+  // removing it from the clone resolved through the link and failed the preflight.
+  it("completes when a tracked directory became a link and a file beneath it is deleted", () => {
+    const { outside, repo, cache, git } = fixture();
+    mkdirSync(join(repo, "lib"));
+    writeFileSync(join(repo, "lib", "x.ts"), "export const x = 1;\n");
+    writeFileSync(join(repo, "lib", "y.ts"), "export const y = 1;\n");
+    git("add", ".");
+    git("commit", "-qm", "lib is a directory");
+    writeFileSync(join(outside, "x.ts"), "export const outsideX = 1;\n");
+    rmSync(join(repo, "lib"), { recursive: true });
+    symlinkSync(outside, join(repo, "lib"));
+    const before = readFileSync(join(outside, "x.ts"), "utf8");
+    const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+    try {
+      expect(readFileSync(join(outside, "x.ts"), "utf8")).toBe(before);
+      expect(prepared.declinedLinks.map((alias) => alias.path)).toEqual(["lib"]);
+      expect(lstatSync(join(prepared.targetDir, "lib"), { throwIfNoEntry: false })).toBeUndefined();
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  it("completes over a link kept inside the target with a tracked file deleted beneath it", () => {
+    const { repo, cache, git } = fixture();
+    mkdirSync(join(repo, "lib"));
+    writeFileSync(join(repo, "lib", "x.ts"), "export const x = 1;\n");
+    writeFileSync(join(repo, "lib", "y.ts"), "export const y = 1;\n");
+    git("add", ".");
+    git("commit", "-qm", "lib is a directory");
+    renameSync(join(repo, "lib"), join(repo, "pkg"));
+    symlinkSync(join(repo, "pkg"), join(repo, "lib"));
+    rmSync(join(repo, "pkg", "x.ts"));
+    const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+    try {
+      expect(prepared.declinedLinks).toEqual([]);
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  // GitLab !348 348-S3-1: `.vitals -> <outside>` with no audit cache made the run hash and copy the outside store.db.
+  describe("the client's own history database", () => {
+    const sqlite = (path: string) => execFileSync("python3", ["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('create table h(v text)'); c.commit(); c.close()", path]);
+
+    it("is used when it is a regular file inside the checkout", () => {
+      const { repo, cache, git } = fixture();
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+      mkdirSync(join(repo, ".vitals"));
+      sqlite(join(repo, ".vitals", "store.db"));
+      git("add", "a.ts");
+      git("commit", "-qm", "fixture");
+      const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(prepared.binding.history).toMatchObject({ status: "usable", source: "client-checkout" });
+      } finally {
+        prepared.cleanup();
+      }
+    });
+
+    it.each(["directory", "file", "wal"])("is treated as absent and disclosed when a %s link leads out of the checkout", (shape) => {
+      const { outside, repo, cache, git } = fixture();
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+      git("add", "a.ts");
+      git("commit", "-qm", "fixture");
+      sqlite(join(outside, "store.db"));
+      writeFileSync(join(outside, "store.db-wal"), "outside wal\n");
+      if (shape === "directory") symlinkSync(outside, join(repo, ".vitals"));
+      else {
+        mkdirSync(join(repo, ".vitals"));
+        if (shape === "file") symlinkSync(join(outside, "store.db"), join(repo, ".vitals", "store.db"));
+        else {
+          sqlite(join(repo, ".vitals", "store.db"));
+          symlinkSync(join(outside, "store.db-wal"), join(repo, ".vitals", "store.db-wal"));
+        }
+      }
+      const prepared = prepareVitalsRun({ targetDir: repo, cacheRoot: cache, toolVersion: "0.2.0" });
+      try {
+        expect(prepared.binding.history.status).toBe("missing");
+        expect(prepared.binding.history.source).toBe("none");
+        expect(prepared.binding.history.sha256).toBeUndefined();
+        expect(prepared.binding.history.reason).toMatch(/^the client checkout's \.vitals\/store\.db(-wal)? was not read: it is not a regular file inside the checkout/);
+        expect(existsSync(prepared.historyDbPath)).toBe(false);
+        // The reason reaches the M3 availability row's history-trend line (M3-AVAILABILITY-00), not only the binding.
+        expect(vitalsAvailability({} as VitalsReport, prepared.binding).historyTrend.reason).toBe(prepared.binding.history.reason);
+      } finally {
+        prepared.cleanup();
+      }
+    });
+  });
+});
+
 describe("buildRawVitalsExport (#2206)", () => {
   const binding = (over: Partial<VitalsHistoryBinding> = {}): VitalsHistoryBinding => ({
     sourceRevision: "abc", sourceDirty: false, capturedAt: "2026-10-16T02:00:00.000Z", toolVersion: "0.2.0",

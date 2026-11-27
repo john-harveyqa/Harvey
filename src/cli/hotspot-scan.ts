@@ -42,7 +42,8 @@ import { isPermissionError, readFileInside, readNamesSafe } from "../fs-walk.js"
 import { homedir } from "node:os";
 import type { Finding } from "../findings.js";
 import { writePassArtifact } from "../audit-pass-artifact.js";
-import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
+import { checkUnassessedAliases, checkUnreadablePaths } from "../scan/path-identity-coverage.js";
+import type { UnassessedAlias } from "../scan/scan-scope.js";
 import { buildFallbackReport, buildM3PassArtifact, capScopeFinding, complexityProxy, crossReferenceHotspots, fallbackQualifyingCount, type FallbackFile, isUnranked, rankHotspots, toFactFindings, topKFiles, vitalsScope, type VitalsReport } from "../hotspot-scan.js";
 import { buildRawVitalsExport, prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding, type PreparedVitalsRun, type VitalsHistoryBinding } from "../vitals-history.js";
 
@@ -264,6 +265,7 @@ type LoadedReport = {
   fresh?: { raw: string; command: string[] };
   /** Target-relative paths the run was not permitted to read (GitLab #2218). */
   unreadable?: readonly string[];
+  declinedLinks?: readonly UnassessedAlias[];
 };
 
 // A pre-captured --report is deliberately NOT re-derived against the target's CURRENT git state:
@@ -327,10 +329,11 @@ function loadReport(): LoadedReport {
     prepared: prepared!,
     fresh: { raw: raw!, command: [vitals.bin, ...vitals.prefixArgs, "report", "--json", prepared!.targetDir] },
     unreadable: prepared!.unreadablePaths,
+    declinedLinks: prepared!.declinedLinks,
   };
 }
 
-const { report, reduced, qualifying, coupling, binding, prepared, fresh, unreadable } = loadReport();
+const { report, reduced, qualifying, coupling, binding, prepared, fresh, unreadable, declinedLinks } = loadReport();
 if (rawOutPath) {
   if (!fresh || !binding) {
     console.error(`✗ --raw-out needs a fresh Vitals run: ${reportPath ? "a pre-captured --report carries no revision binding" : "the reduced tier produces no Vitals population"}; nothing was written to ${rawOutPath}`);
@@ -361,6 +364,8 @@ const availability = vitalsAvailability(report, binding, reduced, measuredPopula
 findings.push(vitalsAvailabilityFinding(availability));
 // GitLab #2218: what M3 was not permitted to read is named in its own row, which travels in --out and the pass artifact.
 findings.push(...checkUnreadablePaths(unreadable ?? [], "M3-UNREAD-00"));
+// GitLab #2259: a working-tree link out of the target is left out of the scratch copy and named in its own row.
+findings.push(...checkUnassessedAliases(declinedLinks ?? [], "M3-ALIAS-00"));
 // #1075 point 3 disclosed vitals' own caps but with no denominators ("capped at the first 50 source
 // files"), so a reader could not tell 50-of-52 from 50-of-1792. #1290 replaces the hedge with the
 // measured "N of M" per cap — and, because a console line reaches no client, ships the same three

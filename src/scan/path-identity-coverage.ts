@@ -46,7 +46,8 @@ export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] 
 // a link that resolves outside the target (or a directory link that loops), so the copy omits it and no
 // detector, the dependency and supply-chain producers included, could see it: a `linked -> ../shared/package.json`
 // left no row at all. The scope reports each one it refused (src/scan/scan-scope.ts), and this names them.
-export function checkUnassessedAliases(aliases: readonly ContextAlias[]): Finding[] {
+// `id` keeps the row unique per producer: M3 names its own links in M3-ALIAS-00 (GitLab #2259).
+export function checkUnassessedAliases(aliases: readonly ContextAlias[], id = "M1-ALIAS-00"): Finding[] {
   if (aliases.length === 0) return [];
   const listed = [...aliases].sort((a, b) => a.path.localeCompare(b.path)).slice(0, SHOWN)
     // The inventory's reason quotes the name raw; a control character in it would reach the client text, so it is spelled encoded too.
@@ -59,7 +60,7 @@ export function checkUnassessedAliases(aliases: readonly ContextAlias[]): Findin
     ? `${aliases.length} ${aliases.length === 1 ? "entry" : "entries"} that leave the scanned tree, loop or are not regular files not assessed`
     : aliases.length === 1 ? "1 symbolic link that leaves the scanned tree or loops not assessed" : `${aliases.length} symbolic links that leave the scanned tree or loop not assessed`;
   return [{
-    id: "M1-ALIAS-00",
+    id,
     title,
     severity: "Info",
     confidence: "N/A",
