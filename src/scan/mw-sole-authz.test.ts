@@ -1482,7 +1482,7 @@ describe("a route under a test-, example- or fixture-named URL segment is judged
     const r = run(["app/api/__tests__/route.ts", "app/admin/node_modules/x/page.tsx", "app/api/reports/route.ts"]);
     expect(soleRows(r.findings)).toEqual(["app/api/reports/route.ts:3"]);
     expect(r.census).toMatchObject({ routes: 1, emitted: 1 });
-    expect(scope(r)).toContain("Files under a test, example or fixture folder, and under node_modules, are not read as product code, except a test, e2e, example or fixture folder (not __tests__ or __mocks__) below the root of a framework route tree (app/, pages/, routes/, api/, functions/), which is a URL segment and is read (GitLab #2199).");
+    expect(scope(r)).toContain("Files under a test, example or fixture folder, and under node_modules, are not read as product code. An example folder below the root of a framework route tree (app/, pages/, routes/, api/, functions/) is a URL segment and is read; a test, e2e or fixture folder there is read only for a file the path itself shows is a served route (an App Router route or page file under app/, or a module under a project-root pages/), and a __tests__ or __mocks__ folder never is (GitLab #2199, #2211).");
     // An example app with its own gate: the middleware is disclosed as not product code, no route is judged.
     const example = analyzeMiddlewareSoleAuthz(files({ "examples/next-app/middleware.ts": MW_ALL, "examples/next-app/app/admin/page.tsx": at("examples/next-app/app/admin/page.tsx") }, null));
     expect(soleRows(example.findings)).toEqual([]);

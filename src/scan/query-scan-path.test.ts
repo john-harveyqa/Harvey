@@ -42,7 +42,20 @@ const LEFT_OUT = [
   "src/pages/api/__tests__/docs.ts",
   "app/api/docs/__tests__/route.ts",
   "app/api/__mocks__/route.ts",
+  "app/api/__TESTS__/route.ts",
   "tests/app/api/route.ts",
+  // MR !355 review 355-R1-1: a test folder below a route root is read only where the path shows a
+  // served route. Under the generic api/ and functions/ roots it is backend or serverless test code
+  // (Supabase's documented Edge Function test layout, a NestJS app's test/), and so is a helper beside
+  // an App Router route in a test folder.
+  "supabase/functions/tests/hello-world-test.ts",
+  "apps/api/test/app.e2e-spec.ts",
+  "apps/api/test/utils/db.ts",
+  "functions/test/helpers.ts",
+  "packages/api/tests/fixtures/seed.ts",
+  "api/fixtures/users.ts",
+  "functions/tests/index.ts",
+  "app/api/email/test/helpers.ts",
   "examples/next-app/pages/api/users.ts",
   "test/fixtures/app/api/route.ts",
   "docs/app/api/route.ts",
