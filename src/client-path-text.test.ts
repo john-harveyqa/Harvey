@@ -299,6 +299,24 @@ describe("the finished text is checked for the operator's own directories", () =
     expect(lines).toEqual(["EACCES: permission denied, open 'app/users/admin/tsconfig.json'", "Cannot read file 'app/users/admin/tsconfig.json'."]);
   });
 
+  // GitLab !359 359-R1-1: the source inventory's own sentences carry the paths it computed. As a path value such a path
+  // prints even where it repeats the operator's folder names; the same operator path written into the words is
+  // withheld, and given as a path value outside the target it prints as the placeholder only.
+  it.each([
+    ["Source alias ", " resolves outside the selected source tree; its external population is not assessed"],
+    ["Source directory alias ", " forms a cycle; its recursive population is not assessed"],
+    ["TypeScript output ", " overlaps 2 effective compiler input file(s); exact emitted artifacts that are not compiler inputs are excluded and other paths are retained as candidate source"],
+    ["Configured output ", " overlaps 1 effective TypeScript compiler input file(s); the ambiguous directory is retained as candidate source"],
+    ["Staged install overlay ", " overlaps 1 effective TypeScript compiler input file(s); those live inputs are retained and 2 inactive staged file(s) are excluded individually. Installer evidence: 2 staged overlay files are copied over backed-up live product files by install.sh"],
+  ])("writes the inventory's own path in %j as a path value", (lead, rest) => {
+    const repo = "/Users/admin/clients/acme";
+    const frame = reportFrame(repo);
+    expect(renderClientText([lead, { absolutePath: `${repo}/lib/users/admin` }, rest], frame)).toBe(`${lead}lib/users/admin${rest}`);
+    expect(renderClientText([`${lead}lib/users/admin${rest}`], frame)).toMatch(/^detail withheld/);
+    expect(renderClientText([`${lead}/Users/admin/elsewhere${rest}`], frame)).toMatch(/^detail withheld/);
+    expect(renderClientText([lead, { absolutePath: "/Users/admin/elsewhere/out" }, rest], frame)).toBe(`${lead}${OUTSIDE}/out${rest}`);
+  });
+
   it("leaves a parser's echo of the client's own file as it is", () => {
     // Round 3 rewrote these as if they were operator paths: `route <outside the scanned target>/users`.
     for (const text of [
