@@ -185,16 +185,27 @@ const JSCPD_HARVEY_VALUES: Readonly<Record<string, unknown>> = {
 const MAX_PATTERN_LENGTH = 512;
 const MAX_PATTERN_SPELLINGS = 256;
 
+// braces 3.0.3 (lib/parse.js), which micromatch.braces runs, gives meaning to \ [ ] ( ) " ' ` and to "$" before "{";
+// every other printable ASCII character is text to it, so in a pattern made only of those its braces pair as a stack's.
+const BRACE_PLAIN = /^[\x20-\x7e]*$/;
+const BRACE_SYNTAX = /[\\[\]()"'`$]/;
+
 /**
- * An upper bound on how many spellings micromatch.braces makes of a pattern holding no `..` (so no brace range) and no
- * backslash: the product of the brace lists' sizes, a nested list's own size multiplying in (GitLab !363 363-R2-1: one
- * list of ten extensions is ten spellings, not 2^9). A quote can make a "}" or "," literal and pair braces differently,
- * so a pattern holding one keeps the comma bound, which no pairing can exceed: k commas after the first "{" give at most
- * 2^k. MEASURED 2026-11-27 against jscpd's micromatch.braces on 295,954 generated patterns up to 14 characters (braces,
- * commas, quotes, "$", brackets, extglob characters): the bound was never below the real count.
+ * An upper bound on how many spellings micromatch.braces (braces 3.0.3) makes of a pattern holding no backslash and no
+ * `..` once the characters braces skips (U+00A0, U+FEFF) are removed, so no brace range: lists are its only expansion.
+ *
+ * Why it does not undercount (lib/parse.js, lib/expand.js): a list with c commas expands to the sum of its c+1 items, an
+ * item to the product of the lists inside it (a paren node is transparent: its commas are text, its braces append into
+ * the same item); text, quotes, brackets, "${", an unclosed brace and a comma-free brace add no spelling. So the count is
+ * at most the product, over braces' own brace nodes, of (commas + 1). Every comma braces separates on is a "," after the
+ * first "{", and that product is at most 2^(those commas): the comma bound, whatever braces pairs with what. For a
+ * pattern of BRACE_PLAIN characters with no BRACE_SYNTAX, braces opens on "{", gives a comma to the innermost open brace,
+ * closes on "}" when the innermost block is a brace and makes everything else text, which is the stack below, so the
+ * product it computes is over braces' own brace nodes (GitLab !363 363-R2-1: ten extensions are ten spellings). Any other
+ * pattern keeps the comma bound (363-R3-1: "{[}],x}" pairs differently in braces, where "[}]" is one text node).
  */
 function braceSpellingBound(pattern: string): number {
-  if (/['"`]/.test(pattern)) {
+  if (!BRACE_PLAIN.test(pattern) || BRACE_SYNTAX.test(pattern)) {
     const firstBrace = pattern.indexOf("{");
     const commas = firstBrace < 0 ? 0 : pattern.slice(firstBrace).split(",").length - 1;
     return commas > 30 ? Infinity : 2 ** commas;
@@ -234,7 +245,8 @@ function refuseUnusableClientPattern(pattern: string): void {
   if (pattern.includes("\\")) refuse("holds a backslash, which this scan does not apply");
   // jscpd would read "./" + "/x" as "./x", inside the target: not what the client wrote, so not applied.
   if (pattern.startsWith("/") || /^[A-Za-z]:/.test(pattern)) refuse("is an absolute path, which this scan does not apply");
-  if (pattern.includes("..")) refuse('holds "..", which this scan does not apply');
+  // braces skips U+00A0 and U+FEFF while parsing, so "1.<U+00A0>.9" inside a brace is a range to it.
+  if (pattern.replace(/[\u00a0\ufeff]/g, "").includes("..")) refuse('holds "..", which this scan does not apply');
   if (braceSpellingBound(pattern) > MAX_PATTERN_SPELLINGS) {
     throw new JscpdConfigRefusal(`the jscpd pattern ${quotedHead(pattern)} can expand to more than ${MAX_PATTERN_SPELLINGS} spellings, the most this scan checks, so the duplication pass was not run; use fewer or shorter brace lists in ${WHERE_CONFIGURED}`);
   }

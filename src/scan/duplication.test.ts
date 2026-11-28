@@ -685,6 +685,33 @@ require(${JSON.stringify(JSCPD_DIST_BIN)});
         expect(seen).toEqual([]);
       }
       expect(check("src/{1..9999}.ts").reason).toContain('holds "..", which this scan does not apply');
+      // !363 363-R3-1 = 363-S3-1: braces reads "[}]" as one text node and "(" as a transparent group, so these pair
+      // differently there than in a plain stack. Round 3's product bound counted 1; the expander makes 8^k or 11^k
+      // (7 copies: a heap abort in Harvey's own process). A pattern holding [ ] ( ) $ or a quote keeps the comma bound,
+      // and each is refused before jscpd's brace expansion is asked for any spelling.
+      // Small shapes first: a check that wrongly accepts them fails here at 512 or 1,331 spellings, before the 133- and
+      // 175-character repeats could make the expander build 8^7 or 11^7 in this process.
+      for (const [label, shape] of [
+        ["three bracket units (512 spellings)", "{[}],a,b,c,d,e,f,g}".repeat(3)],
+        ["three parenthesis units (1,331 spellings)", "+{(}),a,b,c,d,e,f,g,h,i,j}".repeat(3)],
+        ["a dollar before a ten-item list", "${a,b,c,d,e,f,g,h,i,j}"],
+        ["the 133-character bracket repeat", "{[}],a,b,c,d,e,f,g}".repeat(7)],
+        ["the 175-character bracket repeat", "{[}],a,b,c,d,e,f,g,h,i,j}".repeat(7)],
+      ]) {
+        const { reason, calls: seen } = check(shape!);
+        expect(reason, label).toContain(TOO_MANY);
+        expect(seen, label).toEqual([]);
+      }
+      // braces skips U+00A0 and U+FEFF while parsing, so these are ranges to it with no ".." in the text.
+      for (const range of ["src/{1.\u00a0.999}.ts", "{1.\ufeff.9}{1.\ufeff.9}"]) {
+        const { reason, calls: seen } = check(range);
+        expect(reason).toContain('holds "..", which this scan does not apply');
+        expect(seen).toEqual([]);
+      }
+      // The reviewers' shortest undercount shape is two real spellings, within the bound, so it is checked, not refused.
+      const shortest = check("{[}],x}");
+      expect(shortest.reason).toBe("the jscpd duplication engine is not installed on the machine that ran this scan");
+      expect(Math.max(...shortest.calls.map((call) => call.output))).toBe(2);
       // One list of ten or twenty extensions is that many spellings, measured as main measured it.
       const extensions = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "astro", "md", "mdx", "json", "css", "scss", "html", "py", "go", "rs"];
       for (const list of [extensions.slice(0, 10), extensions]) {
@@ -786,6 +813,65 @@ require(${JSON.stringify(JSCPD_DIST_BIN)});
     expect(readOutside).toBeGreaterThan(20);
     expect(globbed).toBeGreaterThan(1400);
     expect(patterns.size - refused).toBeGreaterThan(1000);
+  });
+
+  // !363 363-R3-1 = 363-S3-1: the spelling bound is checked against jscpd's own expander for every generated pattern, with
+  // brackets, parentheses, quotes and "$" in the alphabet: a pattern the check accepts is one micromatch.braces (fast-glob's
+  // options) turns into at most 256 spellings. Guard: no generated pattern has more than 14 commas, so neither this test's
+  // expansion nor the in-process one the check runs for an accepted pattern can pass 2^14 spellings, even if the bound
+  // under test were wrong.
+  it("accepts only patterns jscpd's brace expander turns into at most 256 spellings, over generated patterns with brackets, parentheses, quotes and $", () => {
+    const finder = createRequire(join(dirname(JSCPD_DIST_BIN), "..", "..", "package.json")).resolve("@jscpd/finder");
+    const micromatch = createRequire(createRequire(finder).resolve("fast-glob"))("micromatch") as { braces: (pattern: string, options: object) => string[] };
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-2316-bound-")));
+    dirs.push(root);
+    writeFileSync(join(root, "package.json"), "{}\n");
+    const units = [
+      "{a,b}", "{a,b,c}", "{a,b,c,d,e}", "{a,b,c,d,e,f,g,h}", "{x,{y,z}}", "{,}", "{a}", "x", "/", "*", "**", ".ts",
+      "{[}],a,b}", "{[}],a,b,c,d}", "{a,[}],b}", "[{]", "[a,b]", "{(}),a,b}", "+(", ")", "(a,b)", "${a,b}", "$", "'{'", '"}"', "`,`", "{'}',a}",
+    ];
+    let seed = 2316;
+    const next = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return (t ^ (t >>> 14)) >>> 0;
+    };
+    const patterns = new Set<string>();
+    while (patterns.size < 1500) {
+      let pattern = "";
+      // Half the set is drawn from the plain units alone (the product bound's ground), half from all of them.
+      const pool = next() % 2 === 0 ? units.slice(0, 12) : units;
+      for (let n = 2 + next() % 8; n > 0; n--) pattern += pool[next() % pool.length];
+      if (pattern.split(",").length - 1 > 14 || pattern.includes("..") || pattern.startsWith("/")) continue;
+      patterns.add(pattern);
+    }
+    const overAccepted: string[] = [];
+    let accepted = 0;
+    let acceptedWithManyCommas = 0;
+    let refusedForSize = 0;
+    let refusedWithSyntax = 0;
+    for (const pattern of patterns) {
+      writeFileSync(join(root, ".jscpd.json"), JSON.stringify({ pattern }));
+      const reason = outcome(root, join(root, "no-such-jscpd")).reason ?? "";
+      const real = micromatch.braces(`./${pattern}`, { expand: true, nodupes: true, keepEscaping: true }).length;
+      if (reason.includes("can expand to more than 256 spellings")) {
+        refusedForSize++;
+        if (/[[\]()$'"`]/.test(pattern)) refusedWithSyntax++;
+        continue;
+      }
+      if (reason.includes(EXPANDS)) continue;
+      expect(reason, pattern).toBe("the jscpd duplication engine is not installed on the machine that ran this scan");
+      accepted++;
+      if (pattern.split(",").length - 1 >= 9) acceptedWithManyCommas++;
+      if (real > 256) overAccepted.push(`${pattern}: ${real} spellings`);
+    }
+    expect(overAccepted).toEqual([]);
+    // The set reaches both sides: accepted patterns with nine or more commas (the product bound's ground), and refusals of
+    // patterns holding bracket, parenthesis, quote or "$" syntax (the comma bound's).
+    const counts = { accepted, acceptedWithManyCommas, refusedForSize, refusedWithSyntax };
+    expect({ accepted: accepted > 500, acceptedWithManyCommas: acceptedWithManyCommas > 50, refusedForSize: refusedForSize > 100, refusedWithSyntax: refusedWithSyntax > 50 }, JSON.stringify(counts))
+      .toEqual({ accepted: true, acceptedWithManyCommas: true, refusedForSize: true, refusedWithSyntax: true });
   });
 
   // MEASURED 2026-11-27 on main: jscpd loads require("@jscpd/" + store + "-store"), so a store climbing out of node_modules
