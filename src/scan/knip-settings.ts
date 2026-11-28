@@ -19,14 +19,17 @@
 // A location-bearing setting is checked as knip itself will read it: its own prependDirToPattern and the fast-glob copy it
 // loads, after a length and spelling bound that holds before anything is expanded (GitLab !363's lessons: a model of
 // brace expansion was bypassed with quote marks, and an undercounting bound let the expansion exhaust memory). Every
-// spelling fast-glob makes of it is read from its static base, and fast-glob never walks above a base, so a spelling is
-// contained exactly when its base is: the base must resolve inside the boundary as written and through any symbolic
-// link (367-S1-4). The boundary is the audit target, or the repository root when knip runs from an ancestor graph root
-// that owns the target (367-R1-1); knip's cwd only anchors the relative spellings. A setting that would leave it is
-// refused, and M5 is then not assessed for that knip run, with a sentence naming the setting. The sentence quotes a value
-// only when it is the client's own relative text with no ".." step and no brace; anything else is named by its place in
-// the configuration, never by a path, because an executable configuration computes its values on the operator's machine
-// (367-S1-2). This module imports nothing of Harvey's but the spelling bound, because a client's executable configuration
+// spelling fast-glob makes of it is read from its static base, and fast-glob never walks above a base, so a spelling stays
+// inside as written when its base does; the base must also resolve inside the boundary through any symbolic link
+// (367-S1-4). That does NOT cover a link a wildcard segment below the base passes through ("*/vite.config.ts" or
+// "[l]inked/vite.config.ts" with an in-target link out): fast-glob follows it, which is the route of GitLab #2352 (!367
+// 367-S2-3). The boundary is the audit target, or the repository root when knip runs from an ancestor graph root that owns
+// the target (367-R1-1); knip's cwd only anchors the relative spellings. A setting that would leave it is refused, and M5
+// is then not assessed for that knip run, with a sentence naming the setting. The sentence quotes a value only when it is
+// the client's own relative text with no ".." step and no brace, from a configuration inside the audit target; anything
+// else is named by its place in the configuration, never by a path or a value, because an executable configuration
+// computes its values on the operator's machine (367-S1-2) and a configuration above the target is not the client's to
+// read in their report (367-S2-1). This module imports nothing of Harvey's but the spelling bound, because a client's executable configuration
 // is checked inside the knip child, after it resolves (src/cli/quality-scan.ts, execKnip).
 
 import { existsSync, realpathSync } from "node:fs";
@@ -145,11 +148,13 @@ interface Place {
   label: string;
   /** The entry's position in a list, for a value the sentence does not quote. */
   position?: number;
+  /** !367 367-S2-1: false for a configuration above the audit target, whose values and keys are never quoted. */
+  quote: boolean;
 }
 
 /** The setting, and the client's value when it may be quoted, else the value's position in its list. */
 function subject(place: Place, value: string): string {
-  if (quotable(value)) return `${place.label} ${quotedHead(value)}`;
+  if (place.quote && quotable(value)) return `${place.label} ${quotedHead(value)}`;
   return place.position === undefined ? place.label : `${place.label} (entry ${place.position})`;
 }
 
@@ -169,6 +174,8 @@ interface Context {
   /** The folder every read must stay in: as given, and as the operating system resolves it. */
   boundary: string;
   physicalBoundary: string;
+  /** Whether a refusal may quote the configuration's values and keys (false above the audit target). */
+  quote: boolean;
 }
 
 /** Whether a path knip reads from (relative to its cwd, or absolute) stays inside the boundary, through any link. */
@@ -223,8 +230,9 @@ function checkGlob(ctx: Context, place: Place, pattern: string, workspaceDir: st
 }
 
 /** A setting's place in the configuration: `project`, `vite.config`, `workspaces["apps/*"].entry`. */
-function labelOf(workspace: string | undefined, key: string): string {
+function labelOf(ctx: Context, workspace: string | undefined, key: string): string {
   if (workspace === undefined) return key;
+  if (!ctx.quote) return `workspaces[a key].${key}`;
   return `workspaces[${quotable(workspace) ? quotedHead(workspace, 40) : 'a key holding "..", "{" or an absolute path'}].${key}`;
 }
 
@@ -236,7 +244,7 @@ function eachEntry(value: unknown, visit: (entry: string, position?: number) => 
 
 function checkGlobs(ctx: Context, label: string, value: unknown, workspaceDirs: readonly string[]): void {
   eachEntry(value, (entry, position) => {
-    for (const dir of workspaceDirs) checkGlob(ctx, { label, position }, entry, dir);
+    for (const dir of workspaceDirs) checkGlob(ctx, { label, position, quote: ctx.quote }, entry, dir);
   });
 }
 
@@ -246,7 +254,7 @@ function checkPaths(ctx: Context, label: string, value: unknown, workspaceDirs: 
   if (typeof value !== "object" || value === null || Array.isArray(value)) return;
   for (const prefixes of Object.values(value as Record<string, unknown>)) {
     eachEntry(prefixes, (prefix, position) => {
-      const place = { label, position };
+      const place = { label, position, quote: ctx.quote };
       if (prefix.length > MAX_ENTRY_LENGTH) refuse(place, prefix, `is ${prefix.length} characters long, over the ${MAX_ENTRY_LENGTH}-character limit this scan applies`);
       for (const dir of workspaceDirs) {
         if (!contained(ctx, isAbsolute(prefix) ? prefix : posix.join(dir, prefix))) refuse(place, prefix, "leads outside the project");
@@ -269,9 +277,9 @@ function checkPlugin(ctx: Context, label: string, value: unknown, workspaceDirs:
 
 function checkWorkspaceConfig(ctx: Context, config: Record<string, unknown>, workspace: string | undefined, workspaceDirs: readonly string[]): void {
   for (const [key, value] of Object.entries(config)) {
-    if (key === "entry" || key === "project") checkGlobs(ctx, labelOf(workspace, key), value, workspaceDirs);
-    else if (key === "paths") checkPaths(ctx, labelOf(workspace, key), value, workspaceDirs);
-    else if (ctx.glob.pluginNames.includes(key)) checkPlugin(ctx, labelOf(workspace, key), value, workspaceDirs);
+    if (key === "entry" || key === "project") checkGlobs(ctx, labelOf(ctx, workspace, key), value, workspaceDirs);
+    else if (key === "paths") checkPaths(ctx, labelOf(ctx, workspace, key), value, workspaceDirs);
+    else if (ctx.glob.pluginNames.includes(key)) checkPlugin(ctx, labelOf(ctx, workspace, key), value, workspaceDirs);
   }
 }
 
@@ -284,7 +292,7 @@ function checkWorkspaceConfig(ctx: Context, config: Record<string, unknown>, wor
  */
 function workspaceDirsOf(ctx: Context, key: string): string[] {
   if (key === ".") return [""];
-  const place = { label: "workspaces" };
+  const place = { label: "workspaces", quote: ctx.quote };
   if (key.length > MAX_ENTRY_LENGTH) refuse(place, key, `is ${key.length} characters long, over the ${MAX_ENTRY_LENGTH}-character limit this scan applies`);
   checkSpellings(ctx, place, key, key);
   checkSpellings(ctx, place, key, posix.join(key, "package.json"));
@@ -305,14 +313,15 @@ function physicalOf(boundary: string): string {
 /**
  * Throws a KnipConfigRefusal naming the first setting that would make knip, run from `runDir`, read or load outside
  * `boundary` (the audit target, or the graph root knip runs from when that is an ancestor of the target). `config` is
- * the configuration knip will see: package.json#knip under the configuration file.
+ * the configuration knip will see: package.json#knip under the configuration file. `quote` is false for a configuration
+ * that lies above the audit target: its sentence then names settings only, never a value or a key (367-S2-1).
  */
-export function refuseUnusableKnipSettings(config: Record<string, unknown>, runDir: string, boundary: string = runDir): void {
+export function refuseUnusableKnipSettings(config: Record<string, unknown>, runDir: string, boundary: string = runDir, options: { quote?: boolean } = {}): void {
   const glob = knipOwnGlob();
   if (!glob) {
     throw new KnipConfigRefusal("the project's knip configuration could not be checked against the dead-code engine's own pattern handling, so the dead-code pass was not run");
   }
-  const ctx: Context = { glob, runDir: resolve(runDir), boundary: resolve(boundary), physicalBoundary: physicalOf(boundary) };
+  const ctx: Context = { glob, runDir: resolve(runDir), boundary: resolve(boundary), physicalBoundary: physicalOf(boundary), quote: options.quote ?? true };
   checkWorkspaceConfig(ctx, config, undefined, [""]);
   const workspaces = config.workspaces;
   if (typeof workspaces !== "object" || workspaces === null || Array.isArray(workspaces)) return;

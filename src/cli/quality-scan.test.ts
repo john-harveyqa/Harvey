@@ -2081,8 +2081,37 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
   ])("refuses a repository root's knip configuration that leaves the repository in %s, with its sentence", async (_label, extra) => {
     const { fixture, target } = ancestorFixture("../../../outside.ts");
     const findings = await plainScan(target, fixture, extra);
-    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(placeSentence('workspaces["apps/*"].entry', OUTSIDE, 2));
+    // !367 367-S2-1: the configuration lies above the audit target, so its keys and values are never quoted.
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(placeSentence("workspaces[a key].entry", OUTSIDE, 2));
+    const text = JSON.stringify(findings);
+    for (const outer of ["apps/*", "outside.ts"]) expect(text).not.toContain(outer);
     expect(findings.some((finding) => finding.title.startsWith("Unused file"))).toBe(false);
+  }, 180_000);
+
+  // !367 367-S2-1: a refused configuration in a folder above the target, whose workspaces do not include the target, took
+  // the target over on the round-2 head and quoted another engagement's folder name into its M5-00. As on main, the
+  // target is scanned on its own, and nothing of the outer configuration reaches its findings (main printed the outer
+  // folder's absolute path and that name in a discovery note).
+  it("scans a target alone when a refused configuration above it does not govern it, and names nothing of it", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2324-")));
+    dirs.push(fixture);
+    const clients = join(fixture, "clients");
+    mkdirSync(join(clients, ".git"), { recursive: true });
+    mkdirSync(join(fixture, "zq9-outer", "other-client-confidential-name"), { recursive: true });
+    write(join(fixture, "zq9-outer", "other-client-confidential-name"), "package.json", JSON.stringify({ name: "other", private: true }));
+    symlinkSync("../zq9-outer/other-client-confidential-name", join(clients, "other-client-zeta"), "dir");
+    write(clients, "package.json", JSON.stringify({ name: "operator-clients", private: true, knip: { workspaces: { "other-client-zeta": {} } } }));
+    const acme = join(clients, "acme");
+    write(acme, "package.json", JSON.stringify({ name: "acme", private: true }));
+    write(acme, "src/index.ts", 'import { used } from "./used";\nconsole.log(used);\n');
+    write(acme, "src/used.ts", "export const used = 1;\n");
+    write(acme, "src/dead.ts", "export const dead = 1;\n");
+    const findings = await plainScan(acme, fixture);
+    expect(findings.find((finding) => finding.id === "M5-00")).toBeUndefined();
+    expect(findings.some((finding) => finding.title === "Unused file: src/dead.ts")).toBe(true);
+    const text = JSON.stringify(findings);
+    for (const outer of ["other-client", "zq9-outer", "operator-clients"]) expect(text).not.toContain(outer);
+    namesNoOperatorFolder(text, fixture);
   }, 180_000);
 
   it.each(["knip.json", "package.json"] as const)("writes nothing outside the target and leaves the target as it was, whatever %s names", async (where) => {

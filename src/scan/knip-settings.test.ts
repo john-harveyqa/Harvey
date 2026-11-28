@@ -240,6 +240,31 @@ describe("refuseUnusableKnipSettings (#2324)", () => {
     expect(refusal({ project: [`${target}/src/**/*.ts`], paths: { "@/*": [`${target}/src/*`] } }, target)).toBeUndefined();
   });
 
+  // !367 367-S2-1: a configuration above the audit target (quote: false) has its sentence name settings only, never a
+  // value or a workspace key, even ones the in-target rule would quote.
+  it.each([
+    ["a quotable value", { project: ["linked/other-client-zeta/**/*.ts"] },
+      placeSentence("project", OUTSIDE, 1), quotedSentence("project", "linked/other-client-zeta/**/*.ts", OUTSIDE)],
+    ["a workspace key and its entry", { workspaces: { "other-client-zeta": { entry: ["../../x.ts"] } } },
+      placeSentence("workspaces[a key].entry", OUTSIDE, 1), placeSentence('workspaces["other-client-zeta"].entry', OUTSIDE, 1)],
+    ["a workspaces key", { workspaces: { "../other-client-zeta": {} } }, placeSentence("workspaces", OUTSIDE), placeSentence("workspaces", OUTSIDE)],
+  ])("names %s of a configuration above the target by its place only", (_label, config, above, inside) => {
+    const { root, target } = layout({ linked: true });
+    const messageFor = (quote: boolean): string | undefined => {
+      try {
+        refuseUnusableKnipSettings(config, target, target, { quote });
+        return undefined;
+      } catch (err) {
+        return (err as Error).message;
+      }
+    };
+    expect(messageFor(false)).toBe(above);
+    expect(messageFor(false)).not.toContain("other-client");
+    namesNoOperatorFolder(messageFor(false)!, root);
+    // The same configuration inside the target keeps the round-1 sentence.
+    expect(messageFor(true)).toBe(inside);
+  });
+
   // !367 367-R1-1: knip runs once per package-manager member when the root has no knip configuration. A member's setting
   // may reach a sibling member inside the target, which is the boundary, and nothing beyond it.
   it("bounds a member's knip run by the audit target, not by the member folder", () => {

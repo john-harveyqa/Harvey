@@ -271,14 +271,28 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
   const patterns = Object.keys(config.value.workspaces as Record<string, unknown>).filter((pattern) => pattern !== ".");
   if (patterns.length === 0) return { dirs: [] };
   // GitLab #2324: _dirGlob below expands the client's keys in this process, so they are bounded and contained first. A
-  // refusal is returned, not swallowed: the graph stays the one that owns the target, and its run ends as not assessed
-  // with the refusal's sentence (!367 367-R1-2). The graph root is the boundary, as it is for that run.
+  // refusal is returned, not swallowed (!367 367-R1-2), and the graph root is the boundary, as it is for that run. A
+  // refused configuration still has members: its keys that pass the check on their own are expanded, so it governs a
+  // target exactly where an accepted one would, and nowhere else (367-S2-1: a refused configuration above an unrelated
+  // target took it over). A configuration above the target never has its values or keys quoted.
+  const quote = withinDirectory(root, targetDir);
+  let refusal: string | undefined;
   try {
-    refuseUnusableKnipSettings(config.value, root, root);
+    refuseUnusableKnipSettings(config.value, root, root, { quote });
   } catch (err) {
-    if (err instanceof KnipConfigRefusal) return { dirs: [], refusal: err.message };
-    throw err;
+    if (!(err instanceof KnipConfigRefusal)) throw err;
+    refusal = err.message;
   }
+  const expandable = refusal === undefined ? patterns : patterns.filter((pattern) => {
+    try {
+      refuseUnusableKnipSettings({ workspaces: { [pattern]: {} } }, root, root, { quote });
+      return true;
+    } catch (err) {
+      if (err instanceof KnipConfigRefusal) return false;
+      throw err;
+    }
+  });
+  if (expandable.length === 0) return { dirs: [], ...(refusal ? { refusal } : {}) };
   try {
     // This fixed module belongs to Harvey's installed toolchain, whose Knip version and lockfile
     // are already bound into the scanner identity. Never resolve it from the target's dependencies.
@@ -287,20 +301,21 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
       _dirGlob: (options: { cwd: string; patterns: string[]; gitignore: boolean }) => Promise<string[]>;
     };
     const physicalRoot = realpathSync(root);
-    const dirs = await _dirGlob({ cwd: root, patterns, gitignore: false });
-    const linked = dirs.find((dir) => {
+    const dirs = await _dirGlob({ cwd: root, patterns: expandable, gitignore: false });
+    const inside = dirs.filter((dir) => {
       const physical = realpathSync(resolve(root, dir));
-      return physical !== physicalRoot && !physical.startsWith(`${physicalRoot}/`);
+      return physical === physicalRoot || physical.startsWith(`${physicalRoot}/`);
     });
     // A key whose static base is inside can still match a folder that is a link out (367-S1-4); knip would read it and
-    // load its plugin configuration files, so the configuration is refused rather than noted.
-    if (linked !== undefined) {
-      return { dirs: [], refusal: "the knip setting workspaces matches a folder that links outside the project, which this scan does not apply, so the dead-code pass was not run; remove the link or the key in the project's knip configuration" };
+    // load its plugin configuration files, so the configuration is refused rather than noted, and the link is no member.
+    if (inside.length < dirs.length) {
+      refusal ??= "the knip setting workspaces matches a folder that links outside the project, which this scan does not apply, so the dead-code pass was not run; remove the link or the key in the project's knip configuration";
     }
-    return { dirs: dirs.map((dir) => resolve(root, dir)) };
+    return { dirs: inside.map((dir) => resolve(root, dir)), ...(refusal ? { refusal } : {}) };
   } catch (err) {
-    knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed: ${renderClientText(errorCause(err), reportFrame(targetDir))}`);
-    return { dirs: [] };
+    // Above the target, the cause could name the outer configuration's folders: only the fact is reported (367-S2-1).
+    knipWorkspaceDiscoveryFailures.push(`Knip configured workspace discovery at ${rootLabel(root)} failed${quote ? `: ${renderClientText(errorCause(err), reportFrame(targetDir))}` : ""}`);
+    return { dirs: [], ...(refusal ? { refusal } : {}) };
   }
 }
 
@@ -360,9 +375,10 @@ async function effectiveKnipGraph(dir: string): Promise<KnipGraph | undefined> {
   let candidate = dir;
   for (;;) {
     const graph = await configuredKnipGraph(candidate);
-    // A refused configuration's membership is unknown, as an unresolved one's is, so it keeps authority over the target
-    // and the run says why it was not assessed (!367 367-R1-2).
-    if (graph && (candidate === dir || "unresolved" in graph.config || graph.refusal !== undefined
+    // A refused configuration governs the target only where its members reach it, as an accepted one does: its run then
+    // says why it was not assessed (!367 367-R1-2), and an unrelated configuration above the target is passed by
+    // (367-S2-1).
+    if (graph && (candidate === dir || "unresolved" in graph.config
       || graph.members.some((member) => member !== graph.root
         && (withinDirectory(dir, member) || withinDirectory(member, dir))))) return graph;
     // Match the product inventory's repository boundary, including worktree .git files. An
@@ -435,12 +451,13 @@ function execKnip(
         `const inventoryIgnore = ${JSON.stringify(inventoryIgnore)};`,
         `const verdictPath = ${JSON.stringify(verdictPath)};`,
         `const boundary = ${JSON.stringify(resolve(boundary))};`,
+        `const quote = ${JSON.stringify(withinDirectory(resolve(dir), targetDir))};`,
         "export default async function harveyKnipConfig(options: unknown) {",
         "  const resolved = typeof original === \"function\" ? await original(options) : await original;",
         "  if (!resolved || typeof resolved !== \"object\" || Array.isArray(resolved)) throw new Error(\"Knip config did not resolve to an object\");",
         "  const merged = { ...packageConfig, ...resolved };",
         "  try {",
-        "    refuseUnusableKnipSettings(merged, process.cwd(), boundary);",
+        "    refuseUnusableKnipSettings(merged, process.cwd(), boundary, { quote });",
         "  } catch (error) {",
         "    if (error instanceof KnipConfigRefusal) writeFileSync(verdictPath, JSON.stringify({ refusal: error.message }));",
         "    throw error;",
@@ -551,7 +568,7 @@ function runKnip(
   // this run as not assessed with its sentence; it is not retried, because the reduced tier would measure a different
   // population from the one the client configured. A member's configuration may reach a sibling member: the boundary is
   // the audit target, not the member knip runs in (!367 367-R1-1).
-  if (existing && "value" in existing) refuseUnusableKnipSettings(existing.value, dir, boundary);
+  if (existing && "value" in existing) refuseUnusableKnipSettings(existing.value, dir, boundary, { quote: withinDirectory(dir, targetDir) });
   const staticNotApplied = existing && "value" in existing ? knipSettingsNotApplied(existing.value) : [];
   let config: Record<string, unknown> | undefined;
   let configurationError: unknown;
@@ -835,7 +852,9 @@ function rootGraphExclusion(graph: KnipGraph, scope: string): string | undefined
   }
   const ignored = active.find((pattern) => !pattern.startsWith("!")
     && matcher.isMatch(member, pattern.replace(/^\.\//, ""), { ignore: exceptions }));
-  return ignored ? `Knip root configuration ignoreWorkspaces includes ${member} via ${ignored}; this product source population was not assessed` : undefined;
+  // !367 367-S2-1: a pattern from a configuration above the target is not quoted.
+  const via = withinDirectory(graph.root, targetDir) ? ` via ${ignored}` : "";
+  return ignored ? `Knip root configuration ignoreWorkspaces includes ${member}${via}; this product source population was not assessed` : undefined;
 }
 // #696: files whose scope had Harvey-inferred entries — their unused-FILE findings are review tier.
 const inferredEntryFiles = new Set<string>();
@@ -885,8 +904,15 @@ for (const run of knipRuns) {
   const runInventory = withinDirectory(run.dir, targetDir)
     ? productSourceInventoryForScope(targetDir, run.dir, sourceInventory)
     : productSourceInventoryForTarget(run.dir);
+  // !367 367-S2-1: a run from a graph root above the target reads that repository's inventory; a gap elsewhere in it is
+  // counted, not named, because its path and reason belong to folders outside the audit target.
+  const elsewhere = run.stripPrefix ? runInventory.unresolvedConfigurations.filter((gap) => !`${gap.path}/`.startsWith(run.stripPrefix!)) : [];
   for (const gap of runInventory.unresolvedConfigurations) {
+    if (elsewhere.includes(gap)) continue;
     for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${gap.path}: ${gap.reason}` });
+  }
+  if (elsewhere.length > 0) {
+    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: `${elsewhere.length} source configuration(s) elsewhere in the repository knip runs from could not be resolved, so the dead-code result for this target may be incomplete` });
   }
   const targetRelativePath = (path: string): string => {
     if (run.stripPrefix) {
