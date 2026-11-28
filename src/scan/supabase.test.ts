@@ -547,7 +547,7 @@ describe("runSupabaseScan", () => {
 
     // 365-R1-3: the session is opened at verify-full when PGSSLMODE says verify-*, but the Splinter child is decided from the
     // connection string alone and PGSSLMODE, so it is still given the operator's PGSSLROOTCERT, not `system`. Driven
-    // through openReadOnlySession itself, as the unit tests of splinterConnection cannot be.
+    // through openReadOnlySession itself, which the unit tests of splinterConnection do not reach.
     it.each([["verify-full"], ["verify-ca"]])("opens its own session at verify-full under PGSSLMODE=%s and still hands the child PGSSLROOTCERT", async (mode) => {
       vi.stubEnv("PGSSLMODE", mode);
       vi.stubEnv("PGSSLROOTCERT", "/operator/ca.pem");

@@ -228,7 +228,7 @@ const SESSION_OPTIONS = { max: 1, idle_timeout: 5, fetch_types: false };
 // at least as strict as it, before any connection is made. `driverSsl` is what the connection string alone gave the
 // driver: the Splinter child decides its own TLS from that and PGSSLMODE (splinterConnection), never from the floor.
 // 365-R1-1: libpq ignores sslmode on a Unix socket, where a server never offers TLS, so the floor is not applied there.
-async function openFlooredClient(postgres: typeof import("postgres").default, connection: string): Promise<{ sql: PgClient; driverSsl: unknown; floor?: SessionSslFloor }> {
+async function openFlooredClient(postgres: typeof import("postgres"), connection: string): Promise<{ sql: PgClient; driverSsl: unknown; floor?: SessionSslFloor }> {
   let sql = postgres(connection, SESSION_OPTIONS);
   const options = sql.options as { ssl?: unknown; path?: unknown };
   const driverSsl = options.ssl;
