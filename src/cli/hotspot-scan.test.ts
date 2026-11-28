@@ -7,10 +7,10 @@
 // marker is a faithful stand-in for proving the CLI runs vitals from the target directory.)
 // The fake also answers the `version` subcommand (#808) so the CLI's version assertion passes.
 
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -24,15 +24,18 @@ type M3Artifact = {
 
 // A stand-in for vitals_cli.py: it reports the expected version, then emits a valid (empty) report
 // only when the target's marker file is present in the process CWD — proving the CLI runs vitals
-// with cwd set to the target.
-const FAKE_VITALS = `#!/bin/bash
-if [ "$1" = "version" ]; then echo "Vitals v0.2.0"; exit 0; fi
-if [ -f "target.marker" ]; then
-  echo '{"hotspots":[],"coupling":[],"knowledge_risk":[]}'
-  exit 0
-fi
-echo "No source files found. Check that the path contains code files." >&2
-exit 1
+// with cwd set to the target. GitLab #2321: the CLI runs a vitals_cli.py found on PATH with
+// `python3 -I`, not by its `#!` line, so every stand-in here is Python.
+const FAKE_VITALS = `#!/usr/bin/env python3
+import os, sys
+if sys.argv[1:2] == ["version"]:
+    print("Vitals v0.2.0")
+    sys.exit(0)
+if os.path.isfile("target.marker"):
+    print('{"hotspots":[],"coupling":[],"knowledge_risk":[]}')
+    sys.exit(0)
+print("No source files found. Check that the path contains code files.", file=sys.stderr)
+sys.exit(1)
 `;
 
 const dirs: string[] = [];
@@ -72,9 +75,12 @@ describe("hotspot-scan CLI runs vitals from the target's CWD (#624)", () => {
 // #1075: a real vitals report in "complexity-only" mode (no git history in the target) sets
 // risk_score 0.0 for every hotspot — the CLI must disclose this as unranked rather than presenting
 // the filesystem-walk-order table as a churn×complexity ranking.
-const FAKE_VITALS_UNRANKED = `#!/bin/bash
-if [ "$1" = "version" ]; then echo "Vitals v0.2.0"; exit 0; fi
-cat <<'JSON'
+const FAKE_VITALS_UNRANKED = `#!/usr/bin/env python3
+import sys
+if sys.argv[1:2] == ["version"]:
+    print("Vitals v0.2.0")
+    sys.exit(0)
+print("""
 {
   "mode": "complexity-only",
   "hotspots": [
@@ -84,24 +90,43 @@ cat <<'JSON'
   "coupling": [],
   "knowledge_risk": []
 }
-JSON
+""")
 `;
 
-const FAKE_VITALS_HISTORY = `#!/bin/bash
-if [ "$1" = "version" ]; then echo "Vitals v0.2.0"; exit 0; fi
-if [ -n "$VITALS_REPORT_MARKER" ]; then touch "$VITALS_REPORT_MARKER"; fi
-if [ -f ".emit-empty" ]; then
-  python3 -c 'import sqlite3; c=sqlite3.connect(".vitals/store.db"); c.execute("create table if not exists failed_capture(value text)"); c.commit(); c.close()'
-  echo '{"mode":"full","hotspots":[],"coupling":[],"knowledge_risk":[],"provenance":{"has_data":false},"trends":null,"file_health":{},"files_analyzed":0}'
-  exit 0
-fi
-if [ -f ".vitals/store.db" ] && python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); raise SystemExit(0 if c.execute("select count(*) from sqlite_master where name=\\"old_history\\"").fetchone()[0] else 1)' .vitals/store.db; then
-  trends=',"trends":{"previous_overall":7,"previous_timestamp":1,"days_since":3,"overall_delta":-1,"degrading":[{"file_path":"src/a.ts","previous":8,"current":6,"delta":-2}],"improving":[]}'
-else
-  trends=',"trends":null'
-fi
-python3 -c 'import sqlite3; c=sqlite3.connect(".vitals/store.db"); c.execute("create table if not exists advanced(value text)"); c.execute("insert into advanced values (\\"new-history\\")"); c.commit(); c.close()'
-echo '{"mode":"full","hotspots":[{"file_path":"src/a.ts","health":6,"role":"core","centrality":0,"churn_data":{"changes":3,"lines_added":1,"lines_removed":1,"author_count":1,"last_change":"2026-09-20"},"churn_label":"HIGH","complexity_score":5,"coupling_strength":0,"changes":3,"risk_score":12}],"coupling":[],"knowledge_risk":[],"provenance":{"has_data":false},"overall_health":6,"file_health":{"src/a.ts":6},"files_analyzed":1'$trends'}'
+// The report a stand-in emits: one ranked file, so the capture is usable and the artifact is written.
+const ONE_HOTSPOT_REPORT = `{"mode":"full","hotspots":[{"file_path":"src/a.ts","health":6,"role":"core","centrality":0,"churn_data":{"changes":3,"lines_added":1,"lines_removed":1,"author_count":1,"last_change":"2026-09-20"},"churn_label":"HIGH","complexity_score":5,"coupling_strength":0,"changes":3,"risk_score":12}],"coupling":[],"knowledge_risk":[],"provenance":{"has_data":false},"overall_health":6,"file_health":{"src/a.ts":6},"files_analyzed":1}`;
+
+// It records that the report ran in a file beside itself (report-ran.marker), since the child's
+// environment is the isolated launcher's and carries no variable a test could set.
+const FAKE_VITALS_HISTORY = `#!/usr/bin/env python3
+import json, os, sqlite3, sys
+if sys.argv[1:2] == ["version"]:
+    print("Vitals v0.2.0")
+    sys.exit(0)
+open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "report-ran.marker"), "w").close()
+def sql(*statements):
+    try:
+        c = sqlite3.connect(".vitals/store.db")
+        for statement in statements:
+            c.execute(statement)
+        c.commit()
+        c.close()
+    except sqlite3.DatabaseError:
+        pass
+if os.path.isfile(".emit-empty"):
+    sql("create table if not exists failed_capture(value text)")
+    print('{"mode":"full","hotspots":[],"coupling":[],"knowledge_risk":[],"provenance":{"has_data":false},"trends":null,"file_health":{},"files_analyzed":0}')
+    sys.exit(0)
+trends = None
+try:
+    if os.path.isfile(".vitals/store.db") and sqlite3.connect(".vitals/store.db").execute("select count(*) from sqlite_master where name='old_history'").fetchone()[0]:
+        trends = {"previous_overall":7,"previous_timestamp":1,"days_since":3,"overall_delta":-1,"degrading":[{"file_path":"src/a.ts","previous":8,"current":6,"delta":-2}],"improving":[]}
+except sqlite3.DatabaseError:
+    pass
+sql("create table if not exists advanced(value text)", "insert into advanced values ('new-history')")
+report = json.loads(${JSON.stringify(ONE_HOTSPOT_REPORT)})
+report["trends"] = trends
+print(json.dumps(report))
 `;
 
 describe("hotspot-scan CLI discloses an unranked (complexity-only) vitals report (#1075)", () => {
@@ -224,6 +249,8 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     expect(artifact.historyBinding.history.status).toBe("missing");
     expect(artifact.availability.historyTrend).toMatchObject({ status: "not-assessed", unitsExamined: 0 });
     expect(artifact.findings.find((finding) => finding.id === "M3-AVAILABILITY-00")?.evidence).toContain("History trend: not-assessed; 0 unit(s) examined");
+    // The marker the cache-preflight test below expects to be absent is written by a report that runs.
+    expect(existsSync(join(bin, "report-ran.marker"))).toBe(true);
   });
 
   it("does not let an empty failed capture supersede a successful history cache", () => {
@@ -421,14 +448,139 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
 
   it("fails cache writability preflight before invoking the Vitals report", () => {
     const { target, bin, cache } = setup();
-    const marker = join(target, "report-ran.marker");
+    const marker = join(bin, "report-ran.marker");
     chmodSync(cache, 0o555);
     expect(() => execFileSync("node_modules/.bin/tsx", [CLI, target, "--out", join(target, "M3.json"), "--history-cache", cache], {
       cwd: REPO_ROOT,
       encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, VITALS_REPORT_MARKER: marker },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
       stdio: ["ignore", "pipe", "pipe"],
     })).toThrow(/cache preflight|permission denied|EACCES/i);
     expect(existsSync(marker)).toBe(false);
+  });
+});
+
+// GitLab #2321: `python3 -c` puts the working directory first on the import path, and the coupling and history-schema
+// helpers ran in the scratch copy of the client's checkout (the history helpers in whatever directory the CLI was
+// started from), so a client `json.py` or `uuid.py` ran with the operator's environment. Measured on main 83c9416e1
+// through this CLI: json.py and uuid.py ran and saw a fake credential, and the scan exited 0. Each planted file here only
+// appends its own name to a marker file. The Vitals stand-in is a plugin install under a scratch HOME, and its modules
+// record, for every Python child that imports them, whether it ran isolated, its working directory and its environment.
+describe("hotspot-scan runs every Python child isolated from the client's checkout (GitLab #2321)", () => {
+  const PLANTED = ["json", "uuid", "sqlite3", "sitecustomize"];
+  const PROBE = `import os, sys
+def record(module):
+    line = repr({"module": module, "argv": sys.argv[1:], "isolated": sys.flags.isolated, "cwd": os.getcwd(), "env": sorted(os.environ)})
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "children.log"), "a") as log:
+        log.write(line + "\\n")
+`;
+  const PLUGIN: Record<string, string> = {
+    "probe.py": PROBE,
+    "vitals_cli.py": `#!/usr/bin/env python3
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import json, uuid, probe
+probe.record("vitals_cli")
+if sys.argv[1:2] == ["version"]:
+    print("Vitals v0.2.0")
+    sys.exit(0)
+print(json.dumps(json.loads(${JSON.stringify(ONE_HOTSPOT_REPORT)})))
+`,
+    "git_analysis.py": `import os, subprocess, json, probe
+probe.record("git_analysis")
+def get_repo_root(path):
+    result = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=path, capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else None
+def get_co_change_coupling(root, days, min_support, scope_path):
+    return []
+def is_source_file(path):
+    return path.endswith(".ts")
+`,
+    "db.py": `import sqlite3, uuid, probe
+probe.record("db")
+def init_db(path):
+    c = sqlite3.connect(path)
+    c.execute("create table if not exists health_snapshots (snapshot_id integer primary key, timestamp real, scope text)")
+    c.execute("create table if not exists file_snapshots (snapshot_id integer, file_path text)")
+    c.commit()
+    c.close()
+`,
+  };
+  const ALLOWED_ENV = new Set(["PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR"]);
+  const TOKEN = "fake-engagement-credential-2321";
+
+  const plant = (withGit: boolean) => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-2321-"));
+    dirs.push(root);
+    const [target, markers, cache, home, outside] = ["target", "markers", "cache", "home", "outside"].map((name) => join(root, name)) as [string, string, string, string, string];
+    const scripts = join(home, ".claude", "plugins", "marketplaces", "vitals", "scripts");
+    for (const dir of [join(target, "src"), markers, cache, scripts, outside]) mkdirSync(dir, { recursive: true });
+    for (const [name, text] of Object.entries(PLUGIN)) writeFileSync(join(scripts, name), text);
+    chmodSync(join(scripts, "vitals_cli.py"), 0o755);
+    const ran = join(markers, "ran");
+    for (const module of PLANTED) writeFileSync(join(target, `${module}.py`), `open(${JSON.stringify(ran)}, "a").write(${JSON.stringify(`${module}\n`)})\n`);
+    writeFileSync(join(target, "src", "a.ts"), "export const a = 1;\n");
+    if (withGit) {
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd: target, stdio: "ignore" });
+      git("init", "-q");
+      git("add", ".");
+      git("commit", "-qm", "planted");
+      // A prior client history, so the backup and prior-history helpers run too.
+      mkdirSync(join(target, ".vitals"));
+      execFileSync("python3", ["-I", "-c", "import sqlite3,sys,time; c=sqlite3.connect(sys.argv[1]); c.execute('create table health_snapshots (snapshot_id integer primary key, timestamp real, scope text)'); c.execute('create table file_snapshots (snapshot_id integer, file_path text)'); c.execute('insert into health_snapshots values (1, ?, null)', (time.time()-86400,)); c.execute(\"insert into file_snapshots values (1, 'src/a.ts')\"); c.commit(); c.close()", join(target, ".vitals", "store.db")]);
+    } else {
+      // A file link out of a non-Git target: Vitals' own is_source_file decides whether it is named (vitalsReadSet).
+      writeFileSync(join(outside, "out.ts"), "export const out = 1;\n");
+      symlinkSync(join(outside, "out.ts"), join(target, "src", "out.ts"));
+    }
+    // No vitals_cli.py on PATH, so the scratch HOME's plugin install is the one the CLI finds.
+    const path = (process.env.PATH ?? "").split(delimiter).filter((dir) => dir && !existsSync(join(dir, "vitals_cli.py"))).join(delimiter);
+    // Started from inside the client's checkout, with a relative PYTHONPATH and a fake credential in the environment.
+    const run = spawnSync(join(REPO_ROOT, "node_modules", ".bin", "tsx"), [CLI, target, "--out", join(cache, "M3.json"), "--history-cache", cache], {
+      cwd: target,
+      encoding: "utf8",
+      env: { ...process.env, HOME: home, PATH: path, PYTHONPATH: ".", HARVEY_FAKE_ENGAGEMENT_TOKEN: TOKEN },
+    });
+    const children = existsSync(join(scripts, "children.log"))
+      ? readFileSync(join(scripts, "children.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line.replaceAll("'", '"')) as { module: string; argv: string[]; isolated: number; cwd: string; env: string[] })
+      : [];
+    // Compared with each child's os.getcwd(), which is the resolved path (macOS: /var is /private/var).
+    return { run, ran, target: realpathSync.native(target), cache, children };
+  };
+
+  const expectIsolated = (children: ReturnType<typeof plant>["children"], target: string) => {
+    for (const child of children) {
+      expect(child.isolated, JSON.stringify(child)).toBe(1);
+      // macOS adds __CF_USER_TEXT_ENCODING to every process it starts; it carries no parent value.
+      expect(child.env.filter((name) => !ALLOWED_ENV.has(name) && name !== "__CF_USER_TEXT_ENCODING"), JSON.stringify(child)).toEqual([]);
+      expect(child.cwd.startsWith(target), JSON.stringify(child)).toBe(false);
+      // Only the report reads its target from the working directory (#624); every other child runs in the root.
+      if (!(child.module === "vitals_cli" && child.argv[0] === "report")) expect(child.cwd, JSON.stringify(child)).toBe("/");
+    }
+  };
+
+  it("runs no planted json.py, uuid.py, sqlite3.py or sitecustomize.py in a Git checkout, and every child is isolated", () => {
+    const { run, ran, target, cache, children } = plant(true);
+    expect(existsSync(ran) ? readFileSync(ran, "utf8") : "", "planted modules that ran").toBe("");
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("history usable (client-checkout)");
+    const artifact = JSON.parse(readFileSync(join(cache, "M3.json"), "utf8")) as M3Artifact & { hotspots: Array<{ file_path: string }> };
+    expect(artifact.hotspots.map((row) => row.file_path)).toEqual(["src/a.ts"]);
+    // The coupling helper ran and answered: its pre-cap total is in the scope row, not an "unavailable" reason.
+    expect(artifact.findings.find((finding) => finding.id === "M3-SCOPE-00")?.evidence).toContain("all 0 coupled file pairs");
+    expect(children.map((child) => child.module).sort()).toEqual(["db", "git_analysis", "vitals_cli", "vitals_cli"]);
+    expectIsolated(children, target);
+    expect(children.find((child) => child.argv[0] === "report")?.cwd).toMatch(/harvey-vitals-[^/]+\/checkout$/);
+  });
+
+  it("runs no planted module when Vitals' own read set is asked about a link in a non-Git target", () => {
+    const { run, ran, target, cache, children } = plant(false);
+    expect(existsSync(ran) ? readFileSync(ran, "utf8") : "", "planted modules that ran").toBe("");
+    expect(run.status, run.stderr).toBe(0);
+    // vitalsReadSet answered: the link to a .ts file outside the target is named.
+    const artifact = JSON.parse(readFileSync(join(cache, "M3.json"), "utf8")) as M3Artifact;
+    expect(artifact.findings.find((finding) => finding.id === "M3-ALIAS-00")?.evidence).toContain("src/out.ts (symbolic link resolves outside the scanned tree)");
+    expect(children.filter((child) => child.module === "git_analysis").length).toBeGreaterThanOrEqual(2);
+    expectIsolated(children, target);
   });
 });

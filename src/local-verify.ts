@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { runIsolatedPython } from "./python-child.js";
 import { TEST_DEPS_MANIFEST_PATH } from "./verify-artifacts.js";
 
 export type LocalVerificationTier = "focused" | "full";
@@ -48,11 +49,14 @@ function changedPaths(base: string): { mergeBase: string; paths: string[] } | nu
 function parseChangedToml(paths: readonly string[]): void {
   const tomlPaths = paths.filter((path) => path.endsWith(".toml") && existsSync(path));
   if (tomlPaths.length === 0) return;
-  run("python3", [
-    "-c",
-    "import sys,tomllib; [tomllib.load(open(path,'rb')) for path in sys.argv[1:]]",
-    ...tomlPaths,
-  ]);
+  try {
+    // GitLab #2321: isolated, in the filesystem root, so the paths are absolute.
+    runIsolatedPython(["-c", "import sys,tomllib; [tomllib.load(open(path,'rb')) for path in sys.argv[1:]]", ...tomlPaths.map((path) => resolve(path))], { stdout: "inherit", stderr: "inherit" });
+  } catch (error) {
+    const status = (error as { status?: number | null }).status;
+    if (typeof status !== "number") throw error;
+    process.exit(status);
+  }
 }
 
 export function main(): void {

@@ -32,6 +32,7 @@ import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { readNamesSafe } from "../fs-walk.js";
+import { pythonScriptOnPath, runIsolatedPython } from "../python-child.js";
 import { fileURLToPath } from "node:url";
 
 import { JSCPD_IGNORE_GLOBS, type JscpdReport, type KnipReport } from "../quality-scan.js";
@@ -266,25 +267,32 @@ async function trufflehogDrift(): Promise<never> {
 // --- vitals (FIXTURE-INVENTORY row 6) ----------------------------------------
 // Re-runs the committed re-capture seed (seed.py) which builds the M3 corpus repo + provenance DB and
 // runs the pinned vitals against it. seed.py asserts the pinned version internally.
-function resolveVitals(): { bin: string; prefixArgs: string[] } | undefined {
-  const onPath = spawnSync("vitals_cli.py", ["version"], { encoding: "utf8" });
-  if (!onPath.error && /Vitals v/.test(onPath.stdout)) return { bin: "vitals_cli.py", prefixArgs: [] };
+// GitLab #2321: every vitals script, the one on PATH included, runs through the isolated Python launcher.
+function resolveVitals(): string | undefined {
+  const onPath = pythonScriptOnPath("vitals_cli.py");
+  if (onPath) {
+    try {
+      if (/Vitals v/.test(runIsolatedPython([onPath, "version"]))) return onPath;
+    } catch {
+      // Not a working vitals; the plugin installs below are tried next, as before.
+    }
+  }
   const cacheDir = resolve(homedir(), ".claude/plugins/cache/vitals");
   if (existsSync(cacheDir)) {
     for (const v of readNamesSafe(cacheDir)) {
       const script = resolve(cacheDir, v, "vitals/scripts/vitals_cli.py");
-      if (existsSync(script)) return { bin: "python3", prefixArgs: [script] };
+      if (existsSync(script)) return script;
     }
   }
   const marketplace = resolve(homedir(), ".claude/plugins/marketplaces/vitals/scripts/vitals_cli.py");
-  if (existsSync(marketplace)) return { bin: "python3", prefixArgs: [marketplace] };
+  if (existsSync(marketplace)) return marketplace;
   return undefined;
 }
 
 async function vitalsDrift(): Promise<never> {
-  const resolved = resolveVitals();
-  if (!resolved) fail("vitals", "vitals_cli.py is not available on PATH or in ~/.claude/plugins — this drift check requires the vitals plugin (the conservation.yml job installs it).");
-  const out = execFileSync(resolved.bin, [...resolved.prefixArgs, "version"], { encoding: "utf8" });
+  const script = resolveVitals();
+  if (!script) fail("vitals", "vitals_cli.py is not available on PATH or in ~/.claude/plugins — this drift check requires the vitals plugin (the conservation.yml job installs it).");
+  const out = runIsolatedPython([script, "version"]);
   const version = out.match(/v?(\d+\.\d+\.\d+)/)?.[1] ?? out.trim();
   return runDrift<VitalsReport & { _gitScopeSanity?: GitScopeSanity }>({
     tool: "vitals",
@@ -301,7 +309,7 @@ async function vitalsDrift(): Promise<never> {
           // including its `sys.exit(msg)` failures — to stderr today, so the pipe is usually empty;
           // it exists because "the harness discarded the evidence" is the half of #1206 that made
           // the other half undiagnosable, and `stdio: ignore` is how that happens silently.
-          execFileSync("python3", [seed, "--out", outFile], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+          runIsolatedPython([seed, "--out", outFile], { stderr: "inherit" });
         } catch (err) {
           // What the bare throw added was a Node stack plus `stdout: null, stderr: null` on the
           // error object — which reads as "python3 itself blew up", and #1206 was filed on exactly

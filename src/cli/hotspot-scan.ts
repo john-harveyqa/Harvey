@@ -38,6 +38,7 @@ import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { isolatedPythonCommand, pythonScriptOnPath, runIsolatedPython } from "../python-child.js";
 import { isPermissionError, readFileInside, readNamesSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { homedir } from "node:os";
 import type { Finding } from "../findings.js";
@@ -131,13 +132,13 @@ function parseReport(raw: string): VitalsReport {
   return parsed;
 }
 
-// #808: run vitals' `version` subcommand and fail loud on drift. ENOENT (binary/python absent) means
+// #808: run vitals' `version` subcommand and fail loud on drift. ENOENT (python3 absent) means
 // "not installed" — the caller falls back to the reduced tier; any other error, or a version other
-// than EXPECTED, is a broken contract and exits.
-function checkVersion(bin: string, prefixArgs: string[]): "ok" | "absent" {
+// than EXPECTED, is a broken contract and exits. GitLab #2321: it runs isolated, outside the target.
+function checkVersion(script: string): "ok" | "absent" {
   let out: string;
   try {
-    out = execFileSync(bin, [...prefixArgs, "version"], { cwd: targetDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    out = runIsolatedPython([script, "version"]);
   } catch (err) {
     const e = err as { code?: string; stderr?: string; message?: string };
     if (e.code === "ENOENT") return "absent";
@@ -153,17 +154,20 @@ function checkVersion(bin: string, prefixArgs: string[]): "ok" | "absent" {
   return "ok";
 }
 
-// Resolves how to invoke a version-verified vitals: on PATH, else via a discovered plugin install.
-// Returns undefined when neither is present/runnable, so the caller drops to the reduced tier.
+// Resolves a version-verified vitals: on PATH, else via a discovered plugin install. Returns
+// undefined when neither is present/runnable, so the caller drops to the reduced tier.
 // `scriptPath` (#1290) is the on-disk vitals_cli.py whose SIBLING MODULES deriveCouplingTotal
 // imports — undefined when vitals resolved off PATH with no plugin install to point at, in which
 // case the coupling denominator is disclosed as underivable rather than guessed.
-function resolveVitals(): { bin: string; prefixArgs: string[]; scriptPath?: string } | undefined {
+// GitLab #2321: the script found on PATH is run by `python3 -I`, not by its own `#!` line, so it is
+// isolated like every other Python child; vitals_cli.py puts its own directory on its import path.
+function resolveVitals(): { script: string; scriptPath?: string } | undefined {
   const pluginPath = discoverVitalsCli();
-  if (checkVersion("vitals_cli.py", []) === "ok") return { bin: "vitals_cli.py", prefixArgs: [], scriptPath: pluginPath };
-  if (pluginPath && checkVersion("python3", [pluginPath]) === "ok") {
+  const onPath = pythonScriptOnPath("vitals_cli.py");
+  if (onPath && checkVersion(onPath) === "ok") return { script: onPath, scriptPath: pluginPath };
+  if (pluginPath && checkVersion(pluginPath) === "ok") {
     console.log(`✓ Found vitals_cli.py at ${pluginPath}`);
-    return { bin: "python3", prefixArgs: [pluginPath], scriptPath: pluginPath };
+    return { script: pluginPath, scriptPath: pluginPath };
   }
   return undefined;
 }
@@ -180,22 +184,24 @@ function resolveVitals(): { bin: string; prefixArgs: string[]; scriptPath?: stri
 // repo root, or None when they are the same directory.
 //
 // MEASURED 2026-07-28 against this repo: 10 pairs pre-cap vs the 5 vitals reports, in 0.207s.
+// GitLab #2321: the plugin directory and the target are argv; the child runs isolated, outside the target.
+const COUPLING_TOTAL = [
+  "import sys, os",
+  "sys.path.insert(0, sys.argv[1])",
+  "import git_analysis as g",
+  "target = sys.argv[2]",
+  "root = g.get_repo_root(target)",
+  "if root is None: raise SystemExit('not a git checkout')",
+  "scope = os.path.relpath(os.path.abspath(target), root)",
+  "if scope == '.': scope = None",
+  "raw = g.get_co_change_coupling(root, days=180, min_support=2, scope_path=scope)",
+  "print(len([c for c in raw if g.is_source_file(c['file_a']) and g.is_source_file(c['file_b'])]))",
+].join("\n");
+
 function deriveCouplingTotal(scriptPath: string, analysisTarget = targetDir): { total: number } | { unavailable: string } {
-  const py = [
-    "import sys, os, json",
-    `sys.path.insert(0, ${JSON.stringify(dirname(scriptPath))})`,
-    "import git_analysis as g",
-    `target = ${JSON.stringify(analysisTarget)}`,
-    "root = g.get_repo_root(target)",
-    "if root is None: raise SystemExit('not a git checkout')",
-    "scope = os.path.relpath(os.path.abspath(target), root)",
-    "if scope == '.': scope = None",
-    "raw = g.get_co_change_coupling(root, days=180, min_support=2, scope_path=scope)",
-    "print(len([c for c in raw if g.is_source_file(c['file_a']) and g.is_source_file(c['file_b'])]))",
-  ].join("\n");
   let out: string;
   try {
-    out = execFileSync("python3", ["-c", py], { cwd: analysisTarget, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+    out = runIsolatedPython(["-c", COUPLING_TOTAL, dirname(scriptPath), analysisTarget], { maxBuffer: 64 * 1024 * 1024 });
   } catch (err) {
     const e = err as { stderr?: string; message?: string };
     return { unavailable: `re-running vitals' own get_co_change_coupling failed: ${(e.stderr || e.message || "").trim().split("\n").pop()}` };
@@ -205,14 +211,11 @@ function deriveCouplingTotal(scriptPath: string, analysisTarget = targetDir): { 
   return { total };
 }
 
-function initializeHistorySchema(scriptPath: string, dbPath: string, cwd: string): void {
-  const py = [
-    "import sys",
-    `sys.path.insert(0, ${JSON.stringify(dirname(scriptPath))})`,
-    "import db",
-    `db.init_db(${JSON.stringify(dbPath)})`,
-  ].join("\n");
-  execFileSync("python3", ["-c", py], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+// GitLab #2321: vitals' db module imports uuid, which a client `uuid.py` in the working directory shadowed.
+const INIT_HISTORY_SCHEMA = ["import sys", "sys.path.insert(0, sys.argv[1])", "import db", "db.init_db(sys.argv[2])"].join("\n");
+
+function initializeHistorySchema(scriptPath: string, dbPath: string): void {
+  runIsolatedPython(["-c", INIT_HISTORY_SCHEMA, dirname(scriptPath), dbPath]);
 }
 
 // #807 reduced tier: Harvey computes the churn×complexity ranking itself from git when vitals is not
@@ -291,13 +294,15 @@ function loadReport(): LoadedReport {
     prepared = prepareVitalsRun({ targetDir, toolVersion: EXPECTED_VITALS_VERSION, ...(vitals.scriptPath ? { vitalsScriptPath: vitals.scriptPath } : {}), ...(historyCacheRoot ? { cacheRoot: historyCacheRoot } : {}) });
     const cleanupPrepared = prepared;
     process.once("exit", () => cleanupPrepared.cleanup());
-    if (vitals.scriptPath) initializeHistorySchema(vitals.scriptPath, prepared.historyDbPath, prepared.targetDir);
+    if (vitals.scriptPath) initializeHistorySchema(vitals.scriptPath, prepared.historyDbPath);
     console.log(`✓ Vitals preflight: runtime ${EXPECTED_VITALS_VERSION}; writable audit scratch ready; history ${prepared.binding.history.status} (${prepared.binding.history.source})`);
     // maxBuffer: vitals' --json carries a file_health entry per scored file, so the payload scales
     // with the repo. Node's 1MB default made M3 unrunnable against Harvey's own checkout — MEASURED
     // 2026-07-28 on `main` @8d7bd1a: `✗ vitals report failed: spawnSync python3 ENOBUFS`, the report
     // being 1.2MB. Matches the ceiling buildReducedReport already uses for `git log`.
-    raw = execFileSync(vitals.bin, [...vitals.prefixArgs, "report", "--json", prepared.targetDir], { cwd: prepared.targetDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+    // #624: vitals reads its target from the working directory, so this is the one child that runs in the scratch
+    // copy; GitLab #2321: `-I` keeps that directory off its import path.
+    raw = runIsolatedPython([vitals.script, "report", "--json", prepared.targetDir], { cwd: prepared.targetDir, maxBuffer: 64 * 1024 * 1024 });
   } catch (err) {
     const e = err as { stderr?: string; message?: string };
     if (e.message?.startsWith("Vitals history cache preflight failed")) {
@@ -310,7 +315,7 @@ function loadReport(): LoadedReport {
       prepared.removeScratchHistory();
       console.log(`⚠ Vitals history failed; retrying current-health analysis without it: ${firstFailure}`);
       try {
-        raw = execFileSync(vitals.bin, [...vitals.prefixArgs, "report", "--json", prepared.targetDir], { cwd: prepared.targetDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+        raw = runIsolatedPython([vitals.script, "report", "--json", prepared.targetDir], { cwd: prepared.targetDir, maxBuffer: 64 * 1024 * 1024 });
       } catch (retryError) {
         const retry = retryError as { stderr?: string; message?: string };
         console.error(`✗ vitals report failed after isolated-history retry: ${retry.stderr || retry.message}`);
@@ -330,7 +335,7 @@ function loadReport(): LoadedReport {
     coupling: vitals.scriptPath ? deriveCouplingTotal(vitals.scriptPath, prepared!.targetDir) : { unavailable: NO_PLUGIN_DIR },
     binding: prepared!.binding,
     prepared: prepared!,
-    fresh: { raw: raw!, command: [vitals.bin, ...vitals.prefixArgs, "report", "--json", prepared!.targetDir] },
+    fresh: { raw: raw!, command: isolatedPythonCommand([vitals.script, "report", "--json", prepared!.targetDir]) },
     unreadable: prepared!.unreadablePaths,
     declinedLinks: prepared!.declinedLinks,
   };
