@@ -195,7 +195,7 @@ const BODIES: Body[] = [
   { id: "if (!eq) throw; return true", of: (eq) => `if (!(${eq})) throw new Error("no"); return true;`, real: true },
   { id: "an absent value fails first", of: (eq, p) => `if (!${p}) return false; return ${eq};`, real: true },
   { id: "a local through ?: true : false", of: (eq) => `const ok = ${eq}; return ok ? true : false;`, real: true },
-  // 355-S1-3: results that cannot make `if (!helper(…)) return 401` deny. GitLab #2301 owns the forms main clears.
+  // 355-S1-3: results under which `if (!helper(…)) return 401` denies nobody. GitLab #2301 owns the forms main clears.
   { id: "two truthy objects", of: (eq) => `if (!(${eq})) return { valid: false }; return { valid: true };`, real: false, issue: 2301 },
   { id: "a string against true", of: (eq) => `if (!(${eq})) return "mismatch"; return true;`, real: false, issue: 2301 },
   { id: "1 against true", of: (eq) => `if (!(${eq})) return 1; return true;`, real: false, issue: 2301 },
@@ -379,7 +379,9 @@ function judge(rows: readonly Row[]): { problems: string[]; tally: Tally } {
 }
 
 describe("mw-sole-authz secret checks: the branch against main over the generated variant set (MR !355 round 5)", () => {
-  it("every generated row with a broken clause reports and every deny-capable twin clears; none that main reports is cleared without a real check", { timeout: 300_000 }, () => {
+  // No timeout of its own (GitLab #1715: one measured budget for the light suite). Measured inside the
+  // full suite at host load 74 to 96: this whole file, 7.6 s.
+  it("every generated row with a broken clause reports and every deny-capable twin clears; none that main reports is cleared without a real check", () => {
     const { problems, tally } = judge(generated);
     expect(problems).toEqual([]);
     // The counts, pinned so a row that changes sides is seen: 850 rows with a broken clause, of which
@@ -399,7 +401,7 @@ describe("mw-sole-authz secret checks: the branch against main over the generate
     });
   });
 
-  it("every reviewer probe of rounds 1 to 4 holds the same three rules", { timeout: 120_000 }, () => {
+  it("every reviewer probe of rounds 1 to 4 holds the same three rules", () => {
     const { problems, tally } = judge(probes);
     expect(problems).toEqual([]);
     expect(tally).toEqual({
