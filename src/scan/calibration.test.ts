@@ -1562,8 +1562,8 @@ describe("#221 authz corpus (live detectAppRouterFindings output over the commit
     // draws no data-write finding.
     const writes = findings.filter((f) => f.title.includes("writes data"));
     expect(writes.map((f) => `${f.location} ${f.title}`).sort()).toEqual([
-      "app/actions-delete.ts:20 Server Action `deleteAccount` writes data without acting on the session it reads",
-      "app/actions-owner.ts:25 Server Action `updateProfileName` writes data without acting on the session it reads",
+      "app/actions-delete.ts:20 Server Action `deleteAccount` writes data without denying a caller who has no session",
+      "app/actions-owner.ts:25 Server Action `updateProfileName` writes data without denying a caller who has no session",
     ]);
   });
 
