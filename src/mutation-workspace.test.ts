@@ -290,7 +290,7 @@ describe("a workspace's Stryker child states (GitLab #2362)", () => {
     expect(bare.reason).toContain("Something went wrong in the initial test run");
     expect(bare.reason).not.toContain("does not pass under the invoked env");
   });
-  // A bare carriage return is not a line start: a test message cannot forge Stryker's fatal log line behind one.
+  // A bare carriage return is not a line start: a test message does not get to forge Stryker's fatal log line behind one.
   it("does not read a plugin error after a bare carriage return as Stryker's own log line", () => {
     expect(states({ outcome: exited1, stderr: "noise\r12:07:07 (1) ERROR Stryker Cannot find TestRunner plugin \"vitest\". Did you forget to install it?\n" }).state).toBe("runner-invalid");
     expect(states({ outcome: exited1, stderr: "noise\n12:07:07 (1) ERROR Stryker Cannot find TestRunner plugin \"vitest\". Did you forget to install it?\n" }).state).toBe("missing-report");
