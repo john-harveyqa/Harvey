@@ -904,6 +904,13 @@ describe("the data-write check places a session read at the denial on it (GitLab
       ["a let, reassigned by destructuring (369-S2-1)", `${A}let uid = session?.user?.id;\n  [uid] = ["guest"];\n  if (!uid) return;\n  WRITE`, false, true],
       ["a let, reassigned in a for-of head (369-S2-1)", `${A}let uid = session?.user?.id;\n  for (uid of ["guest"]) {}\n  if (!uid) return;\n  WRITE`, false, true],
       ["a let never reassigned", `${A}let uid = session?.user?.id;\n  if (!uid) return;\n  WRITE`, false, true],
+      ["a test copied into a let", `${A}const signedIn = !!session;\n  let ok = signedIn;\n  if (!ok) return;\n  WRITE`, false, true],
+      ["a test copied into a let, reassigned by destructuring (369-S2-1)", `${A}const signedIn = !!session;\n  let ok = signedIn;\n  [ok] = [true];\n  if (!ok) return;\n  WRITE`, false, true],
+      // An array spread, a for-of and an `in` throw for an empty value; an object spread does not.
+      ["an array spread of a read through it", `${A}const roles = [...session?.user?.roles];\n  WRITE`, false, true],
+      ["a for-of over a read through it", `${A}for (const r of session?.user?.roles) console.log(r);\n  WRITE`, false, true],
+      ["an `in` on a read through it", `${A}const has = "id" in session?.user;\n  WRITE`, false, true],
+      ["an object spread of a read through it", `${A}const u = { ...session?.user };\n  WRITE`, true, true],
       ["a strict undefined test on the read (369-S2-2)", "const s = await getServerSession();\n  const ok = s !== undefined;\n  if (!ok) return;\n  WRITE", false, true],
       ["a strict null test on a read through it", `${A}const uid = session?.user?.id;\n  if (uid === null) return;\n  WRITE`, false, true],
       ["a `?? {}` fallback (369-S2-3)", `${A}const { id: uid } = session?.user ?? {};\n  if (!uid) return;\n  WRITE`, false, true],
@@ -917,6 +924,20 @@ describe("the data-write check places a session read at the denial on it (GitLab
       expect.soft(scan(w).length, `${name} (write)`).toBe(write ? 1 : 0);
       expect.soft(purges(body.replace("WRITE", "revalidateTag(tag);"), NA).length, `${name} (purge)`).toBe(purge ? 1 : 0);
     }
+  });
+
+  // 369-R2-1: a read on some paths only, used in a way this pass cannot classify (a result it does not
+  // model, a test it cannot read), keeps main's title; and as one arm of an if/else whose other arm
+  // checks, main's credit. Main gives each row the same answer.
+  it("keeps main's title and arm credit for a read it cannot classify on some paths (369-R2-1)", () => {
+    const UNMODELLED = 'const ctx = { s: await getServerSession() };\n    if (!ctx.s) throw new Error("no");';
+    const UNREAD = 'const s = await getServerSession();\n    if (typeof s?.user?.id !== "string") throw new Error("no");';
+    const DEL = "await db.post.update({ where: { id }, data: { title: \"x\" } });";
+    for (const [name, read] of [["a result it does not model", UNMODELLED], ["a test it cannot read", UNREAD]]) {
+      expect.soft(scan(fs(`if (force) {\n    ${read}\n  }\n  ${DEL}`)).map((f) => f.title), name).toEqual([`Server Action \`w\` ${LATE_WRITE}`]);
+      expect.soft(purges(`if (force) {\n    ${read}\n  }\n  revalidateTag(tag);`).map((f) => f.title), `${name} (purge)`).toEqual(["Server Action `p` purges a cache tag the client supplies before its caller check runs"]);
+    }
+    expect(scan(fs(`if (force) {\n    ${UNREAD}\n  } else {\n    await requireUser();\n  }\n  ${DEL}`))).toEqual([]);
   });
 
   // 369-R1-2: a denial counts where it dominates the write, whatever the statement shape.
