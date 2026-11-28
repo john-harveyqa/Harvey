@@ -1711,11 +1711,14 @@ function armsGuard(checks: CheckSite[], at: ts.Node, fn: ts.Node, dc: DeniesCall
 // value somewhere in the action. A session read for a log line is not.
 const actsAsCheck = (c: CheckSite, fn: ts.Node, dc: DeniesCall): boolean => !c.reads || decisionPoints(c, fn, dc, false).length > 0;
 
-// Whether the read's value, or for a reader of unknown kind the object itself, takes part in a
-// condition anywhere in the action (`if (s) … else write`, `s || write`, `if (s == null)`, `switch
-// (s)`): the action acts on the read, if not with a denial.
+// Whether the read's value, or for an envelope reader the object itself, takes part in a condition
+// anywhere in the action (`if (s) … else write`, `s || write`, `if (s == null)`, `switch (s)`, `if
+// (await supabase.auth.getUser())`, or the unawaited call itself, `if (!getServerSession())`): the
+// action acts on the read, if not with a denial.
 const decidesOn = (c: CheckSite, fn: ts.Node): boolean =>
-  settledAt(c, fn).some((at) => [...(readValues(c, at, fn) ?? []), ...(c.envelope[0] === "*" ? (readValues({ ...c, envelope: [] }, at, fn) ?? []) : [])].some((v) => decidesCondition(v) || inCondition(v)));
+  decidesCondition(c.call) ||
+  inCondition(c.call) ||
+  settledAt(c, fn).some((at) => [...(readValues(c, at, fn) ?? []), ...(c.envelope.length > 0 ? (readValues({ ...c, envelope: [] }, at, fn) ?? []) : [])].some((v) => decidesCondition(v) || inCondition(v)));
 
 function inCondition(v: ts.Node): boolean {
   for (let c: ts.Node = v, p = v.parent; p && !ts.isFunctionLike(p) && !isStatementList(p); c = p, p = p.parent) {
@@ -1825,8 +1828,16 @@ function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string,
   const unsettled = before.find((c) => !c.reads && settledAt(c, fn).length === 0 && !encloses(statementOf(c.call), e));
   if (unsettled) return `The check does not settle before the ${noun}: \`${unsettled.name}\` is called without \`await\`, so \`${call}\` runs before the check has decided and a rejection cannot stop it.`;
   const read = before.find((c) => c.reads);
-  if (read) return `The check runs after the ${noun} or only on some paths: \`${read.name}\` only reads the session, and nothing that acts on its result (a return, throw or redirect on it, a property read that throws when it is empty, or a condition the ${noun} sits under) runs before ${every}.`;
+  if (read) return `The check runs after the ${noun} or only on some paths: \`${read.name}\` only reads the session, and nothing that stops a caller it finds absent (a return, throw or redirect on its result, a property read that throws when it is empty, or a condition that lets the ${noun} run only for a present caller) runs before ${every}.`;
   return branch;
+}
+
+// GitLab #2281: the session read before the purge `e` when the action's only checks are reads and
+// nothing in it acts on any of them (no denial, no property read that throws, no condition, no check
+// later), so no caller check runs at all; undefined otherwise.
+function unactedRead(checks: CheckSite[], e: ts.Node, fn: ts.Node, dc: DeniesCall): CheckSite | undefined {
+  if (checks.some((c) => !c.reads || actsAsCheck(c, fn, dc) || decidesOn(c, fn))) return undefined;
+  return checks.find((c) => c.call.getEnd() <= e.getStart() || encloses(e, c.call));
 }
 
 // The statement of `block` that holds `n`, or undefined when `block` does not enclose `n`.
@@ -1881,19 +1892,25 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
         if (!purge || !from) continue;
         if (checks.some((c) => checkGuards(c, site.node, action.node, deniesCall))) continue;
         const order = checks.length === 0 ? undefined : orderReason(checks, site.node, action.node, "purge", purge, `every \`${purge}\` call`);
+        const unacted = checks.length === 0 ? undefined : unactedRead(checks, site.node, action.node, deniesCall);
+        const kind = purge === "revalidatePath" ? "path" : "tag";
         // Identifiers only in the evidence: the argument's source text can hold a literal, and no
         // redaction runs on this path (redactSecrets leaves sk_live_ and whsec_ shapes, GitLab #1848).
         findings.push(
           makeFinding(nextId, {
-            title: order
-              ? `${noun} \`${action.name}\` purges a cache ${purge === "revalidatePath" ? "path" : "tag"} the client supplies before its caller check runs`
-              : `${noun} \`${action.name}\` purges a cache ${purge === "revalidatePath" ? "path" : "tag"} the client supplies, with no caller check`,
+            title: unacted
+              ? `${noun} \`${action.name}\` purges a cache ${kind} the client supplies without acting on the session it reads`
+              : order
+                ? `${noun} \`${action.name}\` purges a cache ${kind} the client supplies before its caller check runs`
+                : `${noun} \`${action.name}\` purges a cache ${kind} the client supplies, with no caller check`,
             severity: "Medium",
             confidence: "Likely",
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, site.node),
-            evidence: order
+            evidence: unacted
+              ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. It reads the caller's session with \`${unacted.name}\`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. (GitLab #2210, GitLab #2281.)`
+              : order
               ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. ${order} (GitLab #1964, GitLab #2210.)`
               : `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. No session/authority check was found in its body, or in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`,
             impact: `${noun}s are public POST endpoints. Anyone can call this one with any ${purge === "revalidatePath" ? "path" : "tag"} and force the cached data behind it to be recomputed, repeatedly: a cache-wipe and load-amplification lever, and a way to defeat stale-while-revalidate protections.`,

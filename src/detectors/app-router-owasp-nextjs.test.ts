@@ -3,9 +3,14 @@
 // widened rule would trip on. The positives are asserted by TITLE and TAXONOMY, so a finding for a
 // different defect on the same file does not stand in for the one under test.
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildHtml } from "../../report-template/render.mjs";
+import { esc } from "../../report-template/sections.mjs";
+import { assembleEngagementDocument } from "../audit-report.js";
 import { appRouterResponseFiles, detectAppRouterFindings, type SourceInput } from "./app-router.js";
-import type { Finding } from "../findings.js";
+import type { Finding, ReportMeta } from "../findings.js";
 import type { TargetOrm } from "../scan/framework-detect.js";
 
 const run = (files: SourceInput[], orm?: TargetOrm): Finding[] => detectAppRouterFindings(files, undefined, [], orm);
@@ -254,7 +259,6 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         "a read, the purge, then the redirect": [`export async function a(tag: string) {\n  const s = await getServerSession();\n  revalidateTag(tag);\n  if (!s) redirect("/login");\n}`, "`getServerSession` only reads the session"],
         "a read started before and awaited after": [`export async function b(tag: string) {\n  const p = getServerSession();\n  revalidateTag(tag);\n  if (!(await p)) throw new Error("no");\n}`, "`getServerSession` only reads the session"],
         "a deny call not awaited": [`export async function c(tag: string) {\n  requireUser();\n  revalidateTag(tag);\n}`, "`requireUser` is called without `await`"],
-        "a read nothing acts on": [`export async function d(tag: string) {\n  const session = await auth();\n  revalidateTag(tag);\n}`, "`auth` only reads the session"],
         "a destructured read denied after": [`export async function e(tag: string) {\n  const { data: { user } } = await supabase.auth.getUser();\n  revalidateTag(tag);\n  if (!user) throw new Error("no");\n}`, "`getUser` only reads the session"],
         "a read acted on by an if that does not deny": [`export async function f(tag: string) {\n  const s = await getServerSession();\n  if (!s) console.warn("anonymous");\n  revalidateTag(tag);\n}`, "`getServerSession` only reads the session"],
         "a read never awaited, in a condition": [`export async function g(tag: string) {\n  if (!getServerSession()) return;\n  revalidateTag(tag);\n}`, "`getServerSession` only reads the session"],
@@ -262,7 +266,6 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         "an async helper that can deny, not awaited": [`export async function i(tag: string) {\n  assertCaller();\n  revalidateTag(tag);\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`, "`assertCaller` is called without `await`"],
         "a purge inside the denying branch": [`export async function j(tag: string) {\n  const s = await auth();\n  if (!s) { revalidateTag(tag); return; }\n}`, "`auth` only reads the session"],
         "a property read on the session after the purge": [`export async function k(tag: string) {\n  const s = await auth();\n  revalidateTag(tag);\n  log(s.user.id);\n}`, "`auth` only reads the session"],
-        "an optional property read in the purge target": ["export async function l(tag: string) {\n  const s = await auth();\n  revalidateTag(`${s?.user?.id}-${tag}`);\n}", "`auth` only reads the session"],
         // A resolved helper that does not deny is a read too: its result is consumed, so it is a gate.
         "a read helper denied after the purge": [`export async function m(tag: string) {\n  const u = await currentCaller();\n  revalidateTag(tag);\n  if (!u) return;\n}\nasync function currentCaller() { return getCurrentUser(); }`, "`currentCaller` only reads the session"],
         "the purge under a role mismatch": [`export async function n(tag: string) {\n  const s = await auth();\n  if (s?.user.role !== "admin") { revalidateTag(tag); }\n}`, "`auth` only reads the session"],
@@ -273,6 +276,17 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         expect.soft(hits.length, name).toBe(1);
         expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
         expect.soft(hits[0]?.evidence ?? "", name).toContain(why);
+      }
+      // GitLab #2281: a read that nothing in the action acts on is no caller check at all, so the
+      // finding no longer says one runs later.
+      const unacted: Record<string, string> = {
+        "a read nothing acts on": "const session = await auth();\n  revalidateTag(tag);",
+        "an optional property read in the purge target": "const s = await auth();\n  revalidateTag(`${s?.user?.id}-${tag}`);",
+      };
+      for (const [name, body] of Object.entries(unacted)) {
+        const hits = titled(action(`export async function d(tag: string) {\n  ${body}\n}`), PURGE);
+        expect.soft(hits.map((f) => f.title), name).toEqual(["Server Action `d` purges a cache tag the client supplies without acting on the session it reads"]);
+        expect.soft(hits[0]?.evidence ?? "", name).toContain("It reads the caller's session with `auth`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. (GitLab #2210, GitLab #2281.)");
       }
     });
 
@@ -538,10 +552,13 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         ["Clerk's userId in the purge target", CLERK, "const a = await auth();\n  revalidateTag(`${a.userId}-${tag}`);", 'const a = await auth();\n  if (!a.userId) return;\n  revalidateTag(`${a.userId}-${tag}`);'],
       ];
       const scan = (body: string, head: string) => run([src("app/actions.ts", `"use server";\n${head}\n${body}\n`), NEXTAUTH_MODULE]);
+      // GitLab #2281: where nothing in the action acts on the read, the title says so instead of
+      // naming a caller check that runs later.
+      const UNACTED = new Set(["a supabase response read, no denial", "a supabase user read optionally in the purge target", "Clerk's userId in the purge target"]);
       for (const [name, head, unsafe, twin] of pairs) {
         const hits = titled(scan(fs(unsafe), head), PURGE);
         expect.soft(hits.length, name).toBe(1);
-        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+        expect.soft(hits[0]?.title ?? "", name).toContain(UNACTED.has(name) ? "the client supplies without acting on the session it reads" : LATE);
         expect.soft(titled(scan(fs(twin), head), PURGE), `${name} (twin)`).toEqual([]);
       }
       // NextAuth v5's auth() returns null when signed out: there the object IS the proof, once the module
@@ -848,11 +865,52 @@ describe("the data-write check places a session read at the denial on it (GitLab
     );
   });
 
+  // The production seam: the calibration plants' findings, assembled into the engagement document
+  // and rendered, carry the new and changed text verbatim.
+  it("delivers the new data-write text and the changed client-owner-id text to the rendered report", () => {
+    const plant = (path: string) => src(path, readFileSync(join(import.meta.dirname, "../../targets/calibration", path), "utf8"));
+    const purgeFile = src("app/purge.ts", `"use server";\nimport { revalidateTag } from "next/cache";\nexport async function refresh(tag: string) {\n  const s = await getServerSession();\n  revalidateTag(tag);\n}\nexport async function refreshLate(tag: string) {\n  const s = await getServerSession();\n  revalidateTag(tag);\n  if (!s) return;\n}\n`);
+    const findings = run([plant("app/actions-owner.ts"), plant("app/actions-delete.ts"), plant("app/actions-owner-session.ts"), purgeFile]);
+    const META: ReportMeta = {
+      client: "write-check control", subtitle: "delivery control", date: "2026-11-28", commit: "test", auditor: "Harvey",
+      confidential: true, overallHealth: 100, tenantIsolation: "not relevant", authModel: "not relevant",
+      headline: "delivery control", scope: "fixture", methodology: "static detect", outOfScope: "none",
+    };
+    const doc = assembleEngagementDocument([{ module: "M1", status: "ran" }, { module: "M9", status: "ran" }], { connected: false, dynamic: false, llm: false }, findings, META);
+    const html = buildHtml(doc);
+    const writes = doc.findings.filter((f) => f.title.includes(UNCHECKED));
+    expect(writes.map((f) => f.location).sort()).toEqual(["app/actions-delete.ts:20", "app/actions-owner.ts:25"]);
+    for (const f of writes) {
+      expect(html, f.location).toContain(esc(f.title));
+      expect(html, f.location).toContain(esc(f.evidence));
+    }
+    const owner = doc.findings.find((f) => f.taxonomy === "M1 — Client-supplied owner id trusted by authenticated action" && f.location.startsWith("app/actions-owner.ts"));
+    expect(owner?.evidence).toContain("`updateProfileName` reads the caller's session (binding `currentUser`)");
+    expect(html).toContain(esc(owner!.evidence));
+    expect(html).not.toContain("authenticates the caller (binding");
+    expect(doc.findings.filter((f) => f.location.startsWith("app/actions-owner-session.ts") && f.taxonomy === AUTHZ)).toEqual([]);
+    const purges = doc.findings.filter((f) => f.location.startsWith("app/purge.ts"));
+    expect(purges.map((f) => f.title)).toEqual([
+      "Server Action `refresh` purges a cache tag the client supplies without acting on the session it reads",
+      "Server Action `refreshLate` purges a cache tag the client supplies before its caller check runs",
+    ]);
+    for (const f of purges) {
+      expect(html, f.title).toContain(esc(f.title));
+      expect(html, f.title).toContain(esc(f.evidence));
+    }
+    expect(purges[1]?.evidence).toContain("a condition that lets the purge run only for a present caller");
+  });
+
   // The purge check shares checkGuards, so the two readings criterion 2 added hold there too.
   it("credits an inline awaited property read and a destructured read in the purge check as well", () => {
     const purge = (body: string) => titled(run([src("app/actions.ts", `"use server";\nimport { revalidateTag } from "next/cache";\nexport async function p(tag: string) {\n  ${body}\n}\n`)]), PURGE);
     expect(purge("revalidateTag(`${(await getCurrentUser()).id}-${tag}`);")).toEqual([]);
-    expect(purge("revalidateTag(`${(await getCurrentUser())?.id}-${tag}`);")).toHaveLength(1);
+    // A read inside the purge's own arguments is read before the purge, not "called after" it.
+    expect(purge("revalidateTag(`${(await getCurrentUser())?.id}-${tag}`);").map((f) => f.title)).toEqual(["Server Action `p` purges a cache tag the client supplies without acting on the session it reads"]);
+    // The read sentence names the polarity: a condition that admits the purge only for a present caller.
+    expect(purge("if (await getServerSession()) { load(); } else { revalidateTag(tag); }")[0]?.evidence).toBe(
+      "`p` is a Server Action that calls `revalidateTag` with a target built from its own parameter `tag`. The check runs after the purge or only on some paths: `getServerSession` only reads the session, and nothing that stops a caller it finds absent (a return, throw or redirect on its result, a property read that throws when it is empty, or a condition that lets the purge run only for a present caller) runs before every `revalidateTag` call. (GitLab #1964, GitLab #2210.)",
+    );
     expect(purge("const { id } = await getCurrentUser();\n  revalidateTag(`${id}-${tag}`);")).toEqual([]);
     expect(purge("const u = await getCurrentUser();\n  revalidateTag(`${u?.id}-${tag}`);")).toHaveLength(1);
     // An alias of the read is the read (readsOf now counts a name an initializer reads).
