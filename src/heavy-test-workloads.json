@@ -50,7 +50,9 @@
         "src/corpus-mechanical-readiness.ts",
         "src/disposable-target.ts",
         "src/scan/semgrep.ts",
-        "src/semgrep-registry-input.ts"
+        "src/semgrep-registry-input.ts",
+        "src/cli/cpu-bound-child-test-support.ts",
+        "src/process-group-cpu.ts"
       ]
     },
     {
@@ -332,7 +334,8 @@
         "src/fs-walk.ts",
         "src/package-manager.ts",
         "src/scan/m8-corpus.ts",
-        "src/secret-argv.ts"
+        "src/secret-argv.ts",
+        "src/cli/cpu-bound-child-test-support.ts"
       ]
     },
     {

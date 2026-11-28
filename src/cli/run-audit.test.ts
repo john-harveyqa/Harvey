@@ -214,8 +214,8 @@ describe("run-audit child lifecycle", () => {
     `], {}, { stallMs: 1_500, wallCeilingMs: 60_000, sampleMs: 100 });
     const settled = running.completion.then((value) => ({ value, error: undefined }), (error: unknown) => ({ value: undefined, error }));
     try {
-      // The stall window is CPU time with no progress, so it cannot elapse before the hanging state
-      // exists in a way that startup speed decides (#1768); the first byte is still awaited.
+      // Await the child's first byte so startup speed does not decide whether the control reached
+      // its intended hanging state (#1768); the stall bound then ends it on CPU progress alone.
       const [firstByte] = await once(running.child.stdout, "data", { signal: AbortSignal.timeout(5000) });
       expect(firstByte).toContain("child-ready");
       await once(running.child, "close", { signal: AbortSignal.timeout(30_000) });
