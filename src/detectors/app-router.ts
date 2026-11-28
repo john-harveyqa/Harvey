@@ -1075,12 +1075,16 @@ interface CheckSite {
 
 // Per the documented supabase-js and Clerk APIs (read, not run live): `getUser()`/`getSession()`
 // resolve to `{ data: { user | session }, error }` with `data.user`/`data.session` null for a signed-out
-// caller, and Clerk's `auth()`/`getAuth()` return an object whose `userId` is null. A Clerk reader is
-// told apart from NextAuth's `auth()` by its import. 356-S3-1: an `auth`/`getAuth` imported from a
-// local module (or a package that is neither) is NextAuth's only when that module positively imports
-// `next-auth`, `next-auth/*` or `@auth/*`; Clerk's when it imports `@clerk/*`; else its kind is unknown
-// and its result is read as an envelope whose members, not the object itself, prove a caller (`*`).
-const AMBIGUOUS_READER = /^(auth|getAuth)$/;
+// caller, and Clerk's `auth()`/`getAuth()` return an object whose `userId` is null; NextAuth v5's
+// `auth()` returns null itself. 356-S3-1 (round 6): a reader AUTH_PATTERN accepts through its `auth()`
+// alternative (`auth()`, `getAuth()`, an alias, `ns.auth()`, `this.auth()`) is NextAuth's only on
+// positive identification: the callee resolves to a binding whose module, or whose own `require`/
+// `import()`, is `next-auth`, `next-auth/*` or `@auth/*`, or imports one (readerKindResolver's rule).
+// Clerk's the same way from `@clerk/*`. Everything else (an undeclared name, a parameter, a local
+// factory, a module outside the scan, one that imports both) is unknown, and its result is read as an
+// envelope whose members, not the object itself, prove a caller (`*`). The write check passes no
+// resolver: it orders the check call and reads the value only to tell a late check from a log line.
+const AUTH_READER = /auth$/i;
 
 function envelopeOf(sf: ts.SourceFile, call: ts.CallExpression, kindOf?: ReaderKind): readonly string[] {
   const callee = call.expression;
@@ -1088,42 +1092,74 @@ function envelopeOf(sf: ts.SourceFile, call: ts.CallExpression, kindOf?: ReaderK
     if (callee.name.text === "getUser") return ["data", "user"];
     if (callee.name.text === "getSession") return ["data", "session"];
   }
-  if (!ts.isIdentifier(callee) || callee.text === "currentUser") return [];
-  const spec = importSpecifierOf(sf, callee.text);
-  const ambiguous = kindOf !== undefined && AMBIGUOUS_READER.test(callee.text);
-  const local = spec === undefined && ambiguous ? localBinding(sf, callee.text) : undefined;
-  if (spec === undefined && local === undefined) return [];
-  const kind = local !== undefined ? boundKind(sf, local, kindOf!) : (packageKind(spec!) ?? (ambiguous ? kindOf!(spec!, callee.text) : undefined));
-  return kind === "clerk" ? ["userId"] : kind === "unknown" ? ["*"] : [];
+  if (kindOf === undefined || !AUTH_READER.test(calleeName(call))) {
+    const spec = ts.isIdentifier(callee) && callee.text !== "currentUser" ? importOf(sf, callee.text)?.spec : undefined;
+    return spec !== undefined && packageKind(spec) === "clerk" ? ["userId"] : [];
+  }
+  const kind = readerKind(sf, callee, kindOf);
+  return kind === "nextauth" ? [] : kind === "clerk" ? ["userId"] : ["*"];
 }
 
-// 356-S3-1: an `auth` the action's own file declares (a wrapper function or arrow, `const auth =
-// clerkAuth`, `const { auth } = NextAuth(…)`): the module-scope declaration that binds it.
-function localBinding(sf: ts.SourceFile, name: string): ts.Node | undefined {
-  for (const st of sf.statements) {
-    if (ts.isFunctionDeclaration(st) && st.name?.text === name) return st;
-    if (!ts.isVariableStatement(st)) continue;
-    for (const d of st.declarationList.declarations) {
-      const names = new Set<string>();
-      bindingNames(d.name, names);
-      if (names.has(name)) return d;
+// The kind of the reader `callee` names: an identifier, or the object of a member call (`ns.auth()`,
+// `nextAuth.auth()`), resolved to the binding in scope at the call.
+function readerKind(sf: ts.SourceFile, callee: ts.Expression, kindOf: ReaderKind): AuthKind {
+  const member = ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+  const target = ts.isPropertyAccessExpression(callee) ? callee.expression : callee;
+  if (!ts.isIdentifier(target)) return "unknown";
+  const b = bindingOf(target);
+  if (b === undefined) {
+    const imp = importOf(sf, target.text);
+    return imp === undefined ? "unknown" : (packageKind(imp.spec) ?? kindOf(imp.spec, imp.namespace && member !== undefined ? member : imp.imported));
+  }
+  return b === "parameter" ? "unknown" : boundKind(sf, b, kindOf, target.text);
+}
+
+// The declaration that binds `id` where it is read: a parameter or catch variable of an enclosing
+// function, or a function, class or variable declared in an enclosing block or the file. Undefined
+// when only an import (or nothing) binds it.
+function bindingOf(id: ts.Identifier): ts.Node | "parameter" | undefined {
+  const name = id.text;
+  const binds = (n: ts.BindingName) => {
+    const names = new Set<string>();
+    bindingNames(n, names);
+    return names.has(name);
+  };
+  for (let n: ts.Node | undefined = id.parent; n; n = n.parent) {
+    if (ts.isFunctionLike(n) && (n as ts.SignatureDeclarationBase).parameters.some((p) => binds(p.name))) return "parameter";
+    if (ts.isCatchClause(n) && n.variableDeclaration && binds(n.variableDeclaration.name)) return "parameter";
+    if ((ts.isFunctionExpression(n) || ts.isClassExpression(n)) && n.name?.text === name) return n;
+    if ((ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n)) && n.initializer && ts.isVariableDeclarationList(n.initializer)) {
+      const d = n.initializer.declarations.find((x) => binds(x.name));
+      if (d) return d;
+    }
+    if (!(ts.isBlock(n) || ts.isSourceFile(n) || ts.isModuleBlock(n) || ts.isCaseClause(n) || ts.isDefaultClause(n))) continue;
+    for (const st of n.statements) {
+      if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name?.text === name) return st;
+      if (!ts.isVariableStatement(st)) continue;
+      const d = st.declarationList.declarations.find((x) => binds(x.name));
+      if (d) return d;
     }
   }
   return undefined;
 }
 
-// The kind of a same-file binding, read from what it is bound to: the imported names it uses (the
-// aliased import, the call a wrapper returns, the `NextAuth(…)` it destructures), each judged by the
-// rule readerKindResolver applies to a module. Names of no auth library (a `db` import) say nothing;
-// exactly one library is that kind, none or both is unknown.
-function boundKind(sf: ts.SourceFile, decl: ts.Node, kindOf: ReaderKind): AuthKind {
+// The kind of a declaration, read from what it is bound to: the imported names it uses (the aliased
+// import, the call a wrapper returns, the `NextAuth(…)` it destructures) and the modules it loads itself
+// (`require("@clerk/nextjs/server")`, `await import("@/auth")`), each judged by the rule
+// readerKindResolver applies to a module. Names of no auth library (a `db` import) say nothing; exactly
+// one library is that kind, none or both is unknown.
+function boundKind(sf: ts.SourceFile, decl: ts.Node, kindOf: ReaderKind, name: string): AuthKind {
   const kinds = new Set<AuthKind>();
+  const add = (spec: string, imported: string) => {
+    const kind = packageKind(spec) ?? kindOf(spec, imported);
+    if (kind !== "unknown") kinds.add(kind);
+  };
   const visit = (n: ts.Node) => {
     if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
-      const spec = importSpecifierOf(sf, n.text);
-      const kind = spec === undefined ? undefined : (packageKind(spec) ?? kindOf(spec, n.text));
-      if (kind !== undefined && kind !== "unknown") kinds.add(kind);
+      const imp = importOf(sf, n.text);
+      if (imp !== undefined) add(imp.spec, imp.imported);
     }
+    if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword || (ts.isIdentifier(n.expression) && n.expression.text === "require")) && n.arguments[0] && ts.isStringLiteral(n.arguments[0])) add(n.arguments[0].text, name);
     ts.forEachChild(n, visit);
   };
   visit(decl);
@@ -1163,18 +1199,23 @@ function readerKindResolver(sources: Map<string, ts.SourceFile>, path: string, a
       const el = clause && ts.isNamedExports(clause) ? clause.elements.find((e) => e.name.text === name) : undefined;
       if (!clause || el) return kindAt(target, st.moduleSpecifier.text, el?.propertyName?.text ?? name, hop + 1);
     }
-    const imported = importSpecifierOf(sf, name);
+    const imported = importOf(sf, name)?.spec;
     return imported === undefined ? "unknown" : kindAt(target, imported, name, hop + 1);
   };
   return (specifier, name) => kindAt(path, specifier, name, 0);
 }
 
-function importSpecifierOf(sf: ts.SourceFile, local: string): string | undefined {
+// The import that binds `local`: its module, the name it imports (`default` for a default import),
+// and whether it is a namespace import.
+function importOf(sf: ts.SourceFile, local: string): { spec: string; imported: string; namespace: boolean } | undefined {
   for (const stmt of sf.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const spec = stmt.moduleSpecifier.text;
     const named = stmt.importClause?.namedBindings;
-    if (stmt.importClause?.name?.text === local || (named && ts.isNamedImports(named) && named.elements.some((el) => el.name.text === local))) return stmt.moduleSpecifier.text;
-    if (named && ts.isNamespaceImport(named) && named.name.text === local) return stmt.moduleSpecifier.text;
+    if (stmt.importClause?.name?.text === local) return { spec, imported: "default", namespace: false };
+    if (named && ts.isNamespaceImport(named) && named.name.text === local) return { spec, imported: local, namespace: true };
+    const el = named && ts.isNamedImports(named) ? named.elements.find((e) => e.name.text === local) : undefined;
+    if (el) return { spec, imported: el.propertyName?.text ?? local, namespace: false };
   }
   return undefined;
 }

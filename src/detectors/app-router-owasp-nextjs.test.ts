@@ -14,6 +14,8 @@ const src = (path: string, text: string): SourceInput => ({ path, text });
 
 const PURGE = "purges a cache";
 const AUTHZ = "M1 — Server Action missing authorization check";
+// An ordinary NextAuth v5 project's `auth.ts` (next to `app/`), imported as `../auth`.
+const NEXTAUTH_MODULE = src("auth.ts", `import NextAuth from "next-auth";\nexport const { auth, handlers, signIn, signOut } = NextAuth({ providers: [] });\n`);
 
 // GitLab #1964's ordering shapes, as purge bodies. The #2201 write check is held to the same shapes
 // with the purge replaced by a write (writeVersion, below). Round-3 rows: S is the check,
@@ -299,7 +301,10 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         "the purge under a non-null comparison": `export async function s2(tag: string) {\n  const s = await auth();\n  if (s != null) { revalidateTag(tag); }\n}`,
         "a denying check compared inside an && chain": `export async function t(tag: string, owner: string) {\n  if (tag && (await requireUser()).id === owner) revalidateTag(tag);\n}`,
       };
-      for (const [name, body] of Object.entries(safe)) expect.soft(titled(action(body), PURGE), name).toEqual([]);
+      // `auth()` here is NextAuth v5's, whose result is null for an anonymous caller: the scan sees the
+      // module that makes it (356-S3-1 round 6: an `auth` nothing identifies is not taken for NextAuth's).
+      const head = `import { revalidateTag } from "next/cache";\nimport { redirect } from "next/navigation";\nimport { auth } from "../auth";`;
+      for (const [name, body] of Object.entries(safe)) expect.soft(titled(run([src("app/actions.ts", `"use server";\n${head}\n${body}\n`), NEXTAUTH_MODULE]), PURGE), name).toEqual([]);
     });
 
     // 356-R1-3: the session value is followed through the forms ordinary code binds it with, and a
@@ -442,6 +447,63 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       expect.soft(titled(scan(STORED, ["lib/auth.ts", `import { auth as a } from "@clerk/nextjs/server";\nexport async function auth() { return a(); }\n`]), PURGE).length, "a stored denial on a Clerk object").toBe(1);
     });
 
+    // 356-S3-1 round 6: NextAuth's reading (the result is null for an anonymous caller, so the object
+    // itself proves one) is the exception, taken only on positive identification. Every way an action
+    // reaches an `auth` reader, crossed with the library behind it: the object's truthiness reports
+    // unless the callee resolves to a NextAuth binding, and a member read (`?.userId`) stays silent
+    // for every row, so the rule is not a blanket report.
+    it("takes an auth() object for NextAuth's only when the callee is positively identified, on every access path (356-S3-1)", () => {
+      const NEXT = `import { revalidateTag } from "next/cache";`;
+      const LIBRARY: Record<string, string> = {
+        Clerk: `import { auth as lib } from "@clerk/nextjs/server";`,
+        NextAuth: `import NextAuth from "next-auth";\nconst { auth: lib } = NextAuth({ providers: [] });`,
+        both: `import { auth as c } from "@clerk/nextjs/server";\nimport NextAuth from "next-auth";\nconst { auth: n } = NextAuth({ providers: [] });\nconst lib = process.env.CLERK ? c : n;`,
+        neither: `const lib = async () => ({ userId: null as string | null });`,
+      };
+      const EXPORTS = `export const auth = lib;\nexport const getAuth = lib;\nexport default lib;\nexport const makeAuth = () => lib;\nexport const authSvc = { auth: lib };\nexport class AuthSvc {\n  static auth() { return lib(); }\n  auth() { return lib(); }\n}\n`;
+      interface Path { head?: string; top?: string; prefix?: string; params?: string; call: string; resolves: boolean; barrel?: [string, string][] }
+      const M = "../lib/authlib";
+      const PATHS: Record<string, Path> = {
+        "an imported identifier": { head: `import { auth } from "${M}";`, call: "auth()", resolves: true },
+        "an imported getAuth": { head: `import { getAuth } from "${M}";`, call: "getAuth()", resolves: true },
+        "an import alias": { head: `import { auth as appAuth } from "${M}";`, call: "appAuth()", resolves: true },
+        "a namespace member": { head: `import * as A from "${M}";`, call: "A.auth()", resolves: true },
+        "a default import": { head: `import appAuth from "${M}";`, call: "appAuth()", resolves: true },
+        "an object property": { head: `import { authSvc } from "${M}";`, call: "authSvc.auth()", resolves: true },
+        "a class static method": { head: `import { AuthSvc } from "${M}";`, call: "AuthSvc.auth()", resolves: true },
+        "a class instance method": { head: `import { AuthSvc } from "${M}";`, top: "const svc = new AuthSvc();", call: "svc.auth()", resolves: true },
+        "destructured from an object": { head: `import { authSvc } from "${M}";`, top: "const { auth } = authSvc;", call: "auth()", resolves: true },
+        "declared at file top": { head: `import { auth as imported } from "${M}";`, top: "async function auth() { return imported(); }", call: "auth()", resolves: true },
+        "declared inside the action": { head: `import { auth as imported } from "${M}";`, prefix: "const auth = imported;", call: "auth()", resolves: true },
+        "returned from an imported factory": { head: `import { makeAuth } from "${M}";`, top: "const auth = makeAuth();", call: "auth()", resolves: true },
+        "re-exported through a barrel": { head: `import { auth } from "../lib";`, barrel: [["lib/index.ts", `export * from "./authlib";\n`]], call: "auth()", resolves: true },
+        "require": { prefix: `const { auth } = require("${M}");`, call: "auth()", resolves: true },
+        "a dynamic import": { prefix: `const { auth } = await import("${M}");`, call: "auth()", resolves: true },
+        // Not identified, whatever the library: each reads as unknown.
+        "passed as a parameter": { params: ", auth: () => Promise<unknown>", call: "auth()", resolves: false },
+        "returned from a same-file factory": { head: `import { auth as imported } from "${M}";`, top: "function makeAuth() { return imported; }\nconst auth = makeAuth();", call: "auth()", resolves: false },
+        "re-exported through two barrels": { head: `import { auth } from "../lib/outer";`, barrel: [["lib/outer.ts", `export * from "./index";\n`], ["lib/index.ts", `export * from "./authlib";\n`]], call: "auth()", resolves: false },
+        "declared nowhere": { call: "auth()", resolves: false },
+        "a member of an undeclared object": { call: "globalThis.auth()", resolves: false },
+      };
+      const scan = (p: Path, library: string, cond: string) =>
+        run([
+          src("app/actions.ts", `"use server";\n${NEXT}\n${p.head ?? ""}\n${p.top ?? ""}\nexport async function r(tag: string${p.params ?? ""}) {\n  ${p.prefix ?? ""}\n  if (tag && ${cond.replace("CALL", p.call)}) revalidateTag(tag);\n}\n`),
+          src("lib/authlib.ts", `${LIBRARY[library]}\n${EXPORTS}`),
+          ...(p.barrel ?? []).map(([path, text]) => src(path, text)),
+        ]);
+      let rows = 0;
+      for (const [path, p] of Object.entries(PATHS)) {
+        for (const library of Object.keys(LIBRARY)) {
+          const positive = p.resolves && library === "NextAuth";
+          expect.soft(titled(scan(p, library, "(await CALL)"), PURGE).length, `${path} x ${library}: the object`).toBe(positive ? 0 : 1);
+          expect.soft(titled(scan(p, library, "(await CALL)?.userId"), PURGE), `${path} x ${library}: a member`).toEqual([]);
+          rows += 2;
+        }
+      }
+      expect(rows).toBe(Object.keys(PATHS).length * 4 * 2);
+    });
+
     // 356-S1-1: values an anonymous caller can also produce are not proof of a caller. A comparison
     // counts only against a literal, and an envelope reader's result (supabase-js `getUser()` /
     // `getSession()`, Clerk's `auth()`: objects even when signed out, per their documented APIs, not run
@@ -454,9 +516,9 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       const pairs: [string, string, string, string][] = [
         // [name, head, unsafe body (must report), benign twin (must stay silent)]
         ["an inline comparison with a client value", NEXT, "if ((await getServerSession())?.user?.id === ownerId) revalidateTag(tag);", 'if ((await getServerSession())?.user?.id === "u_1") revalidateTag(tag);'],
-        ["a loose comparison with a client value", NEXT, "if ((await auth())?.user?.id == ownerId) revalidateTag(tag);", 'if ((await auth())?.user?.id == "u_1") revalidateTag(tag);'],
-        ["a comparison with a client value inside an && chain", NEXT, "if (tag && (await auth())?.user?.id === ownerId) revalidateTag(tag);", "if (tag && (await auth()) && (await auth())?.user?.id === ownerId) revalidateTag(tag);"],
-        ["a comparison with a client value as a ?: condition", NEXT, "(await auth())?.user?.id === ownerId ? revalidateTag(tag) : null;", "(await auth())?.user?.role === \"admin\" ? revalidateTag(tag) : null;"],
+        ["a loose comparison with a client value", NEXTAUTH, "if ((await auth())?.user?.id == ownerId) revalidateTag(tag);", 'if ((await auth())?.user?.id == "u_1") revalidateTag(tag);'],
+        ["a comparison with a client value inside an && chain", NEXTAUTH, "if (tag && (await auth())?.user?.id === ownerId) revalidateTag(tag);", "if (tag && (await auth()) && (await auth())?.user?.id === ownerId) revalidateTag(tag);"],
+        ["a comparison with a client value as a ?: condition", NEXTAUTH, "(await auth())?.user?.id === ownerId ? revalidateTag(tag) : null;", "(await auth())?.user?.role === \"admin\" ? revalidateTag(tag) : null;"],
         ["a bound session compared with a client value", NEXT, "const s = await getServerSession();\n  if (s?.user?.id === ownerId) revalidateTag(tag);", "const s = await getServerSession();\n  if (s && s.user.id === ownerId) revalidateTag(tag);"],
         ["the supabase envelope in an && chain", NEXT, "if (tag && (await supabase.auth.getUser())) revalidateTag(tag);", "if (tag && (await supabase.auth.getUser()).data.user) revalidateTag(tag);"],
         ["the supabase envelope's data, first operand", NEXT, "if ((await supabase.auth.getUser()).data) revalidateTag(tag);", "if ((await supabase.auth.getUser()).data.user) revalidateTag(tag);"],
@@ -469,16 +531,16 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         ["Clerk's userId denied after the purge", CLERK, 'const a = await auth();\n  const uid = a.userId;\n  revalidateTag(tag);\n  if (!uid) redirect("/login");', 'const { userId } = await auth();\n  if (!userId) redirect("/login");\n  revalidateTag(tag);'],
         ["Clerk's userId in the purge target", CLERK, "const a = await auth();\n  revalidateTag(`${a.userId}-${tag}`);", 'const a = await auth();\n  if (!a.userId) return;\n  revalidateTag(`${a.userId}-${tag}`);'],
       ];
+      const scan = (body: string, head: string) => run([src("app/actions.ts", `"use server";\n${head}\n${body}\n`), NEXTAUTH_MODULE]);
       for (const [name, head, unsafe, twin] of pairs) {
-        const hits = titled(action(fs(unsafe), head), PURGE);
+        const hits = titled(scan(fs(unsafe), head), PURGE);
         expect.soft(hits.length, name).toBe(1);
         expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
-        expect.soft(titled(action(fs(twin), head), PURGE), `${name} (twin)`).toEqual([]);
+        expect.soft(titled(scan(fs(twin), head), PURGE), `${name} (twin)`).toEqual([]);
       }
       // NextAuth v5's auth() returns null when signed out: there the object IS the proof, once the module
       // it comes from is seen to import next-auth (356-S3-1).
-      const nextAuthModule = src("auth.ts", `import NextAuth from "next-auth";\nexport const { auth } = NextAuth({ providers: [] });\n`);
-      expect(titled(run([src("app/actions.ts", `"use server";\n${NEXTAUTH}\n${fs("if (tag && (await auth())) revalidateTag(tag);")}\n`), nextAuthModule]), PURGE)).toEqual([]);
+      expect(titled(scan(fs("if (tag && (await auth())) revalidateTag(tag);"), NEXTAUTH), PURGE)).toEqual([]);
     });
 
     // 356-S1-2: a denial counts only with the right polarity, and only when its branch stops on every
