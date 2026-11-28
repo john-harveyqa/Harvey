@@ -2035,14 +2035,27 @@ const SESSION_APIS: { module: RegExp; member: RegExp }[] = [
   { module: /^jsonwebtoken$/, member: /^verify$/ },
   { module: /^jose$/, member: /^jwtVerify$/ },
   { module: /^stripe$/, member: /^webhooks\.constructEvent$/ },
-  { module: /^@supabase\//, member: /^auth\.(?:getUser|getClaims|getSession)$/ },
+  { module: /^@supabase\//, member: /^auth\.(?:getUser|getClaims)$/ },
 ];
-// The same list, in the deliverable's words (M1-MWSOLE-SCOPE-00).
+// GitLab #2283 (operator ruling 2026-11-27): a session read that, on the server, returns what the
+// cookie holds without asking the auth server. Supabase's `auth.getSession()` is one (Supabase's docs
+// say to use getUser or getClaims on the server), so a forged or stale cookie passes. It is the package's own member, so it is not
+// disclosed by name either: it clears nothing, and a route whose only check it is reports. A
+// GoTrueClient of @supabase/auth-js is the auth client itself, so its `getSession` is the same read.
+const UNVERIFIED_SESSION_APIS: { module: RegExp; member: RegExp }[] = [
+  { module: /^@supabase\//, member: /^auth\.getSession$/ },
+  { module: /^@supabase\/(?:auth-js|gotrue-js)$/, member: /^getSession$/ },
+];
+// The same lists, in the deliverable's words (M1-MWSOLE-SCOPE-00).
 const SESSION_APIS_TEXT =
-  "next-auth getServerSession, getSession and auth; Clerk auth, currentUser and getAuth; better-auth api.getSession; iron-session getIronSession; Lucia validateSession; Auth0 getSession; WorkOS AuthKit withAuth; jsonwebtoken verify; jose jwtVerify; Stripe webhooks.constructEvent; auth on a NextAuth() instance; and Supabase auth.getUser and auth.getClaims, and auth.getSession (credited, though on the server it does not re-verify the session token: GitLab #2283), on a client a Supabase package builds, directly or in an application function whose every return builds one";
-function knownSessionApi(module: string, member: readonly string[]): boolean {
+  "next-auth getServerSession, getSession and auth; Clerk auth, currentUser and getAuth; better-auth api.getSession; iron-session getIronSession; Lucia validateSession; Auth0 getSession; WorkOS AuthKit withAuth; jsonwebtoken verify; jose jwtVerify; Stripe webhooks.constructEvent; auth on a NextAuth() instance; and Supabase auth.getUser and auth.getClaims on a client a Supabase package builds, directly or in an application function whose every return builds one";
+const UNVERIFIED_SESSION_APIS_TEXT =
+  "Supabase auth.getSession is not a check: on the server it returns the session from the cookie without verifying it with Supabase Auth, so a forged or stale cookie passes. A getSession this pass traces to a client a Supabase package builds (directly; through a const alias or destructuring of the client or of its auth, in the function, the module or an import; through application functions that return the client; or through a helper parameter the route passes such a client), or to a GoTrueClient of @supabase/auth-js, clears no route, and a route whose only check it is is reported, with that call named in its finding (GitLab #2283). A getSession call this pass does not trace that way (on a client built in a module it does not read, through a let alias, or from a factory that can return another object, for example) clears a route only by its name and is listed in this row like any other such call; a Supabase auth.getSession listed there is not a check either, so confirm by hand that each such route verifies its caller with auth.getUser or auth.getClaims.";
+type SessionApi = "verified" | "cookie" | undefined;
+function sessionApi(module: string, member: readonly string[]): SessionApi {
   const path = member.join(".");
-  return SESSION_APIS.some((api) => api.module.test(module) && api.member.test(path));
+  const listed = (apis: { module: RegExp; member: RegExp }[]) => apis.some((api) => api.module.test(module) && api.member.test(path));
+  return listed(UNVERIFIED_SESSION_APIS) ? "cookie" : listed(SESSION_APIS) ? "verified" : undefined;
 }
 
 // GitLab #1788: a non-relative import the scan does not resolve to a file is the LIBRARY it names
@@ -2144,6 +2157,47 @@ function localDeclaration(id: ts.Identifier): { initializer?: ts.Expression } | 
   return undefined;
 }
 
+// GitLab #2283: the property path a binding pattern takes to `name` (`{ auth: { getSession: gs } }`
+// gives `["auth", "getSession"]` for `gs`, a plain identifier `[]`); undefined when the pattern does
+// not bind `name`, null when it binds it in a shape this pass does not follow (a rest element, an
+// array pattern, a computed key or a default value, which may be what the name holds).
+function bindingPath(pattern: ts.BindingName, name: string): string[] | null | undefined {
+  if (ts.isIdentifier(pattern)) return pattern.text === name ? [] : undefined;
+  if (ts.isArrayBindingPattern(pattern)) return boundNames(pattern).includes(name) ? null : undefined;
+  for (const el of pattern.elements) {
+    const below = bindingPath(el.name, name);
+    if (below === undefined) continue;
+    const key = el.propertyName === undefined ? (ts.isIdentifier(el.name) ? el.name.text : undefined) : ts.isIdentifier(el.propertyName) || ts.isStringLiteral(el.propertyName) ? el.propertyName.text : undefined;
+    return below === null || key === undefined || el.dotDotDotToken !== undefined || el.initializer !== undefined ? null : [key, ...below];
+  }
+  return undefined;
+}
+
+// GitLab #2283: what an identifier reads inside a function (declarationOf's scoped lookup), keeping a
+// destructuring's path: a plain parameter, a `const` with its initializer and path, or anything else
+// (`let`, `var`, a catch or loop binding, a shape bindingPath does not follow). Undefined for a
+// module-level declaration or import, which BindingReader.moduleConst reads.
+function aliasOf(id: ts.Identifier): { kind: "param"; param: ts.ParameterDeclaration } | { kind: "const"; initializer: ts.Expression; prefix: string[] } | { kind: "other" } | undefined {
+  const d = declarationOf(id);
+  if (d === undefined || d.kind === "import" || (d.kind === "var" && ts.isSourceFile(d.scope))) return undefined;
+  if (d.kind === "param") return ts.isParameter(d.node) && ts.isIdentifier(d.node.name) ? { kind: "param", param: d.node } : { kind: "other" };
+  if (d.kind !== "var") return { kind: "other" };
+  const prefix = bindingPath(d.decl.name, id.text);
+  const isConst = ts.isVariableDeclarationList(d.decl.parent) && (d.decl.parent.flags & ts.NodeFlags.Const) !== 0;
+  return prefix && d.decl.initializer && isConst ? { kind: "const", initializer: d.decl.initializer, prefix } : { kind: "other" };
+}
+
+// A member access's key: `a.b` and `a?.b` give "b", `a["b"]` and `a?.["b"]` give "b"; undefined otherwise.
+function memberKey(e: ts.Expression): string | undefined {
+  if (ts.isPropertyAccessExpression(e)) return e.name.text;
+  return ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression) ? e.argumentExpression.text : undefined;
+}
+
+const isNullish = (e: ts.Expression): boolean => {
+  const v = unwrapValue(e);
+  return v.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(v) && v.text === "undefined");
+};
+
 // What a function returns: its concise body, or every `return` outside its nested functions (a bare
 // `return;` as undefined).
 function returnedExpressions(fn: ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration): (ts.Expression | undefined)[] {
@@ -2167,11 +2221,11 @@ class BindingReader {
     private readonly packages: LibraryPackages,
   ) {}
 
-  /** Whether a member call's callee is a known session API of the library it belongs to (GitLab #1968). */
-  memberIsSessionApi(path: string, member: ts.PropertyAccessExpression): boolean {
+  /** Whether a member call's callee is a known session API of the library it belongs to (GitLab #1968), and whether that API verifies the session (GitLab #2283). */
+  memberSessionApi(path: string, member: ts.PropertyAccessExpression): SessionApi {
     const sf = this.sources.get(path);
     const lib = sf === undefined ? undefined : this.memberLibrary(path, sf, member, BINDING_HOPS);
-    return lib !== undefined && knownSessionApi(lib.module, lib.member);
+    return lib === undefined ? undefined : sessionApi(lib.module, lib.member);
   }
 
   // The package a member belongs to and its path from that package's export: through `.auth` on a
@@ -2202,13 +2256,16 @@ class BindingReader {
   // `return` of which builds a Supabase client itself (one hop). Undefined for anything else.
   // Names are read through `read` (memoized, a full hop budget, a cycle reads as unread), so an
   // `.auth` chain deep in a binding chain is judged the same as one in the route.
-  private authOwner(path: string, sf: ts.SourceFile, expr: ts.Expression, depth = 0, appHop = true): string | undefined {
+  // `appHops` and `nullable` widen the reading for GitLab #2283's refusal only (supabaseMember): more
+  // application functions deep, and a `return null`/`undefined` beside the client's returns (calling
+  // `.auth` on it throws, so every call that runs is on the client). A credit never uses them.
+  private authOwner(path: string, sf: ts.SourceFile, expr: ts.Expression, depth = 0, appHops = 1, nullable = false): string | undefined {
     if (depth > BINDING_HOPS) return undefined;
     const e = unwrapValue(expr);
     if (ts.isIdentifier(e)) {
       if (isNextAuthValue(sf, e)) return "next-auth";
       const local = localDeclaration(e);
-      if (local !== undefined) return local.initializer ? this.authOwner(path, sf, local.initializer, depth + 1, appHop) : undefined;
+      if (local !== undefined) return local.initializer ? this.authOwner(path, sf, local.initializer, depth + 1, appHops, nullable) : undefined;
       const b = this.read(path, e.text);
       return b.kind === "instance" && AUTH_OWNER.test(b.module) ? b.module : undefined;
     }
@@ -2217,13 +2274,96 @@ class BindingReader {
     if (!ts.isIdentifier(callee) || localDeclaration(callee) !== undefined) return undefined;
     const fn = this.read(path, callee.text);
     if (fn.kind === "library") return AUTH_OWNER.test(fn.module) ? fn.module : undefined;
-    if (!appHop || fn.kind !== "body" || !isFunctionLike(fn.node)) return undefined;
+    if (appHops <= 0 || fn.kind !== "body" || !isFunctionLike(fn.node)) return undefined;
     const fsf = this.sources.get(fn.path);
-    const returned = returnedExpressions(fn.node);
+    const returned = returnedExpressions(fn.node).filter((r) => !(nullable && r !== undefined && isNullish(r)));
     if (fsf === undefined || returned.length === 0) return undefined;
-    const owners = new Set(returned.map((r) => (r === undefined ? undefined : this.authOwner(fn.path, fsf, r, depth + 1, false))));
+    const owners = new Set(returned.map((r) => (r === undefined ? undefined : this.authOwner(fn.path, fsf, r, depth + 1, appHops - 1, nullable))));
     const [only] = owners;
     return owners.size === 1 && only !== undefined && /^@supabase\//.test(only) ? only : undefined;
+  }
+
+  // GitLab #2283: whether `expr` is the member path `target` read from a client a Supabase package
+  // builds (`["auth", "getSession"]` for a callee, `[]` for the client itself), followed through what
+  // memberLibrary does not read: a `const` alias or destructuring (in the function, at module level,
+  // or imported, renamed or re-exported), a string-literal element access, optional chaining, `.bind`,
+  // application functions up to BINDING_HOPS deep that return the client or nothing, and a helper
+  // parameter the caller passes such a client (`clientParams`). It is used only to REFUSE a credit
+  // (a session read from the cookie alone is no check, by name or otherwise), never to grant one, so
+  // reading further than the credit path clears no route. A `new GoTrueClient()` of @supabase/auth-js is
+  // the auth client itself, so its `getSession` is the same read.
+  supabaseMember(path: string, expr: ts.Expression, target: readonly string[], clientParams: ReadonlySet<ts.Node>): boolean {
+    let p = path;
+    let s = this.sources.get(path);
+    let e: ts.Expression = expr;
+    let names: string[] = [];
+    for (let hop = 0; s !== undefined && hop < 4 * BINDING_HOPS; hop++) {
+      e = unwrapValue(e);
+      if (names.length > target.length || !names.every((n, i) => n === target[target.length - names.length + i])) return false;
+      if (names.length === target.length) {
+        const d = ts.isIdentifier(e) ? aliasOf(e) : undefined;
+        if (d?.kind === "param") return clientParams.has(d.param);
+        if (/^@supabase\//.test(this.authOwner(p, s, e, 0, BINDING_HOPS, true) ?? "")) return true;
+        if (d === undefined || d.kind === "other") return false;
+      } else if (names.length === target.length - 1 && target[0] === "auth" && names[0] === "getSession" && (ts.isNewExpression(e) || ts.isCallExpression(e))) {
+        const built = this.valueIn(p, s, e, BINDING_HOPS);
+        if (built.kind === "instance" && /^@supabase\/(?:auth-js|gotrue-js)$/.test(built.module)) return true;
+      }
+      if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "bind") {
+        e = e.expression.expression;
+        continue;
+      }
+      const key = memberKey(e);
+      if (key !== undefined && (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e))) {
+        names = [key, ...names];
+        e = e.expression;
+        continue;
+      }
+      if (!ts.isIdentifier(e)) return false;
+      const d = aliasOf(e);
+      if (d?.kind === "const") {
+        names = [...d.prefix, ...names];
+        e = d.initializer;
+        continue;
+      }
+      if (d !== undefined) return false;
+      const m = this.moduleConst(p, e.text, BINDING_HOPS);
+      if (m === undefined) return false;
+      [p, s, e, names] = [m.path, this.sources.get(m.path), m.initializer, [...m.prefix, ...names]];
+    }
+    return false;
+  }
+
+  // The module-level `const` a name reads, in `path` or through the import that binds it (renamed and
+  // re-exported exports followed), with the property path a destructuring takes from its initializer.
+  private moduleConst(path: string, name: string, hops: number): { path: string; initializer: ts.Expression; prefix: string[] } | undefined {
+    const sf = this.sources.get(path);
+    if (!sf || hops <= 0) return undefined;
+    for (const s of sf.statements) {
+      if (!ts.isVariableStatement(s)) continue;
+      for (const d of s.declarationList.declarations) {
+        const prefix = bindingPath(d.name, name);
+        if (prefix === undefined) continue;
+        return prefix !== null && d.initializer && (s.declarationList.flags & ts.NodeFlags.Const) !== 0 ? { path, initializer: d.initializer, prefix } : undefined;
+      }
+    }
+    const imported = this.importedFrom(path, name);
+    return imported && imported.name !== "*" ? this.exportedConst(imported.path, imported.name, hops - 1) : undefined;
+  }
+
+  private exportedConst(path: string, exported: string, hops: number): { path: string; initializer: ts.Expression; prefix: string[] } | undefined {
+    const sf = this.sources.get(path);
+    if (!sf || hops <= 0) return undefined;
+    for (const s of sf.statements) {
+      if (!ts.isExportDeclaration(s) || s.isTypeOnly || !s.exportClause || !ts.isNamedExports(s.exportClause)) continue;
+      const el = s.exportClause.elements.find((x) => !x.isTypeOnly && x.name.text === exported);
+      if (!el) continue;
+      const local = (el.propertyName ?? el.name).text;
+      if (!s.moduleSpecifier) return this.moduleConst(path, local, hops - 1);
+      const target = ts.isStringLiteral(s.moduleSpecifier) ? resolveImport(path, s.moduleSpecifier.text, this.sourcePaths, this.aliases) : undefined;
+      return target ? this.exportedConst(target, local, hops - 1) : undefined;
+    }
+    return this.moduleConst(path, exported, hops - 1);
   }
 
   /** The module and export a local name is imported from, when the scan loaded that module. */
@@ -2352,6 +2492,8 @@ interface InlineCheck {
   hit: boolean;
   /** A session/verifier call the route clears on only by its name: its binding was not read. */
   byName?: string;
+  /** GitLab #2283: a Supabase auth.getSession() call it makes, which is no check: its label and location, for the finding. */
+  cookieRead?: string;
 }
 
 // A check in `root` (the request's own code, or a helper's body): a session read whose result is
@@ -2361,31 +2503,43 @@ interface InlineCheck {
 // of its package (SESSION_APIS, GitLab #1968), and anything else (an unread binding, an app object's
 // method, a package LibraryPackages does not prove is the library, a name nothing declares or
 // imports, GitLab #1788) by the name the code calls, recorded in `byName` and disclosed.
-function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberIsSessionApi: (member: ts.PropertyAccessExpression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, inputs: ReadonlySet<string>, entry = false): InlineCheck {
+// GitLab #2283: a Supabase auth.getSession() (UNVERIFIED_SESSION_APIS, or a call `cookieSessionRead`
+// traces to one through an alias, a destructuring or a helper parameter) is no check at all: it is
+// neither credited nor named, and it is kept in `cookieRead` so the route's finding can say why.
+function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberSessionApi: (member: ts.PropertyAccessExpression) => SessionApi, cookieSessionRead: (callee: ts.Expression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, inputs: ReadonlySet<string>, entry = false): InlineCheck {
   let hit = false;
   let byName: string | undefined;
+  let cookieRead: string | undefined;
+  const where = (n: ts.CallExpression) => `\`${calleeLabel(n.expression).slice(0, 80)}()\` at ${loc(sf.fileName, sf, n)}`;
   const visit = (n: ts.Node) => {
     if (hit) return;
+    // Any callee shape, an element access included: it is only recorded, and clears nothing.
+    const refused = ts.isCallExpression(n) && cookieSessionRead(n.expression);
+    if (refused) cookieRead ??= where(n);
     if (ts.isCallExpression(n) && (ts.isIdentifier(n.expression) || ts.isPropertyAccessExpression(n.expression))) {
       const callee = n.expression;
       const binding = ts.isIdentifier(callee) ? bindingOf(callee.text) : undefined;
       if (binding?.kind === "body") {
         const helper = helperGates(binding, n);
         if (helper.hit) hit = true;
-        else if (helper.byName !== undefined) byName ??= helper.byName;
+        else {
+          if (helper.byName !== undefined) byName ??= helper.byName;
+          cookieRead ??= helper.cookieRead;
+        }
       }
       let name: string | undefined = ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
       if (ts.isIdentifier(callee) && binding?.kind !== "body") name = binding?.kind === "library" || (binding?.kind === "unread" && binding.name !== undefined) ? binding.name : callee.text;
       const qualifier = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) ? callee.expression.text : undefined;
       const session = !hit && name !== undefined && ((SESSION_READ.test(name) && (resultIsConsumed(n, root) || isExportedInitializer(n))) || SESSION_ASSERT.test(name) || (name === "verify" && qualifier === "jwt"));
-      const known = session && (ts.isIdentifier(callee) ? binding?.kind === "library" && knownSessionApi(binding.module, binding.member.length ? binding.member : [binding.name]) : memberIsSessionApi(callee));
-      if (known) hit = true;
-      else if (session) byName ??= ts.isIdentifier(callee) ? name : calleeLabel(callee).slice(0, 80);
+      const api = !session ? undefined : ts.isIdentifier(callee) ? (binding?.kind === "library" ? sessionApi(binding.module, binding.member.length ? binding.member : [binding.name]) : undefined) : memberSessionApi(callee);
+      if (api === "verified") hit = true;
+      else if (api === "cookie") cookieRead ??= where(n);
+      else if (session && !refused) byName ??= ts.isIdentifier(callee) ? name : calleeLabel(callee).slice(0, 80);
     }
     if (!hit) ts.forEachChild(n, visit);
   };
   visit(root);
-  return hit || comparesSecret(sf, root, inputs, entry) ? { hit: true } : { hit: false, byName };
+  return hit || comparesSecret(sf, root, inputs, entry) ? { hit: true } : { hit: false, byName, cookieRead };
 }
 
 // ---- The strict judgement of a shared-secret check (GitLab #2204, GitLab #2279; MR !355 round 5) ----
@@ -3470,9 +3624,11 @@ const HELPER_DEPTH = 6;
 // authMiddleware)`), so a helper that calls its parameter is judged by the function it was handed.
 type Params = ReadonlyMap<string, Binding>;
 const NO_PARAMS: Params = new Map();
+const NO_CLIENTS: ReadonlySet<ts.Node> = new Set();
 
-// undefined when the route makes no check this pass credits; `byName` names the call it was
-// cleared on when that call was matched only by its name.
+// `cleared` false when the route makes no check this pass credits, with `cookieRead` naming the
+// Supabase auth.getSession() call it makes instead, if any (GitLab #2283); `byName` names the call it
+// was cleared on when that call was matched only by its name.
 //
 // GitLab #1965: a helper's BODY is judged the way the route's own code is (checksInline, in the
 // helper's own module, its callees read through BindingReader), never by a session-like name
@@ -3484,21 +3640,24 @@ const NO_PARAMS: Params = new Map();
 // `emailAccountMiddleware` to `withMiddleware`, which calls it), up to HELPER_DEPTH helpers deep.
 // GateResolver still finds the helpers BindingReader does not read (a namespace import, a dynamic
 // import), with the same structural test; its gateWhere is unchanged for its other callers.
-function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver, bindings: BindingReader, sources: Map<string, ts.SourceFile>, secrets: SecretJudge): { byName?: string } | undefined {
+function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver, bindings: BindingReader, sources: Map<string, ts.SourceFile>, secrets: SecretJudge): { cleared: true; byName?: string } | { cleared: false; cookieRead?: string } {
   const pathOf = new Map([...sources].map(([p, s]) => [s, p] as const));
   // Per helper body and parameter binding: the judgement and the depth it was made with (a deeper
   // allowance can only add).
   const judged = new Map<string, { depth: number; r: InlineCheck }>();
   const signature = (node: ts.Node, params: Params) => `${pathOf.get(node.getSourceFile()) ?? ""}:${node.pos}|${[...params].map(([k, b]) => `${k}=${b.kind === "body" ? `${b.path}:${b.node.pos}` : b.kind === "library" ? `${b.module}#${b.member.join(".")}` : b.kind}`).join(",")}`;
-  const judge = (hpath: string, hsf: ts.SourceFile, node: ts.Node, depth: number, params: Params, inputs: ReadonlySet<string>): InlineCheck => {
-    const key = `${signature(node, params)}|${[...inputs].sort().join(",")}`;
+  // GitLab #2283: the Supabase getSession a callee reaches, with the helper parameters the caller
+  // passes a Supabase client (`clients`).
+  const cookieReadIn = (hpath: string, clients: ReadonlySet<ts.Node>) => (callee: ts.Expression) => bindings.supabaseMember(hpath, callee, ["auth", "getSession"], clients);
+  const judge = (hpath: string, hsf: ts.SourceFile, node: ts.Node, depth: number, params: Params, inputs: ReadonlySet<string>, clients: ReadonlySet<ts.Node> = NO_CLIENTS): InlineCheck => {
+    const key = `${signature(node, params)}|${[...inputs].sort().join(",")}|${[...clients].map((c) => c.pos).join(",")}`;
     const memo = judged.get(key);
     if (memo && memo.depth >= depth) return memo.r;
     if (depth <= 0) return { hit: false };
     judged.set(key, { depth, r: { hit: false } }); // a recursive helper: the inner visit sees no check
     const bindingOf = (name: string) => params.get(name) ?? bindings.read(hpath, name);
-    const own = (b: Binding & { kind: "body" }, call: ts.CallExpression) => helperCheck(b, call, node, depth - 1, hpath, hsf, bindingOf, inputs);
-    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberIsSessionApi(hpath, member), own, inputs);
+    const own = (b: Binding & { kind: "body" }, call: ts.CallExpression) => helperCheck(b, call, node, depth - 1, hpath, hsf, bindingOf, inputs, clients);
+    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberSessionApi(hpath, member), cookieReadIn(hpath, clients), own, inputs);
     judged.set(key, { depth, r });
     return r;
   };
@@ -3508,11 +3667,12 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
   // declare `authHeader` still bind it, 355-R2-2). The parameters of a function the helper RETURNS are
   // not bound here: whether a returned function becomes the route's handler, and what it is called
   // with, is SecretJudge's question (355-R2-3, 355-S1-1).
-  const helperCheck = (body: Binding & { kind: "body" }, call: ts.CallExpression, caller: ts.Node, depth: number, callerPath: string, callerSf: ts.SourceFile, callerBinding: (name: string) => Binding, callerInputs: ReadonlySet<string>): InlineCheck => {
+  const helperCheck = (body: Binding & { kind: "body" }, call: ts.CallExpression, caller: ts.Node, depth: number, callerPath: string, callerSf: ts.SourceFile, callerBinding: (name: string) => Binding, callerInputs: ReadonlySet<string>, callerClients: ReadonlySet<ts.Node> = NO_CLIENTS): InlineCheck => {
     const hsf = sources.get(body.path);
     if (hsf === undefined || !(canDeny(body.node) || resultIsConsumed(call, caller) || isExportedInitializer(call))) return { hit: false };
     const params = new Map<string, Binding>();
     const inputs = new Set<string>();
+    const clients = new Set<ts.Node>();
     if (isFunctionLike(body.node)) {
       body.node.parameters.forEach((p, i) => {
         const arg = call.arguments[i];
@@ -3521,25 +3681,35 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
         const local = ts.isIdentifier(a0) && !callerInputs.has(a0.text) ? localDeclaration(a0)?.initializer : undefined;
         if (derives(callerSf, local ?? arg, "input", callerInputs)) for (const n of boundNames(p.name)) inputs.add(n);
         if (!ts.isIdentifier(p.name)) return;
+        if (bindings.supabaseMember(callerPath, arg, [], callerClients)) clients.add(p);
         const a = unwrapValue(arg);
         if (ts.isArrowFunction(a) || ts.isFunctionExpression(a)) params.set(p.name.text, { kind: "body", path: callerPath, node: a });
         else if (ts.isIdentifier(a)) params.set(p.name.text, callerBinding(a.text));
       });
     }
-    return judge(body.path, hsf, body.node, depth, params, inputs);
+    const r = judge(body.path, hsf, body.node, depth, params, inputs, clients);
+    if (!r.hit && r.byName === undefined && r.cookieRead !== undefined) refusedHelpers.add(body.node);
+    return r;
   };
+  // GitLab #2283: a helper whose bound call reads Supabase's getSession (its client parameter bound
+  // to the caller's client) and nothing else. GateResolver re-reads the same helper with no binding,
+  // so it is kept from clearing the route by name on that call.
+  const refusedHelpers = new Set<ts.Node>();
   // A helper GateResolver finds without a call this pass reads: no parameter is known to hold request
   // input, not even one of a function it returns, since nothing shows that function becomes the
   // handler (GitLab #2279, 355-R2-3).
   const unboundInputs: ReadonlySet<string> = new Set<string>();
+  let cookieRead: string | undefined;
   const structural = (hsf: ts.SourceFile, node: ts.Node) => {
     const hpath = pathOf.get(hsf);
-    return hpath !== undefined && judge(hpath, hsf, node, HELPER_DEPTH, NO_PARAMS, unboundInputs).hit;
+    const r = hpath === undefined ? undefined : judge(hpath, hsf, node, HELPER_DEPTH, NO_PARAMS, unboundInputs);
+    cookieRead ??= r?.cookieRead;
+    return r?.hit === true;
   };
   let nameOnly: string | undefined;
   const byNameOnly = (hsf: ts.SourceFile, node: ts.Node) => {
     const hpath = pathOf.get(hsf);
-    const label = hpath === undefined ? undefined : judge(hpath, hsf, node, HELPER_DEPTH, NO_PARAMS, unboundInputs).byName;
+    const label = hpath === undefined || refusedHelpers.has(node) ? undefined : judge(hpath, hsf, node, HELPER_DEPTH, NO_PARAMS, unboundInputs).byName;
     nameOnly ??= label;
     return label !== undefined;
   };
@@ -3547,14 +3717,15 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
   let byName: string | undefined;
   for (const root of routeRoots(sf)) {
     const rootInputs = entryParams(root);
-    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberIsSessionApi(path, member), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), rootInputs, true);
-    if (inline.hit || gates.gateWhere(structural, path, root) !== undefined) return {};
+    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberSessionApi(path, member), cookieReadIn(path, NO_CLIENTS), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), rootInputs, true);
+    if (inline.hit || gates.gateWhere(structural, path, root) !== undefined) return { cleared: true };
     byName ??= inline.byName;
+    cookieRead ??= inline.cookieRead;
     if (byName === undefined && gates.gateWhere(byNameOnly, path, root) !== undefined) byName = nameOnly;
   }
   // The strict judgement, after the parity one: it outranks a by-name clearance, which is weaker.
-  if (secrets.routeChecks(path, sf)) return {};
-  return byName === undefined ? undefined : { byName };
+  if (secrets.routeChecks(path, sf)) return { cleared: true };
+  return byName === undefined ? { cleared: false, cookieRead } : { cleared: true, byName };
 }
 
 /** Staged population counts, so a zero is legible as WHICH stage emptied. */
@@ -3679,7 +3850,7 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
       }
       census.covered++;
       const cleared = routeAuthenticates(path, sf, gates, bindings, sources, secrets);
-      if (cleared) {
+      if (cleared.cleared) {
         census.selfAuthenticated++;
         if (cleared.byName !== undefined) {
           census.selfAuthenticatedByName++;
@@ -3692,6 +3863,15 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
       const query = read.kind === "service-role" ? "service-role query" : READ_TEXT[read.kind];
       const runs = read.kind === "service-role" ? "a service-role (RLS-bypassing) query" : `a ${query}`;
       const database = read.kind === "service-role" ? "the database does not re-check either, because the service-role client bypasses RLS" : `this pass reads no database-side row policy behind a ${query}, which runs on the application's own database connection`;
+      // GitLab #2283 (366-R1-1): a route whose only session read is Supabase's auth.getSession() is told
+      // so, with the call, why it is no check and what to call instead; any other route keeps the text.
+      const getSession = cleared.cookieRead;
+      const noCheck = getSession
+        ? `, and the code a request runs here reads the session with Supabase ${getSession}: auth.getSession() returns the session stored in the request's cookie without verifying it with Supabase Auth, so a forged or stale cookie passes it, and this pass does not count it as a check (GitLab #2283). It makes no other session/auth check whose outcome it uses, no throwing verifier call and no shared-secret comparison against request input, in its own body or in any helper this pass resolved`
+        : ", and the code a request runs here makes no session/auth check whose outcome it uses, no throwing verifier call and no shared-secret comparison against request input, in its own body or in any helper this pass resolved";
+      const recheck = getSession
+        ? `Verify the caller in the route (or in a data-access function every caller goes through) before the ${query} runs: replace Supabase ${getSession} with auth.getUser() or auth.getClaims(), which verify the session with Supabase Auth, and check the role on the verified user. Keep the middleware as the first layer, not the only one.`
+        : `Re-check the caller in the route (or in a data-access function every caller goes through): read the session server-side and verify the role before the ${query} runs. Keep the middleware as the first layer, not the only one.`;
       findings.push(
         mechanicalFinding({
           id: `AUTH-mw-sole-authz-${path.replace(/[^a-zA-Z0-9]+/g, "-")}`,
@@ -3700,9 +3880,9 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
           category: "Broken access control",
           taxonomy: "Middleware is the sole authorization layer for a privileged route",
           location: loc(path, sf, read.node),
-          evidence: `Heuristic "mw-sole-authz": ${mw.path} matches the confirmed gate shape "${mw.gate.shape}" (${SHAPE_TEXT[mw.gate.shape]}), with the deny \`${mw.gate.deny}\`, and its matcher admits \`${url}\`, the URL this file serves. Scope of this claim: from the source as committed, this pass verified the gate's shape (read literally, not executed), the matcher, that next.config sets only keys it confirms leave routing and module resolution alone, that each verification library is a listed registry package with no override, and that the app's Next version is at or above the CVE-2025-29927 fix. It does not evaluate these build-time inputs: a Babel config, instrumentation.* files, committed .env* files, tsconfig path aliases in any file other than a tsconfig*.json or jsconfig*.json, and package.json browser, imports and exports aliases. Where it found one that could change the gate, it disclosed the middleware instead of making this claim. This file ${read.via ? `calls ${read.via.name} from ${read.via.path}, which runs ${runs}` : `runs ${runs}`}, and the code a request runs here makes no session/auth check whose outcome it uses, no throwing verifier call and no shared-secret comparison against request input, in its own body or in any helper this pass resolved, so that middleware is the only authorization check this pass found between a caller and this data. Not examined: a check in a parent layout, a framework plugin, or a gateway outside the scanned tree.`,
+          evidence: `Heuristic "mw-sole-authz": ${mw.path} matches the confirmed gate shape "${mw.gate.shape}" (${SHAPE_TEXT[mw.gate.shape]}), with the deny \`${mw.gate.deny}\`, and its matcher admits \`${url}\`, the URL this file serves. Scope of this claim: from the source as committed, this pass verified the gate's shape (read literally, not executed), the matcher, that next.config sets only keys it confirms leave routing and module resolution alone, that each verification library is a listed registry package with no override, and that the app's Next version is at or above the CVE-2025-29927 fix. It does not evaluate these build-time inputs: a Babel config, instrumentation.* files, committed .env* files, tsconfig path aliases in any file other than a tsconfig*.json or jsconfig*.json, and package.json browser, imports and exports aliases. Where it found one that could change the gate, it disclosed the middleware instead of making this claim. This file ${read.via ? `calls ${read.via.name} from ${read.via.path}, which runs ${runs}` : `runs ${runs}`}${noCheck}, so that middleware is the only authorization check this pass found between a caller and this data. Not examined: a check in a parent layout, a framework plugin, or a gateway outside the scanned tree.`,
           impact: `If the middleware stops running for this URL — a matcher edit, a framework middleware-bypass bug such as CVE-2025-29927 (one request header skipped Next.js middleware entirely), or a rewrite that lands here — no check this pass can see stands between the caller and the ${READ_TEXT[read.kind]}, and ${database}.`,
-          fix: `Re-check the caller in the route (or in a data-access function every caller goes through): read the session server-side and verify the role before the ${query} runs. Keep the middleware as the first layer, not the only one.`,
+          fix: recheck,
           precisionTier: "review",
           cwe: ["CWE-862: Missing Authorization"],
           owasp: ["A01:2021 - Broken Access Control"],
@@ -3805,7 +3985,7 @@ function scopeDisclosure(census: MwSoleAuthzCensus, matchedByName: readonly stri
     "because the code the route runs uses the result of a session/auth call, calls a verifier that throws for a failing caller, or compares a shared secret from the environment against request input, itself or in a helper that can deny or whose result it uses (this pass confirmed the check runs and its outcome is used, not that it admits only the right callers: GitLab #1701)";
   const byName = `${k} only because ${plural(k, "it calls a function", "they call functions")} with a session-like name and ${plural(k, "uses its result", "use the result")}, in its own code or in a helper; that function is the application's own, a value it builds, or a library member that is not one of the session reads this pass credits, so this pass did not confirm that the call checks the caller (matched by its name: ${matchedByName.join(", ")}; confirm by hand that each route named as matched by name re-checks its caller)`;
   // GitLab #1968: which calls count as a session read, and which only by their name.
-  const credited = ` A session/auth call is credited as a check only when it is one of these session reads or verifiers of the package it comes from: ${SESSION_APIS_TEXT}. Any other call with a session-like name (on the application's own code, an object it builds, or another package's member, such as an admin SDK's users.getUser) clears a route only on that name, and every such route is listed in this row.`;
+  const credited = ` A session/auth call is credited as a check only when it is one of these session reads or verifiers of the package it comes from: ${SESSION_APIS_TEXT}. ${UNVERIFIED_SESSION_APIS_TEXT} Any other call with a session-like name (on the application's own code, an object it builds, or another package's member, such as an admin SDK's users.getUser) clears a route only on that name, and every such route is listed in this row.`;
   const cleared = census.selfAuthenticated
     ? `, of which ${census.selfAuthenticated} ${plural(census.selfAuthenticated, "was", "were")} cleared${k ? `: ${read ? `${read} ${because}; and ` : ""}${byName}` : ` ${because}`}`
     : "";
