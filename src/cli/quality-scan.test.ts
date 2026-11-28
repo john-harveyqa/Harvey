@@ -16,6 +16,7 @@ import type { Finding } from "../findings.js";
 import { digestObservedPaths, readCorpusScannerScope } from "../corpus-scanner-scope.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { createQualityScanTestHarness } from "./quality-scan-test-support.js";
+import { buildHtml } from "../../report-template/render.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const CLI = join(REPO_ROOT, "src", "cli", "quality-scan.ts");
@@ -1892,11 +1893,19 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     return { preload, reads: () => lines().filter((line) => line !== "started"), started: () => lines().includes("started") };
   }
 
-  async function scan(repo: string, fixture: string, preload: string): Promise<{ findings: Finding[]; text: string }> {
+  // The engagement report built from the CLI's own findings, as text, so a test can follow them to the client document.
+  const META = {
+    client: "Acme", subtitle: "q", date: "2026-11-28", commit: "abc1234", auditor: "Harvey", confidential: true,
+    overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+  };
+  const rendered = (findings: Finding[]): string => buildHtml({ meta: META, findings }).replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+
+  async function scan(repo: string, fixture: string, preload: string): Promise<{ findings: Finding[]; text: string; report: string }> {
     const output = join(fixture, "findings.json");
     await spawnCli(process.execPath, ["--require", preload, "--import", "tsx", CLI, repo, "--timeout", "60", "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });
     const text = readFileSync(output, "utf8");
-    return { findings: JSON.parse(text) as Finding[], text };
+    const findings = JSON.parse(text) as Finding[];
+    return { findings, text, report: rendered(findings) };
   }
 
   const sentence = (label: string, value: string, why: string) =>
@@ -1915,10 +1924,15 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
   ] as const)("refuses a %s setting that leaves the target: knip reads and runs nothing of the sibling, and no finding names it (%#)", async (where, config, label, value, why) => {
     const { fixture, repo, sibling, outside } = knipFixture(where, config);
     const watch = watchedKnip(fixture, sibling);
-    const { findings, text } = await scan(repo, fixture, watch.preload);
+    const { findings, text, report } = await scan(repo, fixture, watch.preload);
     expect(watch.reads()).toEqual([]);
     expect(existsSync(join(outside, "sibling-config-ran"))).toBe(false);
-    for (const leaked of ["knip-sibling/operator-secret", "operator-secret.ts", MARKER]) expect(text).not.toContain(leaked);
+    for (const leaked of ["knip-sibling/operator-secret", "operator-secret.ts", MARKER]) {
+      expect(text).not.toContain(leaked);
+      expect(report).not.toContain(leaked);
+    }
+    // The refusal reaches the rendered report whole.
+    expect(report).toContain(sentence(label, value, why));
     // An executable configuration also keeps main's disclosure that its workspace selection could not be inspected.
     expect(findings.find((finding) => finding.id === "M5-00")?.evidence.startsWith(`knip did not complete: (repo root): ${sentence(label, value, why)}`)).toBe(true);
     // Refused, not retried: the reduced tier would measure a population the client did not configure.
@@ -1935,15 +1949,20 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     const { findings } = await scan(repo, fixture, watch.preload);
     expect(findings.find((finding) => finding.id === "M5-98")).toBeUndefined();
     expect(findings.some((finding) => finding.title === "Unused file: src/orphan.ts")).toBe(true);
-    expect(findings.find((finding) => finding.id === "M5-CONFIG-00")?.evidence).toBe(`Settings in the project's knip configuration (a knip configuration file or the knip key of package.json) this scan did not apply: "treatConfigHintsAsErrors". The dead-code result was measured as if they were absent, because they decide only whether knip reports failure through its exit status, which this scan does not use.`);
+    const disclosure = findings.find((finding) => finding.id === "M5-CONFIG-00");
+    expect(disclosure?.evidence).toBe(`Settings in the project's knip configuration (a knip configuration file or the knip key of package.json) this scan did not apply: "treatConfigHintsAsErrors". The dead-code result was measured as if they were absent, because they decide only whether knip reports failure through its exit status, which this scan does not use.`);
+    expect(rendered(findings)).toContain(`M5-CONFIG-00 ${disclosure!.title} — ${disclosure!.evidence}`);
     expect(watch.reads()).toEqual([]);
   }, 180_000);
 
   it("refuses a knip report naming a file outside the target, without naming it", async () => {
     const { fixture, repo, sibling } = knipFixture("knip.json", { entry: ["src/index.ts"], project: ["src/**/*.ts"] });
     const watch = watchedKnip(fixture, sibling, JSON.stringify({ files: ["../knip-sibling/operator-secret.ts"], issues: [] }));
-    const { findings, text } = await scan(repo, fixture, watch.preload);
-    for (const leaked of ["knip-sibling", "operator-secret"]) expect(text).not.toContain(leaked);
+    const { findings, text, report } = await scan(repo, fixture, watch.preload);
+    for (const leaked of ["knip-sibling", "operator-secret"]) {
+      expect(text).not.toContain(leaked);
+      expect(report).not.toContain(leaked);
+    }
     expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toBe("knip did not complete: (repo root): the knip dead-code engine reported a file outside the scanned folder, so its result was not used and the dead-code pass is not assessed");
   }, 180_000);
 
