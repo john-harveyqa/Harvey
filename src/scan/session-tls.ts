@@ -30,10 +30,12 @@ function trustWords(tls: SessionTls): string {
 // The session had to use TLS and did not get it, or could not load the root certificate file it was to check against:
 // either way it stopped before any connection or before any credential left.
 export class SessionTlsRefused extends Error {
-  constructor(readonly tls: SessionTls, readonly errorCode: string, readonly stage: "server" | "root-certificate" = "server", readonly detail = "") {
+  constructor(readonly tls: SessionTls, readonly errorCode: string, readonly stage: "server" | "root-certificate" | "several-hosts" = "server", readonly detail = "") {
     super(stage === "server"
       ? `the scan's database session must use TLS (${trustWords(tls)}) and the TLS connection to the server was not completed (${errorCode})`
-      : `the scan's database session must check the server certificate against the root certificate file from ${tls.file!.source}, and that file ${detail}`);
+      : stage === "root-certificate"
+        ? `the scan's database session must check the server certificate against the root certificate file from ${tls.file!.source}, and that file ${detail}`
+        : `the scan's database session must check the server certificate (${trustWords(tls)}) and the connection string lists several hosts, so it made no connection`);
   }
   get words(): string { return trustWords(this.tls); }
 }
@@ -82,19 +84,25 @@ function dialTls(tls: SessionTls, options: ConnectionOptions): (dial: DialOption
     const host = dial.host[0] || "localhost";
     const port = dial.port[0]!;
     const raw = connect({ host, port });
-    let stage: "tcp" | "tls" = "tcp";
+    // 365-R3-1: the TLS stage begins when the server's one-byte answer to the SSL request has been READ. Until then a
+    // connect error, a reset, a close or the timer is an ordinary connection error, in the shapes postgres.js gives them
+    // (the socket's own error; `CONNECT_TIMEOUT` and `CONNECTION_CLOSED` carrying the address), because nothing says the
+    // cause is TLS: an overloaded pooler or a firewall looks exactly like this. After the answer, a refusal is TLS's.
+    let stage: "answer" | "handshake" = "answer";
+    const plain = (code: string): Error => Object.assign(new Error(`write ${code} ${host}:${port}`), { code, errno: code, address: host, port });
     const fail = (e: Error): void => { clearTimeout(timer); raw.destroy(); reject(e); };
     const refused = (code: string): Error => new SessionTlsRefused(tls, code);
     const timer = dial.connect_timeout
-      ? setTimeout(() => fail(stage === "tcp" ? Object.assign(new Error(`write CONNECT_TIMEOUT ${host}:${port}`), { code: "CONNECT_TIMEOUT" }) : refused("TLS_HANDSHAKE_TIMEOUT")), dial.connect_timeout * 1_000)
+      ? setTimeout(() => fail(stage === "answer" ? plain("CONNECT_TIMEOUT") : refused("TLS_HANDSHAKE_TIMEOUT")), dial.connect_timeout * 1_000)
       : undefined;
-    raw.once("error", (e) => fail(stage === "tcp" ? e : refused((e as { code?: string }).code ?? "SOCKET_ERROR")));
+    raw.once("error", (e) => fail(stage === "answer" ? e : refused((e as { code?: string }).code ?? "SOCKET_ERROR")));
     raw.once("connect", () => {
-      stage = "tls";
-      raw.once("close", () => fail(refused("SSL_ANSWER_CLOSED")));
+      raw.once("close", () => fail(plain("CONNECTION_CLOSED")));
       raw.once("data", (answer: Buffer) => {
         raw.removeAllListeners("close");
+        // `N` (no TLS), `E` (an error response) or any other byte: the server was asked for TLS and did not give it.
         if (answer[0] !== 83) return fail(refused(answer[0] === 78 ? "SERVER_HAS_NO_TLS" : "SSL_ANSWER_UNEXPECTED"));
+        stage = "handshake";
         // `host` names what the certificate is checked against under verify-full: Node reads it from the options, and
         // from the socket only when the socket carries it, which a socket dialled by IP address does not (MEASURED 2026-11-28:
         // the check ran against `localhost` and refused a certificate that names 127.0.0.1).
@@ -144,10 +152,17 @@ export async function openTlsSession(postgres: Postgres, connection: string): Pr
   // The root certificate file is loaded, and refused if it is unusable, before the first client is let go and before any socket.
   const options = tlsOptions(tls);
   await first.end();
-  const sql = resolved.host.length > 1
-    ? postgres(connection, { ...SESSION_OPTIONS, ssl: options })
-    : postgres(connection, { ...SESSION_OPTIONS, ssl: false, socket: dialTls(tls, options) } as object);
-  return { sql, driverSsl, tls };
+  if (resolved.host.length > 1) {
+    // 365-S3-1: postgres.js's own TLS leaves the server name unset for an IP host, so Node checks the certificate against
+    // `localhost` and not the address dialled: under verification it would accept a certificate for the wrong name and
+    // refuse the right one. A list of hosts is therefore refused where a certificate must be checked, before any
+    // connection. The option of dialling each host in turn was not taken: postgres.js drops the error of a `socket`
+    // dialler while another host is left in the list (read from connection.js error() in 3.4.9, not run: the scan would
+    // wait), and its target_session_attrs retry rotates hosts through its own state.
+    if (tls.trust !== "none") throw new SessionTlsRefused(tls, "SEVERAL_HOSTS", "several-hosts");
+    return { sql: postgres(connection, { ...SESSION_OPTIONS, ssl: options }), driverSsl, tls };
+  }
+  return { sql: postgres(connection, { ...SESSION_OPTIONS, ssl: false, socket: dialTls(tls, options) } as object), driverSsl, tls };
 }
 
 // The refusal a failed first query is, if it is the TLS stage of a session that must use TLS.

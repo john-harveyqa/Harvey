@@ -926,6 +926,7 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
 // 365-R2-2: its words say what the session was checking against, and its fix names what clears each cause.
 function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
   const rootFile = refusal.stage === "root-certificate";
+  const several = refusal.stage === "several-hosts";
   const asked = `(${refusal.words}; the strictest of the PGSSLMODE and PGSSLROOTCERT environment variables on the operator machine, the connection string, and a root certificate file at ~/.postgresql/root.crt where libpq would read it)`;
   const unread = "so no catalog, Advisor lint, authorization, drift, Realtime or storage check ran against the database, and the empty result is a disclosed coverage gap, not a finding that the database is clean. ";
   return mechanicalFinding({
@@ -937,7 +938,11 @@ function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
     taxonomy: "Coverage — local Supabase database not assessed",
     location: "(database session)",
     precisionTier: "review",
-    evidence: rootFile
+    evidence: several
+      ? `The local scan did not read your database. Its own database session was set to check the server certificate ${asked}, and its connection string lists several hosts (MEASURED on this pass: ${refusal.errorCode}). The scan checks a certificate against one host name at a time, so it made no connection and sent no credential, ${unread}` +
+        "Cause class: the audit operator's environment, not a defect found in your database. " +
+        "Falsifier: a re-run with a connection string that names one host, or with no certificate check asked for (PGSSLMODE unset, prefer or require with no PGSSLROOTCERT and no ~/.postgresql/root.crt), reads the database, and this row is absent."
+      : rootFile
       ? `The local scan did not read your database. Its own database session was set to check the server certificate against the root certificate file from ${refusal.tls.file!.source} ${asked}, and that file ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). The scan made no connection, ${unread}` +
         "Cause class: the audit operator's environment, not a defect found in your database. " +
         "Falsifier: a re-run with that file holding the PEM certificate of the authority that signed the server's certificate, or with PGSSLROOTCERT unset and no ~/.postgresql/root.crt read, reads the database, and this row is absent."
@@ -945,7 +950,9 @@ function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
         "Cause class: the audit operator's environment or the TLS configuration of the server, not a defect found in your database. " +
         "Falsifier: a re-run against a server whose certificate meets the check named above, or with that check no longer asked for (PGSSLMODE unset or prefer, PGSSLROOTCERT unset, no sslmode that asks for TLS in the connection string, and no ~/.postgresql/root.crt where PGSSLMODE or the string says require), reads the database, and this row is absent.",
     impact: "Every finding the local database scan would normally report is absent from this deliverable, and that absence is not evidence the database is clean.",
-    fix: rootFile
+    fix: several
+      ? "No action is needed from you. This is a gap in the audit operator's environment: the operator gives the connected scan a connection string that names the one host to be scanned, re-runs it and confirms the SB-SESSION-TLS-00 row is gone."
+      : rootFile
       ? "No action is needed from you. This is a gap in the audit operator's environment: the operator corrects the root certificate file named in the evidence so that it holds the PEM certificate of the authority that signed the server's certificate, or unsets PGSSLROOTCERT and removes ~/.postgresql/root.crt where the scan is meant to run without checking the certificate, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone."
       : "No action is needed from you. This is a gap in the audit operator's environment: the operator makes the database server present TLS with a certificate that meets the check named in the evidence, or puts the certificate of the authority that signed it in the root certificate file named there (PGSSLROOTCERT, or ~/.postgresql/root.crt), or, for a stack that is meant to be scanned without TLS, unsets PGSSLMODE and PGSSLROOTCERT, removes any sslmode that asks for TLS from the connection string and any ~/.postgresql/root.crt, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone.",
     bftb: { value: 1, ease: 3, safety: 5 },
