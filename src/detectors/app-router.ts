@@ -1722,7 +1722,7 @@ const decidesOn = (c: CheckSite, fn: ts.Node): boolean =>
 
 function inCondition(v: ts.Node): boolean {
   for (let c: ts.Node = v, p = v.parent; p && !ts.isFunctionLike(p) && !isStatementList(p); c = p, p = p.parent) {
-    if ((ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p) || ts.isSwitchStatement(p) || ts.isCaseClause(p)) && c === p.expression) return true;
+    if ((ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p) || ts.isSwitchStatement(p)) && c === p.expression) return true;
     if ((ts.isForStatement(p) || ts.isConditionalExpression(p)) && c === p.condition) return true;
     if (ts.isBinaryExpression(p) && SHORT_CIRCUIT.has(p.operatorToken.kind) && c === p.left) return true;
   }
