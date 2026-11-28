@@ -203,7 +203,7 @@ describe("client-supplied owner id trusted by an authenticated action (#221)", (
     // data-write check now reports it too. Before, a session read anywhere before the write counted
     // as the caller check and only this detector reached the row.
     const unchecked = findings.filter((f) => f.taxonomy === "M1 — Server Action missing authorization check");
-    expect(unchecked.map((f) => [f.title, f.location])).toEqual([["Server Action `updateMemberRole` writes data without acting on the session it reads", "app/actions.ts:19"]]);
+    expect(unchecked.map((f) => [f.title, f.location])).toEqual([["Server Action `updateMemberRole` writes data without denying a caller who has no session", "app/actions.ts:19"]]);
     expect(unchecked[0]?.evidence).toContain("reads the caller's session with `getCurrentUser`, but nothing in it acts on that result");
     expect(taxonomies(findings)).not.toContain("M9 — Server Action missing input validation");
   });

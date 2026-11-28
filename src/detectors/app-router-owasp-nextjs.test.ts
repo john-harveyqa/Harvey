@@ -19,6 +19,12 @@ const src = (path: string, text: string): SourceInput => ({ path, text });
 
 const PURGE = "purges a cache";
 const AUTHZ = "M1 — Server Action missing authorization check";
+// GitLab #2281 (369-S1-3): the title of an action that reads the session and denies on it nowhere. The
+// ordering tables below build every row that can deny from requireUser() or assertCaller() and every
+// other row from a session read alone, so `denying(body)` names the title a row must get.
+const PURGE_UNDENIED = "the client supplies without denying a caller who has no session";
+const WRITE_UNDENIED = "writes data without denying a caller who has no session";
+const denying = (body: string) => /requireUser|assertCaller/.test(body);
 // An ordinary NextAuth v5 project's `auth.ts` (next to `app/`), imported as `../auth`.
 const NEXTAUTH_MODULE = src("auth.ts", `import NextAuth from "next-auth";\nexport const { auth, handlers, signIn, signOut } = NextAuth({ providers: [] });\n`);
 
@@ -187,7 +193,7 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       for (const [name, body] of Object.entries(shapes)) {
         const hits = titled(action(body), PURGE);
         expect.soft(hits.length, name).toBe(1);
-        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+        expect.soft(hits[0]?.title ?? "", name).toContain(denying(body) ? LATE : PURGE_UNDENIED);
       }
     });
 
@@ -239,7 +245,7 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         for (const [k, text] of both(body).entries()) {
           const hits = titled(action(text), PURGE);
           expect.soft(hits.length, `${name} #${k}`).toBe(1);
-          expect.soft(hits[0]?.title ?? "", `${name} #${k}`).toContain(LATE);
+          expect.soft(hits[0]?.title ?? "", `${name} #${k}`).toContain(denying(text) ? LATE : PURGE_UNDENIED);
         }
       }
       // A negated session READ guards nothing; a negated check that denies on its own has already
@@ -260,21 +266,23 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         "a read started before and awaited after": [`export async function b(tag: string) {\n  const p = getServerSession();\n  revalidateTag(tag);\n  if (!(await p)) throw new Error("no");\n}`, "`getServerSession` only reads the session"],
         "a deny call not awaited": [`export async function c(tag: string) {\n  requireUser();\n  revalidateTag(tag);\n}`, "`requireUser` is called without `await`"],
         "a destructured read denied after": [`export async function e(tag: string) {\n  const { data: { user } } = await supabase.auth.getUser();\n  revalidateTag(tag);\n  if (!user) throw new Error("no");\n}`, "`getUser` only reads the session"],
-        "a read acted on by an if that does not deny": [`export async function f(tag: string) {\n  const s = await getServerSession();\n  if (!s) console.warn("anonymous");\n  revalidateTag(tag);\n}`, "`getServerSession` only reads the session"],
-        "a read never awaited, in a condition": [`export async function g(tag: string) {\n  if (!getServerSession()) return;\n  revalidateTag(tag);\n}`, "`getServerSession` only reads the session"],
+        "a read acted on by an if that does not deny": [`export async function f(tag: string) {\n  const s = await getServerSession();\n  if (!s) console.warn("anonymous");\n  revalidateTag(tag);\n}`, "It reads the caller's session with `getServerSession` and tests it, but nothing in it stops a caller without one"],
+        "a read never awaited, in a condition": [`export async function g(tag: string) {\n  if (!getServerSession()) return;\n  revalidateTag(tag);\n}`, "It reads the caller's session with `getServerSession` and tests it, but nothing in it stops a caller without one"],
         "a void deny call": [`export async function h(tag: string) {\n  void requireUser();\n  revalidateTag(tag);\n}`, "`requireUser` is called without `await`"],
         "an async helper that can deny, not awaited": [`export async function i(tag: string) {\n  assertCaller();\n  revalidateTag(tag);\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`, "`assertCaller` is called without `await`"],
         "a purge inside the denying branch": [`export async function j(tag: string) {\n  const s = await auth();\n  if (!s) { revalidateTag(tag); return; }\n}`, "`auth` only reads the session"],
         "a property read on the session after the purge": [`export async function k(tag: string) {\n  const s = await auth();\n  revalidateTag(tag);\n  log(s.user.id);\n}`, "`auth` only reads the session"],
         // A resolved helper that does not deny is a read too: its result is consumed, so it is a gate.
         "a read helper denied after the purge": [`export async function m(tag: string) {\n  const u = await currentCaller();\n  revalidateTag(tag);\n  if (!u) return;\n}\nasync function currentCaller() { return getCurrentUser(); }`, "`currentCaller` only reads the session"],
-        "the purge under a role mismatch": [`export async function n(tag: string) {\n  const s = await auth();\n  if (s?.user.role !== "admin") { revalidateTag(tag); }\n}`, "`auth` only reads the session"],
-        "the purge under a null comparison": [`export async function o(tag: string) {\n  const s = await auth();\n  if (s === null) { revalidateTag(tag); }\n}`, "`auth` only reads the session"],
+        "the purge under a role mismatch": [`export async function n(tag: string) {\n  const s = await auth();\n  if (s?.user.role !== "admin") { revalidateTag(tag); }\n}`, "It reads the caller's session with `auth` and tests it, but nothing in it stops a caller without one"],
+        "the purge under a null comparison": [`export async function o(tag: string) {\n  const s = await auth();\n  if (s === null) { revalidateTag(tag); }\n}`, "It reads the caller's session with `auth` and tests it, but nothing in it stops a caller without one"],
       };
+      // GitLab #2281 (369-S1-3): a row whose read is only tested, never denied on, has no caller check
+      // that runs later, and says so.
       for (const [name, [body, why]] of Object.entries(shapes)) {
         const hits = titled(action(body), PURGE);
         expect.soft(hits.length, name).toBe(1);
-        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+        expect.soft(hits[0]?.title ?? "", name).toContain(why.startsWith("It reads") ? PURGE_UNDENIED : LATE);
         expect.soft(hits[0]?.evidence ?? "", name).toContain(why);
       }
       // GitLab #2281: a read that nothing in the action acts on is no caller check at all, so the
@@ -285,7 +293,7 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       };
       for (const [name, body] of Object.entries(unacted)) {
         const hits = titled(action(`export async function d(tag: string) {\n  ${body}\n}`), PURGE);
-        expect.soft(hits.map((f) => f.title), name).toEqual(["Server Action `d` purges a cache tag the client supplies without acting on the session it reads"]);
+        expect.soft(hits.map((f) => f.title), name).toEqual(["Server Action `d` purges a cache tag the client supplies without denying a caller who has no session"]);
         expect.soft(hits[0]?.evidence ?? "", name).toContain("It reads the caller's session with `auth`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. (GitLab #2210, GitLab #2281.)");
       }
     });
@@ -386,10 +394,11 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         "a stored session returning when present (known polarity)": "const s = await getServerSession();\n  if (s) return;\n  revalidateTag(tag);",
         "a stored session throwing only for a signed-in non-admin (known polarity)": 'const s = await getServerSession();\n  if (s && s.user.role !== "admin") throw new Error("Forbidden");\n  revalidateTag(tag);',
       };
+      // GitLab #2281 (369-S1-3): none of these denies on the read anywhere, so none is told a check runs later.
       for (const [name, body] of Object.entries(reports)) {
         const hits = titled(action(fs(body), NEXT), PURGE);
         expect.soft(hits.length, name).toBe(1);
-        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+        expect.soft(hits[0]?.title ?? "", name).toContain(PURGE_UNDENIED);
       }
     });
 
@@ -552,13 +561,13 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         ["Clerk's userId in the purge target", CLERK, "const a = await auth();\n  revalidateTag(`${a.userId}-${tag}`);", 'const a = await auth();\n  if (!a.userId) return;\n  revalidateTag(`${a.userId}-${tag}`);'],
       ];
       const scan = (body: string, head: string) => run([src("app/actions.ts", `"use server";\n${head}\n${body}\n`), NEXTAUTH_MODULE]);
-      // GitLab #2281: where nothing in the action acts on the read, the title says so instead of
-      // naming a caller check that runs later.
-      const UNACTED = new Set(["a supabase response read, no denial", "a supabase user read optionally in the purge target", "Clerk's userId in the purge target"]);
+      // GitLab #2281 (369-S1-3): only the rows with a denial after the purge are told a check runs later;
+      // the rest deny on the read nowhere.
+      const DENIED_LATER = new Set(["a supabase user denied after the purge", "Clerk's userId denied after the purge"]);
       for (const [name, head, unsafe, twin] of pairs) {
         const hits = titled(scan(fs(unsafe), head), PURGE);
         expect.soft(hits.length, name).toBe(1);
-        expect.soft(hits[0]?.title ?? "", name).toContain(UNACTED.has(name) ? "the client supplies without acting on the session it reads" : LATE);
+        expect.soft(hits[0]?.title ?? "", name).toContain(DENIED_LATER.has(name) ? LATE : PURGE_UNDENIED);
         expect.soft(titled(scan(fs(twin), head), PURGE), `${name} (twin)`).toEqual([]);
       }
       // NextAuth v5's auth() returns null when signed out: there the object IS the proof, once the module
@@ -584,10 +593,12 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
         ["the purge after || on a present test", "s != undefined || revalidateTag(tag);", "s == undefined || revalidateTag(tag);"],
         ["the purge in the else of a presence test", "if (s) { load(); } else { revalidateTag(tag); }", "if (!s) { load(); } else { revalidateTag(tag); }"],
       ];
+      // GitLab #2281 (369-S1-3): no unsafe row stops an absent caller anywhere (a wrong-way test, or a stop
+      // that can be skipped), so each is told nothing denies one rather than that a check runs later.
       for (const [name, unsafe, twin] of pairs) {
         const hits = titled(action(fs(unsafe)), PURGE);
         expect.soft(hits.length, name).toBe(1);
-        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+        expect.soft(hits[0]?.title ?? "", name).toContain(PURGE_UNDENIED);
         expect.soft(titled(action(fs(twin)), PURGE), `${name} (twin)`).toEqual([]);
       }
     });
@@ -626,7 +637,7 @@ describe("the caller check must run before the action's write (GitLab #2201)", (
     for (const [name, body] of Object.entries(shapes)) {
       const hits = authz(write(body));
       expect.soft(hits.length, name).toBe(1);
-      expect.soft(hits[0]?.title ?? "", name).toContain(LATE_WRITE);
+      expect.soft(hits[0]?.title ?? "", name).toContain(denying(body) ? LATE_WRITE : WRITE_UNDENIED);
     }
     expect(authz(write(shapes["an if branch"]!))[0]?.evidence).toContain("`requireUser` sits in a branch, loop, catch clause or short-circuit that does not run before this write (`delete`)");
   });
@@ -655,7 +666,7 @@ describe("the caller check must run before the action's write (GitLab #2201)", (
       for (const [name, body] of Object.entries(table).filter(([n]) => !WRITE_SILENT.has(n))) {
         const hits = authz(write(writeVersion(body)));
         expect.soft(hits.length, name).toBe(1);
-        expect.soft(hits[0]?.title ?? "", name).toContain(LATE_WRITE);
+        expect.soft(hits[0]?.title ?? "", name).toContain(denying(body) ? LATE_WRITE : WRITE_UNDENIED);
       }
     }
     for (const table of [ORDER_DOMINATES_SAFE, ORDER_SAME_STATEMENT_SAFE]) {
@@ -769,42 +780,57 @@ describe("the caller check must run before the action's write (GitLab #2201)", (
 // GitLab #2281 (operator ruling 2026-11-27): the data-write check places a check where the purge
 // check does (checkGuards). A session read counts where a denial acting on its value runs, not at its
 // call, so a read nothing denies on before the write is no caller check. Each row is [name, unsafe body
-// (must report, with this title), benign twin (must stay silent)].
+// (must report, with this title), benign twin (must stay silent)]. A twin is the real check; an unsafe
+// body is the nearest shape that lets a caller with no session reach the write.
 describe("the data-write check places a session read at the denial on it (GitLab #2281)", () => {
   const LATE_WRITE = "writes data before its caller check runs";
-  const UNCHECKED = "writes data without acting on the session it reads";
   const HEAD = `"use server";\nimport { redirect } from "next/navigation";`;
-  const fs = (body: string, extra = "") => `${HEAD}\nexport async function w(id: string, userId: string, force: boolean) {\n  ${body}\n}\n${extra}`;
+  const fs = (body: string, extra = "") => `${HEAD}\nexport async function w(id: string, userId: string, force: boolean, mode: string) {\n  ${body}\n}\n${extra}`;
   const authz = (findings: Finding[]) => findings.filter((f) => f.taxonomy === AUTHZ && !f.title.includes(PURGE));
-  const scan = (text: string) => authz(run([src("app/actions.ts", text)]));
-  const pin = (rows: [string, string, string, string][], wrap: (body: string) => string) => {
+  const scan = (text: string, ...more: SourceInput[]) => authz(run([src("app/actions.ts", text), NEXTAUTH_MODULE, ...more]));
+  const pin = (rows: [string, string, string, string][], wrap: (body: string) => string, ...more: SourceInput[]) => {
     for (const [name, unsafe, benign, title] of rows) {
-      const hits = scan(wrap(unsafe));
+      const hits = scan(wrap(unsafe), ...more);
       expect.soft(hits.map((f) => f.title), name).toEqual([`Server Action \`w\` ${title}`]);
-      expect.soft(scan(wrap(benign)), `${name} (twin)`).toEqual([]);
+      expect.soft(scan(wrap(benign), ...more), `${name} (twin)`).toEqual([]);
     }
   };
+  const purges = (body: string, extra = "") => titled(run([src("app/actions.ts", `"use server";\nimport { revalidateTag } from "next/cache";\nimport { redirect } from "next/navigation";\n${extra}\nexport async function p(tag: string, force: boolean) {\n  ${body}\n}\n`), NEXTAUTH_MODULE]), PURGE);
 
   // Criterion 2: a property read on the read's value inside the write's own awaited statement (its
   // arguments, or its builder chain, which runs only when awaited) denies an absent caller first.
   it("credits a property read on the session inside the write's own arguments or builder chain (criterion 2)", () => {
     const R = "const user = await getCurrentUser();\n  ";
     const rows: [string, string, string, string][] = [
-      ["Supabase .eq after .update", `${R}await db.from("profiles").update({ name: "x" }).eq("user_id", userId);`, `${R}await db.from("profiles").update({ name: "x" }).eq("user_id", user.id);`, UNCHECKED],
-      ["Supabase .eq after .delete, optional chaining", `${R}await db.from("profiles").delete().eq("id", id).eq("user_id", user?.id);`, `${R}await db.from("profiles").delete().eq("id", id).eq("user_id", user.id);`, UNCHECKED],
-      ["Prisma where", `${R}await db.post.delete({ where: { id, authorId: user?.id } });`, `${R}await db.post.delete({ where: { id, authorId: user.id } });`, UNCHECKED],
-      ["Prisma data", `${R}await db.post.update({ where: { id }, data: { editorId: userId } });`, `${R}await db.post.update({ where: { id }, data: { editorId: user.id } });`, UNCHECKED],
-      ["a builder bound, awaited later", `${R}const q = db.from("posts").delete().eq("user_id", userId);\n  await q;`, `${R}const q = db.from("posts").delete().eq("user_id", user.id);\n  await q;`, UNCHECKED],
-      ["Drizzle where", `${R}await db.delete(posts).where(eq(posts.userId, userId));`, `${R}await db.delete(posts).where(eq(posts.userId, user.id));`, UNCHECKED],
-      ["the read awaited inline", `await db.post.update({ where: { id, authorId: (await getCurrentUser())?.id }, data: {} });`, `await db.post.update({ where: { id, authorId: (await getCurrentUser()).id }, data: {} });`, UNCHECKED],
-      ["a destructured read", "const u = await getCurrentUser();\n  const uid = u?.id;\n  await db.post.delete({ where: { id, authorId: uid } });", "const { id: uid } = await getCurrentUser();\n  await db.post.delete({ where: { id, authorId: uid } });", UNCHECKED],
-      ["a transaction", `${R}await db.$transaction(async (tx) => { await tx.post.delete({ where: { id, authorId: userId } }); });`, `${R}await db.$transaction(async (tx) => { await tx.post.delete({ where: { id, authorId: user.id } }); });`, UNCHECKED],
+      ["Supabase .eq after .update", `${R}await db.from("profiles").update({ name: "x" }).eq("user_id", userId);`, `${R}await db.from("profiles").update({ name: "x" }).eq("user_id", user.id);`, WRITE_UNDENIED],
+      ["Supabase .eq after .delete, optional chaining", `${R}await db.from("profiles").delete().eq("id", id).eq("user_id", user?.id);`, `${R}await db.from("profiles").delete().eq("id", id).eq("user_id", user.id);`, WRITE_UNDENIED],
+      ["Prisma where", `${R}await db.post.delete({ where: { id, authorId: user?.id } });`, `${R}await db.post.delete({ where: { id, authorId: user.id } });`, WRITE_UNDENIED],
+      ["Prisma data", `${R}await db.post.update({ where: { id }, data: { editorId: userId } });`, `${R}await db.post.update({ where: { id }, data: { editorId: user.id } });`, WRITE_UNDENIED],
+      ["a builder bound, awaited later", `${R}const q = db.from("posts").delete().eq("user_id", userId);\n  await q;`, `${R}const q = db.from("posts").delete().eq("user_id", user.id);\n  await q;`, WRITE_UNDENIED],
+      ["Drizzle where", `${R}await db.delete(posts).where(eq(posts.userId, userId));`, `${R}await db.delete(posts).where(eq(posts.userId, user.id));`, WRITE_UNDENIED],
+      ["the read awaited inline", `await db.post.update({ where: { id, authorId: (await getCurrentUser())?.id }, data: {} });`, `await db.post.update({ where: { id, authorId: (await getCurrentUser()).id }, data: {} });`, WRITE_UNDENIED],
+      ["a destructured read", "const u = await getCurrentUser();\n  const uid = u?.id ?? \"anon\";\n  await db.post.delete({ where: { id, authorId: uid } });", "const { id: uid } = await getCurrentUser();\n  await db.post.delete({ where: { id, authorId: uid } });", WRITE_UNDENIED],
+      ["a transaction", `${R}await db.$transaction(async (tx) => { await tx.post.delete({ where: { id, authorId: userId } }); });`, `${R}await db.$transaction(async (tx) => { await tx.post.delete({ where: { id, authorId: user.id } }); });`, WRITE_UNDENIED],
       // A read in a `.then` callback of the chain runs after the write; one under a condition in the
-      // arguments does not run on every path. Both act on the read, so the title is the late one.
+      // arguments does not run on every path. Both still stop an absent caller somewhere, later.
       ["a property read in a .then callback of the chain", `${R}await db.from("posts").delete().eq("id", id).then(() => log(user.id));`, `${R}await db.from("posts").delete().eq("id", id).eq("user_id", user.id).then(() => log(user.id));`, LATE_WRITE],
       ["a property read under a condition in the arguments", `${R}await db.from("posts").delete().eq("user_id", force ? user.id : userId);`, `${R}await db.from("posts").delete().eq("user_id", user.id).eq("archived", force ? 1 : 0);`, LATE_WRITE],
     ];
     pin(rows, (b) => fs(b));
+  });
+
+  // 369-S1-1: destructuring the read throws for an absent caller only where nothing absorbs the empty
+  // value: no default at that level, no `?? {}` above it, not an optional or defaulted parameter.
+  it("credits destructuring as a denial only where it really throws for an absent caller (369-S1-1)", () => {
+    const rows: [string, string, string, string][] = [
+      ["a nested pattern with a default under ?? {}", "const { user: { id: uid } = {} } = (await getServerSession()) ?? {};\n  await db.post.delete({ where: { id, authorId: uid } });", "const { user: { id: uid } } = (await getServerSession()) ?? {};\n  await db.post.delete({ where: { id, authorId: uid } });", WRITE_UNDENIED],
+      ["a callback parameter with a default", "await getCurrentUser().then(({ id: uid } = {}) => db.post.delete({ where: { id, authorId: uid } }));", "await getCurrentUser().then(({ id: uid }) => db.post.delete({ where: { id, authorId: uid } }));", WRITE_UNDENIED],
+      ["a top-level pattern under || {}", "const { id: uid } = (await getCurrentUser()) || {};\n  await db.post.delete({ where: { id, authorId: uid } });", "const { id: uid } = await getCurrentUser();\n  await db.post.delete({ where: { id, authorId: uid } });", WRITE_UNDENIED],
+    ];
+    pin(rows, (b) => fs(b));
+    // The cache-purge check, which shares the rule: main reported the defaulted shape, and still does.
+    expect(purges("const { user: { id } = {} } = (await getServerSession()) ?? {};\n  revalidateTag(tag);").map((f) => f.title)).toEqual(["Server Action `p` purges a cache tag the client supplies without denying a caller who has no session"]);
+    expect(purges("const { user: { id } } = (await getServerSession()) ?? {};\n  revalidateTag(tag);")).toEqual([]);
   });
 
   it("places a session read at the denial on it, for every spelling of the read and the denial (criterion 3)", () => {
@@ -813,26 +839,122 @@ describe("the data-write check places a session read at the denial on it (GitLab
     const HELPERS = `async function currentCaller() { return getCurrentUser(); }\nfunction ensureUser(x: unknown): asserts x { if (!x) throw new Error("no"); }\nasync function assertSignedIn(x: unknown) { if (!x) throw new Error("no"); }\nasync function noteVisit(x: unknown) { console.log(x); }`;
     const rows: [string, string, string, string][] = [
       ["the issue's probe: a read, the write, then the redirect", `${S}${DEL}\n  if (!s) redirect("/login");`, `${S}if (!s) redirect("/login");\n  ${DEL}`, LATE_WRITE],
-      ["a read nothing acts on", `${S}${DEL}`, `${S}if (!s) return;\n  ${DEL}`, UNCHECKED],
+      ["a read nothing acts on", `${S}${DEL}`, `${S}if (!s) return;\n  ${DEL}`, WRITE_UNDENIED],
       ["an alias of the read", `${S}const session = s;\n  ${DEL}\n  if (!session) return;`, `${S}const session = s;\n  if (!session) return;\n  ${DEL}`, LATE_WRITE],
       ["a helper that wraps the read", `const u = await currentCaller();\n  ${DEL}\n  if (!u) return;`, `const u = await currentCaller();\n  if (!u) return;\n  ${DEL}`, LATE_WRITE],
-      ["an asserts helper on the read", `${S}noteVisit(s);\n  ${DEL}`, `${S}ensureUser(s);\n  ${DEL}`, UNCHECKED],
-      ["a denial in a callee", `${S}await noteVisit(s);\n  ${DEL}`, `${S}await assertSignedIn(s);\n  ${DEL}`, UNCHECKED],
+      ["an asserts helper on the read", `${S}noteVisit(s);\n  ${DEL}`, `${S}ensureUser(s);\n  ${DEL}`, WRITE_UNDENIED],
+      ["a denial in a callee", `${S}await noteVisit(s);\n  ${DEL}`, `${S}await assertSignedIn(s);\n  ${DEL}`, WRITE_UNDENIED],
       ["a try/catch around the denial", `${S}try { if (!s) throw new Error("no"); } catch { console.warn("x"); }\n  ${DEL}`, `${S}try { if (!s) throw new Error("no"); } catch (e) { throw e; }\n  ${DEL}`, LATE_WRITE],
-      ["v || redirect()", `${S}s && redirect("/home");\n  ${DEL}`, `${S}s || redirect("/login");\n  ${DEL}`, LATE_WRITE],
-      ["optional chaining", `${S}const name = s?.user?.name;\n  ${DEL}`, `${S}if (!s?.user) return;\n  ${DEL}`, UNCHECKED],
-      ["an early return in a nested block", `${S}if (force) { if (!s) return; }\n  ${DEL}`, `${S}if (force) return;\n  if (!s) return;\n  ${DEL}`, LATE_WRITE],
+      ["v || redirect()", `${S}s && redirect("/home");\n  ${DEL}`, `${S}s || redirect("/login");\n  ${DEL}`, WRITE_UNDENIED],
+      ["optional chaining", `${S}const name = s?.user?.name;\n  ${DEL}`, `${S}if (!s?.user) return;\n  ${DEL}`, WRITE_UNDENIED],
+      ["an early return in a nested if", `${S}if (force) { if (!s) return; }\n  ${DEL}`, `${S}if (force) return;\n  if (!s) return;\n  ${DEL}`, LATE_WRITE],
       ["a Supabase builder awaited later", `${S}const q = db.from("posts").delete().eq("id", id);\n  await q;\n  if (!s) return;`, `${S}const q = db.from("posts").delete().eq("id", id);\n  if (!s) return;\n  await q;`, LATE_WRITE],
       ["a transaction", `${S}await db.$transaction(async (tx) => { await tx.post.delete({ where: { id } }); if (!s) throw new Error("no"); });`, `${S}await db.$transaction(async (tx) => { if (!s) throw new Error("no"); await tx.post.delete({ where: { id } }); });`, LATE_WRITE],
-      ["a read handed to a callback", `return getServerSession().then(async (x) => { ${DEL} });`, `return getServerSession().then(async (x) => { if (!x) throw new Error("no"); ${DEL} });`, UNCHECKED],
+      ["a read handed to a callback", `return getServerSession().then(async (x) => { ${DEL} });`, `return getServerSession().then(async (x) => { if (!x) throw new Error("no"); ${DEL} });`, WRITE_UNDENIED],
       ["a read and its denial on one arm of an if/else", `if (force) { const a = await getServerSession(); log(a); } else { await requireUser(); }\n  ${DEL}`, `if (force) { const a = await getServerSession(); if (!a) return; } else { await requireUser(); }\n  ${DEL}`, LATE_WRITE],
-      ["the supabase envelope's user", `const { data } = await supabase.auth.getUser();\n  await db.from("posts").delete().eq("user_id", data.user?.id);`, `const { data } = await supabase.auth.getUser();\n  await db.from("posts").delete().eq("user_id", data.user.id);`, UNCHECKED],
-      ["the write in the else of a presence test", `${S}if (s) { log(s); } else { ${DEL} }`, `${S}if (s) { ${DEL} } else { log(s); }`, LATE_WRITE],
+      ["the supabase envelope's user", `const { data } = await supabase.auth.getUser();\n  await db.from("posts").delete().eq("user_id", data.user?.id);`, `const { data } = await supabase.auth.getUser();\n  await db.from("posts").delete().eq("user_id", data.user.id);`, WRITE_UNDENIED],
+      ["the write in the else of a presence test", `${S}if (s) { log(s); } else { ${DEL} }`, `${S}if (s) { ${DEL} } else { log(s); }`, WRITE_UNDENIED],
     ];
     pin(rows, (b) => fs(b, HELPERS));
     // Clerk's auth() is an envelope: destructuring it never throws, its userId is null when signed out.
     const clerk = (body: string) => `"use server";\nimport { auth } from "@clerk/nextjs/server";\nexport async function w(id: string) {\n  ${body}\n}\n`;
-    pin([["Clerk's userId in the write", "const { userId } = await auth();\n  await db.post.delete({ where: { id, authorId: userId } });", "const { userId } = await auth();\n  if (!userId) return;\n  await db.post.delete({ where: { id, authorId: userId } });", UNCHECKED]], clerk);
+    pin([["Clerk's userId in the write", "const { userId } = await auth();\n  await db.post.delete({ where: { id, authorId: userId } });", "const { userId } = await auth();\n  if (!userId) return;\n  await db.post.delete({ where: { id, authorId: userId } });", WRITE_UNDENIED]], clerk);
+  });
+
+  // 369-R1-1: a value derived from the read and bound to a name of its own is followed, with what an
+  // absent caller leaves in it (undefined through `?.`, false for a test, true for a negated test).
+  it("follows a value derived from the session to the denial on it, for the write and the purge (369-R1-1)", () => {
+    const NA = `import { auth } from "../auth";`;
+    const A = "const session = await auth();\n  ";
+    const DEL = "await db.post.update({ where: { id }, data: { title: \"x\" } });";
+    const rows: [string, string, string][] = [
+      // [name, unsafe derivation and use, the real check]
+      ["a read through the session, then !uid", `${A}const uid = session?.user?.id;\n  WRITE\n  if (!uid) return { error: "unauthorized" };`, `${A}const uid = session?.user?.id;\n  if (!uid) return { error: "unauthorized" };\n  WRITE`],
+      ["the user object, then a throw", `${A}const user = session?.user;\n  if (user) throw new Error("signed in");\n  WRITE`, `${A}const user = session?.user;\n  if (!user) throw new Error("unauthorized");\n  WRITE`],
+      ["a role flag", `${A}const isAdmin = session?.user?.role === "admin";\n  if (isAdmin) throw new Error("admins elsewhere");\n  WRITE`, `${A}const isAdmin = session?.user?.role === "admin";\n  if (!isAdmin) throw new Error("forbidden");\n  WRITE`],
+      ["a read through the inline read", "const uid = (await getServerSession())?.user?.id;\n  if (uid) return;\n  WRITE", "const uid = (await getServerSession())?.user?.id;\n  if (!uid) return;\n  WRITE"],
+      ["a cast", `${A}const uid = session?.user?.id as string | undefined;\n  WRITE\n  if (!uid) return;`, `${A}const uid = session?.user?.id as string | undefined;\n  if (!uid) return;\n  WRITE`],
+      ["let, reassigned before the test", `${A}let uid = session?.user?.id;\n  uid = uid ?? "anon";\n  if (!uid) return;\n  WRITE`, `${A}let uid = session?.user?.id;\n  if (!uid) return;\n  WRITE`],
+      ["a boolean of the session", `${A}const signedIn = !!session;\n  if (signedIn) return;\n  WRITE`, `${A}const signedIn = !!session;\n  if (!signedIn) return;\n  WRITE`],
+      ["a negated test", `${A}const anon = !session;\n  if (!anon) redirect("/home");\n  WRITE`, `${A}const anon = !session;\n  if (anon) redirect("/login");\n  WRITE`],
+      ["a null test", `${A}const missing = session == null;\n  if (!missing) return;\n  WRITE`, `${A}const missing = session == null;\n  if (missing) throw new Error("unauthorized");\n  WRITE`],
+      ["a falsy fallback", `${A}const uid = session?.user?.id ?? "anon";\n  if (!uid) return;\n  WRITE`, `${A}const uid = session?.user?.id ?? "";\n  if (!uid) return;\n  WRITE`],
+      // `?.` leaves undefined, not null, so a strict null test proves nothing; a loose one does.
+      ["a strict null test on a read through it", `${A}const uid = session?.user?.id;\n  if (uid === null) return;\n  WRITE`, `${A}const uid = session?.user?.id;\n  if (uid == null) return;\n  WRITE`],
+      // A boolean test of the session is exactly false (a negated one exactly true) for an absent caller,
+      // so a comparison with `true` or `false` is read with that value.
+      ["a role flag compared with a boolean", `${A}const isAdmin = session?.user?.role === "admin";\n  if (isAdmin === true) throw new Error("admins elsewhere");\n  WRITE`, `${A}const isAdmin = session?.user?.role === "admin";\n  if (isAdmin === false) throw new Error("forbidden");\n  WRITE`],
+      ["a negated test compared with a boolean", `${A}const anon = !session;\n  if (anon === false) redirect("/home");\n  WRITE`, `${A}const anon = !session;\n  if (anon === true) redirect("/login");\n  WRITE`],
+      // A test of no known type (`s && s.user`) is falsy, not a fixed value: only its truthiness counts.
+      ["a comparison on a test of no known type", `${A}const user = session && session.user;\n  if (user === undefined) return;\n  WRITE`, `${A}const user = session && session.user;\n  if (!user) return;\n  WRITE`],
+      ["a chain of two derivations", `${A}const user = session?.user;\n  const uid = user?.id;\n  if (uid) return;\n  WRITE`, `${A}const user = session?.user;\n  const uid = user?.id;\n  if (!uid) return;\n  WRITE`],
+      ["a destructured read through it", `${A}const { id: uid } = session?.user ?? { id: "anon" };\n  if (!uid) return;\n  WRITE`, `${A}const { id: uid } = session?.user ?? {};\n  if (!uid) return;\n  WRITE`],
+      ["a property read on a read through it", `${A}const user = session?.user;\n  log(user?.id);\n  WRITE`, `${A}const user = session?.user;\n  log(user.id);\n  WRITE`],
+    ];
+    for (const [name, unsafe, twin] of rows) {
+      const w = (body: string) => `"use server";\n${NA}\nimport { redirect } from "next/navigation";\nexport async function w(id: string) {\n  ${body.replace("WRITE", DEL)}\n}\n`;
+      expect.soft(scan(w(unsafe)).length, `${name} (write)`).toBe(1);
+      expect.soft(scan(w(twin)), `${name} (write twin)`).toEqual([]);
+      expect.soft(purges(unsafe.replace("WRITE", "revalidateTag(tag);"), NA).length, `${name} (purge)`).toBe(1);
+      expect.soft(purges(twin.replace("WRITE", "revalidateTag(tag);"), NA), `${name} (purge twin)`).toEqual([]);
+    }
+  });
+
+  // 369-R1-2: a denial counts where it dominates the write, whatever the statement shape.
+  it("credits a denial that dominates the write in every statement shape (369-R1-2)", () => {
+    const PKG = `import { auth } from "@acme/auth";`;
+    const DEL = "await db.post.delete({ where: { id } });";
+    const U = "const user = await getCurrentUser();\n  ";
+    const P = "const session = await auth();\n  ";
+    const rows: [string, string, string, string][] = [
+      ["the else of a denial, a reader from a package", `${P}if (!session) { log(); } else { ${DEL} }`, `${P}if (!session) { return { ok: false }; } else { ${DEL} }`, WRITE_UNDENIED],
+      ["the then of a presence test whose else denies", `${P}if (session) { ${DEL} } else { log(); }`, `${P}if (session) { ${DEL} } else { throw new Error("unauthorized"); }`, WRITE_UNDENIED],
+      ["a ?: whose true arm redirects", `${U}!user ? log() : null;\n  ${DEL}`, `${U}!user ? redirect("/login") : null;\n  ${DEL}`, WRITE_UNDENIED],
+      ["the write in the true arm of a ?: on an absent caller", `${U}const r = !user ? await db.post.delete({ where: { id } }) : null;`, `${U}const r = user ? await db.post.delete({ where: { id } }) : null;`, WRITE_UNDENIED],
+      ["a bare block", `${U}{ if (!user) log(); }\n  ${DEL}`, `${U}{ if (!user) return; }\n  ${DEL}`, WRITE_UNDENIED],
+      ["a labelled block a break can leave", `${U}outer: { if (force) break outer; if (!user) return; }\n  ${DEL}`, `${U}outer: { if (!user) return; }\n  ${DEL}`, LATE_WRITE],
+      ["a finally block", `${U}try { load(); } catch { if (!user) return; }\n  ${DEL}`, `${U}try { load(); } finally { if (!user) return; }\n  ${DEL}`, LATE_WRITE],
+      ["a switch case", `${U}switch (mode) { case "a": if (!user) return; }\n  ${DEL}`, `${U}switch (mode) { case "a": if (!user) return; ${DEL} }`, LATE_WRITE],
+      ["an else-if chain", `${U}if (force) log(); else if (!user) return;\n  ${DEL}`, `${U}if (!user) return; else if (force) log();\n  ${DEL}`, LATE_WRITE],
+    ];
+    pin(rows, (b) => `"use server";\n${PKG}\nimport { redirect } from "next/navigation";\nexport async function w(id: string, force: boolean, mode: string) {\n  ${b}\n}\n`);
+    // The purge check, which shares the placement.
+    const pkg = (body: string) => purges(body, PKG);
+    expect.soft(pkg('const session = await auth();\n  if (!session) { return; } else { revalidateTag(tag); }'), "purge in the else of a denial").toEqual([]);
+    expect.soft(pkg('const session = await auth();\n  if (!session) { log(); } else { revalidateTag(tag); }').length, "purge in the else of a log").toBe(1);
+    expect.soft(purges("const user = await getCurrentUser();\n  { if (!user) return; }\n  revalidateTag(tag);"), "purge after a bare block").toEqual([]);
+    expect.soft(purges("const user = await getCurrentUser();\n  { if (!user) log(); }\n  revalidateTag(tag);").length, "purge after a bare block that does not deny").toBe(1);
+  });
+
+  // 369-S1-2: only Next's denial calls throw. In Remix, React Router and TanStack Start a `redirect()`,
+  // `json()` or `notFound()` stops the action only when it is returned or thrown.
+  it("credits a framework denial call outside Next only when it is returned or thrown (369-S1-2)", () => {
+    const DEL = "await db.post.delete({ where: { id } });";
+    const remix = (imp: string, body: string, extra = "") => detectAppRouterFindings([src("app/routes/posts.tsx", `${imp}\nexport async function action({ request }: { request: Request }) {\n  const id = String((await request.formData()).get("id"));\n  const user = await getCurrentUser();\n  ${body}\n  ${DEL}\n  return null;\n}\n${extra}`)], "remix");
+    const tanstack = (body: string) =>
+      detectAppRouterFindings([src("src/server/posts.ts", `import { createServerFn } from "@tanstack/react-start";\nimport { redirect, notFound } from "@tanstack/react-router";\nexport const removePost = createServerFn({ method: "POST" }).handler(async ({ data }) => {\n  const user = await getCurrentUser();\n  ${body}\n  await db.from("posts").delete().eq("id", data.id);\n});\n`)], "tanstack-start");
+    const writes = (f: Finding[]) => f.filter((x) => /missing authorization check/.test(x.taxonomy)).map((x) => x.title);
+    const RX = `import { redirect, json } from "@remix-run/node";`;
+    const RR7 = `import { redirect } from "react-router";`;
+    const REMIX_UNDENIED = ["route action `action` writes data without denying a caller who has no session"];
+    const TANSTACK_UNDENIED = ["server function `removePost` writes data without denying a caller who has no session"];
+    const pairs: [string, Finding[], Finding[], string[]][] = [
+      ["Remix redirect, not returned", remix(RX, 'if (!user) redirect("/login");'), remix(RX, 'if (!user) return redirect("/login");'), REMIX_UNDENIED],
+      ["Remix redirect, thrown", remix(RX, 'if (!user) redirect("/login");'), remix(RX, 'if (!user) throw redirect("/login");'), REMIX_UNDENIED],
+      ["Remix json 401, not returned", remix(RX, 'if (!user) json({ error: "no" }, { status: 401 });'), remix(RX, 'if (!user) return json({ error: "no" }, { status: 401 });'), REMIX_UNDENIED],
+      ["Remix user || redirect()", remix(RX, 'const u = user || redirect("/login");'), remix(RX, 'if (!user) throw redirect("/login");'), REMIX_UNDENIED],
+      ["React Router redirect, not returned", remix(RR7, 'if (!user) redirect("/login");'), remix(RR7, 'if (!user) throw redirect("/login");'), REMIX_UNDENIED],
+      ["a Remix helper that returns a redirect", remix(RX, "await signedIn(user);", 'async function signedIn(u: unknown) { if (!u) return redirect("/login"); }'), remix(RX, "await signedIn(user);", 'async function signedIn(u: unknown) { if (!u) throw redirect("/login"); }'), REMIX_UNDENIED],
+      ["TanStack redirect, not thrown", tanstack('if (!user) redirect({ to: "/login" });'), tanstack('if (!user) throw redirect({ to: "/login" });'), TANSTACK_UNDENIED],
+      ["TanStack notFound, not thrown", tanstack("if (!user) notFound();"), tanstack("if (!user) throw notFound();"), TANSTACK_UNDENIED],
+    ];
+    for (const [name, unsafe, twin, title] of pairs) {
+      expect.soft(writes(unsafe), name).toEqual(title);
+      expect.soft(writes(twin), `${name} (twin)`).toEqual([]);
+    }
+    // In Next the bare call throws, and stays a denial.
+    expect(scan(fs(`const user = await getCurrentUser();\n  if (!user) redirect("/login");\n  ${DEL}`))).toEqual([]);
+    expect(scan(fs(`const user = await getCurrentUser();\n  if (!user) notFound();\n  ${DEL}`, `import { notFound } from "next/navigation";`))).toEqual([]);
   });
 
   // The !356 round-2 review rows on the issue: a check that never settles before the write.
@@ -848,29 +970,94 @@ describe("the data-write check places a session read at the denial on it (GitLab
     expect(scan(fs(`requireUser();\n  ${DEL}`))[0]?.evidence).toContain("The check does not settle before the write: `requireUser` is not awaited before `delete` runs");
   });
 
-  it("says what it measured: the unchecked read, the late denial, the unsettled check", () => {
-    const [unchecked] = scan(fs("const s = await getServerSession();\n  await db.post.delete({ where: { id } });"));
-    expect(unchecked).toMatchObject({ severity: "High", precisionTier: "review", location: "app/actions.ts:5" });
-    expect(unchecked?.evidence).toBe(
-      "`w` is a Server Action that writes data (`delete`) and reads the caller's session with `getServerSession`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. A caller with no session reaches the write. (GitLab #2281.)",
-    );
-    expect(unchecked?.impact).toBe("Server Actions are public POST endpoints, invocable directly with a crafted request. Reading the session does not stop a caller who has none: the write runs for any caller.");
-    const [late] = scan(fs('const s = await getServerSession();\n  await db.post.delete({ where: { id } });\n  if (!s) redirect("/login");'));
-    expect(late?.evidence).toBe(
-      "`w` is a Server Action that writes data (`delete`) and reads the caller's session, but does not deny on it first. The check runs after the write or only on some paths: `getServerSession` only reads the session, and nothing that stops a caller it finds absent (a return, throw or redirect on its result, a property read that throws when it is empty, or a condition that lets the write run only for a present caller) runs before this write (`delete`) on every path to it. (GitLab #2201.)",
-    );
-    const [unsettled] = scan(fs("requireUser();\n  await db.post.delete({ where: { id } });"));
-    expect(unsettled?.evidence).toBe(
-      "`w` is a Server Action that writes data (`delete`) and calls a caller check, but does not wait for it. The check does not settle before the write: `requireUser` is not awaited before `delete` runs, so the write goes ahead before the check has decided and a rejection cannot stop it. (GitLab #2201.)",
-    );
+  // 369-R1-3, 369-S1-3: each case gets the text true for it. No session read; a read nothing acts on;
+  // a read only tested; a denial that exists but runs after the write.
+  const TEXTS = {
+    nocheck: {
+      body: "const client = await createOAuth();\n  await db.token.delete({ where: { id } });",
+      title: "Server Action `w` writes data with no caller check",
+      evidence: "`w` is a Server Action that writes data (`delete`), and nothing in it checks the caller: `createOAuth` is named like an auth call, but it is neither a session read nor a check that can deny. A caller with no session reaches the write. (GitLab #2281.)",
+      impact: "Server Actions are public POST endpoints, invocable directly with a crafted request. Nothing in it checks the caller: the write runs for any caller.",
+    },
+    unacted: {
+      body: "const s = await getServerSession();\n  await db.post.delete({ where: { id } });",
+      title: "Server Action `w` writes data without denying a caller who has no session",
+      evidence: "`w` is a Server Action that writes data (`delete`) and reads the caller's session with `getServerSession`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. A caller with no session reaches the write. (GitLab #2281.)",
+      impact: "Server Actions are public POST endpoints, invocable directly with a crafted request. Reading the session does not stop a caller who has none: the write runs for any caller.",
+    },
+    tested: {
+      body: 'const s = await getServerSession();\n  if (!s) console.warn("anonymous");\n  await db.post.delete({ where: { id } });',
+      title: "Server Action `w` writes data without denying a caller who has no session",
+      evidence: "`w` is a Server Action that writes data (`delete`) and reads the caller's session with `getServerSession` and tests it, but nothing in it stops a caller without one: no return, throw or redirect acts on it, and no property read on it throws when it is empty. A caller with no session reaches the write. (GitLab #2281.)",
+      impact: "Server Actions are public POST endpoints, invocable directly with a crafted request. Reading the session does not stop a caller who has none: the write runs for any caller.",
+    },
+    late: {
+      body: 'const s = await getServerSession();\n  await db.post.delete({ where: { id } });\n  if (!s) redirect("/login");',
+      title: "Server Action `w` writes data before its caller check runs",
+      evidence: "`w` is a Server Action that writes data (`delete`) and reads the caller's session, but does not deny on it first. The check runs after the write or only on some paths: `getServerSession` only reads the session, and nothing that stops a caller it finds absent (a return, throw or redirect on its result, a property read that throws when it is empty, or a condition that lets the write run only for a present caller) runs before this write (`delete`) on every path to it. (GitLab #2201.)",
+      impact: "Server Actions are public POST endpoints, invocable directly with a crafted request. The write runs for a caller the check would reject: by the time it denies, the data has already changed.",
+    },
+    unsettled: {
+      body: "requireUser();\n  await db.post.delete({ where: { id } });",
+      title: "Server Action `w` writes data before its caller check runs",
+      evidence: "`w` is a Server Action that writes data (`delete`) and calls a caller check, but does not wait for it. The check does not settle before the write: `requireUser` is not awaited before `delete` runs, so the write goes ahead before the check has decided and a rejection cannot stop it. (GitLab #2201.)",
+      impact: "Server Actions are public POST endpoints, invocable directly with a crafted request. The write runs for a caller the check would reject: by the time it denies, the data has already changed.",
+    },
+  };
+  it("says what it measured: no session read, a read nothing acts on, a read only tested, a late denial, an unsettled check (369-R1-3, 369-S1-3)", () => {
+    for (const [name, t] of Object.entries(TEXTS)) {
+      const [hit, ...rest] = scan(fs(t.body));
+      expect.soft(rest, name).toEqual([]);
+      expect.soft(hit, name).toMatchObject({ severity: "High", precisionTier: "review", title: t.title, evidence: t.evidence, impact: t.impact });
+    }
+    // basicAuth() is named like an auth call and reads no session either; an alias of auth() does.
+    expect(scan(fs("const header = basicAuth();\n  await db.token.delete({ where: { id } });"))[0]?.title).toBe("Server Action `w` writes data with no caller check");
+    const aliased = `"use server";\nimport { auth as appAuth } from "../auth";\nexport async function w(id: string) {\n  const s = await appAuth();\n  await db.post.delete({ where: { id } });\n}\n`;
+    expect(scan(aliased)[0]?.title).toBe(TEXTS.unacted.title);
   });
 
-  // The production seam: the calibration plants' findings, assembled into the engagement document
-  // and rendered, carry the new and changed text verbatim.
-  it("delivers the new data-write text and the changed client-owner-id text to the rendered report", () => {
+  const PURGE_TEXTS = {
+    nocheck: {
+      body: "const client = await createOAuth();\n  revalidateTag(tag);",
+      title: "Server Action `p` purges a cache tag the client supplies, with no caller check",
+      evidence: "`p` is a Server Action that calls `revalidateTag` with a target built from its own parameter `tag`. `createOAuth` is named like an auth call, but it is neither a session read nor a check that can deny, so nothing in it checks the caller. (GitLab #2281.)",
+    },
+    unacted: {
+      body: "const s = await getServerSession();\n  revalidateTag(tag);",
+      title: "Server Action `p` purges a cache tag the client supplies without denying a caller who has no session",
+      evidence: "`p` is a Server Action that calls `revalidateTag` with a target built from its own parameter `tag`. It reads the caller's session with `getServerSession`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. (GitLab #2210, GitLab #2281.)",
+    },
+    tested: {
+      body: "const s = await getServerSession();\n  if (s) { load(); } else { revalidateTag(tag); }",
+      title: "Server Action `p` purges a cache tag the client supplies without denying a caller who has no session",
+      evidence: "`p` is a Server Action that calls `revalidateTag` with a target built from its own parameter `tag`. It reads the caller's session with `getServerSession` and tests it, but nothing in it stops a caller without one: no return, throw or redirect acts on it, and no property read on it throws when it is empty. (GitLab #2210, GitLab #2281.)",
+    },
+    late: {
+      body: "const s = await getServerSession();\n  revalidateTag(tag);\n  if (!s) return;",
+      title: "Server Action `p` purges a cache tag the client supplies before its caller check runs",
+      evidence: "`p` is a Server Action that calls `revalidateTag` with a target built from its own parameter `tag`. The check runs after the purge or only on some paths: `getServerSession` only reads the session, and nothing that stops a caller it finds absent (a return, throw or redirect on its result, a property read that throws when it is empty, or a condition that lets the purge run only for a present caller) runs before every `revalidateTag` call. (GitLab #1964, GitLab #2210.)",
+    },
+  };
+  it("gives the purge check the same four texts (369-R1-3, 369-S1-3)", () => {
+    for (const [name, t] of Object.entries(PURGE_TEXTS)) {
+      const hits = purges(t.body);
+      expect.soft(hits.map((f) => [f.title, f.evidence]), name).toEqual([[t.title, t.evidence]]);
+    }
+  });
+
+  // The production seam: the findings, assembled into the engagement document and rendered, carry every
+  // new and changed text verbatim.
+  it("delivers every new data-write and purge text, and the changed client-owner-id text, to the rendered report", () => {
     const plant = (path: string) => src(path, readFileSync(join(import.meta.dirname, "../../targets/calibration", path), "utf8"));
-    const purgeFile = src("app/purge.ts", `"use server";\nimport { revalidateTag } from "next/cache";\nexport async function refresh(tag: string) {\n  const s = await getServerSession();\n  revalidateTag(tag);\n}\nexport async function refreshLate(tag: string) {\n  const s = await getServerSession();\n  revalidateTag(tag);\n  if (!s) return;\n}\n`);
-    const findings = run([plant("app/actions-owner.ts"), plant("app/actions-delete.ts"), plant("app/actions-owner-session.ts"), purgeFile]);
+    const action = (path: string, name: string, body: string, head = "") => src(path, `"use server";\nimport { redirect } from "next/navigation";\nimport { revalidateTag } from "next/cache";\n${head}\nexport async function ${name}(id: string, tag: string) {\n  ${body}\n}\n`);
+    const files = [
+      plant("app/actions-owner.ts"),
+      plant("app/actions-delete.ts"),
+      plant("app/actions-owner-session.ts"),
+      ...Object.entries(TEXTS).map(([k, t]) => action(`app/w-${k}.ts`, "w", t.body)),
+      ...Object.entries(PURGE_TEXTS).map(([k, t]) => action(`app/p-${k}.ts`, "p", t.body)),
+    ];
+    const findings = run(files);
     const META: ReportMeta = {
       client: "write-check control", subtitle: "delivery control", date: "2026-11-28", commit: "test", auditor: "Harvey",
       confidential: true, overallHealth: 100, tenantIsolation: "not relevant", authModel: "not relevant",
@@ -878,9 +1065,16 @@ describe("the data-write check places a session read at the denial on it (GitLab
     };
     const doc = assembleEngagementDocument([{ module: "M1", status: "ran" }, { module: "M9", status: "ran" }], { connected: false, dynamic: false, llm: false }, findings, META);
     const html = buildHtml(doc);
-    const writes = doc.findings.filter((f) => f.title.includes(UNCHECKED));
-    expect(writes.map((f) => f.location).sort()).toEqual(["app/actions-delete.ts:20", "app/actions-owner.ts:25"]);
-    for (const f of writes) {
+    const plants = doc.findings.filter((f) => f.title.includes(WRITE_UNDENIED) && /actions-(owner|delete)\.ts/.test(f.location));
+    expect(plants.map((f) => f.location).sort()).toEqual(["app/actions-delete.ts:20", "app/actions-owner.ts:25"]);
+    const expected = [...Object.entries(TEXTS).map(([k, t]) => [`app/w-${k}.ts`, t.title, t.evidence]), ...Object.entries(PURGE_TEXTS).map(([k, t]) => [`app/p-${k}.ts`, t.title, t.evidence])];
+    for (const [file, title, evidence] of expected) {
+      const f = doc.findings.find((x) => x.location.startsWith(`${file!}:`) && x.taxonomy === AUTHZ);
+      expect.soft(f?.title, file).toBe(title);
+      expect.soft(html, `${file} title`).toContain(esc(title!));
+      expect.soft(html, `${file} evidence`).toContain(esc(evidence!));
+    }
+    for (const f of plants) {
       expect(html, f.location).toContain(esc(f.title));
       expect(html, f.location).toContain(esc(f.evidence));
     }
@@ -888,34 +1082,18 @@ describe("the data-write check places a session read at the denial on it (GitLab
     expect(owner?.evidence).toContain("`updateProfileName` reads the caller's session (binding `currentUser`)");
     expect(html).toContain(esc(owner!.evidence));
     expect(html).not.toContain("authenticates the caller (binding");
+    expect(html).not.toContain("without acting on the session it reads");
     expect(doc.findings.filter((f) => f.location.startsWith("app/actions-owner-session.ts") && f.taxonomy === AUTHZ)).toEqual([]);
-    const purges = doc.findings.filter((f) => f.location.startsWith("app/purge.ts"));
-    expect(purges.map((f) => f.title)).toEqual([
-      "Server Action `refresh` purges a cache tag the client supplies without acting on the session it reads",
-      "Server Action `refreshLate` purges a cache tag the client supplies before its caller check runs",
-    ]);
-    for (const f of purges) {
-      expect(html, f.title).toContain(esc(f.title));
-      expect(html, f.title).toContain(esc(f.evidence));
-    }
-    expect(purges[1]?.evidence).toContain("a condition that lets the purge run only for a present caller");
   });
 
-  // The purge check shares checkGuards, so the two readings criterion 2 added hold there too.
-  it("credits an inline awaited property read and a destructured read in the purge check as well", () => {
-    const purge = (body: string) => titled(run([src("app/actions.ts", `"use server";\nimport { revalidateTag } from "next/cache";\nexport async function p(tag: string) {\n  ${body}\n}\n`)]), PURGE);
-    expect(purge("revalidateTag(`${(await getCurrentUser()).id}-${tag}`);")).toEqual([]);
-    // A read inside the purge's own arguments is read before the purge, not "called after" it.
-    expect(purge("revalidateTag(`${(await getCurrentUser())?.id}-${tag}`);").map((f) => f.title)).toEqual(["Server Action `p` purges a cache tag the client supplies without acting on the session it reads"]);
-    // The read sentence names the polarity: a condition that admits the purge only for a present caller.
-    expect(purge("if (await getServerSession()) { load(); } else { revalidateTag(tag); }")[0]?.evidence).toBe(
-      "`p` is a Server Action that calls `revalidateTag` with a target built from its own parameter `tag`. The check runs after the purge or only on some paths: `getServerSession` only reads the session, and nothing that stops a caller it finds absent (a return, throw or redirect on its result, a property read that throws when it is empty, or a condition that lets the purge run only for a present caller) runs before every `revalidateTag` call. (GitLab #1964, GitLab #2210.)",
-    );
-    expect(purge("const { id } = await getCurrentUser();\n  revalidateTag(`${id}-${tag}`);")).toEqual([]);
-    expect(purge("const u = await getCurrentUser();\n  revalidateTag(`${u?.id}-${tag}`);")).toHaveLength(1);
-    // An alias of the read is the read (readsOf now counts a name an initializer reads).
-    expect(purge("const u = await getCurrentUser();\n  const me = u;\n  if (!me) return;\n  revalidateTag(tag);")).toEqual([]);
-    expect(purge("const u = await getCurrentUser();\n  const me = u;\n  revalidateTag(tag);\n  if (!me) return;")).toHaveLength(1);
+  // The purge check shares checkGuards, so the readings criterion 2 added hold there too.
+  it("credits an inline awaited property read, a destructured read and an alias in the purge check as well", () => {
+    expect(purges("revalidateTag(`${(await getCurrentUser()).id}-${tag}`);")).toEqual([]);
+    expect(purges("revalidateTag(`${(await getCurrentUser())?.id}-${tag}`);").map((f) => f.title)).toEqual(["Server Action `p` purges a cache tag the client supplies without denying a caller who has no session"]);
+    expect(purges("const { id } = await getCurrentUser();\n  revalidateTag(`${id}-${tag}`);")).toEqual([]);
+    expect(purges("const u = await getCurrentUser();\n  revalidateTag(`${u?.id}-${tag}`);")).toHaveLength(1);
+    expect(purges("const u = await getCurrentUser();\n  const me = u;\n  if (!me) return;\n  revalidateTag(tag);")).toEqual([]);
+    expect(purges("const u = await getCurrentUser();\n  const me = u;\n  revalidateTag(tag);\n  if (!me) return;")).toHaveLength(1);
   });
 });
 
