@@ -10,7 +10,7 @@ import type { TargetFramework } from "../scan/framework-detect.js";
 
 // MR !369 fix round 2 (GitLab #2281). The invariant this MR holds the Server Action authorization checks
 // (the data-write check and the cache-purge check in src/detectors/app-router.ts) to: WHERE THE CODE
-// CANNOT CLASSIFY A CHECK OR A VALUE, IT KEEPS MAIN'S ANSWER. The only intended differences from main
+// DOES NOT CLASSIFY A CHECK OR A VALUE, IT KEEPS MAIN'S ANSWER. The only intended differences from main
 // are the shapes the operator's ruling of 2026-11-27 moves (a recognised session read before a write that
 // nothing in the action acts on, or whose only denial runs after the write or on some paths), the #2281
 // issue note's unawaited check, and real checks this MR credits that main did not.

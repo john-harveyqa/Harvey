@@ -1843,7 +1843,7 @@ const writeInside = (ws: WriteSite) => (d: ts.Node) => encloses(ws.top, d) && un
 function guardsWrite(c: CheckSite, ws: WriteSite, fn: ts.Node, dc: DeniesCall): boolean {
   const inside = writeInside(ws);
   if (checkGuards(c, ws.at, fn, dc, inside)) return true;
-  // 369-R2-1: a read used in a way this pass cannot classify keeps main's answer: placed at its call.
+  // 369-R2-1: a read used in a way this pass does not classify keeps main's answer: placed at its call.
   const unclassified = c.reads && unknownUse(c, fn, dc);
   if (unclassified && (runsBefore(c.call, ws.at, fn) || (encloses(ws.top, c.call) && !functionBetween(c.call, ws.top)))) return true;
   for (let f = enclosingFunction(ws.call, fn); f; f = enclosingFunction(f, fn)) {
@@ -1893,18 +1893,18 @@ function throwsForAbsent(t: ts.Node, vs: readonly ts.Node[], fn: ts.Node): boole
   return true;
 }
 
-// GitLab #2281 (369-R2-1, 369-R2-2): whether the read `c` is used where this pass cannot tell what the
+// GitLab #2281 (369-R2-1, 369-R2-2): whether the read `c` is used where this pass does not know what the
 // use does. Such a read keeps main's answer: it counts where its call runs. The operator's ruling moves a
 // session read that nothing acts on, so only a read every use of which is classified can be one. A use
 // is unclassified when it is
 // - a call this pass does not recognise as a session read (`serverAuth()`, `createOAuth()`), or a result
 //   it does not model (readValues undefined);
 // - a condition with a stopping arm (if, `?:`, `switch`, a loop, `&&`/`||`/`??` before a stop) over the
-//   value or anything computed from it, in a form presence/absence cannot read (`typeof s?.user?.id !==
+//   value or anything computed from it, in a form presence/absence does not read (`typeof s?.user?.id !==
 //   "string"`, `!hasRole(s?.user, "admin")`, `switch (s?.user?.role) { default: throw … }`, `!email`
 //   where `email = s?.user?.email?.toLowerCase()`, a `let` a later write may change);
 // - an argument of a call other than a database call, a console method, `String`/`Number`/`Boolean`/
-//   `JSON.stringify`, or a resolved local function that cannot deny (`Schema.parse(s)` may throw);
+//   `JSON.stringify`, or a resolved local function that does not deny (`Schema.parse(s)` may throw);
 // - a non-optional member read, a spread, an iteration or an `in` on a value computed from the read
 //   that this pass does not model (each throws for an empty value).
 // A use this pass can read (a known denial, a test of known polarity that stops no absent caller, a
@@ -1983,8 +1983,8 @@ function identifierReads(fn: ts.Node, name: string): ts.Identifier[] {
 }
 
 const HARMLESS_CALL = /^(String|Number|Boolean|JSON\.stringify|console\.\w+|Promise\.(resolve|reject))$/;
-// A call that cannot stop the action and that this pass can read: a harmless built-in, a database call,
-// a resolved local function that cannot deny, and outside Next a framework denial call left unreturned
+// A call that does not stop the action and that this pass can read: a harmless built-in, a database call,
+// a resolved local function that does not deny, and outside Next a framework denial call left unreturned
 // (369-S1-2: it only builds a value).
 const clearCall = (n: ts.CallExpression, ctx: UseContext) =>
   (ts.isPropertyAccessExpression(n.expression) && isDbReceiver(n.expression.expression, ctx.txParams)) ||
@@ -2026,7 +2026,7 @@ function useUnclassified(t: ts.Node, modeled: boolean, ctx: UseContext, values: 
 
 // When `c` is the condition of `p`: "acts" when an arm stops the action on every path through it or
 // holds one of its sinks (a write or a purge); "murky" when an arm may stop it only on some paths (a stop
-// under a further condition, a call this pass cannot clear, an immediately-invoked throw); "none" when
+// under a further condition, a call this pass does not clear, an immediately-invoked throw); "none" when
 // no arm does either. Undefined when `c` is not a condition of `p`.
 type Guarding = "acts" | "murky" | "none";
 
@@ -2165,7 +2165,7 @@ function whyUnguarded(before: CheckSite[], ws: WriteSite, fn: ts.Node, dc: Denie
   if (unsettled) return { reason: "unsettled", check: unsettled };
   const deny = before.find((c) => !c.reads);
   if (deny) return { reason: "branch", check: deny };
-  // 369-R2-1, 369-R2-2: a read this pass cannot classify was placed at its call, as on main, and that
+  // 369-R2-1, 369-R2-2: a read this pass does not classify was placed at its call, as on main, and that
   // call does not run before the write on every path: main's reason.
   const unclassified = before.find((c) => unknownUse(c, fn, dc));
   if (unclassified) return { reason: "branch", check: unclassified };
@@ -2232,7 +2232,7 @@ function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string,
   const unsettled = before.find((c) => !c.reads && settledAt(c, fn).length === 0 && !encloses(statementOf(c.call), e));
   if (unsettled) return `The check does not settle before the ${noun}: \`${unsettled.name}\` is called without \`await\`, so \`${call}\` runs before the check has decided and a rejection cannot stop it.`;
   const read = before.find((c) => c.reads);
-  // GitLab #2281 (369-R2-1, 369-R2-2): of a read this pass cannot classify it says only what it measured.
+  // GitLab #2281 (369-R2-1, 369-R2-2): of a read this pass does not classify it says only what it measured.
   if (read && unknownUse(read, fn, dc)) return `The check runs after the ${noun} or only on some paths: this pass cannot tell whether \`${read.name}\`, or what the action does with its result, stops a caller who has none before ${every}.`;
   if (read) return `The check runs after the ${noun} or only on some paths: \`${read.name}\` only reads the session, and nothing that stops a caller it finds absent (a return, throw or redirect on its result, a property read that throws when it is empty, or a condition that lets the ${noun} run only for a present caller) runs before ${every}.`;
   return branch;

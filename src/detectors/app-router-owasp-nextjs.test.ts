@@ -23,7 +23,7 @@ const AUTHZ = "M1 — Server Action missing authorization check";
 // ordering tables below build every row that can deny from requireUser() or assertCaller() and every
 // other row from a session read alone, so `denying(body)` names the title a row must get.
 const WRITE_UNDENIED = "writes data without denying a caller who has no session";
-// 369-R2: a read the action uses in a form this pass cannot classify keeps main's title; one it can
+// 369-R2: a read the action uses in a form this pass does not classify keeps main's title; one it can
 // classify and that nothing denies on gets the "without denying" title. The ordering tables below pin
 // the verdict and either title for a session read; the exact text of each case is pinned by the
 // "says what it measured" and "gives the purge check the same texts" tests of the #2281 describe.
@@ -867,7 +867,7 @@ describe("the data-write check places a session read at the denial on it (GitLab
 
   // 369-R1-1, 369-S2-1, 369-S2-2, 369-S2-3: a value derived from the session and bound to a `const` is
   // followed, with what an absent caller leaves in it. A shape this pass does not classify (a `let`, a
-  // strict null test, a `?? { … }` fallback, a fallback that is not falsy, a call it cannot read) keeps
+  // strict null test, a `?? { … }` fallback, a fallback that is not falsy, a call it does not read) keeps
   // main's answer: the write check silent (main placed the read at its call), the purge check reporting
   // (main had no derived values). Rows: [name, body, the write check reports, the purge check reports].
   it("follows a value derived from the session to the denial on it, and keeps main's answer where it cannot classify it (369-R1-1, 369-S2)", () => {
@@ -926,8 +926,8 @@ describe("the data-write check places a session read at the denial on it (GitLab
     }
   });
 
-  // 369-R2-1: a read on some paths only, used in a way this pass cannot classify (a result it does not
-  // model, a test it cannot read), keeps main's title; and as one arm of an if/else whose other arm
+  // 369-R2-1: a read on some paths only, used in a way this pass does not classify (a result it does not
+  // model, a test it does not read), keeps main's title; and as one arm of an if/else whose other arm
   // checks, main's credit. Main gives each row the same answer.
   it("keeps main's title and arm credit for a read it cannot classify on some paths (369-R2-1)", () => {
     const UNMODELLED = 'const ctx = { s: await getServerSession() };\n    if (!ctx.s) throw new Error("no");';
