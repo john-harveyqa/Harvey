@@ -8,7 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, outwardKnipLinks, outwardLinkRefusal, readChildFile, seatbeltCommand, seatbeltProfile } from "./knip-sandbox.js";
+import { clientReadAccess, detectKnipSandbox, harveyReadAccess, isHarveyCalibrationTarget, knipChildEnv, knipFailureKind, knipFailureSentence, outwardKnipLinks, outwardLinkRefusal, readChildFile, sanitizeKnipReport, seatbeltCommand, seatbeltProfile } from "./knip-sandbox.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const SEATBELT = process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
@@ -274,5 +274,68 @@ process.stdout.write(JSON.stringify(out));
     // The same probe outside the sandbox reaches what it was denied, so each denial above is the profile's.
     const control = spawnSync(process.execPath, [probe], { cwd: target, env: { ...process.env, HARVEY_FAKE_ENGAGEMENT_TOKEN: "fake-2349" }, encoding: "utf8" });
     expect(JSON.parse(control.stdout)).toMatchObject({ enclosingRepository: "allowed", unrelatedPackage: "allowed", jitiCache: "allowed", nodePrefix: "allowed", targetWrite: "allowed", token: "VISIBLE", net: "allowed" });
+  });
+});
+
+// !373 373-S2-1: the client's configuration can write a whole knip report of its own; a name reaches a finding only when
+// it occurs in the file it cites inside the project.
+describe("sanitizeKnipReport (373-S2-1)", () => {
+  function project(): string {
+    const target = fresh("harvey-knip-report-");
+    write(join(target, "src", "used.ts"), "export const realExport = 1;\nexport type RealType = string;\nexport enum Colour { Red }\n");
+    write(join(target, "src", "dead.ts"), "export const dead = 1;\n");
+    write(join(target, "package.json"), JSON.stringify({ name: "p", dependencies: { "left-pad": "1" }, devDependencies: { vitest: "1" }, scripts: { build: "tsx build.ts" } }));
+    return target;
+  }
+
+  it("keeps names that occur in the cited file and drops and counts every other one", () => {
+    const target = project();
+    const leak = "ZQLEAK pid 4242 argv: /Users/op/other-client/run.sh";
+    const { report, dropped } = sanitizeKnipReport({
+      files: ["src/dead.ts", "src/absent.ts", "../outside.ts", "/etc/hosts"],
+      issues: [
+        { file: "src/used.ts", owners: [{ name: "@op" }], exports: [{ name: "realExport", line: 1, col: 1 }, { name: leak, line: 1 }], types: [{ name: "RealType", line: 2 }],
+          enumMembers: { Colour: [{ name: "Red", line: 3 }, { name: leak, line: 3 }], [leak]: [{ name: "x", line: 1 }] }, duplicates: [[{ name: "realExport", line: 1 }], [{ name: leak, line: 1 }]],
+          unlisted: [{ name: leak, line: 1 }] },
+        { file: "package.json", exports: [], types: [], dependencies: [{ name: "left-pad", line: 1 }, { name: leak, line: 1 }], devDependencies: [{ name: "vitest", line: 1 }], binaries: [{ name: "tsx" }, { name: leak }] },
+        { file: "src/absent.ts", exports: [{ name: "x", line: 1 }], types: [] },
+      ],
+    }, target, target);
+    expect(report.files).toEqual(["src/dead.ts"]);
+    expect(report.issues).toEqual([
+      { file: "src/used.ts", exports: [{ name: "realExport", line: 1 }], types: [{ name: "RealType", line: 2 }], unlisted: [], duplicates: [[{ name: "realExport", line: 1 }]], enumMembers: { Colour: [{ name: "Red", line: 3 }] } },
+      { file: "package.json", exports: [], types: [], dependencies: [{ name: "left-pad", line: 1 }], devDependencies: [{ name: "vitest", line: 1 }], binaries: [{ name: "tsx" }] },
+    ]);
+    expect(JSON.stringify(report)).not.toContain("ZQLEAK");
+    // 3 files, 1 owner, 1 export, 1 enum member, 1 enum, 1 duplicate cluster, 1 unlisted, 1 dependency, 1 binary, 1 entry of the absent file.
+    expect(dropped).toBe(12);
+  });
+
+  it("does not take a dependency that only occurs elsewhere in package.json", () => {
+    const target = project();
+    const { report, dropped } = sanitizeKnipReport({ files: [], issues: [{ file: "package.json", exports: [], types: [], dependencies: [{ name: "build", line: 1 }] }] }, target, target);
+    expect(report.issues[0]!.dependencies).toEqual([]);
+    expect(dropped).toBe(1);
+  });
+});
+
+// !373 373-R2-2: the child's output chooses one of Harvey's sentences and is never quoted.
+describe("knipFailureKind and knipFailureSentence (373-R2-2)", () => {
+  it.each([
+    ["ERROR: Error loading /x/vitest.config.ts\nReason: Cannot find module 'vitest/config'", true, "not-installed"],
+    ["Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'vite'", false, "not-installed"],
+    ["ERROR: Error loading /x/vitest.config.mjs\nReason: EPERM: operation not permitted, open '/y/packages/config/vitest.mjs'", true, "sandbox-denied"],
+    ["ERROR: Error loading /x/vitest.config.mjs\nReason: EPERM: operation not permitted, open '/y'", false, "config-load"],
+    ["ERROR: Error loading /x/vitest.config.mjs\nReason: boom", true, "config-load"],
+    ["Segmentation fault", true, "other"],
+  ] as const)("classifies %j (sandboxed %s) as %s", (output, sandboxed, kind) => {
+    expect(knipFailureKind(output, sandboxed)).toBe(kind);
+  });
+
+  it("names the remedy for each kind and quotes nothing", () => {
+    expect(knipFailureSentence("not-installed", "")).toBe("a configuration file imports a package that is not installed, so the dead-code engine could not load it; install the project's dependencies (npm, pnpm or yarn install) and re-run for plugin-resolved findings; the engine's own output is kept in the operator's log, not quoted here");
+    expect(knipFailureSentence("sandbox-denied", "")).toContain("audit from the repository root");
+    expect(knipFailureSentence("config-load", "")).toContain("failed to load");
+    expect(knipFailureSentence("other", " (exit 2)")).toBe("the dead-code engine stopped with an error (exit 2) while loading or analysing the project; the engine's own output is kept in the operator's log, not quoted here");
   });
 });

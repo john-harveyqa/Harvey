@@ -3083,3 +3083,24 @@ describe("quality-scan vouch for Harvey's calibration target (373-R1-4)", () => 
     expect(other.some((argv) => argv.includes("--trusted-checkout"))).toBe(false);
   });
 });
+
+// !373 373-R2-1: run-audit audits each app of a multi-app checkout on its own; knip's sandbox must still read the
+// repository's own shared packages, so each app's quality-scan gets the checkout the operator gave, and nothing else.
+describe("quality-scan checkout root for each app of a monorepo (373-R2-1)", () => {
+  it("passes --checkout-root <the given target> to every per-app quality-scan, and nothing for a single-app target", async () => {
+    const seen: string[][] = [];
+    const exec = async (_command: string, argv: string[]) => {
+      if (argv.includes("quality-scan")) seen.push([...argv]);
+      return cleanRun(argv);
+    };
+    await runAudit(AUDIT_RUNNERS, ctx({ targetDir: "/target", apps: [{ name: "web", path: "/target/apps/web" }, { name: "api", path: "/target/apps/api" }], exec }));
+    const perApp = seen.filter((argv) => argv.some((arg) => arg.startsWith("/target/apps/")));
+    expect(perApp.length).toBeGreaterThanOrEqual(2);
+    for (const argv of perApp) expect(argv.slice(argv.indexOf("--checkout-root"))).toEqual(expect.arrayContaining(["--checkout-root", "/target"]));
+    expect(perApp.every((argv) => argv[argv.indexOf("--checkout-root") + 1] === "/target")).toBe(true);
+    seen.length = 0;
+    await runAudit(AUDIT_RUNNERS, ctx({ targetDir: "/target", exec }));
+    expect(seen.length).toBeGreaterThanOrEqual(1);
+    expect(seen.some((argv) => argv.includes("--checkout-root"))).toBe(false);
+  });
+});

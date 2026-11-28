@@ -583,7 +583,7 @@ async function runInOrder<T, R>(values: readonly T[], run: (value: T, index: num
 const perApp = <T extends { instance?: string }>(base: (ctx: RunContext) => Promise<T>) => async (ctx: RunContext): Promise<T | T[]> => {
   const apps = ctx.apps;
   if (!apps || apps.length <= 1) return base(ctx);
-  return runInOrder(apps, async (app) => ({ ...await base({ ...ctx, targetDir: app.path }), instance: app.name }));
+  return runInOrder(apps, async (app) => ({ ...await base({ ...ctx, targetDir: app.path, checkoutRoot: ctx.checkoutRoot ?? ctx.targetDir }), instance: app.name }));
 };
 
 // #506: the enumerated Supabase project refs for M7's advisor tier. Falls back to the single
@@ -1133,11 +1133,13 @@ const scopesAnalysed = (stderr: string | undefined): number | undefined => {
 // measure the full knip tier on a host with no sandbox (Linux CI) too. No other target is vouched for here.
 const HARVEY_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const knipVouch = (target: string): string[] => isHarveyCalibrationTarget(target, HARVEY_ROOT) ? ["--trusted-checkout"] : [];
+// !373 373-R2-1: when one app of a monorepo is audited, knip's sandbox reads inside the checkout the operator gave.
+const knipCheckoutRoot = (ctx: RunContext): string[] => ctx.checkoutRoot && ctx.checkoutRoot !== ctx.targetDir ? ["--checkout-root", ctx.checkoutRoot] : [];
 
 const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M4");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
-  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...(outPath ? ["--out", outPath] : [])]);
+  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...knipCheckoutRoot(ctx), ...(outPath ? ["--out", outPath] : [])]);
   if (!ok) return { kind: "not-assessed", reason: `${command} ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: command };
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);
   if (!findings) return { kind: "not-assessed", reason: `could not read quality-scan output to confirm jscpd ran: ${trimOut(ctx, output)}`, provenance: "MEASURED", falsifier: command };
@@ -1236,7 +1238,7 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const depsInstalled = hasNodeModules(ctx);
   const outPath = captureOut(ctx, "M5");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
-  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...(outPath ? ["--out", outPath] : [])]);
+  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...knipCheckoutRoot(ctx), ...(outPath ? ["--out", outPath] : [])]);
   if (!ok) return withSourceTier({ kind: "not-assessed", reason: `${command} ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: command });
   // The verdict array is read from the captured --out file when capturing (quality-scan writes a
   // bare Finding[] there and stays silent on stdout), else parsed from stdout (#312/#419).

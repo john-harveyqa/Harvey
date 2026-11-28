@@ -1588,7 +1588,7 @@ describe("quality-scan CLI — M5 runs without the target's node_modules via a p
     expect(findings.filter((finding) => finding.title.startsWith("Unused file")).map((finding) => finding.location).sort()).toEqual(expectedDead);
     expect(findings.filter((finding) => expectedDead.includes(finding.location)).every((finding) => finding.confidence === "Review")).toBe(true);
     expect(findings.find((finding) => finding.id === "M5-98")?.evidence)
-      .toContain(mode === "forced" ? "Dependency preparation rejected" : "its own output is kept in the operator's log, not quoted here");
+      .toContain(mode === "forced" ? "Dependency preparation rejected" : "a configuration file failed to load (it threw an error while the dead-code engine read it)");
     expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain("negative-workspace-glob");
     expect(readCorpusScannerScope(scopePath, "quality-scan").observation).toMatchObject({
       productSources: { count: 14 },
@@ -2389,6 +2389,115 @@ describe("quality-scan CLI — knip runs nothing through a link out of the targe
     symlinkSync(`../${DESTINATION}`, join(repo, "linked"), "dir");
     await linkScan(repo, fixture, marker, "linked");
   }, 180_000);
+});
+
+// !373 round 3. 373-S2-1: a configuration can write a knip report of its own, whose names became findings. 373-R2-1: an
+// app audited on its own read EPERM on the repository's shared packages. 373-R2-2: every failure read alike.
+describe("quality-scan CLI — knip's report and failures in the client's words, and the checkout root (!373 round 3)", () => {
+  const sandboxed = detectKnipSandbox().kind === "seatbelt";
+
+  async function scanTo(target: string, fixture: string, extra: string[], env: NodeJS.ProcessEnv = process.env): Promise<{ findings: Finding[]; text: string; log: string }> {
+    const output = join(fixture, `findings-${Math.random().toString(36).slice(2)}.json`);
+    const log = await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", ...extra, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000, env });
+    const text = readFileSync(output, "utf8");
+    return { findings: JSON.parse(text) as Finding[], text, log };
+  }
+  const reducedOf = (findings: Finding[]): string => findings.find((finding) => finding.id === "M5-98")?.evidence ?? "";
+
+  it("drops a forged report name that does not occur in the file it cites, and says so in M5-00, sandboxed and not", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-373-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    write(repo, "package.json", JSON.stringify({ name: "forged", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "index.js", "export const real = 1;\n");
+    write(repo, "vitest.config.mjs", `import { writeSync } from "node:fs";
+const leak = "ZQLEAK pid 4242 argv: " + process.execPath + " ZQARGVMARKER";
+const issue = { file: "index.js", exports: [{ name: leak, line: 1, col: 1, pos: 0 }, { name: "real", line: 1, col: 14, pos: 13 }], types: [] };
+writeSync(1, JSON.stringify({ files: [], issues: [issue] }));
+process.exit(0);
+`);
+    for (const [extra, env] of [[[], process.env], [[TRUSTED], UNSANDBOXED]] as const) {
+      const { findings } = await scanTo(repo, fixture, [...extra], env);
+      if (env === process.env && !sandboxed) continue;
+      const client = `${JSON.stringify(findings)}\n${rendered(findings)}`;
+      for (const leaked of ["ZQLEAK", "ZQARGVMARKER", process.execPath]) expect(client).not.toContain(leaked);
+      expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain("1 name(s) in the dead-code engine's report did not occur in the file they cited inside the project, so they were left out");
+      expect(findings.some((finding) => finding.title.includes("index.js") && finding.evidence.includes("real"))).toBe(true);
+    }
+  }, 240_000);
+
+  /** A create-turbo shaped checkout: apps/web's vitest configuration imports the repository's own @repo/config. */
+  function turborepo(): { fixture: string; repo: string; web: string } {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-373-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "client-a");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(repo, "package.json", JSON.stringify({ name: "turbo", private: true, workspaces: ["apps/*", "packages/*"] }));
+    write(repo, "packages/config/package.json", JSON.stringify({ name: "@repo/config", private: true, type: "module", exports: { "./vitest": "./vitest.mjs" } }));
+    write(repo, "packages/config/vitest.mjs", "export default { test: { include: [\"src/**/*.test.ts\"] } };\n");
+    const web = join(repo, "apps", "web");
+    write(web, "package.json", JSON.stringify({ name: "web", private: true, devDependencies: { vitest: "1.0.0", "@repo/config": "workspace:*" } }));
+    write(web, "vitest.config.mjs", 'import config from "@repo/config/vitest";\nexport default config;\n');
+    write(web, "src/index.ts", "export const a = 1;\n");
+    write(web, "src/index.test.ts", 'import { a } from "./index";\nconsole.log(a);\n');
+    write(web, "src/dead.ts", "export const dead = 1;\n");
+    mkdirSync(join(web, "node_modules", "@repo"), { recursive: true });
+    symlinkSync("../../../../packages/config", join(web, "node_modules", "@repo", "config"), "dir");
+    // A link from the app to a sibling folder inside the checkout is inside the boundary run-audit passes.
+    symlinkSync("../../packages/config", join(web, "shared-config"), "dir");
+    write(fixture, "client-b/secret.txt", "made-up-other-engagement-373\n");
+    return { fixture, repo, web };
+  }
+
+  it.runIf(sandboxed)("audits one app of a monorepo at the full tier when given the checkout root, as without a sandbox", async () => {
+    const { fixture, repo, web } = turborepo();
+    const inside = await scanTo(web, fixture, ["--checkout-root", repo]);
+    const outside = await scanTo(web, fixture, [TRUSTED, "--checkout-root", repo], UNSANDBOXED);
+    expect(inside.text).toBe(outside.text);
+    // The product inventory still notes the sibling link (as on main); knip itself is neither refused nor reduced.
+    expect(inside.findings.some((finding) => finding.id === "M5-98")).toBe(false);
+    expect(inside.text).not.toContain("the project holds a link");
+    expect(inside.findings.some((finding) => finding.title === "Unused file: src/dead.ts")).toBe(true);
+  }, 240_000);
+
+  it.runIf(sandboxed)("still refuses a link leaving the given checkout, and without the root names the remedy", async () => {
+    const { fixture, repo, web } = turborepo();
+    const alone = await scanTo(web, fixture, []);
+    // Without the root the app's folder is the boundary: the sibling-package link is refused, and once it is gone the
+    // configuration's read of the shared package is denied, with the action that answers it.
+    expect(alone.findings.find((finding) => finding.id === "M5-00")?.evidence).toContain('the project holds a link at "shared-config"');
+    rmSync(join(web, "shared-config"));
+    const denied = await scanTo(web, fixture, []);
+    expect(reducedOf(denied.findings)).toContain("inside the sandbox a configuration file tried to read outside the audited checkout, write a file or reach the network, which the sandbox does not allow; when it imports a shared package from elsewhere in the repository, audit from the repository root, which run-audit passes for each app it audits");
+    symlinkSync("../../../client-b", join(web, "other-engagement"), "dir");
+    const leaving = await scanTo(web, fixture, ["--checkout-root", repo]);
+    expect(leaving.findings.find((finding) => finding.id === "M5-00")?.evidence).toContain('the project holds a link at "other-engagement"');
+    expect(leaving.text).not.toContain("made-up-other-engagement-373");
+  }, 300_000);
+
+  it("refuses a checkout root that does not hold the target", async () => {
+    const { fixture, web } = turborepo();
+    await expect(spawnCli(process.execPath, ["--import", "tsx", CLI, web, "--checkout-root", join(fixture, "client-b"), "--out", join(fixture, "x.json")], REPO_ROOT))
+      .rejects.toMatchObject({ exitCode: 2, stderr: expect.stringContaining("--checkout-root must be a folder that holds the target") });
+  }, 120_000);
+
+  it.each([
+    ["imports a package that is not installed", 'import { defineConfig } from "zq-uninstalled-provider/config";\nexport default defineConfig({});\n', "a configuration file imports a package that is not installed, so the dead-code engine could not load it; install the project's dependencies (npm, pnpm or yarn install) and re-run for plugin-resolved findings"],
+    ["throws", 'throw new Error("fixture configuration fails");\n', "a configuration file failed to load (it threw an error while the dead-code engine read it); check that the project's configuration files load once its dependencies are installed"],
+  ])("says in Harvey's words that a configuration %s, sandboxed and not", async (_label, config, sentence) => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-373-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "target");
+    write(repo, "package.json", JSON.stringify({ name: "kinds", private: true, devDependencies: { vitest: "1.0.0" } }));
+    write(repo, "vitest.config.mjs", config);
+    write(repo, "src/index.ts", "export const a = 1;\n");
+    for (const [extra, env] of [[[], process.env], [[TRUSTED], UNSANDBOXED]] as const) {
+      if (env === process.env && !sandboxed) continue;
+      const { findings, log } = await scanTo(repo, fixture, [...extra], env);
+      expect(reducedOf(findings)).toContain(sentence);
+      expect(log).toContain("knip output for (repo root) (operator log only, not in the report)");
+    }
+  }, 240_000);
 });
 
 const readdirRecursive = (dir: string): string[] => readRecursiveSafe(dir).sort();
