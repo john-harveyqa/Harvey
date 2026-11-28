@@ -38,11 +38,12 @@ import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { isPermissionError, readFileInside, readNamesSafe } from "../fs-walk.js";
+import { isPermissionError, readFileInside, readNamesSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { homedir } from "node:os";
 import type { Finding } from "../findings.js";
 import { writePassArtifact } from "../audit-pass-artifact.js";
-import { checkUnreadablePaths } from "../scan/path-identity-coverage.js";
+import { checkUnassessedAliases, checkUnreadablePaths } from "../scan/path-identity-coverage.js";
+import type { UnassessedAlias } from "../scan/scan-scope.js";
 import { buildFallbackReport, buildM3PassArtifact, capScopeFinding, complexityProxy, crossReferenceHotspots, fallbackQualifyingCount, type FallbackFile, isUnranked, rankHotspots, toFactFindings, topKFiles, vitalsScope, type VitalsReport } from "../hotspot-scan.js";
 import { buildRawVitalsExport, prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding, type PreparedVitalsRun, type VitalsHistoryBinding } from "../vitals-history.js";
 
@@ -220,7 +221,7 @@ function initializeHistorySchema(scriptPath: string, dbPath: string, cwd: string
 // git there is no basis for a ranking, and a silent empty table would read as a clean bill of health.
 // #1075 point 4: also returns the PRE-slice qualifying count (fallbackQualifyingCount) so the CLI can
 // print "showing top N of M" instead of the post-truncation row count buildFallbackReport returns.
-function buildReducedReport(): { report: VitalsReport; qualifying: number; unreadable: string[] } {
+function buildReducedReport(): { report: VitalsReport; qualifying: number; unreadable: string[]; declinedLinks: UnassessedAlias[] } {
   let log: string;
   try {
     log = execFileSync("git", ["log", "--since=90 days ago", "--name-only", "--pretty=format:"], { cwd: targetDir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
@@ -237,6 +238,7 @@ function buildReducedReport(): { report: VitalsReport; qualifying: number; unrea
   }
   const files: FallbackFile[] = [];
   const unreadable: string[] = [];
+  const declinedLinks: UnassessedAlias[] = [];
   for (const [file, changes] of churn) {
     if (changes < 2) continue; // below the churn gate — skip reading (buildFallbackReport re-gates)
     let src: string;
@@ -246,11 +248,13 @@ function buildReducedReport(): { report: VitalsReport; qualifying: number; unrea
     } catch (error) {
       // A file the audit may not read is named in M3-UNREAD-00 rather than dropped as if it were gone.
       if (isPermissionError(error)) unreadable.push(file);
+      // GitLab #2259: a link out of the target is named in M3-ALIAS-00 like the Vitals tier names it, not dropped silently.
+      else if (error instanceof RefusedTargetFileError && /resolves outside/.test(error.message)) declinedLinks.push({ path: file, reason: "symbolic link resolves outside the scanned tree" });
       continue; // renamed/deleted since, or not a regular file inside the target — no current content to score
     }
     files.push({ file_path: file, changes, complexity: complexityProxy(src) });
   }
-  return { report: buildFallbackReport(files, Math.max(topK, 50)), qualifying: fallbackQualifyingCount(files), unreadable };
+  return { report: buildFallbackReport(files, Math.max(topK, 50)), qualifying: fallbackQualifyingCount(files), unreadable, declinedLinks };
 }
 
 type LoadedReport = {
@@ -264,6 +268,7 @@ type LoadedReport = {
   fresh?: { raw: string; command: string[] };
   /** Target-relative paths the run was not permitted to read (GitLab #2218). */
   unreadable?: readonly string[];
+  declinedLinks?: readonly UnassessedAlias[];
 };
 
 // A pre-captured --report is deliberately NOT re-derived against the target's CURRENT git state:
@@ -277,13 +282,13 @@ function loadReport(): LoadedReport {
   }
   const vitals = resolveVitals();
   if (!vitals) {
-    const { report, qualifying, unreadable } = buildReducedReport();
-    return { report, reduced: true, qualifying, unreadable, coupling: { unavailable: "the reduced M3 tier computes no coupling at all" } };
+    const { report, qualifying, unreadable, declinedLinks } = buildReducedReport();
+    return { report, reduced: true, qualifying, unreadable, declinedLinks, coupling: { unavailable: "the reduced M3 tier computes no coupling at all" } };
   }
   let raw: string;
   let prepared: PreparedVitalsRun | undefined;
   try {
-    prepared = prepareVitalsRun({ targetDir, toolVersion: EXPECTED_VITALS_VERSION, ...(historyCacheRoot ? { cacheRoot: historyCacheRoot } : {}) });
+    prepared = prepareVitalsRun({ targetDir, toolVersion: EXPECTED_VITALS_VERSION, ...(vitals.scriptPath ? { vitalsScriptPath: vitals.scriptPath } : {}), ...(historyCacheRoot ? { cacheRoot: historyCacheRoot } : {}) });
     const cleanupPrepared = prepared;
     process.once("exit", () => cleanupPrepared.cleanup());
     if (vitals.scriptPath) initializeHistorySchema(vitals.scriptPath, prepared.historyDbPath, prepared.targetDir);
@@ -327,10 +332,11 @@ function loadReport(): LoadedReport {
     prepared: prepared!,
     fresh: { raw: raw!, command: [vitals.bin, ...vitals.prefixArgs, "report", "--json", prepared!.targetDir] },
     unreadable: prepared!.unreadablePaths,
+    declinedLinks: prepared!.declinedLinks,
   };
 }
 
-const { report, reduced, qualifying, coupling, binding, prepared, fresh, unreadable } = loadReport();
+const { report, reduced, qualifying, coupling, binding, prepared, fresh, unreadable, declinedLinks } = loadReport();
 if (rawOutPath) {
   if (!fresh || !binding) {
     console.error(`✗ --raw-out needs a fresh Vitals run: ${reportPath ? "a pre-captured --report carries no revision binding" : "the reduced tier produces no Vitals population"}; nothing was written to ${rawOutPath}`);
@@ -361,6 +367,8 @@ const availability = vitalsAvailability(report, binding, reduced, measuredPopula
 findings.push(vitalsAvailabilityFinding(availability));
 // GitLab #2218: what M3 was not permitted to read is named in its own row, which travels in --out and the pass artifact.
 findings.push(...checkUnreadablePaths(unreadable ?? [], "M3-UNREAD-00"));
+// GitLab #2259: a working-tree link out of the target is left out of the scratch copy and named in its own row.
+findings.push(...checkUnassessedAliases(declinedLinks ?? [], "M3-ALIAS-00"));
 // #1075 point 3 disclosed vitals' own caps but with no denominators ("capped at the first 50 source
 // files"), so a reader could not tell 50-of-52 from 50-of-1792. #1290 replaces the hedge with the
 // measured "N of M" per cap — and, because a console line reaches no client, ships the same three
