@@ -5092,5 +5092,315 @@
   "files": {
    "app/y05_writeLabelTryDenyThenBreak.ts": "\"use server\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function y05_writeLabelTryDenyThenBreak(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  L: try { if (!session) return; if (done) break L; } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
   }
+ },
+ {
+  "name": "defect/c23/app/z01_loopDirectWrite.ts",
+  "scope": "app/z01_loopDirectWrite.ts",
+  "files": {
+   "app/z01_loopDirectWrite.ts": "\"use server\";\nimport { redirect } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function z01_loopDirectWrite(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  outer: for (const pid of ids) {\n    if (!session) return;\n    for (const x of ids) { if (x === pid) continue outer; }\n    await db.post.delete({ where: { id: pid } });\n  }\n}\n"
+  }
+ },
+ {
+  "name": "defect/c23/app/z02_loopDerivedWrite.ts",
+  "scope": "app/z02_loopDerivedWrite.ts",
+  "files": {
+   "app/z02_loopDerivedWrite.ts": "\"use server\";\nimport { redirect } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function z02_loopDerivedWrite(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  const uid = session?.user?.id;\n  outer: for (const pid of ids) {\n    if (!uid) return;\n    for (const x of ids) { if (x === pid) continue outer; }\n    await db.post.delete({ where: { id: pid } });\n  }\n}\n"
+  }
+ },
+ {
+  "name": "defect/c23/app/z03_loopDirectPurge.ts",
+  "scope": "app/z03_loopDirectPurge.ts",
+  "files": {
+   "app/z03_loopDirectPurge.ts": "\"use server\";\nimport { redirect } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function z03_loopDirectPurge(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  outer: for (const pid of ids) {\n    if (!session) return;\n    for (const x of ids) { if (x === pid) continue outer; }\n    revalidateTag(pid);\n  }\n}\n"
+  }
+ },
+ {
+  "name": "defect/c23/app/z04_loopDerivedPurge.ts",
+  "scope": "app/z04_loopDerivedPurge.ts",
+  "files": {
+   "app/z04_loopDerivedPurge.ts": "\"use server\";\nimport { redirect } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function z04_loopDerivedPurge(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  const uid = session?.user?.id;\n  outer: for (const pid of ids) {\n    if (!uid) return;\n    for (const x of ids) { if (x === pid) continue outer; }\n    revalidateTag(pid);\n  }\n}\n"
+  }
+ },
+ {
+  "name": "defect/c23/app/z05_loopDerivedLateWrite.ts",
+  "scope": "app/z05_loopDerivedLateWrite.ts",
+  "files": {
+   "app/z05_loopDerivedLateWrite.ts": "\"use server\";\nimport { redirect } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function z05_loopDerivedLateWrite(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  const uid = session?.user?.id;\n  outer: for (const pid of ids) {\n    for (const x of ids) { if (x === pid) continue outer; }\n    await db.post.delete({ where: { id: pid } });\n    if (!uid) return;\n  }\n}\n"
+  }
+ },
+ {
+  "name": "defect/c23/app/z06_loopNoDenyWrite.ts",
+  "scope": "app/z06_loopNoDenyWrite.ts",
+  "files": {
+   "app/z06_loopNoDenyWrite.ts": "\"use server\";\nimport { redirect } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function z06_loopNoDenyWrite(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  outer: for (const pid of ids) {\n    for (const x of ids) { if (x === pid) continue outer; }\n    await db.post.delete({ where: { id: pid } });\n  }\n}\n"
+  }
+ },
+ {
+  "name": "defect/c23/app/z07_derivedBeforeLoopPurgeInLoop.ts",
+  "scope": "app/z07_derivedBeforeLoopPurgeInLoop.ts",
+  "files": {
+   "app/z07_derivedBeforeLoopPurgeInLoop.ts": "\"use server\";\nimport { redirect } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function z07_derivedBeforeLoopPurgeInLoop(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  const uid = session?.user?.id;\n  if (!uid) return;\n  outer: for (const pid of ids) {\n    for (const x of ids) { if (x === pid) continue outer; }\n    revalidateTag(pid);\n  }\n}\n"
+  }
+ },
+ {
+  "name": "defect/c23/app/z08_deferredAwaitLabelTryPurge.ts",
+  "scope": "app/z08_deferredAwaitLabelTryPurge.ts",
+  "files": {
+   "app/z08_deferredAwaitLabelTryPurge.ts": "\"use server\";\nimport { redirect } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function z08_deferredAwaitLabelTryPurge(ids: string[], tag: string, done: boolean, id: string) {\n  const p = getServerSession(authOptions);\n  const s = await p;\n  L: try { if (!s) return; if (done) break L; } catch { return; }\n  revalidateTag(tag);\n}\n"
+  }
+ },
+ {
+  "name": "defect/c23/app/z09_aliasLabelTryPurge.ts",
+  "scope": "app/z09_aliasLabelTryPurge.ts",
+  "files": {
+   "app/z09_aliasLabelTryPurge.ts": "\"use server\";\nimport { redirect } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function z09_aliasLabelTryPurge(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  const s2 = session;\n  L: try { if (!s2) return; if (done) break L; } catch { return; }\n  revalidateTag(tag);\n}\n"
+  }
+ },
+ {
+  "name": "defect/c23/app/z10_derivedLabelTryPurge.ts",
+  "scope": "app/z10_derivedLabelTryPurge.ts",
+  "files": {
+   "app/z10_derivedLabelTryPurge.ts": "\"use server\";\nimport { redirect } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function z10_derivedLabelTryPurge(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  const uid = session?.user?.id;\n  L: try { if (!uid) return; if (done) break L; } catch { return; }\n  revalidateTag(tag);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L1 alias destructure in labelled try, break first",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; const { user } = s; log(user); } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L1 alias destructure in labelled try, break first",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; const { user } = s; log(user); } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L1b alias destructure in labelled try, no catch",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; const { user } = s; log(user); } finally { }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L1b alias destructure in labelled try, no catch",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; const { user } = s; log(user); } finally { }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L2 direct destructure of read inside labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  L: try { if (raw) break L; const { user } = await getServerSession(); log(user); } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L2 direct destructure of read inside labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  L: try { if (raw) break L; const { user } = await getServerSession(); log(user); } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L3 await-skip throwing read in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  L: try { if (raw) break L; log((await getServerSession()).user); } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L3 await-skip throwing read in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  L: try { if (raw) break L; log((await getServerSession()).user); } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L4 direct property read in labelled try (main rule)",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; log(s.user); } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L4 direct property read in labelled try (main rule)",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; log(s.user); } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L5 direct if(!s) return in labelled try (main rule)",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; if (!s) return; } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L5 direct if(!s) return in labelled try (main rule)",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; if (!s) return; } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L6 nested labels, inner block",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  A: try { B: { if (raw) break A; if (!s) return; } } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L6 nested labels, inner block",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  A: try { B: { if (raw) break A; if (!s) return; } } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L7 nested labelled tries",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  A: try { B: try { if (raw) break A; if (!s) return; } catch { return; } } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L7 nested labelled tries",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  A: try { B: try { if (raw) break A; if (!s) return; } catch { return; } } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L8 labelled loop with continue around try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  A: for (const i of ids) { try { if (raw) continue A; if (!s) return; } catch { return; } }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L8 labelled loop with continue around try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  A: for (const i of ids) { try { if (raw) continue A; if (!s) return; } catch { return; } }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L9 derived via alias chain in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  const a = s;\n  const b = a;\n  L: try { if (raw) break L; if (!b) return; } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L9 derived via alias chain in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  const a = s;\n  const b = a;\n  L: try { if (raw) break L; if (!b) return; } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L10 derived via let assignment alias",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  let b;\n  b = s;\n  L: try { if (raw) break L; if (!b) return; } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L10 derived via let assignment alias",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  let b;\n  b = s;\n  L: try { if (raw) break L; if (!b) return; } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L11 derived const ?. in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  const uid = s?.user?.id;\n  L: try { if (raw) break L; if (!uid) return; } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L11 derived const ?. in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  const uid = s?.user?.id;\n  L: try { if (raw) break L; if (!uid) return; } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L12 inPassingArm inside labelled try, purge in else",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; if (!s) { return; } else { await db.post.delete({ where: { id } }); } } catch { return; }\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L12 inPassingArm inside labelled try, purge in else",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; if (!s) { return; } else { revalidateTag(id); } } catch { return; }\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L13 labelled try then finally block denial (novel+label)",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; } finally { if (!s) return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L13 labelled try then finally block denial (novel+label)",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; } finally { if (!s) return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L14 bare block inside labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; { if (!s) return; } } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L14 bare block inside labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; { if (!s) return; } } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L15 labelled try inside bare block",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  { L: try { if (raw) break L; if (!s) return; } catch { return; } }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L15 labelled try inside bare block",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  { L: try { if (raw) break L; if (!s) return; } catch { return; } }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L16 destructure of derived ?? {} in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; const { id: u } = s?.user ?? {}; if (!u) return; } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L16 destructure of derived ?? {} in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; const { id: u } = s?.user ?? {}; if (!u) return; } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L17 asserts helper denial in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; ensureUser(s); } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L17 asserts helper denial in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; ensureUser(s); } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L18 s ?? notFound() in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; s ?? notFound(); } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L18 s ?? notFound() in labelled try",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (raw) break L; s ?? notFound(); } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/W L19 if (!s) return in labelled try (no break: real)",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (!s) return; } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "security/cases14/P L19 if (!s) return in labelled try (no break: real)",
+  "files": {
+   "app/actions.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nexport async function w(id: string, raw: string, force: boolean, ids: string[]) {\n  const s = await getServerSession();\n  L: try { if (!s) return; } catch { return; }\n  revalidateTag(id);\n}\n"
+  }
  }
 ]

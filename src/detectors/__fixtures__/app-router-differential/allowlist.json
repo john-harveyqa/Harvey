@@ -683,5 +683,10 @@
   "name": "security/cases13/W K14 finally denial, finally in loop with continue before",
   "head": "reports",
   "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c23/app/z06_loopNoDenyWrite.ts",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
  }
 ]

@@ -1007,6 +1007,17 @@ describe("the data-write check places a session read at the denial on it (GitLab
       expect.soft(scan(fs(body.replace("SINK", "await db.post.delete({ where: { id } });"))), `${name} (write)`).toEqual([]);
     }
     expect.soft(scan(fs(`${S}L: { if (!s) return; if (force) break L; console.log(1); }\n  await db.post.delete({ where: { id } });`)), "a labelled block: deny, then break (write)").toEqual([]);
+    // 374-S3-1: a denial main's own lookup does not find (a destructuring of the read, a property read
+    // through `await`) is refused at the label, so main's report stands; 374-R2-1: one it does find (the
+    // read's own awaited binding, `const p = …; const s = await p`) is crossed, as main crosses it.
+    const unmains: [string, string][] = [
+      ["a destructuring of the read's binding", `${S}L: try { if (force) break L; const { user } = s; console.log(user); } catch { return; }\n  revalidateTag(tag);`],
+      ["the same with no catch", `${S}L: try { if (force) break L; const { user } = s; console.log(user); } finally { }\n  revalidateTag(tag);`],
+      ["a destructuring of the awaited read", "L: try { if (force) break L; const { user } = await getServerSession(); console.log(user); } catch { return; }\n  revalidateTag(tag);"],
+      ["a property read through await", "L: try { if (force) break L; console.log((await getServerSession()).user); } catch { return; }\n  revalidateTag(tag);"],
+    ];
+    for (const [name, body] of unmains) expect.soft(purges(body).length, `${name} (purge)`).toBe(1);
+    expect.soft(purges("const p = getServerSession();\n  const s = await p;\n  L: try { if (!s) return; if (force) break L; } catch { return; }\n  revalidateTag(tag);"), "the read's own awaited binding (purge)").toEqual([]);
     // A breaking label inside a bare block: main refuses the bare block, so the purge reports.
     expect.soft(purges(`${S}{ L: try { if (force) break L; if (!s) return; } catch { return; } }\n  revalidateTag(tag);`).length, "a breaking label inside a bare block (purge)").toBe(1);
     const stopping: [string, string][] = [

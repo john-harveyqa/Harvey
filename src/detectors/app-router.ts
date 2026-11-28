@@ -923,12 +923,12 @@ const SHORT_CIRCUIT = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxK
 // GitLab #2212: the right side of `&&` runs only when its left side was truthy, so a check there
 // counts only where the `&&` chain is itself the condition `e` sits under (`conditionOnly`), which
 // purgeOnCheckedPath's isCheck reads at the ancestor.
-// GitLab #2281 (374-R2-1): a label a `break` or `continue` can leave is crossed as main crosses it, and
-// only on a path main itself walks: a path that also takes a step main does not (369-R1-2: a bare
-// block, a finally block, a labelled block), or that starts from a value only this MR follows
-// (`followed`: a derived value or an alias, FOLLOWED), is refused there. Such a path keeps main's
-// answer: main refuses those steps, and finds no denial on those values.
-function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, denies = false, followed = false): boolean {
+// GitLab #2281 (374-R2-1, 374-S3-1): a label a `break` or `continue` can leave is crossed as main crosses
+// it, and only on a path main itself walks from a denial main itself finds: a path that also takes a
+// step main does not (369-R1-2: a bare block, a finally block, a labelled block), or that starts from a
+// denial main's own lookup does not find (`notMains`, mainDenials), is refused there. Such a path keeps
+// main's answer: main refuses those steps, and never reaches those denials.
+function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, denies = false, notMains = false): boolean {
   let child: ts.Node = a;
   let novel = false;
   let leavable = false;
@@ -948,7 +948,7 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, 
     if (ts.isCatchClause(p) || ts.isCaseClause(p) || ts.isDefaultClause(p)) return false;
     if (ts.isTryStatement(p) && child !== p.tryBlock && child !== p.finallyBlock) return false;
     if (ts.isLabeledStatement(p) && breaksOutOf(p)) {
-      if (novel || followed) return false;
+      if (novel || notMains) return false;
       leavable = true;
     }
     if (!(ts.isBlock(p) || ts.isSourceFile(p))) continue;
@@ -1532,8 +1532,6 @@ function isBooleanExpr(x: ts.Expression): boolean {
 // (`{ user: { id } = {} }`, a parameter `({ id } = {}) =>` or `(x?)`), which is DEFAULTED.
 const DESTRUCTURED = new WeakSet<ts.Node>();
 const DEFAULTED = new WeakSet<ts.Node>();
-// 374-R2-1: values reached through a binding main does not follow (a derived value, an alias).
-const FOLLOWED = new WeakSet<ts.Node>();
 
 const defaulted = (name: ts.BindingPattern) => {
   const p = name.parent;
@@ -1543,9 +1541,7 @@ const defaulted = (name: ts.BindingPattern) => {
 function fromBinding(decl: ts.VariableDeclaration | ts.ParameterDeclaration, name: ts.BindingName, path: readonly string[], fn: ts.Node, depth: number, kind?: DerivedKind, scoped = kind !== undefined): ts.Node[] {
   if (ts.isIdentifier(name)) return readsOf(name.text, decl.end, fn, decl, scoped ? lexicalScope(decl) : undefined).flatMap((r) => {
     if (kind) DERIVED.set(r, kind);
-    const vs = valuesFrom(r, path, fn, depth) ?? [];
-    if (scoped) for (const v of vs) FOLLOWED.add(v);
-    return vs;
+    return valuesFrom(r, path, fn, depth) ?? [];
   });
   // A test of the value (`falsy`, `neg`) destructured proves nothing about its parts.
   if (kind !== undefined && kind !== "nullish") return [];
@@ -1725,17 +1721,84 @@ function inPassingArm(d: ts.Node, v: ts.Node, e: ts.Node, dc: DeniesCall): boole
 function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node, dc: DeniesCall = noResolver, inside?: (d: ts.Node) => boolean): boolean {
   const settled = settledAt(site, fn);
   if (!site.reads) return settled.some((n) => runsBefore(n, e, fn, false, true) || (inside?.(n) ?? false));
-  return settled.some((at) => readGuards(site, (envelope) => readValues({ ...site, envelope }, at, fn), e, fn, dc, inside ?? ((d) => encloses(e, d))));
+  return settled.some((at) => readGuards(site, (envelope) => readValues({ ...site, envelope }, at, fn), e, fn, dc, inside ?? ((d) => encloses(e, d)), mainDenials(site, at, fn, dc)));
 }
+
+// GitLab #2281 (374-S3-1, 374-R2-1): the values and denials main's own lookup finds for the read settled
+// at `at`, as main's valuesFrom, fromBinding and throwsWhenEmpty find them: the read's own binding, a
+// later assignment, a `?? {}` default, an envelope path and a call it is handed to, with a denial acting
+// on such a value or a property read on it through parentheses and `!`. Not an alias, a derived value,
+// a destructuring or a read through `await`, which only this MR follows.
+function mainDenials(site: CheckSite, at: ts.Node, fn: ts.Node, dc: DeniesCall): Set<ts.Node> {
+  const out = new Set<ts.Node>();
+  const add = (envelope: readonly string[]) => {
+    for (const v of mainReadValues({ ...site, envelope }, at, fn)) {
+      out.add(v);
+      const d = denialOn(v, dc);
+      if (d !== undefined) out.add(d);
+      let u = skipParensUp(v);
+      while (ts.isNonNullExpression(u.parent)) u = skipParensUp(u.parent);
+      const p = u.parent;
+      if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === u && p.questionDotToken === undefined) out.add(p);
+    }
+  };
+  add(site.envelope);
+  if (site.envelope[0] === "*") add([]);
+  return out;
+}
+
+function mainReadValues(site: CheckSite, at: ts.Node, fn: ts.Node): ts.Node[] {
+  if (ts.isCallExpression(at) && at !== site.call) {
+    const all = awaitedPromiseAll(site.call);
+    const d = skipParensUp(skipParensUp(at).parent).parent;
+    if (!all || !ts.isVariableDeclaration(d) || !ts.isArrayBindingPattern(d.name)) return [];
+    const slot = d.name.elements[all.index];
+    return slot && ts.isBindingElement(slot) ? mainFromBinding(d, slot.name, site.envelope, fn, 1) : [];
+  }
+  return mainValuesFrom(at === site.call ? settledExpr(at) : at, site.envelope, fn, 0) ?? [];
+}
+
+function mainValuesFrom(x: ts.Node, path: readonly string[], fn: ts.Node, depth: number): ts.Node[] | undefined {
+  if (depth > 6) return [];
+  let u = x;
+  while (isCast(u.parent)) u = u.parent;
+  if (ts.isAwaitExpression(u.parent)) for (u = u.parent; isCast(u.parent); ) u = u.parent;
+  const p = u.parent;
+  if (ts.isVariableDeclaration(p) && p.initializer === u) return mainFromBinding(p, p.name, path, fn, depth + 1);
+  if (ts.isBinaryExpression(p) && p.right === u && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(p.left)) {
+    return mainReads(p.left.text, p.end, fn, p).flatMap((r) => mainValuesFrom(r, path, fn, depth + 1) ?? []);
+  }
+  if (ts.isBinaryExpression(p) && p.left === u && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(p.operatorToken.kind) && ts.isObjectLiteralExpression(stripParens(p.right))) {
+    return mainValuesFrom(p, path.length > 0 ? path : ["*"], fn, depth + 1);
+  }
+  if (ts.isCallExpression(p) && p.arguments.includes(u as ts.Expression) && !isBooleanCall(p)) return [...(path.length === 0 ? [x] : []), ...(mainValuesFrom(p, [], fn, depth + 1) ?? [])];
+  if (depth === 0 && (ts.isSpreadElement(p) || ts.isSpreadAssignment(p) || ts.isArrayLiteralExpression(p) || ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isReturnStatement(p))) return undefined;
+  if (path.length > 0) return ts.isPropertyAccessExpression(p) && p.expression === u && pathStep(p.name.text, path[0]) ? mainValuesFrom(p, path.slice(1), fn, depth + 1) : [];
+  return [x];
+}
+
+function mainFromBinding(decl: ts.VariableDeclaration, name: ts.BindingName, path: readonly string[], fn: ts.Node, depth: number): ts.Node[] {
+  if (ts.isIdentifier(name)) return mainReads(name.text, decl.end, fn, decl).flatMap((r) => mainValuesFrom(r, path, fn, depth) ?? []);
+  if (ts.isArrayBindingPattern(name)) return [];
+  return name.elements.flatMap((el) => {
+    if (path.length === 0) return mainFromBinding(decl, el.name, [], fn, depth);
+    const key = el.propertyName ?? el.name;
+    return (ts.isIdentifier(key) || ts.isStringLiteral(key)) && pathStep(key.text, path[0]) ? mainFromBinding(decl, el.name, path.slice(1), fn, depth) : [];
+  });
+}
+
+// Main's readsOf: an identifier in a declaration or binding element, an initializer's included, is no read.
+const mainReads = (name: string, from: number, fn: ts.Node, origin: ts.Node) =>
+  readsOf(name, from, fn, origin).filter((r) => !ts.isVariableDeclaration(r.parent) && !ts.isBindingElement(r.parent));
 
 // Whether a denial acting on the value of the read `site` has run before `e`. `valuesOf` gives the
 // value's expressions for an envelope path (readValues for a settled read, the parameter a read hands
 // its result to for a callback).
-function readGuards(site: CheckSite, valuesOf: (envelope: readonly string[]) => ts.Node[] | undefined, e: ts.Node, fn: ts.Node, dc: DeniesCall, inside: (d: ts.Node) => boolean): boolean {
-  const denies = (d: ts.Node | undefined, v?: ts.Node) => d !== undefined && (runsBefore(d, e, fn, false, false, v !== undefined && FOLLOWED.has(v)) || inside(d) || (v !== undefined && inPassingArm(d, v, e, dc)));
+function readGuards(site: CheckSite, valuesOf: (envelope: readonly string[]) => ts.Node[] | undefined, e: ts.Node, fn: ts.Node, dc: DeniesCall, inside: (d: ts.Node) => boolean, mains: ReadonlySet<ts.Node>): boolean {
+  const denies = (d: ts.Node | undefined, v?: ts.Node) => d !== undefined && (runsBefore(d, e, fn, false, false, !mains.has(d)) || inside(d) || (v !== undefined && inPassingArm(d, v, e, dc)));
   const values = valuesOf(site.envelope);
   if (values === undefined) return runsBefore(site.call, e, fn);
-  if (values.some((v) => !PROXY_VALUES.has(v) && (runsBefore(v, e, fn, true, false, FOLLOWED.has(v)) || denies(denialOn(v, dc), v) || denies(throwsWhenEmpty(v), v)))) return true;
+  if (values.some((v) => !PROXY_VALUES.has(v) && (runsBefore(v, e, fn, true, false, !mains.has(v)) || denies(denialOn(v, dc), v) || denies(throwsWhenEmpty(v), v)))) return true;
   // 356-S3-1: for a reader of unknown kind (`*`) the object proves nothing as a condition the purge
   // sits under, but a denial on it with the right polarity (`if (!s) redirect(…)`) keeps main's
   // answer for the stored denial forms: credited, as main credited the read before the purge.
@@ -1887,7 +1950,7 @@ function guardsWrite(c: CheckSite, ws: WriteSite, fn: ts.Node, dc: DeniesCall): 
     if (!(ts.isCallExpression(arg.parent) && arg.parent.arguments.includes(arg as ts.Expression) && calleeReaches(arg.parent, c.call))) continue;
     if (!c.reads || unclassified) return true;
     const param = (f as ts.SignatureDeclarationBase).parameters[0];
-    return param !== undefined && readGuards(c, (envelope) => fromBinding(param, param.name, envelope, f, 1), ws.at, fn, dc, inside);
+    return param !== undefined && readGuards(c, (envelope) => fromBinding(param, param.name, envelope, f, 1), ws.at, fn, dc, inside, new Set());
   }
   return false;
 }
