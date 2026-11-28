@@ -289,7 +289,7 @@ describe("a workspace's Stryker child states (GitLab #2362)", () => {
     expect(row.state).toBe("dry-run-failed");
     expect(row.reason).not.toContain(secret);
     expect(row.finding).not.toContain(secret);
-    expect(`${row.reason}${row.finding}`).not.toMatch(/[\u0000\u0007\u202E]/);
+    expect([...`${row.reason}${row.finding}`].filter(char => "\u0000\u0007\u202E".includes(char))).toEqual([]);
     expect(row.reason).toContain("instrumentation compatibility");
   });
   it("keeps runner-invalid without Stryker's own evidence or with a second artifact failure", () => {

@@ -1233,7 +1233,7 @@ describe("detectDryRunFailure / dry-run-failure verdict (#503)", () => {
     for (const verdict of [listed, marked]) {
       expect(verdict.failed).toBe(true);
       expect(verdict.detail).not.toContain(secret);
-      expect(verdict.detail).not.toMatch(/[\u0000\u0007\u202E]/);
+      expect([...verdict.detail!].filter(char => "\u0000\u0007\u202E".includes(char))).toEqual([]);
     }
     expect(marked.detail).toContain("pay.test.ts");
   });
