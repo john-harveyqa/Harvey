@@ -12,7 +12,7 @@ import { X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { connect, isIP, type Socket } from "node:net";
 import { connect as tlsConnect, type ConnectionOptions } from "node:tls";
-import { nonCanonicalNumericHosts, type SessionTls, sessionTls } from "./supabase-splinter.js";
+import { refusedHosts, shownHosts, type SessionTls, sessionTls } from "./supabase-splinter.js";
 
 export type PgClient = ReturnType<typeof import("postgres")>;
 type Postgres = typeof import("postgres");
@@ -33,7 +33,7 @@ export class SessionTlsRefused extends Error {
   // `tls` is undefined only at the "host-spelling" stage, which is refused whether or not the session asks for TLS.
   constructor(readonly tls: SessionTls | undefined, readonly errorCode: string, readonly stage: "server" | "root-certificate" | "several-hosts" | "host-spelling" = "server", readonly detail = "") {
     super(stage === "host-spelling"
-      ? `the scan's database connection names a host written as a non-canonical numeric IPv4 address (${detail}), which the database driver, its certificate check and the Advisor's PostgreSQL client can each read as a different address, so it made no connection`
+      ? `the scan's database connection names a host in a form it will not dial, a numeric IPv4 address not written as four plain decimal numbers or a host with a space, control or non-ASCII character (${detail}), which the database driver, its certificate check and the Advisor's PostgreSQL client can each read as a different address, so it made no connection`
       : stage === "server"
       ? `the scan's database session must use TLS (${trustWords(tls!)}) and the TLS connection to the server was not completed (${errorCode})`
       : stage === "root-certificate"
@@ -143,12 +143,14 @@ export async function openTlsSession(postgres: Postgres, connection: string): Pr
   const first = postgres(connection, SESSION_OPTIONS);
   const resolved = first.options as { ssl?: unknown; path?: unknown; host: string[] };
   const driverSsl = resolved.ssl;
-  // GitLab #2359: before any socket, whatever the TLS asked for. The hosts are read as the driver resolved them, so the
-  // URL, a `host=` parameter and PGHOST are all covered, and the Advisor child is built from the same hosts after this.
-  const misspelt = nonCanonicalNumericHosts(resolved.host ?? []);
+  // GitLab #2359: before any socket, whatever the TLS asked for. The hosts are read as the driver resolved them, so a URL
+  // host (single or in a list) and PGHOST are covered; a `host=` query parameter never reaches here, because
+  // splinterConnection's earlier guard on the connection string's keywords refuses it. The Advisor child is built from
+  // the same hosts after this.
+  const misspelt = refusedHosts(resolved.host ?? []);
   if (misspelt.length > 0) {
     await first.end();
-    throw new SessionTlsRefused(undefined, "HOST_NOT_CANONICAL_IPV4", "host-spelling", misspelt.map((host) => `\`${host}\``).join(", "));
+    throw new SessionTlsRefused(undefined, "HOST_NOT_CANONICAL_IPV4", "host-spelling", shownHosts(misspelt));
   }
   if (isSocket(resolved.path)) return { sql: first, driverSsl };
   const floor = sessionTls(driverSsl);

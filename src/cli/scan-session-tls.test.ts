@@ -681,7 +681,7 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     const row = findings!.find((f) => f.id === "SB-SESSION-TLS-00")!;
     expect(row).toBeDefined();
     expect(row.category).toBe("Coverage");
-    expect(row.title).toContain("numeric IPv4 address written in a non-standard form");
+    expect(row.title).toContain("a form the scan will not dial");
     expect(row.title).not.toContain("TLS");
     expect(row.evidence).toContain(`\`${host}\``);
     expect(row.evidence).toContain("HOST_NOT_CANONICAL_IPV4");
@@ -700,8 +700,8 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     const html = buildHtml(doc);
     expect(renderFidelityBreaches(doc, html)).toEqual([]);
     expect(html).toContain(esc("The local scan did not read your database."));
-    expect(html).toContain(esc("is a numeric IPv4 address that is not written as four plain decimal numbers from 0 to 255 without leading zeros: `0177.0.0.1`"));
-    expect(html).toContain(esc("a re-run with every numeric host written as four plain decimal numbers (for example 127.0.0.1), or with the host named, reads the database"));
+    expect(html).toContain(esc("(invisible and look-alike characters are shown here as their code points): `0177.0.0.1`"));
+    expect(html).toContain(esc("or with the host named, reads the database, and this row is absent"));
   });
 
   it("names every refused host of a list, and not the ones it accepts", async () => {
@@ -723,6 +723,43 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     expect(wire!.connections).toBeGreaterThan(0);
   });
 
+
+  // 371-S1-1: the resolver folds Unicode into ASCII before it looks a host up, so the host is judged as written and refused if
+  // it holds anything but printable ASCII. Reached through a host list in the URL and through PGHOST, the two routes the
+  // driver hands a raw non-ASCII host through (a single URL host stays percent-encoded and never resolves).
+  const UNICODE: readonly string[] = [
+    "０１７７．０．０．１", "0177。0。0。1", "0177｡0｡0｡1", "0177。0.0.1",
+    "0177.0.0.1​", "0177.0.0.1­", "01­77.0.0.1", "٠١٧٧.0.0.1", "०१७७.0.0.1",
+    "①②⑦.0.0.1", "127․0.0.1", "127﹒0.0.1", "0177.0.0.1 ", "0177.0.0.1 ", " 0177.0.0.1", "0177.0.0.1\t",
+    "0177.0.0.1\n", "0177.0.0.1\0", "﻿0177.0.0.1", "127.0.0.1́", "db1​", "münchen.example",
+  ];
+  const unicodeCases = UNICODE.flatMap((host) => (["url-list", "pghost"] as const).filter((form) => form === "url-list" || !host.includes("\0")).map((form) => [JSON.stringify(host), form, host] as const));
+  it.each(unicodeCases)("the scan, host %s through the %s form, is refused before any connection", async (_shown, form, host) => {
+    await start({ tls: fixtures.servers.private });
+    const port = wire!.port;
+    if (form === "url-list") vi.stubEnv("SUPABASE_LOCAL_DB_URL", `postgresql://${ROLE}:${PASSWORD}@localhost,${encodeURIComponent(host)}/postgres?port=${port}`);
+    else {
+      vi.stubEnv("SUPABASE_LOCAL_DB_URL", `postgresql:///postgres?user=${ROLE}&password=${PASSWORD}&port=${port}`);
+      vi.stubEnv("PGHOST", host);
+    }
+    const { findings, failure } = await runScan();
+    expect(failure).toBeUndefined();
+    expect(dialledForDatabase()).toEqual([]);
+    expect(wire!.connections).toBe(0);
+    expect(sentPassword()).toBe(false);
+    const row = findings!.find((f) => f.id === "SB-SESSION-TLS-00")!;
+    expect(row).toBeDefined();
+    expect(row.evidence).toContain("HOST_NOT_CANONICAL_IPV4");
+    // The operator sees what is wrong: every character that is not plain printable ASCII appears as its code point, and no
+    // raw invisible, look-alike or control character from the host is in the deliverable.
+    const raw = [...host].filter((c) => !/[\x21-\x7e]/.test(c));
+    for (const c of raw) {
+      expect(row.evidence).toContain(`\\u{${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}}`);
+      if (c !== " ") expect(JSON.stringify(findings)).not.toContain(c);
+    }
+    expect(JSON.stringify(findings)).not.toContain(PASSWORD);
+  });
+
   it("the validate-connected gate stops at the same place and says why, not that the TLS was the cause", async () => {
     await configure("url", "0177.0.0.1");
     const path = fileURLToPath(new URL("./validate-connected.ts", import.meta.url));
@@ -738,14 +775,14 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     const out = written.join("\n");
     expect(code).toBe(2);
     expect(dialledForDatabase()).toEqual([]);
-    expect(out).toContain("names a host written as a numeric IPv4 address in a non-standard form");
+    expect(out).toContain("names a host in a form the scan will not dial");
     expect(out).not.toContain("did not give the TLS");
     expect(out).not.toContain(PASSWORD);
   });
 
   it("detect-deeper's own session refuses it before any socket too", async () => {
     const { withReadOnlySession } = await import("./detect-deeper.js");
-    await expect(withReadOnlySession(`postgresql://${ROLE}:${PASSWORD}@0177.0.0.1:5432/postgres`, async () => 1)).rejects.toThrow(/not written as four plain decimal numbers \(0177\.0\.0\.1\)/);
+    await expect(withReadOnlySession(`postgresql://${ROLE}:${PASSWORD}@0177.0.0.1:5432/postgres`, async () => 1)).rejects.toThrow(/non-ASCII character \(`0177\.0\.0\.1`\)/);
     expect(dialled).toEqual([]);
   });
 });

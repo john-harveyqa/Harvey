@@ -8,7 +8,7 @@ import postgres from "postgres";
 import { SecretInArgvError, splitPgPassword } from "../secret-argv.js";
 import { readOnlyLocalConnection } from "./supabase.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
-import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, nonCanonicalNumericHosts, runSplinter, sessionTls, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
+import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, refusedHosts, runSplinter, shownHost, sessionTls, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
 
@@ -377,17 +377,51 @@ describe("runSplinter argv (#1297)", () => {
 // GitLab #2207: the Splinter child signs in with a keyword string rebuilt from what the scan's own driver
 // resolved, not with the caller's string, which libpq can read differently.
 // GitLab #2359: what the rule matches, in both directions. A legitimate host is never refused; every non-canonical numeric spelling is.
-describe("nonCanonicalNumericHosts (GitLab #2359)", () => {
+describe("refusedHosts (GitLab #2359)", () => {
   const refused = ["0127.0.0.1", "0177.0.0.1", "010.0.0.1", "127.000.000.001", "00.0.0.0", "127.1", "127.0.1", "1.2.3", "0x7f.0.0.1", "0X7F.0.0.1", "0x7f000001", "017700000001", "2130706433", "4294967295", "0", "256.0.0.1", "1.2.3.4.5", "127.0.0.1.", "08.0.0.1", "0x"];
-  const accepted = ["127.0.0.1", "0.0.0.0", "255.255.255.255", "10.0.0.1", "192.168.1.100", "localhost", "", "db1", "10gen.example", "1password.internal", "0x.example.com", "db1.", "localhost.", "a.1", "1.a", "1.2.3.4.example", "::1", "fe80::1", "/var/run/postgresql", "abc.def", "127.0.0.1.nip.io", "x7f.0.0.1"];
-  it.each(refused)("refuses %s", (host) => { expect(nonCanonicalNumericHosts([host])).toEqual([host]); });
-  it.each(accepted)("accepts %s", (host) => { expect(nonCanonicalNumericHosts([host])).toEqual([]); });
+  const accepted = ["127.0.0.1", "0.0.0.0", "255.255.255.255", "10.0.0.1", "192.168.1.100", "localhost", "", "db1", "10gen.example", "1password.internal", "0x.example.com", "db1.", "localhost.", "a.1", "1.a", "1.2.3.4.example", "::1", "fe80::1", "/var/run/postgresql", "abc.def", "127.0.0.1.nip.io", "x7f.0.0.1", "db.internal.", "/var/run/postgresql", "/tmp", "/tmp/my dir", "/Users/J\u00f6rg/sockets", "[::1]", "%30177.0.0.1", "xn--mnchen-3ya.example", "a_b.example", "db-1"];
+  it.each(refused)("refuses %s", (host) => { expect(refusedHosts([host])).toEqual([host]); });
+  it.each(accepted)("accepts %s", (host) => { expect(refusedHosts([host])).toEqual([]); });
+
+  // 371-S1-1: what the resolver receives, not what was typed. Node maps a host through IDNA before the lookup, so each of
+  // these resolves to 177.0.0.1 or the like while the certificate check reads the literal string; none is a socket path.
+  const unicode: [string, string][] = [
+    ["full-width digits and dots", "０１７７．０．０．１"],
+    ["ideographic full stops", "0177。0。0。1"],
+    ["half-width ideographic full stop", "0177｡0｡0｡1"],
+    ["one ideographic full stop", "0177。0.0.1"],
+    ["trailing zero-width space", "0177.0.0.1​"],
+    ["trailing soft hyphen", "0177.0.0.1­"],
+    ["embedded soft hyphen", "01­77.0.0.1"],
+    ["Arabic-Indic digits", "٠١٧٧.0.0.1"],
+    ["Devanagari digits", "०१७७.0.0.1"],
+    ["circled digits", "①②⑦.0.0.1"],
+    ["one-dot leader U+2024", "127․0.0.1"],
+    ["small full stop U+FE52", "127﹒0.0.1"],
+    ["no-break space", "0177.0.0.1 "],
+    ["space", "0177.0.0.1 "],
+    ["leading space", " 0177.0.0.1"],
+    ["tab", "0177.0.0.1\t"],
+    ["newline", "0177.0.0.1\n"],
+    ["NUL", "0177.0.0.1\0"],
+    ["byte-order mark", "﻿0177.0.0.1"],
+    ["combining acute accent", "127.0.0.1́"],
+    ["a name with a zero-width space", "db1​"],
+    ["a name with a no-break space", "localhost "],
+    ["an internationalised name", "münchen.example"],
+  ];
+  it.each(unicode)("refuses %s", (_label, host) => { expect(refusedHosts([host])).toEqual([host]); });
+  it("shows a refused host as code points, never as the raw character", () => {
+    expect(shownHost("0177.0.0.1​")).toBe("0177.0.0.1\\u{200B}");
+    expect(shownHost("０.1\n`x\\")).toBe("\\u{FF10}.1\\u{000A}\\u{0060}x\\u{005C}");
+    expect(shownHost("0127.0.0.1")).toBe("0127.0.0.1");
+  });
   it("reads every element of a host list and names only the ones it refuses", () => {
-    expect(nonCanonicalNumericHosts(["localhost", "127.1", "10.0.0.1", "0177.0.0.1"])).toEqual(["127.1", "0177.0.0.1"]);
+    expect(refusedHosts(["localhost", "127.1", "10.0.0.1", "0177.0.0.1"])).toEqual(["127.1", "0177.0.0.1"]);
   });
   it("is refused by the Advisor child's own connection builder, so the two sessions cannot disagree", () => {
     const base = { port: [54322], database: "postgres", user: "scanner", ssl: false };
-    expect(() => splinterConnection({ ...base, host: ["db.example", "0127.0.0.1"] })).toThrow(/not written as four plain decimal numbers \(`0127\.0\.0\.1`\)/);
+    expect(() => splinterConnection({ ...base, host: ["db.example", "0127.0.0.1"] })).toThrow(/non-ASCII character \(`0127\.0\.0\.1`\)/);
     expect(splinterConnection({ ...base, host: ["db1", "10.0.0.1"] })).toContain("host='db1,10.0.0.1'");
   });
 });
@@ -399,10 +433,10 @@ describe("splinterConnection", () => {
   const base ={ host: ["127.0.0.1"], port: [54322], database: "postgres", user: "scanner", ssl: false, connection: { application_name: "postgres.js", options: "-c default_transaction_read_only=on" } };
 
   it("quotes every value, so a quote, backslash or space in one starts no other keyword, and libpq's parse gives the password back", () => {
-    const conninfo = splinterConnection({ ...base, host: ["db host"], database: "a'b", user: "u\\v", pass: "p w'x host=evil" });
-    expect(conninfo).toBe("host='db host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on' password='p w\\'x host=evil'");
+    const conninfo = splinterConnection({ ...base, host: ["db_host"], database: "a'b", user: "u\\v", pass: "p w'x host=evil" });
+    expect(conninfo).toBe("host='db_host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on' password='p w\\'x host=evil'");
     expect(splitPgPassword(conninfo)).toEqual({
-      conninfo: "host='db host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on'",
+      conninfo: "host='db_host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on'",
       password: "p w'x host=evil",
       extractedPasswords: ["p w'x host=evil"],
     });

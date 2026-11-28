@@ -394,12 +394,30 @@ const canonicalPort = (digits: string): boolean => /^[1-9][0-9]{0,4}$/.test(digi
 // socket path are not in it. A name whose every label is numeric is not a valid DNS name, so no legitimate host is lost.
 const NUMERIC_LABEL = /^(?:[0-9]+|0[xX][0-9a-fA-F]*)$/;
 const CANONICAL_IPV4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$/;
-export function nonCanonicalNumericHosts(hosts: readonly string[]): string[] {
+// 371-S1-1: the check must judge what the resolver receives, and Node maps a host through IDNA before it looks it up, so
+// `０１７７．０．０．１` (full-width), `0177。0.0.1` (ideographic full stop) and `0177.0.0.1` followed by U+200B or U+00AD
+// all dial 177.0.0.1 on macOS while the certificate check reads the literal string. Normalising here would read the
+// full-width form as octal 127.0.0.1, which the numeric rule accepts, so the second rule is not to normalise but to refuse:
+// a host (other than a socket path, which names a directory and goes to no resolver) may contain only printable ASCII,
+// 0x21 to 0x7E. A space, a control character (NUL, tab, newline) and every non-ASCII character is refused; an
+// international name is written in its xn-- (punycode) form.
+const NON_PRINTABLE_ASCII = /[^\x21-\x7e]/;
+// The refused hosts: a numeric IPv4 spelling that is not canonical (above), or a non-socket host with a character that is
+// not printable ASCII.
+export function refusedHosts(hosts: readonly string[]): string[] {
   return hosts.filter((host) => {
+    if (!host.startsWith("/") && NON_PRINTABLE_ASCII.test(host)) return true;
     const labels = (host.endsWith(".") ? host.slice(0, -1) : host).split(".");
     return labels.every((label) => NUMERIC_LABEL.test(label)) && !CANONICAL_IPV4.test(host);
   });
 }
+// A refused host as the operator reads it: printable ASCII as it is, every other character (and the backtick and
+// backslash, which would break the quoting) as its code point, so an invisible or look-alike character is seen and no
+// control character reaches the report.
+export function shownHost(host: string): string {
+  return Array.from(host, (c) => (/[\x21-\x7e]/.test(c) && c !== "`" && c !== "\\" ? c : `\\u{${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}}`)).join("");
+}
+export const shownHosts = (hosts: readonly string[]): string => hosts.map((host) => `\`${shownHost(host)}\``).join(", ");
 
 // GitLab #2261 (operator ruling 2026-11-27): PGSSLMODE is read here, once, for both of the scan's database sessions.
 // A value libpq would not accept is refused, as libpq itself refused it before.
@@ -487,8 +505,8 @@ export function splinterConnection(target: ResolvedPgTarget, env: NodeJS.Process
     hosts = [directory];
     ports = [socket[1]!];
   } else {
-    const misspelt = nonCanonicalNumericHosts(target.host);
-    if (misspelt.length > 0) throw new Error(`Refusing to run the local Supabase scan: a host in the connection string is a numeric IPv4 address not written as four plain decimal numbers (${misspelt.map((host) => `\`${host}\``).join(", ")}), and the database driver, its certificate check and the Advisor's PostgreSQL client can each read it as a different address (GitLab #2359). Write the address in ordinary dotted-decimal form, such as 127.0.0.1, or name the host, and re-run.`);
+    const misspelt = refusedHosts(target.host);
+    if (misspelt.length > 0) throw new Error(`Refusing to run the local Supabase scan: a host in the connection string is a numeric IPv4 address not written as four plain decimal numbers, or holds a space, a control character or a non-ASCII character (${shownHosts(misspelt)}), and the database driver, its certificate check and the Advisor's PostgreSQL client can each read it as a different address (GitLab #2359). Write a numeric address in ordinary dotted-decimal form, such as 127.0.0.1, and an international host name in its xn-- (punycode) form, or name the host in ASCII, and re-run.`);
     // Node's net.connect reads an empty host as localhost.
     hosts = target.host.map((host) => (host === "" ? "localhost" : host));
     // libpq would read either as a socket, where the driver connects over TCP.

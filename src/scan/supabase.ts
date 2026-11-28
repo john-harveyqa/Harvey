@@ -933,7 +933,7 @@ function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
   return mechanicalFinding({
     id: "SB-SESSION-TLS-00",
     title: spelling
-      ? "Supabase local scan did not read the database: a host in its connection settings is a numeric IPv4 address written in a non-standard form"
+      ? "Supabase local scan did not read the database: a host in its connection settings is written in a form the scan will not dial (a numeric IPv4 address not in plain dotted-decimal form, or a space, control or non-ASCII character)"
       : "Supabase local scan did not read the database: its session could not use the TLS it was set to require",
     severity: "Info",
     confidence: "N/A",
@@ -942,9 +942,9 @@ function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
     location: "(database session)",
     precisionTier: "review",
     evidence: spelling
-      ? `The local scan did not read your database. A host in its connection settings (the connection string, a host parameter or the PGHOST environment variable) is a numeric IPv4 address that is not written as four plain decimal numbers from 0 to 255 without leading zeros: ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). Such a spelling (a leading zero, hexadecimal or octal digits, a short form such as 127.1, or one whole number) can be dialled as one address by the operating system and checked against another by the certificate check and by PostgreSQL's own client, so the scan made no connection and sent no credential, ${unread}` +
+      ? `The local scan did not read your database. A host in its connection settings (the connection string or the PGHOST environment variable) is written in a form the scan will not dial: either a numeric IPv4 address that is not written as four plain decimal numbers from 0 to 255 without leading zeros, or a host that holds a space, a control character or a character that is not ASCII (invisible and look-alike characters are shown here as their code points): ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). Such a host can be dialled as one address by the operating system (which folds a full-width digit or dot, an ideographic full stop or a zero-width character into ASCII before it looks the host up, and reads a leading zero or a hexadecimal, octal, short or whole-number form its own way) and checked against another by the certificate check and by PostgreSQL's own client, so the scan made no connection and sent no credential, ${unread}` +
         "Cause class: the audit operator's environment, not a defect found in your database. " +
-        "Falsifier: a re-run with every numeric host written as four plain decimal numbers (for example 127.0.0.1), or with the host named, reads the database, and this row is absent."
+        "Falsifier: a re-run with every numeric host written as four plain decimal numbers (for example 127.0.0.1) and every other host written in ASCII (an international name in its xn-- form), or with the host named, reads the database, and this row is absent."
       : several
       ? `The local scan did not read your database. Its own database session was set to check the server certificate ${asked}, and its connection string lists several hosts, at least one of them an IP address (MEASURED on this pass: ${refusal.errorCode}). The database driver checks a certificate offered to an IP address in a host list against the name localhost, not against the address, so the scan made no connection and sent no credential, ${unread}` +
         "Cause class: the audit operator's environment, not a defect found in your database. " +
@@ -958,7 +958,7 @@ function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
         "Falsifier: a re-run against a server whose certificate meets the check named above, or with that check no longer asked for (PGSSLMODE unset or prefer, PGSSLROOTCERT unset, no sslmode that asks for TLS in the connection string, and no ~/.postgresql/root.crt where PGSSLMODE or the string says require), reads the database, and this row is absent.",
     impact: "Every finding the local database scan would normally report is absent from this deliverable, and that absence is not evidence the database is clean.",
     fix: spelling
-      ? "No action is needed from you. This is a gap in the audit operator's environment: the operator writes each numeric host in the connection string, in any host parameter and in PGHOST as four decimal numbers from 0 to 255 without leading zeros (for example 127.0.0.1), or names the host instead, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone."
+      ? "No action is needed from you. This is a gap in the audit operator's environment: the operator writes each numeric host in the connection string and in PGHOST as four decimal numbers from 0 to 255 without leading zeros (for example 127.0.0.1), writes every other host in ASCII with no space or control character (an international name in its xn-- form), or names the host instead, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone."
       : several
       ? "No action is needed from you. This is a gap in the audit operator's environment: the operator gives the connected scan a connection string that names the one host to be scanned (or lists host names, not IP addresses), re-runs it and confirms the SB-SESSION-TLS-00 row is gone."
       : rootFile
