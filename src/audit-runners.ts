@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
@@ -37,6 +38,7 @@ import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { MAX_OUTPUT_BYTES } from "./probe-exec.js";
 import type { CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { childOutputExcerpt, relativizeRunPaths, stripTerminalControls } from "./terminal-text.js";
+import { isHarveyCalibrationTarget } from "./scan/knip-sandbox.js";
 import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
 
 const impl = (
@@ -1127,10 +1129,15 @@ const scopesAnalysed = (stderr: string | undefined): number | undefined => {
 // (src/cli/run-audit.ts), so the line total jscpd actually compared is readable without changing
 // quality-scan's bare-Finding[] --out schema. No stderr ⇒ no unit ⇒ NotAssessed, because "jscpd
 // exited 0" without a line total is exactly the reassuring silence #1096 exists to remove.
+// GitLab #2349, 373-R1-4: Harvey vouches for its own calibration target, so the conservation and render-fidelity gates
+// measure the full knip tier on a host with no sandbox (Linux CI) too. No other target is vouched for here.
+const HARVEY_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const knipVouch = (target: string): string[] => isHarveyCalibrationTarget(target, HARVEY_ROOT) ? ["--trusted-checkout"] : [];
+
 const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M4");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
-  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
+  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...(outPath ? ["--out", outPath] : [])]);
   if (!ok) return { kind: "not-assessed", reason: `${command} ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: command };
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);
   if (!findings) return { kind: "not-assessed", reason: `could not read quality-scan output to confirm jscpd ran: ${trimOut(ctx, output)}`, provenance: "MEASURED", falsifier: command };
@@ -1229,7 +1236,7 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const depsInstalled = hasNodeModules(ctx);
   const outPath = captureOut(ctx, "M5");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
-  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...(outPath ? ["--out", outPath] : [])]);
+  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...(outPath ? ["--out", outPath] : [])]);
   if (!ok) return withSourceTier({ kind: "not-assessed", reason: `${command} ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: command });
   // The verdict array is read from the captured --out file when capturing (quality-scan writes a
   // bare Finding[] there and stays silent on stdout), else parsed from stdout (#312/#419).

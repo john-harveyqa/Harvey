@@ -317,6 +317,39 @@ function physicalOf(boundary: string): string {
  * the configuration knip will see: package.json#knip under the configuration file. `quote` is false for a configuration
  * that lies above the audit target: its sentence then names settings only, never a value or a key (367-S2-1).
  */
+const UNCHECKED_CHILD_REFUSAL = "the project's executable knip configuration resolved to a setting this scan does not apply, so the dead-code pass was not run; check the location-bearing settings it returns";
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * GitLab #2349, 373-S1-2: a refusal the wrapper of an executable configuration reports from inside the knip child, whose
+ * file the client's configuration code shares and can rewrite. It reaches the client only when it is a sentence this
+ * module builds with `quote: false`, so it holds no client value or key, only this module's words, a known plugin name
+ * and numbers. Anything else is replaced by a fixed sentence.
+ */
+export function childRefusalSentence(text: unknown): string {
+  const glob = knipOwnGlob();
+  if (typeof text !== "string" || !glob) return UNCHECKED_CHILD_REFUSAL;
+  const plugin = `(?:${glob.pluginNames.map(escapeRegExp).join("|")})`;
+  const setting = `(?:entry|project|paths|${plugin}\\.(?:config|entry|project))`;
+  const label = `(?:workspaces|${setting}|workspaces\\[a key\\]\\.${setting})`;
+  const position = "(?: \\(entry \\d{1,6}\\))?";
+  const why = [OUTSIDE, "leads outside the project", BRACE_PARENT, "could not be checked against the dead-code engine's own pattern handling"].map(escapeRegExp).join("|");
+  const shapes = [
+    `the knip setting ${label}${position} (?:${why}|is \\d{1,7} characters long, over the ${MAX_ENTRY_LENGTH}-character limit this scan applies), ${escapeRegExp(ADVICE)}`,
+    `the knip setting ${label}${position} can expand to more than \\d{1,7} spellings, the most this scan checks, so the dead-code pass was not run; use fewer or shorter brace lists in ${escapeRegExp(WHERE)}`,
+    escapeRegExp("the project's knip configuration could not be checked against the dead-code engine's own pattern handling, so the dead-code pass was not run"),
+  ];
+  return new RegExp(`^(?:${shapes.join("|")})$`).test(text) ? text : UNCHECKED_CHILD_REFUSAL;
+}
+
+/** The setting names a child's verdict may report as not applied: only the ones Harvey writes over (373-S1-2). */
+export function childNotApplied(names: unknown): string[] {
+  return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string" && Object.hasOwn(KNIP_HARVEY_VALUES, name)) : [];
+}
+
 export function refuseUnusableKnipSettings(config: Record<string, unknown>, runDir: string, boundary: string = runDir, options: { quote?: boolean } = {}): void {
   const glob = knipOwnGlob();
   if (!glob) {

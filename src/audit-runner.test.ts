@@ -3060,3 +3060,26 @@ describe("every issue the assembled run-audit document cites names its host (Git
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+// GitLab #2349, 373-R1-4: the conservation and render-fidelity gates run run-audit over Harvey's own calibration target;
+// it alone is vouched for, so its M5 stays at the full tier on a host with no sandbox. Any other target is not.
+describe("quality-scan vouch for Harvey's calibration target (373-R1-4)", () => {
+  const calibration = join(fileURLToPath(new URL("..", import.meta.url)), "targets", "calibration");
+  async function qualityArgv(targetDir: string): Promise<string[][]> {
+    const seen: string[][] = [];
+    await runAudit(AUDIT_RUNNERS, ctx({ targetDir, exec: async (_command, argv) => {
+      if (argv.includes("quality-scan")) seen.push([...argv]);
+      return cleanRun(argv);
+    } }));
+    return seen;
+  }
+
+  it("passes --trusted-checkout to every quality-scan run over targets/calibration, and to none over another target", async () => {
+    const vouched = await qualityArgv(calibration);
+    expect(vouched.length).toBeGreaterThanOrEqual(2);
+    expect(vouched.every((argv) => argv.includes("--trusted-checkout"))).toBe(true);
+    const other = await qualityArgv("/target");
+    expect(other.length).toBeGreaterThanOrEqual(2);
+    expect(other.some((argv) => argv.includes("--trusted-checkout"))).toBe(false);
+  });
+});
