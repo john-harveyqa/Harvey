@@ -385,6 +385,43 @@ const SSLMODES = ["disable", "allow", "prefer", "require", "verify-ca", "verify-
 // A port as libpq writes it into a socket file name: decimal, no leading zero, 1 to 65535.
 const canonicalPort = (digits: string): boolean => /^[1-9][0-9]{0,4}$/.test(digits) && Number(digits) <= 65535;
 
+// GitLab #2359 (operator ruling 2026-11-28): a host written as digits, in any form but four plain decimal numbers, is
+// read as one address by the OS resolver and the PostgreSQL client and as another by the certificate check (MEASURED: on
+// this host `0177.0.0.1` is dialled as 177.0.0.1 and checked as 127.0.0.1, `0127.0.0.1` dialled as 127.0.0.1 and checked as
+// 87.0.0.1). The class refused: every dot-separated label is decimal digits or `0x` hexadecimal (a trailing dot allowed),
+// and the host is not four decimal octets 0-255 without a leading zero. A name with any letter in a label (db1,
+// 10gen.example, 1password.internal, 0x.example.com), an empty host (localhost), a colon-bearing IPv6 literal and a
+// socket path are not in it. A name whose every label is numeric is not a valid DNS name, so no legitimate host is lost.
+const NUMERIC_LABEL = /^(?:[0-9]+|0[xX][0-9a-fA-F]*)$/;
+const CANONICAL_IPV4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$/;
+// 371-S1-1: the check must judge what the resolver receives, and Node maps a host through IDNA before it looks it up, so
+// `０１７７．０．０．１` (full-width), `0177。0.0.1` (ideographic full stop) and `0177.0.0.1` followed by U+200B or U+00AD
+// all dial 177.0.0.1 on macOS while the certificate check reads the literal string. Normalising here would read the
+// full-width form as octal 127.0.0.1, which the numeric rule accepts, so the second rule is not to normalise but to refuse:
+// a host (other than a socket path, which names a directory and goes to no resolver) may contain only printable ASCII,
+// 0x21 to 0x7E. A space, a control character (NUL, tab, newline) and every non-ASCII character is refused; an
+// international name is written in its xn-- (punycode) form.
+const NON_PRINTABLE_ASCII = /[^\x21-\x7e]/;
+// 371-S2-1: a refused host is named by its POSITION in the driver's host list and the REASON, never by its text. The
+// driver cuts the host list from the first `@` of the connection string and the password from the last, so a password
+// with an unencoded `@` can put a piece of itself in the list (readOnlyLocalConnection refuses that shape up front); a
+// host's text is therefore not safe to print in a client finding or on stderr, and nothing here prints it.
+const REASON_CHARACTER = "a space, control or non-ASCII character";
+const REASON_NUMERIC = "a numeric IPv4 address not written as four plain decimal numbers";
+// The refused hosts, as "host N of M: reason": a non-socket host with a character that is not printable ASCII, or a
+// numeric IPv4 spelling that is not canonical (above).
+export function refusedHosts(hosts: readonly string[]): string[] {
+  const refused: string[] = [];
+  hosts.forEach((host, i) => {
+    const labels = (host.endsWith(".") ? host.slice(0, -1) : host).split(".");
+    const reason = !host.startsWith("/") && NON_PRINTABLE_ASCII.test(host) ? REASON_CHARACTER
+      : labels.every((label) => NUMERIC_LABEL.test(label)) && !CANONICAL_IPV4.test(host) ? REASON_NUMERIC
+      : undefined;
+    if (reason) refused.push(`host ${i + 1} of ${hosts.length}: ${reason}`);
+  });
+  return refused;
+}
+
 // GitLab #2261 (operator ruling 2026-11-27): PGSSLMODE is read here, once, for both of the scan's database sessions.
 // A value libpq would not accept is refused, as libpq itself refused it before.
 function operatorPgSslmode(env: NodeJS.ProcessEnv = process.env): string {
@@ -471,6 +508,8 @@ export function splinterConnection(target: ResolvedPgTarget, env: NodeJS.Process
     hosts = [directory];
     ports = [socket[1]!];
   } else {
+    const misspelt = refusedHosts(target.host);
+    if (misspelt.length > 0) throw new Error(`Refusing to run the local Supabase scan: ${misspelt.join("; ")} in the host list (the connection string or PGHOST), which the database driver, its certificate check and the Advisor's PostgreSQL client can each read as a different address (GitLab #2359). Write a numeric address in ordinary dotted-decimal form, such as 127.0.0.1, and an international host name in its xn-- (punycode) form, or name the host in ASCII, and re-run.`);
     // Node's net.connect reads an empty host as localhost.
     hosts = target.host.map((host) => (host === "" ? "localhost" : host));
     // libpq would read either as a socket, where the driver connects over TCP.

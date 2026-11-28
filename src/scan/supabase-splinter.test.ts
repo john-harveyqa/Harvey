@@ -8,7 +8,7 @@ import postgres from "postgres";
 import { SecretInArgvError, splitPgPassword } from "../secret-argv.js";
 import { readOnlyLocalConnection } from "./supabase.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
-import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, sessionTls, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
+import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, refusedHosts, runSplinter, sessionTls, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
 
@@ -376,6 +376,84 @@ describe("runSplinter argv (#1297)", () => {
 
 // GitLab #2207: the Splinter child signs in with a keyword string rebuilt from what the scan's own driver
 // resolved, not with the caller's string, which libpq can read differently.
+// GitLab #2359: what the rule matches, in both directions. A legitimate host is never refused; every non-canonical numeric spelling is.
+describe("refusedHosts (GitLab #2359)", () => {
+  const refused = ["0127.0.0.1", "0177.0.0.1", "010.0.0.1", "127.000.000.001", "00.0.0.0", "127.1", "127.0.1", "1.2.3", "0x7f.0.0.1", "0X7F.0.0.1", "0x7f000001", "017700000001", "2130706433", "4294967295", "0", "256.0.0.1", "1.2.3.4.5", "127.0.0.1.", "08.0.0.1", "0x"];
+  const accepted = ["127.0.0.1", "0.0.0.0", "255.255.255.255", "10.0.0.1", "192.168.1.100", "localhost", "", "db1", "10gen.example", "1password.internal", "0x.example.com", "db1.", "localhost.", "a.1", "1.a", "1.2.3.4.example", "::1", "fe80::1", "/var/run/postgresql", "abc.def", "127.0.0.1.nip.io", "x7f.0.0.1", "db.internal.", "/var/run/postgresql", "/tmp", "/tmp/my dir", "/Users/J\u00f6rg/sockets", "[::1]", "%30177.0.0.1", "xn--mnchen-3ya.example", "a_b.example", "db-1"];
+  it.each(refused)("refuses %s", (host) => { expect(refusedHosts([host])).toEqual([expect.stringMatching(/^host 1 of 1: /)]); });
+  it.each(accepted)("accepts %s", (host) => { expect(refusedHosts([host])).toEqual([]); });
+
+  // 371-S1-1: what the resolver receives, not what was typed. Node maps a host through IDNA before the lookup, so each of
+  // these resolves to 177.0.0.1 or the like while the certificate check reads the literal string; none is a socket path.
+  const unicode: [string, string][] = [
+    ["full-width digits and dots", "０１７７．０．０．１"],
+    ["ideographic full stops", "0177。0。0。1"],
+    ["half-width ideographic full stop", "0177｡0｡0｡1"],
+    ["one ideographic full stop", "0177。0.0.1"],
+    ["trailing zero-width space", "0177.0.0.1​"],
+    ["trailing soft hyphen", "0177.0.0.1­"],
+    ["embedded soft hyphen", "01­77.0.0.1"],
+    ["Arabic-Indic digits", "٠١٧٧.0.0.1"],
+    ["Devanagari digits", "०१७७.0.0.1"],
+    ["circled digits", "①②⑦.0.0.1"],
+    ["one-dot leader U+2024", "127․0.0.1"],
+    ["small full stop U+FE52", "127﹒0.0.1"],
+    ["no-break space", "0177.0.0.1 "],
+    ["space", "0177.0.0.1 "],
+    ["leading space", " 0177.0.0.1"],
+    ["tab", "0177.0.0.1\t"],
+    ["newline", "0177.0.0.1\n"],
+    ["NUL", "0177.0.0.1\0"],
+    ["byte-order mark", "﻿0177.0.0.1"],
+    ["combining acute accent", "127.0.0.1́"],
+    ["a name with a zero-width space", "db1​"],
+    ["a name with a no-break space", "localhost "],
+    ["an internationalised name", "münchen.example"],
+  ];
+  it.each(unicode)("refuses %s", (_label, host) => { expect(refusedHosts([host])).toEqual([expect.stringMatching(/^host 1 of 1: /)]); });
+  it("names a refused host by position and reason, never by its text (371-S2-1)", () => {
+    const hosts = ["Zq7vXk9@\u00fcber", "localhost", "0177", "\u00e9"];
+    const out = refusedHosts(hosts);
+    expect(out).toEqual(["host 1 of 4: a space, control or non-ASCII character", "host 3 of 4: a numeric IPv4 address not written as four plain decimal numbers", "host 4 of 4: a space, control or non-ASCII character"]);
+    for (const host of hosts.filter((h) => h.length >= 3 && h !== "localhost")) expect(out.join(" ")).not.toContain(host);
+  });
+  // 371-S2-1, 371-R3-1: the overlap condition is two or more `@` in the authority AND a host LIST in what the driver reads after
+  // the first `@` (a `,` once URI-decoded), the shape in which the driver's host list and its password share text. A single
+  // host with a raw `@` is read as on main (the host after the last `@`, the whole password).
+  it.each([
+    ["u:Zq7vXk9@pwTail@localhost,db2/db", true],
+    ["u:Zq7vX,k9@pwTail@localhost,db2/db", true],
+    ["u:Zq7vXk9@pwTail@localhost%2Cdb2/db", true],
+    ["u:a@b%2C@localhost/db", true],
+    ["u:Zq7vXk9@pwTail@localhost:54322/db", false],
+    ["u:Zq7vXk9@pwTail@localhost/db", false],
+    ["user@server:Zq7vXk9@localhost/db", false],
+    ["u:a@b@c@localhost/db", false],
+    ["u:Zq7vXk9%40pwTail@localhost,db2/db", false],
+    ["u:Zq7vXk9@localhost,db2/db", false],
+    ["u:Zq7vXk9@localhost/db?application_name=a@b@c,d", false],
+    ["u:Zq7vXk9@pwTail@localhost/db?host=a,b", false],
+    ["u:Zq7vXk9@pwTail@local%host/db", false],
+  ])("readOnlyLocalConnection %s: overlap refused=%s, naming nothing from the string", (rest, refused) => {
+    const url = `postgresql://${rest}`;
+    if (!refused) return void expect(() => readOnlyLocalConnection(url)).not.toThrow();
+    let message = "";
+    try { readOnlyLocalConnection(url); } catch (e) { message = (e as Error).message; }
+    expect(message).toContain("lists several hosts and holds more than one unencoded `@`");
+    expect(message).toContain("%40");
+    expect(message).not.toContain("Zq7");
+    expect(message).not.toContain("localhost");
+  });
+  it("reads every element of a host list and names only the ones it refuses", () => {
+    expect(refusedHosts(["localhost", "127.1", "10.0.0.1", "0177.0.0.1"])).toEqual(["host 2 of 4: a numeric IPv4 address not written as four plain decimal numbers", "host 4 of 4: a numeric IPv4 address not written as four plain decimal numbers"]);
+  });
+  it("is refused by the Advisor child's own connection builder, so the two sessions cannot disagree", () => {
+    const base = { port: [54322], database: "postgres", user: "scanner", ssl: false };
+    expect(() => splinterConnection({ ...base, host: ["db.example", "0127.0.0.1"] })).toThrow(/host 2 of 2: a numeric IPv4 address not written as four plain decimal numbers in the host list \(the connection string or PGHOST\)/);
+    expect(splinterConnection({ ...base, host: ["db1", "10.0.0.1"] })).toContain("host='db1,10.0.0.1'");
+  });
+});
+
 describe("splinterConnection", () => {
   // The operator's own TLS variables would otherwise change what these cases expect (GitLab #2230).
   beforeEach(() => { vi.stubEnv("PGSSLMODE", ""); vi.stubEnv("PGSSLROOTCERT", ""); });
@@ -383,10 +461,10 @@ describe("splinterConnection", () => {
   const base ={ host: ["127.0.0.1"], port: [54322], database: "postgres", user: "scanner", ssl: false, connection: { application_name: "postgres.js", options: "-c default_transaction_read_only=on" } };
 
   it("quotes every value, so a quote, backslash or space in one starts no other keyword, and libpq's parse gives the password back", () => {
-    const conninfo = splinterConnection({ ...base, host: ["db host"], database: "a'b", user: "u\\v", pass: "p w'x host=evil" });
-    expect(conninfo).toBe("host='db host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on' password='p w\\'x host=evil'");
+    const conninfo = splinterConnection({ ...base, host: ["db_host"], database: "a'b", user: "u\\v", pass: "p w'x host=evil" });
+    expect(conninfo).toBe("host='db_host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on' password='p w\\'x host=evil'");
     expect(splitPgPassword(conninfo)).toEqual({
-      conninfo: "host='db host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on'",
+      conninfo: "host='db_host' port='54322' dbname='a\\'b' user='u\\\\v' sslmode='prefer' options='-c default_transaction_read_only=on'",
       password: "p w'x host=evil",
       extractedPasswords: ["p w'x host=evil"],
     });

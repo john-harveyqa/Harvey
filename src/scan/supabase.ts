@@ -163,6 +163,22 @@ export function readOnlyLocalConnection(connectionString: string): string {
   if (connectionString.slice(hostsStart, hostsEnd === -1 ? undefined : hostsStart + hostsEnd).split(",").some((host) => host.startsWith("["))) {
     throw new Error("Local mode does not connect to an IPv6 address written in brackets in the connection URI: the database driver reads it as the host `[`, so the scan's sign-in would fail. Name the server by a host name that resolves to that address (`localhost` for ::1) and re-run (GitLab #2264).");
   }
+  // 371-S2-1, narrowed by 371-R3-1: postgres.js (parseUrl) takes the host LIST from everything after the FIRST `@` of the
+  // authority, URI-decoded, and reads it as a list when that text holds a `,`; the password it takes from the URL parser, which
+  // ends the userinfo at the LAST `@`. With a list and two or more `@`, the part of the password after the first `@` is read as
+  // a host, and a host refusal or a connection error would print it, so that shape is refused here, before any host is read,
+  // with a message that quotes nothing. Without a `,` the driver takes its one host from the URL parser (the text after the
+  // LAST `@`), so a single-host URL with a raw `@` in the user or password (an Azure-style `user@server`) reads as on main:
+  // the whole password, the right host. `%40` is not an `@` here; `%2C` is a `,` because the driver decodes before it looks.
+  const authorityEnd = connectionString.slice(prefix.length).search(/[/?]/);
+  const authorityText = connectionString.slice(prefix.length, authorityEnd === -1 ? undefined : prefix.length + authorityEnd);
+  if ((authorityText.match(/@/g) ?? []).length > 1) {
+    let driverHostText = "";
+    try { driverHostText = decodeURIComponent(authorityText.slice(authorityText.indexOf("@") + 1)); } catch { /* the driver refuses a malformed escape itself */ }
+    if (driverHostText.includes(",")) {
+      throw new Error("Local mode does not accept a connection string that lists several hosts and holds more than one unencoded `@` before its path: the database driver would read part of the password as a host name. Write each `@` in the password as %40 and each `,` as %2C, and re-run (GitLab #2359).");
+    }
+  }
   const base = queryStart === -1 ? connectionString : connectionString.slice(0, queryStart);
   let callerOptions = "";
   const kept: string[] = [];
@@ -927,30 +943,39 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
 function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
   const rootFile = refusal.stage === "root-certificate";
   const several = refusal.stage === "several-hosts";
+  const spelling = refusal.stage === "host-spelling";
   const asked = `(${refusal.words}; the strictest of the PGSSLMODE and PGSSLROOTCERT environment variables on the operator machine, the connection string, and a root certificate file at ~/.postgresql/root.crt where libpq would read it)`;
   const unread = "so no catalog, Advisor lint, authorization, drift, Realtime or storage check ran against the database, and the empty result is a disclosed coverage gap, not a finding that the database is clean. ";
   return mechanicalFinding({
     id: "SB-SESSION-TLS-00",
-    title: "Supabase local scan did not read the database: its session could not use the TLS it was set to require",
+    title: spelling
+      ? "Supabase local scan did not read the database: a host in its connection settings is written in a form the scan will not dial (a numeric IPv4 address not in plain dotted-decimal form, or a space, control or non-ASCII character)"
+      : "Supabase local scan did not read the database: its session could not use the TLS it was set to require",
     severity: "Info",
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — local Supabase database not assessed",
     location: "(database session)",
     precisionTier: "review",
-    evidence: several
+    evidence: spelling
+      ? `The local scan did not read your database. A host in its connection settings (the connection string or the PGHOST environment variable) is written in a form the scan will not dial: either a numeric IPv4 address that is not written as four plain decimal numbers from 0 to 255 without leading zeros, or a host that holds a space, a control character or a character that is not ASCII (the host is identified by its position and the reason only, never by its text): ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). Such a host can be dialled as one address by name resolution (which folds a full-width digit or dot, an ideographic full stop or a zero-width character into ASCII before it looks the host up, and reads a leading zero or a hexadecimal, octal, short or whole-number form its own way) and checked against another by the certificate check and by PostgreSQL's own client, so the scan made no connection and sent no credential, ${unread}` +
+        "Cause class: the audit operator's environment, not a defect found in your database. " +
+        "Falsifier: a re-run with every numeric host written as four plain decimal numbers (for example 127.0.0.1) and every other host written in ASCII (an international name in its xn-- form), or with the host named, reads the database, and this row is absent."
+      : several
       ? `The local scan did not read your database. Its own database session was set to check the server certificate ${asked}, and its connection string lists several hosts, at least one of them an IP address (MEASURED on this pass: ${refusal.errorCode}). The database driver checks a certificate offered to an IP address in a host list against the name localhost, not against the address, so the scan made no connection and sent no credential, ${unread}` +
         "Cause class: the audit operator's environment, not a defect found in your database. " +
         "Falsifier: a re-run with a connection string that names one host or lists host names only, or with no certificate check asked for (PGSSLMODE unset, prefer or require with no PGSSLROOTCERT and no ~/.postgresql/root.crt), reads the database, and this row is absent."
       : rootFile
-      ? `The local scan did not read your database. Its own database session was set to check the server certificate against the root certificate file from ${refusal.tls.file!.source} ${asked}, and that file ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). The scan made no connection, ${unread}` +
+      ? `The local scan did not read your database. Its own database session was set to check the server certificate against the root certificate file from ${refusal.tls!.file!.source} ${asked}, and that file ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). The scan made no connection, ${unread}` +
         "Cause class: the audit operator's environment, not a defect found in your database. " +
         "Falsifier: a re-run with that file holding the PEM certificate of the authority that signed the server's certificate, or with PGSSLROOTCERT unset and no ~/.postgresql/root.crt read, reads the database, and this row is absent."
       : `The local scan did not read your database. Its own database session was set to use TLS ${asked}, and the TLS connection to the database server was not completed (MEASURED on this pass: ${refusal.errorCode}). The scan stopped before it sent a password or any query, ${unread}` +
         "Cause class: the audit operator's environment or the TLS configuration of the server, not a defect found in your database. " +
         "Falsifier: a re-run against a server whose certificate meets the check named above, or with that check no longer asked for (PGSSLMODE unset or prefer, PGSSLROOTCERT unset, no sslmode that asks for TLS in the connection string, and no ~/.postgresql/root.crt where PGSSLMODE or the string says require), reads the database, and this row is absent.",
     impact: "Every finding the local database scan would normally report is absent from this deliverable, and that absence is not evidence the database is clean.",
-    fix: several
+    fix: spelling
+      ? "No action is needed from you. This is a gap in the audit operator's environment: the operator writes each numeric host in the connection string and in PGHOST as four decimal numbers from 0 to 255 without leading zeros (for example 127.0.0.1), writes every other host in ASCII with no space or control character (an international name in its xn-- form), or names the host instead, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone."
+      : several
       ? "No action is needed from you. This is a gap in the audit operator's environment: the operator gives the connected scan a connection string that names the one host to be scanned (or lists host names, not IP addresses), re-runs it and confirms the SB-SESSION-TLS-00 row is gone."
       : rootFile
       ? "No action is needed from you. This is a gap in the audit operator's environment: the operator corrects the root certificate file named in the evidence so that it holds the PEM certificate of the authority that signed the server's certificate, or unsets PGSSLROOTCERT and removes ~/.postgresql/root.crt where the scan is meant to run without checking the certificate, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone."
