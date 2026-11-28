@@ -20,7 +20,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { AUDIT_MODULES } from "../audit-coverage.js";
 import { discoverReadinessPlan, type ReadinessPlanV1 } from "../audit-readiness.js";
@@ -28,6 +28,8 @@ import { bindReadinessPlanV1 } from "../audit-readiness-authority.js";
 import { parseReadinessArtifactsV1 } from "../audit-readiness-artifacts.js";
 import { validateReadinessDeliveryV1 } from "../audit-readiness-delivery.js";
 import { captureSourceSentinel } from "../disposable-target.js";
+import { GroupCpuMeter } from "../process-group-cpu.js";
+import { watchCpuBound } from "./cpu-bound-child-test-support.js";
 import { readNamesSafe } from "../fs-walk.js";
 import { createReadinessReceiptContext, validateReadinessExecutionV1, type ReadinessExecutionV1 } from "../audit-readiness-receipts.js";
 import { createAuditReplayBinding, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
@@ -106,8 +108,15 @@ function buildMonorepo(root: string): void {
 // exhausted that shared budget on main even though the worker was awaiting its children.
 // A child deadline is shorter than its Vitest deadline so the process tree has exited before
 // fixture teardown. Awaited spawn still preserves the worker's RPC-ack window (#1120).
-const CHILD_TIMEOUT_MS = 120_000;
-const CASE_TIMEOUT_MS = CHILD_TIMEOUT_MS + 30_000;
+//
+// #2269: the child was bounded by a 120 s wall deadline, which measures host load. On the nightly
+// 2026-11-26 heavy run this test's child hit it where it takes 42-58 s on the other hosted runs
+// (2026-11-23 to 2026-11-27). A child is now bounded by CPU progress (docs/runbooks/flaky-test-policy.md,
+// "Child processes"): a group that gains no CPU for CHILD_STALL_MS is hung, and the wall ceiling only
+// ends one that spins.
+const CHILD_STALL_MS = 60_000;
+const CHILD_WALL_CEILING_MS = 300_000;
+const CASE_TIMEOUT_MS = CHILD_WALL_CEILING_MS + 30_000;
 const OUTPUT_TAIL_LENGTH = 128 * 1024;
 
 // Compare real audit behavior against one complete input. A real-engine canary proves the pin
@@ -130,21 +139,31 @@ function killChildGroup(pid: number | undefined): void {
   }
 }
 
-function startChild(command: string, args: string[], env: Record<string, string> = {}) {
+interface ChildBound { stallMs: number; wallCeilingMs: number; sampleMs: number }
+const DEFAULT_CHILD_BOUND: ChildBound = { stallMs: CHILD_STALL_MS, wallCeilingMs: CHILD_WALL_CEILING_MS, sampleMs: 1_000 };
+
+function startChild(command: string, args: string[], env: Record<string, string> = {}, bound: ChildBound = DEFAULT_CHILD_BOUND) {
   // tsx -> run-audit -> pnpm -> scanner all belong to this group. Killing only tsx leaves
   // scanners writing into a fixture after its suite has failed and begun removing it.
   const child = spawn(command, args, { cwd: REPO_ROOT, detached: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
   const completion = new Promise<ChildResult>((res, rej) => {
     let out = "";
     let timedOut = false;
-    const deadline = setTimeout(() => {
-      timedOut = true;
-      try {
-        killChildGroup(child.pid);
-      } catch (error) {
-        rej(error);
-      }
-    }, CHILD_TIMEOUT_MS);
+    let boundCause = "";
+    const stopWatching = watchCpuBound({
+      limits: { budgetMs: Number.POSITIVE_INFINITY, stallMs: bound.stallMs, wallCeilingMs: bound.wallCeilingMs },
+      meter: new GroupCpuMeter(child.pid ?? 0),
+      sampleMs: bound.sampleMs,
+      onBound: (kind, why) => {
+        timedOut = true;
+        boundCause = `${kind}: ${why}`;
+        try {
+          killChildGroup(child.pid);
+        } catch (error) {
+          rej(error);
+        }
+      },
+    });
     // Decode across chunk boundaries (#1759), and retain both streams even for successful runs.
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
@@ -152,13 +171,13 @@ function startChild(command: string, args: string[], env: Record<string, string>
     child.stdout.on("data", capture);
     child.stderr.on("data", capture);
     child.once("error", (error) => {
-      clearTimeout(deadline);
+      stopWatching();
       rej(new Error(`${command} ${args.join(" ")} failed to start: ${error.message}`));
     });
     child.once("close", (code, signal) => {
-      clearTimeout(deadline);
+      stopWatching();
       // close, not exit: inherited pipes must also have closed before teardown may proceed.
-      if (timedOut) rej(new Error(`${command} ${args.join(" ")} timed out after ${CHILD_TIMEOUT_MS}ms (signal ${signal})\n${out}`));
+      if (timedOut) rej(new Error(`${command} ${args.join(" ")} ended by its CPU bound (${boundCause}) (signal ${signal})\n${out}`));
       else res({ code: code ?? -1, out });
     });
   });
@@ -187,24 +206,21 @@ describe("run-audit child lifecycle", () => {
   });
 
   it("kills a timed-out child and its pipe-holding descendant before rejecting", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const running = startChild(process.execPath, ["-e", `
       const { spawn } = require("node:child_process");
       const descendant = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "inherit"] });
       descendant.once("spawn", () => process.stdout.write("child-ready\\n"));
       setInterval(() => {}, 1000);
-    `]);
+    `], {}, { stallMs: 1_500, wallCeilingMs: 60_000, sampleMs: 100 });
     const settled = running.completion.then((value) => ({ value, error: undefined }), (error: unknown) => ({ value: undefined, error }));
     try {
-      // Advance only after the child's first byte. Startup speed must not decide whether the
-      // control ever reached its intended hanging state (#1768).
+      // The stall window is CPU time with no progress, so it cannot elapse before the hanging state
+      // exists in a way that startup speed decides (#1768); the first byte is still awaited.
       const [firstByte] = await once(running.child.stdout, "data", { signal: AbortSignal.timeout(5000) });
       expect(firstByte).toContain("child-ready");
-      const closed = once(running.child, "close", { signal: AbortSignal.timeout(5000) });
-      await vi.advanceTimersByTimeAsync(CHILD_TIMEOUT_MS);
-      await closed;
+      await once(running.child, "close", { signal: AbortSignal.timeout(30_000) });
       const result = await settled;
-      expect(result.error).toHaveProperty("message", expect.stringContaining(`timed out after ${CHILD_TIMEOUT_MS}ms`));
+      expect(result.error).toHaveProperty("message", expect.stringContaining("ended by its CPU bound (cpu-stall"));
       expect(result.error).toHaveProperty("message", expect.stringContaining("child-ready"));
       expect(running.child.signalCode).toBe("SIGKILL");
     } finally {
@@ -212,7 +228,6 @@ describe("run-audit child lifecycle", () => {
       // deliberately removed: otherwise its inherited pipe would leave this test pending.
       killChildGroup(running.child.pid);
       await settled;
-      vi.useRealTimers();
     }
   });
 });
