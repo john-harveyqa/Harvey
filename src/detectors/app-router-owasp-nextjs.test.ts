@@ -14,6 +14,78 @@ const src = (path: string, text: string): SourceInput => ({ path, text });
 
 const PURGE = "purges a cache";
 const AUTHZ = "M1 — Server Action missing authorization check";
+// An ordinary NextAuth v5 project's `auth.ts` (next to `app/`), imported as `../auth`.
+const NEXTAUTH_MODULE = src("auth.ts", `import NextAuth from "next-auth";\nexport const { auth, handlers, signIn, signOut } = NextAuth({ providers: [] });\n`);
+
+// GitLab #1964's ordering shapes, as purge bodies. The #2201 write check is held to the same shapes
+// with the purge replaced by a write (writeVersion, below). Round-3 rows: S is the check,
+// `(await getServerSession())`.
+const fn3 = (body: string) => `export async function r(tag: string, path: string, force: boolean, n: number) {\n  ${body.replaceAll("S", "(await getServerSession())")}\n}`;
+
+const ORDER_BRANCH_REPORTS: Record<string, string> = {
+  "an if branch": `export async function a(tag: string, admin: boolean) {\n  if (admin) await requireUser();\n  revalidateTag(tag);\n}`,
+  "an else branch": `export async function b(tag: string, admin: boolean) {\n  if (admin) {} else { await requireUser(); }\n  revalidateTag(tag);\n}`,
+  "a short-circuit": `export async function c(tag: string, admin: boolean) {\n  admin && (await requireUser());\n  revalidateTag(tag);\n}`,
+  "a loop body": `export async function d(tags: string[]) {\n  for (const t of tags) await requireUser();\n  revalidateTag(tags[0]);\n}`,
+  "a callback": `export async function e(tag: string) {\n  setTimeout(async () => { await requireUser(); });\n  revalidateTag(tag);\n}`,
+  "an expression-bodied callback": `export async function e2(tag: string) {\n  setTimeout(() => requireUser());\n  revalidateTag(tag);\n}`,
+  "a catch clause": `export async function f(tag: string) {\n  try { load(); } catch { await requireUser(); }\n  revalidateTag(tag);\n}`,
+  "a try whose catch swallows the denial": `export async function g(tag: string) {\n  try { await requireUser(); } catch (e) { console.warn(e); }\n  revalidateTag(tag);\n}`,
+  "a helper that can deny, called after": `export async function h(tag: string) {\n  revalidateTag(tag);\n  await assertCaller();\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`,
+};
+
+const ORDER_DOMINATES_SAFE: Record<string, string> = {
+  "the auth call first": `export async function a(tag: string) {\n  await requireUser();\n  revalidateTag(tag);\n}`,
+  "a helper that can deny, called first": `export async function b(tag: string) {\n  await assertCaller();\n  revalidateTag(tag);\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`,
+  "try/finally": `export async function c(tag: string) {\n  try {\n    await requireUser();\n    revalidateTag(tag);\n  } finally {\n    log();\n  }\n}`,
+  "a try whose catch returns": `export async function d(tag: string) {\n  try { await requireUser(); } catch { return; }\n  revalidateTag(tag);\n}`,
+  "an early return on the session": `export async function e(tag: string) {\n  const session = await auth();\n  if (!session) return;\n  revalidateTag(tag);\n}`,
+  "the check in the if's condition": `export async function f(tag: string) {\n  if (!(await getServerSession())) throw new Error("no");\n  revalidateTag(tag);\n}`,
+  "the purge inside a later branch": `export async function g(tag: string, x: boolean) {\n  await requireUser();\n  if (x) { revalidateTag(tag); }\n}`,
+  "both in the same branch": `export async function h(tag: string, x: boolean) {\n  if (x) {\n    await requireUser();\n    revalidateTag(tag);\n  }\n}`,
+};
+
+const ORDER_SAME_STATEMENT_REPORTS: Record<string, string> = {
+  "a purge in finally": `export async function a(tag: string) {\n  try { await requireUser(); } finally { revalidateTag(tag); }\n}`,
+  "a purge in catch": `export async function b(tag: string) {\n  try { await requireUser(); } catch (e) { revalidateTag(tag); throw e; }\n}`,
+  "a purge in a catch that returns": `export async function c(tag: string) {\n  try { await requireUser(); } catch { revalidateTag(tag); return; }\n}`,
+  "a purge in the else of the check": `export async function d(tag: string) {\n  if (await getServerSession()) { load(); } else { revalidateTag(tag); }\n}`,
+  "a purge after ||": `export async function e(tag: string) {\n  (await getServerSession()) || revalidateTag(tag);\n}`,
+  "a purge after ??": `export async function f(tag: string) {\n  (await getServerSession()) ?? revalidateTag(tag);\n}`,
+  "a purge in the false arm": `export async function g(tag: string) {\n  (await getServerSession()) ? load() : revalidateTag(tag);\n}`,
+  "a purge under a negated check": `export async function h(tag: string) {\n  if (!(await getServerSession())) { revalidateTag(tag); }\n}`,
+  // Conservative, disclosed in MR !327: a callback is a nested function, not followed even when
+  // it runs only after the check resolves.
+  "a purge in a .then callback of the check": `export async function i(tag: string) {\n  await requireUser().then(() => revalidateTag(tag));\n}`,
+  // Fix round 3 (327-R2-3, 327-S2-2): decided at the lowest common ancestor of check and purge.
+  "a purge in an else-if of the check": fn3("if (S) { } else if (force) { revalidateTag(tag); }"),
+  "a purge under check || tag": fn3("if (S || tag) { revalidateTag(tag); }"),
+  "a purge after (check || force) &&": fn3("(S || force) && revalidateTag(tag);"),
+  "a purge under check == null": fn3("if (S == null) { revalidateTag(tag); }"),
+  "a purge in a loop while the check fails": fn3("while (!S) { revalidateTag(tag); break; }"),
+  "a purge in a switch on the check": fn3("switch (S) { case null: revalidateTag(tag); }"),
+};
+
+const ORDER_SAME_STATEMENT_SAFE: Record<string, string> = {
+  "the then-branch of the check": `export async function a(tag: string) {\n  if (await getServerSession()) { revalidateTag(tag); }\n}`,
+  "the right side of && after the check": `export async function b(tag: string) {\n  (await getServerSession()) && revalidateTag(tag);\n}`,
+  "the true arm of the check": `export async function c(tag: string) {\n  (await getServerSession()) ? revalidateTag(tag) : load();\n}`,
+  // Fix round 3 (327-R2-3, 327-S2-2): nothing below the lowest common ancestor refuses.
+  "a nested if in the then-branch": fn3("if (S) { if (force) revalidateTag(tag); }"),
+  "a nested else in the then-branch": fn3("if (S) { if (force) load(); else revalidateTag(tag); }"),
+  "a for loop in the then-branch": fn3("if (S) { for (let i = 0; i < n; i++) revalidatePath(path); }"),
+  "a while loop in the then-branch": fn3("if (S) { while (force) { revalidateTag(tag); break; } }"),
+  "a try/finally in the then-branch": fn3("if (S) { try { load(); } finally { revalidateTag(tag); } }"),
+  "a try/catch in the then-branch": fn3("if (S) { try { load(); } catch { revalidateTag(tag); } }"),
+  "a switch in the then-branch": fn3("if (S) { switch (n) { case 1: revalidateTag(tag); } }"),
+  "a callback in the then-branch": fn3("if (S) { [1].forEach(() => revalidateTag(tag)); }"),
+  "a nested ?: in the true arm": fn3("S ? (force ? revalidateTag(tag) : null) : null;"),
+  "an inner && in the true arm": fn3("S ? (force && revalidateTag(tag)) : null;"),
+  "check && tag && purge": fn3("S && tag && revalidateTag(tag);"),
+  "if (check && tag)": fn3("if (S && tag) { revalidateTag(tag); }"),
+  "a ?: on the right of check &&": fn3("S && (force ? revalidateTag(tag) : load());"),
+  "a while loop whose condition is the check": fn3("while (S) { revalidateTag(tag); break; }"),
+};
 
 describe("#1883 Server Action purging a cache target the client supplies", () => {
   const action = (body: string, head = `import { revalidateTag, revalidatePath, updateTag } from "next/cache";`) =>
@@ -89,17 +161,7 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
     });
 
     it("reports a check that runs only in a branch, a loop or a callback the purge does not pass through", () => {
-      const shapes: Record<string, string> = {
-        "an if branch": `export async function a(tag: string, admin: boolean) {\n  if (admin) await requireUser();\n  revalidateTag(tag);\n}`,
-        "an else branch": `export async function b(tag: string, admin: boolean) {\n  if (admin) {} else { await requireUser(); }\n  revalidateTag(tag);\n}`,
-        "a short-circuit": `export async function c(tag: string, admin: boolean) {\n  admin && (await requireUser());\n  revalidateTag(tag);\n}`,
-        "a loop body": `export async function d(tags: string[]) {\n  for (const t of tags) await requireUser();\n  revalidateTag(tags[0]);\n}`,
-        "a callback": `export async function e(tag: string) {\n  setTimeout(async () => { await requireUser(); });\n  revalidateTag(tag);\n}`,
-        "an expression-bodied callback": `export async function e2(tag: string) {\n  setTimeout(() => requireUser());\n  revalidateTag(tag);\n}`,
-        "a catch clause": `export async function f(tag: string) {\n  try { load(); } catch { await requireUser(); }\n  revalidateTag(tag);\n}`,
-        "a try whose catch swallows the denial": `export async function g(tag: string) {\n  try { await requireUser(); } catch (e) { console.warn(e); }\n  revalidateTag(tag);\n}`,
-        "a helper that can deny, called after": `export async function h(tag: string) {\n  revalidateTag(tag);\n  await assertCaller();\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`,
-      };
+      const shapes = ORDER_BRANCH_REPORTS;
       for (const [name, body] of Object.entries(shapes)) {
         const hits = titled(action(body), PURGE);
         expect(hits, name).toHaveLength(1);
@@ -109,45 +171,14 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
     });
 
     it("stays silent when the check dominates the purge: first, through a denying helper, in a try/finally, behind an early return or a guarding if", () => {
-      const safe: Record<string, string> = {
-        "the auth call first": `export async function a(tag: string) {\n  await requireUser();\n  revalidateTag(tag);\n}`,
-        "a helper that can deny, called first": `export async function b(tag: string) {\n  await assertCaller();\n  revalidateTag(tag);\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`,
-        "try/finally": `export async function c(tag: string) {\n  try {\n    await requireUser();\n    revalidateTag(tag);\n  } finally {\n    log();\n  }\n}`,
-        "a try whose catch returns": `export async function d(tag: string) {\n  try { await requireUser(); } catch { return; }\n  revalidateTag(tag);\n}`,
-        "an early return on the session": `export async function e(tag: string) {\n  const session = await auth();\n  if (!session) return;\n  revalidateTag(tag);\n}`,
-        "the check in the if's condition": `export async function f(tag: string) {\n  if (!(await getServerSession())) throw new Error("no");\n  revalidateTag(tag);\n}`,
-        "the purge inside a later branch": `export async function g(tag: string, x: boolean) {\n  await requireUser();\n  if (x) { revalidateTag(tag); }\n}`,
-        "both in the same branch": `export async function h(tag: string, x: boolean) {\n  if (x) {\n    await requireUser();\n    revalidateTag(tag);\n  }\n}`,
-      };
+      const safe = ORDER_DOMINATES_SAFE;
       for (const [name, body] of Object.entries(safe)) expect(titled(action(body), PURGE), name).toEqual([]);
     });
-
-    // Round-3 rows: S is the check, `(await getServerSession())`.
-    const fn3 = (body: string) => `export async function r(tag: string, path: string, force: boolean, n: number) {\n  ${body.replaceAll("S", "(await getServerSession())")}\n}`;
 
     // Fix round 2 (327-R1-2, 327-S1-1): the check and the purge in ONE statement. The purge's own
     // path from that statement decides, not source order.
     it("reports a purge in the same statement as the check but off its passing path (fix round 2)", () => {
-      const shapes: Record<string, string> = {
-        "a purge in finally": `export async function a(tag: string) {\n  try { await requireUser(); } finally { revalidateTag(tag); }\n}`,
-        "a purge in catch": `export async function b(tag: string) {\n  try { await requireUser(); } catch (e) { revalidateTag(tag); throw e; }\n}`,
-        "a purge in a catch that returns": `export async function c(tag: string) {\n  try { await requireUser(); } catch { revalidateTag(tag); return; }\n}`,
-        "a purge in the else of the check": `export async function d(tag: string) {\n  if (await getServerSession()) { load(); } else { revalidateTag(tag); }\n}`,
-        "a purge after ||": `export async function e(tag: string) {\n  (await getServerSession()) || revalidateTag(tag);\n}`,
-        "a purge after ??": `export async function f(tag: string) {\n  (await getServerSession()) ?? revalidateTag(tag);\n}`,
-        "a purge in the false arm": `export async function g(tag: string) {\n  (await getServerSession()) ? load() : revalidateTag(tag);\n}`,
-        "a purge under a negated check": `export async function h(tag: string) {\n  if (!(await getServerSession())) { revalidateTag(tag); }\n}`,
-        // Conservative, disclosed in MR !327: a callback is a nested function, not followed even when
-        // it runs only after the check resolves.
-        "a purge in a .then callback of the check": `export async function i(tag: string) {\n  await requireUser().then(() => revalidateTag(tag));\n}`,
-        // Fix round 3 (327-R2-3, 327-S2-2): decided at the lowest common ancestor of check and purge.
-        "a purge in an else-if of the check": fn3("if (S) { } else if (force) { revalidateTag(tag); }"),
-        "a purge under check || tag": fn3("if (S || tag) { revalidateTag(tag); }"),
-        "a purge after (check || force) &&": fn3("(S || force) && revalidateTag(tag);"),
-        "a purge under check == null": fn3("if (S == null) { revalidateTag(tag); }"),
-        "a purge in a loop while the check fails": fn3("while (!S) { revalidateTag(tag); break; }"),
-        "a purge in a switch on the check": fn3("switch (S) { case null: revalidateTag(tag); }"),
-      };
+      const shapes = ORDER_SAME_STATEMENT_REPORTS;
       for (const [name, body] of Object.entries(shapes)) {
         const hits = titled(action(body), PURGE);
         expect.soft(hits.length, name).toBe(1);
@@ -156,37 +187,559 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
     });
 
     it("stays silent when the purge runs only on the check's passing side in the same statement (fix round 2)", () => {
+      const safe = ORDER_SAME_STATEMENT_SAFE;
+      for (const [name, body] of Object.entries(safe)) expect.soft(titled(action(body), PURGE), name).toEqual([]);
+    });
+
+    // GitLab #2212: a check that is an operand of an `&&` chain whose later operand, or whose `if`'s
+    // then-branch, holds the purge has passed whenever the purge runs. Each shape runs with a session
+    // read and with a check that denies on its own, which runsBefore orders by statement as well.
+    const both = (body: string) => [fn3(body), fn3(body).replaceAll("(await getServerSession())", "(await requireUser())")];
+    it("stays silent when the check is any operand of an && chain that guards the purge (GitLab #2212)", () => {
       const safe: Record<string, string> = {
-        "the then-branch of the check": `export async function a(tag: string) {\n  if (await getServerSession()) { revalidateTag(tag); }\n}`,
-        "the right side of && after the check": `export async function b(tag: string) {\n  (await getServerSession()) && revalidateTag(tag);\n}`,
-        "the true arm of the check": `export async function c(tag: string) {\n  (await getServerSession()) ? revalidateTag(tag) : load();\n}`,
-        // Fix round 3 (327-R2-3, 327-S2-2): nothing below the lowest common ancestor refuses.
-        "a nested if in the then-branch": fn3("if (S) { if (force) revalidateTag(tag); }"),
-        "a nested else in the then-branch": fn3("if (S) { if (force) load(); else revalidateTag(tag); }"),
-        "a for loop in the then-branch": fn3("if (S) { for (let i = 0; i < n; i++) revalidatePath(path); }"),
-        "a while loop in the then-branch": fn3("if (S) { while (force) { revalidateTag(tag); break; } }"),
-        "a try/finally in the then-branch": fn3("if (S) { try { load(); } finally { revalidateTag(tag); } }"),
-        "a try/catch in the then-branch": fn3("if (S) { try { load(); } catch { revalidateTag(tag); } }"),
-        "a switch in the then-branch": fn3("if (S) { switch (n) { case 1: revalidateTag(tag); } }"),
-        "a callback in the then-branch": fn3("if (S) { [1].forEach(() => revalidateTag(tag)); }"),
-        "a nested ?: in the true arm": fn3("S ? (force ? revalidateTag(tag) : null) : null;"),
-        "an inner && in the true arm": fn3("S ? (force && revalidateTag(tag)) : null;"),
-        "check && tag && purge": fn3("S && tag && revalidateTag(tag);"),
-        "if (check && tag)": fn3("if (S && tag) { revalidateTag(tag); }"),
-        "a ?: on the right of check &&": fn3("S && (force ? revalidateTag(tag) : load());"),
-        "a while loop whose condition is the check": fn3("while (S) { revalidateTag(tag); break; }"),
+        "tag && check && purge": "tag && S && revalidateTag(tag);",
+        "if (tag && check)": "if (tag && S) { revalidateTag(tag); }",
+        "a longer chain in an if": "if (force && tag && S) { revalidateTag(tag); }",
+        "a nested chain": "(tag && (force && S)) && revalidateTag(tag);",
+        "the true arm of a chain": "tag && S ? revalidateTag(tag) : load();",
+        "a while condition joined by &&": "while (tag && S) { revalidateTag(tag); break; }",
+        "a purge in a later statement of the chained if": "if (tag && S) { load();\n revalidateTag(tag); }",
+      };
+      for (const [name, body] of Object.entries(safe)) for (const [k, text] of both(body).entries()) expect.soft(titled(action(text), PURGE), `${name} #${k}`).toEqual([]);
+    });
+
+    // GitLab #2212: runsBefore now decides at the lowest common ancestor of check and purge, so a
+    // branch or case that holds BOTH no longer refuses the check that runs first inside it.
+    it("stays silent when the check and the purge share an unbraced branch or a switch case (GitLab #2212)", () => {
+      const safe: Record<string, string> = {
+        "an unbraced if branch": fn3("if (force) S && revalidateTag(tag);"),
+        "one switch case": "export async function r(tag: string, n: number) {\n  switch (n) {\n    case 1:\n      await requireUser();\n      revalidateTag(tag);\n  }\n}",
+        "a true arm holding both": fn3("force ? (S && revalidateTag(tag)) : null;"),
       };
       for (const [name, body] of Object.entries(safe)) expect.soft(titled(action(body), PURGE), name).toEqual([]);
+    });
+
+    it("still reports || and negated checks, and an && chain that does not guard the purge (GitLab #2212)", () => {
+      const shapes: Record<string, string> = {
+        "if (tag || check)": "if (tag || S) { revalidateTag(tag); }",
+        "(tag || check) && purge": "(tag || S) && revalidateTag(tag);",
+        "the chain as its own statement": "tag && S;\n  revalidateTag(tag);",
+        "the chain as an if condition with an empty branch": "if (tag && S) {}\n  revalidateTag(tag);",
+        "the else of a chained if": "if (tag && S) { load(); } else { revalidateTag(tag); }",
+        "the false arm of a chain": "tag && S ? load() : revalidateTag(tag);",
+        "a sibling declarator": "const ok = tag && S, done = revalidateTag(tag);",
+        "a comma after the chain": "(tag && S, revalidateTag(tag));",
+      };
+      for (const [name, body] of Object.entries(shapes)) {
+        for (const [k, text] of both(body).entries()) {
+          const hits = titled(action(text), PURGE);
+          expect.soft(hits.length, `${name} #${k}`).toBe(1);
+          expect.soft(hits[0]?.title ?? "", `${name} #${k}`).toContain(LATE);
+        }
+      }
+      // A negated session READ guards nothing; a negated check that denies on its own has already
+      // thrown for an anonymous caller by the time `!` is applied (356-S1-1), so only the read reports.
+      const negated: Record<string, string> = { "!check && purge": "!S && revalidateTag(tag);", "tag && !check && purge": "tag && !S && revalidateTag(tag);" };
+      for (const [name, body] of Object.entries(negated)) {
+        const [read, deny] = both(body);
+        expect.soft(titled(action(read!), PURGE).length, `${name} (read)`).toBe(1);
+        expect.soft(titled(action(deny!), PURGE), `${name} (denying check)`).toEqual([]);
+      }
+    });
+
+    // GitLab #2210: a call that only READS the session denies nothing. Its check position is the
+    // first denial that acts on its result; an async check that is never awaited has none.
+    it("reports a session read whose denial comes after the purge, and an un-awaited check (GitLab #2210)", () => {
+      const shapes: Record<string, [string, string]> = {
+        "a read, the purge, then the redirect": [`export async function a(tag: string) {\n  const s = await getServerSession();\n  revalidateTag(tag);\n  if (!s) redirect("/login");\n}`, "`getServerSession` only reads the session"],
+        "a read started before and awaited after": [`export async function b(tag: string) {\n  const p = getServerSession();\n  revalidateTag(tag);\n  if (!(await p)) throw new Error("no");\n}`, "`getServerSession` only reads the session"],
+        "a deny call not awaited": [`export async function c(tag: string) {\n  requireUser();\n  revalidateTag(tag);\n}`, "`requireUser` is called without `await`"],
+        "a read nothing acts on": [`export async function d(tag: string) {\n  const session = await auth();\n  revalidateTag(tag);\n}`, "`auth` only reads the session"],
+        "a destructured read denied after": [`export async function e(tag: string) {\n  const { data: { user } } = await supabase.auth.getUser();\n  revalidateTag(tag);\n  if (!user) throw new Error("no");\n}`, "`getUser` only reads the session"],
+        "a read acted on by an if that does not deny": [`export async function f(tag: string) {\n  const s = await getServerSession();\n  if (!s) console.warn("anonymous");\n  revalidateTag(tag);\n}`, "`getServerSession` only reads the session"],
+        "a read never awaited, in a condition": [`export async function g(tag: string) {\n  if (!getServerSession()) return;\n  revalidateTag(tag);\n}`, "`getServerSession` only reads the session"],
+        "a void deny call": [`export async function h(tag: string) {\n  void requireUser();\n  revalidateTag(tag);\n}`, "`requireUser` is called without `await`"],
+        "an async helper that can deny, not awaited": [`export async function i(tag: string) {\n  assertCaller();\n  revalidateTag(tag);\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`, "`assertCaller` is called without `await`"],
+        "a purge inside the denying branch": [`export async function j(tag: string) {\n  const s = await auth();\n  if (!s) { revalidateTag(tag); return; }\n}`, "`auth` only reads the session"],
+        "a property read on the session after the purge": [`export async function k(tag: string) {\n  const s = await auth();\n  revalidateTag(tag);\n  log(s.user.id);\n}`, "`auth` only reads the session"],
+        "an optional property read in the purge target": ["export async function l(tag: string) {\n  const s = await auth();\n  revalidateTag(`${s?.user?.id}-${tag}`);\n}", "`auth` only reads the session"],
+        // A resolved helper that does not deny is a read too: its result is consumed, so it is a gate.
+        "a read helper denied after the purge": [`export async function m(tag: string) {\n  const u = await currentCaller();\n  revalidateTag(tag);\n  if (!u) return;\n}\nasync function currentCaller() { return getCurrentUser(); }`, "`currentCaller` only reads the session"],
+        "the purge under a role mismatch": [`export async function n(tag: string) {\n  const s = await auth();\n  if (s?.user.role !== "admin") { revalidateTag(tag); }\n}`, "`auth` only reads the session"],
+        "the purge under a null comparison": [`export async function o(tag: string) {\n  const s = await auth();\n  if (s === null) { revalidateTag(tag); }\n}`, "`auth` only reads the session"],
+      };
+      for (const [name, [body, why]] of Object.entries(shapes)) {
+        const hits = titled(action(body), PURGE);
+        expect.soft(hits.length, name).toBe(1);
+        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+        expect.soft(hits[0]?.evidence ?? "", name).toContain(why);
+      }
+    });
+
+    it("stays silent when a denial that acts on the read runs first, and on an awaited or synchronous check (GitLab #2210)", () => {
+      const safe: Record<string, string> = {
+        "an early return on the session": `export async function a(tag: string) {\n  const session = await auth();\n  if (!session) return;\n  revalidateTag(tag);\n}`,
+        "an awaited requireUser first": `export async function b(tag: string) {\n  await requireUser();\n  revalidateTag(tag);\n}`,
+        "a redirect on the read first": `export async function c(tag: string) {\n  const s = await getServerSession();\n  if (!s) redirect("/login");\n  revalidateTag(tag);\n}`,
+        "a read started early and denied before": `export async function d(tag: string) {\n  const p = getServerSession();\n  if (!(await p)) throw new Error("no");\n  revalidateTag(tag);\n}`,
+        "the purge under the read's truthy branch": `export async function e(tag: string) {\n  const s = await auth();\n  if (s?.user) { revalidateTag(tag); }\n}`,
+        "a destructured read denied first": `export async function f(tag: string) {\n  const { data: { user } } = await supabase.auth.getUser();\n  if (!user) throw new Error("no");\n  revalidateTag(tag);\n}`,
+        "a role denial on the read": `export async function g(tag: string) {\n  const s = await auth();\n  if (s?.user.role !== "admin") return { error: "forbidden" };\n  revalidateTag(tag);\n}`,
+        "a deny call bound, awaited before": `export async function h(tag: string) {\n  const p = requireUser();\n  await p;\n  revalidateTag(tag);\n}`,
+        "a synchronous assertion": `export async function i(tag: string) {\n  assertAuthorized();\n  revalidateTag(tag);\n}`,
+        "a synchronous helper that can deny": `export async function j(tag: string) {\n  assertCaller();\n  revalidateTag(tag);\n}\nfunction assertCaller() { if (!checkAuth()) throw new Error("no"); }`,
+        "a deny call awaited through Promise.all": `export async function k(tag: string) {\n  await Promise.all([requireUser(), load()]);\n  revalidateTag(tag);\n}`,
+        "a read in an awaited Promise.all, denied first": `export async function l(tag: string) {\n  const [s] = await Promise.all([auth(), load()]);\n  if (!s) return;\n  revalidateTag(tag);\n}`,
+        "a read helper whose result is denied first": `export async function m(tag: string) {\n  const u = await currentCaller();\n  if (!u) return;\n  revalidateTag(tag);\n}\nasync function currentCaller() { return getCurrentUser(); }`,
+        "a denial in the else branch, the purge in then": `export async function n(tag: string) {\n  const s = await auth();\n  if (s) { revalidateTag(tag); } else { redirect("/login"); }\n}`,
+        // A property read that throws for an absent caller denies it as an explicit throw would.
+        "a property read on the session before the purge": `export async function o(tag: string) {\n  const s = await auth();\n  const uid = s.user.id;\n  revalidateTag(tag + uid);\n}`,
+        "a property read on the session in the purge target": "export async function p(tag: string) {\n  const user = await getCurrentUser();\n  revalidateTag(`orders-${user.id}-${tag}`);\n}",
+        "a non-null property read": `export async function q(tag: string) {\n  const s = await getServerSession();\n  const id = s!.user;\n  revalidateTag(tag);\n}`,
+        // A comparison that holds only for a present value guards the branch it opens.
+        "the purge under a role comparison": `export async function r(tag: string) {\n  const s = await auth();\n  if (s?.user.role === "admin") { revalidateTag(tag); }\n}`,
+        "the purge under a non-null comparison": `export async function s2(tag: string) {\n  const s = await auth();\n  if (s != null) { revalidateTag(tag); }\n}`,
+        "a denying check compared inside an && chain": `export async function t(tag: string, owner: string) {\n  if (tag && (await requireUser()).id === owner) revalidateTag(tag);\n}`,
+      };
+      // `auth()` here is NextAuth v5's, whose result is null for an anonymous caller: the scan sees the
+      // module that makes it (356-S3-1 round 6: an `auth` nothing identifies is not taken for NextAuth's).
+      const head = `import { revalidateTag } from "next/cache";\nimport { redirect } from "next/navigation";\nimport { auth } from "../auth";`;
+      for (const [name, body] of Object.entries(safe)) expect.soft(titled(run([src("app/actions.ts", `"use server";\n${head}\n${body}\n`), NEXTAUTH_MODULE]), PURGE), name).toEqual([]);
+    });
+
+    // 356-R1-3: the session value is followed through the forms ordinary code binds it with, and a
+    // denial made by a call counts. Each benign row (silent) beside its nearest unsafe sibling (reports).
+    it("follows the session through casts, defaults, later assignment and assertion calls (356-R1-3)", () => {
+      const NEXT = `import { revalidateTag, revalidatePath } from "next/cache";\nimport { redirect } from "next/navigation";\nimport invariant from "tiny-invariant";\nimport assert from "node:assert";`;
+      const ENSURE = `\nfunction ensureUser(s: unknown): asserts s { if (!s) throw new Error("no"); }\nfunction logUser(s: unknown): void { console.log(s); }`;
+      const fs = (body: string) => `export async function r(tag: string, id: string) {\n  ${body}\n}${ENSURE}`;
+      const pairs: [string, string, string][] = [
+        ["a cast without parentheses", 'const session = await auth() as Session | null;\n  if (!session) redirect("/login");\n  revalidateTag(tag);', 'const session = await auth() as Session | null;\n  revalidateTag(tag);\n  if (!session) redirect("/login");'],
+        ["a parenthesized cast", 'const session = (await getServerSession(authOptions)) as AppSession | null;\n  if (!session) redirect("/login");\n  revalidateTag(tag);', 'const session = (await getServerSession(authOptions)) as AppSession | null;\n  revalidateTag(tag);\n  if (!session) redirect("/login");'],
+        ["satisfies", 'const session = (await auth()) satisfies unknown;\n  if (!session) redirect("/login");\n  revalidateTag(tag);', "const session = (await auth()) satisfies unknown;\n  revalidateTag(tag);"],
+        ["a ?? {} default, destructured", 'const { user } = (await auth()) ?? {};\n  if (!user) redirect("/login");\n  revalidateTag(tag);', 'const s = (await auth()) ?? {};\n  if (!s) redirect("/login");\n  revalidateTag(tag);'],
+        ["a ?? {} default, member read", 'const s = (await auth()) ?? {};\n  if (!s.user) redirect("/login");\n  revalidateTag(tag);', "const s = (await auth()) ?? {};\n  const u = (s as any).user;\n  revalidateTag(tag);"],
+        ["a let assigned later", 'let session;\n  session = await auth();\n  if (!session) redirect("/login");\n  revalidateTag(tag);', 'let s = await getServerSession();\n  s = s || { user: { id: "guest" } };\n  if (!s) redirect("/login");\n  revalidateTag(tag);'],
+        [".catch(() => null) on the read", 'const session = await auth().catch(() => null);\n  if (!session) redirect("/login");\n  revalidateTag(tag);', "const session = await auth().catch(() => null);\n  revalidateTag(tag);"],
+        ["invariant(session)", 'const session = await auth();\n  invariant(session, "unauthorized");\n  revalidateTag(tag);', 'const session = await auth();\n  invariant(id, "missing id");\n  revalidateTag(tag);'],
+        ["assert(session?.user)", "const session = await auth();\n  assert(session?.user);\n  revalidateTag(tag);", "const session = await auth();\n  revalidateTag(tag);\n  assert(session?.user);"],
+        ["a local asserts helper", "const session = await auth();\n  ensureUser(session);\n  revalidateTag(tag);", "const session = await auth();\n  logUser(session);\n  revalidateTag(tag);"],
+        ["a denial on a name an inner block redeclares", 'const s = await auth();\n  if (!s) return;\n  { const s = { user: 1 }; console.log(s); }\n  revalidateTag(tag);', "const s = await auth();\n  { const s = { user: 1 }; if (!s) return; }\n  revalidateTag(tag);"],
+        ["a write between the denial and the purge", 'const session = (await getServerSession(authOptions)) as AppSession | null;\n  if (!session) redirect("/login");\n  await db.post.update({ where: { id, authorId: session.user.id }, data: {} });\n  revalidatePath(`/posts/${id}`);', 'const session = (await getServerSession(authOptions)) as AppSession | null;\n  await db.post.update({ where: { id }, data: {} });\n  revalidatePath(`/posts/${id}`);\n  if (!session) redirect("/login");'],
+      ];
+      for (const [name, twin, unsafe] of pairs) {
+        expect.soft(titled(action(fs(twin), NEXT), PURGE), `${name} (benign)`).toEqual([]);
+        const hits = titled(action(fs(unsafe), NEXT), PURGE);
+        expect.soft(hits.length, name).toBe(1);
+      }
+      // A read whose result goes where this does not model keeps main's call-position answer: silent.
+      expect(titled(action(fs('const ctx = { session: await auth() };\n  if (!ctx.session) redirect("/login");\n  revalidateTag(tag);'), NEXT), PURGE)).toEqual([]);
+    });
+
+    // 356-R2-1, 356-S2-1: a call of unknown polarity on the session (`isGuest(s)`, `isAllowed(s)`,
+    // `String(s)`) proves nothing either way, so a read it decides gets main's answer for the shape:
+    // silent for the stored-session denials (main credited the read call before the purge), reported
+    // for the inline forms whose purge sits under the call (main did not read the call as a check).
+    // `Boolean(s)` has a known polarity and the known wrong-direction shapes (`if (s) return`) report.
+    it("gives a read decided by a predicate of unknown polarity main's answer (356-R2-1, 356-S2-1)", () => {
+      const NEXT = `import { revalidateTag } from "next/cache";\nimport { redirect } from "next/navigation";`;
+      const fs = (body: string) => `export async function r(tag: string) {\n  ${body}\n}`;
+      const silent: Record<string, string> = {
+        "a stored session denied when a guest predicate holds": 'const session = await auth();\n  if (isGuest(session)) redirect("/login");\n  revalidateTag(tag);',
+        "a stored session denied when an anonymous predicate holds": "const session = await auth();\n  if (isAnonymous(session)) return;\n  revalidateTag(tag);",
+        "a stored session denied unless an allowed predicate holds": "const session = await auth();\n  if (!isAllowed(session)) return;\n  revalidateTag(tag);",
+        "a stored session with a predicate of the other direction": "const s = await getServerSession();\n  if (isAllowed(s)) return;\n  revalidateTag(tag);",
+        "a predicate result bound and denied": "const session = await auth();\n  const ok = await isAllowed(session);\n  if (!ok) return;\n  revalidateTag(tag);",
+        "a predicate result bound and denied after the purge": "const session = await auth();\n  const ok = await isAllowed(session);\n  revalidateTag(tag);\n  if (!ok) return;",
+        "an inline predicate denial before the purge": 'if (isGuest(await getServerSession())) redirect("/login");\n  revalidateTag(tag);',
+        "Boolean() on the inline read": "if (Boolean(await getServerSession())) revalidateTag(tag);",
+        "the inline read itself in an && chain": "if (tag && (await getServerSession())) revalidateTag(tag);",
+      };
+      for (const [name, body] of Object.entries(silent)) expect.soft(titled(action(fs(body), NEXT), PURGE), name).toEqual([]);
+      const reports: Record<string, string> = {
+        "the purge under an inline guest predicate": "if (isGuest(await getServerSession())) revalidateTag(tag);",
+        "the purge in the true arm of an inline predicate": "isGuest(await getServerSession()) ? revalidateTag(tag) : null;",
+        "the purge after tag && an inline predicate": "if (tag && isGuest(await auth())) revalidateTag(tag);",
+        "the purge under JSON.stringify of the read": "if (JSON.stringify(await getServerSession())) revalidateTag(tag);",
+        "the purge under String() of the read": "if (String(await getServerSession())) revalidateTag(tag);",
+        "the purge under a negated inline predicate": "if (!isAdmin(await getServerSession())) revalidateTag(tag);",
+        "a stored session returning when present (known polarity)": "const s = await getServerSession();\n  if (s) return;\n  revalidateTag(tag);",
+        "a stored session throwing only for a signed-in non-admin (known polarity)": 'const s = await getServerSession();\n  if (s && s.user.role !== "admin") throw new Error("Forbidden");\n  revalidateTag(tag);',
+      };
+      for (const [name, body] of Object.entries(reports)) {
+        const hits = titled(action(fs(body), NEXT), PURGE);
+        expect.soft(hits.length, name).toBe(1);
+        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+      }
+    });
+
+    // 356-S2-1: Clerk's `auth` re-exported through a scanned local module is still Clerk's.
+    it("follows one re-export hop before taking a local auth() for NextAuth's (356-S2-1)", () => {
+      const NEXT = `import { revalidateTag } from "next/cache";\nimport { redirect } from "next/navigation";`;
+      const scan = (body: string, lib: [string, string]) =>
+        run([src("app/actions.ts", `"use server";\n${NEXT}\nimport { auth } from "../lib/auth";\nexport async function r(tag: string) {\n  ${body}\n}\n`), src(lib[0], lib[1])]);
+      const CLERK_REEXPORT: [string, string] = ["lib/auth.ts", `export { auth } from "@clerk/nextjs/server";\n`];
+      const CLERK_IMPORT_EXPORT: [string, string] = ["lib/auth.ts", `import { auth } from "@clerk/nextjs/server";\nexport { auth };\n`];
+      const NEXTAUTH: [string, string] = ["lib/auth.ts", `import NextAuth from "next-auth";\nexport const { auth, handlers } = NextAuth({ providers: [] });\n`];
+      expect.soft(titled(scan("if (tag && (await auth())) revalidateTag(tag);", CLERK_REEXPORT), PURGE).length, "Clerk re-export, object truthiness").toBe(1);
+      expect.soft(titled(scan("if (tag && (await auth())) revalidateTag(tag);", CLERK_IMPORT_EXPORT), PURGE).length, "Clerk imported then exported, object truthiness").toBe(1);
+      expect.soft(titled(scan('const x = await auth();\n  if (!x) redirect("/x");\n  revalidateTag(tag);', CLERK_REEXPORT), PURGE).length, "Clerk re-export, bound object denied").toBe(1);
+      expect.soft(titled(scan("if (tag && (await auth()).userId) revalidateTag(tag);", CLERK_REEXPORT), PURGE), "Clerk re-export, userId").toEqual([]);
+      expect.soft(titled(scan("if (tag && (await auth())) revalidateTag(tag);", NEXTAUTH), PURGE), "NextAuth v5 through a local module").toEqual([]);
+    });
+
+    // 356-S3-1: a local `auth` is NextAuth's (its object proves a caller) only when its module imports
+    // next-auth; a module that imports `@clerk/*`, directly, through an alias, a wrapper or one more
+    // re-export hop, is Clerk's; anything else is of unknown kind, whose object proves nothing but whose
+    // members do.
+    it("credits a local auth() object only when its module imports next-auth (356-S3-1)", () => {
+      const NEXT = `import { revalidateTag } from "next/cache";\nimport { redirect } from "next/navigation";`;
+      const scan = (body: string, ...libs: [string, string][]) =>
+        run([src("app/actions.ts", `"use server";\n${NEXT}\nimport { auth } from "../lib/auth";\nexport async function r(tag: string) {\n  ${body}\n}\n`), ...libs.map(([p, t]) => src(p, t))]);
+      const INLINE = "if (tag && (await auth())) revalidateTag(tag);";
+      const reports: Record<string, [string, string][]> = {
+        "a Clerk alias exported as a const": [["lib/auth.ts", `import { auth as clerkAuth } from "@clerk/nextjs/server";\nexport const auth = clerkAuth;\n`]],
+        "a Clerk wrapper function": [["lib/auth.ts", `import { auth as a } from "@clerk/nextjs/server";\nexport async function auth() { return a(); }\n`]],
+        "a Clerk re-export two hops away": [["lib/auth.ts", `export { auth } from "./clerk2";\n`], ["lib/clerk2.ts", `export { auth } from "@clerk/nextjs/server";\n`]],
+        "a Clerk export * two hops away": [["lib/auth.ts", `export * from "./clerk2";\n`], ["lib/clerk2.ts", `export * from "@clerk/nextjs/server";\n`]],
+        "a same-named local function in a module importing neither": [["lib/auth.ts", `export async function auth() { return { userId: null as string | null }; }\n`]],
+        "a module outside the scan": [],
+        "a NextAuth module three hops away (beyond the barrel hop)": [["lib/auth.ts", `export { auth } from "./a2";\n`], ["lib/a2.ts", `export { auth } from "./a3";\n`], ["lib/a3.ts", `import NextAuth from "next-auth";\nexport const { auth } = NextAuth({ providers: [] });\n`]],
+      };
+      for (const [name, libs] of Object.entries(reports)) expect.soft(titled(scan(INLINE, ...libs), PURGE).length, name).toBe(1);
+      const silent: Record<string, [string, [string, string][]]> = {
+        "a NextAuth module": [INLINE, [["lib/auth.ts", `import NextAuth from "next-auth";\nexport const { auth } = NextAuth({ providers: [] });\n`]]],
+        "a NextAuth module one re-export hop away": [INLINE, [["lib/auth.ts", `export { auth } from "./next";\n`], ["lib/next.ts", `import NextAuth from "next-auth";\nexport const { auth } = NextAuth({ providers: [] });\n`]]],
+        "an @auth/* entry point": [INLINE, [["lib/auth.ts", `import { Auth } from "@auth/core";\nexport async function auth() { return null; }\n`]]],
+        "Clerk's userId through a wrapper": ["if (tag && (await auth()).userId) revalidateTag(tag);", [["lib/auth.ts", `import { auth as a } from "@clerk/nextjs/server";\nexport async function auth() { return a(); }\n`]]],
+        "a member of an unknown-kind object": ["if (tag && (await auth())?.user) revalidateTag(tag);", [["lib/auth.ts", `export async function auth() { return { user: null as string | null }; }\n`]]],
+      };
+      for (const [name, [body, libs]] of Object.entries(silent)) expect.soft(titled(scan(body, ...libs), PURGE), name).toEqual([]);
+      // The stored denial on the object keeps main's answer for a reader of unknown kind (silent); for a
+      // known Clerk reader it reports, the object being truthy for a signed-out caller.
+      // The same rule for an `auth` the action's own file declares: what it is bound to decides.
+      const own = (imports: string, decl: string, body = INLINE) => run([src("app/actions.ts", `"use server";\n${NEXT}\n${imports}\n${decl}\nexport async function r(tag: string) {\n  ${body}\n}\n`)]);
+      const CLERK_AS = `import { auth as clerkAuth } from "@clerk/nextjs/server";`;
+      const ownReports: Record<string, [string, string]> = {
+        "a same-file wrapper function of Clerk": [CLERK_AS, "async function auth() { return clerkAuth(); }"],
+        "a same-file wrapper arrow of Clerk": [CLERK_AS, "const auth = async () => clerkAuth();"],
+        "a same-file const alias of Clerk": [CLERK_AS, "const auth = clerkAuth;"],
+        "a same-file re-binding of an imported Clerk name": [`import * as clerk from "@clerk/nextjs/server";`, "const auth = clerk.auth;"],
+        "a same-file wrapper of no auth library": [`import { db } from "../lib/db";`, "async function auth() { return db.session.findFirst(); }"],
+        "a same-file wrapper of both libraries": [`${CLERK_AS}\nimport { getServerSession } from "next-auth";`, "async function auth() { return (await getServerSession()) ?? clerkAuth(); }"],
+      };
+      for (const [name, [imports, decl]] of Object.entries(ownReports)) expect.soft(titled(own(imports, decl), PURGE).length, name).toBe(1);
+      const ownSilent: Record<string, [string, string, string?]> = {
+        "a same-file wrapper of next-auth": [`import { getServerSession } from "next-auth";`, "async function auth() { return getServerSession(); }"],
+        "a same-file destructured NextAuth(...)": [`import NextAuth from "next-auth";`, "const { auth } = NextAuth({ providers: [] });"],
+        "a same-file NextAuth wrapper beside a db import": [`import { getServerSession } from "next-auth";\nimport { db } from "../lib/db";`, "async function auth() { await db.log.create({ data: {} }); return getServerSession(); }"],
+        "a same-file Clerk wrapper read through userId": [CLERK_AS, "async function auth() { return clerkAuth(); }", "if (tag && (await auth()).userId) revalidateTag(tag);"],
+      };
+      for (const [name, [imports, decl, body]] of Object.entries(ownSilent)) expect.soft(titled(own(imports, decl, body), PURGE), name).toEqual([]);
+      // The kind, not just the verdict: a stored denial on the object reports for Clerk's (truthy when
+      // signed out) and keeps main's silence for an unknown kind.
+      const OWN_STORED = 'const s = await auth();\n  if (!s) redirect("/login");\n  revalidateTag(tag);';
+      expect.soft(titled(own(CLERK_AS, "async function auth() { return clerkAuth(); }", OWN_STORED), PURGE).length, "a stored denial on a same-file Clerk wrapper").toBe(1);
+      expect.soft(titled(own(`import * as clerk from "@clerk/nextjs/server";`, "const auth = clerk.auth;", OWN_STORED), PURGE).length, "a stored denial on a same-file re-bound Clerk namespace name").toBe(1);
+      expect.soft(titled(own(`import { db } from "../lib/db";`, "async function auth() { return db.session.findFirst(); }", OWN_STORED), PURGE), "a stored denial on a same-file wrapper of no auth library").toEqual([]);
+      const STORED = 'const s = await auth();\n  if (!s) redirect("/login");\n  revalidateTag(tag);';
+      expect.soft(titled(scan(STORED), PURGE), "a stored denial on an unknown-kind object").toEqual([]);
+      expect.soft(titled(scan(STORED, ["lib/auth.ts", `import { auth as a } from "@clerk/nextjs/server";\nexport async function auth() { return a(); }\n`]), PURGE).length, "a stored denial on a Clerk object").toBe(1);
+    });
+
+    // 356-S3-1 round 6: NextAuth's reading (the result is null for an anonymous caller, so the object
+    // itself proves one) is the exception, taken only on positive identification. Every way an action
+    // reaches an `auth` reader, crossed with the library behind it: the object's truthiness reports
+    // unless the callee resolves to a NextAuth binding, and a member read (`?.userId`) stays silent
+    // for every row, so the rule is not a blanket report.
+    it("takes an auth() object for NextAuth's only when the callee is positively identified, on every access path (356-S3-1)", () => {
+      const NEXT = `import { revalidateTag } from "next/cache";`;
+      const LIBRARY: Record<string, string> = {
+        Clerk: `import { auth as lib } from "@clerk/nextjs/server";`,
+        NextAuth: `import NextAuth from "next-auth";\nconst { auth: lib } = NextAuth({ providers: [] });`,
+        both: `import { auth as c } from "@clerk/nextjs/server";\nimport NextAuth from "next-auth";\nconst { auth: n } = NextAuth({ providers: [] });\nconst lib = process.env.CLERK ? c : n;`,
+        neither: `const lib = async () => ({ userId: null as string | null });`,
+      };
+      const EXPORTS = `export const auth = lib;\nexport const getAuth = lib;\nexport default lib;\nexport const makeAuth = () => lib;\nexport const authSvc = { auth: lib };\nexport class AuthSvc {\n  static auth() { return lib(); }\n  auth() { return lib(); }\n}\n`;
+      interface Path { head?: string; top?: string; prefix?: string; params?: string; call: string; resolves: boolean; barrel?: [string, string][] }
+      const M = "../lib/authlib";
+      const PATHS: Record<string, Path> = {
+        "an imported identifier": { head: `import { auth } from "${M}";`, call: "auth()", resolves: true },
+        "an imported getAuth": { head: `import { getAuth } from "${M}";`, call: "getAuth()", resolves: true },
+        "an import alias": { head: `import { auth as appAuth } from "${M}";`, call: "appAuth()", resolves: true },
+        "a namespace member": { head: `import * as A from "${M}";`, call: "A.auth()", resolves: true },
+        "a default import": { head: `import appAuth from "${M}";`, call: "appAuth()", resolves: true },
+        "an object property": { head: `import { authSvc } from "${M}";`, call: "authSvc.auth()", resolves: true },
+        "a class static method": { head: `import { AuthSvc } from "${M}";`, call: "AuthSvc.auth()", resolves: true },
+        "a class instance method": { head: `import { AuthSvc } from "${M}";`, top: "const svc = new AuthSvc();", call: "svc.auth()", resolves: true },
+        "destructured from an object": { head: `import { authSvc } from "${M}";`, top: "const { auth } = authSvc;", call: "auth()", resolves: true },
+        "declared at file top": { head: `import { auth as imported } from "${M}";`, top: "async function auth() { return imported(); }", call: "auth()", resolves: true },
+        "declared inside the action": { head: `import { auth as imported } from "${M}";`, prefix: "const auth = imported;", call: "auth()", resolves: true },
+        "returned from an imported factory": { head: `import { makeAuth } from "${M}";`, top: "const auth = makeAuth();", call: "auth()", resolves: true },
+        "re-exported through a barrel": { head: `import { auth } from "../lib";`, barrel: [["lib/index.ts", `export * from "./authlib";\n`]], call: "auth()", resolves: true },
+        "require": { prefix: `const { auth } = require("${M}");`, call: "auth()", resolves: true },
+        "a dynamic import": { prefix: `const { auth } = await import("${M}");`, call: "auth()", resolves: true },
+        // Not identified, whatever the library: each reads as unknown.
+        "passed as a parameter": { params: ", auth: () => Promise<unknown>", call: "auth()", resolves: false },
+        "returned from a same-file factory": { head: `import { auth as imported } from "${M}";`, top: "function makeAuth() { return imported; }\nconst auth = makeAuth();", call: "auth()", resolves: false },
+        "re-exported through two barrels": { head: `import { auth } from "../lib/outer";`, barrel: [["lib/outer.ts", `export * from "./index";\n`], ["lib/index.ts", `export * from "./authlib";\n`]], call: "auth()", resolves: false },
+        "declared nowhere": { call: "auth()", resolves: false },
+        "a member of an undeclared object": { call: "globalThis.auth()", resolves: false },
+      };
+      const scan = (p: Path, library: string, cond: string) =>
+        run([
+          src("app/actions.ts", `"use server";\n${NEXT}\n${p.head ?? ""}\n${p.top ?? ""}\nexport async function r(tag: string${p.params ?? ""}) {\n  ${p.prefix ?? ""}\n  if (tag && ${cond.replace("CALL", p.call)}) revalidateTag(tag);\n}\n`),
+          src("lib/authlib.ts", `${LIBRARY[library]}\n${EXPORTS}`),
+          ...(p.barrel ?? []).map(([path, text]) => src(path, text)),
+        ]);
+      let rows = 0;
+      for (const [path, p] of Object.entries(PATHS)) {
+        for (const library of Object.keys(LIBRARY)) {
+          const positive = p.resolves && library === "NextAuth";
+          expect.soft(titled(scan(p, library, "(await CALL)"), PURGE).length, `${path} x ${library}: the object`).toBe(positive ? 0 : 1);
+          expect.soft(titled(scan(p, library, "(await CALL)?.userId"), PURGE), `${path} x ${library}: a member`).toEqual([]);
+          rows += 2;
+        }
+      }
+      expect(rows).toBe(Object.keys(PATHS).length * 4 * 2);
+    });
+
+    // 356-S1-1: values an anonymous caller can also produce are not proof of a caller. A comparison
+    // counts only against a literal, and an envelope reader's result (supabase-js `getUser()` /
+    // `getSession()`, Clerk's `auth()`: objects even when signed out, per their documented APIs, not run
+    // live) proves a caller only through `data.user` / `data.session` / `userId`.
+    it("takes neither a comparison with a client value nor an envelope reader's object as proof of a caller (356-S1-1)", () => {
+      const NEXT = `import { revalidateTag, revalidatePath, updateTag } from "next/cache";\nimport { redirect } from "next/navigation";`;
+      const CLERK = `${NEXT}\nimport { auth } from "@clerk/nextjs/server";`;
+      const NEXTAUTH = `${NEXT}\nimport { auth } from "../auth";`;
+      const fs = (body: string) => `export async function r(tag: string, ownerId: string) {\n  ${body}\n}`;
+      const pairs: [string, string, string, string][] = [
+        // [name, head, unsafe body (must report), benign twin (must stay silent)]
+        ["an inline comparison with a client value", NEXT, "if ((await getServerSession())?.user?.id === ownerId) revalidateTag(tag);", 'if ((await getServerSession())?.user?.id === "u_1") revalidateTag(tag);'],
+        ["a loose comparison with a client value", NEXTAUTH, "if ((await auth())?.user?.id == ownerId) revalidateTag(tag);", 'if ((await auth())?.user?.id == "u_1") revalidateTag(tag);'],
+        ["a comparison with a client value inside an && chain", NEXTAUTH, "if (tag && (await auth())?.user?.id === ownerId) revalidateTag(tag);", "if (tag && (await auth()) && (await auth())?.user?.id === ownerId) revalidateTag(tag);"],
+        ["a comparison with a client value as a ?: condition", NEXTAUTH, "(await auth())?.user?.id === ownerId ? revalidateTag(tag) : null;", "(await auth())?.user?.role === \"admin\" ? revalidateTag(tag) : null;"],
+        ["a bound session compared with a client value", NEXT, "const s = await getServerSession();\n  if (s?.user?.id === ownerId) revalidateTag(tag);", "const s = await getServerSession();\n  if (s && s.user.id === ownerId) revalidateTag(tag);"],
+        ["the supabase envelope in an && chain", NEXT, "if (tag && (await supabase.auth.getUser())) revalidateTag(tag);", "if (tag && (await supabase.auth.getUser()).data.user) revalidateTag(tag);"],
+        ["the supabase envelope's data, first operand", NEXT, "if ((await supabase.auth.getUser()).data) revalidateTag(tag);", "if ((await supabase.auth.getUser()).data.user) revalidateTag(tag);"],
+        ["the supabase envelope, first operand", NEXT, "if (await supabase.auth.getUser()) revalidateTag(tag);", "if ((await supabase.auth.getUser()).data?.user?.id) revalidateTag(tag);"],
+        ["a destructured supabase data, truthiness", NEXT, "const { data } = await supabase.auth.getSession();\n  if (data) revalidateTag(tag);", "const { data } = await supabase.auth.getSession();\n  if (data.session) revalidateTag(tag);"],
+        ["a supabase response read, no denial", NEXT, "const res = await supabase.auth.getUser();\n  const u = res.data.user;\n  revalidateTag(tag);", "const res = await supabase.auth.getUser();\n  if (!res.data.user) return;\n  revalidateTag(tag);"],
+        ["a supabase user denied after the purge", NEXT, 'const { data } = await supabase.auth.getUser();\n  const user = data.user;\n  revalidateTag(tag);\n  if (!user) redirect("/login");', 'const { data } = await supabase.auth.getUser();\n  if (!data.user) redirect("/login");\n  revalidateTag(tag);'],
+        ["a supabase user read optionally in the purge target", NEXT, "const { data } = await supabase.auth.getUser();\n  revalidateTag(`${data.user?.id}-${tag}`);", "const { data } = await supabase.auth.getUser();\n  revalidateTag(`${data.user.id}-${tag}`);"],
+        ["Clerk's auth() object in an && chain", CLERK, "if (tag && (await auth())) revalidateTag(tag);", "if (tag && (await auth()).userId) revalidateTag(tag);"],
+        ["Clerk's userId denied after the purge", CLERK, 'const a = await auth();\n  const uid = a.userId;\n  revalidateTag(tag);\n  if (!uid) redirect("/login");', 'const { userId } = await auth();\n  if (!userId) redirect("/login");\n  revalidateTag(tag);'],
+        ["Clerk's userId in the purge target", CLERK, "const a = await auth();\n  revalidateTag(`${a.userId}-${tag}`);", 'const a = await auth();\n  if (!a.userId) return;\n  revalidateTag(`${a.userId}-${tag}`);'],
+      ];
+      const scan = (body: string, head: string) => run([src("app/actions.ts", `"use server";\n${head}\n${body}\n`), NEXTAUTH_MODULE]);
+      for (const [name, head, unsafe, twin] of pairs) {
+        const hits = titled(scan(fs(unsafe), head), PURGE);
+        expect.soft(hits.length, name).toBe(1);
+        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+        expect.soft(titled(scan(fs(twin), head), PURGE), `${name} (twin)`).toEqual([]);
+      }
+      // NextAuth v5's auth() returns null when signed out: there the object IS the proof, once the module
+      // it comes from is seen to import next-auth (356-S3-1).
+      expect(titled(scan(fs("if (tag && (await auth())) revalidateTag(tag);"), NEXTAUTH), PURGE)).toEqual([]);
+    });
+
+    // 356-S1-2: a denial counts only with the right polarity, and only when its branch stops on every
+    // path. Each pair is the reviewer's row (an anonymous caller reaches the purge: must report) and its
+    // nearest benign twin (must stay silent).
+    it("credits a denial only when an absent caller takes the stopping branch, and that branch always stops (356-S1-2)", () => {
+      const fs = (body: string) => `export async function r(tag: string, ownerId: string) {\n  const s = await getServerSession();\n  ${body}\n}`;
+      const pairs: [string, string, string][] = [
+        ["return on the signed-in branch", "if (s) return;\n  revalidateTag(tag);", "if (!s) return;\n  revalidateTag(tag);"],
+        ["return when admin, anonymous falls through", 'if (s?.user?.role === "admin") { return; }\n  revalidateTag(tag);', 'if (s?.user?.role !== "admin") { return; }\n  revalidateTag(tag);'],
+        ["throw only for a signed-in non-admin", 'if (s && s.user.role !== "admin") throw new Error("Forbidden");\n  revalidateTag(tag);', 'if (!s || s.user.role !== "admin") throw new Error("Forbidden");\n  revalidateTag(tag);'],
+        ["throw when the id differs from a client value", 'if (s?.user?.id !== ownerId) throw new Error("no");\n  revalidateTag(tag);', 'if (!s || s.user.id !== ownerId) throw new Error("no");\n  revalidateTag(tag);'],
+        ["?: that redirects the signed-in caller", 'const r = s ? redirect("/home") : null;\n  revalidateTag(tag);', 'const r = s ? null : redirect("/login");\n  revalidateTag(tag);'],
+        ["&& redirect", 's && redirect("/home");\n  revalidateTag(tag);', 's || redirect("/login");\n  revalidateTag(tag);'],
+        ["a redirect swallowed by its own try", 'if (!s) { try { redirect("/login"); } catch {} }\n  revalidateTag(tag);', 'if (!s) { try { log(); } finally { redirect("/login"); } }\n  revalidateTag(tag);'],
+        ["a stop under a further condition", 'if (!s) { if (ownerId === "x") throw new Error("no"); }\n  revalidateTag(tag);', 'if (!s) { if (ownerId === "x") throw new Error("a"); else throw new Error("b"); }\n  revalidateTag(tag);'],
+        ["a stop in the else of !s", 'if (!s) { console.log("anon"); } else { return; }\n  revalidateTag(tag);', 'if (s) { load(); } else { return; }\n  revalidateTag(tag);'],
+        ["the purge after || on a present test", "s != undefined || revalidateTag(tag);", "s == undefined || revalidateTag(tag);"],
+        ["the purge in the else of a presence test", "if (s) { load(); } else { revalidateTag(tag); }", "if (!s) { load(); } else { revalidateTag(tag); }"],
+      ];
+      for (const [name, unsafe, twin] of pairs) {
+        const hits = titled(action(fs(unsafe)), PURGE);
+        expect.soft(hits.length, name).toBe(1);
+        expect.soft(hits[0]?.title ?? "", name).toContain(LATE);
+        expect.soft(titled(action(fs(twin)), PURGE), `${name} (twin)`).toEqual([]);
+      }
     });
   });
 });
 
-// GitLab #1964 criterion 1: the mutation check's answer is any-position (MEASURED at the change; the
-// ordering is not applied to it here, see the MR).
-describe("#1964 criterion 1: the data-write authorization check clears on an auth call anywhere in the action", () => {
-  it("does not report a write followed by the auth call (pinned as measured)", () => {
-    const findings = run([src("app/actions.ts", `"use server";\nexport async function w(id: string) {\n  await db.from("posts").delete().eq("id", id);\n  await requireUser();\n}\n`)]);
-    expect(findings.filter((f) => f.taxonomy === AUTHZ && f.title.includes("mutates data"))).toEqual([]);
+// GitLab #2201 (inverts the #1964 criterion-1 pin): the data-write authorization check counts a check
+// only where it runs before each of the action's writes on every path, by the #1964 rule.
+describe("the caller check must run before the action's write (GitLab #2201)", () => {
+  const LATE_WRITE = "writes data before its caller check runs";
+  const write = (body: string) => run([src("app/actions.ts", `"use server";\n${body}\n`)]);
+  const authz = (findings: Finding[]) => findings.filter((f) => f.taxonomy === AUTHZ && !f.title.includes(PURGE));
+  const DEL = `await db.from("posts").delete().eq("id", id);`;
+
+  it("reports a write followed by the auth call, High, saying the check runs after the write (the #1964 pin, inverted)", () => {
+    const hits = authz(write(`export async function w(id: string) {\n  ${DEL}\n  await requireUser();\n}`));
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ severity: "High", location: "app/actions.ts:3" });
+    expect(hits[0]?.title).toContain(LATE_WRITE);
+    expect(hits[0]?.evidence).toContain("The check runs after the write: `requireUser` is called after `delete`");
+  });
+
+  it("reports a check that does not run before the write on every path", () => {
+    const shapes: Record<string, string> = {
+      "an if branch": `export async function a(id: string, admin: boolean) {\n  if (admin) await requireUser();\n  ${DEL}\n}`,
+      "a try whose catch swallows the denial": `export async function c(id: string) {\n  try { await requireUser(); } catch (e) { console.warn(e); }\n  ${DEL}\n}`,
+      "a helper that can deny, called after": `export async function d(id: string) {\n  ${DEL}\n  await assertCaller();\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`,
+      "the else of the check": `export async function e(id: string) {\n  if (await getServerSession()) { load(); } else { ${DEL} }\n}`,
+      "a Prisma write first": `export async function f(id: string) {\n  await prisma.post.delete({ where: { id } });\n  await requireUser();\n}`,
+      "a write after ||": `export async function g(id: string) {\n  (await getServerSession()) || db.from("posts").delete().eq("id", id);\n}`,
+      "an && chain as its own statement": `export async function h(id: string, force: boolean) {\n  force && (await requireUser());\n  ${DEL}\n}`,
+      // Every write is held to the rule, not only the first in source order.
+      "a later write in the branch the check does not cover": `export async function i(id: string, x: boolean) {\n  if (x) {\n    await requireUser();\n    ${DEL}\n  } else {\n    await db.from("posts").insert({ id });\n  }\n}`,
+      "a second write before a late check": `export async function j(id: string) {\n  await db.from("audit").insert({ id });\n  ${DEL}\n  await requireUser();\n}`,
+    };
+    for (const [name, body] of Object.entries(shapes)) {
+      const hits = authz(write(body));
+      expect.soft(hits.length, name).toBe(1);
+      expect.soft(hits[0]?.title ?? "", name).toContain(LATE_WRITE);
+    }
+    expect(authz(write(shapes["an if branch"]!))[0]?.evidence).toContain("`requireUser` sits in a branch, loop, catch clause or short-circuit that does not run before this write (`delete`)");
+  });
+
+  it("reports the same shape for a Remix route action and a TanStack server function", () => {
+    const remix = detectAppRouterFindings([src("app/routes/posts.tsx", `export async function action({ request }: { request: Request }) {\n  await db.from("posts").delete().eq("id", "1");\n  await requireUser(request);\n  return null;\n}\n`)], "remix");
+    expect(remix.filter((f) => f.taxonomy === "M1 — route action missing authorization check" && f.title.includes(LATE_WRITE))).toHaveLength(1);
+    const tanstack = detectAppRouterFindings(
+      [src("src/server/posts.ts", `import { createServerFn } from "@tanstack/react-start";\nexport const removePost = createServerFn({ method: "POST" }).handler(async ({ data }) => {\n  await db.from("posts").delete().eq("id", data.id);\n  await requireUser();\n});\n`)],
+      "tanstack-start",
+    );
+    expect(tanstack.filter((f) => f.taxonomy === "M1 — server function missing authorization check" && f.title.includes(LATE_WRITE))).toHaveLength(1);
+  });
+
+  // #2201 criterion 2, "the purge-style branch shapes of #1964 in reverse": every #1964 ordering shape
+  // with its purge replaced by a write, held to the same verdict.
+  const writeVersion = (body: string) => body.replace(/revalidate(?:Tag|Path)\(([^()]*)\)/g, 'db.from("posts").delete().eq("id", $1)');
+  // 356-R1-1: three shapes differ from the purge check on purpose. A check in a callback handed to an
+  // unknown call may or may not have run before the write, so the write check keeps main's silence;
+  // a write in a `.then` callback of the check runs only after the check resolved.
+  const WRITE_SILENT = new Set(["a callback", "an expression-bodied callback", "a purge in a .then callback of the check"]);
+  it("holds the write to every #1964 ordering shape, with the purge replaced by a write", () => {
+    const all: Record<string, string> = { ...ORDER_BRANCH_REPORTS, ...ORDER_SAME_STATEMENT_REPORTS };
+    for (const name of WRITE_SILENT) expect.soft(authz(write(writeVersion(all[name]!))), name).toEqual([]);
+    for (const table of [ORDER_BRANCH_REPORTS, ORDER_SAME_STATEMENT_REPORTS]) {
+      for (const [name, body] of Object.entries(table).filter(([n]) => !WRITE_SILENT.has(n))) {
+        const hits = authz(write(writeVersion(body)));
+        expect.soft(hits.length, name).toBe(1);
+        expect.soft(hits[0]?.title ?? "", name).toContain(LATE_WRITE);
+      }
+    }
+    for (const table of [ORDER_DOMINATES_SAFE, ORDER_SAME_STATEMENT_SAFE]) {
+      for (const [name, body] of Object.entries(table)) expect.soft(authz(write(writeVersion(body))), name).toEqual([]);
+    }
+  });
+
+  // Before #2201 the purge check skipped every action that writes, because the write check owned
+  // it. With an in-body check that is true only when the write itself runs before the check.
+  it("leaves the purge to the purge check when the check guards the write, and draws one finding when it guards neither", () => {
+    const purgeAndWrite = (body: string) => run([src("app/actions.ts", `"use server";\nimport { revalidateTag } from "next/cache";\nexport async function pw(tag: string, id: string) {\n  ${body}\n}\n`)]);
+    const guardedWrite = purgeAndWrite(`revalidateTag(tag);\n  await requireUser();\n  ${DEL}`);
+    expect(titled(guardedWrite, "before its caller check runs").map((f) => f.title)).toEqual(["Server Action `pw` purges a cache tag the client supplies before its caller check runs"]);
+    const neither = purgeAndWrite(`${DEL}\n  revalidateTag(tag);\n  await requireUser();`);
+    expect(titled(neither, "before its caller check runs").map((f) => f.title)).toEqual(["Server Action `pw` writes data before its caller check runs"]);
+    expect(titled(purgeAndWrite(`await requireUser();\n  ${DEL}\n  revalidateTag(tag);`), "caller check")).toEqual([]);
+  });
+
+  it("stays silent when the check runs first on every path", () => {
+    const S = "(await getServerSession())";
+    const safe: Record<string, string> = {
+      "the auth call first": `export async function a(id: string) {\n  await requireUser();\n  ${DEL}\n}`,
+      "a denying helper called first": `export async function b(id: string) {\n  await assertCaller();\n  ${DEL}\n}\nasync function assertCaller() { const u = await getCurrentUser(); if (!u) throw new Error("no"); }`,
+      "a try whose catch returns": `export async function c(id: string) {\n  try { await requireUser(); } catch { return; }\n  ${DEL}\n}`,
+      "a try whose catch throws": `export async function d(id: string) {\n  try { await requireUser(); } catch (e) { throw new Error("unauthorized"); }\n  ${DEL}\n}`,
+      "the write in the then-branch of the check": `export async function e(id: string) {\n  if (${S}) { ${DEL} }\n}`,
+      "the write on the right of check &&": `export async function f(id: string) {\n  ${S} && db.from("posts").delete().eq("id", id);\n}`,
+      "the write in the true arm": `export async function g(id: string) {\n  ${S} ? db.from("posts").delete().eq("id", id) : null;\n}`,
+      "a nested if in the then-branch": `export async function h(id: string, force: boolean) {\n  if (${S}) { if (force) { ${DEL} } }\n}`,
+      "a callback in the then-branch": `export async function i(ids: string[]) {\n  if (${S}) { await Promise.all(ids.map((id) => db.from("posts").delete().eq("id", id))); }\n}`,
+      "a while loop whose condition is the check": `export async function j(id: string) {\n  while (${S}) { ${DEL} break; }\n}`,
+      "the check as a later && operand (GitLab #2212)": `export async function k(id: string) {\n  id && ${S} && db.from("posts").delete().eq("id", id);\n}`,
+      "the write in a transaction callback after the check": `export async function l(id: string) {\n  await requireUser();\n  await db.transaction(async (tx) => { await tx.from("posts").delete().eq("id", id); });\n}`,
+      "the write in a local helper declared before the check and called after": `export async function m(id: string) {\n  const drop = () => db.from("posts").delete().eq("id", id);\n  await requireUser();\n  await drop();\n}`,
+      "a built-in collection delete before the check": `export async function n(id: string) {\n  const seen = new Map<string, number>();\n  seen.delete(id);\n  await requireUser();\n  ${DEL}\n}`,
+      "two writes, both after the check": `export async function o(id: string) {\n  await requireUser();\n  await db.from("audit").insert({ id });\n  ${DEL}\n}`,
+      "a write in each branch, each after its own check": `export async function p(id: string, x: boolean) {\n  if (x) {\n    await requireUser();\n    ${DEL}\n  } else {\n    await requireUser();\n    await db.from("posts").insert({ id });\n  }\n}`,
+    };
+    for (const [name, body] of Object.entries(safe)) expect.soft(authz(write(body)), name).toEqual([]);
+  });
+
+  // 356-R1-1: a check counts by when it RUNS, not where its call sits. Each silent row beside the
+  // nearest unsafe sibling, which must still report.
+  it("places a check by when it runs: wrapper callbacks, the write's own arguments and chain, both arms, a local closure (356-R1-1)", () => {
+    const withAuth = `async function withAuth(fn: (u: { id: string }) => Promise<unknown>) { const u = await getCurrentUser(); if (!u) throw new Error("no"); return fn(u); }`;
+    const action = (body: string, extra = "") => `export async function a(id: string, x: boolean) {\n  ${body}\n}\n${extra}`;
+    const silent: Record<string, string> = {
+      "a write in a callback handed to an auth wrapper": action(`return withAuth(async (user) => { await db.post.delete({ where: { id, authorId: user.id } }); });`, withAuth),
+      "a write in a .then callback of the check": action(`await requireUser().then((u) => db.post.delete({ where: { id, authorId: u.id } }));`),
+      "the check inside the write's arguments": action(`await db.post.update({ where: { id }, data: { editorId: (await requireUser()).id } });`),
+      "the check later in the write's builder chain": action(`await db.from("posts").update({ title: "x" }).eq("user_id", (await requireUser()).id);`),
+      "a builder bound before the check and awaited after it": action(`const q = db.from("posts").delete().eq("id", id);\n  await requireUser();\n  await q;`),
+      "a check on both arms of an if/else": action(`if (x) { await requireAdmin(); } else { await requireUser(); }\n  ${'await db.post.delete({ where: { id } });'}`),
+      "a check on both arms of a ?:": action(`const u = x ? await requireAdmin() : await requireUser();\n  await db.post.delete({ where: { id, authorId: u.id } });`),
+      "both arms with AUTH_PATTERN checks": action(`if (x) { await requireSession(); } else { await requireUser(); }\n  await db.post.delete({ where: { id } });`),
+      // A guard-shaped call the vocabulary does not know may be the real check: it guards what follows.
+      "a guard-shaped call first, the known check in a branch": action(`await requireOrgAdmin(id);\n  if (x) await requireUser();\n  await db.post.delete({ where: { id } });`),
+      "a check in every arm of an else-if chain": action(`if (x) { await requireAdmin(); } else if (id) { await requireUser(); } else { await requireSession(); }\n  await db.post.delete({ where: { id } });`),
+      "a local closure that does the check, awaited first": action(`const ensure = async () => { await requireUser(); };\n  await ensure();\n  await db.post.delete({ where: { id } });`),
+      "a session read after the write for a log line, the real gate in a package": action(`await requireOrgAccess(id);\n  await db.post.update({ where: { id }, data: {} });\n  const u = await getCurrentUser();\n  return { by: u?.name };`),
+    };
+    for (const [name, text] of Object.entries(silent)) {
+      const hits = authz(write(`import { requireOrgAccess } from "@acme/authz";\n${text}`));
+      expect.soft(hits, name).toEqual([]);
+    }
+    const unsafe: Record<string, string> = {
+      "a write before the auth wrapper is called": action(`await db.post.delete({ where: { id } });\n  return withAuth(async () => null);`, withAuth),
+      "a write in a callback handed to a call that is not a check": action(`await withRetry(async () => { await db.post.delete({ where: { id } }); });\n  await requireUser();`),
+      "a write inside the check's arguments": action(`await requireUser(await db.post.delete({ where: { id } }));`),
+      "a builder given .then before the check": action(`const p = db.from("posts").delete().eq("id", id).then(() => 1);\n  await requireUser();\n  await p;`),
+      "a builder awaited before the check": action(`const q = db.from("posts").delete().eq("id", id);\n  await q;\n  await requireUser();`),
+      "a check on one arm only": action(`if (x) { await requireUser(); } else { load(); }\n  await db.post.delete({ where: { id } });`),
+      "a check on one arm of a ?: only": action(`const u = x ? await requireUser() : null;\n  await db.post.delete({ where: { id } });`),
+      "a local closure that does the check, called after the write": action(`const ensure = async () => { await requireUser(); };\n  await db.post.delete({ where: { id } });\n  await ensure();`),
+      "a session read after the write with a denial on it": action(`await db.post.update({ where: { id }, data: {} });\n  const s = await auth();\n  if (!s) redirect("/login");`),
+    };
+    for (const [name, text] of Object.entries(unsafe)) {
+      const hits = authz(write(text));
+      expect.soft(hits.length, name).toBe(1);
+      expect.soft(hits[0]?.title ?? "", name).toContain(LATE_WRITE);
+    }
+    // The evidence names what was measured.
+    expect(authz(write(unsafe["a write inside the check's arguments"]!))[0]?.evidence).toContain("`delete` runs inside the arguments of `requireUser`");
+    expect(authz(write(unsafe["a write before the auth wrapper is called"]!))[0]?.evidence).toContain("`withAuth` is called after `delete`");
+  });
+
+  // 356-R1-2: a write is a MUTATION_PATTERN call on a database-shaped receiver, not any `.delete()`.
+  it("does not read a cookie, cache or HTTP-client delete before the check as a data write (356-R1-2)", () => {
+    const real = `const user = await requireUser();\n  await db.member.update({ where: { id: user.id }, data: { orgId: id } });`;
+    const notWrites: Record<string, string> = {
+      "cookies().delete": `cookies().delete("org");\n  ${real}`,
+      "(await cookies()).delete": `(await cookies()).delete("org");\n  ${real}`,
+      "a cookie store bound from cookies()": `const cookieStore = await cookies();\n  cookieStore.delete("org");\n  ${real}`,
+      "an imported LRU cache": `lru.delete(id);\n  ${real}`,
+      "an HTTP client": `await api.delete(\`/orgs/\${id}\`);\n  ${real}`,
+    };
+    for (const [name, body] of Object.entries(notWrites)) expect.soft(authz(write(`import { cookies } from "next/headers";\nexport async function a(id: string) {\n  ${body}\n}`)), name).toEqual([]);
+    // The unsafe neighbours: a database write under each receiver shape still reports.
+    const writes: Record<string, string> = {
+      "a cookie delete beside a real write before the check": `cookies().delete("org");\n  await db.member.delete({ where: { id } });\n  await requireUser();`,
+      "a model under ctx.db": `await ctx.db.member.delete({ where: { id } });\n  await requireUser();`,
+      "a client under a Prisma name": `await ctx.prisma.member.delete({ where: { id } });\n  await requireUser();`,
+      "a repository": `await membersRepo.delete(id);\n  await requireUser();`,
+      "a .from chain on any client": `await client.from("members").delete().eq("id", id);\n  await requireUser();`,
+      "a transaction parameter": `await db.$transaction(async (t) => { await t.member.delete({ where: { id } }); });\n  await requireUser();`,
+    };
+    for (const [name, body] of Object.entries(writes)) expect.soft(authz(write(`import { cookies } from "next/headers";\nexport async function a(id: string, ctx: Ctx) {\n  ${body}\n}`)).length, name).toBe(1);
   });
 });
 
