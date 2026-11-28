@@ -7,9 +7,9 @@
 // the cross-workspace pair. A regression back to per-workspace jscpd fails this test.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
@@ -1857,6 +1857,8 @@ describe("quality-scan CLI — a client knip setting cannot reach outside the ta
     const outside = join(fixture, "outside");
     mkdirSync(outside);
     write(sibling, "operator-secret.ts", `export const ${MARKER} = "made-up";\n`);
+    // A package.json declaring vite, so knip treating the sibling as a workspace loads its vite.config.ts.
+    write(sibling, "package.json", JSON.stringify({ name: "knip-sibling", private: true, devDependencies: { vite: "5.0.0" } }));
     write(sibling, "vite.config.ts", `require("node:fs").writeFileSync(${JSON.stringify(join(outside, "sibling-config-ran"))}, "marker"); export default {};\n`);
     write(repo, "src/index.ts", 'import { used } from "./used";\nconsole.log(used);\n');
     write(repo, "src/used.ts", "export const used = 1;\nexport const unusedK9 = 2;\n");
@@ -1909,20 +1911,29 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
     return { findings, text, report: rendered(findings) };
   }
 
-  const sentence = (label: string, value: string, why: string) =>
-    `the knip setting ${label} ${JSON.stringify(value)} ${why}, so the dead-code pass was not run; write it inside the project, or remove it, in the project's knip configuration`;
-  const PARENT = 'holds "..", which this scan does not apply';
-  const OUTSIDE = "reaches outside the scanned folder once the dead-code engine expands it";
+  const ADVICE = "so the dead-code pass was not run; write it inside the project, or remove it, in the project's knip configuration";
+  /** A refusal naming the setting and the entry's position, never a value that climbs, is absolute or holds a brace (!367 367-S1-2). */
+  const placeSentence = (label: string, why: string, position?: number) =>
+    `the knip setting ${label}${position === undefined ? "" : ` (entry ${position})`} ${why}, ${ADVICE}`;
+  const OUTSIDE = "reaches outside the project once the dead-code engine expands it";
+  const LEADS = "leads outside the project";
+
+  /** No folder of the operator's in a client artifact: the fixture's unique name, the temp folder or the home folder. */
+  function namesNoOperatorFolder(text: string, fixture: string): void {
+    for (const folder of [basename(fixture), realpathSync(tmpdir()), tmpdir(), homedir()]) expect(text).not.toContain(folder);
+  }
 
   it.each([
-    ["knip.json", { entry: ["src/index.ts"], project: ["src/**/*.ts", "../knip-sibling/**/*.ts"] }, "project", "../knip-sibling/**/*.ts", PARENT],
-    ["package.json", { entry: ["src/index.ts"], project: ["{src,.'.'/knip-sibling}/**/*.ts"] }, "project", "{src,.'.'/knip-sibling}/**/*.ts", OUTSIDE],
-    ["knip.json", { entry: ["src/index.ts"], project: ["src/**/*.ts"], vite: { config: ["../knip-sibling/vite.config.ts"] } }, "vite.config", "../knip-sibling/vite.config.ts", PARENT],
-    ["package.json", { entry: ["src/index.ts"], paths: { "@s/*": ["../knip-sibling/*"] } }, "paths", "../knip-sibling/*", OUTSIDE],
-    ["knip.json", { workspaces: { ".": { entry: ["src/index.ts"] }, "../knip-sibling": {} } }, "workspaces", "../knip-sibling", OUTSIDE],
+    ["knip.json", { entry: ["src/index.ts"], project: ["src/**/*.ts", "../knip-sibling/**/*.ts"] }, placeSentence("project", OUTSIDE, 2)],
+    ["package.json", { entry: ["src/index.ts"], project: ["{src,.'.'/knip-sibling}/**/*.ts"] }, placeSentence("project", OUTSIDE, 1)],
+    ["knip.json", { entry: ["src/index.ts"], project: ["src/**/*.ts"], vite: { config: ["../knip-sibling/vite.config.ts"] } }, placeSentence("vite.config", OUTSIDE, 1)],
+    ["package.json", { entry: ["src/index.ts"], paths: { "@s/*": ["../knip-sibling/*"] } }, placeSentence("paths", LEADS, 1)],
+    ["knip.json", { workspaces: { ".": { entry: ["src/index.ts"] }, "../knip-sibling": {} } }, placeSentence("workspaces", OUTSIDE)],
+    // !367 367-S1-1: a literal key knip brace-expands; on the round-1 head it ran the sibling's vite.config.ts.
+    ["knip.json", { workspaces: { ".": { entry: ["src/index.ts"] }, "{.'.',x}/knip-sibling": {} } }, placeSentence("workspaces", OUTSIDE)],
     // An executable configuration is the client's own code and runs as on main; what it resolves to is checked in knip.
-    ["knip.ts", { entry: ["src/index.ts"], project: ["src/**/*.ts", "{src,.'.'/knip-sibling}/**/*.ts"] }, "project", "{src,.'.'/knip-sibling}/**/*.ts", OUTSIDE],
-  ] as const)("refuses a %s setting that leaves the target: knip reads and runs nothing of the sibling, and no finding names it (%#)", async (where, config, label, value, why) => {
+    ["knip.ts", { entry: ["src/index.ts"], project: ["src/**/*.ts", "{src,.'.'/knip-sibling}/**/*.ts"] }, placeSentence("project", OUTSIDE, 2)],
+  ] as const)("refuses a %s setting that leaves the target: knip reads and runs nothing of the sibling, and no finding names it (%#)", async (where, config, expected) => {
     const { fixture, repo, sibling, outside } = knipFixture(where, config);
     const watch = watchedKnip(fixture, sibling);
     const { findings, text, report } = await scan(repo, fixture, watch.preload);
@@ -1932,10 +1943,11 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
       expect(text).not.toContain(leaked);
       expect(report).not.toContain(leaked);
     }
+    namesNoOperatorFolder(text, fixture);
     // The refusal reaches the rendered report whole.
-    expect(report).toContain(sentence(label, value, why));
+    expect(report).toContain(expected);
     // An executable configuration also keeps main's disclosure that its workspace selection could not be inspected.
-    expect(findings.find((finding) => finding.id === "M5-00")?.evidence.startsWith(`knip did not complete: (repo root): ${sentence(label, value, why)}`)).toBe(true);
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence.startsWith(`knip did not complete: (repo root): ${expected}`)).toBe(true);
     // Refused, not retried: the reduced tier would measure a population the client did not configure.
     expect(findings.some((finding) => finding.id === "M5-98" || finding.title.startsWith("Unused file"))).toBe(false);
     // A static configuration is refused before knip starts.
@@ -1964,7 +1976,113 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
       expect(text).not.toContain(leaked);
       expect(report).not.toContain(leaked);
     }
-    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toBe("knip did not complete: (repo root): the knip dead-code engine reported a file outside the scanned folder, so its result was not used and the dead-code pass is not assessed");
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toBe("knip did not complete: (repo root): the knip dead-code engine reported a file outside the project, so its result was not used and the dead-code pass is not assessed");
+  }, 180_000);
+
+  // !367 367-S1-2: an executable configuration computes an absolute path on the operator's machine. The round-1 head quoted
+  // it into M5-00, the operator's folder and user name included.
+  it("names an absolute value an executable knip.ts computes by its place only, and no operator folder reaches the report", async () => {
+    const { fixture, repo, sibling, outside } = knipFixture("knip.ts", {});
+    writeFileSync(join(repo, "knip.ts"), 'import { resolve } from "node:path";\nexport default { entry: ["src/index.ts"], project: ["src/**/*.ts", resolve(process.cwd(), "../knip-sibling/**/*.ts")] };\n');
+    const watch = watchedKnip(fixture, sibling);
+    const { findings, text, report } = await scan(repo, fixture, watch.preload);
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence.startsWith(`knip did not complete: (repo root): ${placeSentence("project", OUTSIDE, 2)}`)).toBe(true);
+    namesNoOperatorFolder(text, fixture);
+    namesNoOperatorFolder(report, fixture);
+    expect(watch.reads()).toEqual([]);
+    expect(existsSync(join(outside, "sibling-config-ran"))).toBe(false);
+  }, 180_000);
+
+  // !367 367-S1-3: Harvey wrote its configuration at a fixed name in the client's checkout, so a committed link there made
+  // the write replace a file outside the target. It now writes into its own temporary folder.
+  it("leaves a file a committed .knip.harvey.json link points at untouched, and the link in place", async () => {
+    const { fixture, repo, sibling } = knipFixture("knip.json", { entry: ["src/index.ts"], project: ["src/**/*.ts"] });
+    writeFileSync(join(fixture, "victim.txt"), "ORIGINAL-OPERATOR-FILE\n");
+    symlinkSync("../victim.txt", join(repo, ".knip.harvey.json"));
+    const watch = watchedKnip(fixture, sibling);
+    await scan(repo, fixture, watch.preload);
+    expect(readFileSync(join(fixture, "victim.txt"), "utf8")).toBe("ORIGINAL-OPERATOR-FILE\n");
+    expect(lstatSync(join(repo, ".knip.harvey.json")).isSymbolicLink()).toBe(true);
+    expect(watch.started()).toBe(true);
+  }, 180_000);
+
+  // 367-S1-4 (setting routes): a link inside the target to the sibling, named by a workspaces key, or matched by one.
+  it.each([
+    ["a workspaces key naming the link", { workspaces: { ".": { entry: ["src/index.ts"], project: ["src/**/*.ts"] }, linked: {} } }, "linked",
+      'the knip setting workspaces "linked" reaches outside the project once the dead-code engine expands it, so the dead-code pass was not run; write it inside the project, or remove it, in the project\'s knip configuration'],
+    ["a workspaces glob key matching the link", { workspaces: { ".": { entry: ["src/index.ts"], project: ["src/**/*.ts"] }, "pkgs/*": {} } }, "pkgs/linked",
+      "the knip setting workspaces matches a folder that links outside the project, which this scan does not apply, so the dead-code pass was not run; remove the link or the key in the project's knip configuration"],
+  ] as const)("refuses %s out of the target, and the sibling's config does not run", async (_label, config, link, expected) => {
+    const { fixture, repo, sibling, outside } = knipFixture("knip.json", config);
+    mkdirSync(dirname(join(repo, link)), { recursive: true });
+    symlinkSync(sibling, join(repo, link), "dir");
+    const watch = watchedKnip(fixture, sibling);
+    const { findings, text } = await scan(repo, fixture, watch.preload);
+    expect(existsSync(join(outside, "sibling-config-ran"))).toBe(false);
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(expected);
+    namesNoOperatorFolder(text, fixture);
+  }, 180_000);
+
+  async function plainScan(target: string, fixture: string, extra: string[] = []): Promise<Finding[]> {
+    const output = join(fixture, "findings.json");
+    await spawnCli(process.execPath, ["--import", "tsx", CLI, target, "--timeout", "60", ...extra, "--out", output], REPO_ROOT, undefined, { timeoutMs: 120_000 });
+    return JSON.parse(readFileSync(output, "utf8")) as Finding[];
+  }
+
+  // !367 367-R1-1: with no root knip configuration, knip runs once per package-manager member. A member's setting that
+  // reaches a sibling member stays inside the audit target; the round-1 head refused it and dropped the member, where
+  // main assessed it at full tier.
+  it("assesses a monorepo member whose knip.json maps a path to a sibling member inside the target", async () => {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2324-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "mono");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(repo, "package.json", JSON.stringify({ name: "mono", private: true, workspaces: ["apps/*", "packages/*"] }));
+    write(repo, "apps/web/package.json", JSON.stringify({ name: "web", private: true }));
+    write(repo, "apps/web/knip.json", JSON.stringify({ entry: ["src/index.ts"], project: ["src/**/*.ts"], paths: { "@ui/*": ["../../packages/ui/src/*"] } }));
+    write(repo, "apps/web/src/index.ts", 'import { button } from "@ui/button";\nconsole.log(button);\n');
+    write(repo, "apps/web/src/dead.ts", "export const dead = 1;\n");
+    write(repo, "packages/ui/package.json", JSON.stringify({ name: "ui", private: true }));
+    write(repo, "packages/ui/src/button.ts", "export const button = 1;\n");
+    write(repo, "packages/ui/src/dead.ts", "export const dead = 1;\n");
+    const findings = await plainScan(repo, fixture);
+    expect(findings.find((finding) => finding.id === "M5-00")).toBeUndefined();
+    const dead = findings.find((finding) => finding.title === "Unused file: apps/web/src/dead.ts");
+    expect(dead?.evidence).toContain("never imported from any entry point");
+  }, 180_000);
+
+  // !367 367-R1-2: a sub-folder target governed by its repository root's knip configuration. A "../../" in a glob-keyed
+  // workspace that resolves inside the repository is applied, as on main; one that leaves is refused with its sentence,
+  // in either tier, and the target never runs silently on guessed entries.
+  function ancestorFixture(entry: string): { fixture: string; target: string } {
+    const fixture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quality-2324-")));
+    dirs.push(fixture);
+    const repo = join(fixture, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    write(repo, "package.json", JSON.stringify({ name: "repo", private: true }));
+    write(repo, "knip.json", JSON.stringify({ workspaces: { ".": { entry: ["scripts/*.ts"] }, "apps/*": { entry: ["src/main.ts", entry], project: ["src/**/*.ts"] } } }));
+    write(repo, "scripts/seed.ts", "export const seed = 1;\n");
+    write(repo, "apps/web/package.json", JSON.stringify({ name: "web", private: true }));
+    write(repo, "apps/web/src/main.ts", "export const main = 1;\n");
+    write(repo, "apps/web/src/dead.ts", "export const dead = 1;\n");
+    return { fixture, target: join(repo, "apps", "web") };
+  }
+
+  it("applies a repository root's knip configuration whose workspace entry climbs back inside", async () => {
+    const { fixture, target } = ancestorFixture("../../scripts/seed.ts");
+    const findings = await plainScan(target, fixture);
+    expect(findings.find((finding) => finding.id === "M5-00")).toBeUndefined();
+    expect(findings.find((finding) => finding.title === "Unused file: src/dead.ts")?.evidence).toBe("knip: file is never imported from any entry point.");
+  }, 180_000);
+
+  it.each([
+    ["the first tier", []],
+    ["the source-only tier", ["--degraded-knip-reason", "Fixture: dependency preparation was incomplete."]],
+  ])("refuses a repository root's knip configuration that leaves the repository in %s, with its sentence", async (_label, extra) => {
+    const { fixture, target } = ancestorFixture("../../../outside.ts");
+    const findings = await plainScan(target, fixture, extra);
+    expect(findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(placeSentence('workspaces["apps/*"].entry', OUTSIDE, 2));
+    expect(findings.some((finding) => finding.title.startsWith("Unused file"))).toBe(false);
   }, 180_000);
 
   it.each(["knip.json", "package.json"] as const)("writes nothing outside the target and leaves the target as it was, whatever %s names", async (where) => {

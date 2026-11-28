@@ -8,20 +8,28 @@
 // WorkspaceWorker read them: entry, project and every plugin's config/entry/project are globs, each prefixed with its
 // workspace's folder by prependDirToPattern (dist/util/glob.js, path.posix.join, which keeps an absolute pattern as written)
 // and read with knip's fast-glob 3.3.3; a plugin's config files are then LOADED, so a JavaScript or TypeScript one runs;
-// `paths` prefixes become TypeScript path mappings (ProjectPrincipal.addPaths, toAbsolute); a `workspaces` key names a
-// folder (joined to the cwd) or, holding "*", a folder glob (_dirGlob). Every other key only subtracts files or issues, or
-// chooses which issue types are reported, and is honoured as on main. `treatConfigHintsAsErrors` makes knip exit 1 despite
-// --no-exit-code whenever it has a configuration hint (dist/cli.js), which on main sent the scan to the reduced retry tier
-// with the client's settings dropped, so Harvey writes its own value and names the setting (M5-CONFIG-00).
+// `paths` prefixes become TypeScript path mappings (ProjectPrincipal.addPaths, toAbsolute: no glob expansion); a
+// `workspaces` key holding "*" is globbed for folders (_dirGlob), and every key, literal or not, is globbed again as
+// join(key, "package.json") by mapWorkspaces (dist/util/map-workspaces.js), so a literal key is brace-expanded too
+// (!367 367-S1-1). Every other key only subtracts files or issues, or chooses which issue types are reported, and is
+// honoured as on main. `treatConfigHintsAsErrors` makes knip exit 1 despite --no-exit-code whenever it has a
+// configuration hint (dist/cli.js), which on main sent the scan to the reduced retry tier with the client's settings
+// dropped, so Harvey writes its own value and names the setting (M5-CONFIG-00).
 //
-// A location-bearing setting is checked as knip itself will read it: its own prependDirToPattern and the fast-glob copy
-// it loads, after a length and spelling bound that holds before anything is expanded (GitLab !363's lessons: a model of
-// brace expansion was bypassed with quote marks, and an undercounting bound let the expansion exhaust memory). A setting
-// that would leave the project is refused, and M5 is then not assessed for that knip run, with the sentence naming it.
-// This module imports nothing of Harvey's but the spelling bound, because a client's executable configuration is checked
-// inside the knip child, after it resolves (src/cli/quality-scan.ts, execKnip).
+// A location-bearing setting is checked as knip itself will read it: its own prependDirToPattern and the fast-glob copy it
+// loads, after a length and spelling bound that holds before anything is expanded (GitLab !363's lessons: a model of
+// brace expansion was bypassed with quote marks, and an undercounting bound let the expansion exhaust memory). Every
+// spelling fast-glob makes of it is read from its static base, and fast-glob never walks above a base, so a spelling is
+// contained exactly when its base is: the base must resolve inside the boundary as written and through any symbolic
+// link (367-S1-4). The boundary is the audit target, or the repository root when knip runs from an ancestor graph root
+// that owns the target (367-R1-1); knip's cwd only anchors the relative spellings. A setting that would leave it is
+// refused, and M5 is then not assessed for that knip run, with a sentence naming the setting. The sentence quotes a value
+// only when it is the client's own relative text with no ".." step and no brace; anything else is named by its place in
+// the configuration, never by a path, because an executable configuration computes its values on the operator's machine
+// (367-S1-2). This module imports nothing of Harvey's but the spelling bound, because a client's executable configuration
+// is checked inside the knip child, after it resolves (src/cli/quality-scan.ts, execKnip).
 
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,7 +96,7 @@ export function knipSettingsNotApplied(config: Record<string, unknown>): string[
 interface KnipOwnGlob {
   prependDirToPattern: (dir: string, pattern: string) => string;
   removeProductionSuffix: (pattern: string) => string;
-  generateTasks: (patterns: string[], options: { cwd: string; dot: boolean }) => Array<{ patterns: string[] }>;
+  generateTasks: (patterns: string[], options: { cwd: string; dot: boolean }) => Array<{ base: string; patterns: string[] }>;
   pluginNames: readonly string[];
 }
 
@@ -115,162 +123,215 @@ function knipOwnGlob(): KnipOwnGlob | undefined {
 const MAX_ENTRY_LENGTH = 512;
 
 const WHERE = "the project's knip configuration";
+const ADVICE = `so the dead-code pass was not run; write it inside the project, or remove it, in ${WHERE}`;
+const OUTSIDE = "reaches outside the project once the dead-code engine expands it";
+const BRACE_PARENT = 'holds ".." inside a brace expression, which this scan does not apply';
 
-function quotedHead(value: unknown, limit = 60): string {
-  const quoted = JSON.stringify(value) ?? String(value);
+function quotedHead(value: string, limit = 60): string {
+  const quoted = JSON.stringify(value);
   return quoted.length <= limit ? quoted : `${quoted.slice(0, limit - 4)}..."`;
 }
 
-/** A setting's place in the configuration, as the client wrote it: `project`, `vite.config`, `workspaces["apps/*"].entry`. */
-function labelOf(workspace: string | undefined, key: string): string {
-  return workspace === undefined ? key : `workspaces[${quotedHead(workspace, 40)}].${key}`;
+/**
+ * The only form a sentence may quote: relative text with no ".." step and no brace, since a brace list can build either
+ * ("{/,}<folder>" spells an absolute path: !367 round 1). An executable configuration computes its values on the
+ * operator's machine, so anything else could carry the operator's folders (367-S1-2).
+ */
+function quotable(value: string): boolean {
+  return !isAbsolute(value) && !/^[A-Za-z]:/.test(value) && !value.split(/[\\/]/).includes("..") && !value.includes("{");
 }
 
-function refuse(label: string, value: string, why: string): never {
-  throw new KnipConfigRefusal(`the knip setting ${label} ${quotedHead(value)} ${why}, so the dead-code pass was not run; write it inside the project, or remove it, in ${WHERE}`);
+interface Place {
+  label: string;
+  /** The entry's position in a list, for a value the sentence does not quote. */
+  position?: number;
 }
 
-const OUTSIDE = "reaches outside the scanned folder once the dead-code engine expands it";
+/** The setting, and the client's value when it may be quoted, else the value's position in its list. */
+function subject(place: Place, value: string): string {
+  if (quotable(value)) return `${place.label} ${quotedHead(value)}`;
+  return place.position === undefined ? place.label : `${place.label} (entry ${place.position})`;
+}
 
-function insideOf(roots: readonly string[], path: string): boolean {
-  return roots.some((root) => {
-    const inside = relative(root, path);
-    return inside === "" || !(inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside));
-  });
+function refuse(place: Place, value: string, why: string): never {
+  throw new KnipConfigRefusal(`the knip setting ${subject(place, value)} ${why}, ${ADVICE}`);
+}
+
+function isInside(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
 }
 
 interface Context {
   glob: KnipOwnGlob;
-  /** The knip run's folder, as written and as the operating system resolves it (knip's cwd is the latter). */
-  roots: readonly string[];
+  /** knip's cwd: relative spellings are read from here. */
+  runDir: string;
+  /** The folder every read must stay in: as given, and as the operating system resolves it. */
+  boundary: string;
+  physicalBoundary: string;
 }
+
+/** Whether a path knip reads from (relative to its cwd, or absolute) stays inside the boundary, through any link. */
+function contained(ctx: Pick<Context, "runDir" | "boundary" | "physicalBoundary">, path: string): boolean {
+  const absolute = resolve(ctx.runDir, path);
+  if (!isInside(ctx.boundary, absolute) && !isInside(ctx.physicalBoundary, absolute)) return false;
+  // The deepest part that exists decides where the rest would be read from; a missing tail adds nothing.
+  let existing = absolute;
+  while (!existsSync(existing) && dirname(existing) !== existing) existing = dirname(existing);
+  try {
+    return isInside(ctx.physicalBoundary, realpathSync(existing));
+  } catch {
+    return false;
+  }
+}
+
+const unescaped = (pattern: string): string => pattern.replace(/\\(.)/g, "$1");
 
 /**
- * One glob entry, at the workspace folder knip prefixes it with: "" for the root, the key for a literal workspace key, and
- * undefined for a glob key, whose folders are only known to knip (a ".." is then refused outright).
+ * Every spelling knip's fast-glob makes of `pattern` (relative to knip's cwd, or absolute) is read from its task's static
+ * base, so the pattern is contained exactly when every base is. The pattern is also read with its escapes removed: a
+ * reading that leaves is refused even if fast-glob would treat the escape as a literal (MEASURED: real knip read nothing
+ * for "\.\./knip-sibling/**", which is therefore refused more cautiously than knip reads it).
  */
-function checkGlob(ctx: Context, label: string, pattern: string, workspaceDir: string | undefined): void {
-  // A negated entry is passed to fast-glob as an ignore pattern: it removes files and reads nothing.
+function checkSpellings(ctx: Context, place: Place, value: string, pattern: string): void {
+  for (const candidate of new Set([pattern, unescaped(pattern)])) {
+    // braces skips U+00A0 and U+FEFF while parsing, so "1.<U+00A0>.9" inside a brace is a range to it. A range is the one
+    // brace expansion the spelling bound does not count, and only a "{" can open one.
+    const plain = candidate.replace(/[\u00a0\ufeff]/g, "");
+    const firstBrace = plain.indexOf("{");
+    if (firstBrace >= 0 && plain.indexOf("..", firstBrace) >= 0) refuse(place, value, BRACE_PARENT);
+    if (braceSpellingBound(candidate) > MAX_PATTERN_SPELLINGS) {
+      throw new KnipConfigRefusal(`the knip setting ${subject(place, value)} can expand to more than ${MAX_PATTERN_SPELLINGS} spellings, the most this scan checks, so the dead-code pass was not run; use fewer or shorter brace lists in ${WHERE}`);
+    }
+    let tasks: Array<{ base: string; patterns: string[] }> | undefined;
+    try {
+      tasks = ctx.glob.generateTasks([candidate], { cwd: ctx.runDir, dot: true });
+    } catch {
+      tasks = undefined;
+    }
+    if (!tasks) refuse(place, value, "could not be checked against the dead-code engine's own pattern handling");
+    for (const task of tasks!) if (!contained(ctx, task.base)) refuse(place, value, OUTSIDE);
+  }
+}
+
+function checkGlob(ctx: Context, place: Place, pattern: string, workspaceDir: string): void {
+  // A negated entry is passed to fast-glob as an ignore pattern: it removes files and reads nothing (glob-core.js).
   if (pattern.startsWith("!")) return;
   const written = ctx.glob.removeProductionSuffix(pattern);
-  if (written.length > MAX_ENTRY_LENGTH) refuse(label, pattern, `is ${written.length} characters long, over the ${MAX_ENTRY_LENGTH}-character limit this scan applies`);
-  if (written.includes("\\")) refuse(label, pattern, "holds a backslash, which this scan does not apply");
-  if (isAbsolute(written) && !insideOf(ctx.roots, written)) refuse(label, pattern, "is an absolute path outside the project, which this scan does not apply");
-  const joined = isAbsolute(written) || workspaceDir === undefined ? written : ctx.glob.prependDirToPattern(workspaceDir, written);
-  // braces skips U+00A0 and U+FEFF while parsing, so "1.<U+00A0>.9" inside a brace is a range to it. A ".." that knip's
-  // own join resolves inside the project ("src/../lib/**") is gone from `joined`; every other one is refused.
-  if (joined.replace(/[\u00a0\ufeff]/g, "").includes("..")) refuse(label, pattern, 'holds "..", which this scan does not apply');
-  if (braceSpellingBound(joined) > MAX_PATTERN_SPELLINGS) {
-    throw new KnipConfigRefusal(`the knip setting ${label} ${quotedHead(pattern)} can expand to more than ${MAX_PATTERN_SPELLINGS} spellings, the most this scan checks, so the dead-code pass was not run; use fewer or shorter brace lists in ${WHERE}`);
-  }
-  let spellings: string[] | undefined;
-  try {
-    spellings = ctx.glob.generateTasks([joined], { cwd: ctx.roots[0]!, dot: true }).flatMap((task) => task.patterns);
-  } catch {
-    spellings = undefined;
-  }
-  if (!spellings) refuse(label, pattern, "could not be checked against the dead-code engine's own pattern handling");
-  for (const spelling of spellings!) {
-    if (isAbsolute(spelling) ? !insideOf(ctx.roots, spelling) : spelling.split("/").includes("..")) refuse(label, pattern, OUTSIDE);
-  }
+  if (written.length > MAX_ENTRY_LENGTH) refuse(place, pattern, `is ${written.length} characters long, over the ${MAX_ENTRY_LENGTH}-character limit this scan applies`);
+  checkSpellings(ctx, place, pattern, isAbsolute(written) ? written : ctx.glob.prependDirToPattern(workspaceDir, written));
 }
 
-function checkGlobs(ctx: Context, label: string, value: unknown, workspaceDir: string | undefined): void {
+/** A setting's place in the configuration: `project`, `vite.config`, `workspaces["apps/*"].entry`. */
+function labelOf(workspace: string | undefined, key: string): string {
+  if (workspace === undefined) return key;
+  return `workspaces[${quotable(workspace) ? quotedHead(workspace, 40) : 'a key holding "..", "{" or an absolute path'}].${key}`;
+}
+
+function eachEntry(value: unknown, visit: (entry: string, position?: number) => void): void {
   // A value of another type is knip's own schema error, which ends its run as on main.
-  for (const pattern of typeof value === "string" ? [value] : Array.isArray(value) ? value : []) {
-    if (typeof pattern === "string") checkGlob(ctx, label, pattern, workspaceDir);
-  }
+  if (typeof value === "string") visit(value);
+  else if (Array.isArray(value)) value.forEach((entry, index) => typeof entry === "string" && visit(entry, index + 1));
 }
 
-// ProjectPrincipal.addPaths: each prefix is toAbsolute(prefix, workspace folder), a plain path with at most one "*".
-function checkPaths(ctx: Context, label: string, value: unknown, workspaceDir: string | undefined): void {
+function checkGlobs(ctx: Context, label: string, value: unknown, workspaceDirs: readonly string[]): void {
+  eachEntry(value, (entry, position) => {
+    for (const dir of workspaceDirs) checkGlob(ctx, { label, position }, entry, dir);
+  });
+}
+
+// ProjectPrincipal.addPaths: each prefix is toAbsolute(prefix, workspace folder), a plain path with at most one "*", which
+// TypeScript substitutes and never globs.
+function checkPaths(ctx: Context, label: string, value: unknown, workspaceDirs: readonly string[]): void {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return;
   for (const prefixes of Object.values(value as Record<string, unknown>)) {
-    if (!Array.isArray(prefixes)) continue;
-    for (const prefix of prefixes) {
-      if (typeof prefix !== "string") continue;
-      if (prefix.length > MAX_ENTRY_LENGTH) refuse(label, prefix, `is ${prefix.length} characters long, over the ${MAX_ENTRY_LENGTH}-character limit this scan applies`);
-      if (isAbsolute(prefix)) {
-        if (!insideOf(ctx.roots, prefix)) refuse(label, prefix, "is an absolute path outside the project, which this scan does not apply");
-        continue;
+    eachEntry(prefixes, (prefix, position) => {
+      const place = { label, position };
+      if (prefix.length > MAX_ENTRY_LENGTH) refuse(place, prefix, `is ${prefix.length} characters long, over the ${MAX_ENTRY_LENGTH}-character limit this scan applies`);
+      for (const dir of workspaceDirs) {
+        if (!contained(ctx, isAbsolute(prefix) ? prefix : posix.join(dir, prefix))) refuse(place, prefix, "leads outside the project");
       }
-      const joined = workspaceDir === undefined ? prefix : posix.join(workspaceDir, prefix);
-      if (workspaceDir === undefined ? prefix.includes("..") : joined === ".." || joined.startsWith("../")) refuse(label, prefix, OUTSIDE);
-    }
+    });
   }
 }
 
 // normalizePluginConfig (dist/util/plugin.js): a boolean switches the plugin; a string or list is its config files; an
 // object carries config, entry and project.
-function checkPlugin(ctx: Context, label: string, value: unknown, workspaceDir: string | undefined): void {
+function checkPlugin(ctx: Context, label: string, value: unknown, workspaceDirs: readonly string[]): void {
   if (typeof value === "boolean") return;
   if (typeof value === "string" || Array.isArray(value)) {
-    checkGlobs(ctx, `${label}.config`, value, workspaceDir);
+    checkGlobs(ctx, `${label}.config`, value, workspaceDirs);
     return;
   }
   if (typeof value !== "object" || value === null) return;
-  for (const key of ["config", "entry", "project"]) checkGlobs(ctx, `${label}.${key}`, (value as Record<string, unknown>)[key], workspaceDir);
+  for (const key of ["config", "entry", "project"]) checkGlobs(ctx, `${label}.${key}`, (value as Record<string, unknown>)[key], workspaceDirs);
 }
 
-function checkWorkspaceConfig(ctx: Context, config: Record<string, unknown>, workspace: string | undefined, workspaceDir: string | undefined): void {
+function checkWorkspaceConfig(ctx: Context, config: Record<string, unknown>, workspace: string | undefined, workspaceDirs: readonly string[]): void {
   for (const [key, value] of Object.entries(config)) {
-    if (key === "entry" || key === "project") checkGlobs(ctx, labelOf(workspace, key), value, workspaceDir);
-    else if (key === "paths") checkPaths(ctx, labelOf(workspace, key), value, workspaceDir);
-    else if (ctx.glob.pluginNames.includes(key)) checkPlugin(ctx, labelOf(workspace, key), value, workspaceDir);
+    if (key === "entry" || key === "project") checkGlobs(ctx, labelOf(workspace, key), value, workspaceDirs);
+    else if (key === "paths") checkPaths(ctx, labelOf(workspace, key), value, workspaceDirs);
+    else if (ctx.glob.pluginNames.includes(key)) checkPlugin(ctx, labelOf(workspace, key), value, workspaceDirs);
   }
-}
-
-// ConfigurationChief.getAdditionalWorkspaceNames: a key holding "*" is globbed for folders from the cwd, any other key is
-// joined to it; mapWorkspaces then reads each folder's package.json.
-function checkWorkspaceKey(ctx: Context, key: string): string | undefined {
-  if (key === ".") return "";
-  const label = "workspaces";
-  if (key.includes("*")) {
-    // _dirGlob globs the key as written, so it is checked as written: any ".." is refused.
-    checkGlob(ctx, label, key, undefined);
-    return undefined;
-  }
-  if (key.length > MAX_ENTRY_LENGTH) refuse(label, key, `is ${key.length} characters long, over the ${MAX_ENTRY_LENGTH}-character limit this scan applies`);
-  if (isAbsolute(key)) refuse(label, key, "is an absolute path, which this scan does not apply");
-  const joined = posix.normalize(key);
-  if (joined === ".." || joined.startsWith("../")) refuse(label, key, OUTSIDE);
-  return joined;
 }
 
 /**
- * Throws a KnipConfigRefusal naming the first setting that would make knip, run from `root`, read or load outside it.
- * `config` is the configuration knip will see: package.json#knip under the configuration file.
+ * The folders a `workspaces` key can stand for, relative to knip's cwd. knip globs a key holding "*" (_dirGlob), globs
+ * every key again as join(key, "package.json") (mapWorkspaces), and joins a literal one to its cwd; all three readings
+ * are checked. A folder it matches is at least as deep as each spelling with its "**" segments (which may match nothing)
+ * left out, and keeping a "*" segment as a name makes knip's own posix join let a "../" in a workspace entry climb only
+ * as far as the shallowest real match could (367-R1-2: "apps/*" with "../../scripts/seed.ts" stays inside).
  */
-export function refuseUnusableKnipSettings(config: Record<string, unknown>, root: string): void {
+function workspaceDirsOf(ctx: Context, key: string): string[] {
+  if (key === ".") return [""];
+  const place = { label: "workspaces" };
+  if (key.length > MAX_ENTRY_LENGTH) refuse(place, key, `is ${key.length} characters long, over the ${MAX_ENTRY_LENGTH}-character limit this scan applies`);
+  checkSpellings(ctx, place, key, key);
+  checkSpellings(ctx, place, key, posix.join(key, "package.json"));
+  if (!contained(ctx, key)) refuse(place, key, "leads outside the project");
+  const spellings = ctx.glob.generateTasks([key], { cwd: ctx.runDir, dot: true }).flatMap((task) => task.patterns);
+  return [...new Set(spellings.map((spelling) => spelling.split("/").filter((segment) => segment !== "**").join("/")))];
+}
+
+function physicalOf(boundary: string): string {
+  try {
+    return realpathSync(boundary);
+  } catch {
+    // An unresolvable boundary is knip's own failure to report; the written form still bounds the check.
+    return resolve(boundary);
+  }
+}
+
+/**
+ * Throws a KnipConfigRefusal naming the first setting that would make knip, run from `runDir`, read or load outside
+ * `boundary` (the audit target, or the graph root knip runs from when that is an ancestor of the target). `config` is
+ * the configuration knip will see: package.json#knip under the configuration file.
+ */
+export function refuseUnusableKnipSettings(config: Record<string, unknown>, runDir: string, boundary: string = runDir): void {
   const glob = knipOwnGlob();
   if (!glob) {
-    throw new KnipConfigRefusal(`the project's knip configuration could not be checked against the dead-code engine's own pattern handling, so the dead-code pass was not run`);
+    throw new KnipConfigRefusal("the project's knip configuration could not be checked against the dead-code engine's own pattern handling, so the dead-code pass was not run");
   }
-  let physical = root;
-  try {
-    physical = realpathSync(root);
-  } catch {
-    // An unresolvable root is knip's own failure to report; the written form still bounds the check.
-  }
-  const ctx: Context = { glob, roots: [...new Set([physical, resolve(root)])] };
-  checkWorkspaceConfig(ctx, config, undefined, "");
+  const ctx: Context = { glob, runDir: resolve(runDir), boundary: resolve(boundary), physicalBoundary: physicalOf(boundary) };
+  checkWorkspaceConfig(ctx, config, undefined, [""]);
   const workspaces = config.workspaces;
   if (typeof workspaces !== "object" || workspaces === null || Array.isArray(workspaces)) return;
   for (const [key, workspaceConfig] of Object.entries(workspaces as Record<string, unknown>)) {
-    const workspaceDir = checkWorkspaceKey(ctx, key);
+    const dirs = workspaceDirsOf(ctx, key);
     if (typeof workspaceConfig === "object" && workspaceConfig !== null && !Array.isArray(workspaceConfig)) {
-      checkWorkspaceConfig(ctx, workspaceConfig as Record<string, unknown>, key, workspaceDir);
+      checkWorkspaceConfig(ctx, workspaceConfig as Record<string, unknown>, key, dirs);
     }
   }
 }
 
 /**
- * Throws when knip's report names a file outside `root`, the folder it ran in. The settings check keeps knip inside the
- * project; this keeps anything it read from outside by a route that check did not foresee out of the deliverable. The
- * file is not named: its path is the operator's, not the client's.
+ * Throws when knip's report names a file outside `boundary`, as written or through a link. The settings check keeps knip
+ * inside the project; this keeps anything it read from outside by a route that check did not foresee out of the
+ * deliverable. The file is not named: its path is the operator's, not the client's.
  */
-export function refuseKnipReportOutside(report: { files: readonly string[]; issues: ReadonlyArray<{ file: string }> }, root: string): void {
-  if ([...report.files, ...report.issues.map((issue) => issue.file)].some((name) => !insideOf([root], resolve(root, name)))) {
-    throw new KnipConfigRefusal("the knip dead-code engine reported a file outside the scanned folder, so its result was not used and the dead-code pass is not assessed");
+export function refuseKnipReportOutside(report: { files: readonly string[]; issues: ReadonlyArray<{ file: string }> }, runDir: string, boundary: string = runDir): void {
+  const ctx = { runDir: resolve(runDir), boundary: resolve(boundary), physicalBoundary: physicalOf(boundary) };
+  if ([...report.files, ...report.issues.map((issue) => issue.file)].some((name) => !contained(ctx, name))) {
+    throw new KnipConfigRefusal("the knip dead-code engine reported a file outside the project, so its result was not used and the dead-code pass is not assessed");
   }
 }
