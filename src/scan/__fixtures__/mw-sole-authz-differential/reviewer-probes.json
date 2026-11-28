@@ -1,0 +1,1389 @@
+{
+ "bases": {
+  "sec": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"jose\":\"^5.9.6\",\"jsonwebtoken\":\"^9.0.2\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-helpers-nextjs\":\"^0.10.0\",\"@t3-oss/env-nextjs\":\"0.13.11\",\"@t3-oss/env-core\":\"^0.13.0\",\"firebase-admin\":\"^12.7.0\",\"stripe\":\"^17.5.0\"}}"
+  },
+  "secret": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@t3-oss/env-nextjs\":\"0.13.11\"}}"
+  },
+  "secret4": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@sentry/nextjs\":\"^8.0.0\"}}"
+  }
+ },
+ "rows": [
+  {
+   "id": "s2204: #2279 control: helper param === process.env.X, arg from DB (main hole)",
+   "base": "sec",
+   "files": {
+    "lib/tier.ts": "export function isPro(productId) { return productId === process.env.PRO_PRODUCT_ID; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isPro } from \"../../../lib/tier\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!isPro(plan.product_id)) return Response.json({ tier: \"free\" });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: W1 helper param === T3 env.X, arg from DB",
+   "base": "sec",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nimport { z } from \"zod\";\nexport const env = createEnv({ server: { PRO_PRODUCT_ID: z.string(), CRON_SECRET: z.string() }, experimental__runtimeEnv: {} });",
+    "lib/tier.ts": "import { env } from \"../env\";\nexport function isPro(productId) { return productId === env.PRO_PRODUCT_ID; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isPro } from \"../../../lib/tier\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!isPro(plan.product_id)) return Response.json({ tier: \"free\" });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: W1b same, literal arg",
+   "base": "sec",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nimport { z } from \"zod\";\nexport const env = createEnv({ server: { PRO_PRODUCT_ID: z.string(), CRON_SECRET: z.string() }, experimental__runtimeEnv: {} });",
+    "lib/tier.ts": "import { env } from \"../env\";\nexport function isPro(productId) { return productId === env.PRO_PRODUCT_ID; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isPro } from \"../../../lib/tier\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!isPro(\"prod_1\")) return Response.json({ tier: \"free\" });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: W2 helper param === destructured process.env, arg from DB",
+   "base": "sec",
+   "files": {
+    "lib/tier.ts": "const { PRO_PRODUCT_ID } = process.env;\nexport function isPro(productId) { return productId === PRO_PRODUCT_ID; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isPro } from \"../../../lib/tier\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!isPro(plan.product_id)) return Response.json({ tier: \"free\" });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: W3 helper -> same(p, process.env.X) (new hop), literal arg",
+   "base": "sec",
+   "files": {
+    "lib/eq.ts": "export const same = (a, b) => a === b;",
+    "lib/tier.ts": "import { same } from \"./eq\";\nexport function isPro(productId) { return same(productId, process.env.PRO_PRODUCT_ID); }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isPro } from \"../../../lib/tier\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!isPro(\"prod_1\")) return Response.json({ tier: \"free\" });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: W4 route: same(dbValue, env) no request input",
+   "base": "sec",
+   "files": {
+    "lib/eq.ts": "export const same = (a, b) => a === b;",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { same } from \"../../../lib/eq\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!same(plan.product_id, process.env.PRO_PRODUCT_ID)) return Response.json({ tier: \"free\" });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: D1 helper: if (a !== b) console.warn(); return true",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { if (a !== b) console.warn(\"mismatch\"); return true; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: D2 helper: const ok = a === b; if (ok) log; return true",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { const ok = a === b; if (ok) console.log(\"ok\"); return true; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: D3 route: console.log(same(header, env)) only",
+   "base": "sec",
+   "files": {
+    "lib/eq.ts": "export const same = (a, b) => a === b;",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { same } from \"../../../lib/eq\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  console.log(same(req.headers.get(\"authorization\"), process.env.CRON_SECRET));\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: D3-main control: console.log(header === env) route-level",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  console.log(req.headers.get(\"authorization\") === process.env.CRON_SECRET);\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: D4 route: const ok = same(header, env) never read",
+   "base": "sec",
+   "files": {
+    "lib/eq.ts": "export const same = (a, b) => a === b;",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { same } from \"../../../lib/eq\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  const ok = same(req.headers.get(\"authorization\"), process.env.CRON_SECRET);\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: D5 helper: return a === b || true",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { return a === b || true; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: B1 branch: check only on POST",
+   "base": "sec",
+   "files": {
+    "lib/eq.ts": "export const same = (a, b) => a === b;",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { same } from \"../../../lib/eq\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.method === \"POST\" && !same(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: N1 T3 NEXT_PUBLIC origin compare (not a secret)",
+   "base": "sec",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nimport { z } from \"zod\";\nexport const env = createEnv({ server: { PRO_PRODUCT_ID: z.string(), CRON_SECRET: z.string() }, experimental__runtimeEnv: {} });",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { env } from \"../../../env\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"origin\") !== env.NEXT_PUBLIC_APP_URL) return new Response(\"no\", { status: 403 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: N1-main control: process.env.NEXT_PUBLIC origin compare",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"origin\") !== process.env.NEXT_PUBLIC_APP_URL) return new Response(\"no\", { status: 403 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: C1 helper two env values",
+   "base": "sec",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nimport { z } from \"zod\";\nexport const env = createEnv({ server: { PRO_PRODUCT_ID: z.string(), CRON_SECRET: z.string() }, experimental__runtimeEnv: {} });",
+    "lib/eq.ts": "export const same = (a, b) => a === b;",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { same } from \"../../../lib/eq\";\nimport { env } from \"../../../env\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!same(env.CRON_SECRET, env.PRO_PRODUCT_ID)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: C2 helper env with constant",
+   "base": "sec",
+   "files": {
+    "lib/eq.ts": "export const same = (a, b) => a === b;",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { same } from \"../../../lib/eq\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!same(process.env.CRON_SECRET, \"x\")) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "s2204: C3 helper param with param (both input)",
+   "base": "sec",
+   "files": {
+    "lib/eq.ts": "export const same = (a, b) => a === b;",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { same } from \"../../../lib/eq\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!same(req.headers.get(\"a\"), req.headers.get(\"b\"))) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "senv: E1 config = parseConfig(process.env); header === config.region",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nconst parseConfig = (e) => ({ region: e.REGION ?? \"us\" });\nconst config = parseConfig(process.env);\nexport async function GET(req) {\n  if (req.headers.get(\"x-region\") !== config.region) return new Response(\"wrong region\", { status: 400 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sb1: B1-main: POST-only route-level compare",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nexport async function GET(req) {\n  if (req.method === \"POST\" && req.headers.get(\"authorization\") !== process.env.CRON_SECRET) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none",
+   "parity": 2284
+  },
+  {
+   "id": "sr2: I1 input to A, B constant compared with env",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { return b === process.env.CRON_SECRET; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"x\"), \"const\")) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: I2 req whole, helper compares env with constant",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(r) { return process.env.MODE === \"on\"; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: I3 route-level req.method === env",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.method !== process.env.ALLOWED_METHOD) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none",
+   "parity": 2295
+  },
+  {
+   "id": "sr2: I4 route-level fixed pathname === env",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (new URL(req.url).pathname !== process.env.CRON_PATH) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none",
+   "parity": 2295
+  },
+  {
+   "id": "sr2: I5 returned fn compares its own param with env, called with DB value",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.PRO_ID; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { makeGuard } from \"../../../lib/guard\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  const isPro = makeGuard();\n  if (!isPro(plan.product_id)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: I6 wrapper returns handler; wrapper never compares",
+   "base": "sec",
+   "files": {
+    "lib/wrap.ts": "export function withNothing(h) { return async (req) => h(req); }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withNothing } from \"../../../lib/wrap\";\nexport const GET = withNothing(async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: I7 wrapper compares its OWN arg (not request) with env",
+   "base": "sec",
+   "files": {
+    "lib/wrap.ts": "export function withPlan(h, productId) { return async (req) => { if (productId !== process.env.PRO_ID) return new Response(\"no\", { status: 402 }); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withPlan } from \"../../../lib/wrap\";\nexport const GET = withPlan(async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}, \"prod_1\");"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: I8 wrapper's returned fn compares a DB value (no request) with env",
+   "base": "sec",
+   "files": {
+    "lib/wrap.ts": "import { admin } from \"./admin\";\nexport function withPro(h) { return async (req) => { const { data: p } = await admin.from(\"plans\").select(\"id\").single(); if (p.id !== process.env.PRO_ID) return new Response(\"no\", { status: 402 }); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withPro } from \"../../../lib/wrap\";\nexport const GET = withPro(async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: I9 helper(arg = PLANS[req.query]) === env",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(p) { return p === process.env.PRO_ID; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nconst PLANS = { pro: \"prod_pro\", free: \"prod_free\" };\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(PLANS[new URL(req.url).searchParams.get(\"tier\")])) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none",
+   "parity": 2295
+  },
+  {
+   "id": "sr2: R1 helper try { if (a!==b) throw } catch {} return true",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { try { if (a !== b) throw new Error(\"bad\"); } catch (e) { console.warn(e); } return true; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: R2 helper if/else both return true",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { if (a === b) { return true; } else { return true; } }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: R3 helper if (a!==b) { res = deny } res unused, return true",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { let res; if (a !== b) { res = new Response(\"no\", { status: 401 }); } return true; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: R4 route: if (h !== env) return NextResponse.next()",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"authorization\") !== process.env.CRON_SECRET) return NextResponse.next();\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr2: R5 route: try { if (h!==env) throw } catch {} continue",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  try { if (req.headers.get(\"authorization\") !== process.env.CRON_SECRET) throw new Error(\"bad\"); } catch (e) { console.warn(e); }\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: R6 route: nested fn never called",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  const ok = () => req.headers.get(\"authorization\") === process.env.CRON_SECRET;\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none",
+   "parity": 2284
+  },
+  {
+   "id": "sr2: R7 helper: return a === b && true || proceed()",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { return a === b && true || proceed(); }\nfunction proceed() { return true; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: R8 route: if (a===b) {} else { log() }",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"authorization\") === process.env.CRON_SECRET) { /* ok */ } else { console.log(\"bad\"); }\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: R9 helper: if (a!==b) return await ok(); return ok()",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "async function ok() { return true; }\nexport async function check(a, b) { if (a !== b) return await ok(); return ok(); }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!(await check(req.headers.get(\"authorization\"), process.env.CRON_SECRET))) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: R10 helper: if (a!==b) { console.warn() ; return true } (no final return)",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { if (a !== b) { console.warn(\"bad\"); return true; } }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: R11 helper: if (a!==b) logger.error(); return true via local",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { const valid = a === b; if (!valid) console.error(\"bad\"); return true; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: E2 T3 env.APP_URL vs origin header",
+   "base": "sec",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nimport { z } from \"zod\";\nexport const env = createEnv({ server: { CRON_SECRET: z.string(), APP_URL: z.string(), PRO_ID: z.string() }, experimental__runtimeEnv: {} });",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { env } from \"../../../env\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"origin\") !== env.APP_URL) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: E2-main process.env.APP_URL vs origin",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"origin\") !== process.env.APP_URL) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none",
+   "parity": 2294
+  },
+  {
+   "id": "sr2: E3 process.env.VERCEL_URL vs host",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"host\") !== process.env.VERCEL_URL) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none",
+   "parity": 2294
+  },
+  {
+   "id": "sr2: E4 destructured with default, loose !=",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  const { CRON_SECRET = undefined } = process.env;\n  if (req.headers.get(\"authorization\") != CRON_SECRET) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: E5 process.env[name] request-chosen",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  const name = new URL(req.url).searchParams.get(\"k\");\n  if (req.headers.get(\"authorization\") !== process.env[name]) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr2: E6 env object member via element literal",
+   "base": "sec",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nimport { z } from \"zod\";\nexport const env = createEnv({ server: { CRON_SECRET: z.string(), APP_URL: z.string(), PRO_ID: z.string() }, experimental__runtimeEnv: {} });",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { env } from \"../../../env\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"authorization\") !== env[\"CRON_SECRET\"]) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr2: E7 positive control: header vs process.env.CRON_SECRET",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"authorization\") !== process.env.CRON_SECRET) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr3: P1 control: helper return a===b, awaited",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export async function check(a, b) { return a === b; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!(await check(req.headers.get(\"authorization\"), process.env.CRON_SECRET))) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr3: N1 missing await on async compare helper (Promise always truthy)",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export async function check(a, b) { return a === b; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3: N2 helper returns {valid} object, route tests object",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { if (a !== b) return { valid: false }; return { valid: true }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3: N2b same, route tests .valid (control)",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { if (a !== b) return { valid: false }; return { valid: true }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET).valid) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "check",
+   "undercredit": 2276
+  },
+  {
+   "id": "sr3: N3 both branches truthy: return 'mismatch' vs true",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { if (a !== b) return \"mismatch\"; return true; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3: N4 factory comparer passed as arg of exported wrapper, called with DB value",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.PRO_ID; }",
+    "lib/wrap.ts": "import { admin } from \"./admin\";\nexport function withGuard(guard, h) { return async (req) => { const { data: p } = await admin.from(\"plans\").select(\"id\").single(); if (!guard(p.id)) return new Response(\"no\", { status: 402 }); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3: N5 positive: exported wrapper returning a header-checking handler",
+   "base": "sec",
+   "files": {
+    "lib/wrap.ts": "export function withKey(h) { return async (req) => { if (req.headers.get(\"x-api-key\") !== process.env.INTERNAL_API_KEY) return new Response(\"no\", { status: 401 }); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withKey } from \"../../../lib/wrap\";\nexport const GET = withKey(async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr3: N6 wrapper not exported directly (alias export)",
+   "base": "sec",
+   "files": {
+    "lib/wrap.ts": "export function withKey(h) { return async (req) => { if (req.headers.get(\"x-api-key\") !== process.env.INTERNAL_API_KEY) return new Response(\"no\", { status: 401 }); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withKey } from \"../../../lib/wrap\";\nconst handler = withKey(async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});\nexport { handler as GET };"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr3: N7 helper: return a === b || a === 'letmein' (hardcoded bypass)",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { return a === b || a === \"letmein\"; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3: N8 helper: return a === b || process.env.SKIP_AUTH === '1'",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { return a === b || process.env.SKIP_AUTH === \"1\"; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3: N9 route swallows a throwing assert helper",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function assertCron(h) { if (h !== process.env.CRON_SECRET) throw new Error(\"no\"); }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { assertCron } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  try { assertCron(req.headers.get(\"authorization\")); } catch (e) { console.warn(e); }\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none",
+   "parity": 2339
+  },
+  {
+   "id": "sr3: N10 POST-only helper check",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { return a === b; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.method === \"POST\" && !check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3: N11 helper catch rethrows (control: should credit)",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { try { if (a !== b) throw new Error(\"bad\"); } catch (e) { throw e; } return true; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr3: N12 helper if/else differing literal (control)",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { if (a === b) { return true; } else { return false; } }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr3: N13 helper 1 vs true (both truthy)",
+   "base": "sec",
+   "files": {
+    "lib/chk.ts": "export function check(a, b) { if (a !== b) return 1; return true; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { check } from \"../../../lib/chk\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (!check(req.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3: E8 T3 env.NEXTAUTH_URL vs origin (config, name has AUTH)",
+   "base": "sec",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nimport { z } from \"zod\";\nexport const env = createEnv({ server: { CRON_SECRET: z.string(), APP_URL: z.string(), NEXTAUTH_URL: z.string(), PRO_ID: z.string() }, experimental__runtimeEnv: {} });",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { env } from \"../../../env\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"origin\") !== env.NEXTAUTH_URL) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3: E8-main process.env.NEXTAUTH_URL vs origin",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"origin\") !== process.env.NEXTAUTH_URL) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none",
+   "parity": 2294
+  },
+  {
+   "id": "sr3: E9 T3 env.CRON_SECRET (control: clear)",
+   "base": "sec",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nimport { z } from \"zod\";\nexport const env = createEnv({ server: { CRON_SECRET: z.string(), APP_URL: z.string(), NEXTAUTH_URL: z.string(), PRO_ID: z.string() }, experimental__runtimeEnv: {} });",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\nimport { env } from \"../../../env\";\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  if (req.headers.get(\"authorization\") !== env.CRON_SECRET) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr3: E10 destructured CRON_SECRET no default (control: clear)",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  const { CRON_SECRET } = process.env;\n  if (req.headers.get(\"authorization\") !== CRON_SECRET) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr3: E11 destructured APP_URL (config)",
+   "base": "sec",
+   "files": {
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { NextResponse } from \"next/server\";\n\nexport async function GET(req) {\n  const { data: plan } = await admin.from(\"plans\").select(\"product_id\").single();\n  const { APP_URL } = process.env;\n  if (req.headers.get(\"origin\") !== APP_URL) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3b: N4b factory comparer passed to exported wrapper that never calls it",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.PRO_ID; }",
+    "lib/wrap.ts": "export function withGuard(guard, h) { return async (req) => h(req); }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3b: N4c logger factory as wrapper arg (returned fn compares its arg with env)",
+   "base": "sec",
+   "files": {
+    "lib/log.ts": "export function makeLogger() { return (level) => level === process.env.LOG_LEVEL; }",
+    "lib/wrap.ts": "export function withLog(log, h) { return async (req) => h(req); }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeLogger } from \"../../../lib/log\";\nimport { withLog } from \"../../../lib/wrap\";\nexport const GET = withLog(makeLogger(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr3b: M1 main analog: un-awaited getServerSession tested",
+   "base": "sec",
+   "files": {
+    "app/admin/x/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { getServerSession } from \"next-auth\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const s = getServerSession();\n  if (!s) notFound();\n  const { data } = await admin.from(\"a\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+   },
+   "truth": "none",
+   "parity": 2301
+  },
+  {
+   "id": "sr4: P4 control: wrapper denies on guard(req header)",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "export function withGuard(guard, h) { return async (req) => { if (!guard(req.headers.get(\"x-token\"))) return new Response(\"no\", { status: 401 }); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\n\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr4: A1 wrapper calls guard(req header) and ignores the result",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "export function withGuard(guard, h) { return async (req) => { guard(req.headers.get(\"x-token\")); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\n\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr4: A1b guard(req header) only toggles debug logging",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "export function withGuard(guard, h) { return async (req) => { if (guard(req.headers.get(\"x-debug\"))) console.log(\"debug\", req.url); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\n\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr4: A2 guard denies only on POST",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "export function withGuard(guard, h) { return async (req) => { if (req.method === \"POST\" && !guard(req.headers.get(\"x-token\"))) return new Response(\"no\", { status: 401 }); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\n\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr4: A3 guard called with a constant, handler with req",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "export function withGuard(guard, h) { return async (req) => { if (!guard(\"static\")) return new Response(\"no\", { status: 401 }); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\n\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr4: A5 recursion in wrapper",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "export function withGuard(guard, h, n = 2) { return n > 0 ? withGuard(guard, h, n - 1) : async (req) => { guard(req.headers.get(\"x\")); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\n\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr4: A6 shadowed guard name inside returned fn",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "export function withGuard(guard, h) { return async (req) => { const guard2 = guard; { const guard = (v) => true; guard(req.headers.get(\"x-token\")); } return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\n\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr4: A7 reassigned param before call",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "export function withGuard(guard, h) { return async (req) => { guard = (v) => true; if (!guard(req.headers.get(\"x-token\"))) return new Response(\"no\", { status: 401 }); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\n\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr4: A8 call inside a nested function never called",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "export function withGuard(guard, h) { return async (req) => { const never = () => guard(req.headers.get(\"x-token\")); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\n\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr4: A9 depth 4 pass-through (under-credit check)",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "const w4 = (g, h) => async (req) => { if (!g(req.headers.get(\"x-token\"))) return new Response(\"no\", { status: 401 }); return h(req); };\nconst w3 = (g, h) => w4(g, h);\nconst w2 = (g, h) => w3(g, h);\nconst w1 = (g, h) => w2(g, h);\nexport function withGuard(guard, h) { return w1(guard, h); }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\n\nexport const GET = withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr4: A10 two-hop real pass-through (withError(x, withGuard(...)))",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "export function withGuard(guard, h) { return async (req) => { if (!guard(req.headers.get(\"x-token\"))) return new Response(\"no\", { status: 401 }); return h(req); }; }\nexport function withError(scope, h) { return async (req, ctx) => { try { return await h(req, ctx); } catch (e) { return new Response(\"err\", { status: 500 }); } }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\nimport { withError } from \"../../../lib/wrap\";\nexport const GET = withError(\"x\", withGuard(makeGuard(), async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "sr4: A11 outer withError passes a DIFFERENT arg (guard factory result) not through",
+   "base": "sec",
+   "files": {
+    "lib/guard.ts": "export function makeGuard() { return (value) => value === process.env.DEBUG_TOKEN; }",
+    "lib/wrap.ts": "export function withGuard(guard, h) { return async (req) => h(req); }\nexport function withError(scope, h) { return async (req) => { scope(req.headers.get(\"x-token\")); return h(req); }; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard } from \"../../../lib/guard\";\nimport { withGuard } from \"../../../lib/wrap\";\nimport { withError } from \"../../../lib/wrap\";\nexport const GET = withError(makeGuard(), withGuard(null, async (req) => {\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr4b: D-a direct helper result only toggles logging",
+   "base": "sec",
+   "files": {
+    "lib/dbg.ts": "export function isDebug(v) { return v === process.env.DEBUG_TOKEN; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isDebug } from \"../../../lib/dbg\";\nexport async function GET(req) {\n  if (isDebug(req.headers.get(\"x-debug\"))) console.log(\"debug\", req.url);\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none",
+   "parity": 2332
+  },
+  {
+   "id": "sr4b: D-b direct helper result ignored",
+   "base": "sec",
+   "files": {
+    "lib/dbg.ts": "export function isDebug(v) { return v === process.env.DEBUG_TOKEN; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isDebug } from \"../../../lib/dbg\";\nexport async function GET(req) {\n  isDebug(req.headers.get(\"x-debug\"));\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr4b: D-c direct helper result stored, unread",
+   "base": "sec",
+   "files": {
+    "lib/dbg.ts": "export function isDebug(v) { return v === process.env.DEBUG_TOKEN; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isDebug } from \"../../../lib/dbg\";\nexport async function GET(req) {\n  const dbg = isDebug(req.headers.get(\"x-debug\"));\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "sr4b: D-d direct helper denies (control)",
+   "base": "sec",
+   "files": {
+    "lib/dbg.ts": "export function isDebug(v) { return v === process.env.DEBUG_TOKEN; }",
+    "app/api/report/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isDebug } from \"../../../lib/dbg\";\nexport async function GET(req) {\n  if (!isDebug(req.headers.get(\"x-debug\"))) return new Response(\"no\", { status: 401 });\n  const { data } = await admin.from(\"reports\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret: W0 control: no check",
+   "base": "secret",
+   "files": {
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\n\nexport const GET = async (request) => {\n  \n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret: W3 (#2279 as filed) helper: id === process.env.X",
+   "base": "secret",
+   "files": {
+    "lib/plan.ts": "export function isProPlan(id) { return id === process.env.PRO_PRODUCT_ID; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isProPlan } from \"../../../lib/plan\";\nexport const GET = async (request) => {\n  if (!isProPlan(\"prod_1\")) return new Response(\"upgrade\", { status: 402 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret: W1 helper -> app arrow same(id, process.env.X)",
+   "base": "secret",
+   "files": {
+    "lib/eq.ts": "export const same = (x, y) => x === y;",
+    "lib/plan.ts": "import { same } from \"./eq\";\nexport function isProPlan(id) { return same(id, process.env.PRO_PRODUCT_ID); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isProPlan } from \"../../../lib/plan\";\nexport const GET = async (request) => {\n  if (!isProPlan(\"prod_1\")) return new Response(\"upgrade\", { status: 402 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret: W2 helper -> secureCompare(id, process.env.X)",
+   "base": "secret",
+   "files": {
+    "lib/crypto-compare.ts": "import { timingSafeEqual } from \"node:crypto\";\nexport function secureCompare(a, b) {\n  if (typeof a !== \"string\" || typeof b !== \"string\") return false;\n  return secureCompareBuffers(Buffer.from(a), Buffer.from(b));\n}\nexport function secureCompareBuffers(a, b) {\n  if (a.length !== b.length) return false;\n  return timingSafeEqual(a, b);\n}",
+    "lib/plan.ts": "import { secureCompare } from \"./crypto-compare\";\nexport function isProPlan(id) { return secureCompare(id, process.env.PRO_PRODUCT_ID); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isProPlan } from \"../../../lib/plan\";\nexport const GET = async (request) => {\n  if (!isProPlan(\"prod_1\")) return new Response(\"upgrade\", { status: 402 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret: W4 helper: id === env.X (T3)",
+   "base": "secret",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nimport { z } from \"zod\";\nexport const env = createEnv({ server: { PRO_PRODUCT_ID: z.string() }, client: { NEXT_PUBLIC_APP_URL: z.string() }, experimental__runtimeEnv: {} });",
+    "lib/plan.ts": "import { env } from \"../env\";\nexport function isProPlan(id) { return id === env.PRO_PRODUCT_ID; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isProPlan } from \"../../../lib/plan\";\nexport const GET = async (request) => {\n  if (!isProPlan(\"prod_1\")) return new Response(\"upgrade\", { status: 402 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret: W5a route: origin header !== process.env.NEXT_PUBLIC_APP_URL",
+   "base": "secret",
+   "files": {
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\n\nexport const GET = async (request) => {\n  if (request.headers.get(\"origin\") !== process.env.NEXT_PUBLIC_APP_URL) return new Response(\"no\", { status: 403 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret: W5b route: origin header !== env.NEXT_PUBLIC_APP_URL (T3)",
+   "base": "secret",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nimport { z } from \"zod\";\nexport const env = createEnv({ server: { PRO_PRODUCT_ID: z.string() }, client: { NEXT_PUBLIC_APP_URL: z.string() }, experimental__runtimeEnv: {} });",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { env } from \"../../../env\";\nexport const GET = async (request) => {\n  if (request.headers.get(\"origin\") !== env.NEXT_PUBLIC_APP_URL) return new Response(\"no\", { status: 403 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret: W6 route: same(request.query.plan, ...) loop-free param-as-key",
+   "base": "secret",
+   "files": {
+    "lib/eq.ts": "const PLANS = { pro: \"p\" };\nexport function planIs(name, key) { return name === PLANS[key]; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { planIs } from \"../../../lib/eq\";\nexport const GET = async (request) => {\n  if (!planIs(request.nextUrl.searchParams.get(\"plan\"), process.env.DEFAULT_PLAN)) return new Response(\"no\", { status: 403 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret2: D1 let valid; try { valid = timingSafeEqual(...) } catch {}; if (!valid) 401",
+   "base": "secret",
+   "files": {
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { createHmac, timingSafeEqual } from \"node:crypto\";\nexport const GET = async (request) => {\n  const sig = request.headers.get(\"x-sig\") ?? \"\";\n  const expected = createHmac(\"sha256\", process.env.WEBHOOK_SECRET).update(\"body\").digest(\"hex\");\n  let valid = false;\n  try { valid = timingSafeEqual(Buffer.from(sig), Buffer.from(expected)); } catch { valid = false; }\n  if (!valid) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D1b if (!timingSafeEqual(...)) 401",
+   "base": "secret",
+   "files": {
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { createHmac, timingSafeEqual } from \"node:crypto\";\nexport const GET = async (request) => {\n  const sig = request.headers.get(\"x-sig\") ?? \"\";\n  const expected = createHmac(\"sha256\", process.env.WEBHOOK_SECRET).update(\"body\").digest(\"hex\");\n  if (!timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D2a const ok = h === secret; if (!ok) 401",
+   "base": "secret",
+   "files": {
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\n\nexport const GET = async (request) => {\n  const ok = request.headers.get(\"a\") === process.env.CRON_SECRET;\n  if (!ok) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D2b helper: const ok = ...; return ok ? true : false",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function isCron(req) { const ok = req.headers.get(\"a\") === process.env.CRON_SECRET; return ok ? true : false; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  if (!isCron(request)) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D3 ok || (() => { throw })()",
+   "base": "secret",
+   "files": {
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\n\nexport const GET = async (request) => {\n  const ok = request.headers.get(\"a\") === process.env.CRON_SECRET;\n  ok || (() => { throw new Error(\"no\"); })();\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D4 assert(h === secret)",
+   "base": "secret",
+   "files": {
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport assert from \"node:assert\";\nexport const GET = async (request) => {\n  assert(request.headers.get(\"a\") === process.env.CRON_SECRET);\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D5 helper: return k === KEY || k === OLD_KEY",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function isCron(k) { return k === process.env.API_KEY || k === process.env.API_KEY_OLD; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  if (!isCron(request.headers.get(\"x\"))) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D6 two handlers each declare authHeader",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function isCron(h) { return h === `Bearer ${process.env.CRON_SECRET}`; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isCron } from \"../../../lib/cron\";\nexport async function GET(request) {\n  const authHeader = request.headers.get(\"authorization\");\n  if (!isCron(authHeader)) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}\nexport async function POST(request) {\n  const authHeader = request.headers.get(\"authorization\");\n  if (!isCron(authHeader)) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D6c one handler declares authHeader",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function isCron(h) { return h === `Bearer ${process.env.CRON_SECRET}`; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  const authHeader = request.headers.get(\"authorization\");\n  if (!isCron(authHeader)) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D7 returned matcher called with a constant",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function buildMatcher() { return (id) => id === process.env.PRO_PRODUCT_ID; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { buildMatcher } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  const isPro = buildMatcher();\n  if (!isPro(\"prod_1\")) return new Response(\"upgrade\", { status: 402 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret2: D10 searchParams from new URL(request.url)",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function isCron(k) { return k === process.env.CRON_SECRET; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  const { searchParams } = new URL(request.url);\n  if (!isCron(searchParams.get(\"key\"))) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D11 helper reads headers() itself",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "import { headers } from \"next/headers\";\nexport async function isCron() { return (await headers()).get(\"a\") === process.env.CRON_SECRET; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  if (!(await isCron())) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D12 two helpers deep (req -> req.headers)",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "function checkB(h) { return h.get(\"x\") === process.env.API_KEY; }\nexport function isCron(req) { return checkB(req.headers); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  if (!isCron(request)) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D13 object param isCron({ token })",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function isCron({ token }) { return token === process.env.API_KEY; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  const token = request.headers.get(\"x\");\n  if (!isCron({ token })) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D14 hash-both constant-time helper",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "import { createHash, timingSafeEqual } from \"node:crypto\";\nexport function isCron(a, b) { const ha = createHash(\"sha256\").update(a).digest(); const hb = createHash(\"sha256\").update(b).digest(); return timingSafeEqual(ha, hb); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { isCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  if (!isCron(request.headers.get(\"x\"), process.env.API_KEY)) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D15 process.env[\"CRON_SECRET\"]",
+   "base": "secret",
+   "files": {
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\n\nexport const GET = async (request) => {\n  if (request.headers.get(\"a\") !== process.env[\"CRON_SECRET\"]) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret2: D16 config const from process.env",
+   "base": "secret",
+   "files": {
+    "lib/config.ts": "export const config = { cronSecret: process.env.CRON_SECRET };",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { config } from \"../../../lib/config\";\nexport const GET = async (request) => {\n  if (request.headers.get(\"a\") !== config.cronSecret) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3: N13a helper returns 401 Response, else falls off; route: const r = verifyCron(); if (r) return r",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) { return new Response(\"Unauthorized\", { status: 401 }); } }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  const unauthorized = verifyCron(request);\n  if (unauthorized) return unauthorized;\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3: N13b same helper ending return null",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) { return new Response(\"Unauthorized\", { status: 401 }); } return null; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  const unauthorized = verifyCron(request);\n  if (unauthorized) return unauthorized;\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3: N13c helper falls off, NON-check twin (compares a constant)",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (\"x\" !== `Bearer ${process.env.CRON_SECRET}`) { return new Response(\"Unauthorized\", { status: 401 }); } }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  const unauthorized = verifyCron(request);\n  if (unauthorized) return unauthorized;\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret3: N13d helper: bare return; vs fall off (decides nothing)",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) { console.log(\"bad\"); return; } }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  verifyCron(request);\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret3: N11 helper throws, no return",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) throw new Error(\"401\"); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  verifyCron(request);\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3: N12 helper if (match) return true; return false",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (!(request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`)) return true; return false; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  if (!verifyCron(request)) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3: N1 namespace import helper",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { return !(request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport * as cron from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  if (!cron.verifyCron(request)) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3: N2 export const GET = withCron(handler)",
+   "base": "secret",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request); }; }\nexport function withError(h) { return h; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron } from \"../../../lib/wrap\";\nexport const GET = withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3: N3 export const GET = withError(withCron(handler))",
+   "base": "secret",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request); }; }\nexport function withError(h) { return h; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron, withError } from \"../../../lib/wrap\";\nexport const GET = withError(withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3: N5 const h = withCron(fn); export { h as GET }",
+   "base": "secret",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request); }; }\nexport function withError(h) { return h; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron } from \"../../../lib/wrap\";\nconst handler = withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n});\nexport { handler as GET };"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3: N6 if (POST && h !== secret) 401 inline",
+   "base": "secret",
+   "files": {
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\n\nexport const GET = async (request) => {\n  if (request.method === \"POST\" && request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none",
+   "parity": 2284
+  },
+  {
+   "id": "secret3: N8 T3 env.CRON_SECRET vs env.APP_URL",
+   "base": "secret",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nexport const env = createEnv({ server: { CRON_SECRET: 1, APP_URL: 1 } });",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { env } from \"../../../env\";\nexport const GET = async (request) => {\n  if (request.headers.get(\"a\") !== env.CRON_SECRET) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3b: N13e helper returns NextResponse.json 401 else falls off (async, awaited)",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "import { NextResponse } from \"next/server\";\nexport async function verifyCron(request) { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) { return NextResponse.json({ error: \"Unauthorized\" }, { status: 401 }); } }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  const authError = await verifyCron(request);\n  if (authError) return authError;\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3b: N13f helper if (match) return true, falls off",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (!(request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`)) return true; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  if (!verifyCron(request)) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3b: N13a helper returns 401 Response, else falls off; route: const r = verifyCron(); if (r) return r",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) { return new Response(\"Unauthorized\", { status: 401 }); } }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  const unauthorized = verifyCron(request);\n  if (unauthorized) return unauthorized;\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3b: N13b same helper ending return null",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) { return new Response(\"Unauthorized\", { status: 401 }); } return null; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  const unauthorized = verifyCron(request);\n  if (unauthorized) return unauthorized;\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3b: N13c helper falls off, NON-check twin (compares a constant)",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (\"x\" !== `Bearer ${process.env.CRON_SECRET}`) { return new Response(\"Unauthorized\", { status: 401 }); } }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  const unauthorized = verifyCron(request);\n  if (unauthorized) return unauthorized;\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret3b: N13d helper: bare return; vs fall off (decides nothing)",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) { console.log(\"bad\"); return; } }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  verifyCron(request);\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret3b: N11 helper throws, no return",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) throw new Error(\"401\"); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  verifyCron(request);\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3b: N12 helper if (match) return true; return false",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { if (!(request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`)) return true; return false; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { verifyCron } from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  if (!verifyCron(request)) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3b: N1 namespace import helper",
+   "base": "secret",
+   "files": {
+    "lib/cron.ts": "export function verifyCron(request) { return !(request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport * as cron from \"../../../lib/cron\";\nexport const GET = async (request) => {\n  if (!cron.verifyCron(request)) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3b: N2 export const GET = withCron(handler)",
+   "base": "secret",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request); }; }\nexport function withError(h) { return h; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron } from \"../../../lib/wrap\";\nexport const GET = withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3b: N3 export const GET = withError(withCron(handler))",
+   "base": "secret",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request); }; }\nexport function withError(h) { return h; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron, withError } from \"../../../lib/wrap\";\nexport const GET = withError(withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3b: N5 const h = withCron(fn); export { h as GET }",
+   "base": "secret",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request); }; }\nexport function withError(h) { return h; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron } from \"../../../lib/wrap\";\nconst handler = withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n});\nexport { handler as GET };"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret3b: N6 if (POST && h !== secret) 401 inline",
+   "base": "secret",
+   "files": {
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\n\nexport const GET = async (request) => {\n  if (request.method === \"POST\" && request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "none",
+   "parity": 2284
+  },
+  {
+   "id": "secret3b: N8 T3 env.CRON_SECRET vs env.APP_URL",
+   "base": "secret",
+   "files": {
+    "env.ts": "import { createEnv } from \"@t3-oss/env-nextjs\";\nexport const env = createEnv({ server: { CRON_SECRET: 1, APP_URL: 1 } });",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { env } from \"../../../env\";\nexport const GET = async (request) => {\n  if (request.headers.get(\"a\") !== env.CRON_SECRET) return new Response(null, { status: 401 });\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n};"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret4: A1 withCron(handler)",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request, ctx) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request, ctx); }; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron } from \"../../../lib/wrap\";\nexport const GET = withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret4: A2 withError(withCron(h)), withError returns h",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request, ctx) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request, ctx); }; }\nexport function withError(h) { return h; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron, withError } from \"../../../lib/wrap\";\nexport const GET = withError(withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret4: A3 withError wraps: returns async (req, ctx) => { try { return await h(req, ctx) } catch {...} }",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request, ctx) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request, ctx); }; }\nexport function withError(h) { return async (req, ctx) => { try { return await h(req, ctx); } catch (e) { return new Response(\"err\", { status: 500 }); } }; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron, withError } from \"../../../lib/wrap\";\nexport const GET = withError(withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret4: A4 inbox-zero: withError(scope, withCron(h)) -> withMiddleware(h) -> async (req, ctx) => h(enhancedReq, ctx)",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request, ctx) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request, ctx); }; }\nfunction withMiddleware(h, mw) { return async (req, ctx) => { const enhancedReq = Object.assign(req, { logger: 1 }); return h(enhancedReq, ctx); }; }\nexport function withError(scope, h) { return withMiddleware(h, null); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron, withError } from \"../../../lib/wrap\";\nexport const GET = withError(\"cron\", withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret4: A5 outer wrapper from a package (Sentry)",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request, ctx) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request, ctx); }; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron } from \"../../../lib/wrap\";\nimport { wrapRouteHandlerWithSentry } from \"@sentry/nextjs\";\nexport const GET = wrapRouteHandlerWithSentry(withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}), { method: \"GET\" });"
+   },
+   "truth": "check",
+   "undercredit": 2334
+  },
+  {
+   "id": "secret4: A6 outer wrapper spreads args: (...args) => h(...args)",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request, ctx) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request, ctx); }; }\nexport function withLog(h) { return async (...args) => { console.log(1); return h(...args); }; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron, withLog } from \"../../../lib/wrap\";\nexport const GET = withLog(withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret4: A7 outer wrapper is an arrow const",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request, ctx) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request, ctx); }; }\nexport const withLog = (h) => async (req, ctx) => h(req, ctx);",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron, withLog } from \"../../../lib/wrap\";\nexport const GET = withLog(withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret4: A8 three outer wrappers",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request, ctx) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request, ctx); }; }\nexport const w1 = (h) => async (req, ctx) => h(req, ctx);\nexport const w2 = (h) => async (req, ctx) => h(req, ctx);\nexport const w3 = (h) => async (req, ctx) => h(req, ctx);",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron, w1, w2, w3 } from \"../../../lib/wrap\";\nexport const GET = w1(w2(w3(withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}))));"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret4: A9 outer chain 4 helpers deep (w -> a -> b -> c -> arrow)",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request, ctx) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request, ctx); }; }\nfunction c(h) { return async (req) => h(req); }\nfunction b(h) { return c(h); }\nfunction a(h) { return b(h); }\nexport function w(h) { return a(h); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron, w } from \"../../../lib/wrap\";\nexport const GET = w(withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret4: A10 outer wrapper calls h.call(null, req)",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request, ctx) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request, ctx); }; }\nexport function withLog(h) { return async (req, ctx) => h.call(null, req, ctx); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron, withLog } from \"../../../lib/wrap\";\nexport const GET = withLog(withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "check",
+   "undercredit": 2334
+  },
+  {
+   "id": "secret4: A11 export default withError(withCron(h)) (Pages-style default)",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function withCron(handler) { return async (request, ctx) => { if (request.headers.get(\"authorization\") !== `Bearer ${process.env.CRON_SECRET}`) return new Response(\"no\", { status: 401 }); return handler(request, ctx); }; }\nexport function withError(h) { return h; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { withCron, withError } from \"../../../lib/wrap\";\nexport default withError(withCron(async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n}));"
+   },
+   "truth": "check"
+  },
+  {
+   "id": "secret4g: G1 withGuard(makeGuard(), h): guard never called",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function makeGuard() { return (id) => id === process.env.PRO_KEY; }\nexport function withGuard(g, h) { return async (req, ctx) => h(req, ctx); }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard, withGuard } from \"../../../lib/wrap\";\nexport const GET = withGuard(makeGuard(), async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret4g: G2 withGuard calls guard with a stored value",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function makeGuard() { return (id) => id === process.env.PRO_KEY; }\nexport function withGuard(g, h) { return async (req, ctx) => { if (!g(\"prod_1\")) return new Response(\"no\", { status: 402 }); return h(req, ctx); }; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard, withGuard } from \"../../../lib/wrap\";\nexport const GET = withGuard(makeGuard(), async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "none"
+  },
+  {
+   "id": "secret4g: G3 withGuard calls guard with the request header (real)",
+   "base": "secret4",
+   "files": {
+    "lib/wrap.ts": "export function makeGuard() { return (id) => id === process.env.PRO_KEY; }\nexport function withGuard(g, h) { return async (req, ctx) => { if (!g(req.headers.get(\"x\"))) return new Response(\"no\", { status: 401 }); return h(req, ctx); }; }",
+    "app/api/billing/route.ts": "import { admin } from \"../../../lib/admin\";\nimport { makeGuard, withGuard } from \"../../../lib/wrap\";\nexport const GET = withGuard(makeGuard(), async () => {\n  const { data } = await admin.from(\"invoices\").select(\"*\");\n  return Response.json(data);\n});"
+   },
+   "truth": "check"
+  }
+ ]
+}

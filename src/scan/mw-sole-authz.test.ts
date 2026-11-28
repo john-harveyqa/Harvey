@@ -1451,3 +1451,372 @@ describe("every query entry point on a resolved client is judged or named (GitLa
     expect(otherSql.census).toMatchObject({ routes: 1, privilegedRoutes: 0, emitted: 0 });
   });
 });
+
+// GitLab #2199: every file with a test/, examples/ or fixtures/ segment was left out of the product
+// population, so a served route at /api/examples or /test behind a confirmed gate was neither judged nor
+// counted. A tooling-named folder below a route tree's root is a URL segment (the GitLab #2013 rule,
+// leftOutOfQueryScan); a route tree inside an example app, a __tests__ folder and node_modules stay out.
+describe("a route under a test-, example- or fixture-named URL segment is judged (GitLab #2199)", () => {
+  const read = `const { data } = await admin.from("reports").select("*");`;
+  const at = (path: string) => {
+    const up = "../".repeat(path.split("/").length - 1);
+    return /(?:^|\/)page\.tsx$/.test(path)
+      ? `import { admin } from "${up}lib/admin";\nexport default async function Page() {\n  ${read}\n  return <pre>{JSON.stringify(data)}</pre>;\n}`
+      : /(?:^|\/)pages\/api\//.test(path)
+        ? `import { admin } from "${up}lib/admin";\nexport default async function handler(req, res) {\n  ${read}\n  res.json(data);\n}`
+        : `import { admin } from "${up}lib/admin";\nexport async function GET() {\n  ${read}\n  return Response.json(data);\n}`;
+  };
+  const run = (paths: string[]) => analyzeMiddlewareSoleAuthz(files(Object.fromEntries(paths.map((p) => [p, at(p)])), MW_ALL));
+
+  it("reports a privileged route at a served test, examples or fixtures segment as it reports the same file at /api/reports", () => {
+    const served = ["app/api/examples/route.ts", "app/test/page.tsx", "app/tests/page.tsx", "app/api/fixtures/route.ts", "app/api/e2e/route.ts", "pages/api/examples/list.ts"];
+    expect(soleRows(run(["app/api/reports/route.ts"]).findings)).toEqual(["app/api/reports/route.ts:3"]);
+    for (const path of served) {
+      const r = run([path]);
+      expect.soft(soleRows(r.findings), path).toEqual([`${path}:3`]);
+      expect.soft(r.census, path).toMatchObject({ routes: 1, privilegedRoutes: 1, covered: 1, emitted: 1 });
+    }
+  });
+
+  it("leaves out a route tree inside an example app, a __tests__ folder and node_modules, and says so in the scope row", () => {
+    const r = run(["app/api/__tests__/route.ts", "app/admin/node_modules/x/page.tsx", "app/api/reports/route.ts"]);
+    expect(soleRows(r.findings)).toEqual(["app/api/reports/route.ts:3"]);
+    expect(r.census).toMatchObject({ routes: 1, emitted: 1 });
+    expect(scope(r)).toContain("Files under a test, example or fixture folder, and under node_modules, are not read as product code. An example folder below the root of a framework route tree (app/, pages/, routes/, api/, functions/) is a URL segment and is read; a test, e2e or fixture folder there is read only for a file the path itself shows is a served route (an App Router route or page file under app/, or a module under a project-root pages/), and a __tests__ or __mocks__ folder never is (GitLab #2199, GitLab #2211).");
+    // An example app with its own gate: the middleware is disclosed as not product code, no route is judged.
+    const example = analyzeMiddlewareSoleAuthz(files({ "examples/next-app/middleware.ts": MW_ALL, "examples/next-app/app/admin/page.tsx": at("examples/next-app/app/admin/page.tsx") }, null));
+    expect(soleRows(example.findings)).toEqual([]);
+    expect(example.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("examples/next-app/middleware.ts (not confirmed to block a caller with no session: it sits under a test, fixture or example directory");
+  });
+});
+
+// GitLab #2202: a call through any `.auth` member was credited as a session read whatever its root.
+// The root must now be a client a Supabase package builds (directly, or returned by an app function
+// every `return` of which builds one) or a NextAuth() instance; anything else clears only by name.
+describe("an `.auth` member is credited only on a Supabase client or a NextAuth() instance (GitLab #2202)", () => {
+  const PAGE = "app/admin/users/page.tsx";
+  const page = (body: string, imports: string) => `import { admin } from "../../../lib/admin";\n${imports}\nimport { notFound } from "next/navigation";\nexport default async function Page({ searchParams }) {\n  ${body}\n  const { data } = await admin.from("audit").select("id");\n  return <pre>{JSON.stringify(data)}</pre>;\n}`;
+  const PACKAGES = withPackages({ "firebase-admin": "^12.7.0", "@supabase/auth-helpers-nextjs": "^0.10.0", "@supabase/supabase-js": "^2.45.0" });
+  const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files({ "package.json": PACKAGES, ...extra }));
+  const SSR = `import { createServerClient } from "@supabase/ssr";\nimport { cookies } from "next/headers";`;
+  const USER = "const { data: { user } } = await supabase.auth.getUser();\n  if (!user) notFound();";
+
+  it("clears a route through `.auth` on an app object or another package only by name, and names it", () => {
+    const shapes: Record<string, [string, Record<string, string>]> = {
+      "usersRepo.auth.getUser(id) on an app object": ["usersRepo.auth.getUser", { "lib/repo.ts": `export const usersRepo = { auth: { async getUser(id) { return { id }; } } };`, [PAGE]: page("const u = await usersRepo.auth.getUser(searchParams.id);\n  if (!u) notFound();", `import { usersRepo } from "../../../lib/repo";`) }],
+      "api.auth.getUser(id) on an app object": ["api.auth.getUser", { "lib/api.ts": `export const api = { auth: { getUser: async (id) => ({ id }) } };`, [PAGE]: page("const u = await api.auth.getUser(searchParams.id);\n  if (!u) notFound();", `import { api } from "../../../lib/api";`) }],
+      "firebase-admin's admin.auth().getUser(id), an arbitrary-user admin read": ["firebase.auth(…).getUser", { [PAGE]: page("const u = await firebase.auth().getUser(searchParams.id);\n  if (!u) notFound();", `import firebase from "firebase-admin";`) }],
+      "a client an app function builds on one path and not on another": ["supabase.auth.getUser", { "lib/supabase.ts": `${SSR}\nexport function createClient(useMock) { if (useMock) return { auth: { getUser: async () => ({ data: { user: {} } }) } }; return createServerClient("u", "k", { cookies: {} }); }`, [PAGE]: page(`const supabase = createClient(false);\n  ${USER}`, `import { createClient } from "../../../lib/supabase";`) }],
+      "a client two app functions away (one hop only)": ["supabase.auth.getUser", { "lib/supabase.ts": `${SSR}\nfunction build() { return createServerClient("u", "k", { cookies: {} }); }\nexport function createClient() { return build(); }`, [PAGE]: page(`const supabase = createClient();\n  ${USER}`, `import { createClient } from "../../../lib/supabase";`) }],
+      "a client handed in as a parameter": ["client.auth.getUser", { "lib/guard.ts": `export async function currentUser(client) { const { data } = await client.auth.getUser(); if (!data.user) throw new Error("401"); return data.user; }`, [PAGE]: page("const u = await currentUser(globalThis.sb);\n  if (!u) notFound();", `import { currentUser } from "../../../lib/guard";`) }],
+    };
+    for (const [name, [label, extra]] of Object.entries(shapes)) {
+      const r = run(extra);
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census, name).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1 });
+      expect.soft(scope(r), name).toContain(`\`${label}\` in ${PAGE}`);
+    }
+  });
+
+  it("keeps Supabase's documented server-client shapes and a NextAuth() instance cleared with no by-name disclosure", () => {
+    const shapes: Record<string, Record<string, string>> = {
+      "an app createClient() over createServerClient, awaited into a local": { "lib/supabase/server.ts": `${SSR}\nexport async function createClient() { const store = await cookies(); return createServerClient("u", "k", { cookies: { getAll: () => store.getAll() } }); }`, [PAGE]: page(`const supabase = await createClient();\n  ${USER}`, `import { createClient } from "../../../lib/supabase/server";`) },
+      "the same helper returning a local client, called inline": { "lib/supabase/server.ts": `${SSR}\nexport const createClient = async () => {\n  const client = createServerClient("u", "k", { cookies: {} });\n  return client;\n};`, [PAGE]: page("const { data: { user } } = await (await createClient()).auth.getUser();\n  if (!user) notFound();", `import { createClient } from "../../../lib/supabase/server";`) },
+      "createRouteHandlerClient({ cookies })": { [PAGE]: page(`const supabase = createRouteHandlerClient({ cookies });\n  ${USER}`, `import { createRouteHandlerClient } from "@supabase/auth-helpers-nextjs";\nimport { cookies } from "next/headers";`) },
+      "createServerComponentClient({ cookies })": { [PAGE]: page(`const supabase = createServerComponentClient({ cookies });\n  ${USER}`, `import { createServerComponentClient } from "@supabase/auth-helpers-nextjs";\nimport { cookies } from "next/headers";`) },
+      "a module-level supabase-js client": { "lib/sb.ts": `import { createClient } from "@supabase/supabase-js";\nexport const supabase = createClient("u", "k");`, [PAGE]: page(USER, `import { supabase } from "../../../lib/sb";`) },
+      "auth on a NextAuth() instance from the app's auth.ts": { "auth.ts": `import NextAuth from "next-auth";\nexport const nextAuth = NextAuth({ providers: [] });`, [PAGE]: page("const s = await nextAuth.auth();\n  if (!s) notFound();", `import { nextAuth } from "../../../auth";`) },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = run(extra);
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census, name).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 0 });
+      expect.soft(scope(r), name).not.toContain("matched by its name");
+    }
+  });
+});
+
+// GitLab #2204: a shared-secret check was recognized only as a `process.env.X` read compared with
+// `===`/`!==` or `timingSafeEqual`. A T3 Env object's member is an environment secret too, and a
+// comparison through an application helper counts when the helper's BODY compares its parameters
+// (two helpers deep at most), never by the helper's name. inbox-zero's health, cron and crypto-compare
+// shapes, read from apps/web at the corpus pin.
+describe("a shared secret read from a T3 Env object or compared through an app helper (GitLab #2204)", () => {
+  const ROUTE = "app/api/cron/route.ts";
+  const T3 = withPackages({ "@t3-oss/env-nextjs": "0.13.11", "@t3-oss/env-core": "^0.13.0" });
+  const ENV = `import { createEnv } from "@t3-oss/env-nextjs";\nimport { z } from "zod";\nconst parsedEnv = createEnv({ server: { HEALTH_API_KEY: z.string(), CRON_SECRET: z.string() }, experimental__runtimeEnv: {} });\nexport const env = parsedEnv;`;
+  const COMPARE = `import { timingSafeEqual } from "node:crypto";
+export function secureCompare(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  return secureCompareBuffers(Buffer.from(a), Buffer.from(b));
+}
+export function secureCompareBuffers(a, b) {
+  if (!a || !b) return false;
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}`;
+  const CRON = `import { env } from "../env";\nimport { secureCompare } from "./crypto-compare";\nexport function hasCronSecret(request) {\n  if (!env.CRON_SECRET) return false;\n  const authHeader = request.headers.get("authorization");\n  const valid = secureCompare(authHeader, \`Bearer \${env.CRON_SECRET}\`);\n  return valid;\n}`;
+  const READ = `const { data } = await admin.from("jobs").select("id");`;
+  const handler = (body: string, imports: string) => `import { admin } from "../../../lib/admin";\n${imports}\nexport const GET = async (request) => {\n  ${body}\n  ${READ}\n  return Response.json(data);\n};`;
+  const HEALTH = handler(`const healthApiKey = request.headers.get("x-health-api-key");\n  const expectedKey = env.HEALTH_API_KEY;\n  if (!healthApiKey) return Response.json({ status: "ok" });\n  if (expectedKey && healthApiKey !== expectedKey) return Response.json({ error: "Unauthorized" }, { status: 401 });`, `import { env } from "../../../env";`);
+  const CRON_ROUTE = handler(`if (!hasCronSecret(request)) return new Response("Unauthorized", { status: 401 });`, `import { hasCronSecret } from "../../../utils/cron";`);
+  const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files({ "package.json": T3, ...extra }, MW_ALL));
+  const row = (text: string) => `${ROUTE}:${text.split("\n").findIndex((l) => l.includes(READ)) + 1}`;
+
+  it("clears inbox-zero's health check (env.HEALTH_API_KEY !== header) and cron check (secureCompare over timingSafeEqual)", () => {
+    const shapes: Record<string, Record<string, string>> = {
+      "health: env.HEALTH_API_KEY from createEnv (@t3-oss/env-nextjs) compared with a header": { "env.ts": ENV, [ROUTE]: HEALTH },
+      "the same env from @t3-oss/env-core": { "env.ts": ENV.replace("@t3-oss/env-nextjs", "@t3-oss/env-core"), [ROUTE]: HEALTH },
+      "cron: hasCronSecret -> secureCompare -> secureCompareBuffers -> timingSafeEqual": { "env.ts": ENV, "utils/crypto-compare.ts": COMPARE, "utils/cron.ts": CRON, [ROUTE]: CRON_ROUTE },
+      "secureCompare called in the route against a process.env secret": { "utils/crypto-compare.ts": COMPARE, [ROUTE]: handler("if (!secureCompare(request.headers.get(\"authorization\"), `Bearer ${process.env.CRON_SECRET}`)) return new Response(\"no\", { status: 401 });", `import { secureCompare } from "../../../utils/crypto-compare";`) },
+      "three compare helpers deep (MR !355 round 5: the chain is followed by binding, with no hop limit of its own)": { "utils/crypto-compare.ts": "import { timingSafeEqual } from \"node:crypto\";\nexport function c1(a, b) { return c2(a, b); }\nfunction c2(a, b) { return c3(a, b); }\nfunction c3(a, b) { return timingSafeEqual(a, b); }", [ROUTE]: handler("if (!c1(request.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });", `import { c1 } from "../../../utils/crypto-compare";`) },
+      "an arrow helper comparing its parameters": { "utils/eq.ts": "export const same = (x, y) => x === y;", [ROUTE]: handler("if (!same(request.headers.get(\"x-key\"), process.env.API_KEY)) return new Response(\"no\", { status: 401 });", `import { same } from "../../../utils/eq";`) },
+      "a secret destructured from process.env": { [ROUTE]: handler("const { CRON_SECRET } = process.env;\n  if (request.headers.get(\"authorization\") !== `Bearer ${CRON_SECRET}`) return new Response(\"no\", { status: 401 });", "") },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = run(extra);
+      expect.soft(soleRows(r.findings), name).toEqual([]);
+      expect.soft(r.census, name).toMatchObject({ covered: 1, selfAuthenticated: 1, selfAuthenticatedByName: 0 });
+    }
+  });
+
+  it("does not credit a helper by its name, a comparison that checks no secret, or a chain that ends in none", () => {
+    const named = (body: string) => ({ "utils/crypto-compare.ts": `export function secureCompare(a, b) { ${body} }`, [ROUTE]: handler("if (!secureCompare(request.headers.get(\"authorization\"), `Bearer ${process.env.CRON_SECRET}`)) return new Response(\"no\", { status: 401 });", `import { secureCompare } from "../../../utils/crypto-compare";`) });
+    const shapes: Record<string, Record<string, string>> = {
+      "a secureCompare whose body compares nothing": named("return Boolean(a) && Boolean(b);"),
+      "a secureCompare comparing only lengths": named("return a.length === b.length;"),
+      "a secureCompare comparing only types": named("return typeof a === typeof b;"),
+      "a secureCompare comparing one parameter with a constant": named("return a === \"Bearer x\" && b !== undefined;"),
+      "a secureCompare that logs the comparison and returns true": named("console.log(a === b); return true;"),
+      "three helpers deep, the last comparing lengths": { "utils/crypto-compare.ts": "export function c1(a, b) { return c2(a, b); }\nfunction c2(a, b) { return c3(a, b); }\nfunction c3(a, b) { return a.length === b.length; }", [ROUTE]: handler("if (!c1(request.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });", `import { c1 } from "../../../utils/crypto-compare";`) },
+      "a real comparer whose result is discarded": { "utils/crypto-compare.ts": COMPARE, [ROUTE]: handler("secureCompare(request.headers.get(\"authorization\"), process.env.CRON_SECRET);", `import { secureCompare } from "../../../utils/crypto-compare";`) },
+      "a T3 env value compared with another env value, not request input": { "env.ts": ENV, [ROUTE]: handler("if (env.CRON_SECRET !== env.HEALTH_API_KEY) return new Response(\"no\", { status: 401 });", `import { env } from "../../../env";`) },
+      "an app object named env that createEnv did not build": { "env.ts": "export const env = { HEALTH_API_KEY: \"literal\" };", [ROUTE]: HEALTH },
+    };
+    for (const [name, extra] of Object.entries(shapes)) {
+      const r = run(extra);
+      expect.soft(soleRows(r.findings), name).toEqual([row(extra[ROUTE] ?? "")]);
+      expect.soft(r.census, name).toMatchObject({ covered: 1, selfAuthenticated: 0, emitted: 1 });
+    }
+  });
+});
+
+// MR !355 round 2 (355-S1-1, 355-R1-2, 355-S1-2, 355-R1-3, 355-S1-3) and GitLab #2279. Every row
+// below is one the reviewers measured clearing at the round-1 head (or on main), each beside the
+// nearest real check of the caller through the same shape, which must still clear.
+describe("a secret check credits only request input against a named, non-public secret, with an outcome that decides (GitLab #2279, MR !355 round 2)", () => {
+  const ROUTE = "app/api/report/route.ts";
+  const PKG = withPackages({ "@t3-oss/env-nextjs": "0.13.11" });
+  const ENV = `import { createEnv } from "@t3-oss/env-nextjs";\nimport { z } from "zod";\nexport const env = createEnv({ server: { PRO_PRODUCT_ID: z.string(), CRON_SECRET: z.string() }, client: { NEXT_PUBLIC_APP_URL: z.string() }, experimental__runtimeEnv: {} });`;
+  const READ = `const { data } = await admin.from("reports").select("*");`;
+  const route = (check: string, imports = "") => `import { admin } from "../../../lib/admin";\n${imports}\nexport async function GET(req) {\n  const { data: plan } = await admin.from("plans").select("product_id").single();\n  ${check}\n  ${READ}\n  return Response.json(data);\n}`;
+  const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files({ "package.json": PKG, ...extra }, MW_ALL));
+  const HEADER = `req.headers.get("authorization")`;
+  const TIER = `import { isPro } from "../../../lib/tier";`;
+  const SAME = `export const same = (a, b) => a === b;`;
+  const COMPARE = `import { timingSafeEqual } from "node:crypto";\nexport function secureCompare(a, b) {\n  if (typeof a !== "string" || typeof b !== "string") return false;\n  return secureCompareBuffers(Buffer.from(a), Buffer.from(b));\n}\nexport function secureCompareBuffers(a, b) {\n  if (a.length !== b.length) return false;\n  return timingSafeEqual(a, b);\n}`;
+  const CHECK = `import { check } from "../../../lib/chk";`;
+  const DENY = `return new Response("no", { status: 401 });`;
+  // [reports, clears]: the shape that compares no caller value, or whose outcome does not deny, and its twin.
+  const pairs: Record<string, [Record<string, string>, Record<string, string>]> = {
+    "#2279: helper param === process.env.X, called with a DB value / with the header": [
+      { "lib/tier.ts": `export function isPro(productId) { return productId === process.env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(plan.product_id)) return Response.json({ tier: "free" });`, TIER) },
+      { "lib/tier.ts": `export function isPro(productId) { return productId === process.env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+    ],
+    "#2279: the same helper called with a literal": [
+      { "lib/tier.ts": `export function isPro(productId) { return productId === process.env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
+      { "lib/tier.ts": `export function isPro(productId) { return productId === process.env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(req.headers.get("x-plan"))) ${DENY}`, TIER) },
+    ],
+    "W1 helper param === T3 env.X, DB value / header": [
+      { "env.ts": ENV, "lib/tier.ts": `import { env } from "../env";\nexport function isPro(productId) { return productId === env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro(plan.product_id)) return Response.json({ tier: "free" });`, TIER) },
+      { "env.ts": ENV, "lib/tier.ts": `import { env } from "../env";\nexport function isPro(productId) { return productId === env.CRON_SECRET; }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+    ],
+    "W2 helper param === a name destructured from process.env, literal / header": [
+      { "lib/tier.ts": `const { PRO_PRODUCT_ID } = process.env;\nexport function isPro(productId) { return productId === PRO_PRODUCT_ID; }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
+      { "lib/tier.ts": `const { CRON_SECRET } = process.env;\nexport function isPro(productId) { return productId === CRON_SECRET; }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+    ],
+    "W3 helper -> same(param, process.env.X), literal / header": [
+      { "lib/eq.ts": SAME, "lib/tier.ts": `import { same } from "./eq";\nexport function isPro(productId) { return same(productId, process.env.PRO_PRODUCT_ID); }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
+      { "lib/eq.ts": SAME, "lib/tier.ts": `import { same } from "./eq";\nexport function isPro(productId) { return same(productId, process.env.CRON_SECRET); }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+    ],
+    "helper -> secureCompare(param, process.env.X), literal / header": [
+      { "lib/crypto-compare.ts": COMPARE, "lib/tier.ts": `import { secureCompare } from "./crypto-compare";\nexport function isPro(id) { return secureCompare(id, process.env.PRO_PRODUCT_ID); }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
+      { "lib/crypto-compare.ts": COMPARE, "lib/tier.ts": `import { secureCompare } from "./crypto-compare";\nexport function isPro(id) { return secureCompare(id, process.env.CRON_SECRET); }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+    ],
+    "W4 route: same(dbValue, env) / same(header, env)": [
+      { "lib/eq.ts": SAME, [ROUTE]: route(`if (!same(plan.product_id, process.env.PRO_PRODUCT_ID)) return Response.json({ tier: "free" });`, `import { same } from "../../../lib/eq";`) },
+      { "lib/eq.ts": SAME, [ROUTE]: route(`if (!same(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { same } from "../../../lib/eq";`) },
+    ],
+    "W6 a parameter that only indexes the compared value / one that is compared": [
+      { "lib/eq.ts": `const PLANS = { pro: "p" };\nexport function planIs(name, key) { return name === PLANS[key]; }`, [ROUTE]: route(`if (!planIs(req.nextUrl.searchParams.get("plan"), process.env.DEFAULT_PLAN)) ${DENY}`, `import { planIs } from "../../../lib/eq";`) },
+      { "lib/eq.ts": `export function planIs(name, key) { return name.trim() === \`\${key}\`; }`, [ROUTE]: route(`if (!planIs(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { planIs } from "../../../lib/eq";`) },
+    ],
+    "a wrapper whose returned handler checks: a DB value / the request it receives": [
+      { "lib/wrap.ts": `import { same } from "./eq";\nexport function withKey(handler) { return async (request) => { const { data } = await (globalThis.db).get(); if (!same(data.key, process.env.CRON_SECRET)) return new Response("no", { status: 401 }); return handler(request); }; }`, "lib/eq.ts": SAME, [ROUTE]: `import { admin } from "../../../lib/admin";\nimport { withKey } from "../../../lib/wrap";\nexport const GET = withKey(async () => {\n  ${READ}\n  return Response.json(data);\n});` },
+      { "lib/wrap.ts": `import { same } from "./eq";\nexport function withKey(handler) { return async (request) => { if (!same(request.headers.get("x-api-key"), process.env.CRON_SECRET)) return new Response("no", { status: 401 }); return handler(request); }; }`, "lib/eq.ts": SAME, [ROUTE]: `import { admin } from "../../../lib/admin";\nimport { withKey } from "../../../lib/wrap";\nexport const GET = withKey(async () => {\n  ${READ}\n  return Response.json(data);\n});` },
+    ],
+    "E1 parseConfig(process.env).region / a named process.env value": [
+      { [ROUTE]: route(`if (req.headers.get("x-region") !== config.region) return new Response("wrong region", { status: 400 });`, `const parseConfig = (e) => ({ region: e.REGION ?? "us" });\nconst config = parseConfig(process.env);`) },
+      { [ROUTE]: route(`if (req.headers.get("x-region-key") !== config.key) ${DENY}`, `const config = { key: process.env.REGION_KEY };`) },
+    ],
+    "N1 T3 env.NEXT_PUBLIC_APP_URL / T3 env.CRON_SECRET": [
+      { "env.ts": ENV, [ROUTE]: route(`if (req.headers.get("origin") !== env.NEXT_PUBLIC_APP_URL) return new Response("no", { status: 403 });`, `import { env } from "../../../env";`) },
+      { "env.ts": ENV, [ROUTE]: route(`if (${HEADER} !== env.CRON_SECRET) ${DENY}`, `import { env } from "../../../env";`) },
+    ],
+    "N1-main process.env.NEXT_PUBLIC_APP_URL / a secret destructured from process.env": [
+      { [ROUTE]: route(`if (req.headers.get("origin") !== process.env.NEXT_PUBLIC_APP_URL) return new Response("no", { status: 403 });`) },
+      { [ROUTE]: route(`const { CRON_SECRET } = process.env;\n  if (${HEADER} !== CRON_SECRET) ${DENY}`) },
+    ],
+    "D1 helper: if (a !== b) console.warn(); return true / if (a !== b) return false; return true": [
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) console.warn("mismatch"); return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) return false; return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "D2 helper: const ok = a === b; if (ok) log; return true / if (!ok) return false": [
+      { "lib/chk.ts": `export function check(a, b) { const ok = a === b; if (ok) console.log("ok"); return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { const ok = a === b; if (!ok) return false; return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "D2b helper: if (a !== b) return true; return true (same end) / throw": [
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) return true; return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) throw new Error("401"); return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "D5 helper: return a === b || true / return !!a && a === b": [
+      { "lib/chk.ts": `export function check(a, b) { return a === b || true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { return !!a && a === b; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "D3 route: console.log(same(header, env)) / if (!same(header, env)) deny": [
+      { "lib/eq.ts": SAME, [ROUTE]: route(`console.log(same(${HEADER}, process.env.CRON_SECRET));`, `import { same } from "../../../lib/eq";`) },
+      { "lib/eq.ts": SAME, [ROUTE]: route(`if (!same(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { same } from "../../../lib/eq";`) },
+    ],
+    "D3-main route: console.log(header === env) / if (header !== env) deny": [
+      { [ROUTE]: route(`console.log(${HEADER} === process.env.CRON_SECRET);`) },
+      { [ROUTE]: route(`if (${HEADER} !== process.env.CRON_SECRET) ${DENY}`) },
+    ],
+    "D4 route: const ok = same(header, env) never read / read in the deny": [
+      { "lib/eq.ts": SAME, [ROUTE]: route(`const ok = same(${HEADER}, process.env.CRON_SECRET);`, `import { same } from "../../../lib/eq";`) },
+      { "lib/eq.ts": SAME, [ROUTE]: route(`const ok = same(${HEADER}, process.env.CRON_SECRET);\n  if (!ok) ${DENY}`, `import { same } from "../../../lib/eq";`) },
+    ],
+    "a timingSafeEqual whose result only logs / denies": [
+      { [ROUTE]: route(`console.log(timingSafeEqual(Buffer.from(${HEADER}), Buffer.from(process.env.CRON_SECRET)));`, `import { timingSafeEqual } from "node:crypto";`) },
+      { [ROUTE]: route(`if (!timingSafeEqual(Buffer.from(${HEADER}), Buffer.from(process.env.CRON_SECRET))) ${DENY}`, `import { timingSafeEqual } from "node:crypto";`) },
+    ],
+  };
+
+  // GitLab #2279 criterion 2: inbox-zero's internal-API check, through the wrapper that returns the
+  // handler (apps/web/utils/qstash.ts, utils/internal-api.ts at the corpus pin), stays cleared; the same
+  // wrapper checking a stored key instead of the request's reports.
+  it("keeps inbox-zero's withQstashOrInternal -> isValidInternalApiKey(request.headers) cleared (GitLab #2279)", () => {
+    const internal = (arg: string) => `import { env } from "../env";\nimport { secureCompare } from "./crypto-compare";\nexport const isValidInternalApiKey = (headers, logger) => {\n  if (!env.CRON_SECRET) { logger.error("No internal API key set"); return false; }\n  const apiKey = ${arg};\n  const isValid = secureCompare(apiKey, env.CRON_SECRET);\n  if (!isValid) logger.error("Invalid API key");\n  return isValid;\n};`;
+    const QSTASH = `import { isValidInternalApiKey } from "./internal-api";\nexport function withQstashOrInternal(handler) {\n  return async (request, context) => {\n    if (request.headers.has("x-api-key") && isValidInternalApiKey(request.headers, request.logger)) return handler(request, context);\n    if (!isValidInternalApiKey(request.headers, request.logger)) return new Response("Unauthorized", { status: 401 });\n    return handler(request, context);\n  };\n}`;
+    const R = `import { admin } from "../../../lib/admin";\nimport { withQstashOrInternal } from "../../../utils/qstash";\nexport const POST = withQstashOrInternal(async (request) => {\n  ${READ}\n  return Response.json(data);\n});`;
+    const shape = (arg: string) => ({ "env.ts": ENV, "utils/crypto-compare.ts": COMPARE, "utils/internal-api.ts": internal(arg), "utils/qstash.ts": QSTASH, [ROUTE]: R });
+    expect(run(shape(`headers.get("x-api-key")`)).census).toMatchObject({ covered: 1, selfAuthenticated: 1, selfAuthenticatedByName: 0, emitted: 0 });
+    expect(run(shape(`globalThis.storedKey`)).census).toMatchObject({ covered: 1, selfAuthenticated: 0, emitted: 1 });
+  });
+
+  // MR !355 round 3: the must-decide rule credits the deciding shapes main credited (355-R2-1) and still
+  // refuses the ones that do not decide (355-S1-3); a helper's input binds through the caller's own
+  // scope (355-R2-2); a returned function's parameters are input only for the exported handler
+  // (355-R2-3). Each pair is [the unsafe sibling that reports, the real check that clears].
+  const CRON = `import { isCron } from "../../../lib/cron";`;
+  const TSE = `import { timingSafeEqual } from "node:crypto";`;
+  const VERIFY = `const expected = Buffer.from(process.env.CRON_SECRET ?? "");\n  const given = Buffer.from(req.headers.get("x-signature") ?? "");\n  let valid = false;\n  try {\n    valid = timingSafeEqual(given, expected);\n  } catch {\n    valid = false;\n  }`;
+  const twoHandlers = (value: string) => `import { admin } from "../../../lib/admin";\n${CRON}\nexport async function GET(request) {\n  const authHeader = ${value};\n  if (!isCron(authHeader)) ${DENY}\n  ${READ}\n  return Response.json(data);\n}\nexport async function POST(request) {\n  const authHeader = ${value};\n  if (!isCron(authHeader)) ${DENY}\n  return Response.json({});\n}`;
+  const FACTORY = `export function makeGuard() { return (value) => value === process.env.CRON_SECRET; }`;
+  const GUARD_WRAP = (arg: string) => `import { admin } from "./admin";\nexport function withGuard(guard, h) { return async (req) => { if (!guard(${arg})) return new Response("no", { status: 401 }); return h(req); }; }`;
+  const WRAPPED = (wrapper: string, factory: string, file: string) => `import { admin } from "../../../lib/admin";\nimport { ${factory} } from "../../../lib/${file === "log" && factory === "makeLogger" ? "log" : "guard"}";\nimport { ${wrapper} } from "../../../lib/wrap";\nexport const GET = ${wrapper}(${factory}(), async (req) => {\n  ${READ}\n  return Response.json(data);\n});`;
+  const round3: typeof pairs = {
+    "R2-1 D1 webhook: valid = timingSafeEqual(…) in a try, never read / read in the deny": [
+      { [ROUTE]: route(VERIFY, TSE) },
+      { [ROUTE]: route(`${VERIFY}\n  if (!valid) ${DENY}`, TSE) },
+    ],
+    "R2-1 D2b a local read in a ?: whose results match / differ": [
+      { "lib/chk.ts": `export function check(req) { const ok = req.headers.get("a") === process.env.CRON_SECRET; return ok ? true : true; }`, [ROUTE]: route(`if (!check(req)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(req) { const ok = req.headers.get("a") === process.env.CRON_SECRET; return ok ? true : false; }`, [ROUTE]: route(`if (!check(req)) ${DENY}`, CHECK) },
+    ],
+    "R2-1 D3 ok || throw: a throw swallowed in its own try / a throw that leaves": [
+      { [ROUTE]: route(`const ok = ${HEADER} === process.env.CRON_SECRET;\n  ok || (() => { try { throw new Error("no"); } catch { return; } })();`) },
+      { [ROUTE]: route(`const ok = ${HEADER} === process.env.CRON_SECRET;\n  ok || (() => { throw new Error("no"); })();`) },
+    ],
+    "R2-1 D4 console.assert (does not throw) / assert": [
+      { [ROUTE]: route(`console.assert(${HEADER} === process.env.CRON_SECRET);`) },
+      { [ROUTE]: route(`assert(${HEADER} === process.env.CRON_SECRET);`, `import assert from "node:assert";`) },
+    ],
+    "R2-1 D5 key rotation: k === A || true / k === A || k === B": [
+      { "lib/key.ts": `export function validKey(k) { return k === process.env.API_KEY || true; }`, [ROUTE]: route(`if (!validKey(${HEADER})) ${DENY}`, `import { validKey } from "../../../lib/key";`) },
+      { "lib/key.ts": `export function validKey(k) { return k === process.env.API_KEY || k === process.env.API_KEY_OLD; }`, [ROUTE]: route(`if (!validKey(${HEADER})) ${DENY}`, `import { validKey } from "../../../lib/key";`) },
+    ],
+    "R2-2 GET and POST each declare authHeader: from a stored value / from the request": [
+      { "lib/cron.ts": `export function isCron(h) { return h === \`Bearer \${process.env.CRON_SECRET}\`; }`, [ROUTE]: twoHandlers(`globalThis.storedHeader`) },
+      { "lib/cron.ts": `export function isCron(h) { return h === \`Bearer \${process.env.CRON_SECRET}\`; }`, [ROUTE]: twoHandlers(`request.headers.get("authorization")`) },
+    ],
+    "R2-3 a factory's comparer the route calls with a constant / a wrapper the route exports": [
+      { "lib/guard.ts": `export function makeGuard() { return (value) => value === process.env.PRO_PRODUCT_ID; }`, [ROUTE]: route(`const isPro = makeGuard();\n  if (!isPro("prod_1")) ${DENY}`, `import { makeGuard } from "../../../lib/guard";`) },
+      pairs["a wrapper whose returned handler checks: a DB value / the request it receives"]![1],
+    ],
+    "S1-3 R1 a throw swallowed by the helper's own try / a throw that leaves": [
+      { "lib/chk.ts": `export function check(a, b) { try { if (a !== b) throw new Error("no"); } catch (e) { console.warn(e); } return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { try { if (a !== b) throw new Error("no"); } catch (e) { console.warn(e); throw e; } return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "S1-3 R2 both branches return the same / different values": [
+      { "lib/chk.ts": `export function check(a, b) { if (a === b) { return true; } else { return true; } }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { if (a === b) { return true; } else { return false; } }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "S1-3 R9 return await ok() vs return ok() / return false vs return ok()": [
+      { "lib/chk.ts": `async function ok() { return true; }\nexport async function check(a, b) { if (a !== b) return await ok(); return ok(); }`, [ROUTE]: route(`if (!(await check(${HEADER}, process.env.CRON_SECRET))) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export async function check(a, b) { if (a !== b) return false; return true; }`, [ROUTE]: route(`if (!(await check(${HEADER}, process.env.CRON_SECRET))) ${DENY}`, CHECK) },
+    ],
+    "S1-3 R10 a branch return with no final return / with one": [
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) { console.warn("mismatch"); return true; } }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+      { "lib/chk.ts": `export function check(a, b) { if (a !== b) { console.warn("mismatch"); return false; } return true; }`, [ROUTE]: route(`if (!check(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, CHECK) },
+    ],
+    "E2 T3 env.APP_URL (configuration) / T3 env.CRON_SECRET (credential)": [
+      { "env.ts": ENV.replace("CRON_SECRET: z.string()", "CRON_SECRET: z.string(), APP_URL: z.string()"), [ROUTE]: route(`if (req.headers.get("origin") !== env.APP_URL) ${DENY}`, `import { env } from "../../../env";`) },
+      { "env.ts": ENV, [ROUTE]: route(`if (${HEADER} !== env.CRON_SECRET) ${DENY}`, `import { env } from "../../../env";`) },
+    ],
+    "E4 a destructured secret with a default, compared loosely / without a default": [
+      { [ROUTE]: route(`const { CRON_SECRET = undefined } = process.env;\n  if (${HEADER} != CRON_SECRET) ${DENY}`) },
+      { [ROUTE]: route(`const { CRON_SECRET } = process.env;\n  if (${HEADER} !== CRON_SECRET) ${DENY}`) },
+    ],
+    "B1 a compare helper only on POST / on every request": [
+      { "lib/eq.ts": SAME, [ROUTE]: route(`if (req.method === "POST" && !same(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { same } from "../../../lib/eq";`) },
+      { "lib/eq.ts": SAME, [ROUTE]: route(`if (!${HEADER} || !same(${HEADER}, process.env.CRON_SECRET)) ${DENY}`, `import { same } from "../../../lib/eq";`) },
+    ],
+    // Round 4 (355-S1-1, security probes sr3 N4, sr3b N4b, N4c): a factory's returned function passed
+    // to the exported wrapper is input-bound only when the wrapper calls it with the request.
+    "R4 N4b a factory's comparer passed to the exported wrapper, never called / called with the request": [
+      { "lib/guard.ts": FACTORY, "lib/wrap.ts": `export function withGuard(guard, h) { return async (req) => h(req); }`, [ROUTE]: WRAPPED("withGuard", "makeGuard", "guard") },
+      { "lib/guard.ts": FACTORY, "lib/wrap.ts": GUARD_WRAP("req.headers.get(\"x-api-key\")"), [ROUTE]: WRAPPED("withGuard", "makeGuard", "guard") },
+    ],
+    "R4 N4 the same comparer called by the wrapper with a stored value / with the request": [
+      { "lib/guard.ts": FACTORY, "lib/wrap.ts": GUARD_WRAP("(await admin.from(\"plans\").select(\"id\").single()).data.id"), [ROUTE]: WRAPPED("withGuard", "makeGuard", "guard") },
+      { "lib/guard.ts": FACTORY, "lib/wrap.ts": GUARD_WRAP("req.headers.get(\"x-api-key\")"), [ROUTE]: WRAPPED("withGuard", "makeGuard", "guard") },
+    ],
+    "R4 N4c a logger factory passed to a wrapper that never calls it / a key check through two wrappers": [
+      { "lib/log.ts": `export function makeLogger() { return (level) => level === process.env.LOG_LEVEL; }`, "lib/wrap.ts": `export function withLog(log, h) { return async (req) => h(req); }`, [ROUTE]: WRAPPED("withLog", "makeLogger", "log") },
+      { "lib/guard.ts": FACTORY, "lib/wrap.ts": `${GUARD_WRAP("req.headers.get(\"x-api-key\")")}\nexport function withLog(log, h) { return withMiddleware(log, h); }\nfunction withMiddleware(g, h) { return async (req, context) => { const enhanced = req; if (!g(enhanced.headers.get("x-api-key"))) return new Response("no", { status: 401 }); return h(enhanced, context); }; }`, [ROUTE]: WRAPPED("withLog", "makeGuard", "guard") },
+    ],
+    "S1-3 R5 route-level throw swallowed by a try / a throw that leaves": [
+      { [ROUTE]: route(`try {\n    if (${HEADER} !== process.env.CRON_SECRET) throw new Error("no");\n  } catch (e) {\n    console.warn(e);\n  }`) },
+      { [ROUTE]: route(`if (${HEADER} !== process.env.CRON_SECRET) throw new Error("no");`) },
+    ],
+  };
+
+  // Round 3: in the route's own code an early return denies even when the handler has no final
+  // `return` (a Pages Router handler ends with `res.json(…)`): calibration's N-CRON-SECRET shape.
+  it("clears a Pages Router handler that returns 401 early with no final return; reports one that only sets the status", () => {
+    const pagesRoute = (check: string) => `import { admin } from "../../../lib/admin";\nexport default async function handler(req, res) {\n  if (req.headers.authorization !== \`Bearer \${process.env.CRON_SECRET}\`) {\n    ${check}\n  }\n  const { data } = await admin.from("invoices").select("amount_cents");\n  res.json({ total: data.length });\n}`;
+    expect(run({ "pages/api/cron/rollup.js": pagesRoute("return res.status(401).end();") }).census).toMatchObject({ covered: 1, selfAuthenticated: 1, emitted: 0 });
+    expect(run({ "pages/api/cron/rollup.js": pagesRoute("res.status(401);") }).census).toMatchObject({ covered: 1, selfAuthenticated: 0, emitted: 1 });
+  });
+
+  for (const [name, [reports, clears]] of Object.entries({ ...pairs, ...round3 })) {
+    it(`${name}: the first reports, its twin clears`, () => {
+      const bad = run(reports);
+      expect(soleRows(bad.findings), "reports").toEqual([`${ROUTE}:${(reports[ROUTE] ?? "").split("\n").findIndex((l) => l.includes("admin.from(")) + 1}`]);
+      expect(bad.census, "reports").toMatchObject({ covered: 1, selfAuthenticated: 0, emitted: 1 });
+      const good = run(clears);
+      expect(soleRows(good.findings), "clears").toEqual([]);
+      expect(good.census, "clears").toMatchObject({ covered: 1, selfAuthenticated: 1, selfAuthenticatedByName: 0 });
+    });
+  }
+});
