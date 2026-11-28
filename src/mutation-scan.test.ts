@@ -1214,7 +1214,8 @@ describe("detectDryRunFailure / dry-run-failure verdict (#503)", () => {
     const STRYKER_961_ERROR = ["12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:", "\tTypeError: Cannot read properties of undefined", "12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run"].join("\n");
     const verdict = detectDryRunFailure(STRYKER_961_ERROR);
     expect(verdict.failed).toBe(true);
-    expect(verdict.detail).toContain("Something went wrong in the initial test run");
+    // GitLab #2362: the detail quotes the error Stryker listed, not its generic closing line.
+    expect(verdict.detail).toContain("TypeError: Cannot read properties of undefined");
   });
 
   // GitLab #2362: Stryker's coloured INFO line "Starting initial test run" was reported as the first failure (ANSI codes included)

@@ -273,13 +273,27 @@ describe("a workspace's Stryker child states (GitLab #2362)", () => {
     const row = states({ outcome: exited1, stderr: two, finding });
     expect(row.reason).toContain("first failure: instrumentation compatibility: expected 1 to be undefined)");
     expect(row.reason).not.toContain("second failing test");
-    const timeout = states({ outcome: exited1, stderr: "12:07:12 (1) ERROR Stryker Initial test run timed out! Ran 3 tests.\n", finding });
+    // Harvey's own child ends its output with an echo of its verdict; it must never be read back as the failure.
+    const echo = "\u2717 Stryker's initial dry run failed \u2014 the target suite does not pass under the invoked env: x\nM8 coverage: partial (dry-run failure, #503)\n";
+    const timeout = states({ outcome: exited1, stderr: "12:07:12 (1) ERROR Stryker Initial test run timed out! Ran 3 tests.\n" + echo, finding });
     expect(timeout.state).toBe("dry-run-failed");
     expect(timeout.reason).toContain("timed out");
     expect(timeout.reason).not.toContain("Fix the failing test");
-    const errored = states({ outcome: exited1, stderr: "12:07:12 (1) ERROR Stryker Something went wrong in the initial test run\n", finding });
+    expect(timeout.reason).not.toContain("does not pass under the invoked env");
+    const errored = states({ outcome: exited1, stderr: "12:07:12 (1) ERROR DryRunExecutor One or more tests resulted in an error:\n\tReferenceError: window is not defined\n12:07:12 (1) ERROR Stryker Something went wrong in the initial test run\n" + echo, finding });
     expect(errored.reason).toContain("ended in an error");
+    expect(errored.reason).toContain("(ReferenceError: window is not defined)");
     expect(errored.reason).not.toContain("Fix the failing test");
+    expect(errored.reason).not.toContain("does not pass under the invoked env");
+    // With no error line to quote, the echo is still not the quoted failure.
+    const bare = states({ outcome: exited1, stderr: "12:07:12 (1) ERROR Stryker Something went wrong in the initial test run\n" + echo, finding });
+    expect(bare.reason).toContain("Something went wrong in the initial test run");
+    expect(bare.reason).not.toContain("does not pass under the invoked env");
+  });
+  // A bare carriage return is not a line start: a test message cannot forge Stryker's fatal log line behind one.
+  it("does not read a plugin error after a bare carriage return as Stryker's own log line", () => {
+    expect(states({ outcome: exited1, stderr: "noise\r12:07:07 (1) ERROR Stryker Cannot find TestRunner plugin \"vitest\". Did you forget to install it?\n" }).state).toBe("runner-invalid");
+    expect(states({ outcome: exited1, stderr: "noise\n12:07:07 (1) ERROR Stryker Cannot find TestRunner plugin \"vitest\". Did you forget to install it?\n" }).state).toBe("missing-report");
   });
   // 372-S1-1: a client test's assertion message can carry a credential Harvey's environment handed it.
   it("keeps a credential in a failing test's message out of the reason, the finding and the control characters out too", () => {
