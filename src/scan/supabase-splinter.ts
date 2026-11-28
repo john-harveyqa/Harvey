@@ -384,6 +384,28 @@ const SSLMODES = ["disable", "allow", "prefer", "require", "verify-ca", "verify-
 // A port as libpq writes it into a socket file name: decimal, no leading zero, 1 to 65535.
 const canonicalPort = (digits: string): boolean => /^[1-9][0-9]{0,4}$/.test(digits) && Number(digits) <= 65535;
 
+// GitLab #2261 (operator ruling 2026-11-27): PGSSLMODE is read here, once, for both of the scan's database sessions.
+// A value libpq would not accept is refused, as libpq itself refused it before.
+function operatorPgSslmode(env: NodeJS.ProcessEnv = process.env): string {
+  const operatorSslmode = env.PGSSLMODE ?? "";
+  if (operatorSslmode !== "" && !SSLMODES.includes(operatorSslmode)) {
+    throw new Error("Refusing to run the local Supabase scan: the PGSSLMODE environment variable is not one of disable, allow, prefer, require, verify-ca or verify-full, so the TLS the scan's database sessions (its own and the Supabase Advisor (Splinter) session) must ask for is not known (GitLab #2230). Correct or unset PGSSLMODE and re-run.");
+  }
+  return operatorSslmode;
+}
+
+// GitLab #2261: the `ssl` option the scan's own session must be opened with to be at least as strict as the operator's
+// PGSSLMODE, or undefined when what the connection string gave it already is. `driverSsl` is what postgres.js resolved
+// from the string. libpq's `allow` and `disable` ask for nothing a session without TLS lacks, and `verify-ca` is met by
+// postgres.js's `verify-full`, which is stricter. postgres.js reads `allow` as `require`, so it is never passed on.
+export function sessionSslFloor(driverSsl: unknown, env: NodeJS.ProcessEnv = process.env): "prefer" | "require" | "verify-full" | undefined {
+  const operator = operatorPgSslmode(env);
+  const wanted = operator === "prefer" ? "prefer" : operator === "require" ? "require" : operator.startsWith("verify-") ? "verify-full" : undefined;
+  if (wanted === undefined) return undefined;
+  const have = !driverSsl ? -1 : SSLMODES.indexOf(driverSsl === "prefer" ? "prefer" : driverSsl === "require" || driverSsl === "allow" ? "require" : "verify-full");
+  return SSLMODES.indexOf(wanted) > have ? wanted : undefined;
+}
+
 function refuse(why: string, remedy = "Remove it from the connection string and re-run."): never {
   throw new Error(`Refusing to run the local Supabase scan: ${why}, so the Supabase Advisor (Splinter) session would not sign in where the scan's own session does (GitLab #2207). ${remedy}`);
 }
@@ -427,14 +449,11 @@ export function splinterConnection(target: ResolvedPgTarget, env: NodeJS.Process
   // for anything else truthy. The child asks for at least that much: `prefer` where postgres.js used none,
   // libpq's own default and what the child used before it was handed a rebuilt string.
   const driverSslmode = target.ssl === false || target.ssl === "prefer" ? "prefer" : target.ssl === "require" || target.ssl === "allow" ? "require" : "verify-full";
-  // GitLab #2230: the child drops every PG* variable (GitLab #2207), and postgres.js reads PGSSL, not PGSSLMODE, so an
-  // operator's PGSSLMODE reached neither client. It is read here, once, and the child asks for the stricter of it and
-  // what the driver used; a weaker PGSSLMODE weakens nothing. A value libpq would not accept is refused, as libpq
+  // GitLab #2230: the child drops every PG* variable (GitLab #2207), so an operator's PGSSLMODE reaches it only here,
+  // and the child asks for the stricter of it and what the driver used; a weaker PGSSLMODE weakens nothing. Since
+  // GitLab #2261 the scan's own session is opened with sessionSslFloor, so the driver already used at least that much. A value libpq would not accept is refused, as libpq
   // itself refused it before. Where PGSSLMODE alone asks for certificate checks, PGSSLROOTCERT, if set, names the CA.
-  const operatorSslmode = env.PGSSLMODE ?? "";
-  if (operatorSslmode !== "" && !SSLMODES.includes(operatorSslmode)) {
-    throw new Error("Refusing to run the local Supabase scan: the PGSSLMODE environment variable is not one of disable, allow, prefer, require, verify-ca or verify-full, so the TLS the Supabase Advisor (Splinter) session must ask for is not known (GitLab #2230). Correct or unset PGSSLMODE and re-run.");
-  }
+  const operatorSslmode = operatorPgSslmode(env);
   const sslmode = SSLMODES.indexOf(operatorSslmode) > SSLMODES.indexOf(driverSslmode) ? operatorSslmode : driverSslmode;
   // GitLab #2231: where postgres.js verified, it checked the chain against Node's built-in public CA list, not a
   // file; libpq's verify-full reads ~/.postgresql/root.crt unless told otherwise, so `?ssl=true` against a server
@@ -507,8 +526,9 @@ export function runSplinter(connectionString: string, session: SplinterSession):
   assertNoSecretInArgv("runSplinter", argv, extractedPasswords);
   // GitLab #2264 item 1: a session that must use TLS, against a server with TLS turned off, is refused by libpq ("server
   // does not support SSL, but SSL was required", MEASURED 2026-11-26 on the calibration stack), which read as a generic
-  // failure. The scan's own session connected, so it used no TLS, and a TLS mode of require or stricter here came from
-  // the operator's PGSSLMODE (splinterConnection). The pass is not started, and the cause is named.
+  // failure. Since GitLab #2261 the scan's own session is refused first when it does not get that TLS (SB-SESSION-TLS-00),
+  // so this guards a session that read the server's ssl setting as off while the child asks for TLS. The pass is not
+  // started, and the cause is named.
   const sslmode = /(?:^| )sslmode='([a-z-]+)'/.exec(conninfo)?.[1];
   if (session.serverSsl === "off" && sslmode !== undefined && SSLMODES.indexOf(sslmode) >= SSLMODES.indexOf("require")) {
     return { lints: [], failure: `the Advisor pass did not start because its PostgreSQL client session must use TLS (sslmode ${sslmode}, from the PGSSLMODE environment variable on the operator machine) and the database server has TLS turned off, so the client would refuse to connect`, failureCause: "tls-unavailable" };

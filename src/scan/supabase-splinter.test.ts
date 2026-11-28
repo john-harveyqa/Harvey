@@ -8,7 +8,7 @@ import postgres from "postgres";
 import { SecretInArgvError, splitPgPassword } from "../secret-argv.js";
 import { readOnlyLocalConnection } from "./supabase.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
-import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
+import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, sessionSslFloor, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
 
@@ -424,6 +424,36 @@ describe("splinterConnection", () => {
     expect(conninfo).toContain(` sslmode='${sslmode}' `);
     if (rootcert === undefined) expect(conninfo).not.toContain("sslrootcert");
     else expect(conninfo).toContain(` sslrootcert='${rootcert}' `);
+  });
+
+  // GitLab #2261: the scan's own session is opened at least as strict as PGSSLMODE. What it is given is what the child
+  // then asks for, so the two clients do not disagree: the option the floor returns, put back as the driver's ssl, makes
+  // the child ask for the same sslmode.
+  it.each([
+    [false, "require", "require"],
+    [false, "verify-ca", "verify-full"],
+    [false, "verify-full", "verify-full"],
+    [false, "prefer", "prefer"],
+    [false, "allow", undefined],
+    [false, "disable", undefined],
+    [false, "", undefined],
+    ["prefer", "require", "require"],
+    ["prefer", "prefer", undefined],
+    ["require", "require", undefined],
+    ["require", "verify-ca", "verify-full"],
+    ["require", "prefer", undefined],
+    ["verify-full", "require", undefined],
+    [true, "verify-full", undefined],
+  ] as const)("with driver ssl %s and PGSSLMODE=%s the scan's own session is opened with ssl %s", (ssl, pgsslmode, floor) => {
+    expect(sessionSslFloor(ssl, { PGSSLMODE: pgsslmode })).toBe(floor);
+    const opened = floor ?? ssl;
+    const child = / sslmode='([a-z-]+)' /.exec(splinterConnection({ ...base, ssl: opened }, { PGSSLMODE: pgsslmode }))![1];
+    const rank = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"];
+    expect(rank.indexOf(child!)).toBeGreaterThanOrEqual(rank.indexOf(pgsslmode === "" ? "disable" : pgsslmode));
+  });
+
+  it("refuses a PGSSLMODE libpq would not accept before the scan's own session is opened", () => {
+    expect(() => sessionSslFloor(false, { PGSSLMODE: "dummy-2261-strict" })).toThrow("the PGSSLMODE environment variable is not one of disable, allow, prefer, require, verify-ca or verify-full");
   });
 
   it("reads PGSSLMODE from the process environment by default, and refuses a value libpq would not accept without echoing it", () => {
