@@ -197,10 +197,14 @@ describe("client-supplied owner id trusted by an authenticated action (#221)", (
     expect(hits[0]).toMatchObject({ severity: "High", category: "Security", confidence: "Likely" });
     expect(hits[0]?.title).toContain("updateMemberRole");
     expect(hits[0]?.location).toBe("app/actions.ts:19");
-    expect(hits[0]?.evidence).toContain("currentUser");
-    // The action DOES authenticate and DOES validate — neither of the older checks fires,
-    // which is exactly why this class needed its own detector rather than a widened rule.
-    expect(taxonomies(findings)).not.toContain("M1 — Server Action missing authorization check");
+    expect(hits[0]?.evidence).toContain("`updateMemberRole` reads the caller's session (binding `currentUser`)");
+    // The action validates, so the validation check stays silent. GitLab #2281 (operator ruling
+    // 2026-11-27): it reads the session but nothing denies on it, which authenticates no one, so the
+    // data-write check now reports it too. Before, a session read anywhere before the write counted
+    // as the caller check and only this detector reached the row.
+    const unchecked = findings.filter((f) => f.taxonomy === "M1 — Server Action missing authorization check");
+    expect(unchecked.map((f) => [f.title, f.location])).toEqual([["Server Action `updateMemberRole` writes data without acting on the session it reads", "app/actions.ts:19"]]);
+    expect(unchecked[0]?.evidence).toContain("reads the caller's session with `getCurrentUser`, but nothing in it acts on that result");
     expect(taxonomies(findings)).not.toContain("M9 — Server Action missing input validation");
   });
 
@@ -515,8 +519,11 @@ describe("the two policy exclusions are counted, not silent (#1652)", () => {
     const emitted = (dir: string) =>
       [...new Set(detectAppRouterFindings(loadFixtureDir(`client-owner-id/${dir}`)).map((f) => f.taxonomy))].filter((t) => t !== OWNER_ID_SCOPE).sort();
     const VALIDATION = "M9 — Server Action missing input validation";
-    expect(emitted("positive")).toEqual([CLIENT_OWNER_ID]);
-    expect(emitted("positive-delete")).toEqual([CLIENT_OWNER_ID]);
+    // GitLab #2281: the two authenticated-shape positives read the session and never deny on it, so
+    // the data-write check reports them as well (operator ruling 2026-11-27); the negatives below,
+    // which deny on it or scope the write by it, stay as they were.
+    expect(emitted("positive")).toEqual([CLIENT_OWNER_ID, MISSING_AUTH].sort());
+    expect(emitted("positive-delete")).toEqual([CLIENT_OWNER_ID, MISSING_AUTH].sort());
     expect(emitted("positive-svc-bareid")).toEqual([CLIENT_OWNER_ID_NOAUTH, VALIDATION].sort());
     expect(emitted("positive-svc-insert")).toEqual([CLIENT_OWNER_ID_NOAUTH, VALIDATION].sort());
     expect(emitted("negative-rls-bareid")).toEqual([MISSING_AUTH, VALIDATION].sort());

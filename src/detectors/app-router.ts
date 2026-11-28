@@ -1082,8 +1082,8 @@ interface CheckSite {
 // `import()`, is `next-auth`, `next-auth/*` or `@auth/*`, or imports one (readerKindResolver's rule).
 // Clerk's the same way from `@clerk/*`. Everything else (an undeclared name, a parameter, a local
 // factory, a module outside the scan, one that imports both) is unknown, and its result is read as an
-// envelope whose members, not the object itself, prove a caller (`*`). The write check passes no
-// resolver: it orders the check call and reads the value only to tell a late check from a log line.
+// envelope whose members, not the object itself, prove a caller (`*`). Both ordering checks pass the
+// resolver (actionChecks), since both place a read at the denial on its value (GitLab #2281).
 const AUTH_READER = /auth$/i;
 
 function envelopeOf(sf: ts.SourceFile, call: ts.CallExpression, kindOf?: ReaderKind): readonly string[] {
@@ -1368,14 +1368,21 @@ function valuesFrom(x: ts.Node, path: readonly string[], fn: ts.Node, depth: num
   return [x];
 }
 
-function fromBinding(decl: ts.VariableDeclaration, name: ts.BindingName, path: readonly string[], fn: ts.Node, depth: number): ts.Node[] {
+// GitLab #2281: a pattern that destructures the value itself (`const { id } = await getCurrentUser()`,
+// not a member of an envelope) throws for an absent caller, so the pattern is a value throwsWhenEmpty
+// reads as a denial where the declaration runs.
+const DESTRUCTURED = new WeakSet<ts.Node>();
+
+function fromBinding(decl: ts.VariableDeclaration | ts.ParameterDeclaration, name: ts.BindingName, path: readonly string[], fn: ts.Node, depth: number): ts.Node[] {
   if (ts.isIdentifier(name)) return readsOf(name.text, decl.end, fn, decl).flatMap((r) => valuesFrom(r, path, fn, depth) ?? []);
-  if (ts.isArrayBindingPattern(name)) return [];
-  return name.elements.flatMap((el) => {
+  if (path.length === 0) DESTRUCTURED.add(name);
+  const own = path.length === 0 ? [name] : [];
+  if (ts.isArrayBindingPattern(name)) return own;
+  return [...own, ...name.elements.flatMap((el) => {
     if (path.length === 0) return fromBinding(decl, el.name, [], fn, depth);
     const key = el.propertyName ?? el.name;
     return (ts.isIdentifier(key) || ts.isStringLiteral(key)) && pathStep(key.text, path[0]) ? fromBinding(decl, el.name, path.slice(1), fn, depth) : [];
-  });
+  })];
 }
 
 // Whether `scope` itself declares `name` (a block's own variables, a function's parameters, a catch
@@ -1407,7 +1414,10 @@ function readsOf(name: string, from: number, fn: ts.Node, origin: ts.Node): ts.I
   findAssignments(fn);
   const out: ts.Identifier[] = [];
   const visit = (n: ts.Node) => {
-    if (ts.isIdentifier(n) && n.text === name && n.pos >= from && n.end <= cut && !targets.has(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !ts.isBindingElement(n.parent) && !ts.isVariableDeclaration(n.parent)) {
+    // GitLab #2281: a name an initializer reads (`const session = s`) is a read; the name a declaration
+    // or binding element declares is not.
+    const declared = (ts.isBindingElement(n.parent) && (n.parent.name === n || n.parent.propertyName === n)) || (ts.isVariableDeclaration(n.parent) && n.parent.name === n);
+    if (ts.isIdentifier(n) && n.text === name && n.pos >= from && n.end <= cut && !targets.has(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !declared) {
       let shadowed = false;
       for (let a = n.parent; a && a !== fn.parent && !shadowed; a = a.parent) if (!encloses(a, origin) && declaresName(a, name, origin)) shadowed = true;
       if (!shadowed) out.push(n);
@@ -1475,11 +1485,13 @@ function denialOn(v: ts.Node, dc: DeniesCall = noResolver): ts.Node | undefined 
   return undefined;
 }
 
-// A property read on the value that throws when the caller is absent (`user.id`, `session!.user`; not
-// `user?.id`): an anonymous caller stops there as surely as on an explicit `throw`.
+// A property read on the value that throws when the caller is absent (`user.id`, `session!.user`,
+// `(await getCurrentUser()).id`; not `user?.id`), or a pattern that destructures it (DESTRUCTURED): an
+// anonymous caller stops there as surely as on an explicit `throw`.
 function throwsWhenEmpty(v: ts.Node): ts.Node | undefined {
+  if (DESTRUCTURED.has(v)) return v;
   let u = skipParensUp(v);
-  while (ts.isNonNullExpression(u.parent)) u = skipParensUp(u.parent);
+  while (ts.isNonNullExpression(u.parent) || ts.isAwaitExpression(u.parent)) u = skipParensUp(u.parent);
   const p = u.parent;
   return (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === u && p.questionDotToken === undefined ? p : undefined;
 }
@@ -1492,20 +1504,28 @@ function throwsWhenEmpty(v: ts.Node): ts.Node | undefined {
 // (!isAllowed(session)) return`, `if (isGuest(await getServerSession())) revalidateTag(tag)`), the
 // read keeps main's call-position answer: silent for the stored-session denials, reported for the
 // inline forms whose purge sits under the call.
-function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node, dc: DeniesCall = noResolver): boolean {
+// GitLab #2281: the data-write check places its checks here too. `inside` says which nodes are
+// evaluated as part of `e` before it acts: the purge's own arguments by default; for a write, its
+// arguments and builder chain (writeInside), where a check that settles also counts.
+function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node, dc: DeniesCall = noResolver, inside?: (d: ts.Node) => boolean): boolean {
   const settled = settledAt(site, fn);
-  if (!site.reads) return settled.some((n) => runsBefore(n, e, fn, false, true));
-  const denies = (d: ts.Node | undefined) => d !== undefined && (runsBefore(d, e, fn) || encloses(e, d));
-  return settled.some((at) => {
-    const values = readValues(site, at, fn);
-    if (values === undefined) return runsBefore(site.call, e, fn);
-    if (values.some((v) => !PROXY_VALUES.has(v) && (runsBefore(v, e, fn, true) || denies(denialOn(v, dc)) || denies(throwsWhenEmpty(v))))) return true;
-    // 356-S3-1: for a reader of unknown kind (`*`) the object proves nothing as a condition the purge
-    // sits under, but a denial on it with the right polarity (`if (!s) redirect(…)`) keeps main's
-    // answer for the stored denial forms: credited, as main credited the read before the purge.
-    if (site.envelope[0] === "*" && (readValues({ ...site, envelope: [] }, at, fn) ?? []).some((v) => !PROXY_VALUES.has(v) && denies(denialOn(v, dc)))) return true;
-    return values.some((v) => PROXY_VALUES.has(v) && decidesCondition(v)) && runsBefore(site.call, e, fn);
-  });
+  if (!site.reads) return settled.some((n) => runsBefore(n, e, fn, false, true) || (inside?.(n) ?? false));
+  return settled.some((at) => readGuards(site, (envelope) => readValues({ ...site, envelope }, at, fn), e, fn, dc, inside ?? ((d) => encloses(e, d))));
+}
+
+// Whether a denial acting on the value of the read `site` has run before `e`. `valuesOf` gives the
+// value's expressions for an envelope path (readValues for a settled read, the parameter a read hands
+// its result to for a callback).
+function readGuards(site: CheckSite, valuesOf: (envelope: readonly string[]) => ts.Node[] | undefined, e: ts.Node, fn: ts.Node, dc: DeniesCall, inside: (d: ts.Node) => boolean): boolean {
+  const denies = (d: ts.Node | undefined) => d !== undefined && (runsBefore(d, e, fn) || inside(d));
+  const values = valuesOf(site.envelope);
+  if (values === undefined) return runsBefore(site.call, e, fn);
+  if (values.some((v) => !PROXY_VALUES.has(v) && (runsBefore(v, e, fn, true) || denies(denialOn(v, dc)) || denies(throwsWhenEmpty(v))))) return true;
+  // 356-S3-1: for a reader of unknown kind (`*`) the object proves nothing as a condition the purge
+  // sits under, but a denial on it with the right polarity (`if (!s) redirect(…)`) keeps main's
+  // answer for the stored denial forms: credited, as main credited the read before the purge.
+  if (site.envelope[0] === "*" && (valuesOf([]) ?? []).some((v) => !PROXY_VALUES.has(v) && denies(denialOn(v, dc)))) return true;
+  return values.some((v) => PROXY_VALUES.has(v) && decidesCondition(v)) && runsBefore(site.call, e, fn);
 }
 
 // GitLab #2201 (356-R1-2): a write's receiver must look like a database handle, not merely carry a
@@ -1629,26 +1649,53 @@ function unconditionalIn(a: ts.Node, arm: ts.Node): boolean {
   return true;
 }
 
-// 356-R1-1: whether the check `c` has run before the write on every path. Besides #1964's rule on the
-// check call, a check inside the write's own arguments or builder chain is evaluated before the query
-// is sent (`db.post.update({ data: { editorId: (await requireUser()).id } })`), and a write inside a
-// callback handed to the check runs only after it (`withAuth(async (user) => write)`,
-// `requireUser().then(() => write)`).
-function guardsWrite(c: CheckSite, ws: WriteSite, fn: ts.Node): boolean {
-  if (runsBefore(c.call, ws.at, fn, false, !c.reads)) return true;
-  if (encloses(ws.top, c.call) && !functionBetween(c.call, ws.top)) return true;
+// GitLab #2281: what runs as part of the write `ws` before it acts. Its arguments and builder chain are
+// evaluated before the query is sent (`db.post.update({ where: { authorId: user.id } })`,
+// `db.from("posts").update(…).eq("user_id", user.id)`: a builder runs only when awaited), so a denial
+// there counts, unless something between them is conditional or a callback (`.then((r) => r && s.id)`).
+const writeInside = (ws: WriteSite) => (d: ts.Node) => encloses(ws.top, d) && unconditionalIn(d, ws.top);
+
+// GitLab #2281 (operator ruling 2026-11-27): a check guards the write where the purge check places it
+// (checkGuards): a check that can deny where it settles, a read where a denial acting on its value runs.
+// A session read that nothing denies on is no caller check. 356-R1-1: a write inside a callback handed
+// to a check that can deny runs only after it (`withAuth(async (user) => write)`, `requireUser().then(()
+// => write)`); handed to a read, the callback's parameter is the read's value and a denial on it counts
+// as on any other (`auth().then((s) => { if (!s) throw …; write })`).
+function guardsWrite(c: CheckSite, ws: WriteSite, fn: ts.Node, dc: DeniesCall): boolean {
+  const inside = writeInside(ws);
+  if (checkGuards(c, ws.at, fn, dc, inside)) return true;
   for (let f = enclosingFunction(ws.call, fn); f; f = enclosingFunction(f, fn)) {
     const arg = skipParensUp(f);
-    if (ts.isCallExpression(arg.parent) && arg.parent.arguments.includes(arg as ts.Expression) && calleeReaches(arg.parent, c.call)) return true;
+    if (!(ts.isCallExpression(arg.parent) && arg.parent.arguments.includes(arg as ts.Expression) && calleeReaches(arg.parent, c.call))) continue;
+    if (!c.reads) return true;
+    const param = (f as ts.SignatureDeclarationBase).parameters[0];
+    return param !== undefined && readGuards(c, (envelope) => fromBinding(param, param.name, envelope, f, 1), ws.at, fn, dc, inside);
   }
   return false;
 }
 
-// 356-R1-1: an if/else or `?:` that runs before the write and has a check on every arm guards it
-// (`if (x) await requireAdmin(); else await requireUser();`).
-function armsGuard(checks: CheckSite[], at: ts.Node, fn: ts.Node): boolean {
+// Where the check `c` decides: where a check that can deny settles; for a read, each denial that acts
+// on its value. `keep` adds the places a read keeps main's call-position answer (a result this does not
+// model, a call of unknown polarity deciding a condition), which credit it but are no proof it denies.
+function decisionPoints(c: CheckSite, fn: ts.Node, dc: DeniesCall, keep: boolean): ts.Node[] {
+  const settled = settledAt(c, fn);
+  if (!c.reads) return settled;
+  return settled.flatMap((at) => {
+    const values = readValues(c, at, fn);
+    if (values === undefined) return keep ? [c.call] : [];
+    const own = values.filter((v) => !PROXY_VALUES.has(v)).flatMap((v) => [denialOn(v, dc), throwsWhenEmpty(v)]);
+    const object = c.envelope[0] === "*" ? (readValues({ ...c, envelope: [] }, at, fn) ?? []).filter((v) => !PROXY_VALUES.has(v)).map((v) => denialOn(v, dc)) : [];
+    const proxy = keep && values.some((v) => PROXY_VALUES.has(v) && decidesCondition(v)) ? [c.call] : [];
+    return [...own, ...object, ...proxy].filter((d): d is ts.Node => d !== undefined);
+  });
+}
+
+// 356-R1-1: an if/else or `?:` that runs before the write and decides a check on every arm guards it
+// (`if (x) await requireAdmin(); else await requireUser();`, or a read and the denial on it in each arm).
+function armsGuard(checks: CheckSite[], at: ts.Node, fn: ts.Node, dc: DeniesCall): boolean {
+  const points = checks.flatMap((c) => decisionPoints(c, fn, dc, true));
   const checked = (arm: ts.Node): boolean =>
-    ts.isIfStatement(arm) && arm.elseStatement !== undefined ? checked(arm.thenStatement) && checked(arm.elseStatement) : checks.some((c) => encloses(arm, c.call) && unconditionalIn(c.call, arm));
+    ts.isIfStatement(arm) && arm.elseStatement !== undefined ? checked(arm.thenStatement) && checked(arm.elseStatement) : points.some((d) => encloses(arm, d) && unconditionalIn(d, arm));
   let hit = false;
   const visit = (n: ts.Node) => {
     if (hit || (n !== fn && ts.isFunctionLike(n))) return;
@@ -1660,30 +1707,43 @@ function armsGuard(checks: CheckSite[], at: ts.Node, fn: ts.Node): boolean {
   return hit;
 }
 
-// Whether a check found after a write is a check at all: one that denies on its own, or a read with a
-// denial acting on its value. A session read after the write for a log line is not.
-function actsAsCheck(c: CheckSite, fn: ts.Node): boolean {
-  return !c.reads || settledAt(c, fn).some((at) => (readValues(c, at, fn) ?? []).some((v) => !PROXY_VALUES.has(v) && (denialOn(v) !== undefined || throwsWhenEmpty(v) !== undefined)));
+// Whether a check is a check at all: one that denies on its own, or a read with a denial acting on its
+// value somewhere in the action. A session read for a log line is not.
+const actsAsCheck = (c: CheckSite, fn: ts.Node, dc: DeniesCall): boolean => !c.reads || decisionPoints(c, fn, dc, false).length > 0;
+
+// Whether the read's value, or for a reader of unknown kind the object itself, takes part in a
+// condition anywhere in the action (`if (s) … else write`, `s || write`, `if (s == null)`, `switch
+// (s)`): the action acts on the read, if not with a denial.
+const decidesOn = (c: CheckSite, fn: ts.Node): boolean =>
+  settledAt(c, fn).some((at) => [...(readValues(c, at, fn) ?? []), ...(c.envelope[0] === "*" ? (readValues({ ...c, envelope: [] }, at, fn) ?? []) : [])].some((v) => decidesCondition(v) || inCondition(v)));
+
+function inCondition(v: ts.Node): boolean {
+  for (let c: ts.Node = v, p = v.parent; p && !ts.isFunctionLike(p) && !isStatementList(p); c = p, p = p.parent) {
+    if ((ts.isIfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p) || ts.isSwitchStatement(p) || ts.isCaseClause(p)) && c === p.expression) return true;
+    if ((ts.isForStatement(p) || ts.isConditionalExpression(p)) && c === p.condition) return true;
+    if (ts.isBinaryExpression(p) && SHORT_CIRCUIT.has(p.operatorToken.kind) && c === p.left) return true;
+  }
+  return false;
 }
 
 interface WriteVerdict {
   write: WriteSite;
   // "late": a check starts after the write (or holds it in its arguments) and none runs before it.
-  // "branch": a check comes before the write but sits in a branch, loop, catch or short-circuit that
-  // does not run on every path to it.
-  reason: "late" | "branch";
+  // "branch": a check that can deny comes before the write but sits in a branch, loop, catch or
+  // short-circuit that does not run on every path to it.
+  // "unsettled": a check that can deny is called before the write but not awaited before it runs.
+  // "read": a session read comes before the write, and the denial acting on it does not run before it.
+  // "unchecked": a session read comes before the write and nothing in the action denies on it.
+  reason: "late" | "branch" | "unsettled" | "read" | "unchecked";
   check: CheckSite;
 }
 
-// GitLab #2201: the first write no check runs before on every path, when the order is clear. The
-// write check orders the check CALL (#1964's rule), not the denial on a read's result (#2210's, which
-// the purge check uses): a write is routinely scoped by the identity the read returned
-// (`.eq("user_id", user.id)`), which denies an anonymous caller without any branch on it (GitLab
-// #2281). Every write is held to it, not only the first. When the only checks before a write sit in a
-// nested function (a callback or closure the walk does not follow), the order is not decided and the
-// check keeps main's answer: silent (356-R1-1).
+// GitLab #2201: the first write no check guards on every path, when the order is clear. Every write is
+// held to it, not only the first. When the only checks before a write sit in a nested function (a
+// callback or closure the walk does not follow), the order is not decided and the check keeps main's
+// answer: silent (356-R1-1).
 // A call named like a guard the AUTH_PATTERN vocabulary does not know (`requireAdmin()`,
-// `ensureMember(id)`, `assertOwner(post)`): it may be the real check, so it guards a write it runs
+// `ensureMember(id)`, `assertOwner(post)`): it may be the real check, so it guards a write it settles
 // before, though on its own it never makes the action checked (356-R1-1).
 const CHECK_SHAPED = /^(require|assert|ensure|verify|check|authori[sz]e|guard|protect)[A-Z_]/;
 
@@ -1698,7 +1758,7 @@ function checkShapedCalls(fn: ts.Node): CheckSite[] {
   return out;
 }
 
-function unguardedWrite(fn: ts.Node, found: CheckSite[]): WriteVerdict | undefined {
+function unguardedWrite(fn: ts.Node, found: CheckSite[], dc: DeniesCall = noResolver): WriteVerdict | undefined {
   // A check inside a function the action only defines runs where that function is called; gateSites
   // places it there (`await ensure()`), so its body's own call has no position of its own.
   const defined = (c: CheckSite) => {
@@ -1710,22 +1770,37 @@ function unguardedWrite(fn: ts.Node, found: CheckSite[]): WriteVerdict | undefin
   const guards = [...checks, ...checkShapedCalls(fn)];
   for (const w of writeSites(fn)) {
     const ws = writeSiteOf(w, fn);
-    if (!ws || guards.some((c) => guardsWrite(c, ws, fn)) || armsGuard(guards, ws.at, fn)) continue;
-    const before = checks.filter((c) => c.call.getEnd() <= ws.at.getStart());
+    if (!ws || guards.some((c) => guardsWrite(c, ws, fn, dc)) || armsGuard(guards, ws.at, fn, dc)) continue;
+    const late = () => checks.find((c) => (c.call.getStart() >= ws.at.getEnd() || (encloses(c.call, ws.call) && !functionBetween(ws.call, c.call))) && actsAsCheck(c, fn, dc));
+    const before = checks.filter((c) => c.call.getEnd() <= ws.at.getStart() || writeInside(ws)(c.call));
     if (before.length === 0) {
-      const late = checks.find((c) => (c.call.getStart() >= ws.at.getEnd() || (encloses(c.call, ws.call) && !functionBetween(ws.call, c.call))) && actsAsCheck(c, fn));
-      if (late) return { write: ws, reason: "late", check: late };
+      const after = late();
+      if (after) return { write: ws, reason: "late", check: after };
       continue;
     }
     if (before.some((c) => ((f) => f !== undefined && !encloses(f, ws.at))(enclosingFunction(c.call, fn)))) continue;
-    return { write: ws, reason: "branch", check: before[0]! };
+    return { write: ws, ...whyUnguarded(before, ws, fn, dc, late) };
   }
   return undefined;
+}
+
+function whyUnguarded(before: CheckSite[], ws: WriteSite, fn: ts.Node, dc: DeniesCall, late: () => CheckSite | undefined): Pick<WriteVerdict, "reason" | "check"> {
+  const settlesFirst = (c: CheckSite) => settledAt(c, fn).some((n) => n.getEnd() <= ws.at.getStart() || writeInside(ws)(n));
+  const unsettled = before.find((c) => !c.reads && !settlesFirst(c));
+  if (unsettled) return { reason: "unsettled", check: unsettled };
+  const deny = before.find((c) => !c.reads);
+  if (deny) return { reason: "branch", check: deny };
+  const acted = before.find((c) => actsAsCheck(c, fn, dc)) ?? before.find((c) => decidesOn(c, fn));
+  if (acted) return { reason: "read", check: acted };
+  const after = late();
+  return after ? { reason: "late", check: after } : { reason: "unchecked", check: before[0]! };
 }
 
 function writeReason(v: WriteVerdict): string {
   const { check, write } = v;
   if (v.reason === "branch") return `The check runs only on some paths: \`${check.name}\` sits in a branch, loop, catch clause or short-circuit that does not run before this write (\`${write.verb}\`).`;
+  if (v.reason === "unsettled") return `The check does not settle before the write: \`${check.name}\` is not awaited before \`${write.verb}\` runs, so the write goes ahead before the check has decided and a rejection cannot stop it.`;
+  if (v.reason === "read") return `The check runs after the write or only on some paths: \`${check.name}\` only reads the session, and nothing that stops a caller it finds absent (a return, throw or redirect on its result, a property read that throws when it is empty, or a condition that lets the write run only for a present caller) runs before this write (\`${write.verb}\`) on every path to it.`;
   if (encloses(check.call, write.call)) return `The check runs after the write: \`${write.verb}\` runs inside the arguments of \`${check.name}\`, so the write has already run for any caller by the time the check can deny.`;
   return `The check runs after the write: \`${check.name}\` is called after \`${write.verb}\`, so the write has already run for any caller by the time the check can deny.`;
 }
@@ -1760,6 +1835,27 @@ function enclosingChildOf(n: ts.Node, block: ts.Node): ts.Statement | undefined 
   return undefined;
 }
 
+// The checks an action makes, for both ordering checks (GitLab #1964, #2201, #2281). Each auth call in
+// the action (AUTH_PATTERN on its callee) and each call gateIn accepts as a gate is a check site. An
+// AUTH_PATTERN mention that is no call (a value passed along) has no position to order, so it keeps the
+// earlier answer: silent. 356-S3-1: an envelope read (Clerk's or an unknown kind's `auth`) that also
+// resolves to a local helper which only reads (a wrapper named `auth`) is read once, with the envelope
+// its import gives; a resolved helper that can deny still counts as the denying check it is.
+function actionChecks(sources: Map<string, ts.SourceFile>, sf: ts.SourceFile, path: string, action: ts.Node, gates: GateResolver, aliases: PathAlias[]): CheckSite[] {
+  const inline = authCallSites(sf, action, readerKindResolver(sources, path, aliases));
+  const duplicate = (g: CheckSite) => g.reads && inline.some((c) => c.call === g.call && c.envelope.length > 0);
+  return [...inline, ...gates.gateSites(AUTH_PATTERN, path, action).filter((g) => !duplicate(g))];
+}
+
+// Whether a call the action makes denies on its own: a helper this pass resolves that can deny, or one
+// declared `asserts` (356-R1-3).
+const deniesCallIn =
+  (gates: GateResolver, path: string): DeniesCall =>
+  (call) => {
+    const decl = gates.declarationOf(path, call);
+    return decl !== undefined && (canDeny(decl) || (ts.isFunctionLike(decl) && (decl as ts.SignatureDeclarationBase).type !== undefined && ts.isTypePredicateNode((decl as ts.SignatureDeclarationBase).type!) && (decl as ts.SignatureDeclarationBase).type!.getText().startsWith("asserts")));
+  };
+
 function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId: NextId, mutationsFor: (path: string, sf: ts.SourceFile) => ServerMutation[], noun: string, aliases: PathAlias[]): Finding[] {
   const findings: Finding[] = [];
   const gates = new GateResolver(sources, aliases);
@@ -1769,26 +1865,15 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
     for (const action of mutationsFor(path, sf)) {
       const text = stripLiteralsAndComments(sf, action.node);
       const anyCheck = AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node) !== undefined;
-      // GitLab #1964: a check counts only where it runs before the purge. Each auth call in the
-      // action (AUTH_PATTERN on its callee) and each call gateIn accepts as a gate is a check site.
-      // An AUTH_PATTERN mention that is no call (a value passed along) has no position to order, so
-      // it keeps the earlier answer: silent.
-      // 356-S3-1: an envelope read (Clerk's or an unknown kind's `auth`) that also resolves to a local
-      // helper which only reads (a wrapper named `auth`) is read once, with the envelope its import gives;
-      // a resolved helper that can deny still counts as the denying check it is.
-      const inline = anyCheck ? authCallSites(sf, action.node, readerKindResolver(sources, path, aliases)) : [];
-      const duplicate = (g: CheckSite) => g.reads && inline.some((c) => c.call === g.call && c.envelope.length > 0);
-      const checks = anyCheck ? [...inline, ...gates.gateSites(AUTH_PATTERN, path, action.node).filter((g) => !duplicate(g))] : [];
+      // GitLab #1964: a check counts only where it runs before the purge.
+      const checks = anyCheck ? actionChecks(sources, sf, path, action.node, gates, aliases) : [];
       if (anyCheck && checks.length === 0) continue;
+      const deniesCall = deniesCallIn(gates, path);
       // The data-write check owns an action that writes with no check, or writes before its check
       // (GitLab #2201): one defect, one finding. A write the check guards leaves the purge to this one.
-      if (isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node) && (!anyCheck || unguardedWrite(action.node, checks) !== undefined)) continue;
+      if (isDbMutationChain(text) && !onlyBuiltinCollectionMutations(sf, action.node) && (!anyCheck || unguardedWrite(action.node, checks, deniesCall) !== undefined)) continue;
       const params = collectParamRootNames(action.node);
       const clientNames = new Set([...params, ...collectDerivedClientNames(action.node, params)]);
-      const deniesCall: DeniesCall = (call) => {
-        const decl = gates.declarationOf(path, call);
-        return decl !== undefined && (canDeny(decl) || (ts.isFunctionLike(decl) && (decl as ts.SignatureDeclarationBase).type !== undefined && ts.isTypePredicateNode((decl as ts.SignatureDeclarationBase).type!) && (decl as ts.SignatureDeclarationBase).type!.getText().startsWith("asserts")));
-      };
       for (const site of calledSites(action.node)) {
         const purge = site.qualifier === undefined ? purgers.get(site.name) : undefined;
         const arg = site.node.arguments[0];
@@ -2227,7 +2312,10 @@ function detectClientSuppliedOwnerId(
           taxonomy: hasAuth ? "M1 — Client-supplied owner id trusted by authenticated action" : "M1 — Client-supplied owner id trusted by unauthenticated service-role action",
           location: loc(path, sf, site.node),
           evidence: hasAuth
-            ? `\`${action.name}\` authenticates the caller (binding \`${sessionName}\`) but decides which row it writes with \`${siteText}\` on a value that comes from the action's own arguments, not from \`${sessionName}\`. No comparison between the two appears in the body.`
+            // GitLab #2281: "reads the caller's session", not "authenticates the caller": a session
+            // read that nothing denies on authenticates no one (operator ruling 2026-11-27), and the
+            // data-write check reports that action beside this finding.
+            ? `\`${action.name}\` reads the caller's session (binding \`${sessionName}\`) but decides which row it writes with \`${siteText}\` on a value that comes from the action's own arguments, not from \`${sessionName}\`. No comparison between the two appears in the body.`
             // #1434: the old sentence read "makes no auth/session call at all … Nothing anywhere
             // checks the caller may touch that row" — two claims this check never established. It
             // reads the action's own body and, since #1263's resolver was wired in above, the body
@@ -2787,23 +2875,29 @@ function detectServerActionAuthAndValidation(
       if (!isDbMutationChain(text) || onlyBuiltinCollectionMutations(sf, action.node)) continue;
 
       const anyCheck = AUTH_PATTERN.test(text) || gates.gateIn(AUTH_PATTERN, path, action.node) !== undefined;
-      // GitLab #2201: a check counts only where its call runs before each of the action's writes, on
-      // every path (#1964's rule; unguardedWrite says why not #2210's). An AUTH_PATTERN mention that
-      // is no call has no position to order, so it keeps the earlier answer: no finding.
-      const checks = anyCheck ? [...authCallSites(sf, action.node), ...gates.gateSites(AUTH_PATTERN, path, action.node)] : [];
-      const lateWrite = checks.length > 0 ? unguardedWrite(action.node, checks) : undefined;
+      // GitLab #2201, #2281: a check counts only where it has decided before each of the action's
+      // writes, on every path, placed as the purge check places it (checkGuards). An AUTH_PATTERN
+      // mention that is no call has no position to order, so it keeps the earlier answer: no finding.
+      const checks = anyCheck ? actionChecks(sources, sf, path, action.node, gates, aliases) : [];
+      const lateWrite = checks.length > 0 ? unguardedWrite(action.node, checks, deniesCallIn(gates, path)) : undefined;
       if (lateWrite) {
         const verb = lateWrite.write.verb;
+        const unchecked = lateWrite.reason === "unchecked";
+        const lead = lateWrite.reason === "unsettled" ? "calls a caller check, but does not wait for it" : lateWrite.reason === "read" ? "reads the caller's session, but does not deny on it first" : "calls a caller check, but not first";
         findings.push(
           makeFinding(nextId, {
-            title: `${noun} \`${action.name}\` writes data before its caller check runs`,
+            title: unchecked ? `${noun} \`${action.name}\` writes data without acting on the session it reads` : `${noun} \`${action.name}\` writes data before its caller check runs`,
             severity: "High",
             confidence: "Likely",
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, lateWrite.write.call),
-            evidence: `\`${action.name}\` is a ${noun} that writes data (\`${verb}\`) and calls a caller check, but not first. ${writeReason(lateWrite)} (GitLab #2201.)`,
-            impact: `${noun}s are public POST endpoints, invocable directly with a crafted request. The write runs for a caller the check would reject: by the time it denies, the data has already changed.`,
+            evidence: unchecked
+              ? `\`${action.name}\` is a ${noun} that writes data (\`${verb}\`) and reads the caller's session with \`${lateWrite.check.name}\`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. A caller with no session reaches the write. (GitLab #2281.)`
+              : `\`${action.name}\` is a ${noun} that writes data (\`${verb}\`) and ${lead}. ${writeReason(lateWrite)} (GitLab #2201.)`,
+            impact: unchecked
+              ? `${noun}s are public POST endpoints, invocable directly with a crafted request. Reading the session does not stop a caller who has none: the write runs for any caller.`
+              : `${noun}s are public POST endpoints, invocable directly with a crafted request. The write runs for a caller the check would reject: by the time it denies, the data has already changed.`,
             fix: "Run the caller check (`await requireUser()`, or the session read and the denial that acts on it) before every write, on every path that reaches it.",
             value: 5,
             ease: 3,
