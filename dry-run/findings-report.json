@@ -3,7 +3,7 @@
     "client": "Calibration target (internal dry run — GitLab #31)",
     "subtitle": "PARTIAL — mechanical scan + M1 detect-deeper only; no live DB/Docker in this pass",
     "date": "Undated calibration snapshot",
-    "commit": "Retained target tree 0b7c4bddd290ed14ccce9773016b1ae3629f9f0d",
+    "commit": "Retained target tree d1626579ab842e5ccfeb13a5dd63a3b1a1f0e388",
     "auditor": "Harvey dry-run harness (src/cli/dry-run.ts)",
     "confidential": false,
     "overallHealth": 0,
@@ -149788,7 +149788,7 @@
   "artifactLinkage": {
     "schemaVersion": 1,
     "rawSha256": "1b2e25d8868602b7ff9b4f12c7d200ff301da206765225936378badbb16dd64c",
-    "targetTree": "0b7c4bddd290ed14ccce9773016b1ae3629f9f0d",
+    "targetTree": "d1626579ab842e5ccfeb13a5dd63a3b1a1f0e388",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"
   }
