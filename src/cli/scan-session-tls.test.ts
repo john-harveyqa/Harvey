@@ -643,7 +643,8 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     dialled = [];
     vi.spyOn(NetSocket.prototype, "connect").mockImplementation(function (this: unknown, ...args: unknown[]) {
       dialled.push(JSON.stringify(args));
-      throw new Error("blocked by the #2359 test: no socket may be opened");
+      (this as NetSocket).destroy(Object.assign(new Error("blocked by the #2359 test: no socket may be opened"), { code: "ECONNREFUSED" }));
+      return this;
     } as never);
   });
   const SPELLINGS = ["0127.0.0.1", "0177.0.0.1", "010.0.0.1", "127.000.000.001", "127.1", "0x7f.0.0.1", "0x7f000001", "2130706433", "017700000001", "127.0.0.1."];
@@ -759,8 +760,8 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
   });
 
 
-  // 371-S2-1: the driver cuts the host list at the FIRST `@` of the authority and the password at the LAST, so a password with
-  // an unencoded `@` (and a `,`) puts a piece of itself in the host list. Such a string is refused up front with a message
+  // 371-S2-1, 371-R3-1: the driver cuts the host list at the FIRST `@` of the authority and the password at the LAST, so a password
+  // with an unencoded `@` beside a host LIST puts a piece of itself in the list. Such a string is refused up front with a message
   // that quotes nothing from it; and no refusal names a host by its text. FAKE passwords only. Every substring of length 3 or
   // more of the password, typed and decoded, must be absent from the findings, the rendered report, stdout and stderr.
   const LEAKS: readonly (readonly [string, string, boolean])[] = [
@@ -784,7 +785,7 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     expect(wire!.connections).toBe(0);
     if (overlaps) {
       expect(findings).toBeUndefined();
-      expect(failure).toContain("more than one unencoded `@`");
+      expect(failure).toContain("lists several hosts and holds more than one unencoded `@`");
       expect(failure).toContain("%40");
     }
     const doc = findings ? ({ meta: RENDER_META, findings } as FindingsDocument) : undefined;
@@ -795,6 +796,33 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
       for (let i = 0; i + 3 <= form.length; i++) for (let n = 3; i + n <= form.length; n++) {
         expect(everything.includes(form.slice(i, i + n)), `a ${n}-character part of the password, at ${i}, is in the output`).toBe(false);
       }
+    }
+  });
+
+  // 371-R3-1: a single host with a raw `@` in the password reads as on main (the driver takes its one host after the LAST `@`),
+  // so it is not refused: the scan goes on to dial `localhost`, never a piece of the password, and no part of the password is
+  // in any output.
+  const SINGLE: readonly (readonly [string, string])[] = [
+    ["a raw @", "Zq7vXk9@pwTail"],
+    ["a raw @ and a non-ASCII character", "Zq7vXk9@swörd"],
+    ["a raw @ and a numeric-looking tail", "Zq7vXk9@0177Tail"],
+    ["a raw @ and a space", "Zq7vXk9@pw Tail"],
+    ["two raw @ and a numeric-looking tail", "Zq7vXk9@0177@pwTail"],
+  ];
+  it.each(SINGLE)("a single host with a password holding %s is not refused, dials only localhost, and leaves no part of the password in any output", async (_label, password) => {
+    const printed: string[] = [];
+    vi.mocked(console.log).mockImplementation((...args: unknown[]) => { printed.push(args.join(" ")); });
+    await start({ tls: fixtures.servers.private });
+    vi.stubEnv("SUPABASE_LOCAL_DB_URL", `postgresql://${ROLE}:${password}@localhost:${wire!.port}/postgres`);
+    const { findings, failure } = await runScan();
+    // Not refused: no SB-SESSION-TLS-00 host row and no overlap error; the scan reached the (stubbed) dial of the one host.
+    expect(findings?.some((f) => f.id === "SB-SESSION-TLS-00" && f.evidence.includes("HOST_NOT_CANONICAL_IPV4"))).not.toBe(true);
+    expect(failure ?? "").not.toContain("unencoded `@`");
+    expect(dialledForDatabase().length).toBeGreaterThan(0);
+    for (const call of dialledForDatabase()) expect(call).toContain("localhost");
+    const everything = [failure ?? "", JSON.stringify(findings ?? []), ...printed, ...lastErrors, ...dialled].join("\n");
+    for (let i = 0; i + 3 <= password.length; i++) for (let n = 3; i + n <= password.length; n++) {
+      expect(everything.includes(password.slice(i, i + n)), `a ${n}-character part of the password, at ${i}, is in the output`).toBe(false);
     }
   });
 
@@ -820,7 +848,7 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
 
   it("detect-deeper's own session refuses it before any socket too", async () => {
     const { withReadOnlySession } = await import("./detect-deeper.js");
-    await expect(withReadOnlySession(`postgresql://${ROLE}:${PASSWORD}@0177.0.0.1:5432/postgres`, async () => 1)).rejects.toThrow(/host 1 of 1: a numeric IPv4 address not written as four plain decimal numbers in the connection/);
+    await expect(withReadOnlySession(`postgresql://${ROLE}:${PASSWORD}@0177.0.0.1:5432/postgres`, async () => 1)).rejects.toThrow(/host 1 of 1: a numeric IPv4 address not written as four plain decimal numbers in the host list \(the connection string or PGHOST\)/);
     expect(dialled).toEqual([]);
   });
 });

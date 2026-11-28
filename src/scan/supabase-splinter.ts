@@ -509,7 +509,7 @@ export function splinterConnection(target: ResolvedPgTarget, env: NodeJS.Process
     ports = [socket[1]!];
   } else {
     const misspelt = refusedHosts(target.host);
-    if (misspelt.length > 0) throw new Error(`Refusing to run the local Supabase scan: ${misspelt.join("; ")} in the connection string's host list, which the database driver, its certificate check and the Advisor's PostgreSQL client can each read as a different address (GitLab #2359). Write a numeric address in ordinary dotted-decimal form, such as 127.0.0.1, and an international host name in its xn-- (punycode) form, or name the host in ASCII, and re-run.`);
+    if (misspelt.length > 0) throw new Error(`Refusing to run the local Supabase scan: ${misspelt.join("; ")} in the host list (the connection string or PGHOST), which the database driver, its certificate check and the Advisor's PostgreSQL client can each read as a different address (GitLab #2359). Write a numeric address in ordinary dotted-decimal form, such as 127.0.0.1, and an international host name in its xn-- (punycode) form, or name the host in ASCII, and re-run.`);
     // Node's net.connect reads an empty host as localhost.
     hosts = target.host.map((host) => (host === "" ? "localhost" : host));
     // libpq would read either as a socket, where the driver connects over TCP.

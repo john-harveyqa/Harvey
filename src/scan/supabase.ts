@@ -163,13 +163,21 @@ export function readOnlyLocalConnection(connectionString: string): string {
   if (connectionString.slice(hostsStart, hostsEnd === -1 ? undefined : hostsStart + hostsEnd).split(",").some((host) => host.startsWith("["))) {
     throw new Error("Local mode does not connect to an IPv6 address written in brackets in the connection URI: the database driver reads it as the host `[`, so the scan's sign-in would fail. Name the server by a host name that resolves to that address (`localhost` for ::1) and re-run (GitLab #2264).");
   }
-  // 371-S2-1: postgres.js cuts the host list from everything after the FIRST `@` of the authority (parseUrl) and takes the
-  // password from the URL parser, which ends the userinfo at the LAST `@`. With two or more `@` before the path, the part of
-  // the password after the first one is read as a host, and a host refusal or a connection error would print it. The shape
-  // is refused before any host is read, and the message quotes nothing from the string. `%40` is not an `@` here.
+  // 371-S2-1, narrowed by 371-R3-1: postgres.js (parseUrl) takes the host LIST from everything after the FIRST `@` of the
+  // authority, URI-decoded, and reads it as a list when that text holds a `,`; the password it takes from the URL parser, which
+  // ends the userinfo at the LAST `@`. With a list and two or more `@`, the part of the password after the first `@` is read as
+  // a host, and a host refusal or a connection error would print it, so that shape is refused here, before any host is read,
+  // with a message that quotes nothing. Without a `,` the driver takes its one host from the URL parser (the text after the
+  // LAST `@`), so a single-host URL with a raw `@` in the user or password (an Azure-style `user@server`) reads as on main:
+  // the whole password, the right host. `%40` is not an `@` here; `%2C` is a `,` because the driver decodes before it looks.
   const authorityEnd = connectionString.slice(prefix.length).search(/[/?]/);
-  if ((connectionString.slice(prefix.length, authorityEnd === -1 ? undefined : prefix.length + authorityEnd).match(/@/g) ?? []).length > 1) {
-    throw new Error("Local mode does not accept a connection string with more than one unencoded `@` before its path: the database driver would read part of the password as a host name. Write each `@` in the password as %40 and each `,` as %2C, and re-run (GitLab #2359).");
+  const authorityText = connectionString.slice(prefix.length, authorityEnd === -1 ? undefined : prefix.length + authorityEnd);
+  if ((authorityText.match(/@/g) ?? []).length > 1) {
+    let driverHostText = "";
+    try { driverHostText = decodeURIComponent(authorityText.slice(authorityText.indexOf("@") + 1)); } catch { /* the driver refuses a malformed escape itself */ }
+    if (driverHostText.includes(",")) {
+      throw new Error("Local mode does not accept a connection string that lists several hosts and holds more than one unencoded `@` before its path: the database driver would read part of the password as a host name. Write each `@` in the password as %40 and each `,` as %2C, and re-run (GitLab #2359).");
+    }
   }
   const base = queryStart === -1 ? connectionString : connectionString.slice(0, queryStart);
   let callerOptions = "";

@@ -205,7 +205,7 @@ export async function withReadOnlySession<T>(dbUrl: string, run: (sql: Sql) => P
   const misspelt = refusedHosts((sql as unknown as { options?: { host?: string[] } }).options?.host ?? []);
   if (misspelt.length > 0) {
     await sql.end();
-    throw new Error(`Refusing to run detect-deeper: ${misspelt.join("; ")} in the connection string's host list, which the database driver and other clients read as different addresses. Write a numeric address in ordinary dotted-decimal form, such as 127.0.0.1, and an international host name in its xn-- (punycode) form, and re-run (GitLab #2359).`);
+    throw new Error(`Refusing to run detect-deeper: ${misspelt.join("; ")} in the host list (the connection string or PGHOST), which the database driver and other clients read as different addresses. Write a numeric address in ordinary dotted-decimal form, such as 127.0.0.1, and an international host name in its xn-- (punycode) form, and re-run (GitLab #2359).`);
   }
   try {
     return await sql.begin("read only", async (tx) => {

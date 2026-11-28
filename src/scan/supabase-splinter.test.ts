@@ -417,22 +417,30 @@ describe("refusedHosts (GitLab #2359)", () => {
     expect(out).toEqual(["host 1 of 4: a space, control or non-ASCII character", "host 3 of 4: a numeric IPv4 address not written as four plain decimal numbers", "host 4 of 4: a space, control or non-ASCII character"]);
     for (const host of hosts.filter((h) => h.length >= 3 && h !== "localhost")) expect(out.join(" ")).not.toContain(host);
   });
-  // 371-S2-1: the overlap condition is two or more `@` in the authority (before the first `/` or `?`), the shape in which the
-  // driver's host list (cut at the first `@`) and its password (cut at the last) share text.
+  // 371-S2-1, 371-R3-1: the overlap condition is two or more `@` in the authority AND a host LIST in what the driver reads after
+  // the first `@` (a `,` once URI-decoded), the shape in which the driver's host list and its password share text. A single
+  // host with a raw `@` is read as on main (the host after the last `@`, the whole password).
   it.each([
-    ["u:Zq7vXk9@pwTail@localhost/db", true],
+    ["u:Zq7vXk9@pwTail@localhost,db2/db", true],
     ["u:Zq7vX,k9@pwTail@localhost,db2/db", true],
-    ["u:a@b@c@localhost", true],
+    ["u:Zq7vXk9@pwTail@localhost%2Cdb2/db", true],
+    ["u:a@b%2C@localhost/db", true],
+    ["u:Zq7vXk9@pwTail@localhost:54322/db", false],
+    ["u:Zq7vXk9@pwTail@localhost/db", false],
+    ["user@server:Zq7vXk9@localhost/db", false],
+    ["u:a@b@c@localhost/db", false],
     ["u:Zq7vXk9%40pwTail@localhost,db2/db", false],
     ["u:Zq7vXk9@localhost,db2/db", false],
-    ["u:Zq7vXk9@localhost/db?application_name=a@b@c", false],
-    ["u:Zq7vXk9@localhost?options=a@b", false],
+    ["u:Zq7vXk9@localhost/db?application_name=a@b@c,d", false],
+    ["u:Zq7vXk9@pwTail@localhost/db?host=a,b", false],
+    ["u:Zq7vXk9@pwTail@local%host/db", false],
   ])("readOnlyLocalConnection %s: overlap refused=%s, naming nothing from the string", (rest, refused) => {
     const url = `postgresql://${rest}`;
     if (!refused) return void expect(() => readOnlyLocalConnection(url)).not.toThrow();
     let message = "";
     try { readOnlyLocalConnection(url); } catch (e) { message = (e as Error).message; }
-    expect(message).toContain("more than one unencoded `@`");
+    expect(message).toContain("lists several hosts and holds more than one unencoded `@`");
+    expect(message).toContain("%40");
     expect(message).not.toContain("Zq7");
     expect(message).not.toContain("localhost");
   });
@@ -441,7 +449,7 @@ describe("refusedHosts (GitLab #2359)", () => {
   });
   it("is refused by the Advisor child's own connection builder, so the two sessions cannot disagree", () => {
     const base = { port: [54322], database: "postgres", user: "scanner", ssl: false };
-    expect(() => splinterConnection({ ...base, host: ["db.example", "0127.0.0.1"] })).toThrow(/host 2 of 2: a numeric IPv4 address not written as four plain decimal numbers in the connection/);
+    expect(() => splinterConnection({ ...base, host: ["db.example", "0127.0.0.1"] })).toThrow(/host 2 of 2: a numeric IPv4 address not written as four plain decimal numbers in the host list \(the connection string or PGHOST\)/);
     expect(splinterConnection({ ...base, host: ["db1", "10.0.0.1"] })).toContain("host='db1,10.0.0.1'");
   });
 });
