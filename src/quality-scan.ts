@@ -230,12 +230,16 @@ const SETTINGS_SHOWN = 10;
  * GitLab #2316: the client's jscpd settings runJscpd (src/scan/duplication.ts) did not apply, in the words the free
  * scorecard's M4 row and quality-scan's M4-CONFIG-00 both carry. The names are the client's own keys, quoted and bounded.
  */
-export function jscpdSettingsNotAppliedSentence(names: readonly string[]): string | undefined {
-  if (names.length === 0) return undefined;
-  const shown = names.slice(0, SETTINGS_SHOWN).map((name) => {
+function shownSettingNames(names: readonly string[]): string {
+  return names.slice(0, SETTINGS_SHOWN).map((name) => {
     const quoted = JSON.stringify(name);
     return quoted.length <= 40 ? quoted : `${quoted.slice(0, 36)}..."`;
   }).join(", ") + (names.length > SETTINGS_SHOWN ? `, and ${names.length - SETTINGS_SHOWN} more` : "");
+}
+
+export function jscpdSettingsNotAppliedSentence(names: readonly string[]): string | undefined {
+  if (names.length === 0) return undefined;
+  const shown = shownSettingNames(names);
   return `Settings in the project's jscpd configuration (.jscpd.json or the jscpd key of package.json) this scan did not apply: ${shown}. The duplication result was measured as if they were absent, because the scan chooses where the duplication engine reads and writes and which of its clones are reported.`;
 }
 
@@ -502,6 +506,34 @@ export function knipUnavailableFinding(reason: string): Finding {
     value: 1,
     ease: 3,
     safety: 5,
+  };
+}
+
+/**
+ * GitLab #2324: the client's knip settings quality-scan wrote its own value over (KNIP_HARVEY_VALUES in
+ * src/scan/knip-settings.ts), the M5 counterpart of M4-CONFIG-00. A setting that would take knip outside the project is
+ * not here: it is refused, and M5-00 carries that sentence.
+ */
+export function knipSettingsFinding(names: readonly string[]): Finding | undefined {
+  if (names.length === 0) return undefined;
+  const shown = shownSettingNames(names);
+  return {
+    id: "M5-CONFIG-00",
+    title: `${names.length} setting(s) in the project's knip configuration not applied`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Maintainability",
+    taxonomy: "M5 — Slop / dead code",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Settings in the project's knip configuration (a knip configuration file or the knip key of package.json) this scan did not apply: ${shown}. The dead-code result was measured as if they were absent, because they decide only whether knip reports failure through its exit status, which this scan does not use.`,
+    impact:
+      "The M5 dead-code findings in this report do not reflect these settings. The settings that choose which files, dependencies and issue types are examined (entry, project, paths, workspaces, the plugin settings, the ignore settings, rules, include and exclude) are applied when they keep the scan inside the project.",
+    fix: "No change is needed for this audit.",
+    value: 1,
+    ease: 3,
+    safety: 5,
+    precisionTier: "high",
   };
 }
 

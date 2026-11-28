@@ -33,7 +33,8 @@
 import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { readEntriesSafe } from "../fs-walk.js";
 import { productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
@@ -44,6 +45,7 @@ import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
+import { KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
   duplicationSummary,
@@ -55,6 +57,7 @@ import {
   knipEntryUncertainFinding,
   knipEntryUncertainReason,
   knipReducedTierFinding,
+  knipSettingsFinding,
   knipToFindings,
   knipUnavailableFinding,
   matchesGlob,
@@ -259,6 +262,14 @@ async function configuredKnipWorkspaceDirs(root: string, config: ScopeKnipConfig
     || typeof config.value.workspaces !== "object" || Array.isArray(config.value.workspaces)) return [];
   const patterns = Object.keys(config.value.workspaces as Record<string, unknown>).filter((pattern) => pattern !== ".");
   if (patterns.length === 0) return [];
+  // GitLab #2324: _dirGlob below expands the client's keys in this process, so they are bounded and contained first. A
+  // refused configuration adds no member; its knip run refuses with the sentence naming the setting.
+  try {
+    refuseUnusableKnipSettings(config.value, root);
+  } catch (err) {
+    if (err instanceof KnipConfigRefusal) return [];
+    throw err;
+  }
   try {
     // This fixed module belongs to Harvey's installed toolchain, whose Knip version and lockfile
     // are already bound into the scanner identity. Never resolve it from the target's dependencies.
@@ -365,53 +376,91 @@ for (const scope of scopes) {
   }
 }
 
+// The settings check, loaded by an executable configuration's wrapper inside the knip child (GitLab #2324).
+const KNIP_SETTINGS_MODULE = fileURLToPath(new URL("../scan/knip-settings.ts", import.meta.url));
+
 // One knip invocation against `dir`. `config`, when given, is written as HARVEY_KNIP_CONFIG and
 // forced with `-c`; when undefined, knip runs against the scope's own config untouched. Throws on
 // timeout, a non-zero exit (knip aborts with exit 2 when it can't LOAD a config it needs to resolve
 // — the #810 missing-deps case), or non-JSON stdout.
+// GitLab #2324: KNIP_HARVEY_VALUES are written over the client's settings in both arms. An executable configuration is
+// the client's own code, which knip runs as on main; its resolved object is checked inside the child before knip uses
+// it, and the verdict comes back through a file in Harvey's own temporary folder. A refusal there, or a report naming a
+// file outside `dir`, is a KnipConfigRefusal, which the caller does not retry.
 function execKnip(
   dir: string,
   config: Record<string, unknown> | undefined,
   executablePath?: string,
   packageConfig: Record<string, unknown> = {},
   inventory: ProductSourceInventory = productSourceInventoryForTarget(dir),
-): KnipReport {
+): { report: KnipReport; settingsNotApplied: string[] } {
   const plainArgs = ["--reporter", "json", "--no-exit-code"];
   let args = plainArgs;
-  let cleanup: (() => void) | undefined;
+  const cleanups: Array<() => void> = [];
+  let verdictPath: string | undefined;
   if (config) {
     const configName = executablePath ? ".knip.harvey.ts" : HARVEY_KNIP_CONFIG;
     const configPath = join(dir, configName);
     if (executablePath) {
+      const verdictDir = mkdtempSync(join(tmpdir(), "harvey-knip-"));
+      cleanups.push(() => rmSync(verdictDir, { recursive: true, force: true }));
+      verdictPath = join(verdictDir, "verdict.json");
       const importPath = `./${basename(executablePath)}`;
       const inventoryIgnore = productInventoryKnipIgnore(inventory);
       writeFileSync(configPath, [
         `import original from ${JSON.stringify(importPath)};`,
+        `import { writeFileSync } from "node:fs";`,
+        `import { KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseUnusableKnipSettings } from ${JSON.stringify(KNIP_SETTINGS_MODULE)};`,
         `const packageConfig = ${JSON.stringify(packageConfig)};`,
         `const inventoryIgnore = ${JSON.stringify(inventoryIgnore)};`,
+        `const verdictPath = ${JSON.stringify(verdictPath)};`,
         "export default async function harveyKnipConfig(options: unknown) {",
         "  const resolved = typeof original === \"function\" ? await original(options) : await original;",
         "  if (!resolved || typeof resolved !== \"object\" || Array.isArray(resolved)) throw new Error(\"Knip config did not resolve to an object\");",
         "  const merged = { ...packageConfig, ...resolved };",
+        "  try {",
+        "    refuseUnusableKnipSettings(merged, process.cwd());",
+        "  } catch (error) {",
+        "    if (error instanceof KnipConfigRefusal) writeFileSync(verdictPath, JSON.stringify({ refusal: error.message }));",
+        "    throw error;",
+        "  }",
+        "  writeFileSync(verdictPath, JSON.stringify({ notApplied: knipSettingsNotApplied(merged) }));",
         "  const existingIgnore = typeof merged.ignore === \"string\" ? [merged.ignore] : Array.isArray(merged.ignore) ? merged.ignore.filter((value): value is string => typeof value === \"string\") : [];",
-        "  return { ...merged, ignoreExportsUsedInFile: merged.ignoreExportsUsedInFile ?? { interface: true, type: true }, ignore: [...new Set([...existingIgnore, ...inventoryIgnore])] };",
+        "  return { ...merged, ...KNIP_HARVEY_VALUES, ignoreExportsUsedInFile: merged.ignoreExportsUsedInFile ?? { interface: true, type: true }, ignore: [...new Set([...existingIgnore, ...inventoryIgnore])] };",
         "}",
         "",
       ].join("\n"));
-    } else writeFileSync(configPath, JSON.stringify(config));
+    } else writeFileSync(configPath, JSON.stringify({ ...config, ...KNIP_HARVEY_VALUES }));
     args = ["-c", configName, ...plainArgs];
-    cleanup = () => rmSync(configPath, { force: true });
+    cleanups.push(() => rmSync(configPath, { force: true }));
   }
+  const verdict = (): { refusal?: unknown; notApplied?: unknown } => {
+    try {
+      return verdictPath ? JSON.parse(readFileSync(verdictPath, "utf8")) as { refusal?: unknown; notApplied?: unknown } : {};
+    } catch {
+      return {};
+    }
+  };
   try {
-    const out = execFileSync(knipBin, args, {
-      cwd: dir,
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: TIMEOUT_MS,
-      killSignal: "SIGKILL",
-    });
-    return JSON.parse(out.toString("utf8")) as KnipReport;
+    let out: Buffer;
+    try {
+      out = execFileSync(knipBin, args, {
+        cwd: dir,
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: TIMEOUT_MS,
+        killSignal: "SIGKILL",
+      });
+    } catch (err) {
+      const { refusal } = verdict();
+      if (typeof refusal === "string") throw new KnipConfigRefusal(refusal);
+      throw err;
+    }
+    const report = JSON.parse(out.toString("utf8")) as KnipReport;
+    refuseKnipReportOutside(report, dir);
+    const { notApplied } = verdict();
+    return { report, settingsNotApplied: Array.isArray(notApplied) ? notApplied.filter((name): name is string => typeof name === "string") : [] };
   } finally {
-    cleanup?.();
+    for (const cleanup of cleanups) cleanup();
   }
 }
 
@@ -464,6 +513,8 @@ interface KnipRunResult {
   pluginsDisabled: boolean;
   reducedReason?: string;
   populationChange?: string;
+  /** The client's knip settings Harvey wrote its own value over (GitLab #2324, M5-CONFIG-00). */
+  settingsNotApplied: string[];
 }
 
 function runKnip(
@@ -475,6 +526,11 @@ function runKnip(
   // ignoreExportsUsedInFile default merged into a mergeable scope config (#695), or undefined to run
   // the scope's own config untouched (unmergeable knip.ts/js, or one already setting the default).
   const existing = scopeKnipConfig(dir);
+  // GitLab #2324: a static configuration (package.json#knip under the file) is checked before knip starts. A refusal ends
+  // this run as not assessed with its sentence; it is not retried, because the reduced tier would measure a different
+  // population from the one the client configured.
+  if (existing && "value" in existing) refuseUnusableKnipSettings(existing.value, dir);
+  const staticNotApplied = existing && "value" in existing ? knipSettingsNotApplied(existing.value) : [];
   let config: Record<string, unknown> | undefined;
   let configurationError: unknown;
   let entriesInferred = false;
@@ -515,17 +571,14 @@ function runKnip(
   const initialPaths = sourceFilePaths(dir, inventory);
   try {
     if (configurationError) throw configurationError;
-    return {
-      report: execKnip(
-        dir,
-        config ? withProductInventoryIgnore(config, inventory) : undefined,
-        existing?.executablePath,
-        existing?.packageConfig,
-        inventory,
-      ),
-      entriesInferred,
-      pluginsDisabled: false,
-    };
+    const { report, settingsNotApplied } = execKnip(
+      dir,
+      config ? withProductInventoryIgnore(config, inventory) : undefined,
+      existing?.executablePath,
+      existing?.packageConfig,
+      inventory,
+    );
+    return { report, entriesInferred, pluginsDisabled: false, settingsNotApplied: [...new Set([...staticNotApplied, ...settingsNotApplied])].sort() };
   } catch (err) {
     // #810: knip most often fails here because it tried to LOAD the target's own knip config or a
     // framework plugin config (vite.config.ts, next.config.ts, ...) whose imports don't resolve —
@@ -534,7 +587,7 @@ function runKnip(
     // from source alone. A timeout is a different failure (a hang, #505) — don't retry it into a
     // second full timeout; and with no plugin list we can't build the retry config. Either way, let
     // the original error propagate to the M5-00 gap disclosure — fail loud, never a silent degrade.
-    if (isTimeout(err) || KNIP_PLUGIN_NAMES.length === 0) throw err;
+    if (isTimeout(err) || err instanceof KnipConfigRefusal || KNIP_PLUGIN_NAMES.length === 0) throw err;
     // An executed target config may have changed source or dependency inputs. Keep framework
     // detection fresh here instead of reusing the pre-child inventory across that boundary.
     const retryInventory = productSourceInventoryForTarget(dir);
@@ -544,14 +597,14 @@ function runKnip(
     const populationChange = initialDigest !== retryDigest
       ? `Knip's product source population changed before its source-only retry: initial ${initialPaths.length} file(s), paths SHA-256 ${initialDigest}; retry ${retryPaths.length} file(s), paths SHA-256 ${retryDigest}. The original population receipt is incomplete; retry findings remain available for review. Rerun after source and configuration inputs are stable.`
       : undefined;
-    const report = execKnip(
+    const { report } = execKnip(
       dir,
       sourceOnlyKnipConfig(dir, retryInventory, graph),
       undefined,
       {},
       retryInventory,
     );
-    return { report, entriesInferred: true, pluginsDisabled: true, reducedReason: gapReason(err), populationChange };
+    return { report, entriesInferred: true, pluginsDisabled: true, reducedReason: gapReason(err), populationChange, settingsNotApplied: [] };
   }
 }
 
@@ -574,10 +627,11 @@ function runKnipDegraded(
       undefined,
       {},
       inventory,
-    ),
+    ).report,
     entriesInferred: true,
     pluginsDisabled: true,
     reducedReason: reason,
+    settingsNotApplied: [],
   };
 }
 
@@ -728,6 +782,8 @@ for (const gap of sourceInventory.unresolvedConfigurations) {
   jscpdGaps.push({ scope: "(whole repo product inventory)", reason });
 }
 const knipUncertainScopes: ScanGap[] = [];
+// GitLab #2324: the client's knip settings Harvey wrote its own value over, named in M5-CONFIG-00.
+const knipSettingsNotAppliedNames = new Set<string>();
 // #810: scopes that only produced findings after the degraded (all-plugins-disabled) retry.
 const knipReducedScopes: ScanGap[] = [];
 
@@ -814,9 +870,10 @@ for (const run of knipRuns) {
     return prefixed(relative(targetDir, run.dir), path);
   };
   try {
-    const { report, entriesInferred, pluginsDisabled, reducedReason, populationChange } = degradedKnipReason
+    const { report, entriesInferred, pluginsDisabled, reducedReason, populationChange, settingsNotApplied } = degradedKnipReason
       ? runKnipDegraded(run.dir, degradedKnipReason, runInventory, run.graph)
       : runKnip(run.dir, runInventory, run.graph);
+    for (const name of settingsNotApplied) knipSettingsNotAppliedNames.add(name);
     if (populationChange) {
       for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason: populationChange });
     }
@@ -875,7 +932,9 @@ for (const run of knipRuns) {
     }
     knipReports.push(report);
   } catch (err) {
-    const reason = degradedKnipReason ? `${degradedKnipReason}; source-only Knip failed: ${gapReason(err)}` : gapReason(err);
+    // GitLab #2324: a refusal is Harvey's own bounded sentence about the client's configuration, kept whole.
+    const detail = err instanceof KnipConfigRefusal ? err.message : gapReason(err);
+    const reason = degradedKnipReason ? `${degradedKnipReason}; source-only Knip failed: ${detail}` : detail;
     for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason });
     console.error(`⚠ knip ${isTimeout(err) ? "timed out" : "failed"} on ${label} — M5 dead-code coverage skipped for this scope: ${reason}`);
   }
@@ -984,6 +1043,7 @@ if (knipReport) {
 const jscpdGlobMatches = tallyJscpdIgnoredFiles(targetDir);
 const jscpdScopeDisclosure = jscpdIgnoreScopeFinding(jscpdGlobMatches);
 const jscpdSettingsDisclosure = jscpdSettingsFinding(jscpdSettingsNotApplied);
+const knipSettingsDisclosure = knipSettingsFinding([...knipSettingsNotAppliedNames].sort());
 
 const findings: Finding[] = [
   ...jscpdToFindings(jscpdReport),
@@ -1002,6 +1062,7 @@ const findings: Finding[] = [
         unresolvedUnlistedImportPaths,
       )
     : []),
+  ...(knipSettingsDisclosure ? [knipSettingsDisclosure] : []),
 ];
 // #505: a gap disclosure coexists with real findings from the scopes that DID complete — unlike
 // the old whole-repo-or-nothing shape, a monorepo run can be a genuine partial (2 of 3 workspaces
@@ -1037,7 +1098,8 @@ if (knipReport) {
       `${knipReport.issues.reduce((sum, i) => sum + (i.dependencies?.length ?? 0) + (i.devDependencies?.length ?? 0), 0)} unused dependenc(ies) (#1050)` +
       (knipIncompleteScopeLabels.length ? `, ${knipIncompleteScopeLabels.length}/${scopes.length} scope(s) incomplete (#505, see M5-00)` : "") +
       (knipReducedScopeLabels.length ? `, ${knipReducedScopeLabels.length}/${scopes.length} scope(s) ran in reduced no-deps mode (#810, see M5-98)` : "") +
-      (knipUncertainScopes.length ? `, ${knipUncertainScopes.length}/${scopes.length} scope(s) flagged as uncertain (#580, see M5-99)` : ""),
+      (knipUncertainScopes.length ? `, ${knipUncertainScopes.length}/${scopes.length} scope(s) flagged as uncertain (#580, see M5-99)` : "") +
+      (knipSettingsDisclosure ? `, ${knipSettingsNotAppliedNames.size} knip setting(s) not applied disclosed in M5-CONFIG-00 (GitLab #2324)` : ""),
   );
 } else {
   console.error("M5 dead code: skipped (knip failed on every scope — see warnings above)");
