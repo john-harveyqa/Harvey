@@ -3,7 +3,7 @@
     "client": "Calibration target (internal dry run — GitLab #31)",
     "subtitle": "PARTIAL — mechanical scan + M1 detect-deeper only; no live DB/Docker in this pass",
     "date": "Undated calibration snapshot",
-    "commit": "Retained target tree f07e40abdd23d17cd8f5b08106941295e4eaaa3c",
+    "commit": "Retained target tree 0b7c4bddd290ed14ccce9773016b1ae3629f9f0d",
     "auditor": "Harvey dry-run harness (src/cli/dry-run.ts)",
     "confidential": false,
     "overallHealth": 0,
@@ -46154,7 +46154,7 @@
         "startLine": 14,
         "highlight": 16,
         "lines": [
-          "// any signed-in user can delete any account. Its exact boundary near-miss is",
+          "// denies on currentUser (GitLab #2281), so any caller can delete any account. Its near-miss is",
           "// actions-owner-compared.ts (this shape WITH the guard).",
           "export async function deleteAccount(input: unknown) {",
           "  const currentUser = await getCurrentUser();",
@@ -68981,7 +68981,7 @@
         "startLine": 14,
         "highlight": 16,
         "lines": [
-          "// any signed-in user can delete any account. Its exact boundary near-miss is",
+          "// denies on currentUser (GitLab #2281), so any caller can delete any account. Its near-miss is",
           "// actions-owner-compared.ts (this shape WITH the guard).",
           "export async function deleteAccount(input: unknown) {",
           "  const currentUser = await getCurrentUser();",
@@ -149787,8 +149787,8 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "1dedcf83c684eb37cc92d56de695094288bf044cd595b6e117bbd307a710e07a",
-    "targetTree": "f07e40abdd23d17cd8f5b08106941295e4eaaa3c",
+    "rawSha256": "1b2e25d8868602b7ff9b4f12c7d200ff301da206765225936378badbb16dd64c",
+    "targetTree": "0b7c4bddd290ed14ccce9773016b1ae3629f9f0d",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"
   }
