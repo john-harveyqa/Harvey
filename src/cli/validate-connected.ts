@@ -46,7 +46,8 @@
 import "./sync-stdio.js";
 import { arg, assertKnownFlags } from "./args.js";
 import { buildCoverageMatrix, CORPUS, isLiveTier, LIVE_TIERS, type LiveTier, type MatrixRow } from "../scan/calibration.js";
-import { hasPgGraphql, isSessionTlsRefusal, LOCAL_REST_URL, probeExposedSchemas, readLocalExtensions, runSupabaseScan } from "../scan/supabase.js";
+import { isSessionTlsRefusal } from "../scan/session-tls.js";
+import { hasPgGraphql, LOCAL_REST_URL, probeExposedSchemas, readLocalExtensions, runSupabaseScan } from "../scan/supabase.js";
 import { checkExposedSchemas, checkGraphqlIntrospection, type ExtensionInfo } from "../scan/supabase-config.js";
 import { connectionTarget, redactConnectionText } from "../scan/pg-connection-display.js";
 import type { Finding } from "../findings.js";

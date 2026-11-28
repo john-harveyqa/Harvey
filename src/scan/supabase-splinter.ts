@@ -399,26 +399,44 @@ function operatorPgSslmode(env: NodeJS.ProcessEnv = process.env): string {
 // PGSSLMODE, or undefined when what the connection string gave it already is. `driverSsl` is what postgres.js resolved
 // from the string. libpq's `allow` and `disable` ask for nothing a session without TLS lacks, and `verify-ca` is met by
 // postgres.js's `verify-full`, which is stricter. postgres.js reads `allow` as `require`, so it is never passed on.
-// 365-S1-1: libpq reads an effective `require` as `verify-ca` when a root certificate file exists (PGSSLROOTCERT, or
-// ~/.postgresql/root.crt), and refuses a server whose certificate does not chain to it; postgres.js's `require` never
-// checks the certificate, so there the session is opened at `verify-full` (`caFile`). A private CA is then refused
-// before the password is sent, until GitLab #2337 gives the session that file.
-export interface SessionSslFloor { ssl: "prefer" | "require" | "verify-full"; caFile?: true }
-export function sessionSslFloor(driverSsl: unknown, env: NodeJS.ProcessEnv = process.env): SessionSslFloor | undefined {
-  const operator = operatorPgSslmode(env);
-  const driver = !driverSsl ? -1 : SSLMODES.indexOf(driverSsl === "prefer" ? "prefer" : driverSsl === "require" || driverSsl === "allow" ? "require" : "verify-full");
-  const effective = Math.max(SSLMODES.indexOf(operator), driver);
-  if (effective === SSLMODES.indexOf("require") && libpqRootCertFile(env)) return { ssl: "verify-full", caFile: true };
-  const wanted = operator === "prefer" ? "prefer" : operator === "require" ? "require" : operator.startsWith("verify-") ? "verify-full" : undefined;
-  return wanted !== undefined && SSLMODES.indexOf(wanted) > driver ? { ssl: wanted } : undefined;
+//
+// 365-S1-1, 365-R2-2, 365-S2-1: what the session checks the server certificate against follows libpq, as one rule.
+//  - PGSSLROOTCERT=system: libpq verifies fully against the system store and refuses a weaker sslmode with it. The
+//    session verifies fully against Node's built-in public CA list, the nearest equivalent (`trust: "system"`), whatever
+//    PGSSLMODE says, and the Advisor child is given verify-full with sslrootcert=system (splinterConnection).
+//  - an effective `require` with a root certificate file (PGSSLROOTCERT, or ~/.postgresql/root.crt, if it exists): libpq
+//    checks the certificate chain against that file and not the host name (verify-ca), so the session does too.
+//  - verify-ca / verify-full from PGSSLMODE: against the named file, or ~/.postgresql/root.crt if it exists. With no file
+//    libpq refuses, and the session checks against the public list as it did (a known difference, GitLab #2337).
+//  - require / prefer from PGSSLMODE with no file: no certificate check, as libpq.
+// A connection string that already asks for more than PGSSLMODE is left as the driver reads it, except for the
+// require-with-a-file and system rules above.
+export interface SessionTls {
+  mode: "prefer" | "require" | "verify-ca" | "verify-full";
+  trust: "none" | "public" | "system" | "file";
+  file?: { path: string; source: "PGSSLROOTCERT" | "~/.postgresql/root.crt" };
 }
-
-// The root certificate file libpq would check a server against under sslmode=require: the one PGSSLROOTCERT names (the
-// word `system` is the public trust store, not a file) or ~/.postgresql/root.crt, if it exists.
-function libpqRootCertFile(env: NodeJS.ProcessEnv): boolean {
+export function sessionTls(driverSsl: unknown, env: NodeJS.ProcessEnv = process.env): SessionTls | undefined {
+  const operator = operatorPgSslmode(env);
+  const rank = (mode: string): number => SSLMODES.indexOf(mode);
+  const driver = !driverSsl ? -1 : rank(driverSsl === "prefer" ? "prefer" : driverSsl === "require" || driverSsl === "allow" ? "require" : "verify-full");
   const named = env.PGSSLROOTCERT ?? "";
-  if (named === "system") return false;
-  return statSafe(named !== "" ? named : join(env.HOME ?? homedir(), ".postgresql", "root.crt")) !== undefined;
+  if (named === "system") return driver === rank("verify-full") ? undefined : { mode: "verify-full", trust: "system" };
+  const file = (mustExist: boolean): SessionTls["file"] | undefined => {
+    if (named !== "") return mustExist && statSafe(named) === undefined ? undefined : { path: named, source: "PGSSLROOTCERT" };
+    const path = join(env.HOME ?? homedir(), ".postgresql", "root.crt");
+    return statSafe(path) !== undefined ? { path, source: "~/.postgresql/root.crt" } : undefined;
+  };
+  if (Math.max(rank(operator), driver) === rank("require")) {
+    const found = file(true);
+    if (found) return { mode: "verify-ca", trust: "file", file: found };
+  }
+  if (operator.startsWith("verify-") && rank(operator) > driver) {
+    const found = file(false);
+    return found ? { mode: operator as "verify-ca" | "verify-full", trust: "file", file: found } : { mode: "verify-full", trust: "public" };
+  }
+  if ((operator === "require" || operator === "prefer") && rank(operator) > driver) return { mode: operator, trust: "none" };
+  return undefined;
 }
 
 function refuse(why: string, remedy = "Remove it from the connection string and re-run."): never {
@@ -469,7 +487,9 @@ export function splinterConnection(target: ResolvedPgTarget, env: NodeJS.Process
   // GitLab #2261 the scan's own session is opened with sessionSslFloor, so the driver already used at least that much. A value libpq would not accept is refused, as libpq
   // itself refused it before. Where PGSSLMODE alone asks for certificate checks, PGSSLROOTCERT, if set, names the CA.
   const operatorSslmode = operatorPgSslmode(env);
-  const sslmode = SSLMODES.indexOf(operatorSslmode) > SSLMODES.indexOf(driverSslmode) ? operatorSslmode : driverSslmode;
+  // 365-S2-1: libpq refuses sslrootcert=system with any weaker sslmode than verify-full, so the child is given that pair.
+  const systemStore = (env.PGSSLROOTCERT ?? "") === "system";
+  const sslmode = systemStore ? "verify-full" : SSLMODES.indexOf(operatorSslmode) > SSLMODES.indexOf(driverSslmode) ? operatorSslmode : driverSslmode;
   // GitLab #2231: where postgres.js verified, it checked the chain against Node's built-in public CA list, not a
   // file; libpq's verify-full reads ~/.postgresql/root.crt unless told otherwise, so `?ssl=true` against a server
   // with a publicly issued certificate failed in the child alone. `sslrootcert=system` is libpq's (16 and later)
@@ -484,7 +504,7 @@ export function splinterConnection(target: ResolvedPgTarget, env: NodeJS.Process
     ["user", user],
     ["sslmode", sslmode],
   ];
-  if (driverSslmode === "verify-full") pairs.push(["sslrootcert", "system"]);
+  if (driverSslmode === "verify-full" || systemStore) pairs.push(["sslrootcert", "system"]);
   else if ((sslmode.startsWith("verify-") || sslmode === "require") && (env.PGSSLROOTCERT ?? "") !== "") pairs.push(["sslrootcert", env.PGSSLROOTCERT!]);
   if (options !== "") pairs.push(["options", options]);
   if (typeof target.target_session_attrs === "string" && target.target_session_attrs !== "") pairs.push(["target_session_attrs", target.target_session_attrs]);

@@ -33,6 +33,7 @@ const GLOBAL_OBJECTS = new Set(["globalThis", "global", "self", "window"]);
 
 // Files in the closure whose network read is not a read of the target, each with why.
 const CLOSURE_EXCEPTIONS: Record<string, string> = {
+  "src/scan/session-tls.ts": "dials the target database's PostgreSQL wire connection for the scan's own session so that its TLS upgrade is observed (GitLab #2261): one SSL-request byte exchange and a handshake under the driver's connect timeout, then the socket is handed to postgres.js; no HTTP response is read",
   "src/scan/registry-integrity.ts": "reads registry.npmjs.org (a third party, not the target) for published integrity, under its own per-request timeout and lookup deadline",
 };
 

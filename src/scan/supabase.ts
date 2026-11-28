@@ -62,7 +62,8 @@ import { readEntriesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { parseAdvisorFindings, type AdvisorsResponse } from "./supabase-advisors.js";
-import { type ResolvedPgTarget, runSplinter, SERVER_STARTED_SQL, type SessionSslFloor, sessionSslFloor, splinterConnection, type SplinterSession } from "./supabase-splinter.js";
+import { openTlsSession, type PgClient, SessionTlsRefused, tlsRefusal } from "./session-tls.js";
+import { type ResolvedPgTarget, runSplinter, SERVER_STARTED_SQL, splinterConnection, type SplinterSession } from "./supabase-splinter.js";
 import { boundedFetch, MANAGEMENT_API_LIMITS, PROBE_LIMITS, ProbeLimitError, type ProbeLimits } from "./bounded-fetch.js";
 import { loadEffectiveAuthorization } from "./supabase-authorization.js";
 import {
@@ -195,59 +196,6 @@ export function readOnlyLocalConnection(connectionString: string): string {
 // writable session (MEASURED 2026-11-23 on the calibration stack).
 const READ_ONLY_SESSION_SQL = `select pg_catalog.current_setting('default_transaction_read_only') as "defaultReadOnly", pg_catalog.current_setting('transaction_read_only') as "readOnly", current_user as "role", ${SERVER_STARTED_SQL} as "serverStarted", pg_catalog.current_database() as "database", pg_catalog.current_setting('ssl') as "serverSsl";`;
 
-type PgClient = ReturnType<typeof import("postgres")>;
-
-// GitLab #2261: the scan's own session was set to require TLS (the stricter of the operator's PGSSLMODE and the
-// connection string) and the server did not complete a TLS connection. postgres.js sends the SSL request first and
-// the startup message, then the password, only over the finished TLS connection, so none was sent.
-class SessionTlsRefused extends Error {
-  constructor(readonly sslmode: string, readonly errorCode: string, readonly caFile = false) {
-    super(`the scan's database session must use TLS (sslmode ${sslmode}${caFile ? ", the certificate checked against the root certificate file libpq reads under require" : ""}) and the server did not complete a TLS connection (${errorCode})`);
-  }
-}
-export const isSessionTlsRefusal = (e: unknown): boolean => e instanceof SessionTlsRefused;
-// What a failed TLS stage looks like from postgres.js: Node's TLS error codes, or the client socket closing before the
-// handshake finished (a server without TLS answers the SSL request with `N`, then closes on the handshake bytes).
-const TLS_STAGE_ERROR = /^(ERR_SSL_|ERR_TLS_|CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_(VERIFY_LEAF_SIGNATURE|GET_ISSUER_CERT))/;
-function tlsStageFailure(e: unknown): string | undefined {
-  const { code, message } = e as { code?: unknown; message?: unknown };
-  if (typeof code === "string" && TLS_STAGE_ERROR.test(code)) return code;
-  if (typeof message === "string" && message.includes("before secure TLS connection was established")) return typeof code === "string" ? code : "TLS_CLOSED";
-  // A server that answers the SSL request with anything but `S` and then stays silent: postgres.js starts the TLS
-  // handshake on the plain socket and the connect timer ends it. That error carries no host (MEASURED 2026-11-28: the
-  // TLS socket postgres.js reads it from has none, where the same error from a plain socket names the host), which is
-  // how it is told from an unreachable host.
-  if (code === "CONNECT_TIMEOUT" && (e as { address?: unknown }).address === undefined) return "TLS_HANDSHAKE_TIMEOUT";
-  return undefined;
-}
-
-const SESSION_OPTIONS = { max: 1, idle_timeout: 5, fetch_types: false };
-
-// One opener for every postgres.js session the local scan and the gate make (365-R1-4). GitLab #2261: postgres.js reads
-// PGSSL, not PGSSLMODE, so the operator's PGSSLMODE would otherwise reach the Splinter child alone; the session is opened
-// at least as strict as it, before any connection is made. `driverSsl` is what the connection string alone gave the
-// driver: the Splinter child decides its own TLS from that and PGSSLMODE (splinterConnection), never from the floor.
-// 365-R1-1: libpq ignores sslmode on a Unix socket, where a server never offers TLS, so the floor is not applied there.
-async function openFlooredClient(postgres: typeof import("postgres"), connection: string): Promise<{ sql: PgClient; driverSsl: unknown; floor?: SessionSslFloor }> {
-  let sql = postgres(connection, SESSION_OPTIONS);
-  const options = sql.options as { ssl?: unknown; path?: unknown };
-  const driverSsl = options.ssl;
-  const floor = typeof options.path === "string" && options.path !== "" ? undefined : sessionSslFloor(driverSsl);
-  if (floor) {
-    await sql.end();
-    sql = postgres(connection, { ...SESSION_OPTIONS, ssl: floor.ssl });
-  }
-  return { sql, driverSsl, ...(floor ? { floor } : {}) };
-}
-
-// The refusal a failed first query is, if it is the TLS stage of a session that must use TLS.
-function tlsRefusal(sql: PgClient, e: unknown, floor?: SessionSslFloor): SessionTlsRefused | undefined {
-  const { ssl, path } = sql.options as { ssl?: unknown; path?: unknown };
-  if (!ssl || ssl === "prefer" || (typeof path === "string" && path !== "")) return undefined;
-  const failure = tlsStageFailure(e);
-  return failure ? new SessionTlsRefused(ssl === "require" || ssl === "allow" ? "require" : "verify-full", failure, floor?.caFile === true) : undefined;
-}
-
 // Opens the first candidate the server lets sign in, read-only, and returns it with the libpq keyword
 // string the Splinter child signs in with, rebuilt from what this session's driver resolved and signed
 // in with (GitLab #2207), not from the candidate's text. A refused sign-in moves to the next
@@ -262,7 +210,7 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
     // GitLab #2229: fetch_types off, because the driver's own array-type query compares with an unqualified `=`
     // that the session's search_path resolves; no scan statement returns a PostgreSQL array (DEFAULT_ACL_SQL's
     // privileges come back as jsonb).
-    const { sql, driverSsl, floor } = await openFlooredClient(postgres, connection);
+    const { sql, driverSsl, tls } = await openTlsSession(postgres, connection);
     // Before the first sign-in: a string the Splinter child would not reproduce is refused with no connection made.
     let splinterTarget: string;
     try {
@@ -276,7 +224,7 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
       session = ((await sql.unsafe(READ_ONLY_SESSION_SQL)) as unknown as (typeof session)[])[0];
     } catch (e) {
       await sql.end();
-      const refusal = tlsRefusal(sql, e, floor);
+      const refusal = tlsRefusal(sql, e, tls);
       if (refusal) throw refusal;
       const code = (e as { code?: unknown }).code;
       if (noFallback && typeof code === "string" && SIGN_IN_REFUSED.has(code)) {
@@ -305,11 +253,11 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
 // lives here so the search_path guard collects it with the scan's statements (supabase.test.ts).
 export async function readLocalExtensions(connectionString: string): Promise<ExtensionInfo[]> {
   const { default: postgres } = await import("postgres");
-  const { sql, floor } = await openFlooredClient(postgres, readOnlyLocalConnection(connectionString));
+  const { sql, tls } = await openTlsSession(postgres, readOnlyLocalConnection(connectionString));
   try {
     return (await sql.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
   } catch (e) {
-    throw tlsRefusal(sql, e, floor) ?? e;
+    throw tlsRefusal(sql, e, tls) ?? e;
   } finally {
     await sql.end();
   }
@@ -975,7 +923,11 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
 
 // GitLab #2261 (operator ruling 2026-11-27): the scan's own session honours PGSSLMODE and stops, before any password
 // or query, when the server does not give it the TLS asked for. The row is how that reaches the client deliverable.
+// 365-R2-2: its words say what the session was checking against, and its fix names what clears each cause.
 function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
+  const rootFile = refusal.stage === "root-certificate";
+  const asked = `(${refusal.words}; the strictest of the PGSSLMODE and PGSSLROOTCERT environment variables on the operator machine, the connection string, and a root certificate file at ~/.postgresql/root.crt where libpq would read it)`;
+  const unread = "so no catalog, Advisor lint, authorization, drift, Realtime or storage check ran against the database, and the empty result is a disclosed coverage gap, not a finding that the database is clean. ";
   return mechanicalFinding({
     id: "SB-SESSION-TLS-00",
     title: "Supabase local scan did not read the database: its session could not use the TLS it was set to require",
@@ -985,13 +937,17 @@ function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
     taxonomy: "Coverage — local Supabase database not assessed",
     location: "(database session)",
     precisionTier: "review",
-    evidence:
-      `The local scan did not read your database. Its own database session was set to use TLS (sslmode ${refusal.sslmode}${refusal.caFile ? ", checking the server certificate against the root certificate file that libpq reads under sslmode require" : ""}, the stricter of the PGSSLMODE environment variable on the operator machine and the connection string), and the database server did not complete a TLS connection (MEASURED on this pass: ${refusal.errorCode}). ` +
-      "The scan stopped before it sent a password or any query, so no catalog, Advisor lint, authorization, drift, Realtime or storage check ran against the database, and the empty result is a disclosed coverage gap, not a finding that the database is clean. " +
-      "Cause class: the audit operator's environment or the server's TLS, not a defect found in your database. " +
-      "Falsifier: a re-run against this server with PGSSLMODE unset, or set to prefer, and no sslmode in the connection string that asks for TLS, reads the database, and this row is absent.",
+    evidence: rootFile
+      ? `The local scan did not read your database. Its own database session was set to check the server certificate against the root certificate file from ${refusal.tls.file!.source} ${asked}, and that file ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). The scan made no connection, ${unread}` +
+        "Cause class: the audit operator's environment, not a defect found in your database. " +
+        "Falsifier: a re-run with that file holding the PEM certificate of the authority that signed the server's certificate, or with PGSSLROOTCERT unset and no ~/.postgresql/root.crt read, reads the database, and this row is absent."
+      : `The local scan did not read your database. Its own database session was set to use TLS ${asked}, and the TLS connection to the database server was not completed (MEASURED on this pass: ${refusal.errorCode}). The scan stopped before it sent a password or any query, ${unread}` +
+        "Cause class: the audit operator's environment or the TLS configuration of the server, not a defect found in your database. " +
+        "Falsifier: a re-run against a server whose certificate meets the check named above, or with that check no longer asked for (PGSSLMODE unset or prefer, PGSSLROOTCERT unset, no sslmode that asks for TLS in the connection string, and no ~/.postgresql/root.crt where PGSSLMODE or the string says require), reads the database, and this row is absent.",
     impact: "Every finding the local database scan would normally report is absent from this deliverable, and that absence is not evidence the database is clean.",
-    fix: "No action is needed from you. This is a gap in the audit operator's environment: the operator either turns TLS on for the database server (or points the scan at one that has it) or, for a local stack without TLS, unsets PGSSLMODE or sets it to prefer, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone.",
+    fix: rootFile
+      ? "No action is needed from you. This is a gap in the audit operator's environment: the operator corrects the root certificate file named in the evidence so that it holds the PEM certificate of the authority that signed the server's certificate, or unsets PGSSLROOTCERT and removes ~/.postgresql/root.crt where the scan is meant to run without checking the certificate, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone."
+      : "No action is needed from you. This is a gap in the audit operator's environment: the operator makes the database server present TLS with a certificate that meets the check named in the evidence, or puts the certificate of the authority that signed it in the root certificate file named there (PGSSLROOTCERT, or ~/.postgresql/root.crt), or, for a stack that is meant to be scanned without TLS, unsets PGSSLMODE and PGSSLROOTCERT, removes any sslmode that asks for TLS from the connection string and any ~/.postgresql/root.crt, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone.",
     bftb: { value: 1, ease: 3, safety: 5 },
   });
 }
