@@ -217,15 +217,19 @@ describe("quality-scan CLI — a client jscpd setting cannot reach outside the t
     return { findings: JSON.parse(text) as Finding[], text };
   }
 
+  // !363 363-R1-1/363-S1-1: the quoted spellings jscpd's brace expansion turns into "./../..." are refused by the pattern
+  // check itself, with its own sentence, not caught later by the report backstop.
   it.each([
-    [".jscpd.json", "../operator-sibling/**/*"],
-    ["package.json", "../**/*.ts"],
-  ] as const)("refuses a %s pattern %s, and the sibling's path and code are in no finding", async (where, pattern) => {
+    [".jscpd.json", "../operator-sibling/**/*", 'holds "..", which this scan does not apply'],
+    ["package.json", "../**/*.ts", 'holds "..", which this scan does not apply'],
+    [".jscpd.json", "'.'./operator-sibling/**/*.{ts,js}", "reaches outside the scanned folder once the duplication engine expands it"],
+    ["package.json", "{src,.\".\"/operator-sibling}/**/*.ts", "reaches outside the scanned folder once the duplication engine expands it"],
+  ] as const)("refuses a %s pattern %s, and the sibling's path and code are in no finding", async (where, pattern, why) => {
     const { fixture, repo, outside } = siblingFixture({ pattern }, where);
     const { findings, text } = await findingsFor(repo, fixture);
     // The refusal quotes the client's own pattern; the sibling's files, code and absolute path appear nowhere.
     for (const leaked of ["operator-sibling/secret", "one.ts", MARKER, outside]) expect(text).not.toContain(leaked);
-    expect(findings.find((finding) => finding.id === "M4-99")?.evidence).toContain(`the jscpd pattern ${JSON.stringify(pattern)} steps out of the scanned folder with "..", so the duplication pass was not run`);
+    expect(findings.find((finding) => finding.id === "M4-99")?.evidence).toContain(`the jscpd pattern ${JSON.stringify(pattern)} ${why}, so the duplication pass was not run`);
     expect(findings.some((finding) => finding.title.startsWith("Duplicated code"))).toBe(false);
   }, 120_000);
 

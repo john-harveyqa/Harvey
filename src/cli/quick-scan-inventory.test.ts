@@ -907,7 +907,7 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
       // The refusal quotes the client's own pattern; the sibling's files, code and absolute path appear nowhere.
       for (const leaked of ["operator-sibling/secret", "one.ts", MARKER, outside]) expect(readFileSync(artifact, "utf8"), artifact).not.toContain(leaked);
     }
-    const sentence = 'the jscpd pattern "../operator-sibling/**/*" steps out of the scanned folder with "..", so the duplication pass was not run; write it relative to the project root, or remove it, in .jscpd.json (or the jscpd key of package.json)';
+    const sentence = 'the jscpd pattern "../operator-sibling/**/*" holds "..", which this scan does not apply, so the duplication pass was not run; write it relative to the project root, or remove it, in .jscpd.json (or the jscpd key of package.json)';
     expect(scorecardRows(json).find((row) => row.module === "M4")).toMatchObject({ status: "not-assessed", reason: expect.stringContaining(sentence) });
     expect(readFileSync(text, "utf8").replace(/\s+/g, " ")).toContain(sentence);
   }, QUICK_SCAN_TEST_TIMEOUT_MS);

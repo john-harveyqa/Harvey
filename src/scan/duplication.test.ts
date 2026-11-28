@@ -1,7 +1,8 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { readNamesSafe, readRecursiveSafe } from "../fs-walk.js";
@@ -531,26 +532,78 @@ describe("a client's jscpd configuration cannot take the duplication pass outsid
     }
   }
 
-  const escaping: Array<[string, (paths: { sibling: string }) => string]> = [
-    ["a parent step", () => "../operator-sibling/**/*"],
-    ["a parent step to every TypeScript file", () => "../**/*.ts"],
-    ["a parent step inside the path", () => "src/../../operator-sibling/**/*"],
+  // Real jscpd 4.3.0 behind a wrapper that logs every file-system call it makes inside the sibling folder, so a test
+  // asserts on what jscpd read, not only on what reached the report (!363 363-R1-1, 363-S1-1).
+  const JSCPD_DIST_BIN = join(realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "node_modules", "jscpd")), "dist", "bin", "jscpd.js");
+  function watched(root: string, sibling: string, run: (jscpdBin: string) => ReturnType<typeof outcome>) {
+    const log = join(root, "jscpd-reads.log");
+    const wrapper = join(root, "jscpd-watched.cjs");
+    writeFileSync(wrapper, `#!/usr/bin/env node
+const fs = require("node:fs"); const path = require("node:path");
+const sibling = ${JSON.stringify(sibling)}; const log = ${JSON.stringify(log)};
+fs.appendFileSync(log, "started\\n");
+for (const name of ["readFileSync", "readdirSync", "lstatSync", "statSync", "opendirSync", "realpathSync", "readdir", "lstat", "stat", "opendir", "existsSync"]) {
+  const original = fs[name];
+  const logged = function (target, ...rest) {
+    if (typeof target === "string") { const at = path.resolve(target); if (at === sibling || at.startsWith(sibling + path.sep)) fs.appendFileSync(log, at + "\\n"); }
+    return original.call(this, target, ...rest);
+  };
+  fs[name] = Object.assign(logged, original);
+}
+require(${JSON.stringify(JSCPD_DIST_BIN)});
+`);
+    chmodSync(wrapper, 0o755);
+    const result = run(wrapper);
+    const lines = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+    return { result, started: lines.includes("started"), siblingReads: lines.filter((line) => line !== "started") };
+  }
+
+  const PARENT = 'holds "..", which this scan does not apply';
+  const EXPANDS = "reaches outside the scanned folder once the duplication engine expands it";
+  const escaping: Array<[string, (paths: { sibling: string }) => string, string]> = [
+    ["a parent step", () => "../operator-sibling/**/*", PARENT],
+    ["a parent step to every TypeScript file", () => "../**/*.ts", PARENT],
+    ["a parent step inside the path", () => "src/../../operator-sibling/**/*", PARENT],
     // MEASURED 2026-11-27 with jscpd 4.3.0's own --pattern: this read both sibling files, with no ".." in the text.
-    ["a brace list that builds a parent step", () => "{.,x}./operator-sibling/**/*"],
-    ["a brace list that builds an absolute path", ({ sibling }) => `{/,}${sibling.slice(1)}/**/*`],
-    ["an absolute path", ({ sibling }) => `${sibling}/**/*`],
-    ["a drive letter", () => "C:/operator-sibling/**/*"],
-    ["a backslash", () => "..\\operator-sibling\\**\\*"],
+    ["a brace list that builds a parent step", () => "{.,x}./operator-sibling/**/*", EXPANDS],
+    // 363-R1-1, 363-S1-1: micromatch.braces strips ' " and ` from any pattern with a brace pair, so these read "./../...".
+    ["single quotes inside a brace pattern", () => "'.'./operator-sibling/**/*.{ts,js}", EXPANDS],
+    ["double quotes and an empty brace list", () => '"."./operator-sibling/**/*{,}', EXPANDS],
+    ["backticks and an empty brace list", () => "`.`./operator-sibling/**/*{,}", EXPANDS],
+    ["quotes inside a brace list", () => "{src,.'.'/operator-sibling}/**/*.ts", EXPANDS],
+    ["double quotes inside a brace list", () => '{src,."."/operator-sibling}/**/*.ts', EXPANDS],
+    ["quotes after a brace list", () => "{src,lib}/.'.'/.'.'/operator-sibling/*.ts", EXPANDS],
+    ["a chain of quoted parent steps", () => "'.'./'.'./'.'./**/*{,}", EXPANDS],
+    ["an absolute path", ({ sibling }) => `${sibling}/**/*`, "is an absolute path, which this scan does not apply"],
+    ["a drive letter", () => "C:/operator-sibling/**/*", "is an absolute path, which this scan does not apply"],
+    ["a backslash", () => "..\\operator-sibling\\**\\*", "holds a backslash, which this scan does not apply"],
+    ["escaped quotes", () => ".\\'.\\'/operator-sibling/**/*{,}", "holds a backslash, which this scan does not apply"],
   ];
   for (const source of SOURCES) {
-    it.each(escaping)(`refuses ${source} pattern with %s, and the sibling's path and code reach nothing`, (_label, pattern) => {
-      const { target, sibling } = layout(source, (paths) => ({ pattern: pattern(paths) }));
-      const result = outcome(target);
+    it.each(escaping)(`refuses ${source} pattern with %s before jscpd starts, so it reads nothing of the sibling`, (_label, pattern, why) => {
+      const { root, target, sibling } = layout(source, (paths) => ({ pattern: pattern(paths) }));
+      const { result, started, siblingReads } = watched(root, sibling, (bin) => outcome(target, bin));
+      expect(siblingReads).toEqual([]);
+      expect(started).toBe(false);
       expect(result.delivered).not.toContain("operator-sibling/secret");
       expect(result.delivered).not.toContain(MARKER);
       expect(result.delivered).not.toContain(sibling);
-      expect(result.reason).toMatch(/^the jscpd pattern ".*" (steps out of the scanned folder with "\.\."|can expand to a path outside the scanned folder|is an absolute path, outside the scanned folder|holds a backslash, which this scan does not apply), so the duplication pass was not run; write it relative to the project root, or remove it, in \.jscpd\.json \(or the jscpd key of package\.json\)$/);
+      expect(result.reason).toBe(`the jscpd pattern ${JSON.stringify(pattern({ sibling })).length <= 60 ? JSON.stringify(pattern({ sibling })) : `${JSON.stringify(pattern({ sibling })).slice(0, 56)}..."`} ${why}, so the duplication pass was not run; write it relative to the project root, or remove it, in .jscpd.json (or the jscpd key of package.json)`);
       expect(result.reason).toBe(result.error?.message);
+    });
+
+    // The other direction of the same wrapper: jscpd runs, reads the target, and opens nothing in the sibling. The brace
+    // list that builds a leading "/" is read as "./<path>" inside the target (fast-glob collapses "//"), so it is applied.
+    it.each([
+      ["src/**/*.{ts,js}", () => "src/**/*.{ts,js}"],
+      ["quotes with no brace list, which nothing strips", () => "'.'./operator-sibling/**/*"],
+      ["a brace list that builds a leading slash", ({ sibling }: { sibling: string }) => `{/,}${sibling.slice(1)}/**/*`],
+    ])(`runs jscpd over a ${source} pattern with %s and it reads nothing of the sibling`, (_label, pattern) => {
+      const { root, target, sibling } = layout(source, (paths) => ({ pattern: pattern(paths) }));
+      const { result, started, siblingReads } = watched(root, sibling, (bin) => outcome(target, bin));
+      expect(started).toBe(true);
+      expect(siblingReads).toEqual([]);
+      expect(result.delivered).not.toContain(MARKER);
     });
 
     // Settings that name a location jscpd's own command line already overrides: dropped, named, and still nothing outside.
@@ -583,13 +636,141 @@ describe("a client's jscpd configuration cannot take the duplication pass outsid
   });
 
   // "{,}" is an empty two-item list: each one doubles the spellings to check without changing what matches.
-  it("checks a pattern of 256 brace spellings and refuses one of 512", () => {
+  it("checks a pattern of 256 brace spellings and refuses one that can reach 512", () => {
     const { target } = layout(".jscpd.json", () => ({ pattern: "src/{a,b}.ts" + "{,}".repeat(8) }));
-    expect(outcome(target).reason).toContain("expands to more than 256 alternatives, more than this scan checks, so the duplication pass was not run");
+    expect(outcome(target).reason).toContain("can expand to more than 256 alternatives, more than this scan checks, so the duplication pass was not run");
     const { target: under } = layout(".jscpd.json", () => ({ pattern: "src/{a,b}.ts" + "{,}".repeat(7) }));
     const applied = outcome(under);
     expect(applied.error).toBeUndefined();
     expect(applied.delivered).toContain("src/a.ts");
+  });
+
+  // 363-S1-2: the check runs before jscpd's timeout, so its work is bounded by counted size, not by a clock. The brace
+  // expansion it asks of jscpd's own fast-glob is micromatch.braces (fast-glob/out/utils/pattern.js); this counts what that
+  // call is given and returns while the reviewer's stall shapes (17 to 38 s at 4,096 characters on round 1's head) and the
+  // worst shapes inside the caps are checked.
+  it("bounds the pattern check by length and spellings, counted at jscpd's own brace expansion", () => {
+    const finder = createRequire(join(dirname(JSCPD_DIST_BIN), "..", "..", "package.json")).resolve("@jscpd/finder");
+    const micromatch = createRequire(createRequire(finder).resolve("fast-glob"))("micromatch") as { braces: (pattern: string, options: object) => string[] };
+    const original = micromatch.braces;
+    const calls: Array<{ input: number; output: number; longest: number }> = [];
+    micromatch.braces = (pattern, options) => {
+      const out = original(pattern, options);
+      calls.push({ input: pattern.length, output: out.length, longest: Math.max(0, ...out.map((spelling) => spelling.length)) });
+      return out;
+    };
+    try {
+      const check = (pattern: string) => {
+        calls.length = 0;
+        const { target } = layout(".jscpd.json", () => ({ pattern }));
+        return { reason: outcome(target, join(target, "no-such-jscpd")).reason ?? "", calls: [...calls] };
+      };
+      for (const stall of ["{,}".repeat(8) + "{".repeat(4072), "{".repeat(4072) + "{,}".repeat(8), "{a,b}".repeat(8) + "{".repeat(4056)]) {
+        const { reason, calls: seen } = check(stall);
+        expect(reason).toContain("is 4096 characters long, over the 512-character limit this scan applies");
+        expect(seen).toEqual([]);
+      }
+      expect(check("x".repeat(513)).reason).toContain("is 513 characters long, over the 512-character limit");
+      // Nine list commas could reach 512 spellings: refused before jscpd's brace expansion is asked for any.
+      for (const many of ["{a,b}".repeat(9), "{a,b,c,d,e,f,g,h,i,j}", "{a,{b,{c,{d,{e,{f,{g,{h,{i,j}}}}}}}}}"]) {
+        const { reason, calls: seen } = check(many);
+        expect(reason).toContain("can expand to more than 256 alternatives, more than this scan checks");
+        expect(seen).toEqual([]);
+      }
+      for (const worst of ["{,}".repeat(8) + "{".repeat(488), "{".repeat(488) + "{,}".repeat(8), "{a,b}".repeat(8) + "*/".repeat(236), "{a,b}".repeat(8) + "}".repeat(472)]) {
+        const { reason, calls: seen } = check(worst);
+        expect(worst.length).toBeLessThanOrEqual(512);
+        expect(reason).toBe("the jscpd duplication engine is not installed on the machine that ran this scan");
+        expect(seen.length).toBeGreaterThan(0);
+        for (const call of seen) {
+          expect(call.input).toBeLessThanOrEqual(514);
+          expect(call.output).toBeLessThanOrEqual(256);
+          expect(call.longest).toBeLessThanOrEqual(514);
+        }
+      }
+    } finally {
+      micromatch.braces = original;
+    }
+  });
+
+  // The defect reviewer's differential, kept as a test (!363 round 1): over a generated set of patterns built from glob
+  // syntax and the three quote characters, the check refuses exactly the patterns whose expansion by jscpd's own
+  // micromatch.braces (called here directly, with fast-glob's options) has a ".." step, and refuses every pattern for which
+  // jscpd's own fast-glob, run over a real folder, returns a file outside the target. Lexical refusals (a literal "..",
+  // a backslash, a leading "/", over 8 list commas) are tested above and kept out of the generated set.
+  it("agrees with jscpd's own brace expansion and its own glob over generated patterns with quotes", () => {
+    const finder = createRequire(join(dirname(JSCPD_DIST_BIN), "..", "..", "package.json")).resolve("@jscpd/finder");
+    const fastGlob = createRequire(finder)("fast-glob") as { sync: (patterns: string[], options: object) => string[] };
+    const micromatch = createRequire(createRequire(finder).resolve("fast-glob"))("micromatch") as { braces: (pattern: string, options: object) => string[] };
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "harvey-jscpd-2316-diff-")));
+    dirs.push(root);
+    // The target sits two folders below the sandbox root, and a pattern is globbed for real only when no expansion takes
+    // more than two ".." steps, so the real glob never walks above the sandbox (a deeper one is judged by braces alone).
+    const target = join(root, "l1", "l2", "target");
+    for (const path of ["l1/l2/target/src/a.ts", "l1/l2/target/a/x.ts", "l1/l2/outside.ts", "l1/l2/a/outside.ts", "l1/l2/s/outside.ts", "l1/x/outside.ts", "l1/outside.ts"]) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), "export const x = 1;\n");
+    }
+    writeFileSync(join(target, "package.json"), "{}\n");
+    const tokens = [
+      ".", "/", "'", '"', "`", "{", "}", ",", "{,}", "{.,a}", "{a,.}", "{/,}", "'.'", '"."', "`.`", "'.'.", ".'.'", '"."/', "/`.`.", "./",
+      "'.'./", ".'.'/", '"."./', "`.`./", "{.,a}./", "./'.'.",
+      "a", "s", "x", "*", "**", "?", "[.]", "!", "(", ")", "@(", "+(",
+    ];
+    // mulberry32: exact 32-bit integer arithmetic, so the sequence does not collapse the way a float LCG past 2^53 does.
+    let seed = 2316;
+    const next = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return (t ^ (t >>> 14)) >>> 0;
+    };
+    const patterns = new Set<string>();
+    while (patterns.size < 1500) {
+      let pattern = "";
+      for (let n = 1 + next() % 6; n > 0; n--) pattern += tokens[next() % tokens.length];
+      // Half the set carries a brace pair, the condition under which micromatch.braces strips quotes, and half ends in a
+      // glob tail, so an escape that does happen also finds the sandbox's outside files.
+      if (next() % 2 === 0) pattern += ["{,}", "{a,s}", "{x,}"][next() % 3];
+      if (next() % 2 === 0) pattern += ["/*", "/**/*", "/*.ts", "/a/*"][next() % 4];
+      const listCommas = pattern.includes("{") ? pattern.slice(pattern.indexOf("{")).split(",").length - 1 : 0;
+      if (pattern.includes("..") || pattern.startsWith("/") || listCommas > 8) continue;
+      patterns.add(pattern);
+    }
+    const disagreements: string[] = [];
+    let refused = 0;
+    let readOutside = 0;
+    let globbed = 0;
+    for (const pattern of patterns) {
+      writeFileSync(join(target, ".jscpd.json"), JSON.stringify({ pattern }));
+      const reason = outcome(target, join(root, "no-such-jscpd")).reason ?? "";
+      const harveyRefuses = reason.includes(EXPANDS);
+      if (!harveyRefuses && reason !== "the jscpd duplication engine is not installed on the machine that ran this scan") disagreements.push(`${pattern}: unexpected ${reason}`);
+      const expansions = micromatch.braces(`./${pattern}`, { expand: true, nodupes: true, keepEscaping: true }).map((spelling) => spelling.replace(/(?!^)\/{2,}/g, "/"));
+      const expandsOutside = expansions.some((spelling) => spelling.split("/").includes(".."));
+      const steps = Math.max(0, ...expansions.map((spelling) => spelling.split("/").filter((segment) => segment === "..").length));
+      let reads: string[] = [];
+      if (steps <= 2) {
+        globbed++;
+        try {
+          reads = fastGlob.sync([`./${pattern}`], { cwd: target, dot: true, onlyFiles: true, deep: 4, followSymbolicLinks: false });
+        } catch {
+          reads = [];
+        }
+      }
+      const readsOutside = reads.some((file) => relative(target, resolve(target, file)).startsWith(".."));
+      if (harveyRefuses) refused++;
+      if (readsOutside) readOutside++;
+      if (harveyRefuses !== expandsOutside) disagreements.push(`${pattern}: check ${harveyRefuses ? "refuses" : "accepts"}, braces ${expansions.join(" | ")}`);
+      if (readsOutside && !harveyRefuses) disagreements.push(`${pattern}: fast-glob read outside and the check accepted`);
+    }
+    expect(disagreements).toEqual([]);
+    // The generated set reaches the class: quoted and brace-built parent steps, some of them reading real files outside.
+    // MEASURED 2026-11-27 for seed 2316: 312 refused, 33 read a real file outside, 1,493 globbed, 1,188 accepted.
+    expect(refused).toBeGreaterThan(250);
+    expect(readOutside).toBeGreaterThan(20);
+    expect(globbed).toBeGreaterThan(1400);
+    expect(patterns.size - refused).toBeGreaterThan(1000);
   });
 
   // MEASURED 2026-11-27 on main: jscpd loads require("@jscpd/" + store + "-store"), so a store climbing out of node_modules
@@ -619,6 +800,19 @@ exports.default = class { namespace() {} get(k) { return Promise.reject(new Erro
   });
 
   // MEASURED 2026-11-27 on main: with the path pinned to ".", skipLocal dropped this clone between src/ and lib/ (0%).
+  // !363 round 1 (operator's precision rule): jscpd's README writes `format` as a comma-separated string, and main measured
+  // such a configuration. It is applied as the list it names; a string that names nothing is refused.
+  it.each(SOURCES)("measures a %s format written as jscpd's README writes it, a comma-separated string", (source) => {
+    const { target } = layout(source, () => ({ format: "javascript, typescript" }));
+    const result = outcome(target);
+    expect(result.error).toBeUndefined();
+    expect(result.settingsNotApplied).toEqual([]);
+    expect(result.delivered).toContain("src/a.ts");
+    const { seen } = captured(source, { format: "javascript,typescript" });
+    expect(seen!.config.format).toEqual(["javascript", "typescript"]);
+    expect(captured(source, { format: " , " }).reason).toContain('the jscpd setting "format" is " , ", not a list of format names or a comma-separated string of them');
+  });
+
   it("compares files in different folders even when the client sets skipLocal", () => {
     const { target } = layout(".jscpd.json", () => ({ skipLocal: true }));
     mkdirSync(join(target, "lib"));
@@ -675,7 +869,7 @@ require('node:fs').writeFileSync(require('node:path').join(a[a.indexOf('--output
     minTokens: { decision: "honoured", value: 40, bad: 1.5 },
     maxSize: { decision: "honoured", value: "50kb", bad: "big" },
     mode: { decision: "honoured", value: "weak", bad: "constructor" },
-    format: { decision: "honoured", value: ["typescript"], bad: "typescript" },
+    format: { decision: "honoured", value: ["typescript"], bad: 7 },
     formatsExts: { decision: "honoured", value: { typescript: ["ts"] }, bad: { typescript: "ts" } },
     formatsNames: { decision: "honoured", value: { makefile: ["GNUmakefile"] }, bad: ["makefile"] },
     ignorePattern: { decision: "honoured", value: ["^import"], bad: ["("] },
@@ -772,10 +966,14 @@ fs.writeFileSync(path.join(args[args.indexOf('--output')+1],'jscpd-report.json')
   }
 
   // Every refusal reaches the client whole: the reports keep 300 characters.
-  it.each(["../" + "x".repeat(5000), "/" + "x".repeat(5000), "x".repeat(5000), "\\".repeat(5000), "{a,b}".repeat(900), "{.,x}./" + "\u0001".repeat(4000)])("fits the refusal of a long pattern in 300 characters", (pattern) => {
+  // One case per refusal of a pattern, each with an escaped head as long as it gets (control characters are six once quoted).
+  it.each([
+    "../" + "x".repeat(5000), "/" + "\u0001".repeat(500), "\u0001".repeat(5000), "\\".repeat(500), "\u0001..".repeat(100),
+    "{" + "\u0001,".repeat(9) + "}", "{.,x}./" + "\u0001".repeat(500), "'.'./" + "\u0001".repeat(500) + "{,}",
+  ])("fits the refusal of a long pattern in 300 characters", (pattern) => {
     const { target } = layout(".jscpd.json", () => ({ pattern }));
     const { reason, error } = outcome(target);
-    expect(reason).toMatch(/^the jscpd pattern ".*" [^"]+, so the duplication pass was not run; write it relative to the project root, or remove it, in \.jscpd\.json \(or the jscpd key of package\.json\)$/);
+    expect(reason).toMatch(/^the jscpd pattern ".*" .+, so the duplication pass was not run; write it relative to the project root, or remove it, in \.jscpd\.json \(or the jscpd key of package\.json\)$/);
     expect(error?.message.length).toBeLessThanOrEqual(300);
     expect(reason).toBe(error?.message);
   });

@@ -7,6 +7,7 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,8 +108,17 @@ const compiles = (pattern: string): boolean => {
   }
 };
 
+// jscpd's README documents `format` as a comma-separated string ("php,javascript,markup,css"). From a configuration file
+// jscpd 4.3.0 keeps the string and tests it with String.includes, so "javascript,typescript" also admits any format whose
+// name is a substring of it ("c"); the list it means is written instead. `formatsExts` and `formatsNames` are documented
+// as strings too, but jscpd parses that form only on its command line: from a configuration getFormatByFile reads a
+// string's character positions as format names and matches no file, so those stay refused.
+const formatNames = (value: unknown): string[] | undefined =>
+  isStringList(value) ? value as string[]
+    : typeof value === "string" ? value.split(",").map((name) => name.trim()).filter((name) => name.length > 0) : undefined;
+
 /** Settings that choose which files and clones are compared, applied when the check passes and refused otherwise. */
-const JSCPD_HONOURED: Readonly<Record<string, { expects: string; accepts: (value: unknown) => boolean }>> = {
+const JSCPD_HONOURED: Readonly<Record<string, { expects: string; accepts: (value: unknown) => boolean; normalize?: (value: unknown) => unknown }>> = {
   pattern: { expects: "a glob", accepts: (value) => typeof value === "string" },
   minLines: { expects: "a whole number", accepts: isCount },
   maxLines: { expects: "a whole number", accepts: isCount },
@@ -117,7 +127,7 @@ const JSCPD_HONOURED: Readonly<Record<string, { expects: string; accepts: (value
   maxSize: { expects: 'a size such as "100kb"', accepts: (value) => isCount(value) || (typeof value === "string" && /^\d+(?:\.\d+)?\s*(?:b|kb|mb|gb|tb|pb)?$/i.test(value)) },
   // @jscpd/core getModeByName tests `name in MODES`, which an inherited name such as "constructor" also passes.
   mode: { expects: '"strict", "mild" or "weak"', accepts: (value) => value === "strict" || value === "mild" || value === "weak" },
-  format: { expects: "a list of format names", accepts: isStringList },
+  format: { expects: "a list of format names or a comma-separated string of them", accepts: (value) => isStringList(value) || (formatNames(value)?.length ?? 0) > 0, normalize: formatNames },
   formatsExts: { expects: "a map of format names to extension lists", accepts: isFormatMap },
   formatsNames: { expects: "a map of format names to file-name lists", accepts: isFormatMap },
   ignorePattern: { expects: "a list of regular expressions", accepts: (value) => isStringList(value) && (value as string[]).every(compiles) },
@@ -153,51 +163,55 @@ const JSCPD_HARVEY_VALUES: Readonly<Record<string, unknown>> = {
   executionId: null,
 };
 
-const MAX_PATTERN_EXPANSIONS = 256;
+// GitLab !363 363-R1-1/363-S1-1: the pattern is checked as jscpd's own fast-glob reads it, not by a model of it. jscpd globs
+// `./<pattern>`, and fast-glob 3.3.3 runs every pattern holding a brace pair through micromatch.braces, which also strips
+// ', " and ` (so "'.'./x/*.{ts,js}" becomes "./../x/*.ts"). generateTasks is the step fast-glob's sync() runs before it
+// reads, so its spellings are the ones jscpd walks; any `..` step in one is refused. A dynamic segment is matched against
+// directory listings, which never hold "..", so a refusal here is at worst cautious (`./a/../x` stays inside).
+//
+// 363-S1-2: the check runs in Harvey's own process before jscpd's timeout starts, so its work is bounded before fast-glob
+// sees the pattern. With no `..` (a brace range needs one) and no backslash, a brace list's only expansion is by commas,
+// and k commas after the first "{" give at most 2^k spellings (nesting adds, concatenation multiplies, quotes only remove).
+// MEASURED 2026-11-27 with fast-glob 3.3.3's generateTasks at load 5: the worst 512-character shapes with 8 such commas
+// (256 spellings, unclosed braces, "*/" runs) took 0.5 to 48 ms; 4,096 spellings of about 1,000 characters took 4.4 s.
+const MAX_PATTERN_LENGTH = 512;
+const MAX_PATTERN_LIST_COMMAS = 8;
 
-// fast-glob (through @jscpd/finder) expands braces before it picks each pattern's static base folder, and a static `..`
-// step is the one way a relative pattern leaves the scan root: a dynamic segment is matched against directory listings,
-// which never hold "..". So the check refuses `..` anywhere (a brace range needs it too), then expands every brace list
-// and refuses an expansion that is absolute or has a `..` step built from the parts ("{.,x}." gives "..").
-// A one-item list ("{x}") is literal to fast-glob and is expanded here anyway: the expanded spelling is the one that can
-// start with "/" or make a ".." step. An unclosed "{" is literal.
-function expandBraceLists(pattern: string, budget: { left: number }): string[] | undefined {
-  for (let open = pattern.indexOf("{"); open >= 0; open = pattern.indexOf("{", open + 1)) {
-    const cuts = [open];
-    let depth = 0;
-    for (let i = open + 1; i < pattern.length; i++) {
-      const char = pattern[i];
-      if (char === "{") depth++;
-      else if (char === "}" && depth > 0) depth--;
-      else if (char === "," && depth === 0) cuts.push(i);
-      else if (char === "}") {
-        cuts.push(i);
-        const expansions: string[] = [];
-        for (let k = 0; k + 1 < cuts.length; k++) {
-          const item = pattern.slice(cuts[k]! + 1, cuts[k + 1]);
-          const rest = expandBraceLists(pattern.slice(0, open) + item + pattern.slice(i + 1), budget);
-          if (!rest) return undefined;
-          expansions.push(...rest);
-        }
-        return expansions;
-      }
-    }
+type GenerateTasks = (patterns: string[], options: { cwd: string; dot: boolean }) => Array<{ patterns: string[] }>;
+
+/** fast-glob's generateTasks from the copy jscpd's own @jscpd/finder loads, or undefined when resolving it fails. */
+function jscpdGenerateTasks(): GenerateTasks | undefined {
+  try {
+    const jscpdPackage = realpathSync(join(dirname(JSCPD_BIN), "..", "jscpd", "package.json"));
+    const finder = createRequire(jscpdPackage).resolve("@jscpd/finder");
+    const fastGlob = createRequire(finder)("fast-glob") as { generateTasks?: unknown };
+    return typeof fastGlob.generateTasks === "function" ? fastGlob.generateTasks as GenerateTasks : undefined;
+  } catch {
+    return undefined;
   }
-  return --budget.left < 0 ? undefined : [pattern];
 }
 
 function refuseUnusableClientPattern(pattern: string): void {
   const refuse = (why: string): never => {
     throw new JscpdConfigRefusal(`the jscpd pattern ${quotedHead(pattern)} ${why}, so the duplication pass was not run; write it relative to the project root, or remove it, in ${WHERE_CONFIGURED}`);
   };
-  if (pattern.length > MAX_IGNORE_ENTRY_LENGTH) refuse(`is ${pattern.length} characters long, over the ${MAX_IGNORE_ENTRY_LENGTH}-character limit this scan applies`);
+  if (pattern.length > MAX_PATTERN_LENGTH) refuse(`is ${pattern.length} characters long, over the ${MAX_PATTERN_LENGTH}-character limit this scan applies`);
   if (pattern.includes("\\")) refuse("holds a backslash, which this scan does not apply");
-  const absolute = (spelling: string): boolean => spelling.startsWith("/") || /^[A-Za-z]:/.test(spelling);
-  if (absolute(pattern)) refuse("is an absolute path, outside the scanned folder");
-  if (pattern.includes("..")) refuse('steps out of the scanned folder with ".."');
-  const expansions = expandBraceLists(pattern, { left: MAX_PATTERN_EXPANSIONS });
-  if (!expansions) refuse(`expands to more than ${MAX_PATTERN_EXPANSIONS} alternatives, more than this scan checks`);
-  if (expansions!.some((spelling) => absolute(spelling) || spelling.split("/").includes(".."))) refuse("can expand to a path outside the scanned folder");
+  // jscpd would read "./" + "/x" as "./x", inside the target: not what the client wrote, so not applied.
+  if (pattern.startsWith("/") || /^[A-Za-z]:/.test(pattern)) refuse("is an absolute path, which this scan does not apply");
+  if (pattern.includes("..")) refuse('holds "..", which this scan does not apply');
+  const firstBrace = pattern.indexOf("{");
+  const listCommas = firstBrace < 0 ? 0 : pattern.slice(firstBrace).split(",").length - 1;
+  if (listCommas > MAX_PATTERN_LIST_COMMAS) refuse(`can expand to more than ${2 ** MAX_PATTERN_LIST_COMMAS} alternatives, more than this scan checks`);
+  const generateTasks = jscpdGenerateTasks();
+  let spellings: string[] | undefined;
+  try {
+    spellings = generateTasks?.([`./${pattern}`], { cwd: ".", dot: true }).flatMap((task) => task.patterns);
+  } catch {
+    spellings = undefined;
+  }
+  if (!spellings) refuse("could not be checked against the duplication engine's own pattern handling");
+  if (spellings!.some((spelling) => spelling.split("/").includes(".."))) refuse("reaches outside the scanned folder once the duplication engine expands it");
 }
 
 /** What runJscpd hands jscpd from the client's configuration, and the client's settings it did not apply (GitLab #2316). */
@@ -215,7 +229,7 @@ function jscpdClientSettings(targetConfig: Record<string, unknown>): { honoured:
       throw new JscpdConfigRefusal(`the jscpd setting ${quotedHead(key)} is ${quotedHead(value)}, not ${rule.expects}, so the duplication pass was not run; correct or remove it in ${WHERE_CONFIGURED}`);
     }
     if (key === "pattern") refuseUnusableClientPattern(value as string);
-    honoured[key] = value;
+    honoured[key] = rule.normalize ? rule.normalize(value) : value;
   }
   return { honoured, notApplied: notApplied.sort() };
 }
