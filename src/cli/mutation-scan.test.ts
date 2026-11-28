@@ -619,6 +619,33 @@ fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({ cwd: process.cwd(
     expect(JSON.parse(readFileSync(scopePath, "utf8"))).toMatchObject({ status: "not-assessed", reason: expect.stringContaining("outside") });
   });
 
+  // GitLab #2354 (operator ruling 2026-11-28): a node_modules linked out of the target (a shared or cached install) is a
+  // dependency folder, so M8 keeps its source scope; the same outside folder linked in as source stays held, by name.
+  // The #2089 installed-runner test is the scoring run through such a node_modules.
+  it.each([
+    { link: "node_modules", outcome: "keeps its source scope", extendsFrom: "@acme/tsconfig/base.json", held: undefined },
+    { link: "shared", outcome: "holds the source scope and names the link", extendsFrom: "./shared/@acme/tsconfig/base.json", held: "Source alias shared resolves outside the selected source tree; its external population is not assessed" },
+  ])("a $link folder linked out of the target $outcome", async ({ link, extendsFrom, held }) => {
+    const install = mkdtempSync(join(tmpdir(), "harvey-m8-linked-install-"));
+    dirs.push(install);
+    mkdirSync(join(install, "@acme", "tsconfig"), { recursive: true });
+    writeFileSync(join(install, "@acme", "tsconfig", "base.json"), JSON.stringify({ compilerOptions: { strict: true } }));
+    const repo = fixtureRepo({ "src/add.ts": "export const add = (a: number, b: number) => a + b;\n", "src/add.test.ts": REAL_SPEC });
+    writeFileSync(join(repo, "tsconfig.json"), JSON.stringify({ extends: extendsFrom, include: ["src"] }));
+    symlinkSync(install, join(repo, link));
+    const scopePath = join(mkdtempSync(join(tmpdir(), "harvey-m8-linked-scope-")), "scope.json");
+    dirs.push(dirname(scopePath));
+    const result = await runCli(repo, ["--detect-only", "--scope-out", scopePath]);
+    expect(result.status).toBe(0);
+    const output = JSON.parse(result.out) as { sourceScope?: { status: string; reason: string } };
+    if (held) {
+      expect(output).toMatchObject({ moduleRecord: { status: "partial" }, sourceScope: { status: "not-assessed", reason: held } });
+    } else {
+      expect(output.sourceScope).toBeUndefined();
+      expect(JSON.parse(readFileSync(scopePath, "utf8"))).toMatchObject({ unitsExamined: 1 });
+    }
+  });
+
   it.each(["stub", "coverage", "ts7"])("discloses a missing first-party workspace mirror before the %s runner can escape", async (mode) => {
     const repo = fixtureRepo({
       "src/add.ts": "export function add(a: number, b: number) { return a + b; }\n", "src/add.test.ts": REAL_SPEC,

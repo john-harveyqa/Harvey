@@ -949,11 +949,12 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
     expect(inventory.excludedDirectories.map((entry) => entry.path)).toContain("built");
   });
 
-  // GitLab !348 348-R1-1. The rule: a path whose first component leaving the target is a package entry under
-  // node_modules (`node_modules/<name>`, `node_modules/@scope/<name>`: npm link, a `file:` dependency, a store outside the
-  // root) is a dependency and is read as main read it. node_modules itself linked out, or a link above it, is the
-  // target's own tree and stays held. A `../` spelling leaves the target before any segment is looked at, so it is the
-  // read #2257 records, and a node_modules segment in it changes nothing.
+  // GitLab !348 348-R1-1. The rule: a path whose first component leaving the target is a dependency folder is read as
+  // main read it: a package entry under node_modules (`node_modules/<name>`, `node_modules/@scope/<name>`: npm link, a
+  // `file:` dependency, a store outside the root), or node_modules itself linked out (a shared or cached install; the
+  // operator narrowed !348's hold on GitLab #2354). A link above node_modules is the target's own tree and stays held.
+  // A `../` spelling leaves the target before any segment is looked at, so it is the read #2257 records, and a
+  // node_modules segment in it changes nothing.
   describe("a tsconfig that extends through node_modules", () => {
     const sharedConfig = (outDir: string): string => {
       const shared = scratch();
@@ -978,18 +979,25 @@ describe("MechanicalScanContext refuses what is not a regular file in the target
       expect(inventory.excludedDirectories.map((entry) => entry.path)).toContain("built");
     });
 
-    it("holds a node_modules that is itself a link out, and names the link instead of a missing file", () => {
+    // The same outside folder, reached once as node_modules and once as a source folder: only the source folder is held.
+    it("reads a node_modules that is itself a link out as dependencies, and holds a source folder linked to the same place", () => {
       const home = scratch();
       mkdirSync(join(home, "x"));
-      writeFileSync(join(home, "x", "base.json"), JSON.stringify({ compilerOptions: { outDir: "taken-from-home" } }));
-      const root = target({ extends: "x/base.json" });
-      symlinkSync(home, join(root, "node_modules"));
-      const inventory = productSourceInventory(root);
-      const lines = gapLines(inventory);
-      expect(inventory.excludedDirectories.map((entry) => entry.path)).not.toContain("taken-from-home");
+      writeFileSync(join(home, "x", "base.json"), JSON.stringify({ compilerOptions: { outDir: "${configDir}/built" } }));
+      const installed = target({ extends: "x/base.json" });
+      symlinkSync(home, join(installed, "node_modules"));
+      const asDependencies = productSourceInventory(installed);
+      expect(gapLines(asDependencies)).toEqual([]);
+      expect(asDependencies.excludedDirectories.map((entry) => entry.path)).toContain("built");
+
+      const source = target({ extends: "./shared/x/base.json" });
+      symlinkSync(home, join(source, "shared"));
+      const held = productSourceInventory(source);
+      const lines = gapLines(held);
+      expect(held.excludedDirectories.map((entry) => entry.path)).not.toContain("built");
       expect(lines.join("\n")).not.toMatch(/not found|Cannot read file/);
-      expect(lines).toContain("node_modules: Source alias node_modules resolves outside the selected source tree; its external population is not assessed");
-      expect(lines).toContain(`tsconfig.json: ${INCOMPLETE}: it reaches node_modules, a symbolic link out of the target, which was not followed`);
+      expect(lines).toContain("shared: Source alias shared resolves outside the selected source tree; its external population is not assessed");
+      expect(lines).toContain(`tsconfig.json: ${INCOMPLETE}: it reaches shared, a symbolic link out of the target, which was not followed`);
     });
 
     it("gives a ../ spelling through node_modules exactly the result of the same file named without it", () => {
