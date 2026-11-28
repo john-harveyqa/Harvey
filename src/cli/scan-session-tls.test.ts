@@ -97,7 +97,7 @@ async function runScan(): Promise<{ findings?: Finding[]; failure?: string }> {
   await import("./scan.js");
   const deadline = Date.now() + 20_000;
   while (!existsSync(out) && Date.now() < deadline) {
-    const ended = await Promise.race([exited, new Promise<undefined>((resolve) => setTimeout(resolve, 50))]);
+    const ended = await Promise.race([exited, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 50))]);
     if (ended !== undefined) return { failure: ended };
   }
   return existsSync(out) ? { findings: JSON.parse(readFileSync(out, "utf8")) as Finding[] } : { failure: "no output" };
