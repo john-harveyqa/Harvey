@@ -28,6 +28,10 @@ for (const stream of [process.stdout, process.stderr]) {
   handle?.setBlocking?.(true);
 }
 
+// GitLab #2321: tools/harvey-tsx names Harvey's tsconfig to tsx, which has read it by now. A child Harvey starts (a
+// client's own tsx-based suite, say) must not compile against Harvey's tsconfig, so the setting goes no further.
+delete process.env.TSX_TSCONFIG_PATH;
+
 // GitLab #1359: this module is every exiting CLI's first import, so it runs before any Harvey
 // spawn. Refuse here, after stderr is blocking so the refusal line survives the exit.
 const unsafe = unsafeNodeDiagnostic(process.env);
