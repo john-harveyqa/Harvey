@@ -568,8 +568,11 @@ describe("mw-sole-authz secret checks: the branch against main over the generate
     }
     expect(problems).toEqual([]);
     // 28 rows: 4 served test-named routes main skipped now report (#2199), 7 `.auth` calls on a client
-    // that is not Supabase's or NextAuth's move from a silent clear to a disclosed one (#2202).
-    expect({ rows: rows.length, moved }).toEqual({ rows: 28, moved: { "not-read -> REPORT": 4, "clear -> by-name": 7 } });
+    // that is not Supabase's or NextAuth's move from a silent clear to a disclosed one (#2202), and 2
+    // routes whose only check is Supabase `auth.getSession()` on a Supabase client (s2202 A7 on an app
+    // createClient() over createServerClient, auth's service-role `admin.auth.getSession()`) move from
+    // a silent clear to a report: it reads the cookie's session without verifying it (GitLab #2283).
+    expect({ rows: rows.length, moved }).toEqual({ rows: 28, moved: { "not-read -> REPORT": 4, "clear -> by-name": 7, "clear -> REPORT": 2 } });
   });
 
   it("the reviewers' path probes: nothing main reads is left out, and only served routes are newly read", () => {

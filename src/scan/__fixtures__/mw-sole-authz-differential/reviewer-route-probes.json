@@ -223,7 +223,7 @@
    "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createClient } from \"../../../lib/sb\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page({ searchParams }) {\n  const supabase = createClient();\n  const { data: { session } } = await supabase.auth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
   },
   "main": "clear",
-  "branch": "clear"
+  "branch": "REPORT"
  },
  {
   "id": "s2202: A8 service-role admin.auth.admin.getUserById(id)",
@@ -303,7 +303,7 @@
    "app/admin/page.tsx": "import { admin } from \"../../lib/admin\";\n\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const { data: { session } } = await admin.auth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
   },
   "main": "clear",
-  "branch": "clear"
+  "branch": "REPORT"
  },
  {
   "id": "scope: pages/api/__tests__/admin.ts with a privileged read",

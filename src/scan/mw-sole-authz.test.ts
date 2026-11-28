@@ -1536,6 +1536,66 @@ describe("an `.auth` member is credited only on a Supabase client or a NextAuth(
   });
 });
 
+// GitLab #2283 (operator ruling 2026-11-27): Supabase `auth.getSession()` returns the session stored in
+// the cookie without asking Supabase Auth, so on the server a forged or stale cookie passes. It was
+// credited as the route's own check; it now clears nothing, by name or otherwise, and the route reports.
+// `getUser()` and `getClaims()` on the same client verify the session and still clear.
+describe("Supabase auth.getSession() is not a route's own check; getUser and getClaims on the same client are (GitLab #2283)", () => {
+  const PAGE = "app/admin/users/page.tsx";
+  const page = (body: string, imports: string) => `import { admin } from "../../../lib/admin";\n${imports}\nimport { notFound } from "next/navigation";\nexport default async function Page() {\n  ${body}\n  const { data } = await admin.from("audit").select("id");\n  return <pre>{JSON.stringify(data)}</pre>;\n}`;
+  const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files({ "package.json": withPackages({ "@supabase/auth-helpers-nextjs": "^0.10.0", "@supabase/supabase-js": "^2.45.0" }), ...extra }));
+  const SSR = `import { createServerClient } from "@supabase/ssr";`;
+  const read = (method: string, client = "supabase") => {
+    const field = method === "getSession" ? "session" : method === "getUser" ? "user" : "claims";
+    return `const { data: { ${field} } } = await ${client}.auth.${method}();\n  if (!${field}) notFound();`;
+  };
+  // Each client shape, given the call it makes: the files it needs.
+  const CLIENTS: Record<string, (method: string) => Record<string, string>> = {
+    "an app createClient() over createServerClient": (m) => ({ "lib/supabase/server.ts": `${SSR}\nexport async function createClient() { return createServerClient("u", "k", { cookies: {} }); }`, [PAGE]: page(`const supabase = await createClient();\n  ${read(m)}`, `import { createClient } from "../../../lib/supabase/server";`) }),
+    "createServerClient inline in the page": (m) => ({ [PAGE]: page(`const supabase = createServerClient("u", "k", { cookies: {} });\n  ${read(m)}`, SSR) }),
+    "createRouteHandlerClient({ cookies })": (m) => ({ [PAGE]: page(`const supabase = createRouteHandlerClient({ cookies });\n  ${read(m)}`, `import { createRouteHandlerClient } from "@supabase/auth-helpers-nextjs";\nimport { cookies } from "next/headers";`) }),
+    "a module-level supabase-js client": (m) => ({ "lib/sb.ts": `import { createClient } from "@supabase/supabase-js";\nexport const supabase = createClient("u", "k");`, [PAGE]: page(read(m), `import { supabase } from "../../../lib/sb";`) }),
+    "an app helper that returns the call's result": (m) => ({ "lib/supabase/server.ts": `${SSR}\nexport function createClient() { return createServerClient("u", "k", { cookies: {} }); }`, "lib/current.ts": `import { createClient } from "./supabase/server";\nexport async function current() { const { data } = await createClient().auth.${m}(); return data; }`, [PAGE]: page("const d = await current();\n  if (!d) notFound();", `import { current } from "../../../lib/current";`) }),
+  };
+
+  it("reports a route whose only check is auth.getSession() on a Supabase client, and does not list it by name", () => {
+    for (const [name, client] of Object.entries(CLIENTS)) {
+      const r = run(client("getSession"));
+      expect.soft(soleRows(r.findings).map((l) => l.split(":")[0]), name).toEqual([PAGE]);
+      expect.soft(r.census, name).toMatchObject({ privilegedRoutes: 1, covered: 1, selfAuthenticated: 0, selfAuthenticatedByName: 0, emitted: 1 });
+      expect.soft(scope(r), name).not.toContain("matched by its name");
+    }
+  });
+
+  // The twin is the discrimination itself: on each client, the getSession route and the getUser or
+  // getClaims route get different verdicts. Crediting all three (main) or none fails it.
+  it("clears the twin that calls auth.getUser() or auth.getClaims() on the same client, with no by-name disclosure, where the getSession route reports", () => {
+    const verdict = (r: ReturnType<typeof analyzeMiddlewareSoleAuthz>) => (r.census.emitted > 0 ? "REPORT" : r.census.selfAuthenticatedByName > 0 ? "by-name" : "clear");
+    for (const [name, client] of Object.entries(CLIENTS)) {
+      const verdicts = Object.fromEntries(["getSession", "getUser", "getClaims"].map((m) => [m, verdict(run(client(m)))]));
+      expect.soft(verdicts, name).toEqual({ getSession: "REPORT", getUser: "clear", getClaims: "clear" });
+    }
+    // getSession beside a getUser whose result the route uses: the getUser is the check.
+    const both = run({ [PAGE]: page(`const supabase = createServerClient("u", "k", { cookies: {} });\n  const { data: { session } } = await supabase.auth.getSession();\n  ${read("getUser")}\n  if (!session) notFound();`, SSR) });
+    expect(both.census).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 0, emitted: 0 });
+  });
+
+  it("keeps next-auth's getSession and a getSession on a client it does not prove is Supabase's as they were", () => {
+    const nextAuth = run({ [PAGE]: page("const s = await getSession();\n  if (!s) notFound();", `import { getSession } from "next-auth/react";`) });
+    expect(nextAuth.census).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 0, emitted: 0 });
+    // GitLab #2202's rule: a client from a module the scan does not hold is judged by name and listed.
+    const unresolved = run({ [PAGE]: page(`const supabase = createRouteClient();\n  ${read("getSession")}`, `import { createRouteClient } from "../../../lib/supabaseRoute";`) });
+    expect(unresolved.census).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1, emitted: 0 });
+    expect(scope(unresolved)).toContain(`matched by its name: \`supabase.auth.getSession\` in ${PAGE}`);
+  });
+
+  it("says in M1-MWSOLE-SCOPE-00 that auth.getSession is not credited and why", () => {
+    const text = scope(run(CLIENTS["createServerClient inline in the page"]!("getSession")));
+    expect(text).toContain("and Supabase auth.getUser and auth.getClaims on a client a Supabase package builds, directly or in an application function whose every return builds one. Supabase auth.getSession on such a client is not a check: on the server it returns the session from the cookie without verifying it with Supabase Auth, so a forged or stale cookie passes; it clears no route, by name or otherwise, and a route whose only check it is is reported (GitLab #2283).");
+    expect(text).not.toContain("auth.getSession (credited");
+  });
+});
+
 // GitLab #2204: a shared-secret check was recognized only as a `process.env.X` read compared with
 // `===`/`!==` or `timingSafeEqual`. A T3 Env object's member is an environment secret too, and a
 // comparison through an application helper counts when the helper's BODY compares its parameters

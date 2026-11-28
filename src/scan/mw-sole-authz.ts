@@ -2035,14 +2035,23 @@ const SESSION_APIS: { module: RegExp; member: RegExp }[] = [
   { module: /^jsonwebtoken$/, member: /^verify$/ },
   { module: /^jose$/, member: /^jwtVerify$/ },
   { module: /^stripe$/, member: /^webhooks\.constructEvent$/ },
-  { module: /^@supabase\//, member: /^auth\.(?:getUser|getClaims|getSession)$/ },
+  { module: /^@supabase\//, member: /^auth\.(?:getUser|getClaims)$/ },
 ];
-// The same list, in the deliverable's words (M1-MWSOLE-SCOPE-00).
+// GitLab #2283 (operator ruling 2026-11-27): a session read that, on the server, returns what the
+// cookie holds without asking the auth server. Supabase's `auth.getSession()` is one (Supabase's docs
+// say to use getUser or getClaims on the server), so a forged or stale cookie passes. It is the package's own member, so it is not
+// disclosed by name either: it clears nothing, and a route whose only check it is reports.
+const UNVERIFIED_SESSION_APIS: { module: RegExp; member: RegExp }[] = [{ module: /^@supabase\//, member: /^auth\.getSession$/ }];
+// The same lists, in the deliverable's words (M1-MWSOLE-SCOPE-00).
 const SESSION_APIS_TEXT =
-  "next-auth getServerSession, getSession and auth; Clerk auth, currentUser and getAuth; better-auth api.getSession; iron-session getIronSession; Lucia validateSession; Auth0 getSession; WorkOS AuthKit withAuth; jsonwebtoken verify; jose jwtVerify; Stripe webhooks.constructEvent; auth on a NextAuth() instance; and Supabase auth.getUser and auth.getClaims, and auth.getSession (credited, though on the server it does not re-verify the session token: GitLab #2283), on a client a Supabase package builds, directly or in an application function whose every return builds one";
-function knownSessionApi(module: string, member: readonly string[]): boolean {
+  "next-auth getServerSession, getSession and auth; Clerk auth, currentUser and getAuth; better-auth api.getSession; iron-session getIronSession; Lucia validateSession; Auth0 getSession; WorkOS AuthKit withAuth; jsonwebtoken verify; jose jwtVerify; Stripe webhooks.constructEvent; auth on a NextAuth() instance; and Supabase auth.getUser and auth.getClaims on a client a Supabase package builds, directly or in an application function whose every return builds one";
+const UNVERIFIED_SESSION_APIS_TEXT =
+  "Supabase auth.getSession on such a client is not a check: on the server it returns the session from the cookie without verifying it with Supabase Auth, so a forged or stale cookie passes; it clears no route, by name or otherwise, and a route whose only check it is is reported (GitLab #2283).";
+type SessionApi = "verified" | "unverified" | undefined;
+function sessionApi(module: string, member: readonly string[]): SessionApi {
   const path = member.join(".");
-  return SESSION_APIS.some((api) => api.module.test(module) && api.member.test(path));
+  const listed = (apis: { module: RegExp; member: RegExp }[]) => apis.some((api) => api.module.test(module) && api.member.test(path));
+  return listed(UNVERIFIED_SESSION_APIS) ? "unverified" : listed(SESSION_APIS) ? "verified" : undefined;
 }
 
 // GitLab #1788: a non-relative import the scan does not resolve to a file is the LIBRARY it names
@@ -2167,11 +2176,11 @@ class BindingReader {
     private readonly packages: LibraryPackages,
   ) {}
 
-  /** Whether a member call's callee is a known session API of the library it belongs to (GitLab #1968). */
-  memberIsSessionApi(path: string, member: ts.PropertyAccessExpression): boolean {
+  /** Whether a member call's callee is a known session API of the library it belongs to (GitLab #1968), and whether that API verifies the session (GitLab #2283). */
+  memberSessionApi(path: string, member: ts.PropertyAccessExpression): SessionApi {
     const sf = this.sources.get(path);
     const lib = sf === undefined ? undefined : this.memberLibrary(path, sf, member, BINDING_HOPS);
-    return lib !== undefined && knownSessionApi(lib.module, lib.member);
+    return lib === undefined ? undefined : sessionApi(lib.module, lib.member);
   }
 
   // The package a member belongs to and its path from that package's export: through `.auth` on a
@@ -2358,10 +2367,11 @@ interface InlineCheck {
 // used, a throwing verifier, or a shared-secret comparison. Every callee is first read to what it is
 // (BindingReader): a body is judged as a helper (`helperGates`, which judges it by this same
 // function, GitLab #1965), a library export or instance member by whether it is a known session API
-// of its package (SESSION_APIS, GitLab #1968), and anything else (an unread binding, an app object's
+// of its package (SESSION_APIS, GitLab #1968; one that reads the cookie without asking its server,
+// UNVERIFIED_SESSION_APIS, is no check at all and is not named: GitLab #2283), and anything else (an unread binding, an app object's
 // method, a package LibraryPackages does not prove is the library, a name nothing declares or
 // imports, GitLab #1788) by the name the code calls, recorded in `byName` and disclosed.
-function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberIsSessionApi: (member: ts.PropertyAccessExpression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, inputs: ReadonlySet<string>, entry = false): InlineCheck {
+function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberSessionApi: (member: ts.PropertyAccessExpression) => SessionApi, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, inputs: ReadonlySet<string>, entry = false): InlineCheck {
   let hit = false;
   let byName: string | undefined;
   const visit = (n: ts.Node) => {
@@ -2378,9 +2388,9 @@ function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string
       if (ts.isIdentifier(callee) && binding?.kind !== "body") name = binding?.kind === "library" || (binding?.kind === "unread" && binding.name !== undefined) ? binding.name : callee.text;
       const qualifier = ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) ? callee.expression.text : undefined;
       const session = !hit && name !== undefined && ((SESSION_READ.test(name) && (resultIsConsumed(n, root) || isExportedInitializer(n))) || SESSION_ASSERT.test(name) || (name === "verify" && qualifier === "jwt"));
-      const known = session && (ts.isIdentifier(callee) ? binding?.kind === "library" && knownSessionApi(binding.module, binding.member.length ? binding.member : [binding.name]) : memberIsSessionApi(callee));
-      if (known) hit = true;
-      else if (session) byName ??= ts.isIdentifier(callee) ? name : calleeLabel(callee).slice(0, 80);
+      const api = !session ? undefined : ts.isIdentifier(callee) ? (binding?.kind === "library" ? sessionApi(binding.module, binding.member.length ? binding.member : [binding.name]) : undefined) : memberSessionApi(callee);
+      if (api === "verified") hit = true;
+      else if (session && api === undefined) byName ??= ts.isIdentifier(callee) ? name : calleeLabel(callee).slice(0, 80);
     }
     if (!hit) ts.forEachChild(n, visit);
   };
@@ -3498,7 +3508,7 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
     judged.set(key, { depth, r: { hit: false } }); // a recursive helper: the inner visit sees no check
     const bindingOf = (name: string) => params.get(name) ?? bindings.read(hpath, name);
     const own = (b: Binding & { kind: "body" }, call: ts.CallExpression) => helperCheck(b, call, node, depth - 1, hpath, hsf, bindingOf, inputs);
-    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberIsSessionApi(hpath, member), own, inputs);
+    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberSessionApi(hpath, member), own, inputs);
     judged.set(key, { depth, r });
     return r;
   };
@@ -3547,7 +3557,7 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
   let byName: string | undefined;
   for (const root of routeRoots(sf)) {
     const rootInputs = entryParams(root);
-    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberIsSessionApi(path, member), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), rootInputs, true);
+    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberSessionApi(path, member), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), rootInputs, true);
     if (inline.hit || gates.gateWhere(structural, path, root) !== undefined) return {};
     byName ??= inline.byName;
     if (byName === undefined && gates.gateWhere(byNameOnly, path, root) !== undefined) byName = nameOnly;
@@ -3805,7 +3815,7 @@ function scopeDisclosure(census: MwSoleAuthzCensus, matchedByName: readonly stri
     "because the code the route runs uses the result of a session/auth call, calls a verifier that throws for a failing caller, or compares a shared secret from the environment against request input, itself or in a helper that can deny or whose result it uses (this pass confirmed the check runs and its outcome is used, not that it admits only the right callers: GitLab #1701)";
   const byName = `${k} only because ${plural(k, "it calls a function", "they call functions")} with a session-like name and ${plural(k, "uses its result", "use the result")}, in its own code or in a helper; that function is the application's own, a value it builds, or a library member that is not one of the session reads this pass credits, so this pass did not confirm that the call checks the caller (matched by its name: ${matchedByName.join(", ")}; confirm by hand that each route named as matched by name re-checks its caller)`;
   // GitLab #1968: which calls count as a session read, and which only by their name.
-  const credited = ` A session/auth call is credited as a check only when it is one of these session reads or verifiers of the package it comes from: ${SESSION_APIS_TEXT}. Any other call with a session-like name (on the application's own code, an object it builds, or another package's member, such as an admin SDK's users.getUser) clears a route only on that name, and every such route is listed in this row.`;
+  const credited = ` A session/auth call is credited as a check only when it is one of these session reads or verifiers of the package it comes from: ${SESSION_APIS_TEXT}. ${UNVERIFIED_SESSION_APIS_TEXT} Any other call with a session-like name (on the application's own code, an object it builds, or another package's member, such as an admin SDK's users.getUser) clears a route only on that name, and every such route is listed in this row.`;
   const cleared = census.selfAuthenticated
     ? `, of which ${census.selfAuthenticated} ${plural(census.selfAuthenticated, "was", "were")} cleared${k ? `: ${read ? `${read} ${because}; and ` : ""}${byName}` : ` ${because}`}`
     : "";
