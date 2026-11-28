@@ -1538,12 +1538,13 @@ describe("an `.auth` member is credited only on a Supabase client or a NextAuth(
 
 // GitLab #2283 (operator ruling 2026-11-27): Supabase `auth.getSession()` returns the session stored in
 // the cookie without asking Supabase Auth, so on the server a forged or stale cookie passes. It was
-// credited as the route's own check; it now clears nothing, by name or otherwise, and the route reports.
-// `getUser()` and `getClaims()` on the same client verify the session and still clear.
+// credited as the route's own check; a getSession the pass traces to a Supabase client now clears
+// nothing and the route reports, with the call named in its finding. One it does not trace clears only
+// by name, listed, as any other such call. `getUser()` and `getClaims()` on the same client still clear.
 describe("Supabase auth.getSession() is not a route's own check; getUser and getClaims on the same client are (GitLab #2283)", () => {
   const PAGE = "app/admin/users/page.tsx";
   const page = (body: string, imports: string) => `import { admin } from "../../../lib/admin";\n${imports}\nimport { notFound } from "next/navigation";\nexport default async function Page() {\n  ${body}\n  const { data } = await admin.from("audit").select("id");\n  return <pre>{JSON.stringify(data)}</pre>;\n}`;
-  const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files({ "package.json": withPackages({ "@supabase/auth-helpers-nextjs": "^0.10.0", "@supabase/supabase-js": "^2.45.0" }), ...extra }));
+  const run = (extra: Record<string, string>) => analyzeMiddlewareSoleAuthz(files({ "package.json": withPackages({ "@supabase/auth-helpers-nextjs": "^0.10.0", "@supabase/supabase-js": "^2.45.0", "@supabase/auth-js": "^2.65.0" }), ...extra }));
   const SSR = `import { createServerClient } from "@supabase/ssr";`;
   const read = (method: string, client = "supabase") => {
     const field = method === "getSession" ? "session" : method === "getUser" ? "user" : "claims";
@@ -1589,12 +1590,103 @@ describe("Supabase auth.getSession() is not a route's own check; getUser and get
     expect(scope(unresolved)).toContain(`matched by its name: \`supabase.auth.getSession\` in ${PAGE}`);
   });
 
-  it("says in M1-MWSOLE-SCOPE-00 that auth.getSession is not credited and why", () => {
+  it("says in M1-MWSOLE-SCOPE-00 that auth.getSession is not credited, which calls it traces, and that a listed one is no check either", () => {
     const text = scope(run(CLIENTS["createServerClient inline in the page"]!("getSession")));
-    expect(text).toContain("and Supabase auth.getUser and auth.getClaims on a client a Supabase package builds, directly or in an application function whose every return builds one. Supabase auth.getSession on such a client is not a check: on the server it returns the session from the cookie without verifying it with Supabase Auth, so a forged or stale cookie passes; it clears no route, by name or otherwise, and a route whose only check it is is reported (GitLab #2283).");
+    expect(text).toContain(`and Supabase auth.getUser and auth.getClaims on a client a Supabase package builds, directly or in an application function whose every return builds one. ${SCOPE_2283}`);
     expect(text).not.toContain("auth.getSession (credited");
+    expect(text).not.toContain("by name or otherwise");
+  });
+
+  // 366-R1-2 / 366-S1-1: the spellings of one getSession on a client the pass proves is Supabase's.
+  // Main cleared most of these by name; each is the same cookie-only read and now reports, with the
+  // call named in the finding. `line` is the call's line in the file named.
+  const INLINE = `const supabase = createServerClient("u", "k", { cookies: {} });\n  `;
+  const S = (call: string) => `const { data: { session } } = await ${call};\n  if (!session) notFound();`;
+  const FACTORY = { "lib/supabase/server.ts": `${SSR}\nexport async function createClient() { return createServerClient("u", "k", { cookies: {} }); }` };
+  const FIMP = `import { createClient } from "../../../lib/supabase/server";`;
+  const HELPER = `export async function getSessionOf(sb) { const { data } = await sb.auth.getSession(); return data.session; }`;
+  const viaHelper = (lib: string) => ({ ...FACTORY, "lib/authed.ts": lib, [PAGE]: page(`const supabase = await createClient();\n  const session = await getSessionOf(supabase);\n  if (!session) notFound();`, `${FIMP}\nimport { getSessionOf } from "../../../lib/authed";`) });
+  const TRACED: [string, Record<string, string>, string][] = [
+    ["a local alias of .auth", { [PAGE]: page(`${INLINE}const auth = supabase.auth;\n  ${S("auth.getSession()")}`, SSR) }, `\`auth.getSession()\` at ${PAGE}:7`],
+    ["a destructured auth", { [PAGE]: page(`${INLINE}const { auth } = supabase;\n  ${S("auth.getSession()")}`, SSR) }, `\`auth.getSession()\` at ${PAGE}:7`],
+    ["a destructured getSession", { [PAGE]: page(`${INLINE}const { getSession } = supabase.auth;\n  ${S("getSession()")}`, SSR) }, `\`getSession()\` at ${PAGE}:7`],
+    ["a destructured rename", { [PAGE]: page(`${INLINE}const { getSession: gs } = supabase.auth;\n  ${S("gs()")}`, SSR) }, `\`gs()\` at ${PAGE}:7`],
+    ["a nested destructuring", { [PAGE]: page(`${INLINE}const { auth: { getSession } } = supabase;\n  ${S("getSession()")}`, SSR) }, `\`getSession()\` at ${PAGE}:7`],
+    ["an element access on the client", { [PAGE]: page(INLINE + S(`supabase["auth"].getSession()`), SSR) }, `\`supabase[…].getSession()\` at ${PAGE}:6`],
+    ["an element access for the method", { [PAGE]: page(INLINE + S(`supabase.auth["getSession"]()`), SSR) }, `\`supabase.auth[…]()\` at ${PAGE}:6`],
+    ["an optional element access on an alias", { [PAGE]: page(`${INLINE}const auth = supabase.auth;\n  ${S(`auth?.["getSession"]()`)}`, SSR) }, `\`auth[…]()\` at ${PAGE}:7`],
+    ["optional chaining on an alias", { [PAGE]: page(`${INLINE}const auth = supabase.auth;\n  ${S("auth?.getSession()")}`, SSR) }, `\`auth.getSession()\` at ${PAGE}:7`],
+    ["a bound method", { [PAGE]: page(`${INLINE}const gs = supabase.auth.getSession.bind(supabase.auth);\n  ${S("gs()")}`, SSR) }, `\`gs()\` at ${PAGE}:7`],
+    ["(await createClient()).auth", { ...FACTORY, [PAGE]: page(S("(await createClient()).auth.getSession()"), FIMP) }, `\`createClient(…).auth.getSession()\` at ${PAGE}:5`],
+    ["a module-level destructured export", { "lib/sb.ts": `${SSR}\nconst sb = createServerClient("u", "k", { cookies: {} });\nexport const { getSession } = sb.auth;`, [PAGE]: page(S("getSession()"), `import { getSession } from "../../../lib/sb";`) }, `\`getSession()\` at ${PAGE}:5`],
+    ["an auth re-exported through a barrel", { "lib/sb.ts": `${SSR}\nconst sb = createServerClient("u", "k", { cookies: {} });\nexport const auth = sb.auth;`, "lib/index.ts": `export { auth } from "./sb";`, [PAGE]: page(S("auth.getSession()"), `import { auth } from "../../../lib";`) }, `\`auth.getSession()\` at ${PAGE}:5`],
+    ["an auth exported under another name", { "lib/sb.ts": `${SSR}\nconst sb = createServerClient("u", "k", { cookies: {} });\nconst a = sb.auth;\nexport { a as supaAuth };`, [PAGE]: page(S("supaAuth.getSession()"), `import { supaAuth } from "../../../lib/sb";`) }, `\`supaAuth.getSession()\` at ${PAGE}:5`],
+    ["a factory two application functions deep", { "lib/supabase/server.ts": `${SSR}\nfunction build() { return createServerClient("u", "k", { cookies: {} }); }\nexport function createClient() { return build(); }`, [PAGE]: page(`const supabase = createClient();\n  ${S("supabase.auth.getSession()")}`, FIMP) }, `\`supabase.auth.getSession()\` at ${PAGE}:6`],
+    ["a factory that returns the client or null", { "lib/supabase/server.ts": `${SSR}\nexport function createClient(x) { if (x) return createServerClient("u", "k", { cookies: {} }); return null; }`, [PAGE]: page(`const supabase = createClient(1);\n  ${S("supabase.auth.getSession()")}`, FIMP) }, `\`supabase.auth.getSession()\` at ${PAGE}:6`],
+    ["a helper given the client as a parameter", viaHelper(HELPER), "`sb.auth.getSession()` at lib/authed.ts:1"],
+    ["the client handed through two helpers", viaHelper(`async function inner(c) { const { data } = await c.auth.getSession(); return data.session; }\nexport async function getSessionOf(sb) { return inner(sb); }`), "`c.auth.getSession()` at lib/authed.ts:1"],
+    ["a GoTrueClient of @supabase/auth-js", { [PAGE]: page(`const g = new GoTrueClient({});\n  ${S("g.getSession()")}`, `import { GoTrueClient } from "@supabase/auth-js";`) }, `\`g.getSession()\` at ${PAGE}:6`],
+  ];
+
+  it("reports a getSession it traces to a Supabase client through any spelling, and names the call in the finding", () => {
+    for (const [name, extra, call] of TRACED) {
+      const r = run(extra);
+      expect.soft(r.census, name).toMatchObject({ privilegedRoutes: 1, selfAuthenticated: 0, selfAuthenticatedByName: 0, emitted: 1 });
+      expect.soft(r.findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"))?.evidence, name).toContain(`reads the session with Supabase ${call}: auth.getSession() returns`);
+    }
+  });
+
+  it("clears by name, and lists, a getSession it does not trace, as the scope row says", () => {
+    const UNTRACED: [string, Record<string, string>, string][] = [
+      ["a client from a module the scan does not hold", { [PAGE]: page(`const supabase = createRouteClient();\n  ${S("supabase.auth.getSession()")}`, `import { createRouteClient } from "../../../lib/missing";`) }, "supabase.auth.getSession"],
+      ["a let alias", { [PAGE]: page(`${INLINE}let auth = supabase.auth;\n  ${S("auth.getSession()")}`, SSR) }, "auth.getSession"],
+      ["a factory that can return another object", { "lib/supabase/server.ts": `${SSR}\nexport function createClient(x) { if (x) return createServerClient("u", "k", { cookies: {} }); return { auth: { getSession: async () => ({ data: { session: null } }) } }; }`, [PAGE]: page(`const supabase = createClient(1);\n  ${S("supabase.auth.getSession()")}`, FIMP) }, "supabase.auth.getSession"],
+    ];
+    for (const [name, extra, label] of UNTRACED) {
+      const r = run(extra);
+      expect.soft(r.census, name).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1, emitted: 0 });
+      expect.soft(scope(r), name).toContain(`matched by its name: \`${label}\` in ${PAGE}`);
+      expect.soft(scope(r), name).toContain("a Supabase auth.getSession listed there is not a check either");
+    }
+  });
+
+  it("keeps a verified read through the same spellings, and getSession beside a real check, as main judges them", () => {
+    const U = (call: string) => `const { data: { user } } = await ${call};\n  if (!user) notFound();`;
+    const byName: [string, Record<string, string>][] = [
+      ["getUser through a local alias", { [PAGE]: page(`${INLINE}const auth = supabase.auth;\n  ${U("auth.getUser()")}`, SSR) }],
+      ["getUser destructured", { [PAGE]: page(`${INLINE}const { getUser } = supabase.auth;\n  ${U("getUser()")}`, SSR) }],
+      ["getUser in a helper given the client", { ...FACTORY, "lib/authed.ts": `export async function userOf(sb) { const { data } = await sb.auth.getUser(); return data.user; }`, [PAGE]: page(`const supabase = await createClient();\n  const user = await userOf(supabase);\n  if (!user) notFound();`, `${FIMP}\nimport { userOf } from "../../../lib/authed";`) }],
+    ];
+    for (const [name, extra] of byName) expect.soft(run(extra).census, name).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 1, emitted: 0 });
+    const cleared: [string, Record<string, string>][] = [
+      ["an aliased getSession, then getUser", { [PAGE]: page(`${INLINE}const auth = supabase.auth;\n  const { data: { session } } = await auth.getSession();\n  ${U("supabase.auth.getUser()")}\n  if (!session) notFound();`, SSR) }],
+      ["a helper's getSession on the client, then getUser", { ...viaHelper(HELPER), [PAGE]: page(`const supabase = await createClient();\n  const session = await getSessionOf(supabase);\n  ${U("supabase.auth.getUser()")}\n  if (!session) notFound();`, `${FIMP}\nimport { getSessionOf } from "../../../lib/authed";`) }],
+    ];
+    for (const [name, extra] of cleared) expect.soft(run(extra).census, name).toMatchObject({ selfAuthenticated: 1, selfAuthenticatedByName: 0, emitted: 0 });
+  });
+
+  // 366-R1-1: the finding a getSession-only route gets says what the route does, why it is no check,
+  // and what to call instead; a route with no check at all keeps the text it had.
+  it("tells a getSession-only route why its read is no check and what to call instead, and leaves a route with no check as it was", () => {
+    const finding = (r: ReturnType<typeof analyzeMiddlewareSoleAuthz>) => r.findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"));
+    const session = finding(run(CLIENTS["createServerClient inline in the page"]!("getSession")));
+    expect(session?.evidence).toContain(`This file runs a service-role (RLS-bypassing) query, ${GETSESSION_EVIDENCE("`supabase.auth.getSession()` at app/admin/users/page.tsx:6")}, so that middleware is the only authorization check this pass found between a caller and this data.`);
+    expect(session?.evidence).not.toContain("and the code a request runs here makes no session/auth check");
+    expect(session?.fix).toBe(GETSESSION_FIX("`supabase.auth.getSession()` at app/admin/users/page.tsx:6"));
+    const none = finding(run({ [PAGE]: page("", "") }));
+    expect(none?.evidence).toContain("This file runs a service-role (RLS-bypassing) query, and the code a request runs here makes no session/auth check whose outcome it uses, no throwing verifier call and no shared-secret comparison against request input, in its own body or in any helper this pass resolved, so that middleware is the only authorization check");
+    expect(none?.evidence).not.toContain("getSession");
+    expect(none?.fix).toBe("Re-check the caller in the route (or in a data-access function every caller goes through): read the session server-side and verify the role before the service-role query runs. Keep the middleware as the first layer, not the only one.");
   });
 });
+
+// The texts GitLab #2283 delivers, verbatim (the delivery test renders them into the client report).
+const SCOPE_2283 =
+  "Supabase auth.getSession is not a check: on the server it returns the session from the cookie without verifying it with Supabase Auth, so a forged or stale cookie passes. A getSession this pass traces to a client a Supabase package builds (directly; through a const alias or destructuring of the client or of its auth, in the function, the module or an import; through application functions that return the client; or through a helper parameter the route passes such a client), or to a GoTrueClient of @supabase/auth-js, clears no route, and a route whose only check it is is reported, with that call named in its finding (GitLab #2283). A getSession call this pass does not trace that way (on a client built in a module it does not read, through a let alias, or from a factory that can return another object, for example) clears a route only by its name and is listed in this row like any other such call; a Supabase auth.getSession listed there is not a check either, so confirm by hand that each such route verifies its caller with auth.getUser or auth.getClaims.";
+const GETSESSION_EVIDENCE = (call: string) =>
+  `and the code a request runs here reads the session with Supabase ${call}: auth.getSession() returns the session stored in the request's cookie without verifying it with Supabase Auth, so a forged or stale cookie passes it, and this pass does not count it as a check (GitLab #2283). It makes no other session/auth check whose outcome it uses, no throwing verifier call and no shared-secret comparison against request input, in its own body or in any helper this pass resolved`;
+const GETSESSION_FIX = (call: string) =>
+  `Verify the caller in the route (or in a data-access function every caller goes through) before the service-role query runs: replace Supabase ${call} with auth.getUser() or auth.getClaims(), which verify the session with Supabase Auth, and check the role on the verified user. Keep the middleware as the first layer, not the only one.`;
 
 // GitLab #2204: a shared-secret check was recognized only as a `process.env.X` read compared with
 // `===`/`!==` or `timingSafeEqual`. A T3 Env object's member is an environment secret too, and a

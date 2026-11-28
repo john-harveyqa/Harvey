@@ -315,5 +315,329 @@
   },
   "main": "not-read",
   "branch": "not-read"
+ },
+ {
+  "id": "2283 r1: G02 const auth = supabase.auth; auth.getSession()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const auth = supabase.auth;\n  const { data: { session } } = await auth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G03 const { auth } = supabase; auth.getSession()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const { auth } = supabase;\n  const { data: { session } } = await auth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G04 const { getSession } = supabase.auth; getSession()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const { getSession } = supabase.auth;\n  const { data: { session } } = await getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G05 const { getSession: gs } = supabase.auth; gs()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const { getSession: gs } = supabase.auth;\n  const { data: { session } } = await gs();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "REPORT",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G06 const { auth: { getSession } } = supabase; getSession()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const { auth: { getSession } } = supabase;\n  const { data: { session } } = await getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G07 supabase[\"auth\"].getSession()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const { data: { session } } = await supabase[\"auth\"].getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G08 supabase.auth[\"getSession\"]()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const { data: { session } } = await supabase.auth[\"getSession\"]();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "REPORT",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G09 const auth = supabase.auth; auth?.[\"getSession\"]()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const auth = supabase.auth;\n  const { data: { session } } = await auth?.[\"getSession\"]();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "REPORT",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G10 const auth = supabase.auth; auth?.getSession()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const auth = supabase.auth;\n  const { data: { session } } = await auth?.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G11 const gs = supabase.auth.getSession.bind(supabase.auth); gs()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const gs = supabase.auth.getSession.bind(supabase.auth);\n  const { data: { session } } = await gs();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "REPORT",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G12 (await createClient()).auth.getSession()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "lib/supabase/server.ts": "import { createServerClient } from \"@supabase/ssr\";\nexport async function createClient() { return createServerClient(\"u\", \"k\", { cookies: {} }); }",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createClient } from \"../../../lib/supabase/server\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const { data: { session } } = await (await createClient()).auth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G13 module export const { getSession } = sb.auth",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "lib/sb.ts": "import { createServerClient } from \"@supabase/ssr\";\nconst sb = createServerClient(\"u\", \"k\", { cookies: {} });\nexport const { getSession } = sb.auth;",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { getSession } from \"../../../lib/sb\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const { data: { session } } = await getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G14 re-exported auth through a barrel",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "lib/sb.ts": "import { createServerClient } from \"@supabase/ssr\";\nconst sb = createServerClient(\"u\", \"k\", { cookies: {} });\nexport const auth = sb.auth;",
+   "lib/index.ts": "export { auth } from \"./sb\";",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { auth } from \"../../../lib\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const { data: { session } } = await auth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G15 re-exported auth renamed",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "lib/sb.ts": "import { createServerClient } from \"@supabase/ssr\";\nconst sb = createServerClient(\"u\", \"k\", { cookies: {} });\nconst a = sb.auth;\nexport { a as supaAuth };",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { supaAuth } from \"../../../lib/sb\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const { data: { session } } = await supaAuth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G16 helper takes the client as a parameter",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "lib/supabase/server.ts": "import { createServerClient } from \"@supabase/ssr\";\nexport async function createClient() { return createServerClient(\"u\", \"k\", { cookies: {} }); }",
+   "lib/authed.ts": "export async function getSessionOf(sb) { const { data } = await sb.auth.getSession(); return data.session; }",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createClient } from \"../../../lib/supabase/server\";\nimport { getSessionOf } from \"../../../lib/authed\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = await createClient();\n  const session = await getSessionOf(supabase);\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G17 the client handed through two helpers",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "lib/supabase/server.ts": "import { createServerClient } from \"@supabase/ssr\";\nexport async function createClient() { return createServerClient(\"u\", \"k\", { cookies: {} }); }",
+   "lib/authed.ts": "async function inner(c) { const { data } = await c.auth.getSession(); return data.session; }\nexport async function getSessionOf(sb) { return inner(sb); }",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createClient } from \"../../../lib/supabase/server\";\nimport { getSessionOf } from \"../../../lib/authed\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = await createClient();\n  const session = await getSessionOf(supabase);\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G18 a factory two application functions deep",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "lib/supabase/server.ts": "import { createServerClient } from \"@supabase/ssr\";\nfunction build() { return createServerClient(\"u\", \"k\", { cookies: {} }); }\nexport function createClient() { return build(); }",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createClient } from \"../../../lib/supabase/server\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createClient();\n  const { data: { session } } = await supabase.auth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G19 a factory that returns the client or null",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "lib/supabase/server.ts": "import { createServerClient } from \"@supabase/ssr\";\nexport function createClient(x) { if (x) return createServerClient(\"u\", \"k\", { cookies: {} }); return null; }",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createClient } from \"../../../lib/supabase/server\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createClient(1);\n  const { data: { session } } = await supabase.auth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G20 new GoTrueClient().getSession()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { GoTrueClient } from \"@supabase/auth-js\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const g = new GoTrueClient({});\n  const { data: { session } } = await g.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "REPORT"
+ },
+ {
+  "id": "2283 r1: G21 a client from a module the scan does not hold (by name)",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createRouteClient } from \"../../../lib/missing\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createRouteClient();\n  const { data: { session } } = await supabase.auth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "by-name"
+ },
+ {
+  "id": "2283 r1: G22 let auth = supabase.auth (not traced, by name)",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  let auth = supabase.auth;\n  const { data: { session } } = await auth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "by-name"
+ },
+ {
+  "id": "2283 r1: G23 a factory that may return another object (by name)",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "lib/supabase/server.ts": "import { createServerClient } from \"@supabase/ssr\";\nexport function createClient(x) { if (x) return createServerClient(\"u\", \"k\", { cookies: {} }); return { auth: { getSession: async () => ({ data: { session: null } }) } }; }",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createClient } from \"../../../lib/supabase/server\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createClient(1);\n  const { data: { session } } = await supabase.auth.getSession();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "by-name"
+ },
+ {
+  "id": "2283 r1: T02 const auth = supabase.auth; auth.getUser()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const auth = supabase.auth;\n  const { data: { user } } = await auth.getUser();\n  if (!user) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "by-name"
+ },
+ {
+  "id": "2283 r1: T04 const { getUser } = supabase.auth; getUser()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const { getUser } = supabase.auth;\n  const { data: { user } } = await getUser();\n  if (!user) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "by-name"
+ },
+ {
+  "id": "2283 r1: T16 helper takes the client as a parameter, getUser",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "lib/supabase/server.ts": "import { createServerClient } from \"@supabase/ssr\";\nexport async function createClient() { return createServerClient(\"u\", \"k\", { cookies: {} }); }",
+   "lib/authed.ts": "export async function userOf(sb) { const { data } = await sb.auth.getUser(); return data.user; }",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createClient } from \"../../../lib/supabase/server\";\nimport { userOf } from \"../../../lib/authed\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = await createClient();\n  const user = await userOf(supabase);\n  if (!user) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "by-name"
+ },
+ {
+  "id": "2283 r1: T03 const { auth } = supabase; auth.getClaims()",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const { auth } = supabase;\n  const { data } = await auth.getClaims();\n  if (!data) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "by-name",
+  "branch": "by-name"
+ },
+ {
+  "id": "2283 r1: K1 alias getSession then getUser",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createServerClient } from \"@supabase/ssr\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = createServerClient(\"u\", \"k\", { cookies: {} });\n  const auth = supabase.auth;\n  const { data: { session } } = await auth.getSession();\n  const { data: { user } } = await supabase.auth.getUser();\n  if (!user) notFound();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "clear"
+ },
+ {
+  "id": "2283 r1: K2 helper param getSession then route getUser",
+  "files": {
+   "middleware.ts": "import { NextResponse } from \"next/server\";\nimport { getToken } from \"next-auth/jwt\";\nexport async function middleware(req) {\n  const token = await getToken({ req });\n  if (!token) return NextResponse.redirect(new URL(\"/login\", req.url));\n  return NextResponse.next();\n}\nexport const config = { matcher: [\"/((?!_next/static|favicon.ico).*)\"] };\n",
+   "lib/admin.ts": "import { createClient } from \"@supabase/supabase-js\";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);",
+   "package.json": "{\"dependencies\":{\"next\":\"^16.2.10\",\"next-auth\":\"^4.24.11\",\"@supabase/ssr\":\"^0.5.2\",\"@supabase/supabase-js\":\"^2.45.0\",\"@supabase/auth-js\":\"^2.65.0\"}}",
+   "lib/supabase/server.ts": "import { createServerClient } from \"@supabase/ssr\";\nexport async function createClient() { return createServerClient(\"u\", \"k\", { cookies: {} }); }",
+   "lib/authed.ts": "export async function getSessionOf(sb) { const { data } = await sb.auth.getSession(); return data.session; }",
+   "app/admin/users/page.tsx": "import { admin } from \"../../../lib/admin\";\nimport { createClient } from \"../../../lib/supabase/server\";\nimport { getSessionOf } from \"../../../lib/authed\";\nimport { notFound } from \"next/navigation\";\nexport default async function Page() {\n  const supabase = await createClient();\n  const session = await getSessionOf(supabase);\n  const { data: { user } } = await supabase.auth.getUser();\n  if (!user) notFound();\n  if (!session) notFound();\n  const { data } = await admin.from(\"audit\").select(\"id\");\n  return <pre>{JSON.stringify(data)}</pre>;\n}"
+  },
+  "main": "clear",
+  "branch": "clear"
  }
 ]
