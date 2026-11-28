@@ -197,11 +197,13 @@ afterEach(async () => {
 });
 
 // Runs `scan --supabase local` as its entry point: the findings it wrote, or the error it ended with.
+let lastErrors: string[] = [];
 async function runScan(): Promise<{ findings?: Finding[]; failure?: string }> {
   const path = fileURLToPath(new URL("./scan.ts", import.meta.url));
   const out = join(outDir, "findings.json");
   process.argv = ["node", path, "--supabase", "local", "--out", out, "--rest-url", "http://127.0.0.1:1"];
   const errors: string[] = [];
+  lastErrors = errors;
   vi.mocked(console.error).mockImplementation((...args: unknown[]) => { errors.push(args.join(" ")); });
   const exited = new Promise<string>((resolve) => {
     vi.mocked(process.exit).mockImplementation(((code?: number) => { resolve(errors.join("\n") || `exit ${code}`); }) as never);
@@ -683,9 +685,9 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     expect(row.category).toBe("Coverage");
     expect(row.title).toContain("a form the scan will not dial");
     expect(row.title).not.toContain("TLS");
-    expect(row.evidence).toContain(`\`${host}\``);
+    expect(row.evidence).toContain(`host ${form === "url-list" ? "2 of 2" : "1 of 1"}: a numeric IPv4 address not written as four plain decimal numbers`);
+    expect(row.evidence).not.toContain(`\`${host}\``);
     expect(row.evidence).toContain("HOST_NOT_CANONICAL_IPV4");
-    expect(row.evidence).toContain("four plain decimal numbers");
     expect(row.evidence).not.toContain("PGSSLMODE");
     expect(row.fix).toContain("127.0.0.1");
     expect(JSON.stringify(findings)).not.toContain(PASSWORD);
@@ -700,7 +702,7 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     const html = buildHtml(doc);
     expect(renderFidelityBreaches(doc, html)).toEqual([]);
     expect(html).toContain(esc("The local scan did not read your database."));
-    expect(html).toContain(esc("(invisible and look-alike characters are shown here as their code points): `0177.0.0.1`"));
+    expect(html).toContain(esc("(the host is identified by its position and the reason only, never by its text): host 2 of 2: a numeric IPv4 address not written as four plain decimal numbers"));
     expect(html).toContain(esc("or with the host named, reads the database, and this row is absent"));
   });
 
@@ -710,9 +712,9 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     const { findings } = await runScan();
     expect(dialledForDatabase()).toEqual([]);
     const row = findings!.find((f) => f.id === "SB-SESSION-TLS-00")!;
-    expect(row.evidence).toContain("`0127.0.0.1`, `127.1`");
-    expect(row.evidence).not.toContain("`db1`");
-    expect(row.evidence).not.toContain("`127.0.0.1`");
+    expect(row.evidence).toContain("host 2 of 4: a numeric IPv4 address not written as four plain decimal numbers; host 4 of 4: a numeric IPv4 address not written as four plain decimal numbers");
+    expect(row.evidence).not.toContain("host 1 of 4");
+    expect(row.evidence).not.toContain("host 3 of 4");
   });
 
   it("control: a canonical IPv4 host is not refused and is dialled", async () => {
@@ -750,14 +752,50 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     const row = findings!.find((f) => f.id === "SB-SESSION-TLS-00")!;
     expect(row).toBeDefined();
     expect(row.evidence).toContain("HOST_NOT_CANONICAL_IPV4");
-    // The operator sees what is wrong: every character that is not plain printable ASCII appears as its code point, and no
-    // raw invisible, look-alike or control character from the host is in the deliverable.
-    const raw = [...host].filter((c) => !/[\x21-\x7e]/.test(c));
-    for (const c of raw) {
-      expect(row.evidence).toContain(`\\u{${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}}`);
-      if (c !== " ") expect(JSON.stringify(findings)).not.toContain(c);
-    }
+    // 371-S2-1: the host is named by position and reason, so no character of it (invisible, look-alike or control) is in the deliverable.
+    expect(row.evidence).toContain(`host ${form === "url-list" ? "2 of 2" : "1 of 1"}: a `);
+    for (const c of [...host].filter((ch) => ch.charCodeAt(0) > 0x7f || ch.charCodeAt(0) < 0x20)) expect(JSON.stringify(findings)).not.toContain(c);
     expect(JSON.stringify(findings)).not.toContain(PASSWORD);
+  });
+
+
+  // 371-S2-1: the driver cuts the host list at the FIRST `@` of the authority and the password at the LAST, so a password with
+  // an unencoded `@` (and a `,`) puts a piece of itself in the host list. Such a string is refused up front with a message
+  // that quotes nothing from it; and no refusal names a host by its text. FAKE passwords only. Every substring of length 3 or
+  // more of the password, typed and decoded, must be absent from the findings, the rendered report, stdout and stderr.
+  const LEAKS: readonly (readonly [string, string, boolean])[] = [
+    ["an unencoded @", "Zq7vXk9@pwTail", true],
+    ["an unencoded @ and a comma", "Zq7vX,k9@pwTail", true],
+    ["a non-ASCII character after an @", "Zq7vXk9@swörd", true],
+    ["a numeric-looking tail after an @ and a comma", "Zq7vXk9@0177,xTail", true],
+    ["a space after an @", "Zq7vXk9@pw Tail", true],
+    ["a colon", "Zq7vXk9:pwTail", false],
+    ["a slash", "Zq7vXk9/pwTail", false],
+    ["a percent-encoded @", "Zq7vXk9%40pwTail", false],
+    ["a non-ASCII character", "Zq7väXk9pwTail", false],
+  ];
+  it.each(LEAKS)("a password with %s leaves no part of itself in the findings, the report, stdout or stderr", async (_label, password, overlaps) => {
+    const printed: string[] = [];
+    vi.mocked(console.log).mockImplementation((...args: unknown[]) => { printed.push(args.join(" ")); });
+    await start({ tls: fixtures.servers.private });
+    vi.stubEnv("SUPABASE_LOCAL_DB_URL", `postgresql://${ROLE}:${password}@localhost,db2/postgres?port=${wire!.port}`);
+    const { findings, failure } = await runScan();
+    expect(dialledForDatabase()).toEqual([]);
+    expect(wire!.connections).toBe(0);
+    if (overlaps) {
+      expect(findings).toBeUndefined();
+      expect(failure).toContain("more than one unencoded `@`");
+      expect(failure).toContain("%40");
+    }
+    const doc = findings ? ({ meta: RENDER_META, findings } as FindingsDocument) : undefined;
+    const everything = [failure ?? "", JSON.stringify(findings ?? []), doc ? buildHtml(doc) : "", ...printed, ...lastErrors].join("\n");
+    let decoded = password;
+    try { decoded = decodeURIComponent(password); } catch { /* typed form only */ }
+    for (const form of new Set([password, decoded])) {
+      for (let i = 0; i + 3 <= form.length; i++) for (let n = 3; i + n <= form.length; n++) {
+        expect(everything.includes(form.slice(i, i + n)), `a ${n}-character part of the password, at ${i}, is in the output`).toBe(false);
+      }
+    }
   });
 
   it("the validate-connected gate stops at the same place and says why, not that the TLS was the cause", async () => {
@@ -782,7 +820,7 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
 
   it("detect-deeper's own session refuses it before any socket too", async () => {
     const { withReadOnlySession } = await import("./detect-deeper.js");
-    await expect(withReadOnlySession(`postgresql://${ROLE}:${PASSWORD}@0177.0.0.1:5432/postgres`, async () => 1)).rejects.toThrow(/non-ASCII character \(`0177\.0\.0\.1`\)/);
+    await expect(withReadOnlySession(`postgresql://${ROLE}:${PASSWORD}@0177.0.0.1:5432/postgres`, async () => 1)).rejects.toThrow(/host 1 of 1: a numeric IPv4 address not written as four plain decimal numbers in the connection/);
     expect(dialled).toEqual([]);
   });
 });

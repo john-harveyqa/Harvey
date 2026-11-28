@@ -163,6 +163,14 @@ export function readOnlyLocalConnection(connectionString: string): string {
   if (connectionString.slice(hostsStart, hostsEnd === -1 ? undefined : hostsStart + hostsEnd).split(",").some((host) => host.startsWith("["))) {
     throw new Error("Local mode does not connect to an IPv6 address written in brackets in the connection URI: the database driver reads it as the host `[`, so the scan's sign-in would fail. Name the server by a host name that resolves to that address (`localhost` for ::1) and re-run (GitLab #2264).");
   }
+  // 371-S2-1: postgres.js cuts the host list from everything after the FIRST `@` of the authority (parseUrl) and takes the
+  // password from the URL parser, which ends the userinfo at the LAST `@`. With two or more `@` before the path, the part of
+  // the password after the first one is read as a host, and a host refusal or a connection error would print it. The shape
+  // is refused before any host is read, and the message quotes nothing from the string. `%40` is not an `@` here.
+  const authorityEnd = connectionString.slice(prefix.length).search(/[/?]/);
+  if ((connectionString.slice(prefix.length, authorityEnd === -1 ? undefined : prefix.length + authorityEnd).match(/@/g) ?? []).length > 1) {
+    throw new Error("Local mode does not accept a connection string with more than one unencoded `@` before its path: the database driver would read part of the password as a host name. Write each `@` in the password as %40 and each `,` as %2C, and re-run (GitLab #2359).");
+  }
   const base = queryStart === -1 ? connectionString : connectionString.slice(0, queryStart);
   let callerOptions = "";
   const kept: string[] = [];
@@ -942,7 +950,7 @@ function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
     location: "(database session)",
     precisionTier: "review",
     evidence: spelling
-      ? `The local scan did not read your database. A host in its connection settings (the connection string or the PGHOST environment variable) is written in a form the scan will not dial: either a numeric IPv4 address that is not written as four plain decimal numbers from 0 to 255 without leading zeros, or a host that holds a space, a control character or a character that is not ASCII (invisible and look-alike characters are shown here as their code points): ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). Such a host can be dialled as one address by the operating system (which folds a full-width digit or dot, an ideographic full stop or a zero-width character into ASCII before it looks the host up, and reads a leading zero or a hexadecimal, octal, short or whole-number form its own way) and checked against another by the certificate check and by PostgreSQL's own client, so the scan made no connection and sent no credential, ${unread}` +
+      ? `The local scan did not read your database. A host in its connection settings (the connection string or the PGHOST environment variable) is written in a form the scan will not dial: either a numeric IPv4 address that is not written as four plain decimal numbers from 0 to 255 without leading zeros, or a host that holds a space, a control character or a character that is not ASCII (the host is identified by its position and the reason only, never by its text): ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). Such a host can be dialled as one address by name resolution (which folds a full-width digit or dot, an ideographic full stop or a zero-width character into ASCII before it looks the host up, and reads a leading zero or a hexadecimal, octal, short or whole-number form its own way) and checked against another by the certificate check and by PostgreSQL's own client, so the scan made no connection and sent no credential, ${unread}` +
         "Cause class: the audit operator's environment, not a defect found in your database. " +
         "Falsifier: a re-run with every numeric host written as four plain decimal numbers (for example 127.0.0.1) and every other host written in ASCII (an international name in its xn-- form), or with the host named, reads the database, and this row is absent."
       : several

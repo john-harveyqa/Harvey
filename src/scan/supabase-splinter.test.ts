@@ -8,7 +8,7 @@ import postgres from "postgres";
 import { SecretInArgvError, splitPgPassword } from "../secret-argv.js";
 import { readOnlyLocalConnection } from "./supabase.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
-import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, refusedHosts, runSplinter, shownHost, sessionTls, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
+import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, refusedHosts, runSplinter, sessionTls, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
 
@@ -380,7 +380,7 @@ describe("runSplinter argv (#1297)", () => {
 describe("refusedHosts (GitLab #2359)", () => {
   const refused = ["0127.0.0.1", "0177.0.0.1", "010.0.0.1", "127.000.000.001", "00.0.0.0", "127.1", "127.0.1", "1.2.3", "0x7f.0.0.1", "0X7F.0.0.1", "0x7f000001", "017700000001", "2130706433", "4294967295", "0", "256.0.0.1", "1.2.3.4.5", "127.0.0.1.", "08.0.0.1", "0x"];
   const accepted = ["127.0.0.1", "0.0.0.0", "255.255.255.255", "10.0.0.1", "192.168.1.100", "localhost", "", "db1", "10gen.example", "1password.internal", "0x.example.com", "db1.", "localhost.", "a.1", "1.a", "1.2.3.4.example", "::1", "fe80::1", "/var/run/postgresql", "abc.def", "127.0.0.1.nip.io", "x7f.0.0.1", "db.internal.", "/var/run/postgresql", "/tmp", "/tmp/my dir", "/Users/J\u00f6rg/sockets", "[::1]", "%30177.0.0.1", "xn--mnchen-3ya.example", "a_b.example", "db-1"];
-  it.each(refused)("refuses %s", (host) => { expect(refusedHosts([host])).toEqual([host]); });
+  it.each(refused)("refuses %s", (host) => { expect(refusedHosts([host])).toEqual([expect.stringMatching(/^host 1 of 1: /)]); });
   it.each(accepted)("accepts %s", (host) => { expect(refusedHosts([host])).toEqual([]); });
 
   // 371-S1-1: what the resolver receives, not what was typed. Node maps a host through IDNA before the lookup, so each of
@@ -410,18 +410,38 @@ describe("refusedHosts (GitLab #2359)", () => {
     ["a name with a no-break space", "localhost "],
     ["an internationalised name", "münchen.example"],
   ];
-  it.each(unicode)("refuses %s", (_label, host) => { expect(refusedHosts([host])).toEqual([host]); });
-  it("shows a refused host as code points, never as the raw character", () => {
-    expect(shownHost("0177.0.0.1​")).toBe("0177.0.0.1\\u{200B}");
-    expect(shownHost("０.1\n`x\\")).toBe("\\u{FF10}.1\\u{000A}\\u{0060}x\\u{005C}");
-    expect(shownHost("0127.0.0.1")).toBe("0127.0.0.1");
+  it.each(unicode)("refuses %s", (_label, host) => { expect(refusedHosts([host])).toEqual([expect.stringMatching(/^host 1 of 1: /)]); });
+  it("names a refused host by position and reason, never by its text (371-S2-1)", () => {
+    const hosts = ["Zq7vXk9@\u00fcber", "localhost", "0177", "\u00e9"];
+    const out = refusedHosts(hosts);
+    expect(out).toEqual(["host 1 of 4: a space, control or non-ASCII character", "host 3 of 4: a numeric IPv4 address not written as four plain decimal numbers", "host 4 of 4: a space, control or non-ASCII character"]);
+    for (const host of hosts.filter((h) => h.length >= 3 && h !== "localhost")) expect(out.join(" ")).not.toContain(host);
+  });
+  // 371-S2-1: the overlap condition is two or more `@` in the authority (before the first `/` or `?`), the shape in which the
+  // driver's host list (cut at the first `@`) and its password (cut at the last) share text.
+  it.each([
+    ["u:Zq7vXk9@pwTail@localhost/db", true],
+    ["u:Zq7vX,k9@pwTail@localhost,db2/db", true],
+    ["u:a@b@c@localhost", true],
+    ["u:Zq7vXk9%40pwTail@localhost,db2/db", false],
+    ["u:Zq7vXk9@localhost,db2/db", false],
+    ["u:Zq7vXk9@localhost/db?application_name=a@b@c", false],
+    ["u:Zq7vXk9@localhost?options=a@b", false],
+  ])("readOnlyLocalConnection %s: overlap refused=%s, naming nothing from the string", (rest, refused) => {
+    const url = `postgresql://${rest}`;
+    if (!refused) return void expect(() => readOnlyLocalConnection(url)).not.toThrow();
+    let message = "";
+    try { readOnlyLocalConnection(url); } catch (e) { message = (e as Error).message; }
+    expect(message).toContain("more than one unencoded `@`");
+    expect(message).not.toContain("Zq7");
+    expect(message).not.toContain("localhost");
   });
   it("reads every element of a host list and names only the ones it refuses", () => {
-    expect(refusedHosts(["localhost", "127.1", "10.0.0.1", "0177.0.0.1"])).toEqual(["127.1", "0177.0.0.1"]);
+    expect(refusedHosts(["localhost", "127.1", "10.0.0.1", "0177.0.0.1"])).toEqual(["host 2 of 4: a numeric IPv4 address not written as four plain decimal numbers", "host 4 of 4: a numeric IPv4 address not written as four plain decimal numbers"]);
   });
   it("is refused by the Advisor child's own connection builder, so the two sessions cannot disagree", () => {
     const base = { port: [54322], database: "postgres", user: "scanner", ssl: false };
-    expect(() => splinterConnection({ ...base, host: ["db.example", "0127.0.0.1"] })).toThrow(/non-ASCII character \(`0127\.0\.0\.1`\)/);
+    expect(() => splinterConnection({ ...base, host: ["db.example", "0127.0.0.1"] })).toThrow(/host 2 of 2: a numeric IPv4 address not written as four plain decimal numbers in the connection/);
     expect(splinterConnection({ ...base, host: ["db1", "10.0.0.1"] })).toContain("host='db1,10.0.0.1'");
   });
 });

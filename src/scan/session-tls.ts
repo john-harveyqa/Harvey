@@ -12,7 +12,7 @@ import { X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { connect, isIP, type Socket } from "node:net";
 import { connect as tlsConnect, type ConnectionOptions } from "node:tls";
-import { refusedHosts, shownHosts, type SessionTls, sessionTls } from "./supabase-splinter.js";
+import { refusedHosts, type SessionTls, sessionTls } from "./supabase-splinter.js";
 
 export type PgClient = ReturnType<typeof import("postgres")>;
 type Postgres = typeof import("postgres");
@@ -33,7 +33,7 @@ export class SessionTlsRefused extends Error {
   // `tls` is undefined only at the "host-spelling" stage, which is refused whether or not the session asks for TLS.
   constructor(readonly tls: SessionTls | undefined, readonly errorCode: string, readonly stage: "server" | "root-certificate" | "several-hosts" | "host-spelling" = "server", readonly detail = "") {
     super(stage === "host-spelling"
-      ? `the scan's database connection names a host in a form it will not dial, a numeric IPv4 address not written as four plain decimal numbers or a host with a space, control or non-ASCII character (${detail}), which the database driver, its certificate check and the Advisor's PostgreSQL client can each read as a different address, so it made no connection`
+      ? `the scan's database connection names a host in a form it will not dial (${detail}), which the database driver, its certificate check and the Advisor's PostgreSQL client can each read as a different address, so it made no connection`
       : stage === "server"
       ? `the scan's database session must use TLS (${trustWords(tls!)}) and the TLS connection to the server was not completed (${errorCode})`
       : stage === "root-certificate"
@@ -150,7 +150,7 @@ export async function openTlsSession(postgres: Postgres, connection: string): Pr
   const misspelt = refusedHosts(resolved.host ?? []);
   if (misspelt.length > 0) {
     await first.end();
-    throw new SessionTlsRefused(undefined, "HOST_NOT_CANONICAL_IPV4", "host-spelling", shownHosts(misspelt));
+    throw new SessionTlsRefused(undefined, "HOST_NOT_CANONICAL_IPV4", "host-spelling", misspelt.join("; "));
   }
   if (isSocket(resolved.path)) return { sql: first, driverSsl };
   const floor = sessionTls(driverSsl);
