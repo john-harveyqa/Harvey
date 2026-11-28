@@ -15,6 +15,8 @@
 
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
+import { safeNativeDiagnostic } from "./secret-redact.js";
+import { stripTerminalControls } from "./terminal-text.js";
 import ts from "typescript";
 import type { Finding, TestQuality, TestQualityRow } from "./findings.js";
 import { assertCommandExecutionReceipt, commandReceiptSucceeded, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -1097,14 +1099,21 @@ const DRY_RUN_FAILURE = /failed tests in the initial test run|initial test run (
 // Best-effort first failing test out of the runner output Stryker echoes (vitest ×/✗, jest ●/FAIL).
 const FAILING_TEST_LINE = /^.*(?:✗|✖|×|✘|●|\bFAIL\b).*$/m;
 
-export function detectDryRunFailure(output: string): { failed: boolean; detail?: string } {
+// stripTerminalControls leaves the zero-width and bidirectional format characters, which can reorder a client-facing line.
+const BIDI_FORMAT = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+export type DryRunFailureKind = "tests-failed" | "timed-out" | "errored";
+
+export function detectDryRunFailure(output: string): { failed: boolean; detail?: string; kind?: DryRunFailureKind } {
   if (!DRY_RUN_FAILURE.test(output)) return { failed: false };
   // Stryker colours its log lines, and its INFO line "Starting initial test run" also names the phase: neither is a reason.
   const text = stripVTControlCharacters(output);
   const failing = text.match(FAILING_TEST_LINE)?.[0].trim()
     ?? text.match(/tests failed in the initial test run:[ \t]*\n[ \t]*(\S[^\n]*)\n[ \t]*(\S[^\n]*)?/)?.slice(1).filter(Boolean).join(": ");
   const configError = text.match(/^(?!.*\bINFO\b).*initial test run.*$/im)?.[0].trim();
-  return { failed: true, detail: failing ?? configError ?? "Stryker reported a failed initial test run" };
+  const kind: DryRunFailureKind = /failed tests in the initial test run/i.test(text) ? "tests-failed" : /initial test run timed out/i.test(text) ? "timed-out" : "errored";
+  // The detail quotes the client's test output, which can carry a credential its assertion message interpolated.
+  return { failed: true, kind, detail: safeNativeDiagnostic(stripTerminalControls(failing ?? configError ?? "Stryker reported a failed initial test run")).replace(BIDI_FORMAT, "") };
 }
 
 const describeEnv = (env: readonly DetectedEnvVar[]): string =>

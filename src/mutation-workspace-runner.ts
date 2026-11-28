@@ -152,14 +152,23 @@ function specificStrykerState(artifact: Record<string, unknown> | undefined, out
   if (outcome.state !== "exited" || outcome.signal !== null || !Number.isInteger(outcome.exitCode)) return undefined;
   if (artifactFailures.length !== 1 || artifactFailures[0]!.role !== "report" || artifactFailures[0]!.reason !== "missing") return undefined;
   const text = stripVTControlCharacters(output);
-  const plugin = text.match(/Cannot find plugin "([^"\n]{1,200})"/)?.[1];
-  if (plugin) {
-    const name = /^[@\w./~-]+$/.test(plugin) ? `"${plugin}"` : "listed in its Stryker configuration";
-    return { state: "missing-report", reason: `Stryker could not load the plugin ${name}, exited on its own (exit ${outcome.exitCode}) and wrote no mutation report. Install the plugin as a devDependency of this workspace (or remove it from the Stryker configuration's plugins list) and rerun the M8 scan; no mutation score is certified for this workspace.` };
+  // The dry run is checked first: it is what the child's own M8-03 finding reports, and an unused extra plugin that Stryker only
+  // warned about must not contradict it. The single lookup is detectDryRunFailure's, so this reason and M8-03 quote the same test.
+  const dry = detectDryRunFailure(text);
+  if ((artifact?.finding as Finding | undefined)?.id === "M8-03" && dry.failed) {
+    const outcomeText = dry.kind === "timed-out"
+      ? "Stryker's initial dry run timed out before the tests finished, so mutation testing cannot start. Reduce the suite's run time or raise Stryker's dryRunTimeoutMinutes, and rerun the M8 scan on a less loaded host"
+      : dry.kind === "errored"
+        ? `Stryker's initial dry run ended in an error before the tests could finish, so mutation testing cannot start (${dry.detail}). Fix the error it names (a missing dependency, a setup file or an environment the tests need), then rerun the M8 scan`
+        : `Stryker's initial dry run failed: this workspace's own tests do not pass when run unmutated under Stryker, so mutation testing cannot start (first failure: ${dry.detail}). Fix the failing test or the environment it needs, then rerun the M8 scan`;
+    return { state: "dry-run-failed", reason: `${outcomeText}; no mutation score is certified for this workspace.` };
   }
-  if ((artifact?.finding as Finding | undefined)?.id === "M8-03" && detectDryRunFailure(text).failed) {
-    const failed = text.match(/tests failed in the initial test run:\s*\n([^\n]*(?:\n\t[^\n]*)*)/)?.[1]?.replace(/\s+/g, " ").trim();
-    return { state: "dry-run-failed", reason: `Stryker's initial dry run failed: this workspace's own tests do not pass when run unmutated under Stryker, so mutation testing cannot start${failed ? ` (first failure: ${failed.slice(0, 300)})` : ""}. Fix the failing test or the environment it needs, then rerun the M8 scan; no mutation score is certified for this workspace.` };
+  // Only Stryker's own fatal log line counts: the PluginLoader warning is printed for any unused extra plugin, and a client's
+  // test message is indented, never a timestamped ERROR line.
+  const fatal = text.match(/^\d{2}:\d{2}:\d{2} \(\d+\) ERROR \S+ Cannot find ([A-Za-z]+) plugin "([^"\n]{1,200})"/m);
+  if (fatal) {
+    const name = /^[@\w./~-]+$/.test(fatal[2]!) ? `"${fatal[2]}"` : "listed in its Stryker configuration";
+    return { state: "missing-report", reason: `Stryker could not load the ${fatal[1]} plugin ${name}, exited on its own (exit ${outcome.exitCode}) and wrote no mutation report. Install the plugin as a devDependency of this workspace (or remove it from the Stryker configuration) and rerun the M8 scan; no mutation score is certified for this workspace.` };
   }
   return undefined;
 }

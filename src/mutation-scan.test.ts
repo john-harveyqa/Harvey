@@ -1226,6 +1226,18 @@ describe("detectDryRunFailure / dry-run-failure verdict (#503)", () => {
     expect(verdict.detail).toBe("instrumentation compatibility: expected 1 to be undefined");
   });
 
+  it("redacts a credential and control characters from the detail it returns, for both lookups", () => {
+    const secret = "sk_live_" + "ABCDEF0123456789abcdef01";
+    const listed = detectDryRunFailure(`One or more tests failed in the initial test run:\n\tcharges\n\t\texpected '${secret}' to be undefined \u0007x\u202Ey\nThere were failed tests in the initial test run.\n`);
+    const marked = detectDryRunFailure(`There were failed tests in the initial test run.\n\u00d7 src/pay.test.ts > pays with ${secret}\u0000\n`);
+    for (const verdict of [listed, marked]) {
+      expect(verdict.failed).toBe(true);
+      expect(verdict.detail).not.toContain(secret);
+      expect(verdict.detail).not.toMatch(/[\u0000\u0007\u202E]/);
+    }
+    expect(marked.detail).toContain("pay.test.ts");
+  });
+
   it("emits an M8-03 finding naming the applied env and the failing test", () => {
     const finding = dryRunFailureFinding("× format-date.test.ts > negative-UTC-offset", [{ key: "TZ", value: "UTC", source: "ci.yml" }]);
     expect(finding.id).toBe("M8-03");
