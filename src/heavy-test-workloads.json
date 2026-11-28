@@ -263,7 +263,11 @@
         "src/socket-safe-tmpdir.ts",
         "src/corpus-scanner-scope.test.ts",
         "src/audit-runners.ts",
-        "src/cli/quality-scan-test-support.ts"
+        "src/cli/quality-scan-test-support.ts",
+        "src/fs-walk.ts",
+        "report-template/render.mjs",
+        "src/scan/knip-settings.ts",
+        "src/scan/glob-spelling-bound.ts"
       ]
     },
     {

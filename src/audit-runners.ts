@@ -15,6 +15,7 @@ import type { AuditModule } from "./audit-coverage.js";
 import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type PassArtifact, passLabel, passSlotCensus, ranFromPass, type RecordedPass, rejectedPassLabel } from "./audit-pass-artifact.js";
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
+import { renderClientText, reportFrame } from "./client-path-text.js";
 import { CAPACITY_PASS, capacityTierNote } from "./capacity-findings.js";
 import { type DataClassMap, isDataClassMap } from "./data-class-escalation.js";
 import type {
@@ -152,7 +153,7 @@ const QUALITY_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   binding({ id: "quality:diverged-whole-repo", modules: ["M4"], tiers: ["free"], populationClass: "true-finding-producer", implementations: [impl("src/diverged-clones.ts", "wholeRepoDivergedCloneFindings")], findingFamilies: [family("M4", "M4-DIVW-*", "M4 — Diverged clone*"), family("M4", "M4-DUPDW-*", "M4 — Duplication")] }),
   binding({ id: "quality:knip", modules: ["M5"], tiers: ["free"], populationClass: "true-finding-producer", implementations: [impl("src/quality-scan.ts", "knipToFindings")], findingFamilies: [family("M5", "M5-<n>", "M5 — Slop / dead code")] }),
   binding({ id: "quality:jscpd-disclosures", modules: ["M4"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "jscpdIgnoreScopeFinding"), impl("src/quality-scan.ts", "jscpdSettingsFinding"), impl("src/quality-scan.ts", "jscpdUnavailableFinding"), impl("src/diverged-clones.ts", "divergedScopeFinding")], findingFamilies: [family("M4", "M4-SCOPE-00|M4-CONFIG-00|M4-97|M4-99", "M4 — Duplication", "coverage-disclosure")] }),
-  binding({ id: "quality:knip-disclosures", modules: ["M5"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "knipUnavailableFinding"), impl("src/quality-scan.ts", "knipEntryUncertainFinding"), impl("src/quality-scan.ts", "knipReducedTierFinding")], findingFamilies: [family("M5", "M5-00|M5-98|M5-99", "M5 — Slop / dead code", "coverage-disclosure")] }),
+  binding({ id: "quality:knip-disclosures", modules: ["M5"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "knipUnavailableFinding"), impl("src/quality-scan.ts", "knipEntryUncertainFinding"), impl("src/quality-scan.ts", "knipReducedTierFinding"), impl("src/quality-scan.ts", "knipSettingsFinding")], findingFamilies: [family("M5", "M5-00|M5-CONFIG-00|M5-98|M5-99", "M5 — Slop / dead code", "coverage-disclosure")] }),
 ]);
 
 const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
@@ -1240,11 +1241,20 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   if (!scopes) {
     // knip analysed no scope this pass. Either it emitted the M5-00 "did not run" disclosure, or it
     // exited 0 with no scope summary at all — both are NotAssessed (nothing examined), and the M5-00
-    // shape rides the reason rather than a Finding no channel would deliver (#1137).
+    // shape rides the reason rather than a Finding no channel would deliver (#1137). GitLab #2324 (!367 367-R1-3): the
+    // reason carries M5-00's own evidence, so the client reads which scope failed and why (a refused knip setting names
+    // the setting and how to fix it), not only that it did. M5-00 also carries other scopes' failure text (knip's own
+    // stderr: GitLab #2313), which this route did not deliver before, so it is redacted and relativized as every recorded
+    // reason is, then withheld whole if an operator folder remains in it.
+    const gapEvidence = (findings.find((f) => (f as { id?: string }).id === "M5-00") as { evidence?: unknown } | undefined)?.evidence;
+    const gapText = typeof gapEvidence === "string" && gapEvidence.trim()
+      ? renderClientText([recordedReason(ctx, gapEvidence.trim())], reportFrame(ctx.targetDir))
+      : undefined;
     return withSourceTier(emitted("M5-00")
       ? {
           kind: "not-assessed",
-          reason: "knip did not run on any scope — quality-scan emitted the M5-00 disclosure finding, so no dead code was analysed this pass (M4 duplication still ran) (GitLab #113, GitLab #203, GitLab #657)",
+          reason: "knip did not run on any scope — quality-scan emitted the M5-00 disclosure finding, so no dead code was analysed this pass (M4 duplication still ran) (GitLab #113, GitLab #203, GitLab #657)"
+            + (gapText ? ` M5-00: ${gapText}` : ""),
           provenance: "MEASURED",
           falsifier: scopeFalsifier,
         }

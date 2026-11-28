@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -555,6 +555,49 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
     const cov = assembleEngagementDocument(recorded, noScope.env, [], m5137Meta).coverage?.find((c) => c.module === "M5");
     expect(cov?.reason).toMatch(/knip did not run on any scope/);
     expect(cov?.reason).toMatch(/\[MEASURED; falsifier:/);
+  });
+
+  // GitLab #2324 (!367 367-R1-3): a refused knip setting leaves knip with no completed scope, and the only place its
+  // sentence lived was the M5-00 row this no-scope branch never delivers. The reason now carries M5-00's own evidence, so
+  // the rendered report tells the client which setting was refused and how to fix it. The M5-00 text is quality-scan's
+  // real output for knip.json {"project": ["src/**/*.ts", "../shared/**/*.ts"]}.
+  it("M5 with no completed scope carries M5-00's refused-setting sentence to the rendered report (GitLab #2324)", async () => {
+    const refusal = "the knip setting project (entry 2) reaches outside the project once the dead-code engine expands it, so the dead-code pass was not run; write it inside the project, or remove it, in the project's knip configuration";
+    const target = mkdtempSync(join(tmpdir(), "harvey-2324-runaudit-"));
+    try {
+      const noScope = ctx({
+        targetDir: target,
+        exec: async (_c, argv) =>
+          argv.includes("quality-scan")
+            ? { ok: true, output: JSON.stringify([{ id: "M5-00", evidence: `knip did not complete: (repo root): ${refusal}` }]), stderr: "M4 duplication: 1.2% (60/5000 lines) — 3 clone cluster(s)\nM5 dead code: skipped (knip failed on every scope — see warnings above)" }
+            : cleanRun(argv),
+      });
+      const audit = await runAudit(AUDIT_RUNNERS, noScope);
+      expect(audit.recorded.find((r) => r.module === "M5")?.reason).toContain(`M5-00: knip did not complete: (repo root): ${refusal}`);
+      const htmlPath = join(target, "report.html");
+      await renderReport(assembleEngagementDocument(audit.recorded, noScope.env, audit.findings, m5137Meta), { htmlPath });
+      const text = readFileSync(htmlPath, "utf8").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+      expect(text).toContain(refusal);
+    } finally { rmSync(target, { recursive: true, force: true }); }
+  });
+
+  // The same route must not carry an operator folder that other scopes' failure text holds (knip's stderr: GitLab #2313).
+  it("M5 with no completed scope withholds an M5-00 text that names an operator folder (GitLab #2324)", async () => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-2324-runaudit-"));
+    try {
+      const noScope = ctx({
+        targetDir: target,
+        exec: async (_c, argv) =>
+          argv.includes("quality-scan")
+            ? { ok: true, output: JSON.stringify([{ id: "M5-00", evidence: `knip did not complete: (repo root): ERROR: could not load ${homedir()}/other-client/knip.ts` }]), stderr: "M5 dead code: skipped (knip failed on every scope — see warnings above)" }
+            : cleanRun(argv),
+      });
+      const audit = await runAudit(AUDIT_RUNNERS, noScope);
+      const reason = audit.recorded.find((r) => r.module === "M5")?.reason ?? "";
+      expect(reason).toMatch(/knip did not run on any scope/);
+      expect(reason).not.toContain(homedir());
+      expect(reason).not.toContain("other-client");
+    } finally { rmSync(target, { recursive: true, force: true }); }
   });
 
   // #1137: the defect this closes — when knip completed on SOME scopes and emitted M5-00 for the

@@ -19,6 +19,7 @@ import {
   knipEntryUncertainFinding,
   knipEntryUncertainReason,
   knipReducedTierFinding,
+  knipSettingsFinding,
   knipToFindings,
   knipUnavailableFinding,
   matchesGlob,
@@ -511,6 +512,34 @@ describe("jscpdSettingsFinding (#2316)", () => {
     // carries the whole statement.
     const html = htmlText(buildHtml({ meta, findings: [finding] }));
     expect(html).toContain(`M4-CONFIG-00 ${finding.title} — ${finding.evidence}`);
+  });
+});
+
+// GitLab #2324: the knip settings quality-scan did not apply, and a refused one, reach the engagement report whole.
+describe("knipSettingsFinding (#2324)", () => {
+  const meta = {
+    client: "Acme", subtitle: "q", date: "2026-11-28", commit: "abc1234", auditor: "Harvey", confidential: true,
+    overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o",
+  };
+  const htmlText = (html: string) => html.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ");
+
+  it("is absent when every setting was applied", () => {
+    expect(knipSettingsFinding([])).toBeUndefined();
+  });
+
+  it("names the setting as an M5 disclosure, and the rendered report carries the row whole", () => {
+    const finding = knipSettingsFinding(["treatConfigHintsAsErrors"])!;
+    expect(finding).toMatchObject({ id: "M5-CONFIG-00", taxonomy: "M5 — Slop / dead code", severity: "Info", confidence: "N/A", title: "1 setting(s) in the project's knip configuration not applied" });
+    expect(finding.evidence).toBe(`Settings in the project's knip configuration (a knip configuration file or the knip key of package.json) this scan did not apply: "treatConfigHintsAsErrors". The dead-code result was measured as if they were absent, because they decide only whether knip reports failure through its exit status, which this scan does not use.`);
+    const html = htmlText(buildHtml({ meta, findings: [finding] }));
+    expect(html).toContain(`M5-CONFIG-00 ${finding.title} — ${finding.evidence}`);
+  });
+
+  it("carries a refused setting's sentence through M5-00 into the rendered report", () => {
+    const refusal = `the knip setting project "../knip-sibling/**/*.ts" holds "..", which this scan does not apply, so the dead-code pass was not run; write it inside the project, or remove it, in the project's knip configuration`;
+    const finding = knipUnavailableFinding(`(repo root): ${refusal}`);
+    const html = htmlText(buildHtml({ meta, findings: [finding] }));
+    expect(html).toContain(`M5-00 ${finding.title} — knip did not complete: (repo root): ${refusal}`);
   });
 });
 
