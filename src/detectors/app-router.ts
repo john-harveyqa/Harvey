@@ -923,8 +923,15 @@ const SHORT_CIRCUIT = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxK
 // GitLab #2212: the right side of `&&` runs only when its left side was truthy, so a check there
 // counts only where the `&&` chain is itself the condition `e` sits under (`conditionOnly`), which
 // purgeOnCheckedPath's isCheck reads at the ancestor.
-function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, denies = false): boolean {
+// GitLab #2281 (374-R2-1): a label a `break` or `continue` can leave is crossed as main crosses it, and
+// only on a path main itself walks: a path that also takes a step main does not (369-R1-2: a bare
+// block, a finally block, a labelled block), or that starts from a value only this MR follows
+// (`followed`: a derived value or an alias, FOLLOWED), is refused there. Such a path keeps main's
+// answer: main refuses those steps, and finds no denial on those values.
+function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, denies = false, followed = false): boolean {
   let child: ts.Node = a;
+  let novel = false;
+  let leavable = false;
   for (let p = a.parent; p && p !== fn.parent; child = p, p = p.parent) {
     if (encloses(p, e)) {
       if (isStatementList(p)) return !conditionOnly && p.statements.indexOf(child as ts.Statement) < p.statements.indexOf(enclosingChildOf(e, p)!);
@@ -940,14 +947,19 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, 
     if ((ts.isForStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && child === p.statement) return false;
     if (ts.isCatchClause(p) || ts.isCaseClause(p) || ts.isDefaultClause(p)) return false;
     if (ts.isTryStatement(p) && child !== p.tryBlock && child !== p.finallyBlock) return false;
-    // GitLab #2281 (374-S1-1): a `break` or `continue` can leave any labelled statement on the way,
-    // a labelled `try` included (`L: try { … } finally { if (raw) break L; if (!s) return; }`).
-    if (ts.isLabeledStatement(p) && breaksOutOf(p)) return false;
+    if (ts.isLabeledStatement(p) && breaksOutOf(p)) {
+      if (novel || followed) return false;
+      leavable = true;
+    }
     if (!(ts.isBlock(p) || ts.isSourceFile(p))) continue;
     // GitLab #2281 (369-R1-2): a bare block (`{ if (!s) return; }`), a labelled block nothing breaks
     // out of, and a finally block run straight through to what follows them.
     const t = p.parent;
-    if (isStatementList(t) || (ts.isTryStatement(t) && t.finallyBlock === p) || (ts.isLabeledStatement(t) && !breaksOutOf(t))) continue;
+    if (isStatementList(t) || (ts.isTryStatement(t) && t.finallyBlock === p) || (ts.isLabeledStatement(t) && !breaksOutOf(t))) {
+      if (leavable) return false;
+      novel = true;
+      continue;
+    }
     // A try block whose failure does not fall through to what follows: carry on from the `try`.
     if (!(ts.isTryStatement(t) && t.tryBlock === p && !catchCarriesOn(t))) return false;
   }
@@ -1520,6 +1532,8 @@ function isBooleanExpr(x: ts.Expression): boolean {
 // (`{ user: { id } = {} }`, a parameter `({ id } = {}) =>` or `(x?)`), which is DEFAULTED.
 const DESTRUCTURED = new WeakSet<ts.Node>();
 const DEFAULTED = new WeakSet<ts.Node>();
+// 374-R2-1: values reached through a binding main does not follow (a derived value, an alias).
+const FOLLOWED = new WeakSet<ts.Node>();
 
 const defaulted = (name: ts.BindingPattern) => {
   const p = name.parent;
@@ -1529,7 +1543,9 @@ const defaulted = (name: ts.BindingPattern) => {
 function fromBinding(decl: ts.VariableDeclaration | ts.ParameterDeclaration, name: ts.BindingName, path: readonly string[], fn: ts.Node, depth: number, kind?: DerivedKind, scoped = kind !== undefined): ts.Node[] {
   if (ts.isIdentifier(name)) return readsOf(name.text, decl.end, fn, decl, scoped ? lexicalScope(decl) : undefined).flatMap((r) => {
     if (kind) DERIVED.set(r, kind);
-    return valuesFrom(r, path, fn, depth) ?? [];
+    const vs = valuesFrom(r, path, fn, depth) ?? [];
+    if (scoped) for (const v of vs) FOLLOWED.add(v);
+    return vs;
   });
   // A test of the value (`falsy`, `neg`) destructured proves nothing about its parts.
   if (kind !== undefined && kind !== "nullish") return [];
@@ -1716,10 +1732,10 @@ function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node, dc: DeniesCall = 
 // value's expressions for an envelope path (readValues for a settled read, the parameter a read hands
 // its result to for a callback).
 function readGuards(site: CheckSite, valuesOf: (envelope: readonly string[]) => ts.Node[] | undefined, e: ts.Node, fn: ts.Node, dc: DeniesCall, inside: (d: ts.Node) => boolean): boolean {
-  const denies = (d: ts.Node | undefined, v?: ts.Node) => d !== undefined && (runsBefore(d, e, fn) || inside(d) || (v !== undefined && inPassingArm(d, v, e, dc)));
+  const denies = (d: ts.Node | undefined, v?: ts.Node) => d !== undefined && (runsBefore(d, e, fn, false, false, v !== undefined && FOLLOWED.has(v)) || inside(d) || (v !== undefined && inPassingArm(d, v, e, dc)));
   const values = valuesOf(site.envelope);
   if (values === undefined) return runsBefore(site.call, e, fn);
-  if (values.some((v) => !PROXY_VALUES.has(v) && (runsBefore(v, e, fn, true) || denies(denialOn(v, dc), v) || denies(throwsWhenEmpty(v))))) return true;
+  if (values.some((v) => !PROXY_VALUES.has(v) && (runsBefore(v, e, fn, true, false, FOLLOWED.has(v)) || denies(denialOn(v, dc), v) || denies(throwsWhenEmpty(v), v)))) return true;
   // 356-S3-1: for a reader of unknown kind (`*`) the object proves nothing as a condition the purge
   // sits under, but a denial on it with the right polarity (`if (!s) redirect(…)`) keeps main's
   // answer for the stored denial forms: credited, as main credited the read before the purge.
@@ -1941,9 +1957,10 @@ function unknownUse(c: CheckSite, fn: ts.Node, dc: DeniesCall): boolean {
       if (!PROXY_VALUES.has(v)) modeled.add(v);
       queue.push(v);
       // 369-R3-3: a defaulted pattern. 369-R3-2, GitLab #2370: a denial on the value, or a property
-      // read or destructuring that throws for an absent caller, inside a try whose catch carries on:
-      // whether it stops anyone is #2370's question, so the read keeps main's answer.
-      if (DEFAULTED.has(v) || (!PROXY_VALUES.has(v) && inSwallowingTry(v, fn, dc))) return true;
+      // read or destructuring that throws for an absent caller, inside a try whose catch carries on
+      // (whether it stops anyone is #2370's question) or a label a break can leave (374-R2-1): the read
+      // keeps main's answer.
+      if (DEFAULTED.has(v) || (!PROXY_VALUES.has(v) && heldByTryOrLabel(v, fn, dc))) return true;
     }
     // A reader of unknown kind: its object is a value nothing classifies (356-S3-1).
     if (c.envelope[0] === "*") queue.push(...(readValues({ ...c, envelope: [] }, at, fn) ?? []));
@@ -1968,7 +1985,14 @@ function unknownUse(c: CheckSite, fn: ts.Node, dc: DeniesCall): boolean {
   return [...tainted].some((t) => useUnclassified(t, modeled.has(t), ctx, values));
 }
 
-const inSwallowingTry = (v: ts.Node, fn: ts.Node, dc: DeniesCall) => [denialOn(v, dc), throwsWhenEmpty(v)].some((d) => d !== undefined && swallowed(d, fn));
+const heldByTryOrLabel = (v: ts.Node, fn: ts.Node, dc: DeniesCall) => [denialOn(v, dc), throwsWhenEmpty(v)].some((d) => d !== undefined && (swallowed(d, fn) || inLeavableLabel(d, fn)));
+
+// 374-R2-1: whether `d` sits in a labelled statement a `break` or `continue` can leave. Where the denial
+// runs against such a break is not classified here, so the read keeps main's answer.
+function inLeavableLabel(d: ts.Node, fn: ts.Node): boolean {
+  for (let p = d.parent; p && p !== fn && !ts.isFunctionLike(p); p = p.parent) if (ts.isLabeledStatement(p) && breaksOutOf(p)) return true;
+  return false;
+}
 
 // Whether a failure in the try block of `t` falls through to what follows the try: it has a catch, and
 // the catch ends in no top-level `return` or `throw`. runsBefore and swallowed share this one test

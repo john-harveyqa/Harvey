@@ -4994,5 +4994,103 @@
   "files": {
    "app/routes/posts.tsx": "import { redirect } from \"@remix-run/node\";\nexport async function action({ request }: { request: Request }) {\n  const id = String((await request.formData()).get(\"id\"));\n  const user = await getCurrentUser();\n  try { if (!user) throw new Error(\"no\"); } catch { redirect(\"/login\"); }\n  await db.post.delete({ where: { id } });\n  return null;\n}\n"
   }
+ },
+ {
+  "name": "defect/c21/app/x01_labelledLoopCheckInBody.ts",
+  "scope": "app/x01_labelledLoopCheckInBody.ts",
+  "files": {
+   "app/x01_labelledLoopCheckInBody.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function x01_labelledLoopCheckInBody(ids: string[], tag: string, done: boolean, id: string) {\n  outer: for (const pid of ids) {\n    const s = await getServerSession(authOptions);\n    if (!s) return;\n    for (const x of ids) { if (x === pid) continue outer; }\n    await db.post.delete({ where: { id: pid } });\n  }\n}\n"
+  }
+ },
+ {
+  "name": "defect/c21/app/x02_checkBeforeLabelledLoop.ts",
+  "scope": "app/x02_checkBeforeLabelledLoop.ts",
+  "files": {
+   "app/x02_checkBeforeLabelledLoop.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function x02_checkBeforeLabelledLoop(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  if (!session) return;\n  outer: for (const pid of ids) { for (const x of ids) { if (x === pid) continue outer; } await db.post.delete({ where: { id: pid } }); }\n}\n"
+  }
+ },
+ {
+  "name": "defect/c21/app/x03_labelBlockDenyThenBreak.ts",
+  "scope": "app/x03_labelBlockDenyThenBreak.ts",
+  "files": {
+   "app/x03_labelBlockDenyThenBreak.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function x03_labelBlockDenyThenBreak(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  L: { if (!session) return; if (done) break L; console.log(1); }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "defect/c21/app/x04_labelBlockBreakThenDeny.ts",
+  "scope": "app/x04_labelBlockBreakThenDeny.ts",
+  "files": {
+   "app/x04_labelBlockBreakThenDeny.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function x04_labelBlockBreakThenDeny(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  L: { if (done) break L; if (!session) return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "defect/c21/app/x05_labelTryDenyThenBreakInFinally.ts",
+  "scope": "app/x05_labelTryDenyThenBreakInFinally.ts",
+  "files": {
+   "app/x05_labelTryDenyThenBreakInFinally.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function x05_labelTryDenyThenBreakInFinally(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  L: try { if (!session) return; } finally { if (done) break L; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "defect/c21/app/x06_labelIfDeny.ts",
+  "scope": "app/x06_labelIfDeny.ts",
+  "files": {
+   "app/x06_labelIfDeny.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function x06_labelIfDeny(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  L: if (!session) { return; } else { if (done) break L; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "defect/c21/app/x07_purgeLabelBlockDenyThenBreak.ts",
+  "scope": "app/x07_purgeLabelBlockDenyThenBreak.ts",
+  "files": {
+   "app/x07_purgeLabelBlockDenyThenBreak.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function x07_purgeLabelBlockDenyThenBreak(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  L: { if (!session) return; if (done) break L; console.log(1); }\n  revalidateTag(tag);\n}\n"
+  }
+ },
+ {
+  "name": "defect/c21/app/x08_catchNotFound.ts",
+  "scope": "app/x08_catchNotFound.ts",
+  "files": {
+   "app/x08_catchNotFound.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function x08_catchNotFound(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  try { if (!session) throw new Error(\"no\"); } catch { notFound(); }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
+ },
+ {
+  "name": "defect/c21/app/x09_labelledLoopCheckInBodyPurge.ts",
+  "scope": "app/x09_labelledLoopCheckInBodyPurge.ts",
+  "files": {
+   "app/x09_labelledLoopCheckInBodyPurge.ts": "\"use server\";\nimport { redirect, notFound } from \"next/navigation\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function x09_labelledLoopCheckInBodyPurge(ids: string[], tag: string, done: boolean, id: string) {\n  outer: for (const pid of ids) {\n    const s = await getServerSession(authOptions);\n    if (!s) return;\n    for (const x of ids) { if (x === pid) continue outer; }\n    revalidateTag(pid);\n  }\n}\n"
+  }
+ },
+ {
+  "name": "defect/c22/app/y01_purgeLabelTryDenyThenBreak.ts",
+  "scope": "app/y01_purgeLabelTryDenyThenBreak.ts",
+  "files": {
+   "app/y01_purgeLabelTryDenyThenBreak.ts": "\"use server\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function y01_purgeLabelTryDenyThenBreak(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  L: try { if (!session) return; if (done) break L; } catch { return; }\n  revalidateTag(tag);\n}\n"
+  }
+ },
+ {
+  "name": "defect/c22/app/y02_purgeLabelIfDeny.ts",
+  "scope": "app/y02_purgeLabelIfDeny.ts",
+  "files": {
+   "app/y02_purgeLabelIfDeny.ts": "\"use server\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function y02_purgeLabelIfDeny(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  L: if (!session) { return; } else { if (done) break L; }\n  revalidateTag(tag);\n}\n"
+  }
+ },
+ {
+  "name": "defect/c22/app/y03_purgeLabelledLoopWithDenyBefore.ts",
+  "scope": "app/y03_purgeLabelledLoopWithDenyBefore.ts",
+  "files": {
+   "app/y03_purgeLabelledLoopWithDenyBefore.ts": "\"use server\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function y03_purgeLabelledLoopWithDenyBefore(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  if (!session) return;\n  outer: for (const x of ids) { if (x) continue outer; }\n  revalidateTag(tag);\n}\n"
+  }
+ },
+ {
+  "name": "defect/c22/app/y04_purgeLabelTryNoBreak.ts",
+  "scope": "app/y04_purgeLabelTryNoBreak.ts",
+  "files": {
+   "app/y04_purgeLabelTryNoBreak.ts": "\"use server\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function y04_purgeLabelTryNoBreak(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  L: try { if (!session) return; } catch { return; }\n  revalidateTag(tag);\n}\n"
+  }
+ },
+ {
+  "name": "defect/c22/app/y05_writeLabelTryDenyThenBreak.ts",
+  "scope": "app/y05_writeLabelTryDenyThenBreak.ts",
+  "files": {
+   "app/y05_writeLabelTryDenyThenBreak.ts": "\"use server\";\nimport { revalidateTag } from \"next/cache\";\nimport { db } from \"@/lib/db\";\n\nexport async function y05_writeLabelTryDenyThenBreak(ids: string[], tag: string, done: boolean, id: string) {\n  const session = await getServerSession(authOptions);\n  L: try { if (!session) return; if (done) break L; } catch { return; }\n  await db.post.delete({ where: { id } });\n}\n"
+  }
  }
 ]

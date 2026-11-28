@@ -979,18 +979,36 @@ describe("the data-write check places a session read at the denial on it (GitLab
     expect(purges(`${S}try { if (!session) throw new Error("no"); } catch (e) { throw e; }\n  revalidateTag(tag);`)).toEqual([]);
   });
 
-  // 374-S1-1: a `break` can leave a label placed on the try itself, skipping a denial in its finally or
-  // cancelling a throw in its block; main reports each purge. 374-S1-2: a catch that stops the action
-  // some other way than a top-level return or throw (`notFound()`, an if/else) is judged by main's
-  // test in both places, so the write keeps main's silence.
-  it("refuses a denial a break out of a labelled try can skip, and judges a catch by main's test (374-S1-1, 374-S1-2)", () => {
+  // 374-S1-1, 374-R2-1: a path that crosses a label a `break` can leave gets main's answer. Main crosses
+  // such a label, so a denial on the session read reached only by main's own steps is credited (y01,
+  // y02); one reached through a step main refuses (a finally) or on a value main does not follow (a
+  // derived `uid`) is not, and main reports those purges. The write keeps main's silence throughout.
+  // 374-S1-2: a catch that stops the action some other way than a top-level return or throw
+  // (`notFound()`, an if/else) is judged by main's test in both places, so the write keeps main's silence.
+  it("gives a path through a label a break can leave main's answer, and judges a catch by main's test (374-S1-1, 374-R2-1, 374-S1-2)", () => {
     const S = "const s = await getServerSession();\n  ";
     const D = "const s = await getServerSession();\n  const uid = s?.user?.id;\n  ";
     const labelled: [string, string][] = [
       ["a denial in the finally after a break out of the labelled try", `${S}L: try { console.log("x"); } finally { if (force) break L; if (!s) return; }\n  SINK`],
       ["a derived throw cancelled by the finally's break", `${D}L: try { if (!uid) throw new Error("no"); } finally { break L; }\n  SINK`],
     ];
-    for (const [name, body] of labelled) expect.soft(purges(body.replace("SINK", "revalidateTag(tag);")).length, `${name} (purge)`).toBe(1);
+    for (const [name, body] of labelled) {
+      expect.soft(purges(body.replace("SINK", "revalidateTag(tag);")).length, `${name} (purge)`).toBe(1);
+      expect.soft(scan(fs(body.replace("SINK", "await db.post.delete({ where: { id } });"))), `${name} (write)`).toEqual([]);
+    }
+    // The denial runs before any break can (defect y01, y02, y05, x06, x03): main credits the purge and
+    // is silent on the write.
+    const before: [string, string][] = [
+      ["a labelled try: deny, then break", `${S}L: try { if (!s) return; if (force) break L; } catch { return; }\n  SINK`],
+      ["a labelled if: deny, else break", `${S}L: if (!s) { return; } else { if (force) break L; }\n  SINK`],
+    ];
+    for (const [name, body] of before) {
+      expect.soft(purges(body.replace("SINK", "revalidateTag(tag);")), `${name} (purge)`).toEqual([]);
+      expect.soft(scan(fs(body.replace("SINK", "await db.post.delete({ where: { id } });"))), `${name} (write)`).toEqual([]);
+    }
+    expect.soft(scan(fs(`${S}L: { if (!s) return; if (force) break L; console.log(1); }\n  await db.post.delete({ where: { id } });`)), "a labelled block: deny, then break (write)").toEqual([]);
+    // A breaking label inside a bare block: main refuses the bare block, so the purge reports.
+    expect.soft(purges(`${S}{ L: try { if (force) break L; if (!s) return; } catch { return; } }\n  revalidateTag(tag);`).length, "a breaking label inside a bare block (purge)").toBe(1);
     const stopping: [string, string][] = [
       ["a catch that calls notFound()", `${S}try { if (!s) throw new Error("no"); } catch { notFound(); }\n  SINK`],
       ["a catch whose if/else stops on both arms", `${D}try { if (!uid) throw new Error("no"); } catch (e) { if (force) { return; } else { throw e; } }\n  SINK`],
@@ -1050,12 +1068,14 @@ describe("the data-write check places a session read at the denial on it (GitLab
       ["a ?: whose true arm redirects", `${U}!user ? console.warn("anonymous") : null;\n  ${DEL}`, `${U}!user ? redirect("/login") : null;\n  ${DEL}`, WRITE_UNDENIED],
       ["the write in the true arm of a ?: on an absent caller", `${U}const r = !user ? await db.post.delete({ where: { id } }) : null;`, `${U}const r = user ? await db.post.delete({ where: { id } }) : null;`, WRITE_UNDENIED],
       ["a bare block", `${U}{ if (!user) console.warn("anonymous"); }\n  ${DEL}`, `${U}{ if (!user) return; }\n  ${DEL}`, WRITE_UNDENIED],
-      ["a labelled block a break can leave", `${U}outer: { if (force) break outer; if (!user) return; }\n  ${DEL}`, `${U}outer: { if (!user) return; }\n  ${DEL}`, LATE_WRITE],
       ["a finally block", `${U}try { load(); } catch { if (!user) return; }\n  ${DEL}`, `${U}try { load(); } finally { if (!user) return; }\n  ${DEL}`, LATE_WRITE],
       ["a switch case", `${U}switch (mode) { case "a": if (!user) return; }\n  ${DEL}`, `${U}switch (mode) { case "a": if (!user) return; ${DEL} }`, LATE_WRITE],
       ["an else-if chain", `${U}if (force) log(); else if (!user) return;\n  ${DEL}`, `${U}if (!user) return; else if (force) log();\n  ${DEL}`, LATE_WRITE],
     ];
     pin(rows, (b) => `"use server";\n${PKG}\nimport { redirect } from "next/navigation";\nexport async function w(id: string, force: boolean, mode: string) {\n  ${b}\n}\n`);
+    // 374-R2-1: a label a break can leave keeps main's answer: the write is silent, the purge reports.
+    expect.soft(scan(fs(`${U}outer: { if (force) break outer; if (!user) return; }\n  ${DEL}`)), "a labelled block a break can leave (write)").toEqual([]);
+    expect.soft(purges("const user = await getCurrentUser();\n  outer: { if (force) break outer; if (!user) return; }\n  revalidateTag(tag);").length, "a labelled block a break can leave (purge)").toBe(1);
     // The purge check, which shares the placement.
     const pkg = (body: string) => purges(body, PKG);
     expect.soft(pkg('const session = await auth();\n  if (!session) { return; } else { revalidateTag(tag); }'), "purge in the else of a denial").toEqual([]);
