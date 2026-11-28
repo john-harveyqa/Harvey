@@ -545,6 +545,22 @@ describe("runSupabaseScan", () => {
       expect(vi.mocked(postgres).mock.calls.map((call) => call[0])).toEqual([readOnlyTarget]);
     });
 
+    // 365-R1-3: the session is opened at verify-full when PGSSLMODE says verify-*, but the Splinter child is decided from the
+    // connection string alone and PGSSLMODE, so it is still given the operator's PGSSLROOTCERT, not `system`. Driven
+    // through openReadOnlySession itself, as the unit tests of splinterConnection cannot be.
+    it.each([["verify-full"], ["verify-ca"]])("opens its own session at verify-full under PGSSLMODE=%s and still hands the child PGSSLROOTCERT", async (mode) => {
+      vi.stubEnv("PGSSLMODE", mode);
+      vi.stubEnv("PGSSLROOTCERT", "/operator/ca.pem");
+      const splinterImpl = vi.fn(() => ({ lints: [] }));
+      const { default: postgres } = await import("postgres");
+      vi.mocked(postgres).mockClear();
+
+      await runSupabaseScan({ local: true, connectionString: "postgresql://postgres:postgres@docker:54322/postgres", splinterImpl });
+
+      expect(vi.mocked(postgres).mock.calls.at(-1)![1]).toMatchObject({ ssl: "verify-full" });
+      expect(splinterImpl).toHaveBeenCalledWith(`host='docker' port='54322' dbname='postgres' user='postgres' sslmode='${mode}' sslrootcert='/operator/ca.pem' options='-c default_transaction_read_only=on' password='postgres'`, verifiedAs("postgres"));
+    });
+
     it("merges Splinter advisor findings with the SQL-derived checks Splinter doesn't cover", async () => {
       const splinterImpl = () => ({
         lints: [{ name: "unused_index", title: "Unused Index", level: "INFO" as const, metadata: { name: "widgets", schema: "public" }, cache_key: "unused_index_public_widgets_idx" }],

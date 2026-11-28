@@ -36,6 +36,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { accessSync, constants } from "node:fs";
 import { statSafe } from "../fs-walk.js";
+import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -398,12 +399,26 @@ function operatorPgSslmode(env: NodeJS.ProcessEnv = process.env): string {
 // PGSSLMODE, or undefined when what the connection string gave it already is. `driverSsl` is what postgres.js resolved
 // from the string. libpq's `allow` and `disable` ask for nothing a session without TLS lacks, and `verify-ca` is met by
 // postgres.js's `verify-full`, which is stricter. postgres.js reads `allow` as `require`, so it is never passed on.
-export function sessionSslFloor(driverSsl: unknown, env: NodeJS.ProcessEnv = process.env): "prefer" | "require" | "verify-full" | undefined {
+// 365-S1-1: libpq reads an effective `require` as `verify-ca` when a root certificate file exists (PGSSLROOTCERT, or
+// ~/.postgresql/root.crt), and refuses a server whose certificate does not chain to it; postgres.js's `require` never
+// checks the certificate, so there the session is opened at `verify-full` (`caFile`). A private CA is then refused
+// before the password is sent, until GitLab #2337 gives the session that file.
+export interface SessionSslFloor { ssl: "prefer" | "require" | "verify-full"; caFile?: true }
+export function sessionSslFloor(driverSsl: unknown, env: NodeJS.ProcessEnv = process.env): SessionSslFloor | undefined {
   const operator = operatorPgSslmode(env);
+  const driver = !driverSsl ? -1 : SSLMODES.indexOf(driverSsl === "prefer" ? "prefer" : driverSsl === "require" || driverSsl === "allow" ? "require" : "verify-full");
+  const effective = Math.max(SSLMODES.indexOf(operator), driver);
+  if (effective === SSLMODES.indexOf("require") && libpqRootCertFile(env)) return { ssl: "verify-full", caFile: true };
   const wanted = operator === "prefer" ? "prefer" : operator === "require" ? "require" : operator.startsWith("verify-") ? "verify-full" : undefined;
-  if (wanted === undefined) return undefined;
-  const have = !driverSsl ? -1 : SSLMODES.indexOf(driverSsl === "prefer" ? "prefer" : driverSsl === "require" || driverSsl === "allow" ? "require" : "verify-full");
-  return SSLMODES.indexOf(wanted) > have ? wanted : undefined;
+  return wanted !== undefined && SSLMODES.indexOf(wanted) > driver ? { ssl: wanted } : undefined;
+}
+
+// The root certificate file libpq would check a server against under sslmode=require: the one PGSSLROOTCERT names (the
+// word `system` is the public trust store, not a file) or ~/.postgresql/root.crt, if it exists.
+function libpqRootCertFile(env: NodeJS.ProcessEnv): boolean {
+  const named = env.PGSSLROOTCERT ?? "";
+  if (named === "system") return false;
+  return statSafe(named !== "" ? named : join(env.HOME ?? homedir(), ".postgresql", "root.crt")) !== undefined;
 }
 
 function refuse(why: string, remedy = "Remove it from the connection string and re-run."): never {
@@ -470,7 +485,7 @@ export function splinterConnection(target: ResolvedPgTarget, env: NodeJS.Process
     ["sslmode", sslmode],
   ];
   if (driverSslmode === "verify-full") pairs.push(["sslrootcert", "system"]);
-  else if (sslmode.startsWith("verify-") && (env.PGSSLROOTCERT ?? "") !== "") pairs.push(["sslrootcert", env.PGSSLROOTCERT!]);
+  else if ((sslmode.startsWith("verify-") || sslmode === "require") && (env.PGSSLROOTCERT ?? "") !== "") pairs.push(["sslrootcert", env.PGSSLROOTCERT!]);
   if (options !== "") pairs.push(["options", options]);
   if (typeof target.target_session_attrs === "string" && target.target_session_attrs !== "") pairs.push(["target_session_attrs", target.target_session_attrs]);
   // runSplinter moves the password to PGPASSWORD and refuses an argv that still carries it.
@@ -530,7 +545,9 @@ export function runSplinter(connectionString: string, session: SplinterSession):
   // so this guards a session that read the server's ssl setting as off while the child asks for TLS. The pass is not
   // started, and the cause is named.
   const sslmode = /(?:^| )sslmode='([a-z-]+)'/.exec(conninfo)?.[1];
-  if (session.serverSsl === "off" && sslmode !== undefined && SSLMODES.indexOf(sslmode) >= SSLMODES.indexOf("require")) {
+  // 365-R1-1: libpq ignores sslmode on a Unix socket, where a server never offers TLS, so there the child connects.
+  const overSocket = (/(?:^| )host='([^']*)'/.exec(conninfo)?.[1] ?? "").startsWith("/");
+  if (!overSocket && session.serverSsl === "off" && sslmode !== undefined && SSLMODES.indexOf(sslmode) >= SSLMODES.indexOf("require")) {
     return { lints: [], failure: `the Advisor pass did not start because its PostgreSQL client session must use TLS (sslmode ${sslmode}, from the PGSSLMODE environment variable on the operator machine) and the database server has TLS turned off, so the client would refuse to connect`, failureCause: "tls-unavailable" };
   }
   try {

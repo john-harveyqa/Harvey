@@ -46,7 +46,7 @@
 import "./sync-stdio.js";
 import { arg, assertKnownFlags } from "./args.js";
 import { buildCoverageMatrix, CORPUS, isLiveTier, LIVE_TIERS, type LiveTier, type MatrixRow } from "../scan/calibration.js";
-import { hasPgGraphql, LOCAL_REST_URL, probeExposedSchemas, readLocalExtensions, runSupabaseScan } from "../scan/supabase.js";
+import { hasPgGraphql, isSessionTlsRefusal, LOCAL_REST_URL, probeExposedSchemas, readLocalExtensions, runSupabaseScan } from "../scan/supabase.js";
 import { checkExposedSchemas, checkGraphqlIntrospection, type ExtensionInfo } from "../scan/supabase-config.js";
 import { connectionTarget, redactConnectionText } from "../scan/pg-connection-display.js";
 import type { Finding } from "../findings.js";
@@ -88,7 +88,18 @@ try {
   // on other ports) the extensions probe connected and the local venue then scored nothing.
   dbFindings = await runSupabaseScan({ local: true, connectionString: dbUrl, restUrl, onSignedIn: (role) => { dbRole = role; } });
 } catch (e) {
-  unavailable.push({ venue: "local", why: `${dbTarget} unreachable — ${errorText(e)}. Bring the stack up: \`cd targets/calibration && supabase start\`` });
+  unavailable.push({
+    venue: "local",
+    why: isSessionTlsRefusal(e)
+      ? `${dbTarget} did not give the TLS the session must use (PGSSLMODE or the connection string) — ${errorText(e)}. The gate stopped before any password was sent and scored nothing against this stack: turn TLS on for it, or unset PGSSLMODE for a stack without TLS (GitLab #2261)`
+      : `${dbTarget} unreachable — ${errorText(e)}. Bring the stack up: \`cd targets/calibration && supabase start\``,
+  });
+}
+// 365-R1-4: a scan that stopped at its TLS session read nothing, so the venue is not connected and its corpus rows are
+// not detector misses.
+if (dbFindings?.some((f) => f.id === "SB-SESSION-TLS-00")) {
+  unavailable.push({ venue: "local", why: `${dbTarget} did not give the TLS the scan's session must use (PGSSLMODE or the connection string), so the scan read no table: its SB-SESSION-TLS-00 row is the cause, not a detector (GitLab #2261)` });
+  dbFindings = undefined;
 }
 
 if (dbFindings) {
