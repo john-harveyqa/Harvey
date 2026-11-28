@@ -585,9 +585,13 @@ require(${JSON.stringify(JSCPD_DIST_BIN)});
       const { result, started, siblingReads } = watched(root, sibling, (bin) => outcome(target, bin));
       expect(siblingReads).toEqual([]);
       expect(started).toBe(false);
-      expect(result.delivered).not.toContain("operator-sibling/secret");
-      expect(result.delivered).not.toContain(MARKER);
-      expect(result.delivered).not.toContain(sibling);
+      // The refusal quotes the pattern the client wrote (an absolute one included), capped and escaped: their own text.
+      // What must reach nothing is what jscpd would find in the sibling: its files' names and their code. Asserting on the
+      // sibling's own path passed on macOS only because the long temp path was cut from the quote; on Linux's short /tmp
+      // path the whole pattern fits (GitLab !363, CI pipelines 3125304679 and 3125539540).
+      for (const found of ["operator-sibling/secret", join(sibling, "secret"), "one.ts", "two.ts", MARKER]) {
+        expect(result.delivered).not.toContain(found);
+      }
       expect(result.reason).toBe(`the jscpd pattern ${JSON.stringify(pattern({ sibling })).length <= 60 ? JSON.stringify(pattern({ sibling })) : `${JSON.stringify(pattern({ sibling })).slice(0, 56)}..."`} ${why}, so the duplication pass was not run; write it relative to the project root, or remove it, in .jscpd.json (or the jscpd key of package.json)`);
       expect(result.reason).toBe(result.error?.message);
     });
