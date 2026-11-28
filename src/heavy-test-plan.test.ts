@@ -202,6 +202,11 @@ describe("heavy PR impact planner", () => {
     expect(selectHeavyWorkloads(registry, ["src/health-scorecard.ts"]).selected).toEqual(["run-audit", ...quickScanOwners, ...censusOwners]);
     // GitLab #2325: the CLI tests that pin the duplication pass's refusals and M4 rows.
     expect(selectHeavyWorkloads(registry, ["src/scan/duplication.ts"]).selected).toEqual(["quick-scan-inventory", "quick-scan-inventory-boundary", "quality-scan", ...censusOwners]);
+    // 370-R1-2: the CLI tests that pin the #2354 linked-node_modules rule and the inventory's alias gaps.
+    expect(selectHeavyWorkloads(registry, ["src/source-inventory.ts"]).selected).toEqual(["quick-scan-inventory", "quick-scan-inventory-boundary", "mutation-scan", "quality-scan", ...censusOwners]);
+    for (const path of ["src/scan/knip-settings.ts", "src/scan/glob-spelling-bound.ts"]) {
+      expect(selectHeavyWorkloads(registry, [path]).selected, path).toEqual(["quick-scan-inventory", "quick-scan-inventory-boundary", "quality-scan", ...censusOwners]);
+    }
     expect(selectHeavyWorkloads(registry, ["src/fix/schedule.ts"]).selected).toEqual([
       "fix-calibration-acceptance",
       "fix-detector-rerun",
@@ -355,7 +360,7 @@ describe("heavy PR impact planner", () => {
     expect(HEAVY_CLI_TESTS).not.toContain("src/cli/quick-scan-test-support.test.ts");
     for (const path of [
       "src/cli/quick-scan.ts", "src/quick-scan.ts", "src/health-scorecard.ts", "src/quality-scan.ts",
-      "src/cli/quick-scan-test-support.ts", "src/guard-mutation-process.ts", ...quickScanFiles,
+      "src/cli/quick-scan-test-support.ts", "src/guard-mutation-process.ts", "src/python-child.ts", ...quickScanFiles,
     ]) {
       expect(selectHeavyWorkloads(registry, [path]).selected, path).toEqual(expect.arrayContaining(quickScanOwners));
     }
