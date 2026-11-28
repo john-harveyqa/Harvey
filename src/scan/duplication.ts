@@ -111,14 +111,23 @@ const compiles = (pattern: string): boolean => {
 // jscpd's README documents `format` as a comma-separated string ("php,javascript,markup,css"). From a configuration file
 // jscpd 4.3.0 keeps the string and tests it with String.includes, so "javascript,typescript" also admits any format whose
 // name is a substring of it ("c"); the list it means is written instead. `formatsExts` and `formatsNames` are documented
-// as strings too, but jscpd parses that form only on its command line: from a configuration getFormatByFile reads a
-// string's character positions as format names and matches no file, so those stay refused.
+// as strings too, but jscpd parses that form only on its command line. From a configuration, @jscpd/tokenizer
+// getFormatByFile reads a string formatsExts's character positions as format names and returns that search's miss for
+// every file, so nothing is compared: refused. A string formatsNames misses the same way but falls through to the
+// extension map, so jscpd measures as if it were absent (MEASURED by !363's round-2 review: 48.33% on main, the same
+// as without it): it is named as not applied and jscpd's own default is written, so the package.json copy is not read.
 const formatNames = (value: unknown): string[] | undefined =>
   isStringList(value) ? value as string[]
     : typeof value === "string" ? value.split(",").map((name) => name.trim()).filter((name) => name.length > 0) : undefined;
 
 /** Settings that choose which files and clones are compared, applied when the check passes and refused otherwise. */
-const JSCPD_HONOURED: Readonly<Record<string, { expects: string; accepts: (value: unknown) => boolean; normalize?: (value: unknown) => unknown }>> = {
+const JSCPD_HONOURED: Readonly<Record<string, {
+  expects: string;
+  accepts: (value: unknown) => boolean;
+  normalize?: (value: unknown) => unknown;
+  /** A value jscpd itself ignores: named as not applied, and `inPlace` (jscpd's default) written instead. */
+  ignoredByJscpd?: { when: (value: unknown) => boolean; inPlace: unknown };
+}>> = {
   pattern: { expects: "a glob", accepts: (value) => typeof value === "string" },
   minLines: { expects: "a whole number", accepts: isCount },
   maxLines: { expects: "a whole number", accepts: isCount },
@@ -129,7 +138,7 @@ const JSCPD_HONOURED: Readonly<Record<string, { expects: string; accepts: (value
   mode: { expects: '"strict", "mild" or "weak"', accepts: (value) => value === "strict" || value === "mild" || value === "weak" },
   format: { expects: "a list of format names or a comma-separated string of them", accepts: (value) => isStringList(value) || (formatNames(value)?.length ?? 0) > 0, normalize: formatNames },
   formatsExts: { expects: "a map of format names to extension lists", accepts: isFormatMap },
-  formatsNames: { expects: "a map of format names to file-name lists", accepts: isFormatMap },
+  formatsNames: { expects: "a map of format names to file-name lists", accepts: isFormatMap, ignoredByJscpd: { when: (value) => typeof value === "string", inPlace: {} } },
   ignorePattern: { expects: "a list of regular expressions", accepts: (value) => isStringList(value) && (value as string[]).every(compiles) },
   ignoreCase: { expects: "true or false", accepts: (value) => typeof value === "boolean" },
   gitignore: { expects: "true or false", accepts: (value) => typeof value === "boolean" },
@@ -170,12 +179,38 @@ const JSCPD_HARVEY_VALUES: Readonly<Record<string, unknown>> = {
 // directory listings, which never hold "..", so a refusal here is at worst cautious (`./a/../x` stays inside).
 //
 // 363-S1-2: the check runs in Harvey's own process before jscpd's timeout starts, so its work is bounded before fast-glob
-// sees the pattern. With no `..` (a brace range needs one) and no backslash, a brace list's only expansion is by commas,
-// and k commas after the first "{" give at most 2^k spellings (nesting adds, concatenation multiplies, quotes only remove).
-// MEASURED 2026-11-27 with fast-glob 3.3.3's generateTasks at load 5: the worst 512-character shapes with 8 such commas
-// (256 spellings, unclosed braces, "*/" runs) took 0.5 to 48 ms; 4,096 spellings of about 1,000 characters took 4.4 s.
+// sees the pattern: 512 characters and at most 256 spellings. MEASURED 2026-11-27 with fast-glob 3.3.3's generateTasks at
+// load 5: the worst 512-character shapes with 256 spellings took 0.5 to 48 ms; 4,096 spellings of about 1,000 characters
+// took 4.4 s.
 const MAX_PATTERN_LENGTH = 512;
-const MAX_PATTERN_LIST_COMMAS = 8;
+const MAX_PATTERN_SPELLINGS = 256;
+
+/**
+ * An upper bound on how many spellings micromatch.braces makes of a pattern holding no `..` (so no brace range) and no
+ * backslash: the product of the brace lists' sizes, a nested list's own size multiplying in (GitLab !363 363-R2-1: one
+ * list of ten extensions is ten spellings, not 2^9). A quote can make a "}" or "," literal and pair braces differently,
+ * so a pattern holding one keeps the comma bound, which no pairing can exceed: k commas after the first "{" give at most
+ * 2^k. MEASURED 2026-11-27 against jscpd's micromatch.braces on 295,954 generated patterns up to 14 characters (braces,
+ * commas, quotes, "$", brackets, extglob characters): the bound was never below the real count.
+ */
+function braceSpellingBound(pattern: string): number {
+  if (/['"`]/.test(pattern)) {
+    const firstBrace = pattern.indexOf("{");
+    const commas = firstBrace < 0 ? 0 : pattern.slice(firstBrace).split(",").length - 1;
+    return commas > 30 ? Infinity : 2 ** commas;
+  }
+  const open: number[] = [];
+  let product = 1;
+  for (const char of pattern) {
+    if (char === "{") open.push(0);
+    else if (char === "," && open.length > 0) open[open.length - 1]! += 1;
+    else if (char === "}" && open.length > 0) {
+      product *= open.pop()! + 1;
+      if (product > MAX_PATTERN_SPELLINGS) return product;
+    }
+  }
+  return product;
+}
 
 type GenerateTasks = (patterns: string[], options: { cwd: string; dot: boolean }) => Array<{ patterns: string[] }>;
 
@@ -200,9 +235,9 @@ function refuseUnusableClientPattern(pattern: string): void {
   // jscpd would read "./" + "/x" as "./x", inside the target: not what the client wrote, so not applied.
   if (pattern.startsWith("/") || /^[A-Za-z]:/.test(pattern)) refuse("is an absolute path, which this scan does not apply");
   if (pattern.includes("..")) refuse('holds "..", which this scan does not apply');
-  const firstBrace = pattern.indexOf("{");
-  const listCommas = firstBrace < 0 ? 0 : pattern.slice(firstBrace).split(",").length - 1;
-  if (listCommas > MAX_PATTERN_LIST_COMMAS) refuse(`can expand to more than ${2 ** MAX_PATTERN_LIST_COMMAS} alternatives, more than this scan checks`);
+  if (braceSpellingBound(pattern) > MAX_PATTERN_SPELLINGS) {
+    throw new JscpdConfigRefusal(`the jscpd pattern ${quotedHead(pattern)} can expand to more than ${MAX_PATTERN_SPELLINGS} spellings, the most this scan checks, so the duplication pass was not run; use fewer or shorter brace lists in ${WHERE_CONFIGURED}`);
+  }
   const generateTasks = jscpdGenerateTasks();
   let spellings: string[] | undefined;
   try {
@@ -223,6 +258,11 @@ function jscpdClientSettings(targetConfig: Record<string, unknown>): { honoured:
     const rule = Object.hasOwn(JSCPD_HONOURED, key) ? JSCPD_HONOURED[key] : undefined;
     if (!rule) {
       notApplied.push(key);
+      continue;
+    }
+    if (rule.ignoredByJscpd?.when(value)) {
+      notApplied.push(key);
+      honoured[key] = rule.ignoredByJscpd.inPlace;
       continue;
     }
     if (!rule.accepts(value)) {

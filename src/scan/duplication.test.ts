@@ -627,6 +627,9 @@ require(${JSON.stringify(JSCPD_DIST_BIN)});
     ["**/*.{ts,tsx}", true],
     ["src/{a,b}.ts", true],
     ["**/b.ts", false],
+    // 363-R2-1: one list of ten, and of twenty, extensions (main measured these; round 2's comma count refused them).
+    ["**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,vue,svelte}", true],
+    ["**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,vue,svelte,astro,md,mdx,json,css,scss,html,py,go,rs}", true],
   ])("applies the contained pattern %s as written", (pattern, comparesSrc) => {
     const { target } = layout(".jscpd.json", () => ({ pattern }));
     const result = outcome(target);
@@ -636,9 +639,10 @@ require(${JSON.stringify(JSCPD_DIST_BIN)});
   });
 
   // "{,}" is an empty two-item list: each one doubles the spellings to check without changing what matches.
+  const TOO_MANY = "can expand to more than 256 spellings, the most this scan checks, so the duplication pass was not run; use fewer or shorter brace lists in .jscpd.json (or the jscpd key of package.json)";
   it("checks a pattern of 256 brace spellings and refuses one that can reach 512", () => {
     const { target } = layout(".jscpd.json", () => ({ pattern: "src/{a,b}.ts" + "{,}".repeat(8) }));
-    expect(outcome(target).reason).toContain("can expand to more than 256 alternatives, more than this scan checks, so the duplication pass was not run");
+    expect(outcome(target).reason).toBe(`the jscpd pattern ${JSON.stringify("src/{a,b}.ts" + "{,}".repeat(8))} ${TOO_MANY}`);
     const { target: under } = layout(".jscpd.json", () => ({ pattern: "src/{a,b}.ts" + "{,}".repeat(7) }));
     const applied = outcome(under);
     expect(applied.error).toBeUndefined();
@@ -671,13 +675,24 @@ require(${JSON.stringify(JSCPD_DIST_BIN)});
         expect(seen).toEqual([]);
       }
       expect(check("x".repeat(513)).reason).toContain("is 513 characters long, over the 512-character limit");
-      // Nine list commas could reach 512 spellings: refused before jscpd's brace expansion is asked for any.
-      for (const many of ["{a,b}".repeat(9), "{a,b,c,d,e,f,g,h,i,j}", "{a,{b,{c,{d,{e,{f,{g,{h,{i,j}}}}}}}}}"]) {
+      // 363-R2-1: the bound is the product of the brace-list sizes, so it counts 512 for nine two-item lists, a nested list
+      // ten deep and nine lists after a quote (the comma bound), and 257 for one list of 257 empty items; each is refused
+      // before jscpd's brace expansion is asked for any. A brace range needs "..", refused first, so "{1..9999}" never
+      // reaches the bound.
+      for (const many of ["{a,b}".repeat(9), "{a,{b,{c,{d,{e,{f,{g,{h,{i,j}}}}}}}}}", "'q'{a,b,c,d,e,f,g,h,i,j}", "{" + ",".repeat(256) + "}"]) {
         const { reason, calls: seen } = check(many);
-        expect(reason).toContain("can expand to more than 256 alternatives, more than this scan checks");
+        expect(reason).toContain(TOO_MANY);
         expect(seen).toEqual([]);
       }
-      for (const worst of ["{,}".repeat(8) + "{".repeat(488), "{".repeat(488) + "{,}".repeat(8), "{a,b}".repeat(8) + "*/".repeat(236), "{a,b}".repeat(8) + "}".repeat(472)]) {
+      expect(check("src/{1..9999}.ts").reason).toContain('holds "..", which this scan does not apply');
+      // One list of ten or twenty extensions is that many spellings, measured as main measured it.
+      const extensions = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "vue", "svelte", "astro", "md", "mdx", "json", "css", "scss", "html", "py", "go", "rs"];
+      for (const list of [extensions.slice(0, 10), extensions]) {
+        const { reason, calls: seen } = check(`**/*.{${list.join(",")}}`);
+        expect(reason).toBe("the jscpd duplication engine is not installed on the machine that ran this scan");
+        expect(Math.max(...seen.map((call) => call.output))).toBe(list.length);
+      }
+      for (const worst of ["{,}".repeat(8) + "{".repeat(488), "{".repeat(488) + "{,}".repeat(8), "{a,b}".repeat(8) + "*/".repeat(236), "{a,b}".repeat(8) + "}".repeat(472), "{" + "a,".repeat(255) + "}"]) {
         const { reason, calls: seen } = check(worst);
         expect(worst.length).toBeLessThanOrEqual(512);
         expect(reason).toBe("the jscpd duplication engine is not installed on the machine that ran this scan");
@@ -811,6 +826,24 @@ exports.default = class { namespace() {} get(k) { return Promise.reject(new Erro
     const { seen } = captured(source, { format: "javascript,typescript" });
     expect(seen!.config.format).toEqual(["javascript", "typescript"]);
     expect(captured(source, { format: " , " }).reason).toContain('the jscpd setting "format" is " , ", not a list of format names or a comma-separated string of them');
+  });
+
+  // 363-R2-1: jscpd ignores a string formatsNames from a configuration (getFormatByFile falls through to the extensions),
+  // so main measured it as if absent. It is named as not applied, jscpd's own default is written over the package.json
+  // copy, and the measurement equals the run without it. A string formatsExts makes jscpd match no file, so it stays refused.
+  it.each(SOURCES)("measures a %s formatsNames string as jscpd does, as if absent, and names it as not applied", (source) => {
+    const plain = outcome(layout(source, () => ({})).target);
+    const named = outcome(layout(source, () => ({ formatsNames: "makefile:Makefile,GNUmakefile" })).target);
+    expect(named.error).toBeUndefined();
+    expect(named.settingsNotApplied).toEqual(["formatsNames"]);
+    const measured = (run: { delivered: string }) => {
+      const report = JSON.parse(run.delivered) as { statistics: { total: unknown }; duplicates: Array<{ firstFile: { name: string }; secondFile: { name: string } }> };
+      return { total: report.statistics.total, files: report.duplicates.map((dup) => [dup.firstFile.name, dup.secondFile.name]) };
+    };
+    expect(measured(named)).toEqual(measured(plain));
+    expect(measured(named).files.length).toBeGreaterThan(0);
+    expect(captured(source, { formatsNames: "makefile:Makefile" }).seen!.config.formatsNames).toEqual({});
+    expect(captured(source, { formatsExts: "javascript:es,es6" }).reason).toContain('the jscpd setting "formatsExts" is "javascript:es,es6", not a map of format names to extension lists');
   });
 
   it("compares files in different folders even when the client sets skipLocal", () => {
@@ -969,11 +1002,11 @@ fs.writeFileSync(path.join(args[args.indexOf('--output')+1],'jscpd-report.json')
   // One case per refusal of a pattern, each with an escaped head as long as it gets (control characters are six once quoted).
   it.each([
     "../" + "x".repeat(5000), "/" + "\u0001".repeat(500), "\u0001".repeat(5000), "\\".repeat(500), "\u0001..".repeat(100),
-    "{" + "\u0001,".repeat(9) + "}", "{.,x}./" + "\u0001".repeat(500), "'.'./" + "\u0001".repeat(500) + "{,}",
+    "'" + "{\u0001,\u0001}".repeat(9), "{.,x}./" + "\u0001".repeat(500), "'.'./" + "\u0001".repeat(500) + "{,}",
   ])("fits the refusal of a long pattern in 300 characters", (pattern) => {
     const { target } = layout(".jscpd.json", () => ({ pattern }));
     const { reason, error } = outcome(target);
-    expect(reason).toMatch(/^the jscpd pattern ".*" .+, so the duplication pass was not run; write it relative to the project root, or remove it, in \.jscpd\.json \(or the jscpd key of package\.json\)$/);
+    expect(reason).toMatch(/^the jscpd pattern ".*" .+, so the duplication pass was not run; (write it relative to the project root, or remove it,|use fewer or shorter brace lists) in \.jscpd\.json \(or the jscpd key of package\.json\)$/);
     expect(error?.message.length).toBeLessThanOrEqual(300);
     expect(reason).toBe(error?.message);
   });
