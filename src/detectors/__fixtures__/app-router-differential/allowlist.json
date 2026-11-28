@@ -25,11 +25,6 @@
   "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
  },
  {
-  "name": "defect/c1/app/f04_logInTry.ts",
-  "head": "reports",
-  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
- },
- {
   "name": "defect/c1/app/f05_shadow.ts",
   "head": "reports",
   "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
@@ -250,11 +245,6 @@
   "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
  },
  {
-  "name": "security/cases1/29 destructure with default inside pattern",
-  "head": "reports",
-  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
- },
- {
   "name": "security/cases1/32 typeof user (no throw)",
   "head": "reports",
   "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
@@ -292,7 +282,7 @@
  {
   "name": "security/cases1/47 Promise.allSettled read and write",
   "head": "reports",
-  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+  "reason": "unsettled: a check that can deny is not awaited before the write (the #2281 issue note)"
  },
  {
   "name": "security/cases1/48 denial in catch of a try that has the write",
@@ -305,22 +295,7 @@
   "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
  },
  {
-  "name": "security/cases2/29a pattern default after ?? {}",
-  "head": "reports",
-  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
- },
- {
   "name": "security/cases2/29d top pattern default via ?? {} with read of nested",
-  "head": "reports",
-  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
- },
- {
-  "name": "security/cases2/29f supabase nested default",
-  "head": "reports",
-  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
- },
- {
-  "name": "security/cases2/29g supabase nested default and fallback",
   "head": "reports",
   "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
  },
@@ -356,11 +331,6 @@
  },
  {
   "name": "security/cases3/29a-ctl: same but optional read (expect report)",
-  "head": "reports",
-  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
- },
- {
-  "name": "security/cases3/29a pattern default after ?? {}",
   "head": "reports",
   "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
  },
@@ -608,5 +578,125 @@
   "name": "security/cases6/P F13 with-labeled continue to outer loop",
   "head": "clears",
   "reason": "real check: `inner: { if (force) continue outer; if (!user) return; } purge`: `continue outer` skips the purge, so the purge runs only after the denial"
+ },
+ {
+  "name": "defect/c16/app/q03_tryRedirectSwallowed.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c16/app/q04_purgeTryReturn.ts",
+  "head": "clears",
+  "reason": "real check: `try { if (!session) return; } catch {}` before the purge: a return leaves the action and no catch intercepts it (369-R3-1)"
+ },
+ {
+  "name": "security/cases8/P E4b n = roles?.length ?? 0; !n (stops anon)",
+  "head": "clears",
+  "reason": "real check: `n = s?.user?.roles?.length ?? 0` is 0 for a signed-out caller, so `if (!n) return` stops one"
+ },
+ {
+  "name": "security/cases8/W E8 banned = s?.user?.banned; if (banned) return",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/W E8b ok = !s?.user?.banned; if (!ok) return",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/P E10d { user = GUEST } = s (null throws: real)",
+  "head": "clears",
+  "reason": "real check: `const { user = GUEST } = s` destructures the read itself, and getServerSession gives null for a signed-out caller, so it throws before the purge"
+ },
+ {
+  "name": "security/cases8/W E11 uid == '' return",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/W E12 role === 'banned' return",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/W E16 u = s?.user; if (!u) console.warn",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/W E17 u = s?.user; if (!u) { void redirect }",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/P E18 u = s?.user; u || notFound (next: real)",
+  "head": "clears",
+  "reason": "real check: `u = s?.user` is undefined for a signed-out caller, and Next's `notFound()` throws, so `u || notFound()` stops one"
+ },
+ {
+  "name": "security/cases8/P E19 ok = s?.user != undefined (loose: real)",
+  "head": "clears",
+  "reason": "real check: `ok = s?.user != undefined` (a loose test) is false for a signed-out caller, so `if (!ok) return` stops one"
+ },
+ {
+  "name": "security/cases8/W E21 u = s?.user; if (!u) return in else of force",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases8/W E23 u = s?.user; if (!u) return in try w/ swallow",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases8/W E24 u = s?.user; if (!u) return after write (late)",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases8/W E25 u = s?.user; denial in labelled block w/ break",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases8/R1 remix derived + bare redirect",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/R2 remix derived + bare json",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/R4 remix uid || redirect()",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/R5 remix ternary bare redirect",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/R6 remix helper returns redirect",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/T1 tanstack derived + bare redirect",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases8/T2 tanstack derived + bare notFound",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "security/cases9/W G5 inner function param named like derived",
+  "head": "reports",
+  "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
  }
 ]

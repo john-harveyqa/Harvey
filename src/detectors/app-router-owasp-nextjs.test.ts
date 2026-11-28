@@ -825,16 +825,23 @@ describe("the data-write check places a session read at the denial on it (GitLab
   });
 
   // 369-S1-1: destructuring the read throws for an absent caller only where nothing absorbs the empty
-  // value: no default at that level, no `?? {}` above it, not an optional or defaulted parameter.
-  it("credits destructuring as a denial only where it really throws for an absent caller (369-S1-1)", () => {
+  // value: no `?? {}` above it. 369-R3-3: a default absorbs undefined but not null, and which one a
+  // reader leaves is not modelled, so a defaulted pattern (`{ user: { id } = {} }`, a defaulted or
+  // optional parameter) keeps main's answer: silent for the write, main's title for the purge.
+  it("credits destructuring as a denial only where it really throws, and keeps main's answer for a default (369-S1-1, 369-R3-3)", () => {
+    const DEFAULTED = [
+      "const { user: { id: uid } = {} } = (await getServerSession()) ?? {};",
+      "const { user: { id: uid } = {} } = (await getCurrentUser()) ?? {};",
+      "const { user: { id: uid } = {} } = await getServerSession();",
+      "const { data: { user: { id: uid } = {} } } = await supabase.auth.getUser();",
+    ];
+    for (const d of DEFAULTED) expect.soft(scan(fs(`${d}\n  await db.post.delete({ where: { id, authorId: uid } });`)), d).toEqual([]);
     const rows: [string, string, string, string][] = [
-      ["a nested pattern with a default under ?? {}", "const { user: { id: uid } = {} } = (await getServerSession()) ?? {};\n  await db.post.delete({ where: { id, authorId: uid } });", "const { user: { id: uid } } = (await getServerSession()) ?? {};\n  await db.post.delete({ where: { id, authorId: uid } });", WRITE_UNDENIED],
-      ["a nested pattern with a default, no fallback", "const { user: { id: uid } = {} } = (await getCurrentUser()) ?? {};\n  await db.post.delete({ where: { id, authorId: uid } });", "const { user: { id: uid } = {} } = await getServerSession();\n  await db.post.delete({ where: { id, authorId: uid } });", WRITE_UNDENIED],
       ["a top-level pattern under || {}", "const { id: uid } = (await getCurrentUser()) || {};\n  await db.post.delete({ where: { id, authorId: uid } });", "const { id: uid } = await getCurrentUser();\n  await db.post.delete({ where: { id, authorId: uid } });", WRITE_UNDENIED],
     ];
     pin(rows, (b) => fs(b));
-    // The cache-purge check, which shares the rule: main reported the defaulted shape, and still does.
-    expect(purges("const { user: { id } = {} } = (await getServerSession()) ?? {};\n  revalidateTag(tag);").map((f) => f.title)).toEqual(["Server Action `p` purges a cache tag the client supplies without denying a caller who has no session"]);
+    // The cache-purge check, which shares the rule: main reported the defaulted shape, and still does, with main's title.
+    expect(purges("const { user: { id } = {} } = (await getServerSession()) ?? {};\n  revalidateTag(tag);").map((f) => f.title)).toEqual(["Server Action `p` purges a cache tag the client supplies before its caller check runs"]);
     expect(purges("const { user: { id } } = (await getServerSession()) ?? {};\n  revalidateTag(tag);")).toEqual([]);
   });
 
@@ -940,6 +947,67 @@ describe("the data-write check places a session read at the denial on it (GitLab
     expect(scan(fs(`if (force) {\n    ${UNREAD}\n  } else {\n    await requireUser();\n  }\n  ${DEL}`))).toEqual([]);
   });
 
+  // 369-R3-1: a `return` leaves the action and no catch intercepts it, so a denial that stops only by
+  // returning counts through a try whatever its catch holds; a throw, a throwing call or a property read
+  // there is swallowed. A `break` in the finally leaves the loop, which no denial in it dominates.
+  it("credits a denial that only returns through a try, whatever its catch holds (369-R3-1)", () => {
+    const S = "const session = await getServerSession();\n  ";
+    const DEL = "await db.post.delete({ where: { id } });";
+    const silent: [string, string][] = [
+      ["a catch that logs", `${S}try { if (!session) return { error: "unauthorized" }; } catch (e) { console.error(e); }\n  ${DEL}`],
+      ["an empty catch", `${S}try { if (!session) return; } catch { /* ignore */ }\n  ${DEL}`],
+      ["a derived value", `${S}const uid = session?.user?.id;\n  try { if (!uid) return { error: "unauthorized" }; } catch (e) { console.error(e); }\n  ${DEL}`],
+      ["a nested try", `${S}try { try { if (!session) return; } catch {} } catch {}\n  ${DEL}`],
+      ["a finally that returns", `${S}try { if (!session) return; } catch {} finally { console.log("done"); }\n  ${DEL}`],
+    ];
+    for (const [name, body] of silent) expect.soft(scan(fs(body)), name).toEqual([]);
+    const reports: [string, string][] = [
+      ["a throw", `${S}try { if (!session) throw new Error("unauthorized"); } catch (e) { console.error(e); }\n  ${DEL}`],
+      ["Next's throwing redirect", `${S}try { if (!session) redirect("/login"); } catch (e) { console.error(e); }\n  ${DEL}`],
+      ["a returned Next redirect, which throws", `${S}try { if (!session) return redirect("/login"); } catch (e) { console.error(e); }\n  ${DEL}`],
+      ["a finally that breaks out of the loop", `${S}for (const _ of [1]) { try { if (!session) return; } finally { break; } }\n  ${DEL}`],
+    ];
+    for (const [name, body] of reports) expect.soft(scan(fs(body)).map((f) => f.title), name).toEqual([`Server Action \`w\` ${LATE_WRITE}`]);
+    expect(purges("const session = await getServerSession();\n  try { if (!session) return; } catch {}\n  revalidateTag(tag);")).toEqual([]);
+    // `session.user` throws for a null session before the return, and the catch swallows it.
+    expect(purges("const session = await getServerSession();\n  try { if (!session.user) return; } catch {}\n  revalidateTag(tag);")).toHaveLength(1);
+  });
+
+  // 369-S3-1: a value derived into a `const` is read only where that `const` is in scope; a same-named
+  // outer variable is not the session. Main reports each purge and is silent on each write; the alias
+  // row writes data with nothing acting on the session, the ruling's shape, so the write reports.
+  it("follows a derived value only inside its own scope (369-S3-1)", () => {
+    const S = "const s = await getServerSession();\n  ";
+    const rows: [string, string, number][] = [
+      ["an if block, outer let tested", `${S}let ok = true;\n  if (force) { const ok = !!s; console.log(ok); }\n  if (!ok) return;\n  SINK`, 0],
+      ["a bare block, outer let tested", `${S}let uid = userId;\n  { const uid = s?.user?.id; console.log(uid); }\n  if (!uid) return;\n  SINK`, 0],
+      ["a closure, outer const tested", `${S}const uid = userId;\n  const ownerOf = () => { const uid = s?.user?.id; return uid; };\n  if (!uid) return;\n  SINK`, 0],
+      ["a callback, outer const tested", `${S}const uid = userId;\n  [1].map(() => { const uid = s?.user?.id; return uid; });\n  if (!uid) return;\n  SINK`, 0],
+      ["a loop body, outer let tested", `${S}let ok = true;\n  for (const x of [1]) { const ok = !!s; console.log(ok, x); }\n  if (!ok) return;\n  SINK`, 0],
+      ["a catch binding of the same name", `${S}const uid = s?.user?.id;\n  try { console.log(uid); } catch (uid) { if (!uid) return; }\n  SINK`, 0],
+      ["a later var of the same name", `${S}{ const ok = !!s; console.log(ok); }\n  var ok = true;\n  if (!ok) return;\n  SINK`, 0],
+      ["an alias in a block, outer let tested", `${S}let session: unknown = userId;\n  { const session = s; console.log(session); }\n  if (!session) return;\n  SINK`, 1],
+    ];
+    for (const [name, body, write] of rows) {
+      expect.soft(scan(fs(body.replace("SINK", "await db.post.delete({ where: { id } });"))).length, `${name} (write)`).toBe(write);
+      expect.soft(purges(body.replace("SINK", "revalidateTag(tag);").replace("userId", '"x"')).length, `${name} (purge)`).toBe(1);
+    }
+    // In scope, the same derivation is still a real check.
+    expect(purges(`${S}const uid = s?.user?.id;\n  if (!uid) return;\n  revalidateTag(tag);`)).toEqual([]);
+  });
+
+  // 369-R3-2: a throw a catch swallows stops no one, so a property read there is no denial and the read
+  // keeps main's answer; a read that runs alongside the write is described as not awaited before it.
+  it("tells a swallowed property read and a read run alongside the write apart from a late check (369-R3-2)", () => {
+    expect(scan(fs("const user = await getCurrentUser();\n  try { console.log(user.id); } catch {}\n  await db.post.delete({ where: { id } });"))).toEqual([]);
+    // A catch that returns stops the caller: a denial, here on some paths only.
+    expect(scan(fs("const user = await getCurrentUser();\n  if (force) { try { console.log(user.id); } catch { return; } }\n  await db.post.delete({ where: { id } });")).map((f) => f.title)).toEqual([`Server Action \`w\` ${LATE_WRITE}`]);
+    const [alongside] = scan(fs('const [r] = await Promise.allSettled([getCurrentUser(), db.post.delete({ where: { id } })]);\n  if (r.status !== "fulfilled" || !r.value) throw new Error("no");'));
+    expect(alongside?.evidence).toBe(
+      "`w` is a Server Action that writes data (`delete`) and calls a caller check, but does not wait for it. The check does not settle before the write: `getCurrentUser` is not awaited before `delete` runs, so the write goes ahead before the check has decided and a rejection cannot stop it. (GitLab #2201.)",
+    );
+  });
+
   // 369-R1-2: a denial counts where it dominates the write, whatever the statement shape.
   it("credits a denial that dominates the write in every statement shape (369-R1-2)", () => {
     const PKG = `import { auth } from "@acme/auth";`;
@@ -994,6 +1062,13 @@ describe("the data-write check places a session read at the denial on it (GitLab
       expect.soft(writes(unsafe), name).toEqual(title);
       expect.soft(writes(twin), `${name} (twin)`).toEqual([]);
     }
+    // 369-R3-2: the redirect runs and builds a value; the evidence says it stops no one, not that none runs.
+    expect(remix(RX, 'if (!user) redirect("/login");').find((x) => /missing authorization check/.test(x.taxonomy))?.evidence).toBe(
+      "`action` is a route action that writes data (`delete`) and reads the caller's session with `getCurrentUser` and tests it, but nothing in it stops a caller without one: no return or throw in it runs for such a caller, no redirect it builds for one is returned or thrown, and no property read on it throws when it is empty. A caller with no session reaches the write. (GitLab #2281.)",
+    );
+    // 369-R3-1: a returned redirect is a return no catch intercepts; a thrown one is swallowed.
+    expect.soft(writes(remix(RX, 'try { if (!user) return redirect("/login"); } catch (e) { console.error(e); }')), "returned in a try").toEqual([]);
+    expect.soft(writes(remix(RX, 'try { if (!user) throw redirect("/login"); } catch (e) { console.error(e); }')), "thrown in a try").toEqual(["route action `action` writes data before its caller check runs"]);
     // In Next the bare call throws, and stays a denial.
     expect(scan(fs(`const user = await getCurrentUser();\n  if (!user) redirect("/login");\n  ${DEL}`))).toEqual([]);
     expect(scan(fs(`const user = await getCurrentUser();\n  if (!user) notFound();\n  ${DEL}`, `import { notFound } from "next/navigation";`))).toEqual([]);
@@ -1025,7 +1100,7 @@ describe("the data-write check places a session read at the denial on it (GitLab
     tested: {
       body: 'const s = await getServerSession();\n  if (!s) console.warn("anonymous");\n  await db.post.delete({ where: { id } });',
       title: "Server Action `w` writes data without denying a caller who has no session",
-      evidence: "`w` is a Server Action that writes data (`delete`) and reads the caller's session with `getServerSession` and tests it, but nothing in it stops a caller without one: no return, throw or redirect in it runs for such a caller, and no property read on it throws when it is empty. A caller with no session reaches the write. (GitLab #2281.)",
+      evidence: "`w` is a Server Action that writes data (`delete`) and reads the caller's session with `getServerSession` and tests it, but nothing in it stops a caller without one: no return or throw in it runs for such a caller, no redirect it builds for one is returned or thrown, and no property read on it throws when it is empty. A caller with no session reaches the write. (GitLab #2281.)",
       impact: "Server Actions are public POST endpoints, invocable directly with a crafted request. Reading the session does not stop a caller who has none: the write runs for any caller.",
     },
     late: {
@@ -1076,7 +1151,7 @@ describe("the data-write check places a session read at the denial on it (GitLab
     tested: {
       body: 'const s = await getServerSession();\n  if (s) { console.log("in"); } else { revalidateTag(tag); }',
       title: "Server Action `p` purges a cache tag the client supplies without denying a caller who has no session",
-      evidence: "`p` is a Server Action that calls `revalidateTag` with a target built from its own parameter `tag`. It reads the caller's session with `getServerSession` and tests it, but nothing in it stops a caller without one: no return, throw or redirect in it runs for such a caller, and no property read on it throws when it is empty. (GitLab #2210, GitLab #2281.)",
+      evidence: "`p` is a Server Action that calls `revalidateTag` with a target built from its own parameter `tag`. It reads the caller's session with `getServerSession` and tests it, but nothing in it stops a caller without one: no return or throw in it runs for such a caller, no redirect it builds for one is returned or thrown, and no property read on it throws when it is empty. (GitLab #2210, GitLab #2281.)",
     },
     late: {
       body: "const s = await getServerSession();\n  revalidateTag(tag);\n  if (!s) return;",
