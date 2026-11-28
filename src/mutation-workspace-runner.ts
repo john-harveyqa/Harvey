@@ -165,7 +165,7 @@ function specificStrykerState(artifact: Record<string, unknown> | undefined, out
   }
   // Only Stryker's own fatal log line counts: the PluginLoader warning is printed for any unused extra plugin, and a client's
   // test message is indented, never a timestamped ERROR line.
-  const fatal = text.match(/^\d{2}:\d{2}:\d{2} \(\d+\) ERROR \S+ Cannot find ([A-Za-z]+) plugin "([^"\n]{1,200})"/m);
+  const fatal = text.match(/^\d{2}:\d{2}:\d{2} \(\d+\) ERROR \S+ .*?\bCannot find ([A-Za-z]+) plugin "([^"\n]{1,200})"/m);
   if (fatal) {
     const name = /^[@\w./~-]+$/.test(fatal[2]!) ? `"${fatal[2]}"` : "listed in its Stryker configuration";
     return { state: "missing-report", reason: `Stryker could not load the ${fatal[1]} plugin ${name}, exited on its own (exit ${outcome.exitCode}) and wrote no mutation report. Install the plugin as a devDependency of this workspace (or remove it from the Stryker configuration) and rerun the M8 scan; no mutation score is certified for this workspace.` };

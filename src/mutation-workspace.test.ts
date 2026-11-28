@@ -200,7 +200,7 @@ describe("the mutation child reads Harvey's tsconfig, not the client copy's (Git
 // evidence, is missing-report (plugin not installed) or dry-run-failed; an interrupted run is never either.
 describe("a workspace's Stryker child states (GitLab #2362)", () => {
   // Stryker's fatal line when a needed plugin is absent, and the warning it prints for any unused extra plugin.
-  const PLUGIN = '\u001b[91m12:07:07 (1) ERROR Stryker\u001b[39m Cannot find TestRunner plugin "vitest". In fact, no TestRunner plugins were loaded. Did you forget to install it?\n';
+  const PLUGIN = '\u001b[91m12:07:07 (1) ERROR Stryker\u001b[39m Unexpected error occurred while running Stryker StrykerError: Error: Could not inject [class ChildProcessTestRunnerWorker]. Cause: Cannot find TestRunner plugin "vitest". In fact, no TestRunner plugins were loaded. Did you forget to install it?\n';
   const WARN = '\u001b[33m12:07:07 (1) WARN PluginLoader\u001b[39m Cannot find plugin "@harvey-fixture/not-installed".\n  Did you forget to install it ?\n';
   const DRY = "\u001b[91m12:07:12 (1) ERROR DryRunExecutor\u001b[39m One or more tests failed in the initial test run:\n\tinstrumentation compatibility\n\t\texpected 1 to be undefined\n\u001b[91m12:07:12 (1) ERROR Stryker\u001b[39m There were failed tests in the initial test run.\n";
   type Outcome = CommandExecutionReceipt["outcome"];
@@ -238,7 +238,7 @@ describe("a workspace's Stryker child states (GitLab #2362)", () => {
     expect(row.finding).toContain("Install the plugin");
   });
   it("reports a failed Stryker dry run as dry-run-failed with the first failing test", () => {
-    const row = states({ outcome: exited1, stderr: DRY, finding });
+    const row = states({ outcome: exited1, stderr: DRY + "\u2717 Stryker's initial dry run failed \u2014 the target suite does not pass under the invoked env\n", finding });
     expect(row.state).toBe("dry-run-failed");
     expect(row.reason).toContain("first failure: instrumentation compatibility");
     expect(row.reason).toContain("Fix the failing test");
