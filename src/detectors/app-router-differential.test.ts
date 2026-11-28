@@ -8,14 +8,15 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as head from "./app-router.js";
 import type { TargetFramework } from "../scan/framework-detect.js";
 
-// MR !369 fix rounds 2, 4 and 5 (GitLab #2281). The invariant this MR holds the Server Action authorization checks
-// (the data-write check and the cache-purge check in src/detectors/app-router.ts) to: WHERE THE CODE
+// GitLab #2281 (the work of MR !369, carried into its successor MR). The invariant this MR holds the
+// Server Action authorization checks (the data-write check and the cache-purge check in
+// src/detectors/app-router.ts) to: WHERE THE CODE
 // DOES NOT CLASSIFY A CHECK OR A VALUE, IT KEEPS MAIN'S ANSWER. The only intended differences from main
 // are the shapes the operator's ruling of 2026-11-27 moves (a recognised session read before a write that
 // nothing in the action acts on, or whose only denial runs after the write or on some paths), the #2281
 // issue note's unawaited check, and real checks this MR credits that main did not.
 //
-// THE SET: every probe both !369 reviewers wrote over five rounds (probes.json: the defect reviewer's
+// THE SET: every probe both !369 reviewers wrote over five review rounds (probes.json: the defect reviewer's
 // files, each scanned with the files beside it; the security reviewer's cases), run through main's
 // detector and the branch's. Each probe's verdict is whether it draws an authorization row (the write and
 // purge checks share one taxonomy and hand an action to each other, one defect one finding). A probe
@@ -30,7 +31,7 @@ import type { TargetFramework } from "../scan/framework-detect.js";
 // probe set, by count and by sha256 of probes.json's parsed content (PROBES), so no probe leaves the
 // set unnoticed (369-S3-2).
 //
-// RE-PINNING. A later change that is meant to move these checks (#2360, #2361, #2288, #2335, #2365, or
+// RE-PINNING. A later change that is meant to move these checks (#2370, #2360, #2361, #2288, #2335, #2365, or
 // any other) fails this test on the probes it moves. Then either re-pin main (copy main's app-router.ts
 // at the new base into app-router.ts.pinned, set MAIN_BLOB, and drop the allowlist rows the new main
 // now matches), or add the moved probes to allowlist.json with a reason read at source; adding probes
@@ -41,7 +42,7 @@ import type { TargetFramework } from "../scan/framework-detect.js";
 // issue note); "real check" are probes main reports and this branch clears, each a check that stops a
 // signed-out caller. A count moves only with a reviewed allowlist change.
 const MAIN_BLOB = "f7b52f052fe5b1a3d01258424b2fffc92fa17f6a";
-const PROBES = { count: 694, sha256: "2f81f4effaa8937355c2a07765aca7809cfd12a32b8f99ed6cb2c7020d9974f2" };
+const PROBES = { count: 740, sha256: "f9e276361f36e68c3beb259ea04e0a41ae28eb2ea673de8f26e54c6a9d8cd931" };
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(HERE, "__fixtures__", "app-router-differential");
 
@@ -102,7 +103,7 @@ describe("the authorization checks keep main's answer except where the #2281 rul
   it("clears no probe main reports except real checks, and reports a new probe only for the ruling's shapes", () => {
     const counts = { unacted: 0, late: 0, unsettled: 0, "real check": 0 } as Record<string, number>;
     for (const a of allowed.values()) counts[a.reason.split(":")[0]!]! += 1;
-    expect(counts).toEqual({ unacted: 78, late: 41, unsettled: 3, "real check": 39 });
+    expect(counts).toEqual({ unacted: 78, late: 27, unsettled: 3, "real check": 28 });
     for (const a of allowed.values()) expect(a.head === "clears", a.name).toBe(a.reason.startsWith("real check:"));
   });
 });

@@ -923,10 +923,7 @@ const SHORT_CIRCUIT = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxK
 // GitLab #2212: the right side of `&&` runs only when its left side was truthy, so a check there
 // counts only where the `&&` chain is itself the condition `e` sits under (`conditionOnly`), which
 // purgeOnCheckedPath's isCheck reads at the ancestor.
-// GitLab #2281 (369-R3-1): given `dc`, a denial `a` that stops only by a `return` (returnOnly) leaves a
-// try block whatever its catch holds, since no catch intercepts a return, when nothing else in the try
-// can carry a caller past it (returnsThrough, 369-S4-1).
-function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, denies = false, dc?: DeniesCall): boolean {
+function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, denies = false): boolean {
   let child: ts.Node = a;
   for (let p = a.parent; p && p !== fn.parent; child = p, p = p.parent) {
     if (encloses(p, e)) {
@@ -949,48 +946,9 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, 
     const t = p.parent;
     if (isStatementList(t) || (ts.isTryStatement(t) && t.finallyBlock === p) || (ts.isLabeledStatement(t) && !breaksOutOf(t))) continue;
     // A try block whose failure does not fall through to what follows: carry on from the `try`.
-    if (!(ts.isTryStatement(t) && t.tryBlock === p && (t.catchClause === undefined || t.catchClause.block.statements.some((s) => ts.isReturnStatement(s) || ts.isThrowStatement(s)) || (dc !== undefined && returnsThrough(t, a, dc))))) return false;
+    if (!(ts.isTryStatement(t) && t.tryBlock === p && (t.catchClause === undefined || t.catchClause.block.statements.some((s) => ts.isReturnStatement(s) || ts.isThrowStatement(s))))) return false;
   }
   return false;
-}
-
-// 369-R3-1: whether the denial `a` stops only by returning: it holds a `return` and nothing that could
-// throw into a catch first: no `throw`, `await`, tagged template or call (outside Next a returned
-// framework builder, `return redirect("/login")`, only builds a value), no `new` but of a Response, and
-// no property read without `?.` but of a capitalised name (`Errors.UNAUTHORIZED`): `if
-// (!session.user) return` throws for a null session before it returns.
-function returnOnly(a: ts.Node, dc: DeniesCall): boolean {
-  return contains(a, ts.isReturnStatement) && !contains(a, (n) => mayThrow(n, dc));
-}
-
-function mayThrow(n: ts.Node, dc: DeniesCall): boolean {
-  const builder = (c: ts.CallExpression) => dc.bareStops === false && ts.isReturnStatement(c.parent) && ts.isIdentifier(c.expression) && (DENIAL_CALL.test(c.expression.text) || /^(json|data)$/.test(c.expression.text));
-  return ts.isThrowStatement(n) || ts.isAwaitExpression(n) || ts.isTaggedTemplateExpression(n) ||
-    (ts.isCallExpression(n) && !builder(n)) ||
-    (ts.isNewExpression(n) && !(ts.isIdentifier(n.expression) && /^(Response|NextResponse)$/.test(n.expression.text))) ||
-    ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && n.questionDotToken === undefined && !(ts.isIdentifier(n.expression) && /^[A-Z]/.test(n.expression.text)));
-}
-
-// 369-S4-1: whether the return-only denial `a` leaves the swallowing try `t` for every caller it
-// stops. Not when anything in the try block before `a`, at any depth, could throw (mayThrow), break or
-// continue past it into the catch or out of the try (`try { JSON.parse(raw); if (!s) return } catch {}`),
-// nor when a finally of `t`, or of a try inside it around `a`, could throw, break or continue over the
-// pending return. Then the try keeps main's answer: it does not pass the denial.
-function returnsThrough(t: ts.TryStatement, a: ts.Node, dc: DeniesCall): boolean {
-  const jumps = (n: ts.Node) => mayThrow(n, dc) || ts.isBreakStatement(n) || ts.isContinueStatement(n);
-  if (!returnOnly(a, dc) || contains(t.tryBlock, (n) => n.getEnd() <= a.getStart() && jumps(n))) return false;
-  return !contains(t, (n) => ts.isTryStatement(n) && (n === t || encloses(n.tryBlock, a)) && contains(n.finallyBlock, jumps));
-}
-
-function contains(root: ts.Node | undefined, test: (n: ts.Node) => boolean): boolean {
-  let hit = false;
-  const visit = (n: ts.Node) => {
-    if (hit) return;
-    if (test(n)) hit = true;
-    else if (!ts.isFunctionLike(n)) ts.forEachChild(n, visit);
-  };
-  if (root) visit(root);
-  return hit;
 }
 
 // Whether a `break label` / `continue label` inside the labelled statement can leave it early.
@@ -1755,7 +1713,7 @@ function checkGuards(site: CheckSite, e: ts.Node, fn: ts.Node, dc: DeniesCall = 
 // value's expressions for an envelope path (readValues for a settled read, the parameter a read hands
 // its result to for a callback).
 function readGuards(site: CheckSite, valuesOf: (envelope: readonly string[]) => ts.Node[] | undefined, e: ts.Node, fn: ts.Node, dc: DeniesCall, inside: (d: ts.Node) => boolean): boolean {
-  const denies = (d: ts.Node | undefined, v?: ts.Node) => d !== undefined && (runsBefore(d, e, fn, false, false, dc) || inside(d) || (v !== undefined && inPassingArm(d, v, e, dc)));
+  const denies = (d: ts.Node | undefined, v?: ts.Node) => d !== undefined && (runsBefore(d, e, fn) || inside(d) || (v !== undefined && inPassingArm(d, v, e, dc)));
   const values = valuesOf(site.envelope);
   if (values === undefined) return runsBefore(site.call, e, fn);
   if (values.some((v) => !PROXY_VALUES.has(v) && (runsBefore(v, e, fn, true) || denies(denialOn(v, dc), v) || denies(throwsWhenEmpty(v))))) return true;
@@ -1979,11 +1937,10 @@ function unknownUse(c: CheckSite, fn: ts.Node, dc: DeniesCall): boolean {
     for (const v of values) {
       if (!PROXY_VALUES.has(v)) modeled.add(v);
       queue.push(v);
-      // 369-R3-3: a defaulted pattern. 369-R3-2: a property read or destructuring that throws for an
-      // absent caller inside a try whose catch carries on, so it stops no one.
-      if (DEFAULTED.has(v)) return true;
-      const t = PROXY_VALUES.has(v) ? undefined : throwsWhenEmpty(v);
-      if (t !== undefined && swallowed(t, fn, dc)) return true;
+      // 369-R3-3: a defaulted pattern. 369-R3-2, GitLab #2370: a denial on the value, or a property
+      // read or destructuring that throws for an absent caller, inside a try whose catch carries on:
+      // whether it stops anyone is #2370's question, so the read keeps main's answer.
+      if (DEFAULTED.has(v) || (!PROXY_VALUES.has(v) && inSwallowingTry(v, fn, dc))) return true;
     }
     // A reader of unknown kind: its object is a value nothing classifies (356-S3-1).
     if (c.envelope[0] === "*") queue.push(...(readValues({ ...c, envelope: [] }, at, fn) ?? []));
@@ -2008,7 +1965,9 @@ function unknownUse(c: CheckSite, fn: ts.Node, dc: DeniesCall): boolean {
   return [...tainted].some((t) => useUnclassified(t, modeled.has(t), ctx, values));
 }
 
-// Whether a throw at `t` lands in a catch that does not stop the action.
+const inSwallowingTry = (v: ts.Node, fn: ts.Node, dc: DeniesCall) => [denialOn(v, dc), throwsWhenEmpty(v)].some((d) => d !== undefined && swallowed(d, fn, dc));
+
+// Whether `t` (a denial, or a read that throws) sits in a try block whose catch does not stop the action.
 function swallowed(t: ts.Node, fn: ts.Node, dc: DeniesCall): boolean {
   for (let c: ts.Node = t, p = t.parent; p && p !== fn && !ts.isFunctionLike(p); c = p, p = p.parent) {
     if (ts.isTryStatement(p) && c === p.tryBlock && p.catchClause !== undefined && !alwaysStops(p.catchClause.block, dc)) return true;
