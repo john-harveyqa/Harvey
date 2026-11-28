@@ -235,7 +235,8 @@ syncBuiltinESMExports();
     const log = join(root, "reads.log");
     writeFileSync(watch, WATCH);
     const report = execFileSync(process.execPath, ["--require", watch, join(KNIP_DIR, "bin", "knip.js"), "--reporter", "json", "--no-exit-code"], {
-      cwd: target, stdio: ["ignore", "pipe", "pipe"], timeout: 120_000,
+      // Under the light suite's one 30 s test budget (vitest.config.ts, #1715), so a stalled knip fails with its own error.
+      cwd: target, stdio: ["ignore", "pipe", "pipe"], timeout: 25_000,
       env: { ...process.env, HARVEY_KNIP_WATCH_DIR: sibling, HARVEY_KNIP_WATCH_LOG: log },
     }).toString("utf8");
     const siblingReads = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
@@ -252,13 +253,13 @@ syncBuiltinESMExports();
     const result = knipReads(config);
     expect(result.refused).toBeDefined();
     expect(result.siblingReads.length).toBeGreaterThan(0);
-  }, 120_000);
+  });
 
   it("a plugin config the check refuses makes real knip run the sibling's file", () => {
     const result = knipReads({ entry: ["src/index.ts"], project: ["src/**/*.ts"], vite: { config: ["../knip-sibling/vite.config.ts"] } });
     expect(result.refused).toBeDefined();
     expect(result.siblingConfigRan).toBe(true);
-  }, 120_000);
+  });
 
   it.each([
     ["plain globs", { entry: ["src/index.ts"], project: ["src/**/*.{ts,tsx}"] }],
@@ -270,5 +271,5 @@ syncBuiltinESMExports();
     expect(result.siblingReads).toEqual([]);
     expect(result.report).not.toContain(MARKER);
     expect(result.report).toContain("\"files\"");
-  }, 120_000);
+  });
 });

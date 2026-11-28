@@ -7,7 +7,7 @@
 // the cross-workspace pair. A regression back to per-workspace jscpd fails this test.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
 import { digestObservedPaths, readCorpusScannerScope } from "../corpus-scanner-scope.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
+import { readRecursiveSafe } from "../fs-walk.js";
 import { createQualityScanTestHarness } from "./quality-scan-test-support.js";
 import { buildHtml } from "../../report-template/render.mjs";
 
@@ -1984,12 +1985,4 @@ const original=cp.execFileSync;cp.execFileSync=function(file,args,options){retur
   }, 240_000);
 });
 
-function readdirRecursive(dir: string, rel = ""): string[] {
-  const names: string[] = [];
-  for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
-    const path = rel ? `${rel}/${entry.name}` : entry.name;
-    names.push(path);
-    if (entry.isDirectory()) names.push(...readdirRecursive(dir, path));
-  }
-  return names.sort();
-}
+const readdirRecursive = (dir: string): string[] => readRecursiveSafe(dir).sort();
