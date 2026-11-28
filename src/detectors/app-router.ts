@@ -924,9 +924,8 @@ const SHORT_CIRCUIT = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxK
 // counts only where the `&&` chain is itself the condition `e` sits under (`conditionOnly`), which
 // purgeOnCheckedPath's isCheck reads at the ancestor.
 // GitLab #2281 (369-R3-1): given `dc`, a denial `a` that stops only by a `return` (returnOnly) leaves a
-// try block whatever its catch holds, since no catch intercepts a return. A `break` or `continue` in
-// the finally that overrides it leaves a loop, label or switch around the try, which this walk does
-// not cross, and skips what follows the try inside it.
+// try block whatever its catch holds, since no catch intercepts a return, when nothing else in the try
+// can carry a caller past it (returnsThrough, 369-S4-1).
 function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, denies = false, dc?: DeniesCall): boolean {
   let child: ts.Node = a;
   for (let p = a.parent; p && p !== fn.parent; child = p, p = p.parent) {
@@ -950,7 +949,7 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, 
     const t = p.parent;
     if (isStatementList(t) || (ts.isTryStatement(t) && t.finallyBlock === p) || (ts.isLabeledStatement(t) && !breaksOutOf(t))) continue;
     // A try block whose failure does not fall through to what follows: carry on from the `try`.
-    if (!(ts.isTryStatement(t) && t.tryBlock === p && (t.catchClause === undefined || t.catchClause.block.statements.some((s) => ts.isReturnStatement(s) || ts.isThrowStatement(s)) || (dc !== undefined && returnOnly(a, dc))))) return false;
+    if (!(ts.isTryStatement(t) && t.tryBlock === p && (t.catchClause === undefined || t.catchClause.block.statements.some((s) => ts.isReturnStatement(s) || ts.isThrowStatement(s)) || (dc !== undefined && returnsThrough(t, a, dc))))) return false;
   }
   return false;
 }
@@ -961,13 +960,26 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, 
 // no property read without `?.` but of a capitalised name (`Errors.UNAUTHORIZED`): `if
 // (!session.user) return` throws for a null session before it returns.
 function returnOnly(a: ts.Node, dc: DeniesCall): boolean {
-  const builder = (n: ts.CallExpression) => dc.bareStops === false && ts.isReturnStatement(n.parent) && ts.isIdentifier(n.expression) && (DENIAL_CALL.test(n.expression.text) || /^(json|data)$/.test(n.expression.text));
-  const mayThrow = (n: ts.Node) =>
-    ts.isThrowStatement(n) || ts.isAwaitExpression(n) || ts.isTaggedTemplateExpression(n) ||
+  return contains(a, ts.isReturnStatement) && !contains(a, (n) => mayThrow(n, dc));
+}
+
+function mayThrow(n: ts.Node, dc: DeniesCall): boolean {
+  const builder = (c: ts.CallExpression) => dc.bareStops === false && ts.isReturnStatement(c.parent) && ts.isIdentifier(c.expression) && (DENIAL_CALL.test(c.expression.text) || /^(json|data)$/.test(c.expression.text));
+  return ts.isThrowStatement(n) || ts.isAwaitExpression(n) || ts.isTaggedTemplateExpression(n) ||
     (ts.isCallExpression(n) && !builder(n)) ||
     (ts.isNewExpression(n) && !(ts.isIdentifier(n.expression) && /^(Response|NextResponse)$/.test(n.expression.text))) ||
     ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && n.questionDotToken === undefined && !(ts.isIdentifier(n.expression) && /^[A-Z]/.test(n.expression.text)));
-  return contains(a, ts.isReturnStatement) && !contains(a, mayThrow);
+}
+
+// 369-S4-1: whether the return-only denial `a` leaves the swallowing try `t` for every caller it
+// stops. Not when anything in the try block before `a`, at any depth, could throw (mayThrow), break or
+// continue past it into the catch or out of the try (`try { JSON.parse(raw); if (!s) return } catch {}`),
+// nor when a finally of `t`, or of a try inside it around `a`, could throw, break or continue over the
+// pending return. Then the try keeps main's answer: it does not pass the denial.
+function returnsThrough(t: ts.TryStatement, a: ts.Node, dc: DeniesCall): boolean {
+  const jumps = (n: ts.Node) => mayThrow(n, dc) || ts.isBreakStatement(n) || ts.isContinueStatement(n);
+  if (!returnOnly(a, dc) || contains(t.tryBlock, (n) => n.getEnd() <= a.getStart() && jumps(n))) return false;
+  return !contains(t, (n) => ts.isTryStatement(n) && (n === t || encloses(n.tryBlock, a)) && contains(n.finallyBlock, jumps));
 }
 
 function contains(root: ts.Node | undefined, test: (n: ts.Node) => boolean): boolean {

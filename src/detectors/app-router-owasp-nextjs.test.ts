@@ -949,16 +949,30 @@ describe("the data-write check places a session read at the denial on it (GitLab
 
   // 369-R3-1: a `return` leaves the action and no catch intercepts it, so a denial that stops only by
   // returning counts through a try whatever its catch holds; a throw, a throwing call or a property read
-  // there is swallowed. A `break` in the finally leaves the loop, which no denial in it dominates.
+  // there is swallowed. 369-S4-1: so is one that something before it in the try, or a finally, can skip.
   it("credits a denial that only returns through a try, whatever its catch holds (369-R3-1)", () => {
     const S = "const session = await getServerSession();\n  ";
+    // 369-S4-1: something before the return in the try that can throw, break or continue (at any
+    // depth), or a finally that can, carries a caller past the denial: no credit, main's answer.
+    const BEFORE: [string, string][] = [
+      ["a call before the denial", `${S}try { JSON.parse(id); if (!session) return; } catch {}\n  SINK`],
+      ["an await before the denial", `${S}try { await audit(id); if (!session) return; } catch {}\n  SINK`],
+      ["a property read on client input before the denial", `${S}try { const n = (id as any).foo.bar; if (!session) return; } catch {}\n  SINK`],
+      ["a nested block that throws before the denial", `${S}try { { mayThrow(id); } if (!session) return; } catch {}\n  SINK`],
+      ["a break before the denial", `${S}L: try { if (force) break L; if (!session) return; } catch {}\n  SINK`],
+      ["a labelled try whose finally breaks out", `${S}L: try { if (!session) return; } catch {} finally { break L; }\n  SINK`],
+      ["an inner finally that throws, an outer catch that swallows", `${S}try { try { if (!session) return; } finally { mayThrow(); } } catch {}\n  SINK`],
+      ["a finally that calls", `${S}try { if (!session) return; } catch {} finally { console.log("done"); }\n  SINK`],
+    ];
     const DEL = "await db.post.delete({ where: { id } });";
     const silent: [string, string][] = [
       ["a catch that logs", `${S}try { if (!session) return { error: "unauthorized" }; } catch (e) { console.error(e); }\n  ${DEL}`],
       ["an empty catch", `${S}try { if (!session) return; } catch { /* ignore */ }\n  ${DEL}`],
       ["a derived value", `${S}const uid = session?.user?.id;\n  try { if (!uid) return { error: "unauthorized" }; } catch (e) { console.error(e); }\n  ${DEL}`],
       ["a nested try", `${S}try { try { if (!session) return; } catch {} } catch {}\n  ${DEL}`],
-      ["a finally that returns", `${S}try { if (!session) return; } catch {} finally { console.log("done"); }\n  ${DEL}`],
+      ["an empty finally", `${S}try { if (!session) return; } catch {} finally { }\n  ${DEL}`],
+      ["a statement that cannot throw first", `${S}try { const k = id + "x"; if (!session) return; } catch {}\n  ${DEL}`],
+      ["something that can throw after the denial", `${S}try { if (!session) return; JSON.parse(id); } catch {}\n  ${DEL}`],
     ];
     for (const [name, body] of silent) expect.soft(scan(fs(body)), name).toEqual([]);
     const reports: [string, string][] = [
@@ -966,11 +980,15 @@ describe("the data-write check places a session read at the denial on it (GitLab
       ["Next's throwing redirect", `${S}try { if (!session) redirect("/login"); } catch (e) { console.error(e); }\n  ${DEL}`],
       ["a returned Next redirect, which throws", `${S}try { if (!session) return redirect("/login"); } catch (e) { console.error(e); }\n  ${DEL}`],
       ["a finally that breaks out of the loop", `${S}for (const _ of [1]) { try { if (!session) return; } finally { break; } }\n  ${DEL}`],
+      ...BEFORE.map(([name, body]): [string, string] => [name, body.replace("SINK", DEL)]),
     ];
     for (const [name, body] of reports) expect.soft(scan(fs(body)).map((f) => f.title), name).toEqual([`Server Action \`w\` ${LATE_WRITE}`]);
     expect(purges("const session = await getServerSession();\n  try { if (!session) return; } catch {}\n  revalidateTag(tag);")).toEqual([]);
     // `session.user` throws for a null session before the return, and the catch swallows it.
     expect(purges("const session = await getServerSession();\n  try { if (!session.user) return; } catch {}\n  revalidateTag(tag);")).toHaveLength(1);
+    // 369-S4-1: main reports each purge, and so does this branch.
+    for (const [name, body] of BEFORE) expect.soft(purges(body.replace("SINK", "revalidateTag(tag);").replace(/\bid\b/g, "tag")).length, `${name} (purge)`).toBe(1);
+    expect(purges("const session = await getServerSession();\n  try { if (!session) return; JSON.parse(tag); } catch {}\n  revalidateTag(tag);")).toEqual([]);
   });
 
   // 369-S3-1: a value derived into a `const` is read only where that `const` is in scope; a same-named

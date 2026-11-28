@@ -698,5 +698,110 @@
   "name": "security/cases9/W G5 inner function param named like derived",
   "head": "reports",
   "reason": "unacted: a recognised session read before the write that nothing in the action acts on, or acts on only with a test of known polarity that stops no caller without a session (operator ruling 2026-11-27)"
+ },
+ {
+  "name": "defect/c18/app/s01_writeThrowBeforeDenyInTry.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "defect/c18/app/s05_purgeTryReturnClean.ts",
+  "head": "clears",
+  "reason": "real check: `try { if (!session) return; } catch {}` before the purge, with nothing before the return in the try: no catch intercepts a return (369-R3-1)"
+ },
+ {
+  "name": "defect/c18/app/s07_purgeDenyThenThrowLater.ts",
+  "head": "clears",
+  "reason": "real check: the return-only denial is the first thing in the try; what can throw comes after it, so a signed-out caller has returned before it runs (369-S4-1)"
+ },
+ {
+  "name": "defect/c18/app/s11_returnObjWithCall.ts",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases11/W T1 try { JSON.parse(raw); if (!s) return } catch {}",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases11/W T2 try { await audit(id); if (!s) return } catch {}",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases11/W T3 try { const n = raw.length; if (!s) return } catch {}",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases11/P T4 try { if (!s) return } catch {} (real)",
+  "head": "clears",
+  "reason": "real check: `try { if (!s) return; } catch {}` with nothing before the return: no catch intercepts a return (369-R3-1)"
+ },
+ {
+  "name": "security/cases11/W T5 try { if (!s) return } catch {} finally { write }",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases11/W T6 loop: try { if (!s) return } finally { continue }",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases11/W T6b loop: try { if (!s) return } catch {} finally { break } then write in loop",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases11/W T7 labelled: L: try { if (!s) return } finally { break L }",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases11/W T9 try { if (!s) return; } catch {} with preceding throw in nested block",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases11/P T10 try { if (!s) return } catch {} nested in outer try swallowing",
+  "head": "clears",
+  "reason": "real check: the return is the first thing in both tries and neither has a finally: no catch intercepts it (369-S4-1)"
+ },
+ {
+  "name": "security/cases11/P T11 try { if (!s?.user) return } catch {} (real)",
+  "head": "clears",
+  "reason": "real check: `if (!s?.user) return` reads through `?.`, so nothing throws before the return"
+ },
+ {
+  "name": "security/cases11/P T13 try { if (!s) return } catch {} where s is derived const",
+  "head": "clears",
+  "reason": "real check: `uid = s?.user?.id` is undefined for a signed-out caller, and `try { if (!uid) return; } catch {}` returns with nothing before it"
+ },
+ {
+  "name": "security/cases11/P T14 try { if (!s) return Errors.X } catch {} (capitalised read)",
+  "head": "clears",
+  "reason": "real check: `return Errors.UNAUTHORIZED` reads a capitalised constant, which the rule takes as unable to throw (the round-4 exemption); nothing precedes it in the try"
+ },
+ {
+  "name": "security/cases11/P T15 try { if (!s) return new Response() } catch {}",
+  "head": "clears",
+  "reason": "real check: `return new Response(…)` builds a value, and nothing precedes it in the try"
+ },
+ {
+  "name": "security/cases11/P T16 try { if (!s) return { error: Msg[raw] } } catch {}",
+  "head": "clears",
+  "reason": "real check: the returned object reads a capitalised constant by key (the round-4 exemption), and nothing precedes the return in the try"
+ },
+ {
+  "name": "security/cases11/P T17 try { x = raw * 2; if (!s) return } catch {} (no throw)",
+  "head": "clears",
+  "reason": "real check: `const k = id + 1` before the denial in the try cannot throw (no call, await, property read or throw), so a signed-out caller reaches the return"
+ },
+ {
+  "name": "security/cases11/R2 remix try { parse; if (!user) return redirect } catch {}",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
  }
 ]
