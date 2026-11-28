@@ -1217,6 +1217,15 @@ describe("detectDryRunFailure / dry-run-failure verdict (#503)", () => {
     expect(verdict.detail).toContain("Something went wrong in the initial test run");
   });
 
+  // GitLab #2362: Stryker's coloured INFO line "Starting initial test run" was reported as the first failure (ANSI codes included)
+  // in the client-visible M8-03 evidence, ahead of the test it printed a few lines later.
+  it("names the failing test Stryker lists, not its coloured INFO line", () => {
+    const output = "\u001b[32m12:07:12 (1) INFO DryRunExecutor\u001b[39m Starting initial test run (vitest test runner)\n\u001b[91m12:07:12 (1) ERROR DryRunExecutor\u001b[39m One or more tests failed in the initial test run:\n\tinstrumentation compatibility\n\t\texpected 1 to be undefined\n\u001b[91m12:07:12 (1) ERROR Stryker\u001b[39m There were failed tests in the initial test run.\n";
+    const verdict = detectDryRunFailure(output);
+    expect(verdict.failed).toBe(true);
+    expect(verdict.detail).toBe("instrumentation compatibility: expected 1 to be undefined");
+  });
+
   it("emits an M8-03 finding naming the applied env and the failing test", () => {
     const finding = dryRunFailureFinding("× format-date.test.ts > negative-UTC-offset", [{ key: "TZ", value: "UTC", source: "ci.yml" }]);
     expect(finding.id).toBe("M8-03");

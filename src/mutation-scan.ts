@@ -1098,8 +1098,11 @@ const FAILING_TEST_LINE = /^.*(?:✗|✖|×|✘|●|\bFAIL\b).*$/m;
 
 export function detectDryRunFailure(output: string): { failed: boolean; detail?: string } {
   if (!DRY_RUN_FAILURE.test(output)) return { failed: false };
-  const failing = output.match(FAILING_TEST_LINE)?.[0].trim();
-  const configError = output.match(/^.*initial test run.*$/im)?.[0].trim();
+  // Stryker colours its log lines, and its INFO line "Starting initial test run" also names the phase: neither is a reason.
+  const text = output.replace(/\u001b\[[0-9;]*m/g, "");
+  const failing = text.match(FAILING_TEST_LINE)?.[0].trim()
+    ?? text.match(/tests failed in the initial test run:[ \t]*\n[ \t]*(\S[^\n]*)\n[ \t]*(\S[^\n]*)?/)?.slice(1).filter(Boolean).join(": ");
+  const configError = text.match(/^(?!.*\bINFO\b).*initial test run.*$/im)?.[0].trim();
   return { failed: true, detail: failing ?? configError ?? "Stryker reported a failed initial test run" };
 }
 
