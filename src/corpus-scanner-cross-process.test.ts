@@ -12,6 +12,7 @@ import { installCorpusDependencyExtras, prepareCorpusDependencies, releaseCorpus
 import { observePackageManager } from "./corpus-package-manager.js";
 import { runCorpusScanner } from "./corpus-scanner-runner.js";
 import { digestObservedPaths } from "./corpus-scanner-scope.js";
+import { startCpuBoundedChild } from "./cli/cpu-bound-child-test-support.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { SecretInArgvError } from "./secret-argv.js";
 import * as packageManagers from "./package-manager.js";
@@ -37,6 +38,13 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const execFileAsync = promisify(execFile);
+
+// GitLab #2269: no CPU for 60 s is a hang; the wall ceiling per child is a backstop far above a healthy run
+// (MEASURED 2026-11-25 hosted: the whole test, eight children included, took 24.9 s), and the test's own
+// deadline outlives eight ceilings' worth of setup so the bound, not vitest, ends a stuck child.
+const CROSS_PROCESS_STALL_MS = 60_000;
+const CROSS_PROCESS_WALL_CEILING_MS = 120_000;
+const CROSS_PROCESS_TEST_TIMEOUT_MS = 8 * CROSS_PROCESS_WALL_CEILING_MS + 60_000;
 
 interface ProcessResult {
   statuses: Record<string, string>;
@@ -591,10 +599,21 @@ const qualityLocation = quality.findings.find((finding) => finding.id === "M5-01
 const qualityLocations = quality.findings.map((finding) => finding.location);
 console.log("CORPUS_SCANNER_PROCESS=" + JSON.stringify({ statuses, findingCounts, scopeUnits, scopeDescriptions, scopeObservations, qualityLocation, qualityLocations, preparation: preparation.status, preparationCacheable: preparation.cacheable, events }));
 `);
+    // GitLab #2269: a wall deadline on these children measured host load. The nightly 2026-11-26 and
+    // 2026-11-27 heavy runs timed this test out at 60 s while sibling tests in the same job ran 2-6x slower
+    // than on 2026-11-25, when it took 24.9 s. Each child is bounded by CPU progress instead (policy:
+    // docs/runbooks/flaky-test-policy.md, "Child processes"); the wall ceiling only ends a spinner.
     const run = async (repoRoot: string, targetDir: string, environment: NodeJS.ProcessEnv = {}): Promise<ProcessResult> => {
-      const { stdout } = await execFileAsync(join(process.cwd(), "node_modules", ".bin", "tsx"), [runner, repoRoot, targetDir, cacheArgument], {
-        cwd: process.cwd(), encoding: "utf8", timeout: 55_000, maxBuffer: 1024 * 1024 * 8, env: { ...process.env, ...environment },
+      const owned = startCpuBoundedChild({
+        command: join(process.cwd(), "node_modules", ".bin", "tsx"), args: [runner, repoRoot, targetDir, cacheArgument],
+        cwd: process.cwd(), env: { ...process.env, ...environment }, maxBuffer: 1024 * 1024 * 8,
+        stallMs: CROSS_PROCESS_STALL_MS, wallCeilingMs: CROSS_PROCESS_WALL_CEILING_MS,
       });
+      const finished = await owned.result;
+      if (finished.killed !== null) throw new Error(`scanner child ended by its ${finished.killed} bound: ${finished.cause}\n${finished.stdout}`);
+      if (finished.outputExceeded) throw new Error("scanner child stdout exceeded 8 MiB");
+      if (finished.code !== 0) throw new Error(`scanner child exited ${finished.code ?? finished.signal}: ${finished.stderr}`);
+      const stdout = finished.stdout;
       const marker = stdout.split("\n").find((line) => line.startsWith("CORPUS_SCANNER_PROCESS="));
       if (!marker) throw new Error(`child emitted no result: ${stdout}`);
       return JSON.parse(marker.slice("CORPUS_SCANNER_PROCESS=".length)) as ProcessResult;
@@ -663,7 +682,7 @@ console.log("CORPUS_SCANNER_PROCESS=" + JSON.stringify({ statuses, findingCounts
     expect(symlinkedModules.statuses["detect-static"]).toBe("non-cacheable");
     expect(symlinkedModules.findingCounts["detect-static"]).toBe(0);
     expect(symlinkedModules.events).toContainEqual(expect.stringContaining("CACHE BYPASS detect-static: pnpm exited with code 78"));
-  }, 60_000);
+  }, CROSS_PROCESS_TEST_TIMEOUT_MS);
 
   it("keeps a Vite provider inside a brace-declared npm workspace fresh when its config reads unkeyed state", async () => {
     const fixture = mkdtempSync(join(tmpdir(), "harvey-vite-quality-cache-"));
