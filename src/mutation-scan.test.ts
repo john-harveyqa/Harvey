@@ -1214,7 +1214,29 @@ describe("detectDryRunFailure / dry-run-failure verdict (#503)", () => {
     const STRYKER_961_ERROR = ["12:03:44 (5678) ERROR StrykerJS One or more tests resulted in an error:", "\tTypeError: Cannot read properties of undefined", "12:03:44 (5678) ERROR StrykerJS Something went wrong in the initial test run"].join("\n");
     const verdict = detectDryRunFailure(STRYKER_961_ERROR);
     expect(verdict.failed).toBe(true);
-    expect(verdict.detail).toContain("Something went wrong in the initial test run");
+    // GitLab #2362: the detail quotes the error Stryker listed, not its generic closing line.
+    expect(verdict.detail).toContain("TypeError: Cannot read properties of undefined");
+  });
+
+  // GitLab #2362: Stryker's coloured INFO line "Starting initial test run" was reported as the first failure (ANSI codes included)
+  // in the client-visible M8-03 evidence, ahead of the test it printed a few lines later.
+  it("names the failing test Stryker lists, not its coloured INFO line", () => {
+    const output = "\u001b[32m12:07:12 (1) INFO DryRunExecutor\u001b[39m Starting initial test run (vitest test runner)\n\u001b[91m12:07:12 (1) ERROR DryRunExecutor\u001b[39m One or more tests failed in the initial test run:\n\tinstrumentation compatibility\n\t\texpected 1 to be undefined\n\u001b[91m12:07:12 (1) ERROR Stryker\u001b[39m There were failed tests in the initial test run.\n";
+    const verdict = detectDryRunFailure(output);
+    expect(verdict.failed).toBe(true);
+    expect(verdict.detail).toBe("instrumentation compatibility: expected 1 to be undefined");
+  });
+
+  it("redacts a credential and control characters from the detail it returns, for both lookups", () => {
+    const secret = "sk_live_" + "ABCDEF0123456789abcdef01";
+    const listed = detectDryRunFailure(`One or more tests failed in the initial test run:\n\tcharges\n\t\texpected '${secret}' to be undefined \u0007x\u202Ey\nThere were failed tests in the initial test run.\n`);
+    const marked = detectDryRunFailure(`There were failed tests in the initial test run.\n\u00d7 src/pay.test.ts > pays with ${secret}\u0000\n`);
+    for (const verdict of [listed, marked]) {
+      expect(verdict.failed).toBe(true);
+      expect(verdict.detail).not.toContain(secret);
+      expect([...verdict.detail!].filter(char => "\u0000\u0007\u202E".includes(char))).toEqual([]);
+    }
+    expect(marked.detail).toContain("pay.test.ts");
   });
 
   it("emits an M8-03 finding naming the applied env and the failing test", () => {

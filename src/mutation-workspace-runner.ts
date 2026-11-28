@@ -4,11 +4,12 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { readEntriesSafe } from "./fs-walk.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan } from "./mutation-workspace.js";
 import { detectDryRunFailure, detectTestEnv, mutationCommandFailureReason, mutationExecutionFailureReason, noTestSuiteFinding, summarizeMutationReport, toReportRows, type StrykerReport } from "./mutation-scan.js";
-import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
+import { assertCommandExecutionReceipt, createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding } from "./findings.js";
 
 type State = "complete" | "bounded" | "no-production" | "no-tests" | "discovery-failed" | "dry-run-failed" | "unsupported-runner" | "missing-report" | "not-selected" | "runner-invalid";
@@ -137,6 +138,41 @@ function vitestConfig(copy: string, workspace: MutationWorkspace): string {
   return path;
 }
 
+/**
+ * The two specific states a Stryker child can be in when it exited on its own without a report (GitLab #2362).
+ * Both need the upstream receipt to show a normal numeric exit with no signal, no timeout and no output-limit stop,
+ * and the report to be the only missing artifact; a killed or interrupted run, however plausible its output, has none of
+ * that and stays runner-invalid. They also need Stryker's own evidence: a plugin-load error, or the M8-03 finding the
+ * child emits for a failed initial dry run.
+ */
+function specificStrykerState(artifact: Record<string, unknown> | undefined, output: string): { state: State; reason: string } | undefined {
+  const receipt = artifact?.executionReceipt as CommandExecutionReceipt | undefined;
+  try { assertCommandExecutionReceipt(receipt); } catch { return undefined; }
+  const { outcome, artifactFailures } = receipt!;
+  if (outcome.state !== "exited" || outcome.signal !== null || !Number.isInteger(outcome.exitCode)) return undefined;
+  if (artifactFailures.length !== 1 || artifactFailures[0]!.role !== "report" || artifactFailures[0]!.reason !== "missing") return undefined;
+  const text = stripVTControlCharacters(output);
+  // The dry run is checked first: it is what the child's own M8-03 finding reports, and an unused extra plugin that Stryker only
+  // warned about must not contradict it. The single lookup is detectDryRunFailure's, so this reason and M8-03 quote the same test.
+  const dry = detectDryRunFailure(text);
+  if ((artifact?.finding as Finding | undefined)?.id === "M8-03" && dry.failed) {
+    const outcomeText = dry.kind === "timed-out"
+      ? "Stryker's initial dry run timed out before the tests finished, so mutation testing cannot start. Reduce the suite's run time or raise Stryker's dryRunTimeoutMinutes, and rerun the M8 scan on a less loaded host"
+      : dry.kind === "errored"
+        ? `Stryker's initial dry run ended in an error before the tests could finish, so mutation testing cannot start (${dry.detail}). Fix the error it names (a missing dependency, a setup file or an environment the tests need), then rerun the M8 scan`
+        : `Stryker's initial dry run failed: this workspace's own tests do not pass when run unmutated under Stryker, so mutation testing cannot start (first failure: ${dry.detail}). Fix the failing test or the environment it needs, then rerun the M8 scan`;
+    return { state: "dry-run-failed", reason: `${outcomeText}; no mutation score is certified for this workspace.` };
+  }
+  // Only Stryker's own fatal log line counts: the PluginLoader warning is printed for any unused extra plugin, and a client's
+  // test message is indented, never a timestamped ERROR line.
+  const fatal = text.match(/(?:^|\n)\d{2}:\d{2}:\d{2} \(\d+\) ERROR \S+ .*?\bCannot find ([A-Za-z]+) plugin "([^"\n]{1,200})"/);
+  if (fatal) {
+    const name = /^[@\w./~-]+$/.test(fatal[2]!) ? `"${fatal[2]}"` : "listed in its Stryker configuration";
+    return { state: "missing-report", reason: `Stryker could not find the ${fatal[1]} plugin ${name}, exited on its own (exit ${outcome.exitCode}) and wrote no mutation report. Install the Stryker plugin that provides it as a devDependency of this workspace and list it in the Stryker configuration's plugins (or drop the plugins list so Stryker loads its installed @stryker-mutator packages), then rerun the M8 scan; no mutation score is certified for this workspace.` };
+  }
+  return undefined;
+}
+
 function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, storage: string, cliPath: string, flags: string[]): WorkspaceResult {
   const result: WorkspaceResult = { id: workspace.id, state: "discovery-failed", reason: "Workspace execution did not complete", relatedTests: [], projects: [], testCount: 0, reportedSources: [], unassessedSources: [...new Set([...workspace.productionSources, ...workspace.configuredSources])], receipts: [] };
   const stop = (state: State, reason: string): WorkspaceResult => ({ ...result, state, reason });
@@ -212,8 +248,16 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     result.receipts.push(run.receipt);
     result.artifactPath = artifactPath;
     const artifact = parseJson(artifactPath); result.artifact = artifact;
-    const executionFailure = mutationCommandFailureReason(run.receipt) ?? mutationExecutionFailureReason(artifact);
-    if (executionFailure) return stop("runner-invalid", `Mutation child: ${executionFailure}`);
+    // Order matters (1b77714ae): an interrupted measurement is never a specific state. The workspace
+    // child's own receipt is judged first, and the specific states below read only the upstream
+    // Stryker receipt of a child that itself completed.
+    const childFailure = mutationCommandFailureReason(run.receipt);
+    if (childFailure) return stop("runner-invalid", `Mutation child: ${childFailure}`);
+    const executionFailure = mutationExecutionFailureReason(artifact);
+    if (executionFailure) {
+      const specific = specificStrykerState(artifact, `${run.stdout}\n${run.stderr}`);
+      return specific ? stop(specific.state, specific.reason) : stop("runner-invalid", `Mutation child: ${executionFailure}`);
+    }
     if (!artifact) return stop("missing-report", `Mutation child produced no readable machine report (exit ${run.exit}); original command receipt remains retained`);
     const raw = artifact.rawReport as StrykerReport | undefined;
     if (!raw?.files) {

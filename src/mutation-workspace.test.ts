@@ -6,6 +6,8 @@ import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-wor
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { testQualityFromArtifact } from "./mutation-scan.js";
 import { findingFamilyKind } from "./findings.js";
+import { createCommandExecutionReceipt, type CommandExecutionReceipt } from "./producer-execution-receipt.js";
+import { randomUUID } from "node:crypto";
 
 const roots: string[] = [];
 const fixture = (files: Record<string, unknown>): string => {
@@ -190,5 +192,123 @@ describe("the mutation child reads Harvey's tsconfig, not the client copy's (Git
     let ran = "";
     try { ran = readFileSync(marker, "utf8"); } catch { /* nothing ran */ }
     expect(ran, "the client's file ran in place of typescript").toBe("");
+  });
+});
+
+// GitLab #2362: 1b77714ae made every child that "did not complete an accepted execution" runner-invalid, which hid two
+// states the client can act on. The upstream Stryker receipt of a child that exited on its own, with Stryker's own
+// evidence, is missing-report (plugin not installed) or dry-run-failed; an interrupted run is never either.
+describe("a workspace's Stryker child states (GitLab #2362)", () => {
+  // Stryker's fatal line when a needed plugin is absent, and the warning it prints for any unused extra plugin.
+  const PLUGIN = '\u001b[91m12:07:07 (1) ERROR Stryker\u001b[39m Unexpected error occurred while running Stryker StrykerError: Error: Could not inject [class ChildProcessTestRunnerWorker]. Cause: Cannot find TestRunner plugin "vitest". In fact, no TestRunner plugins were loaded. Did you forget to install it?\n';
+  const WARN = '\u001b[33m12:07:07 (1) WARN PluginLoader\u001b[39m Cannot find plugin "@harvey-fixture/not-installed".\n  Did you forget to install it ?\n';
+  const DRY = "\u001b[91m12:07:12 (1) ERROR DryRunExecutor\u001b[39m One or more tests failed in the initial test run:\n\tinstrumentation compatibility\n\t\texpected 1 to be undefined\n\u001b[91m12:07:12 (1) ERROR Stryker\u001b[39m There were failed tests in the initial test run.\n";
+  type Outcome = CommandExecutionReceipt["outcome"];
+  const exited1: Outcome = { state: "exited", exitCode: 1, signal: null };
+  const finding = { id: "M8-03", title: "dry run" };
+
+  function states(opts: { outcome: Outcome; stderr: string; finding?: unknown; extraFailure?: boolean; killChild?: boolean }): { state: string; reason: string; finding: string } {
+    const dir = mkdtempSync(join(tmpdir(), "mutation-state-receipt-")); roots.push(dir);
+    const receipt = createCommandExecutionReceipt({
+      invocationId: randomUUID(), command: { executable: "stryker", argv: [], cwd: dir }, target: { identity: "t", value: 1 }, configuration: { identity: "c", value: 1 },
+      toolchain: [{ name: "node", version: process.version }], startedAt: new Date().toISOString(), finishedAt: new Date().toISOString(), stdout: "", stderr: opts.stderr, outcome: opts.outcome,
+      ...(opts.outcome.errorCode === "ENOBUFS" ? { outputCompleteness: { stdout: "unknown" as const, stderr: "unknown" as const } } : {}),
+      artifacts: [{ role: "report", path: join(dir, "absent-report.json") }, ...(opts.extraFailure ? [{ role: "stdout" as const, path: join(dir, "absent-stdout") }] : [])],
+    });
+    const artifact = JSON.stringify({ moduleRecord: { status: "partial", note: "x" }, executionReceipt: receipt, ...(opts.finding ? { finding: opts.finding } : {}) });
+    const cli = join(dir, "cli.mjs");
+    writeFileSync(cli, `import { writeFileSync, writeSync } from "node:fs";\nwriteFileSync(process.argv[process.argv.indexOf("--out") + 1], ${JSON.stringify(artifact)});\nwriteSync(2, ${JSON.stringify(opts.stderr)});\n${opts.killChild ? 'process.kill(process.pid, "SIGKILL");' : ""}\n`);
+    const root = fixture({
+      "package.json": { name: "client", devDependencies: { jest: "29.0.0" } }, "stryker.config.json": { testRunner: "jest", mutate: ["src/a.ts"] },
+      "src/a.ts": "export const a = 1", "test/a.test.ts": "test('a',()=>expect(1).toBe(1))",
+    });
+    const storage = mkdtempSync(join(tmpdir(), "mutation-state-storage-")); roots.push(storage);
+    const output = runMutationWorkspaces(planMutationWorkspaces(root), { storage, cliPath: cli });
+    const row = (output.workspaces as Array<{ id: string; state: string; reason: string }>).find(w => w.id === "workspace:root")!;
+    const rendered = (output.findings as Array<{ id: string; title: string; evidence: string }>).find(f => f.id.startsWith("M8-WORKSPACE"))!;
+    return { state: row.state, reason: row.reason, finding: `${rendered.title} | ${rendered.evidence}` };
+  }
+
+  it("reports an uninstalled Stryker plugin as missing-report, naming the plugin and the action", () => {
+    const row = states({ outcome: exited1, stderr: PLUGIN });
+    expect(row.state).toBe("missing-report");
+    expect(row.reason).toContain('TestRunner plugin "vitest"');
+    expect(row.reason).toContain("Install the Stryker plugin");
+    expect(row.finding).toContain("— missing-report");
+    expect(row.finding).toContain("Install the Stryker plugin");
+  });
+  it("reports a failed Stryker dry run as dry-run-failed with the first failing test", () => {
+    const row = states({ outcome: exited1, stderr: DRY + "\u2717 Stryker's initial dry run failed \u2014 the target suite does not pass under the invoked env\n", finding });
+    expect(row.state).toBe("dry-run-failed");
+    expect(row.reason).toContain("first failure: instrumentation compatibility");
+    expect(row.reason).toContain("Fix the failing test");
+    expect(row.finding).toContain("— dry-run-failed");
+  });
+  it.each([
+    ["signaled (SIGKILL after the plugin error was printed)", { state: "signaled", exitCode: null, signal: "SIGKILL" } as Outcome, PLUGIN, undefined],
+    ["signaled (SIGKILL after the dry-run failure was printed)", { state: "signaled", exitCode: null, signal: "SIGKILL" } as Outcome, DRY, finding],
+    ["timed out", { state: "timed-out", exitCode: null, signal: null, errorCode: "ETIMEDOUT" } as Outcome, PLUGIN, undefined],
+    ["output limit exceeded after a zero native exit", { state: "output-limit-exceeded", exitCode: null, observedExitCode: 0, signal: null, errorCode: "ENOBUFS" } as Outcome, DRY, finding],
+  ])("keeps an interrupted upstream run runner-invalid: %s", (_name, outcome, stderr, found) => {
+    expect(states({ outcome, stderr, finding: found }).state).toBe("runner-invalid");
+  });
+  it.each([["plugin"], ["dry run"]])("keeps runner-invalid when the workspace child itself was killed after plausible %s output", which => {
+    expect(states({ outcome: exited1, stderr: which === "plugin" ? PLUGIN : DRY, finding: which === "plugin" ? undefined : finding, killChild: true }).state).toBe("runner-invalid");
+  });
+  // 372-R1-1: the PluginLoader warning is printed for any unused extra plugin and says nothing about why the run stopped.
+  it("lets a failed dry run win over a plugin warning, and keeps a bare warning runner-invalid", () => {
+    expect(states({ outcome: exited1, stderr: WARN + DRY, finding }).state).toBe("dry-run-failed");
+    expect(states({ outcome: exited1, stderr: WARN }).state).toBe("runner-invalid");
+  });
+  it("does not let a failing test's message steer the classification", () => {
+    const message = DRY.replace("expected 1 to be undefined", 'Cannot find plugin "left-pad"\n\t\tCannot find TestRunner plugin "left-pad"');
+    const row = states({ outcome: exited1, stderr: message, finding });
+    expect(row.state).toBe("dry-run-failed");
+    expect(row.reason).not.toContain("left-pad\" and wrote");
+    expect(states({ outcome: exited1, stderr: "\tCannot find TestRunner plugin \"left-pad\"\n" }).state).toBe("runner-invalid");
+  });
+  // 372-R1-2: one lookup (detectDryRunFailure) names the failure, and a timeout is not told to fix a failing test.
+  it("names one failing test, as M8-03 does, and words a timeout and an error truthfully", () => {
+    const two = DRY.replace("\t\texpected 1 to be undefined\n", "\t\texpected 1 to be undefined\n\tsecond failing test\n\t\tmessage two\n");
+    const row = states({ outcome: exited1, stderr: two, finding });
+    expect(row.reason).toContain("first failure: instrumentation compatibility: expected 1 to be undefined)");
+    expect(row.reason).not.toContain("second failing test");
+    // Harvey's own child ends its output with an echo of its verdict; it must never be read back as the failure.
+    const echo = "\u2717 Stryker's initial dry run failed \u2014 the target suite does not pass under the invoked env: x\nM8 coverage: partial (dry-run failure, #503)\n";
+    const timeout = states({ outcome: exited1, stderr: "12:07:12 (1) ERROR Stryker Initial test run timed out! Ran 3 tests.\n" + echo, finding });
+    expect(timeout.state).toBe("dry-run-failed");
+    expect(timeout.reason).toContain("timed out");
+    expect(timeout.reason).not.toContain("Fix the failing test");
+    expect(timeout.reason).not.toContain("does not pass under the invoked env");
+    const errored = states({ outcome: exited1, stderr: "12:07:12 (1) ERROR DryRunExecutor One or more tests resulted in an error:\n\tReferenceError: window is not defined\n12:07:12 (1) ERROR Stryker Something went wrong in the initial test run\n" + echo, finding });
+    expect(errored.reason).toContain("ended in an error");
+    expect(errored.reason).toContain("(ReferenceError: window is not defined)");
+    expect(errored.reason).not.toContain("Fix the failing test");
+    expect(errored.reason).not.toContain("does not pass under the invoked env");
+    // With no error line to quote, the echo is still not the quoted failure.
+    const bare = states({ outcome: exited1, stderr: "12:07:12 (1) ERROR Stryker Something went wrong in the initial test run\n" + echo, finding });
+    expect(bare.reason).toContain("Something went wrong in the initial test run");
+    expect(bare.reason).not.toContain("does not pass under the invoked env");
+  });
+  // A bare carriage return is not a line start: a test message does not get to forge Stryker's fatal log line behind one.
+  it("does not read a plugin error after a bare carriage return as Stryker's own log line", () => {
+    expect(states({ outcome: exited1, stderr: "noise\r12:07:07 (1) ERROR Stryker Cannot find TestRunner plugin \"vitest\". Did you forget to install it?\n" }).state).toBe("runner-invalid");
+    expect(states({ outcome: exited1, stderr: "noise\n12:07:07 (1) ERROR Stryker Cannot find TestRunner plugin \"vitest\". Did you forget to install it?\n" }).state).toBe("missing-report");
+  });
+  // 372-S1-1: a client test's assertion message can carry a credential Harvey's environment handed it.
+  it("keeps a credential in a failing test's message out of the reason, the finding and the control characters out too", () => {
+    const secret = "sk_live_" + "ABCDEF0123456789abcdef01";
+    const leaky = DRY.replace("expected 1 to be undefined", `expected '${secret}' to be undefined \u0007bel\u0000nul\u202Ertl`);
+    const row = states({ outcome: exited1, stderr: leaky, finding });
+    expect(row.state).toBe("dry-run-failed");
+    expect(row.reason).not.toContain(secret);
+    expect(row.finding).not.toContain(secret);
+    expect([...`${row.reason}${row.finding}`].filter(char => "\u0000\u0007\u202E".includes(char))).toEqual([]);
+    expect(row.reason).toContain("instrumentation compatibility");
+  });
+  it("keeps runner-invalid without Stryker's own evidence or with a second artifact failure", () => {
+    expect(states({ outcome: exited1, stderr: "something else broke\n" }).state).toBe("runner-invalid");
+    expect(states({ outcome: exited1, stderr: DRY }).state).toBe("runner-invalid");
+    expect(states({ outcome: exited1, stderr: PLUGIN, extraFailure: true }).state).toBe("runner-invalid");
   });
 });
