@@ -970,19 +970,30 @@ describe("quality-scan CLI — root Knip workspace configuration (#2151)", () =>
     const preloadPath = join(fixture, "observe.cjs");
     // Observe the shipping parent and real children without replacing their results. Reading the
     // root-only compiler input before every child is the expensive whole-graph rebuild, regardless
-    // of machine speed or how long the child's own analysis takes.
+    // of machine speed or how long the child's own analysis takes. The inventory reads a target file by opening its real
+    // path and reading the descriptor (readBytesInside, GitLab #2174), so a read is an open of the sentinel or a read
+    // by its path; an open inside a counted read is the same read (GitLab #2318).
     writeFileSync(preloadPath, [
       'const fs = require("node:fs");',
       'const cp = require("node:child_process");',
       'const { syncBuiltinESMExports } = require("node:module");',
       `const sentinel = ${JSON.stringify(join(repo, "root/sentinel.ts"))};`,
+      "const sentinels = new Set([sentinel, fs.realpathSync(sentinel)]);",
       `const trace = ${JSON.stringify(tracePath)};`,
       "const read = fs.readFileSync;",
+      "const open = fs.openSync;",
       "const exec = cp.execFileSync;",
       "let rootReads = 0;",
+      "let inRead = false;",
       "fs.readFileSync = function(path, ...args) {",
-      "  if (path === sentinel) rootReads++;",
-      "  return read.call(this, path, ...args);",
+      "  if (inRead) return read.call(this, path, ...args);",
+      "  if (sentinels.has(path)) rootReads++;",
+      "  inRead = true;",
+      "  try { return read.call(this, path, ...args); } finally { inRead = false; }",
+      "};",
+      "fs.openSync = function(path, ...args) {",
+      "  if (!inRead && sentinels.has(path)) rootReads++;",
+      "  return open.call(this, path, ...args);",
       "};",
       "cp.execFileSync = function(bin, args, options) {",
       '  fs.appendFileSync(trace, JSON.stringify({ bin, args, cwd: options.cwd, rootReads }) + "\\n");',
