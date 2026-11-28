@@ -412,6 +412,31 @@ describe("#1883 Server Action purging a cache target the client supplies", () =>
       for (const [name, [body, libs]] of Object.entries(silent)) expect.soft(titled(scan(body, ...libs), PURGE), name).toEqual([]);
       // The stored denial on the object keeps main's answer for a reader of unknown kind (silent); for a
       // known Clerk reader it reports, the object being truthy for a signed-out caller.
+      // The same rule for an `auth` the action's own file declares: what it is bound to decides.
+      const own = (imports: string, decl: string, body = INLINE) => run([src("app/actions.ts", `"use server";\n${NEXT}\n${imports}\n${decl}\nexport async function r(tag: string) {\n  ${body}\n}\n`)]);
+      const CLERK_AS = `import { auth as clerkAuth } from "@clerk/nextjs/server";`;
+      const ownReports: Record<string, [string, string]> = {
+        "a same-file wrapper function of Clerk": [CLERK_AS, "async function auth() { return clerkAuth(); }"],
+        "a same-file wrapper arrow of Clerk": [CLERK_AS, "const auth = async () => clerkAuth();"],
+        "a same-file const alias of Clerk": [CLERK_AS, "const auth = clerkAuth;"],
+        "a same-file re-binding of an imported Clerk name": [`import * as clerk from "@clerk/nextjs/server";`, "const auth = clerk.auth;"],
+        "a same-file wrapper of no auth library": [`import { db } from "../lib/db";`, "async function auth() { return db.session.findFirst(); }"],
+        "a same-file wrapper of both libraries": [`${CLERK_AS}\nimport { getServerSession } from "next-auth";`, "async function auth() { return (await getServerSession()) ?? clerkAuth(); }"],
+      };
+      for (const [name, [imports, decl]] of Object.entries(ownReports)) expect.soft(titled(own(imports, decl), PURGE).length, name).toBe(1);
+      const ownSilent: Record<string, [string, string, string?]> = {
+        "a same-file wrapper of next-auth": [`import { getServerSession } from "next-auth";`, "async function auth() { return getServerSession(); }"],
+        "a same-file destructured NextAuth(...)": [`import NextAuth from "next-auth";`, "const { auth } = NextAuth({ providers: [] });"],
+        "a same-file NextAuth wrapper beside a db import": [`import { getServerSession } from "next-auth";\nimport { db } from "../lib/db";`, "async function auth() { await db.log.create({ data: {} }); return getServerSession(); }"],
+        "a same-file Clerk wrapper read through userId": [CLERK_AS, "async function auth() { return clerkAuth(); }", "if (tag && (await auth()).userId) revalidateTag(tag);"],
+      };
+      for (const [name, [imports, decl, body]] of Object.entries(ownSilent)) expect.soft(titled(own(imports, decl, body), PURGE), name).toEqual([]);
+      // The kind, not just the verdict: a stored denial on the object reports for Clerk's (truthy when
+      // signed out) and keeps main's silence for an unknown kind.
+      const OWN_STORED = 'const s = await auth();\n  if (!s) redirect("/login");\n  revalidateTag(tag);';
+      expect.soft(titled(own(CLERK_AS, "async function auth() { return clerkAuth(); }", OWN_STORED), PURGE).length, "a stored denial on a same-file Clerk wrapper").toBe(1);
+      expect.soft(titled(own(`import * as clerk from "@clerk/nextjs/server";`, "const auth = clerk.auth;", OWN_STORED), PURGE).length, "a stored denial on a same-file re-bound Clerk namespace name").toBe(1);
+      expect.soft(titled(own(`import { db } from "../lib/db";`, "async function auth() { return db.session.findFirst(); }", OWN_STORED), PURGE), "a stored denial on a same-file wrapper of no auth library").toEqual([]);
       const STORED = 'const s = await auth();\n  if (!s) redirect("/login");\n  revalidateTag(tag);';
       expect.soft(titled(scan(STORED), PURGE), "a stored denial on an unknown-kind object").toEqual([]);
       expect.soft(titled(scan(STORED, ["lib/auth.ts", `import { auth as a } from "@clerk/nextjs/server";\nexport async function auth() { return a(); }\n`]), PURGE).length, "a stored denial on a Clerk object").toBe(1);
