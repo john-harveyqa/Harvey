@@ -1,5 +1,5 @@
 // GitLab #2261 (operator ruling 2026-11-27): the scan's own database session honours PGSSLMODE, at least as strictly as
-// the connection string, and refuses before the password is sent when the server cannot give it that TLS.
+// the connection string, and refuses before the password is sent when the server does not give it that TLS.
 //
 // The scan CLI runs in-process, its real entry point, with the real database driver, against a local TCP listener that
 // stands in for a PostgreSQL server without TLS: it answers the SSL request with `N`, as such a server does, and asks any
@@ -32,7 +32,7 @@ let wire: Wire;
 let outDir: string;
 
 // A server without TLS: `N` to the SSL request; to a plain startup message, a request for a cleartext password; every
-// later byte is recorded and the connection ends, as a server ends one whose first message it cannot read.
+// later byte is recorded and the connection ends, as a server ends one whose first message it does not understand.
 async function listen(): Promise<Wire> {
   const received: Buffer[] = [];
   const server = createServer((socket: Socket) => {
