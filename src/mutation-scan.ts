@@ -1102,7 +1102,7 @@ const FAILING_TEST_LINE = /^.*(?:✗|✖|×|✘|●|\bFAIL\b).*$/m;
 // stripTerminalControls leaves the zero-width and bidirectional format characters, which can reorder a client-facing line.
 const BIDI_FORMAT = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
 
-export type DryRunFailureKind = "tests-failed" | "timed-out" | "errored";
+type DryRunFailureKind = "tests-failed" | "timed-out" | "errored";
 
 export function detectDryRunFailure(output: string): { failed: boolean; detail?: string; kind?: DryRunFailureKind } {
   if (!DRY_RUN_FAILURE.test(output)) return { failed: false };
