@@ -1773,34 +1773,28 @@ function entryParams(root: ts.Node): Set<string> {
   return out;
 }
 
-// Whether `e` carries a value of the given origin: an environment read, or request input (an entry
+// Whether `e` carries a value of the given origin: an environment read (`process.env.NAME`, never a
+// `NEXT_PUBLIC_*` value, which every visitor holds: 355-S1-2, 355-R1-3), or request input (an entry
 // parameter, or next/headers' `headers()`/`cookies()`), following a variable to its initializer.
-// GitLab #2204: an environment read is a NAMED member read, never an expression that merely mentions
-// the environment (MR !355 review 355-S1-2: `parseConfig(process.env).region` is configuration): a
-// `process.env.NAME` read, a name destructured from `process.env`, or a member of an environment object
-// the app builds with T3 Env's createEnv (`env.CRON_SECRET`, envObject), each through a variable. A
-// `NEXT_PUBLIC_*` value is inlined into the client bundle, so every visitor holds it and it is never a
-// secret, the rule secretEnv applies to a gate (355-S1-2, 355-R1-3).
-function derives(sf: ts.SourceFile, e: ts.Node, origin: "env" | "input", params: ReadonlySet<string>, envObject: (name: string) => boolean = () => false, depth = 0): boolean {
+// This is the PARITY judgement's reader (routeAuthenticates): it reads the forms main's reader read.
+// The environment objects and destructured names GitLab #2204 added are read only by the strict
+// judgement (SecretJudge), under its own rule.
+function derives(sf: ts.SourceFile, e: ts.Node, origin: "env" | "input", params: ReadonlySet<string>, depth = 0): boolean {
   if (depth > 4) return false;
   let hit = false;
   const visit = (n: ts.Node) => {
     if (hit) return;
-    const direct = origin === "env" && ts.isExpression(n) ? envReadName(n) : undefined;
-    const member = origin === "env" && ts.isExpression(n) && direct === undefined ? envMemberName(n, envObject) : undefined;
-    const envName = direct ?? member;
+    const envName = origin === "env" && ts.isExpression(n) ? envReadName(n) : undefined;
     if (envName !== undefined) {
-      hit = !PUBLIC_ENV.test(envName) && (direct !== undefined || CREDENTIAL_NAME.test(envName));
+      hit = !PUBLIC_ENV.test(envName);
       return;
     }
     if (origin === "input" && ts.isCallExpression(n) && ts.isIdentifier(n.expression) && /^(?:headers|cookies)$/.test(n.expression.text)) hit = true;
     else if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
       if (origin === "input" && params.has(n.text)) hit = true;
       else {
-        const destructured = origin === "env" ? destructuredEnvName(sf, n.text, envObject) : undefined;
-        const init = destructured === undefined ? variableInitializer(sf, n.text) : undefined;
-        if (destructured !== undefined) hit = !PUBLIC_ENV.test(destructured) && CREDENTIAL_NAME.test(destructured);
-        else if (init && derives(sf, init, origin, params, envObject, depth + 1)) hit = true;
+        const init = variableInitializer(sf, n.text);
+        if (init && derives(sf, init, origin, params, depth + 1)) hit = true;
       }
     }
     if (!hit) ts.forEachChild(n, visit);
@@ -1810,54 +1804,10 @@ function derives(sf: ts.SourceFile, e: ts.Node, origin: "env" | "input", params:
 }
 
 const PUBLIC_ENV = /^NEXT_PUBLIC_/;
-// MR !355 round 3: the two environment sources #2204 added (an env object's member, a name destructured
-// from process.env without a default) count only for a credential-named value, so they never clear a
-// route main reported on configuration such as `env.APP_URL` (sr2 E2). A `process.env.NAME` read keeps
-// main's rule, any non-public name (GitLab #2294 tracks configuration names counted there). A
-// destructured default (`{ CRON_SECRET = undefined }`) is refused: an unset secret then compares equal
-// to a missing header under `!=` (sr2 E4).
-const CREDENTIAL_NAME = /SECRET|TOKEN|KEY|PASSWORD|PASSWD|SIGNING|SIGNATURE|CREDENTIAL|HMAC|SALT|CLIENT_STATE|AUTH/i;
-
-// `<env>.NAME` or `<env>["NAME"]` on an environment object (envObject): the member's name.
-function envMemberName(e0: ts.Expression, envObject: (name: string) => boolean): string | undefined {
-  const e = strip(e0);
-  if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && envObject(e.expression.text)) return e.name.text;
-  if (ts.isElementAccessExpression(e) && ts.isIdentifier(e.expression) && envObject(e.expression.text) && ts.isStringLiteralLike(e.argumentExpression)) return e.argumentExpression.text;
-  return undefined;
-}
-
-// The environment name `name` was destructured from (`const { CRON_SECRET } = process.env`, `const
-// { KEY: k } = env` on an environment object), when the module declares `name` once; else undefined.
-function destructuredEnvName(sf: ts.SourceFile, name: string, envObject: (name: string) => boolean): string | undefined {
-  const found: ts.BindingElement[] = [];
-  let declarations = 0;
-  const visit = (n: ts.Node) => {
-    if (ts.isVariableDeclaration(n) && boundNames(n.name).includes(name)) {
-      declarations++;
-      if (ts.isObjectBindingPattern(n.name) && n.initializer) {
-        const init = strip(n.initializer);
-        const fromEnv = isProcessEnv(init) || (ts.isIdentifier(init) && envObject(init.text));
-        const el = n.name.elements.find((x) => ts.isIdentifier(x.name) && x.name.text === name && !x.dotDotDotToken && !x.initializer);
-        if (fromEnv && el) found.push(el);
-      }
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  const [el] = found;
-  return declarations === 1 && el ? (propName(el) ?? name) : undefined;
-}
 
 // GitLab #2204: the environment object of T3 Env (`export const env = createEnv({ … })`), whose every
 // member is a validated environment value.
 const ENV_OBJECT_LIBRARY = /^@t3-oss\/env-(?:nextjs|core|nuxt)$/;
-
-// A comparison operand that reads only a property of the value, not the value: `a.length`,
-// `typeof a`. Comparing lengths checks no secret.
-const comparesValue = (e: ts.Expression): boolean => {
-  const x = strip(e);
-  return !ts.isTypeOfExpression(x) && !(ts.isPropertyAccessExpression(x) && /^(?:length|byteLength|size)$/.test(x.name.text));
-};
 
 // MR !355 review 355-S1-3, round 3 (355-R2-1): whether a comparison's outcome can deny the request or
 // decides what the code returns, inside `root` (a route's entry or a helper's body). It does when it
@@ -1868,18 +1818,17 @@ const comparesValue = (e: ts.Expression): boolean => {
 // side is also a comparison (key rotation: `k === A || k === B`) or denies (`ok || deny()`), and
 // any `||` inside an `if` condition, where either side runs the branch; never `??`.
 // `console.log(a === b)`, a local never read and `return a === b || true` decide nothing.
-// `guarded` false (a call to an application compare helper, which #2204 added): `cond && !same(h, s)`
-// is refused, since the check runs only when `cond` holds (`req.method === "POST"`): main reports that
-// shape, and the general case is GitLab #2284's.
+// This is the parity judgement's test, for the comparisons main's reader saw (GitLab #2284 tracks its
+// `cond && h !== s`); a comparison reached through #2204's readers is judged by SecretJudge.
 const DECIDES_DEPTH = 3;
-function decides(n: ts.Expression, root: ts.Node, depth = 0, entry = false, guarded = true): boolean {
+function decides(n: ts.Expression, root: ts.Node, depth = 0, entry = false): boolean {
   if (depth > DECIDES_DEPTH) return false;
   let x: ts.Node = n;
   let through = false;
   for (;;) {
     const p = x.parent;
     if (ts.isParenthesizedExpression(p) || ts.isAwaitExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || (ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken)) x = p;
-    else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && (guarded || p.left === x)) x = p;
+    else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) x = p;
     else if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
       const other = p.left === x ? p.right : p.left;
       if (p.left === x && deniesExpression(other, root)) return true;
@@ -1892,7 +1841,7 @@ function decides(n: ts.Expression, root: ts.Node, depth = 0, entry = false, guar
   if (through) return false;
   if (ts.isReturnStatement(p) || (ts.isArrowFunction(p) && p.body === x)) return true;
   if (ts.isCallExpression(p) && p.arguments[0] === x && /^(?:assert|assert\.ok|assert\.strict|invariant)$/.test(p.expression.getText())) return true;
-  if (ts.isConditionalExpression(p) && p.condition === x) return !sameValue(p.whenTrue, p.whenFalse) && decides(p, root, depth + 1, entry, guarded);
+  if (ts.isConditionalExpression(p) && p.condition === x) return !sameValue(p.whenTrue, p.whenFalse) && decides(p, root, depth + 1, entry);
   const local = ts.isVariableDeclaration(p) && p.initializer === x && ts.isIdentifier(p.name) ? p.name
     : ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && p.right === x && ts.isIdentifier(p.left) ? p.left : undefined;
   if (local === undefined) return false;
@@ -1900,7 +1849,7 @@ function decides(n: ts.Expression, root: ts.Node, depth = 0, entry = false, guar
   const visit = (m: ts.Node): void => {
     if (decided) return;
     const written = ts.isBinaryExpression(m.parent) && m.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && m.parent.left === m;
-    if (ts.isIdentifier(m) && m !== local && m.text === local.text && !written && !ts.isVariableDeclaration(m.parent) && !(ts.isPropertyAccessExpression(m.parent) && m.parent.name === m)) decided = decides(m, root, depth + 1, entry, guarded);
+    if (ts.isIdentifier(m) && m !== local && m.text === local.text && !written && !ts.isVariableDeclaration(m.parent) && !(ts.isPropertyAccessExpression(m.parent) && m.parent.name === m)) decided = decides(m, root, depth + 1, entry);
     else ts.forEachChild(m, visit);
   };
   visit(root);
@@ -2008,14 +1957,6 @@ function branchDenies(stmt: ts.IfStatement, root: ts.Node, entry = false): boole
   return decidesFrom(stmt.thenStatement, elseOrAfter(stmt.elseStatement)) || decidesFrom(stmt.elseStatement, elseOrAfter(stmt.thenStatement));
 }
 
-/** What comparesSecret needs beyond the module: the environment objects and helper bodies the names resolve to. */
-interface SecretReader {
-  envObject: (name: string) => boolean;
-  /** For a callee the tree declares: the two parameters its body compares (GitLab #2204), else undefined. */
-  comparedParams: (callee: ts.Identifier) => readonly [number, number] | undefined;
-}
-const NO_SECRET_READER: SecretReader = { envObject: () => false, comparedParams: () => undefined };
-
 // The initializer of the one variable `name` declares in the module (any scope), else undefined.
 function variableInitializer(sf: ts.SourceFile, name: string): ts.Expression | undefined {
   const found: ts.VariableDeclaration[] = [];
@@ -2028,37 +1969,26 @@ function variableInitializer(sf: ts.SourceFile, name: string): ts.Expression | u
 }
 
 const EQUALITY = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken]);
-// A call that turns its one argument into the same value in another form (comparedParams).
-const VALUE_TRANSFORM = /^(?:Buffer\.from|String|encodeURIComponent|decodeURIComponent|(?:new TextEncoder\(\)|\w+)\.encode)$/;
 // A shared secret from the environment compared against request input, with the outcome used: a
 // cron bearer check (`auth !== \`Bearer ${process.env.CRON_SECRET}\``) or a webhook HMAC passed to
 // `timingSafeEqual`. Reading the secret (FN5e), or sending a key outbound (R1, R2), is not one.
-// GitLab #2204: also a comparison through an application helper whose BODY compares two of its
-// parameters (SecretReader.comparedParams; `secureCompare(authHeader, \`Bearer ${env.CRON_SECRET}\`)`),
-// judged by body and never by the helper's name. `inputs` are the names that hold request input: a
-// route's entry parameters, or, in a helper, only the parameters its call site bound to request input
-// (GitLab #2279) and those of a function it returns. Every comparison must decide (355-S1-3).
-function comparesSecret(sf: ts.SourceFile, root: ts.Node, reader: SecretReader = NO_SECRET_READER, inputs: ReadonlySet<string> = entryParams(root), entry = false): boolean {
-  const from = (e: ts.Node, origin: "env" | "input") => derives(sf, e, origin, inputs, reader.envObject);
+// `inputs` are the names that hold request input: a route's entry parameters, or, in a helper, only
+// the parameters its call site bound to request input (GitLab #2279). Every comparison must decide
+// (355-S1-3). The parity judgement: a comparison through an application compare helper, an
+// environment object or a wrapper's returned handler (GitLab #2204) is SecretJudge's.
+function comparesSecret(sf: ts.SourceFile, root: ts.Node, inputs: ReadonlySet<string> = entryParams(root), entry = false): boolean {
+  const from = (e: ts.Node, origin: "env" | "input") => derives(sf, e, origin, inputs);
   const pair = (a: ts.Node | undefined, b: ts.Node | undefined) => a !== undefined && b !== undefined && ((from(a, "env") && from(b, "input")) || (from(b, "env") && from(a, "input")));
   let hit = false;
   const visit = (n: ts.Node) => {
     if (hit) return;
     if (ts.isBinaryExpression(n) && EQUALITY.has(n.operatorToken.kind) && decides(n, root, 0, entry) && pair(n.left, n.right)) hit = true;
     else if (ts.isCallExpression(n) && n.arguments.length === 2 && /(?:^|\.)timingSafeEqual$/.test(n.expression.getText(sf)) && decides(n, root, 0, entry) && pair(n.arguments[0], n.arguments[1])) hit = true;
-    else if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && decides(n, root, 0, entry, false)) {
-      const compared = reader.comparedParams(n.expression);
-      if (compared !== undefined && pair(n.arguments[compared[0]], n.arguments[compared[1]])) hit = true;
-    }
     if (!hit) ts.forEachChild(n, visit);
   };
   visit(root);
   return hit;
 }
-
-// How many helpers deep a parameter comparison is followed (GitLab #2204: inbox-zero's secureCompare
-// calls secureCompareBuffers, which calls timingSafeEqual).
-const COMPARE_HELPER_HOPS = 2;
 
 // `export const GET = withAuth(…)`: the module exports the result, which resultIsConsumed (reads within
 // the action) does not count.
@@ -2228,31 +2158,6 @@ function returnedExpressions(fn: ts.FunctionDeclaration | ts.FunctionExpression 
   return out;
 }
 
-const PASS_THROUGH_HOPS = 3;
-
-// Whether `fn` calls `name` (anywhere in its body, nested callbacks included) with an argument derived
-// from `fn`'s own parameters: the handler it was given, called with the request it receives.
-function invokesWithRequest(fn: ts.ArrowFunction | ts.FunctionExpression, name: string): boolean {
-  const sf = fn.getSourceFile();
-  const own = new Set(fn.parameters.flatMap((p) => boundNames(p.name)));
-  let found = false;
-  const visit = (n: ts.Node): void => {
-    if (found) return;
-    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name && n.arguments.some((a) => derives(sf, a, "input", own))) found = true;
-    else ts.forEachChild(n, visit);
-  };
-  visit(fn.body);
-  return found;
-}
-
-// The parameter names of every function a function returns (`return async (request) => …`).
-function returnedFunctionParams(fn: ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration): string[] {
-  return returnedExpressions(fn).flatMap((r) => {
-    const f = r === undefined ? undefined : unwrapValue(r);
-    return f !== undefined && (ts.isArrowFunction(f) || ts.isFunctionExpression(f)) ? f.parameters.flatMap((p) => boundNames(p.name)) : [];
-  });
-}
-
 class BindingReader {
   private readonly memo = new Map<string, Binding>();
   constructor(
@@ -2321,62 +2226,15 @@ class BindingReader {
     return owners.size === 1 && only !== undefined && /^@supabase\//.test(only) ? only : undefined;
   }
 
-  // GitLab #2204: the two parameters a function's BODY compares, with the outcome used: an equality of
-  // their values (not their lengths or types) or `timingSafeEqual` of them, or another helper of the
-  // tree passed them in the positions IT compares, up to `hops` helpers deep. Never read from a name:
-  // a `secureCompare` whose body compares nothing is not one.
-  comparedParams(body: Binding & { kind: "body" }, hops = COMPARE_HELPER_HOPS): readonly [number, number] | undefined {
-    const fn = body.node;
-    if (hops <= 0 || !isFunctionLike(fn) || fn.body === undefined) return undefined;
-    const names = fn.parameters.map((p) => (ts.isIdentifier(p.name) ? p.name.text : undefined));
-    // MR !355 review 355-R1-2: the parameters an operand IS, not every parameter it mentions: the
-    // parameter itself, a field of it, a local holding it, or a transform of its value (`Buffer.from(a)`,
-    // `a.trim()`, `` `Bearer ${a}` ``, `a ?? ""`). An index or argument used to fetch another value
-    // (`PLANS[key]`, `lookup(key)`) is not the compared value.
-    const valueParams = (e0: ts.Node, depth = 0): Set<number> => {
-      const out = new Set<number>();
-      const add = (n: ts.Node | undefined) => {
-        if (n !== undefined && depth < 6) for (const i of valueParams(n, depth + 1)) out.add(i);
-      };
-      const e = ts.isExpression(e0) ? strip(e0) : e0;
-      if (ts.isIdentifier(e)) {
-        const i = names.indexOf(e.text);
-        if (i >= 0) out.add(i);
-        else add(localDeclaration(e)?.initializer);
-      } else if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) add(e.expression);
-      else if (ts.isTemplateExpression(e)) for (const span of e.templateSpans) add(span.expression);
-      else if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || e.operatorToken.kind === ts.SyntaxKind.BarBarToken || e.operatorToken.kind === ts.SyntaxKind.PlusToken)) {
-        add(e.left);
-        add(e.right);
-      } else if (ts.isCallExpression(e) || ts.isNewExpression(e)) {
-        const callee = strip(e.expression);
-        // A method of the value (`a.trim()`, `a.toString()`), or a value transform of its one argument.
-        if (ts.isPropertyAccessExpression(callee) && !VALUE_TRANSFORM.test(callee.getText())) add(callee.expression);
-        else if (VALUE_TRANSFORM.test(callee.getText())) add(e.arguments?.[0]);
-      }
-      return out;
-    };
-    const pair = (a: ts.Expression | undefined, b: ts.Expression | undefined): readonly [number, number] | undefined => {
-      if (a === undefined || b === undefined || !comparesValue(a) || !comparesValue(b)) return undefined;
-      const right = valueParams(b);
-      for (const i of valueParams(a)) for (const j of right) if (i !== j) return [i, j];
-      return undefined;
-    };
-    let found: readonly [number, number] | undefined;
-    const visit = (n: ts.Node): void => {
-      if (found !== undefined || isFunctionLike(n) || ts.isClassLike(n)) return;
-      if (ts.isBinaryExpression(n) && EQUALITY.has(n.operatorToken.kind) && decides(n, fn)) found = pair(n.left, n.right);
-      else if (ts.isCallExpression(n) && decides(n, fn) && /(?:^|\.)timingSafeEqual$/.test(n.expression.getText())) found = pair(n.arguments[0], n.arguments[1]);
-      else if (ts.isCallExpression(n) && decides(n, fn) && ts.isIdentifier(n.expression) && hops > 1) {
-        const inner = this.read(body.path, n.expression.text);
-        const compared = inner.kind === "body" ? this.comparedParams(inner, hops - 1) : undefined;
-        if (compared !== undefined) found = pair(n.arguments[compared[0]], n.arguments[compared[1]]);
-      }
-      if (found === undefined) ts.forEachChild(n, visit);
-    };
-    if (ts.isBlock(fn.body)) ts.forEachChild(fn.body, visit);
-    else visit(fn.body);
-    return found;
+  /** The module and export a local name is imported from, when the scan loaded that module. */
+  importedFrom(path: string, name: string): { path: string; name: string } | undefined {
+    const sf = this.sources.get(path);
+    return sf === undefined ? undefined : collectValueImports(sf, path, this.sourcePaths, this.aliases).get(name);
+  }
+
+  /** What `exported` is in the module at `path` (a namespace import's member, `cron.verifyCron`). */
+  readExport(path: string, exported: string): Binding {
+    return this.exportIn(path, exported, BINDING_HOPS);
   }
 
   // `new C(…)` or `C(…)` where C is a library export: the value it returns belongs to that library.
@@ -2503,7 +2361,7 @@ interface InlineCheck {
 // of its package (SESSION_APIS, GitLab #1968), and anything else (an unread binding, an app object's
 // method, a package LibraryPackages does not prove is the library, a name nothing declares or
 // imports, GitLab #1788) by the name the code calls, recorded in `byName` and disclosed.
-function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberIsSessionApi: (member: ts.PropertyAccessExpression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, compare: (body: Binding & { kind: "body" }) => readonly [number, number] | undefined, inputs: ReadonlySet<string>, entry = false): InlineCheck {
+function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string) => Binding, memberIsSessionApi: (member: ts.PropertyAccessExpression) => boolean, helperGates: (body: Binding & { kind: "body" }, call: ts.CallExpression) => InlineCheck, inputs: ReadonlySet<string>, entry = false): InlineCheck {
   let hit = false;
   let byName: string | undefined;
   const visit = (n: ts.Node) => {
@@ -2527,11 +2385,1082 @@ function checksInline(sf: ts.SourceFile, root: ts.Node, bindingOf: (name: string
     if (!hit) ts.forEachChild(n, visit);
   };
   visit(root);
-  const reader: SecretReader = {
-    envObject: (name) => { const b = bindingOf(name); return b.kind === "instance" && ENV_OBJECT_LIBRARY.test(b.module); },
-    comparedParams: (callee) => { const b = bindingOf(callee.text); return b.kind === "body" ? compare(b) : undefined; },
-  };
-  return hit || comparesSecret(sf, root, reader, inputs, entry) ? { hit: true } : { hit: false, byName };
+  return hit || comparesSecret(sf, root, inputs, entry) ? { hit: true } : { hit: false, byName };
+}
+
+// ---- The strict judgement of a shared-secret check (GitLab #2204, GitLab #2279; MR !355 round 5) ----
+//
+// THE INVARIANT. A route authenticates its caller by a shared secret only if
+//   (a) a value the caller controls from the request
+//   (b) is compared with a secret: a credential-named environment value, never configuration and
+//       never a public value,
+//   (c) by an expression whose result
+//   (d) reaches, in the code every request to that handler runs, a decision that ENDS the request
+//       when the comparison fails (a return, a throw or a deny call), through helpers and wrappers
+//       only when the binding called is really that function, awaited when it is async, and the call
+//       really runs.
+// Four review rounds of MR !355 each found another way a pattern-by-pattern reading credited code
+// that breaks one clause (a result ignored, a shadowed or reassigned name, two truthy results, a
+// missing `await`, a configuration name). So everything #2204 and #2279 add over main's reader (an
+// environment object, a destructured name, an application compare helper, a helper's returned
+// function, a wrapper) is judged here by ONE rule that follows values, not names:
+//   - an identifier is read through its DECLARATION in scope (declarationOf), so a shadowing local is
+//     the local, and a binding written to anywhere is unknown;
+//   - a call binds each parameter to what the call site passes: request input, the secret, a function
+//     value, a constant, or nothing known (valueOf, bind). A compare helper is not a special case: it
+//     is a function whose parameters happen to be bound to the input and the secret;
+//   - a comparison has a SENSE: what its truthiness is when the secret does NOT match (sense). `!`
+//     flips it; `a && b` is falsy on a mismatch when either side is, `a || b` truthy when either
+//     side is; anything else beside it must read only the secret (`secret && h !== secret`: the
+//     check is off while the secret is unset, GitLab #2295's class), so `req.method === "POST" && …`,
+//     `|| a === "letmein"` and `|| process.env.SKIP_AUTH` are refused;
+//   - a helper is a PREDICATE when every result a non-matching caller can get has one truthiness
+//     (predicate): `{valid:false}` against `{valid:true}`, `"mismatch"` against `true` are both truthy
+//     on a mismatch, and the route's `if (!check(…)) return 401` then never denies;
+//   - a function DENIES when a statement every call runs (not under a condition, not in a nested
+//     function, not after a swallowing `catch`) ends it on a mismatch (denies): an `if` whose
+//     mismatch branch exits, an assert, `ok || deny()`, or a call to a helper that throws, awaited
+//     when async;
+//   - a wrapper's result is evaluated, not matched: `withError("x", withGuard(makeGuard(), h))` is
+//     the function those calls return, with their parameters bound; it is the handler, so its own
+//     parameters are the request, and it denies itself or hands the request on to a function that
+//     does (delegates).
+// Where a shape is not followed, this judgement does not credit it: the route reports unless the
+// parity judgement (routeAuthenticates), which reads only what main's reader read, clears it.
+type Fn = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction | ts.MethodDeclaration;
+type Bound = ReadonlyMap<ts.Node, Val>;
+interface FnRef {
+  fn: Fn;
+  /** The parameters in scope where the function was created or called, each bound to its value. */
+  bound: Bound;
+}
+type Val = { k: "input" } | { k: "secret" } | { k: "other" } | { k: "const"; truthy: boolean; type: string } | { k: "fn"; alts: readonly FnRef[] };
+/** The truthiness of an expression when the secret does not match. */
+type Sense = "truthy" | "falsy";
+const INPUT: Val = { k: "input" };
+const SECRET: Val = { k: "secret" };
+const OTHER: Val = { k: "other" };
+const UNDEFINED: Val = { k: "const", truthy: false, type: "undefined" };
+const NO_BOUND: Bound = new Map();
+const konst = (truthy: boolean, type: string): Val => ({ k: "const", truthy, type });
+const flip = (s: Sense): Sense => (s === "truthy" ? "falsy" : "truthy");
+const isAsync = (fn: Fn) => (ts.getModifiers(fn) ?? []).some((m) => m.kind === ts.SyntaxKind.AsyncKeyword);
+const statementsOf = (s: ts.Statement): readonly ts.Statement[] => (ts.isBlock(s) ? s.statements : [s]);
+const SECRET_JUDGE_DEPTH = 14;
+const SECRET_JUDGE_STEPS = 40_000;
+
+// Clause (b), 355-S1-2: a secret is an environment value NAMED as a credential. The name is read as
+// words (`NEXTAUTH_URL` is NEXTAUTH + URL, `KEYCLOAK_ISSUER` holds no KEY), a name whose last word
+// says configuration (`TOKEN_URL`, `API_KEY_ID`) is not one, and neither is a public value
+// (`NEXT_PUBLIC_*`, a publishable or anon key).
+const SECRET_WORD = /^(?:SECRETS?|TOKEN|KEY|APIKEY|PASSWORD|PASSWD|PASSPHRASE|CREDENTIALS?|HMAC|SALT|PSK|SIGNING|SIGNATURE)$/;
+const CONFIG_WORD = /^(?:URL|URI|HOST|HOSTNAME|DOMAIN|ORIGIN|ISSUER|ENDPOINT|PORT|IDS?|REGION|NAME|EMAIL|USER|USERNAME|PATH|DIR|FILE|ENV|MODE|LEVEL|ENABLED|DISABLED|TTL|EXPIRY|EXPIRES|EXPIRATION|ALG|ALGORITHM|TYPE|PREFIX|HEADER|VERSION|TIMEOUT|LENGTH|SIZE|COUNT|LIMIT)$/;
+// A value a client bundle holds: a framework's public prefix, or a key named as public (a captcha
+// site key, a search-only key).
+const PUBLIC_WORD = /^(?:PUBLIC|PUBLISHABLE|ANON|ANONYMOUS|VITE|GATSBY|SITE|SEARCH)$/;
+function credentialName(name: string): boolean {
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase().split(/[^A-Z0-9]+/).filter((w) => w !== "");
+  const last = words.at(-1);
+  const joined = words.join("_");
+  if (last === undefined || CONFIG_WORD.test(last) || words.some((w) => PUBLIC_WORD.test(w)) || joined.startsWith("REACT_APP_")) return false;
+  // Microsoft Graph's webhook secret is its `clientState`.
+  return words.some((w) => SECRET_WORD.test(w)) || /(?:^|_)CLIENT_STATE$/.test(joined);
+}
+
+// A member that is not the value it is read from (`a.length`, `req.method`, a URL's fixed parts, what
+// the platform sets on a request), and a method that answers a question about the value instead of
+// returning it.
+const NOT_THE_VALUE = /^(?:length|byteLength|size|method|pathname|protocol|constructor|bodyUsed|mode|cache|credentials|destination|keepalive)$/;
+const NOT_THE_VALUE_METHOD = /^(?:includes|startsWith|endsWith|has|test|some|every|indexOf|lastIndexOf|search|localeCompare|equals|isArray|charCodeAt|codePointAt)$/;
+// What still holds the whole secret: a method that returns it in another form, or an HMAC built from
+// it being fed and finished. A part of the secret (`secret[0]`, `secret.slice(0, 4)`) is not the secret.
+const KEEPS_THE_SECRET = /^(?:trim|toString|valueOf|normalize|update|digest)$/;
+// A library wrapper that verifies the request before it runs the handler it is given, and answers a
+// failing request itself. Listed so a route that takes this path INSTEAD of its shared-secret check
+// (inbox-zero's withQstashOrInternal: Upstash's signature when QStash is configured, the internal API
+// key otherwise) is not read as leaving a path unchecked. It does not clear a route by itself.
+const REQUEST_VERIFIERS: { module: RegExp; name: RegExp }[] = [{ module: /^@upstash\/qstash(?:\/|$)/, name: /^verifySignature(?:AppRouter|Edge)?$/ }];
+const ROUTE_CONFIG_EXPORT = /^(?:dynamic|dynamicParams|revalidate|fetchCache|runtime|preferredRegion|maxDuration|config|metadata|viewport|generateStaticParams)$/;
+
+type Declaration =
+  | { kind: "param"; node: ts.ParameterDeclaration | ts.BindingElement }
+  | { kind: "var"; decl: ts.VariableDeclaration; element: ts.BindingElement | undefined; scope: ts.Node }
+  | { kind: "function"; node: ts.FunctionDeclaration }
+  | { kind: "import" }
+  | { kind: "opaque" };
+
+const declaredIn = (n: ts.BindingName, text: string): ts.Identifier | undefined => {
+  if (ts.isIdentifier(n)) return n.text === text ? n : undefined;
+  for (const el of n.elements) {
+    const hit = ts.isOmittedExpression(el) ? undefined : declaredIn(el.name, text);
+    if (hit) return hit;
+  }
+  return undefined;
+};
+
+// The declaration an identifier reads, found through the scopes that enclose it (a block's
+// declarations, then the function's parameters, outward to the module): 355-S1-1's shadowed name is
+// the inner declaration. Undefined for a global or a name nothing in the file declares.
+function declarationOf(id: ts.Identifier): Declaration | undefined {
+  const name = id.text;
+  for (let n: ts.Node = id; !ts.isSourceFile(n); n = n.parent) {
+    const p = n.parent;
+    if (ts.isFunctionLike(p)) {
+      for (const param of p.parameters) {
+        const hit = declaredIn(param.name, name);
+        if (hit) return isFunctionLike(p) ? { kind: "param", node: hit.parent as ts.ParameterDeclaration | ts.BindingElement } : { kind: "opaque" };
+      }
+      if (ts.isFunctionExpression(p) && p.name?.text === name) return { kind: "opaque" };
+    }
+    if (ts.isCatchClause(p) && p.variableDeclaration && declaredIn(p.variableDeclaration.name, name)) return { kind: "opaque" };
+    if ((ts.isForStatement(p) || ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.initializer && ts.isVariableDeclarationList(p.initializer) && p.initializer.declarations.some((d) => declaredIn(d.name, name))) return { kind: "opaque" };
+    if (!ts.isBlock(p) && !ts.isSourceFile(p) && !ts.isModuleBlock(p) && !ts.isCaseClause(p) && !ts.isDefaultClause(p)) continue;
+    for (const s of p.statements) {
+      if (ts.isVariableStatement(s)) {
+        for (const d of s.declarationList.declarations) {
+          const hit = declaredIn(d.name, name);
+          if (hit) return { kind: "var", decl: d, element: ts.isBindingElement(hit.parent) ? hit.parent : undefined, scope: p };
+        }
+      } else if (ts.isFunctionDeclaration(s) && s.name?.text === name) return s.body ? { kind: "function", node: s } : { kind: "opaque" };
+      else if ((ts.isClassDeclaration(s) || ts.isEnumDeclaration(s)) && s.name?.text === name) return { kind: "opaque" };
+      else if (ts.isImportDeclaration(s) && s.importClause) {
+        const c = s.importClause;
+        const nb = c.namedBindings;
+        if (c.name?.text === name || (nb && ts.isNamespaceImport(nb) && nb.name.text === name) || (nb && ts.isNamedImports(nb) && nb.elements.some((el) => el.name.text === name))) return { kind: "import" };
+      }
+    }
+  }
+  return undefined;
+}
+
+class SecretJudge {
+  private readonly pathOf: Map<ts.SourceFile, string>;
+  private readonly memo = new Map<string, boolean | Sense | null>();
+  private readonly written = new Map<ts.Node, { rhs: ts.Expression[]; opaque: boolean }>();
+  private readonly reading = new Set<ts.Node>();
+  private steps = 0;
+
+  constructor(
+    private readonly sources: Map<string, ts.SourceFile>,
+    private readonly bindings: BindingReader,
+  ) {
+    this.pathOf = new Map([...sources].map(([p, s]) => [s, p] as const));
+  }
+
+  // Whether every handler the route module exports denies a caller who fails a secret comparison.
+  // EVERY one: a check in POST does not protect GET (GitLab #2284's class, not credited here). An
+  // export this judgement does not read as a handler or as plain configuration refuses the route.
+  routeChecks(path: string, sf: ts.SourceFile): boolean {
+    if (this.sources.get(path) !== sf) return false;
+    this.steps = 0;
+    const entries: FnRef[] = [];
+    const add = (e: ts.Expression | undefined, name: string): boolean => {
+      if (e === undefined) return false;
+      const v = this.valueOf(e, NO_BOUND, 0);
+      if (v.k === "fn") entries.push(...v.alts);
+      // `export const maxDuration = 300` is configuration; an object or array under another name is
+      // not read as either (it could hold handlers).
+      return v.k === "fn" || (v.k === "const" && v.type !== "object") || ROUTE_CONFIG_EXPORT.test(name);
+    };
+    for (const s of sf.statements) {
+      if (ts.isFunctionDeclaration(s) && isExported(s)) {
+        if (s.body && !ROUTE_CONFIG_EXPORT.test(s.name?.text ?? "")) entries.push({ fn: s, bound: NO_BOUND });
+      } else if (ts.isVariableStatement(s) && isExported(s)) {
+        for (const d of s.declarationList.declarations) if (!ts.isIdentifier(d.name) || !add(d.initializer, d.name.text)) return false;
+      } else if (ts.isClassDeclaration(s) && isExported(s)) return false;
+      else if (ts.isExportAssignment(s)) {
+        if (!add(s.expression, "default")) return false;
+      } else if (ts.isExportDeclaration(s) && !s.isTypeOnly) {
+        if (s.moduleSpecifier || !s.exportClause || !ts.isNamedExports(s.exportClause)) return false;
+        for (const el of s.exportClause.elements) {
+          const local = el.propertyName ?? el.name;
+          if (!el.isTypeOnly && (!ts.isIdentifier(local) || !add(local, el.name.text))) return false;
+        }
+      } else if (ts.isExpressionStatement(s) && ts.isBinaryExpression(s.expression) && s.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && /^(?:module\.exports|exports)\b/.test(s.expression.left.getText(sf))) {
+        if (!add(s.expression.right, "default")) return false;
+      }
+    }
+    return entries.length > 0 && entries.every((r) => this.denies(this.asEntry(r), "entry", 0));
+  }
+
+  // A handler's own parameters are the request (clause a): the request object, its context, a page's
+  // props.
+  private asEntry(ref: FnRef): FnRef {
+    const bound = new Map(ref.bound);
+    const all = (n: ts.BindingName, owner: ts.Node) => {
+      if (ts.isIdentifier(n)) bound.set(owner, INPUT);
+      else for (const el of n.elements) if (!ts.isOmittedExpression(el)) all(el.name, el);
+    };
+    for (const p of ref.fn.parameters) all(p.name, p);
+    return { fn: ref.fn, bound };
+  }
+
+  private path(n: ts.Node): string {
+    return this.pathOf.get(n.getSourceFile()) ?? "";
+  }
+
+  private spent(depth: number): boolean {
+    return depth > SECRET_JUDGE_DEPTH || ++this.steps > SECRET_JUDGE_STEPS;
+  }
+
+  // A judgement is remembered per function AND per closure. The closure is identified by the binding
+  // map itself, never by a summary of it: `withMiddleware`'s one callback is the same syntax for every
+  // route and differs only in which handler it closes over, so a key built from the function and the
+  // SIZE of its closure handed one route's check to every route sharing the wrapper (round 5: the
+  // gated census cleared inbox-zero's public/bookings, which compares nothing, on another route's
+  // internal API key). Two equal maps built separately get two ids: that costs a recomputation and
+  // can never share a verdict between closures that differ.
+  private readonly closureIds = new Map<Bound, number>();
+  private closureId(bound: Bound): number {
+    let id = this.closureIds.get(bound);
+    if (id === undefined) {
+      id = this.closureIds.size;
+      this.closureIds.set(bound, id);
+    }
+    return id;
+  }
+
+  private key(mode: string, ref: FnRef): string {
+    return `${mode}|${this.path(ref.fn)}:${ref.fn.pos}|${this.closureId(ref.bound)}`;
+  }
+
+  // Every assignment to a declared name, anywhere in its file: the right sides of plain `=`, and
+  // whether any other write (`+=`, `++`, a destructuring assignment) makes the value unknown.
+  private writes(node: ts.Node, name: string): { rhs: ts.Expression[]; opaque: boolean } {
+    let w = this.written.get(node);
+    if (w) return w;
+    w = { rhs: [], opaque: false };
+    const out = w;
+    const isTarget = (id: ts.Identifier) => {
+      const d = id.text === name ? declarationOf(id) : undefined;
+      return d !== undefined && (d.kind === "param" ? d.node === node : d.kind === "var" && (d.element ?? d.decl) === node);
+    };
+    const mentions = (n: ts.Node): boolean => (ts.isIdentifier(n) && isTarget(n)) || ts.forEachChild(n, mentions) === true;
+    const visit = (n: ts.Node) => {
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+        const l = strip(n.left);
+        if (ts.isIdentifier(l)) {
+          if (isTarget(l)) {
+            if (n.operatorToken.kind === ts.SyntaxKind.EqualsToken) out.rhs.push(n.right);
+            else out.opaque = true;
+          }
+        } else if ((ts.isArrayLiteralExpression(l) || ts.isObjectLiteralExpression(l)) && mentions(l)) out.opaque = true;
+      } else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) && ts.isIdentifier(n.operand) && isTarget(n.operand)) out.opaque = true;
+      ts.forEachChild(n, visit);
+    };
+    visit(node.getSourceFile());
+    this.written.set(node, w);
+    return w;
+  }
+
+  // Code no call runs: under an `if` whose condition the bound arguments settle (`if (middleware)`
+  // with no middleware passed).
+  private dead(node: ts.Node, bound: Bound, depth: number): boolean {
+    for (let n = node; !ts.isSourceFile(n.parent) && !ts.isFunctionLike(n.parent); n = n.parent) {
+      const p = n.parent;
+      if (!ts.isIfStatement(p) || p.expression === n) continue;
+      const c = this.staticCond(p.expression, bound, depth);
+      if ((c === false && p.thenStatement === n) || (c === true && p.elseStatement === n)) return true;
+    }
+    return false;
+  }
+
+  // A condition the bound arguments settle: the truthiness or `typeof` of a parameter bound to a
+  // constant, a function or nothing. Undefined when it depends on anything else.
+  private staticCond(e0: ts.Expression, bound: Bound, depth: number): boolean | undefined {
+    const e = strip(e0);
+    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) {
+      const c = this.staticCond(e.operand, bound, depth);
+      return c === undefined ? undefined : !c;
+    }
+    if (ts.isBinaryExpression(e)) {
+      const op = e.operatorToken.kind;
+      const equal = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken;
+      if ((equal || op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken) && ts.isTypeOfExpression(e.left) && ts.isStringLiteralLike(e.right)) {
+        const v = this.valueOf(e.left.expression, bound, depth + 1);
+        const type = v.k === "const" ? v.type : v.k === "fn" ? "function" : undefined;
+        return type === undefined ? undefined : (type === e.right.text) === equal;
+      }
+      return undefined;
+    }
+    if (!ts.isIdentifier(e)) return undefined;
+    const v = this.valueOf(e, bound, depth + 1);
+    return v.k === "const" ? v.truthy : v.k === "fn" ? true : undefined;
+  }
+
+  private carried(vals: readonly Val[]): Val {
+    return vals.some((v) => v.k === "secret") ? SECRET : vals.some((v) => v.k === "input") ? INPUT : OTHER;
+  }
+
+  // One value from several sources (every assignment to a variable, every `return` of a call): what
+  // they all are, or nothing known.
+  private same(vals: readonly Val[]): Val {
+    const [first] = vals;
+    if (first === undefined) return OTHER;
+    if (vals.every((v) => v.k === "fn")) return { k: "fn", alts: vals.flatMap((v) => (v.k === "fn" ? v.alts : [])) };
+    if (first.k === "const") return vals.every((v) => v.k === "const" && v.truthy === first.truthy && v.type === first.type) ? first : OTHER;
+    return vals.every((v) => v.k === first.k) ? first : OTHER;
+  }
+
+  private processEnv(e: ts.Expression): boolean {
+    const x = strip(e);
+    return isProcessEnv(x) && ts.isPropertyAccessExpression(x) && ts.isIdentifier(x.expression) && declarationOf(x.expression) === undefined;
+  }
+
+  // `env` built by T3 Env's createEnv: imported, or declared once at the top of its module.
+  private envObject(e: ts.Expression): boolean {
+    const x = strip(e);
+    if (!ts.isIdentifier(x)) return false;
+    const d = declarationOf(x);
+    if (d === undefined || !(d.kind === "import" || (d.kind === "var" && ts.isSourceFile(d.scope) && d.element === undefined))) return false;
+    const b = this.bindings.read(this.path(x), x.text);
+    return b.kind === "instance" && ENV_OBJECT_LIBRARY.test(b.module);
+  }
+
+  // The value an expression carries (clauses a and b), by position: the value itself, a field or
+  // method result of it, a text built from it, a known transform of it. Never a value that merely
+  // mentions it (`PLANS[key]`, `lookup(key)`, `key.length`, `Boolean(key)`).
+  private valueOf(e0: ts.Expression, bound: Bound, depth: number): Val {
+    if (this.spent(depth)) return OTHER;
+    const e = strip(e0);
+    if (ts.isStringLiteralLike(e)) return konst(e.text !== "", "string");
+    if (ts.isNumericLiteral(e)) return konst(Number(e.text) !== 0, "number");
+    if (e.kind === ts.SyntaxKind.TrueKeyword) return konst(true, "boolean");
+    if (e.kind === ts.SyntaxKind.FalseKeyword) return konst(false, "boolean");
+    if (e.kind === ts.SyntaxKind.NullKeyword) return konst(false, "object");
+    if (ts.isVoidExpression(e)) return UNDEFINED;
+    if (ts.isObjectLiteralExpression(e) || ts.isArrayLiteralExpression(e) || ts.isRegularExpressionLiteral(e)) return konst(true, "object");
+    if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return { k: "fn", alts: [{ fn: e, bound }] };
+    if (ts.isIdentifier(e)) return this.identifierValue(e, bound, depth);
+    if (ts.isTemplateExpression(e)) return this.carried(e.templateSpans.map((s) => this.valueOf(s.expression, bound, depth + 1)));
+    if (ts.isBinaryExpression(e)) {
+      const op = e.operatorToken.kind;
+      if (op !== ts.SyntaxKind.PlusToken && op !== ts.SyntaxKind.QuestionQuestionToken && op !== ts.SyntaxKind.BarBarToken) return OTHER;
+      const l = this.valueOf(e.left, bound, depth + 1);
+      const r = this.valueOf(e.right, bound, depth + 1);
+      if (op === ts.SyntaxKind.PlusToken) return this.carried([l, r]);
+      // A fallback: `h ?? ""` is still the header. A secret that falls back to a literal in the
+      // source is a value anyone who reads the code holds.
+      if (l.k === "secret") return r.k === "secret" || (r.k === "const" && !r.truthy) ? SECRET : OTHER;
+      if (l.k === "input") return r.k === "input" || r.k === "const" ? INPUT : OTHER;
+      return OTHER;
+    }
+    if (ts.isConditionalExpression(e)) return this.same([this.valueOf(e.whenTrue, bound, depth + 1), this.valueOf(e.whenFalse, bound, depth + 1)]);
+    if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
+      const member = ts.isPropertyAccessExpression(e) ? e.name.text : ts.isStringLiteralLike(e.argumentExpression) ? e.argumentExpression.text : undefined;
+      if (this.processEnv(e.expression) || this.envObject(e.expression)) return member !== undefined && credentialName(member) ? SECRET : OTHER;
+      if (ts.isPropertyAccessExpression(e) && NOT_THE_VALUE.test(e.name.text)) return OTHER;
+      const held = member === undefined ? undefined : this.literalMember(e.expression, member);
+      if (held !== undefined) return this.valueOf(held, NO_BOUND, depth + 1);
+      // A field of request input is request input. A field or a character of the secret is not the secret.
+      return this.valueOf(e.expression, bound, depth + 1).k === "input" ? INPUT : OTHER;
+    }
+    if (ts.isNewExpression(e)) {
+      const [first] = e.arguments ?? [];
+      const carrier = ts.isIdentifier(e.expression) && /^(?:URL|URLSearchParams|Headers|Uint8Array)$/.test(e.expression.text) && declarationOf(e.expression) === undefined;
+      const v = carrier && first ? this.valueOf(first, bound, depth + 1) : OTHER;
+      return v.k === "input" || v.k === "secret" ? v : konst(true, "object");
+    }
+    return ts.isCallExpression(e) ? this.callValue(e, bound, depth) : OTHER;
+  }
+
+  // `config.cronSecret` where a module declares `const config = { cronSecret: process.env.CRON_SECRET }`
+  // once (here or in the module it is imported from) and never writes to it: the member's initializer.
+  private literalMember(obj0: ts.Expression, member: string): ts.Expression | undefined {
+    const obj = strip(obj0);
+    if (!ts.isIdentifier(obj)) return undefined;
+    const d = declarationOf(obj);
+    let decl: ts.Node | undefined;
+    if (d?.kind === "var" && d.element === undefined && ts.isSourceFile(d.scope)) decl = d.decl;
+    else if (d?.kind === "import") {
+      const from = this.bindings.importedFrom(this.path(obj), obj.text);
+      const target = from === undefined ? undefined : this.sources.get(from.path);
+      decl = target === undefined || from === undefined ? undefined : topLevelDeclarations(target).get(from.name);
+    }
+    if (decl === undefined || !ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name) || !(decl.parent.flags & ts.NodeFlags.Const) || decl.initializer === undefined) return undefined;
+    const init = unwrap(decl.initializer);
+    if (!ts.isObjectLiteralExpression(init) || !uniquePlainKeys(init)) return undefined;
+    const p = init.properties.find((x) => propName(x) === member);
+    return p !== undefined && ts.isPropertyAssignment(p) ? p.initializer : undefined;
+  }
+
+  private identifierValue(id: ts.Identifier, bound: Bound, depth: number): Val {
+    const d = declarationOf(id);
+    if (d === undefined) return id.text === "undefined" ? UNDEFINED : OTHER;
+    if (d.kind === "opaque") return OTHER;
+    if (d.kind === "function") return { k: "fn", alts: [{ fn: d.node, bound }] };
+    if (d.kind === "param") {
+      const w = this.writes(d.node, id.text);
+      // 355-S1-1: a parameter written to anywhere is no longer what the caller passed.
+      return w.opaque || w.rhs.length > 0 ? OTHER : (bound.get(d.node) ?? OTHER);
+    }
+    if (d.kind === "import") {
+      const path = this.path(id);
+      const b = this.bindings.read(path, id.text);
+      if (b.kind === "body") return isFunctionLike(b.node) ? { k: "fn", alts: [{ fn: b.node, bound: NO_BOUND }] } : OTHER;
+      // A constant another module exports (`export const CRON_SECRET = process.env.CRON_SECRET`).
+      const from = this.bindings.importedFrom(path, id.text);
+      const target = from === undefined ? undefined : this.sources.get(from.path);
+      const decl = target === undefined || from === undefined ? undefined : topLevelDeclarations(target).get(from.name);
+      if (decl === undefined || !ts.isVariableDeclaration(decl) || !decl.initializer || !(decl.parent.flags & ts.NodeFlags.Const)) return OTHER;
+      return this.valueOf(decl.initializer, NO_BOUND, depth + 1);
+    }
+    const node = d.element ?? d.decl;
+    if (this.reading.has(node)) return OTHER;
+    const w = this.writes(node, id.text);
+    if (w.opaque) return OTHER;
+    this.reading.add(node);
+    try {
+      const init = d.decl.initializer;
+      if (d.element) {
+        if (w.rhs.length > 0 || init === undefined) return OTHER;
+        // `const { CRON_SECRET } = process.env` (or a T3 env object). A default is refused: an unset
+        // secret would then compare equal to a missing header under `!=` (sr2 E4).
+        if (d.element.parent.parent === d.decl && ts.isObjectBindingPattern(d.element.parent) && !d.element.dotDotDotToken && (this.processEnv(init) || this.envObject(init))) {
+          const name = propName(d.element);
+          return name !== undefined && !d.element.initializer && credentialName(name) ? SECRET : OTHER;
+        }
+        return this.valueOf(init, bound, depth + 1).k === "input" ? INPUT : OTHER;
+      }
+      const sources = [init === undefined ? UNDEFINED : this.valueOf(init, bound, depth + 1)];
+      for (const r of w.rhs) if (!this.dead(r, bound, depth)) sources.push(this.valueOf(r, bound, depth + 1));
+      return this.same(sources);
+    } finally {
+      this.reading.delete(node);
+    }
+  }
+
+  // The function a callee is, when it is exactly one: a declared or bound function, or a member of a
+  // module imported as a namespace (`cron.verifyCron`).
+  private calleeFn(callee0: ts.Expression, bound: Bound, depth: number): FnRef | undefined {
+    const callee = strip(callee0);
+    if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) && declarationOf(callee.expression)?.kind === "import") {
+      const from = this.bindings.importedFrom(this.path(callee), callee.expression.text);
+      const b = from !== undefined && from.name === "*" ? this.bindings.readExport(from.path, callee.name.text) : undefined;
+      return b?.kind === "body" && isFunctionLike(b.node) ? { fn: b.node, bound: NO_BOUND } : undefined;
+    }
+    const v = ts.isIdentifier(callee) || ts.isArrowFunction(callee) || ts.isFunctionExpression(callee) ? this.valueOf(callee, bound, depth) : OTHER;
+    return v.k === "fn" && v.alts.length === 1 ? v.alts[0] : undefined;
+  }
+
+  private packageOf(id: ts.Identifier): string | undefined {
+    return declarationOf(id)?.kind === "import" ? packageImport(id.getSourceFile(), id.text)?.module : undefined;
+  }
+
+  private callValue(e: ts.CallExpression, bound: Bound, depth: number): Val {
+    const callee = strip(e.expression);
+    const arg = (i: number): Val => {
+      const a = e.arguments[i];
+      return a === undefined || ts.isSpreadElement(a) ? OTHER : this.valueOf(a, bound, depth + 1);
+    };
+    const only = (v: Val): Val => (v.k === "input" || v.k === "secret" ? v : OTHER);
+    if (ts.isIdentifier(callee)) {
+      if (/^(?:headers|cookies)$/.test(callee.text) && this.packageOf(callee) === "next/headers") return INPUT;
+      if (/^(?:String|encodeURIComponent|decodeURIComponent|atob|btoa)$/.test(callee.text) && declarationOf(callee) === undefined) return only(arg(0));
+      if (callee.text === "createHmac" && /^(?:node:)?crypto$/.test(this.packageOf(callee) ?? "")) return arg(1).k === "secret" ? SECRET : OTHER;
+    } else if (ts.isPropertyAccessExpression(callee)) {
+      const method = callee.name.text;
+      if (NOT_THE_VALUE_METHOD.test(method)) return OTHER;
+      const receiver = this.valueOf(callee.expression, bound, depth + 1);
+      if (receiver.k === "input") return INPUT;
+      if (receiver.k === "secret") return KEEPS_THE_SECRET.test(method) ? SECRET : OTHER;
+      const root = strip(callee.expression);
+      // `createHash("sha256").update(value)`: the digest stands for the value hashed.
+      if (method === "update" && ts.isCallExpression(root)) {
+        const hash = strip(root.expression);
+        const name = ts.isIdentifier(hash) ? hash : ts.isPropertyAccessExpression(hash) && ts.isIdentifier(strip(hash.expression)) ? hash.name : undefined;
+        const owner = ts.isIdentifier(hash) ? hash : ts.isPropertyAccessExpression(hash) ? (strip(hash.expression) as ts.Identifier) : undefined;
+        if (name?.text === "createHash" && owner !== undefined && (/^(?:node:)?crypto$/.test(this.packageOf(owner) ?? "") || (owner !== hash && owner.text === "crypto" && declarationOf(owner) === undefined))) return only(arg(0));
+      }
+      if (ts.isIdentifier(root)) {
+        const d = declarationOf(root);
+        const global = d === undefined;
+        if (global && ((root.text === "Buffer" && method === "from") || (root.text === "JSON" && method === "parse") || (root.text === "Object" && (method === "fromEntries" || method === "assign")))) return only(arg(0));
+        if (method === "createHmac" && (global ? root.text === "crypto" : /^(?:node:)?crypto$/.test(this.packageOf(root) ?? ""))) return arg(1).k === "secret" ? SECRET : OTHER;
+      } else if (method === "encode" && ts.isNewExpression(root) && ts.isIdentifier(root.expression) && root.expression.text === "TextEncoder" && declarationOf(root.expression) === undefined) return only(arg(0));
+    }
+    // An application function: what its returns evaluate to, with its parameters bound.
+    const f = this.calleeFn(callee, bound, depth);
+    if (f === undefined) return OTHER;
+    const called = { fn: f.fn, bound: this.bind(f, e.arguments, bound, depth) };
+    return this.same(this.liveReturns(called, depth + 1).map((r) => (r === undefined ? UNDEFINED : this.valueOf(r, called.bound, depth + 1))));
+  }
+
+  // The parameters of a call, bound to what the call site passes (GitLab #2279): never to what a
+  // parameter is called.
+  private bind(ref: FnRef, args: readonly ts.Expression[], caller: Bound, depth: number): Bound {
+    const bound = new Map(ref.bound);
+    const spread = args.findIndex((a) => ts.isSpreadElement(a));
+    const at = (i: number): ts.Expression | undefined => {
+      const a = spread >= 0 && i >= spread ? args[spread] : args[i];
+      return a !== undefined && ts.isSpreadElement(a) ? a.expression : a;
+    };
+    const pattern = (name: ts.BindingPattern, a: ts.Expression | undefined, whole: Val) => {
+      const literal = a !== undefined && ts.isObjectLiteralExpression(strip(a)) ? (strip(a) as ts.ObjectLiteralExpression) : undefined;
+      for (const el of name.elements) {
+        if (ts.isOmittedExpression(el)) continue;
+        let v: Val = whole.k === "input" ? INPUT : OTHER;
+        if (literal !== undefined) {
+          const p = literal.properties.find((x) => propName(x) !== undefined && propName(x) === propName(el));
+          v = p !== undefined && ts.isPropertyAssignment(p) ? this.valueOf(p.initializer, caller, depth + 1) : p !== undefined && ts.isShorthandPropertyAssignment(p) ? this.valueOf(p.name, caller, depth + 1) : OTHER;
+        }
+        if (ts.isIdentifier(el.name)) bound.set(el, v);
+        else pattern(el.name, undefined, v.k === "input" ? INPUT : OTHER);
+      }
+    };
+    ref.fn.parameters.forEach((p, i) => {
+      if (p.dotDotDotToken) {
+        const rest = args.slice(i).map((a) => this.valueOf(ts.isSpreadElement(a) ? a.expression : a, caller, depth + 1));
+        if (ts.isIdentifier(p.name)) bound.set(p, rest.length > 0 && rest.every((v) => v.k === "input") ? INPUT : OTHER);
+        return;
+      }
+      const a = at(i);
+      const passed = a === undefined ? UNDEFINED : this.valueOf(a, caller, depth + 1);
+      // A default replaces a missing argument with a value this judgement does not follow.
+      const v = p.initializer && passed.k === "const" && passed.type === "undefined" ? OTHER : passed;
+      if (ts.isIdentifier(p.name)) bound.set(p, v);
+      else pattern(p.name, a, v);
+    });
+    return bound;
+  }
+
+  // The `return` expressions a call can reach, leaving out branches the bound arguments rule out
+  // (`withError(scope, handler)` against `withError(handler)`). A bare `return` is undefined.
+  private liveReturns(ref: FnRef, depth: number): (ts.Expression | undefined)[] {
+    const { fn, bound } = ref;
+    if (fn.body === undefined) return [];
+    if (!ts.isBlock(fn.body)) return [fn.body];
+    const out: (ts.Expression | undefined)[] = [];
+    const nested = (n: ts.Node): void => {
+      if (ts.isReturnStatement(n)) out.push(n.expression);
+      else if (!ts.isFunctionLike(n) && !ts.isClassLike(n)) ts.forEachChild(n, nested);
+    };
+    const walk = (stmts: readonly ts.Statement[]): boolean => {
+      for (const s of stmts) {
+        if (ts.isReturnStatement(s)) {
+          out.push(s.expression);
+          return true;
+        }
+        if (ts.isThrowStatement(s)) return true;
+        if (ts.isBlock(s)) {
+          if (walk(s.statements)) return true;
+        } else if (ts.isIfStatement(s)) {
+          const c = this.staticCond(s.expression, bound, depth);
+          const then = c === false ? false : walk(statementsOf(s.thenStatement));
+          const other = c === true || !s.elseStatement ? false : walk(statementsOf(s.elseStatement));
+          if (c === true ? then : c === false ? other : then && other) return true;
+        } else if (ts.isTryStatement(s)) {
+          const tried = walk(s.tryBlock.statements);
+          const caught = s.catchClause ? walk(s.catchClause.block.statements) : true;
+          if ((s.finallyBlock && walk(s.finallyBlock.statements)) || (tried && caught)) return true;
+        } else nested(s);
+      }
+      return false;
+    };
+    walk(fn.body.statements);
+    return out;
+  }
+
+  private secretPair(a: ts.Expression | undefined, b: ts.Expression | undefined, bound: Bound, depth: number): boolean {
+    if (a === undefined || b === undefined) return false;
+    const x = this.valueOf(a, bound, depth + 1).k;
+    const y = this.valueOf(b, bound, depth + 1).k;
+    return (x === "input" && y === "secret") || (x === "secret" && y === "input");
+  }
+
+  private timingSafeEqual(callee: ts.Expression): boolean {
+    const crypto = (id: ts.Identifier) => /^(?:node:)?crypto$/.test(this.packageOf(id) ?? "");
+    if (ts.isIdentifier(callee)) return callee.text === "timingSafeEqual" && crypto(callee);
+    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "timingSafeEqual") return false;
+    const root = strip(callee.expression);
+    return ts.isIdentifier(root) && (declarationOf(root) === undefined ? root.text === "crypto" : crypto(root));
+  }
+
+  // An operand that reads only the secret (`secret`, `!secret`, `secret !== ""`, `secret == null`):
+  // whether the check is configured, never anything about the request.
+  private readsOnlySecret(e0: ts.Expression, bound: Bound, depth: number): boolean {
+    let e = strip(e0);
+    while (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) e = strip(e.operand);
+    if (ts.isBinaryExpression(e) && EQUALITY.has(e.operatorToken.kind)) {
+      const l = this.valueOf(e.left, bound, depth + 1).k;
+      const r = this.valueOf(e.right, bound, depth + 1).k;
+      return (l === "secret" && r === "const") || (l === "const" && r === "secret");
+    }
+    return this.valueOf(e, bound, depth + 1).k === "secret";
+  }
+
+  private truthiness(e0: ts.Expression, bound: Bound, depth: number): boolean | undefined {
+    const e = strip(e0);
+    if (ts.isNewExpression(e)) return true;
+    // `Response.json(…)`, `NextResponse.redirect(…)`: a response object.
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ts.isIdentifier(e.expression.expression) && /^(?:Response|NextResponse)$/.test(e.expression.expression.text)) {
+      const d = declarationOf(e.expression.expression);
+      if (d === undefined || d.kind === "import") return true;
+    }
+    const v = this.valueOf(e, bound, depth + 1);
+    return v.k === "const" ? v.truthy : v.k === "fn" ? true : undefined;
+  }
+
+  // Clause (c): the truthiness of `e` when the secret does not match, or undefined when `e` is not
+  // settled by a comparison of request input with the secret. `flatten`: `e` is returned from an
+  // async function, so a promise it holds is awaited by that function's caller.
+  private sense(e0: ts.Expression, bound: Bound, depth: number, flatten = false): Sense | undefined {
+    if (this.spent(depth)) return undefined;
+    let e = stripTypes(e0);
+    let awaited = flatten;
+    while (ts.isAwaitExpression(e)) {
+      awaited = true;
+      e = stripTypes(e.expression);
+    }
+    if (ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken) {
+      const s = this.sense(e.operand, bound, depth + 1);
+      return s === undefined ? undefined : flip(s);
+    }
+    if (ts.isBinaryExpression(e)) {
+      const op = e.operatorToken.kind;
+      // Strict equality only: under `==` an unset secret equals a missing header (GitLab #2295).
+      if (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsEqualsToken) {
+        if (!this.secretPair(e.left, e.right, bound, depth)) return undefined;
+        return op === ts.SyntaxKind.EqualsEqualsEqualsToken ? "falsy" : "truthy";
+      }
+      if (op !== ts.SyntaxKind.AmpersandAmpersandToken && op !== ts.SyntaxKind.BarBarToken) return undefined;
+      const l = this.sense(e.left, bound, depth + 1);
+      const r = this.sense(e.right, bound, depth + 1);
+      // `a && b` is falsy when either side is, `a || b` truthy when either side is: one operand of
+      // that sense settles the result whatever stands beside it.
+      const settles: Sense = op === ts.SyntaxKind.AmpersandAmpersandToken ? "falsy" : "truthy";
+      if (l === settles || r === settles) return settles;
+      if (l !== undefined && r !== undefined) return l;
+      const one = l ?? r;
+      return one !== undefined && this.readsOnlySecret(l === undefined ? e.left : e.right, bound, depth) ? one : undefined;
+    }
+    if (ts.isConditionalExpression(e)) {
+      const c = this.sense(e.condition, bound, depth + 1);
+      if (c === undefined) return undefined;
+      const mismatch = this.truthiness(c === "truthy" ? e.whenTrue : e.whenFalse, bound, depth);
+      const match = this.truthiness(c === "truthy" ? e.whenFalse : e.whenTrue, bound, depth);
+      return mismatch === undefined || match === undefined || mismatch === match ? undefined : mismatch ? "truthy" : "falsy";
+    }
+    if (ts.isIdentifier(e)) return this.localSense(e, bound, depth);
+    if (!ts.isCallExpression(e)) return undefined;
+    const callee = strip(e.expression);
+    if (this.timingSafeEqual(callee)) return e.arguments.length === 2 && this.secretPair(e.arguments[0], e.arguments[1], bound, depth) ? "falsy" : undefined;
+    if (ts.isIdentifier(callee) && callee.text === "Boolean" && declarationOf(callee) === undefined) return e.arguments[0] === undefined ? undefined : this.sense(e.arguments[0], bound, depth + 1);
+    const f = this.calleeFn(callee, bound, depth);
+    // 355-S1-3: an async helper's promise is always truthy; only its awaited result is the check.
+    if (f === undefined || (isAsync(f.fn) && !awaited)) return undefined;
+    return this.predicate({ fn: f.fn, bound: this.bind(f, e.arguments, bound, depth) }, depth + 1);
+  }
+
+  // A local that holds a comparison's result: every assignment to it is a comparison of one sense
+  // or a constant that fails closed (`let valid = false; try { valid = timingSafeEqual(…) } catch {
+  // valid = false }`). One assignment of anything else (`ok = true`) and it holds nothing known.
+  private localSense(id: ts.Identifier, bound: Bound, depth: number): Sense | undefined {
+    const d = declarationOf(id);
+    if (d?.kind !== "var" || d.element !== undefined || this.reading.has(d.decl)) return undefined;
+    const w = this.writes(d.decl, id.text);
+    if (w.opaque) return undefined;
+    this.reading.add(d.decl);
+    try {
+      let found: Sense | undefined;
+      const constants: boolean[] = d.decl.initializer === undefined ? [false] : [];
+      for (const src of [...(d.decl.initializer ? [d.decl.initializer] : []), ...w.rhs.filter((r) => !this.dead(r, bound, depth))]) {
+        const s = this.sense(src, bound, depth + 1);
+        if (s !== undefined) {
+          if (found !== undefined && found !== s) return undefined;
+          found = s;
+          continue;
+        }
+        const t = this.truthiness(src, bound, depth);
+        if (t === undefined) return undefined;
+        constants.push(t);
+      }
+      return found !== undefined && constants.every((t) => t === (found === "truthy")) ? found : undefined;
+    } finally {
+      this.reading.delete(d.decl);
+    }
+  }
+
+  // A helper whose RESULT is the check (clause c through a helper): every result a caller who does
+  // not hold the secret can get has one truthiness, which is the helper's sense. Results only a
+  // matching caller reaches are not constrained; a result of unknown truthiness on a mismatch path,
+  // or one of the other truthiness (`if (dev) return true`), refuses the helper.
+  private predicate(ref: FnRef, depth: number): Sense | undefined {
+    if (this.spent(depth)) return undefined;
+    const key = this.key("predicate", ref);
+    const memo = this.memo.get(key);
+    if (memo !== undefined) return memo === null || typeof memo === "boolean" ? undefined : memo;
+    this.memo.set(key, null);
+    const r = this.predicateOf(ref, depth);
+    if (this.steps <= SECRET_JUDGE_STEPS) this.memo.set(key, r ?? null);
+    else this.memo.delete(key);
+    return r;
+  }
+
+  private predicateOf(ref: FnRef, depth: number): Sense | undefined {
+    const { fn, bound } = ref;
+    if (fn.body === undefined) return undefined;
+    const flatten = isAsync(fn);
+    if (!ts.isBlock(fn.body)) return this.sense(fn.body, bound, depth, flatten);
+    const exits: (Sense | "unknown")[] = [];
+    let sited = false;
+    const result = (e: ts.Expression | undefined): void => {
+      if (e === undefined) return void exits.push("falsy");
+      const s = this.sense(e, bound, depth, flatten);
+      if (s !== undefined) sited = true;
+      const t = s === undefined ? this.truthiness(e, bound, depth) : undefined;
+      exits.push(s ?? (t === undefined ? "unknown" : t ? "truthy" : "falsy"));
+    };
+    const nested = (n: ts.Node): void => {
+      if (ts.isReturnStatement(n)) result(n.expression);
+      else if (!ts.isFunctionLike(n) && !ts.isClassLike(n)) ts.forEachChild(n, nested);
+    };
+    // Returns whether the statements always exit, and whether only a matching caller runs what
+    // follows them. `matchOnly`: only a matching caller runs these statements.
+    const walk = (stmts: readonly ts.Statement[], matchOnly: boolean): { exit: boolean; matchOnly: boolean } => {
+      for (const s of stmts) {
+        if (ts.isReturnStatement(s)) {
+          if (!matchOnly) result(s.expression);
+          return { exit: true, matchOnly };
+        }
+        if (ts.isThrowStatement(s)) {
+          if (!matchOnly && this.swallowed(s, fn, "throw")) exits.push("unknown");
+          return { exit: true, matchOnly };
+        }
+        if (ts.isBlock(s)) {
+          const inner = walk(s.statements, matchOnly);
+          if (inner.exit) return inner;
+          matchOnly = inner.matchOnly;
+        } else if (ts.isIfStatement(s)) {
+          const then = statementsOf(s.thenStatement);
+          const other = s.elseStatement ? statementsOf(s.elseStatement) : undefined;
+          const fixed = this.staticCond(s.expression, bound, depth);
+          if (fixed !== undefined) {
+            const live = fixed ? then : other;
+            const inner = live ? walk(live, matchOnly) : { exit: false, matchOnly };
+            if (inner.exit) return inner;
+            matchOnly = inner.matchOnly;
+            continue;
+          }
+          const sn = matchOnly ? undefined : this.sense(s.expression, bound, depth);
+          if (sn !== undefined) {
+            sited = true;
+            const mismatch = sn === "truthy" ? then : other;
+            const match = sn === "truthy" ? other : then;
+            const bad = mismatch ? walk(mismatch, false).exit : false;
+            const good = match ? walk(match, true).exit : false;
+            if (bad && good) return { exit: true, matchOnly };
+            if (bad) matchOnly = true;
+            continue;
+          }
+          const a = walk(then, matchOnly).exit;
+          const b = other ? walk(other, matchOnly).exit : false;
+          if (a && b) return { exit: true, matchOnly };
+        } else if (ts.isTryStatement(s)) {
+          const tried = walk(s.tryBlock.statements, matchOnly);
+          const caught = s.catchClause ? walk(s.catchClause.block.statements, matchOnly).exit : true;
+          if ((s.finallyBlock && walk(s.finallyBlock.statements, matchOnly).exit) || (tried.exit && caught)) return { exit: true, matchOnly };
+          // A mismatch that left the `try` for good (its `catch`, if any, exits too) does not come back.
+          if (caught) matchOnly = tried.matchOnly;
+        } else if (!matchOnly) nested(s);
+      }
+      return { exit: false, matchOnly };
+    };
+    const end = walk(fn.body.statements, false);
+    // Falling off the end returns undefined.
+    if (!end.exit && !end.matchOnly) exits.push("falsy");
+    const [first] = exits;
+    return sited && first !== undefined && first !== "unknown" && exits.every((x) => x === first) ? first : undefined;
+  }
+
+  // Whether a throw or deny call at `n` is caught, inside `fn`, by a `catch` that carries on. In a
+  // handler a `catch` that returns still ends the request; in a helper it must throw again.
+  private swallowed(n: ts.Node, fn: Fn, how: "any" | "throw"): boolean {
+    for (let c = n; c !== fn && !ts.isSourceFile(c); c = c.parent) {
+      const p = c.parent;
+      if (ts.isTryStatement(p) && p.tryBlock === c && p.catchClause && !this.exits(p.catchClause.block, fn, how)) return true;
+    }
+    return false;
+  }
+
+  private denyCall(e0: ts.Expression): boolean {
+    const e = strip(e0);
+    return ts.isCallExpression(e) && ts.isIdentifier(e.expression) && DENY_CALL.test(e.expression.text) && this.packageOf(e.expression) !== undefined;
+  }
+
+  // Whether a statement always leaves the function: a `return` (in a handler), a throw or deny call
+  // no `catch` swallows, a block ending in one, or an `if` whose two branches both do.
+  private exits(s: ts.Statement, fn: Fn, how: "any" | "throw"): boolean {
+    if (ts.isBlock(s)) {
+      const last = s.statements.at(-1);
+      return last !== undefined && this.exits(last, fn, how);
+    }
+    if (ts.isReturnStatement(s)) return how === "any";
+    if (ts.isThrowStatement(s)) return !this.swallowed(s, fn, how);
+    if (ts.isExpressionStatement(s)) return this.denyCall(s.expression) && !this.swallowed(s, fn, how);
+    return ts.isIfStatement(s) && s.elseStatement !== undefined && this.exits(s.thenStatement, fn, how) && this.exits(s.elseStatement, fn, how);
+  }
+
+  // The branch a non-matching caller takes ends the function AND is not the route's work in disguise
+  // (an inverted check, `if (!ok) return handler(req)`): it awaits nothing and calls no function it
+  // was handed. A denial needs neither; the work a route protects needs one or the other.
+  private refuses(branch: ts.Statement, fn: Fn, how: "any" | "throw"): boolean {
+    if (!this.exits(branch, fn, how)) return false;
+    let works = false;
+    const visit = (n: ts.Node): void => {
+      if (works || ts.isFunctionLike(n)) return;
+      if (ts.isAwaitExpression(n) || (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && declarationOf(n.expression)?.kind === "param")) works = true;
+      else ts.forEachChild(n, visit);
+    };
+    visit(branch);
+    return !works;
+  }
+
+  // What follows `if (<matches>) { …; return … }` with no `else` runs only for a caller who does not
+  // match. It is a denial only when it is nothing but one: a throw, a deny call, or a `return` of a
+  // 4xx response, after at most one other statement. Anything longer is the route's work.
+  private denial(rest: readonly ts.Statement[], fn: Fn, how: "any" | "throw"): boolean {
+    const last = rest.at(-1);
+    if (last === undefined || rest.length > 2 || (rest.length === 2 && !ts.isExpressionStatement(rest[0] as ts.Statement))) return false;
+    if (!ts.isReturnStatement(last)) return this.exits(last, fn, how);
+    return how === "any" && this.denialReturn(last);
+  }
+
+  // The statements every call of a function runs, in order: its body, the `try` blocks in it, and
+  // the branch of an `if` the bound arguments settle. Not a branch, a loop body, a `catch` or a
+  // nested function: a check there runs for some requests only (GitLab #2284's class).
+  private *mainline(stmts: readonly ts.Statement[], bound: Bound, depth: number): Generator<{ s: ts.Statement; rest: readonly ts.Statement[] }, boolean> {
+    for (const [i, s] of stmts.entries()) {
+      if (ts.isBlock(s)) {
+        if (yield* this.mainline(s.statements, bound, depth)) return true;
+      } else if (ts.isTryStatement(s)) {
+        if (yield* this.mainline(s.tryBlock.statements, bound, depth)) return true;
+      } else {
+        const fixed = ts.isIfStatement(s) ? this.staticCond(s.expression, bound, depth) : undefined;
+        if (ts.isIfStatement(s) && fixed !== undefined) {
+          const live = fixed ? s.thenStatement : s.elseStatement;
+          if (live && (yield* this.mainline(statementsOf(live), bound, depth))) return true;
+          continue;
+        }
+        yield { s, rest: stmts.slice(i + 1) };
+        if (ts.isReturnStatement(s) || ts.isThrowStatement(s)) return true;
+      }
+    }
+    return false;
+  }
+
+  // Clause (d). `entry`: `ref` is the request's handler, and the request ends on a mismatch.
+  // `asserts`: `ref` is a helper that throws (or calls a deny) on a mismatch, so its caller need
+  // only run it.
+  private denies(ref: FnRef, mode: "entry" | "asserts", depth: number): boolean {
+    if (this.spent(depth)) return false;
+    const key = this.key(mode, ref);
+    const memo = this.memo.get(key);
+    if (memo !== undefined) return memo === true;
+    this.memo.set(key, null);
+    const r = this.deniesOf(ref, mode, depth);
+    if (this.steps <= SECRET_JUDGE_STEPS) this.memo.set(key, r);
+    else this.memo.delete(key);
+    return r;
+  }
+
+  private deniesOf(ref: FnRef, mode: "entry" | "asserts", depth: number): boolean {
+    const { fn, bound } = ref;
+    if (fn.body === undefined) return false;
+    if (!ts.isBlock(fn.body)) return mode === "entry" && this.delegates(fn.body, ref, depth);
+    let last: ts.Statement | undefined;
+    for (const { s, rest } of this.mainline(fn.body.statements, bound, depth)) {
+      last = s;
+      if (this.statementDenies(s, rest, ref, mode, depth)) return true;
+      // "On every path": a statement before the check that can end the function WITHOUT denying
+      // (`if (req.method === "GET") return work()`, `if (!header) return ok`) lets a caller past it.
+      if (this.leavesUnchecked(s, ref, mode, depth)) return false;
+    }
+    return mode === "entry" && last !== undefined && ts.isReturnStatement(last) && last.expression !== undefined && this.delegates(last.expression, ref, depth);
+  }
+
+  // Whether a statement that comes before the check can return without denying. A `return` is
+  // harmless when only a caller who MATCHES reaches it (the match branch of an `if` on the comparison),
+  // when it is a denial (a 4xx or 5xx response, a deny call), or when it hands the request to a
+  // function a known request verifier built (REQUEST_VERIFIERS). In a helper that throws on a
+  // mismatch, any earlier `return` lets the caller through.
+  private leavesUnchecked(s: ts.Statement, ref: FnRef, mode: "entry" | "asserts", depth: number): boolean {
+    const { bound } = ref;
+    let leaves = false;
+    const visit = (n: ts.Node): void => {
+      if (leaves || ts.isFunctionLike(n) || ts.isClassLike(n)) return;
+      if (ts.isReturnStatement(n)) {
+        if (mode === "asserts" || !(this.denialReturn(n) || this.constantAnswer(n.expression) || this.verifiedHandOff(n.expression))) leaves = true;
+        return;
+      }
+      if (ts.isIfStatement(n)) {
+        const fixed = this.staticCond(n.expression, bound, depth);
+        const sn = fixed === undefined ? this.sense(n.expression, bound, depth) : undefined;
+        if (fixed !== true && sn !== "falsy") visit(n.thenStatement);
+        if (n.elseStatement && fixed !== false && sn !== "truthy") visit(n.elseStatement);
+        return;
+      }
+      ts.forEachChild(n, visit);
+    };
+    if (!ts.isReturnStatement(s)) visit(s);
+    return leaves;
+  }
+
+  // `return new Response("no", { status: 401 })`, `return res.status(405).end()`, `return notFound()`,
+  // or a bare `return` straight after a statement that sent such a status.
+  private denialReturn(r: ts.ReturnStatement): boolean {
+    const sent = (e: ts.Expression): boolean => {
+      let status = this.denyCall(e);
+      const visit = (n: ts.Node): void => {
+        if (status || ts.isFunctionLike(n)) return;
+        const p = n.parent;
+        const code = ts.isNumericLiteral(n) ? Number(n.text) : 0;
+        if (code >= 400 && code < 600 && ((ts.isPropertyAssignment(p) && propName(p) === "status") || (ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && /^(?:status|sendStatus|writeHead)$/.test(p.expression.name.text)))) status = true;
+        else ts.forEachChild(n, visit);
+      };
+      visit(e);
+      return status;
+    };
+    if (r.expression !== undefined) return sent(r.expression);
+    const block = r.parent;
+    const before = ts.isBlock(block) ? block.statements[block.statements.indexOf(r) - 1] : undefined;
+    return before !== undefined && ts.isExpressionStatement(before) && sent(before.expression);
+  }
+
+  // `return NextResponse.json({ status: "ok" })`: a response built from literals alone carries nothing
+  // the route read (inbox-zero's /api/health answers a load balancer this way before its key check).
+  private constantAnswer(e: ts.Expression | undefined): boolean {
+    if (e === undefined) return false;
+    let constant = true;
+    const visit = (n: ts.Node): void => {
+      if (!constant) return;
+      if (ts.isIdentifier(n)) {
+        const p = n.parent;
+        const label = (ts.isPropertyAccessExpression(p) && p.name === n) || (ts.isPropertyAssignment(p) && p.name === n);
+        if (!label && !(/^(?:Response|NextResponse|undefined)$/.test(n.text) && declarationOf(n)?.kind !== "var" && declarationOf(n)?.kind !== "param")) constant = false;
+      } else if (ts.isFunctionLike(n) || ts.isAwaitExpression(n) || ts.isShorthandPropertyAssignment(n) || ts.isSpreadElement(n) || ts.isSpreadAssignment(n) || ts.isTemplateExpression(n) || n.kind === ts.SyntaxKind.ThisKeyword) constant = false;
+      else ts.forEachChild(n, visit);
+    };
+    visit(e);
+    return constant;
+  }
+
+  // `return verified(request, context)` where `verified` is what a known request verifier of a
+  // library returned (`const verified = verifySignatureAppRouter(handler)`): that path is checked by
+  // the library, not left open.
+  private verifiedHandOff(e0: ts.Expression | undefined): boolean {
+    const e = e0 === undefined ? undefined : strip(e0);
+    if (e === undefined || !ts.isCallExpression(e)) return false;
+    let built: ts.Expression = strip(e.expression);
+    if (ts.isIdentifier(built)) {
+      const d = declarationOf(built);
+      if (d?.kind !== "var" || d.element !== undefined || d.decl.initializer === undefined || this.writes(d.decl, built.text).rhs.length > 0) return false;
+      built = strip(d.decl.initializer);
+    }
+    if (!ts.isCallExpression(built) || !ts.isIdentifier(built.expression) || declarationOf(built.expression)?.kind !== "import") return false;
+    const b = this.bindings.read(this.path(built), built.expression.text);
+    return b.kind === "library" && REQUEST_VERIFIERS.some((v) => v.module.test(b.module) && v.name.test(b.name));
+  }
+
+  private statementDenies(s: ts.Statement, rest: readonly ts.Statement[], ref: FnRef, mode: "entry" | "asserts", depth: number): boolean {
+    const { fn, bound } = ref;
+    const how = mode === "entry" ? "any" : "throw";
+    if (ts.isIfStatement(s)) {
+      const sn = this.sense(s.expression, bound, depth);
+      if (sn === "truthy" && this.refuses(s.thenStatement, fn, how)) return true;
+      if (sn === "falsy" && (s.elseStatement ? this.refuses(s.elseStatement, fn, how) : this.exits(s.thenStatement, fn, "any") && this.denial(rest, fn, how))) return true;
+    }
+    // What the statement RUNS denies, whatever is done with the result: an assert, `ok || deny()`, or
+    // a call of a helper that throws on a mismatch, where the statement always makes that call (its own
+    // expression, under `!` or `await`). A throw a `catch` swallows denies nothing.
+    if (this.swallowed(s, fn, how)) return false;
+    const values = ts.isExpressionStatement(s) || ts.isIfStatement(s) ? [s.expression] : ts.isReturnStatement(s) && s.expression ? [s.expression] : ts.isVariableStatement(s) ? s.declarationList.declarations.flatMap((d) => (d.initializer ? [d.initializer] : [])) : [];
+    for (const v of values) {
+      let e = stripTypes(v);
+      let awaited = ts.isReturnStatement(s);
+      for (;;) {
+        if (ts.isAwaitExpression(e)) awaited = true;
+        else if (!(ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken)) break;
+        e = stripTypes(ts.isAwaitExpression(e) ? e.expression : e.operand);
+      }
+      // `ok || deny()`, `bad && deny()`.
+      if (ts.isExpressionStatement(s) && ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.BarBarToken || e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)) {
+        const need: Sense = e.operatorToken.kind === ts.SyntaxKind.BarBarToken ? "falsy" : "truthy";
+        if (this.sense(e.left, bound, depth) === need && this.throwsWhenRun(e.right)) return true;
+      }
+      if (!ts.isCallExpression(e)) continue;
+      const [first] = e.arguments;
+      if (first !== undefined && this.assertCall(e) && this.sense(first, bound, depth) === "falsy") return true;
+      const f = this.calleeFn(e.expression, bound, depth);
+      // An async helper's rejection reaches this function only when it is awaited (or returned).
+      if (f !== undefined && (!isAsync(f.fn) || awaited) && this.denies({ fn: f.fn, bound: this.bind(f, e.arguments, bound, depth) }, "asserts", depth + 1)) return true;
+    }
+    return false;
+  }
+
+  // `assert(x)`, `assert.ok(x)`, `invariant(x)` from a package: it throws when `x` is falsy.
+  private assertCall(e: ts.CallExpression): boolean {
+    const callee = strip(e.expression);
+    const root = ts.isPropertyAccessExpression(callee) ? strip(callee.expression) : callee;
+    if (!ts.isIdentifier(root) || !/^(?:assert|invariant)$/.test(root.text) || this.packageOf(root) === undefined) return false;
+    return callee === root || (ts.isPropertyAccessExpression(callee) && /^(?:ok|strict)$/.test(callee.name.text));
+  }
+
+  // A deny call, or a function called on the spot whose body ends in a throw.
+  private throwsWhenRun(e0: ts.Expression): boolean {
+    const e = strip(e0);
+    if (this.denyCall(e)) return true;
+    if (!ts.isCallExpression(e)) return false;
+    const callee = strip(e.expression);
+    if (!(ts.isArrowFunction(callee) || ts.isFunctionExpression(callee)) || !ts.isBlock(callee.body)) return false;
+    const last = callee.body.statements.at(-1);
+    return last !== undefined && ts.isThrowStatement(last) && !this.swallowed(last, callee, "throw");
+  }
+
+  // `<storage>.run(store, fn)` on a Node AsyncLocalStorage: it calls `fn` and returns its result.
+  private asyncLocalStorage(e0: ts.Expression, depth = 0): boolean {
+    const e = strip(e0);
+    if (ts.isNewExpression(e)) return ts.isIdentifier(e.expression) && /^(?:node:)?async_hooks$/.test(this.packageOf(e.expression) ?? "") && packageImport(e.getSourceFile(), e.expression.text)?.name === "AsyncLocalStorage";
+    if (!ts.isIdentifier(e) || depth > 1) return false;
+    const d = declarationOf(e);
+    if (d?.kind === "var") return d.element === undefined && d.decl.initializer !== undefined && ts.isSourceFile(d.scope) && this.writes(d.decl, e.text).rhs.length === 0 && this.asyncLocalStorage(d.decl.initializer, depth + 1);
+    if (d?.kind !== "import") return false;
+    const from = this.bindings.importedFrom(this.path(e), e.text);
+    const target = from === undefined ? undefined : this.sources.get(from.path);
+    const decl = target === undefined || from === undefined ? undefined : topLevelDeclarations(target).get(from.name);
+    return decl !== undefined && ts.isVariableDeclaration(decl) && decl.initializer !== undefined && this.asyncLocalStorage(decl.initializer, depth + 1);
+  }
+
+  // A handler that hands the request on: its final `return` is a call (or a local holding one) of a
+  // function that itself denies as a handler, with the arguments this one passes. That function's
+  // result is this one's result, so its early return is the response.
+  private delegates(e0: ts.Expression, ref: FnRef, depth: number): boolean {
+    const { fn, bound } = ref;
+    let e = strip(e0);
+    if (ts.isIdentifier(e)) {
+      const d = declarationOf(e);
+      if (d?.kind !== "var" || d.element !== undefined || d.decl.initializer === undefined) return false;
+      const w = this.writes(d.decl, e.text);
+      if (w.opaque || w.rhs.length > 0) return false;
+      let owner: ts.Node = d.decl;
+      while (!ts.isSourceFile(owner) && !ts.isFunctionLike(owner)) owner = owner.parent;
+      if (owner !== fn) return false;
+      e = strip(d.decl.initializer);
+    }
+    if (!ts.isCallExpression(e)) return false;
+    const callee = strip(e.expression);
+    let targets: FnRef[] = [];
+    if (ts.isPropertyAccessExpression(callee) && callee.name.text === "run" && e.arguments.length === 2 && this.asyncLocalStorage(callee.expression)) {
+      const v = this.valueOf(e.arguments[1] as ts.Expression, bound, depth + 1);
+      if (v.k === "fn") targets = [...v.alts];
+    } else {
+      const v = ts.isIdentifier(callee) ? this.valueOf(callee, bound, depth + 1) : undefined;
+      const member = v === undefined ? this.calleeFn(callee, bound, depth) : undefined;
+      const alts = v?.k === "fn" ? v.alts : member ? [member] : [];
+      targets = alts.map((a) => ({ fn: a.fn, bound: this.bind(a, e.arguments, bound, depth) }));
+    }
+    return targets.length > 0 && targets.every((t) => this.denies(t, "entry", depth + 1));
+  }
 }
 
 // How deep a helper's own helpers are judged (the route's direct callee is depth 1).
@@ -2555,99 +3484,49 @@ const NO_PARAMS: Params = new Map();
 // `emailAccountMiddleware` to `withMiddleware`, which calls it), up to HELPER_DEPTH helpers deep.
 // GateResolver still finds the helpers BindingReader does not read (a namespace import, a dynamic
 // import), with the same structural test; its gateWhere is unchanged for its other callers.
-function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver, bindings: BindingReader, sources: Map<string, ts.SourceFile>): { byName?: string } | undefined {
+function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver, bindings: BindingReader, sources: Map<string, ts.SourceFile>, secrets: SecretJudge): { byName?: string } | undefined {
   const pathOf = new Map([...sources].map(([p, s]) => [s, p] as const));
   // Per helper body and parameter binding: the judgement and the depth it was made with (a deeper
   // allowance can only add).
   const judged = new Map<string, { depth: number; r: InlineCheck }>();
   const signature = (node: ts.Node, params: Params) => `${pathOf.get(node.getSourceFile()) ?? ""}:${node.pos}|${[...params].map(([k, b]) => `${k}=${b.kind === "body" ? `${b.path}:${b.node.pos}` : b.kind === "library" ? `${b.module}#${b.member.join(".")}` : b.kind}`).join(",")}`;
-  const judge = (hpath: string, hsf: ts.SourceFile, node: ts.Node, depth: number, params: Params, inputs: ReadonlySet<string>, returnsHandler = false): InlineCheck => {
-    const key = `${signature(node, params)}|${[...inputs].sort().join(",")}|${returnsHandler}`;
+  const judge = (hpath: string, hsf: ts.SourceFile, node: ts.Node, depth: number, params: Params, inputs: ReadonlySet<string>): InlineCheck => {
+    const key = `${signature(node, params)}|${[...inputs].sort().join(",")}`;
     const memo = judged.get(key);
     if (memo && memo.depth >= depth) return memo.r;
     if (depth <= 0) return { hit: false };
     judged.set(key, { depth, r: { hit: false } }); // a recursive helper: the inner visit sees no check
     const bindingOf = (name: string) => params.get(name) ?? bindings.read(hpath, name);
-    const own = (b: Binding & { kind: "body" }, call: ts.CallExpression) => helperCheck(b, call, node, depth - 1, hpath, hsf, bindingOf, inputs, returnsHandler);
-    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberIsSessionApi(hpath, member), own, (b) => bindings.comparedParams(b), inputs);
+    const own = (b: Binding & { kind: "body" }, call: ts.CallExpression) => helperCheck(b, call, node, depth - 1, hpath, hsf, bindingOf, inputs);
+    const r = checksInline(hsf, node, bindingOf, (member) => bindings.memberIsSessionApi(hpath, member), own, inputs);
     judged.set(key, { depth, r });
     return r;
   };
   // GitLab #2279: a helper's parameter holds request input only when the call site passes request
   // input for it (an input of the caller, `headers()`/`cookies()`, or a value derived from them: an
   // identifier argument is read through the caller's own scope first, so a GET and a POST that each
-  // declare `authHeader` still bind it, 355-R2-2). The parameters of a function the helper returns hold
-  // request input only when that function becomes the route's handler (355-R2-3): the call is what
-  // the route exports, or an argument of a call that is and that passes the argument through to the
-  // request (passesThrough: `withError("x", withQstashOrInternal(…))`), or what a helper whose own
-  // result becomes the handler returns. A factory whose returned comparer
-  // the route calls itself (`const isPro = makeGuard(); isPro("prod_1")`) binds nothing.
-  // MR !355 round 4 (355-S1-1): an argument of an outer call becomes the handler only when that call's
-  // function passes it through to the request: it returns the argument itself, or returns a function
-  // that calls it with a value derived from that function's own parameters (the request), or returns
-  // a call of another helper that does, at most PASS_THROUGH_HOPS deep (inbox-zero: `withError(scope,
-  // handler)` returns `withMiddleware(handler, …)`, which returns `async (req, context) => … handler(
-  // enhancedReq, context)`). `withGuard(makeGuard(), handler)` that calls the guard with a stored value,
-  // or never calls it, does not make the guard the handler.
-  const passesThrough = (b: Binding, index: number, hops: number): boolean => {
-    if (hops <= 0 || b.kind !== "body" || !isFunctionLike(b.node)) return false;
-    const param = b.node.parameters[index];
-    if (param === undefined || !ts.isIdentifier(param.name)) return false;
-    const name = param.name.text;
-    return returnedExpressions(b.node).some((r) => {
-      const e = r === undefined ? undefined : unwrapValue(r);
-      if (e === undefined) return false;
-      if (ts.isIdentifier(e)) return e.text === name;
-      if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) return invokesWithRequest(e, name);
-      if (!ts.isCallExpression(e) || !ts.isIdentifier(e.expression)) return false;
-      const j = e.arguments.findIndex((a) => {
-        const v = unwrapValue(a);
-        return ts.isIdentifier(v) && v.text === name;
-      });
-      return j >= 0 && passesThrough(bindings.read(b.path, e.expression.text), j, hops - 1);
-    });
-  };
-  const becomesHandler = (call: ts.CallExpression, callerReturnsHandler: boolean, callerBinding: (name: string) => Binding): boolean => {
-    let c: ts.Node = call;
-    for (;;) {
-      const p = c.parent;
-      if (ts.isAwaitExpression(p) || ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p)) c = p;
-      else if (ts.isCallExpression(p) && p.arguments.some((a) => a === c)) {
-        const callee = unwrapValue(p.expression);
-        if (!ts.isIdentifier(callee) || !passesThrough(callerBinding(callee.text), p.arguments.indexOf(c as ts.Expression), PASS_THROUGH_HOPS)) return false;
-        c = p;
-      } else break;
-    }
-    const p = c.parent;
-    if (ts.isExportAssignment(p)) return true;
-    if (ts.isVariableDeclaration(p) && p.initializer === c && ts.isVariableDeclarationList(p.parent) && ts.isVariableStatement(p.parent.parent) && isExported(p.parent.parent)) return true;
-    return callerReturnsHandler && (ts.isReturnStatement(p) || (ts.isArrowFunction(p) && p.body === c));
-  };
-  const helperCheck = (body: Binding & { kind: "body" }, call: ts.CallExpression, caller: ts.Node, depth: number, callerPath: string, callerSf: ts.SourceFile, callerBinding: (name: string) => Binding, callerInputs: ReadonlySet<string>, callerReturnsHandler = false): InlineCheck => {
+  // declare `authHeader` still bind it, 355-R2-2). The parameters of a function the helper RETURNS are
+  // not bound here: whether a returned function becomes the route's handler, and what it is called
+  // with, is SecretJudge's question (355-R2-3, 355-S1-1).
+  const helperCheck = (body: Binding & { kind: "body" }, call: ts.CallExpression, caller: ts.Node, depth: number, callerPath: string, callerSf: ts.SourceFile, callerBinding: (name: string) => Binding, callerInputs: ReadonlySet<string>): InlineCheck => {
     const hsf = sources.get(body.path);
     if (hsf === undefined || !(canDeny(body.node) || resultIsConsumed(call, caller) || isExportedInitializer(call))) return { hit: false };
     const params = new Map<string, Binding>();
     const inputs = new Set<string>();
-    const handler = becomesHandler(call, callerReturnsHandler, callerBinding);
     if (isFunctionLike(body.node)) {
-      if (handler) for (const n of returnedFunctionParams(body.node)) inputs.add(n);
-      const envObject = (name: string) => {
-        const b = callerBinding(name);
-        return b.kind === "instance" && ENV_OBJECT_LIBRARY.test(b.module);
-      };
       body.node.parameters.forEach((p, i) => {
         const arg = call.arguments[i];
         if (arg === undefined) return;
         const a0 = unwrapValue(arg);
         const local = ts.isIdentifier(a0) && !callerInputs.has(a0.text) ? localDeclaration(a0)?.initializer : undefined;
-        if (derives(callerSf, local ?? arg, "input", callerInputs, envObject)) for (const n of boundNames(p.name)) inputs.add(n);
+        if (derives(callerSf, local ?? arg, "input", callerInputs)) for (const n of boundNames(p.name)) inputs.add(n);
         if (!ts.isIdentifier(p.name)) return;
         const a = unwrapValue(arg);
         if (ts.isArrowFunction(a) || ts.isFunctionExpression(a)) params.set(p.name.text, { kind: "body", path: callerPath, node: a });
         else if (ts.isIdentifier(a)) params.set(p.name.text, callerBinding(a.text));
       });
     }
-    return judge(body.path, hsf, body.node, depth, params, inputs, handler);
+    return judge(body.path, hsf, body.node, depth, params, inputs);
   };
   // A helper GateResolver finds without a call this pass reads: no parameter is known to hold request
   // input, not even one of a function it returns, since nothing shows that function becomes the
@@ -2668,11 +3547,13 @@ function routeAuthenticates(path: string, sf: ts.SourceFile, gates: GateResolver
   let byName: string | undefined;
   for (const root of routeRoots(sf)) {
     const rootInputs = entryParams(root);
-    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberIsSessionApi(path, member), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), (b) => bindings.comparedParams(b), rootInputs, true);
+    const inline = checksInline(sf, root, routeBinding, (member) => bindings.memberIsSessionApi(path, member), (b, call) => helperCheck(b, call, root, HELPER_DEPTH, path, sf, routeBinding, rootInputs), rootInputs, true);
     if (inline.hit || gates.gateWhere(structural, path, root) !== undefined) return {};
     byName ??= inline.byName;
     if (byName === undefined && gates.gateWhere(byNameOnly, path, root) !== undefined) byName = nameOnly;
   }
+  // The strict judgement, after the parity one: it outranks a by-name clearance, which is weaker.
+  if (secrets.routeChecks(path, sf)) return {};
   return byName === undefined ? undefined : { byName };
 }
 
@@ -2737,6 +3618,7 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
   const gates = new GateResolver(sources, [...aliases]);
   const sourcePaths = new Set(sources.keys());
   const bindings = new BindingReader(sources, sourcePaths, [...aliases], new LibraryPackages(byPath));
+  const secrets = new SecretJudge(sources, bindings);
   const matchedByName: string[] = [];
   const unjudgedCalls: string[] = [];
   const readContext: ReadContext = { sources, sourcePaths, aliases };
@@ -2796,7 +3678,7 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
         continue;
       }
       census.covered++;
-      const cleared = routeAuthenticates(path, sf, gates, bindings, sources);
+      const cleared = routeAuthenticates(path, sf, gates, bindings, sources, secrets);
       if (cleared) {
         census.selfAuthenticated++;
         if (cleared.byName !== undefined) {

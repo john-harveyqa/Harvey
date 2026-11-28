@@ -1569,6 +1569,7 @@ export function secureCompareBuffers(a, b) {
       "the same env from @t3-oss/env-core": { "env.ts": ENV.replace("@t3-oss/env-nextjs", "@t3-oss/env-core"), [ROUTE]: HEALTH },
       "cron: hasCronSecret -> secureCompare -> secureCompareBuffers -> timingSafeEqual": { "env.ts": ENV, "utils/crypto-compare.ts": COMPARE, "utils/cron.ts": CRON, [ROUTE]: CRON_ROUTE },
       "secureCompare called in the route against a process.env secret": { "utils/crypto-compare.ts": COMPARE, [ROUTE]: handler("if (!secureCompare(request.headers.get(\"authorization\"), `Bearer ${process.env.CRON_SECRET}`)) return new Response(\"no\", { status: 401 });", `import { secureCompare } from "../../../utils/crypto-compare";`) },
+      "three compare helpers deep (MR !355 round 5: the chain is followed by binding, with no hop limit of its own)": { "utils/crypto-compare.ts": "import { timingSafeEqual } from \"node:crypto\";\nexport function c1(a, b) { return c2(a, b); }\nfunction c2(a, b) { return c3(a, b); }\nfunction c3(a, b) { return timingSafeEqual(a, b); }", [ROUTE]: handler("if (!c1(request.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });", `import { c1 } from "../../../utils/crypto-compare";`) },
       "an arrow helper comparing its parameters": { "utils/eq.ts": "export const same = (x, y) => x === y;", [ROUTE]: handler("if (!same(request.headers.get(\"x-key\"), process.env.API_KEY)) return new Response(\"no\", { status: 401 });", `import { same } from "../../../utils/eq";`) },
       "a secret destructured from process.env": { [ROUTE]: handler("const { CRON_SECRET } = process.env;\n  if (request.headers.get(\"authorization\") !== `Bearer ${CRON_SECRET}`) return new Response(\"no\", { status: 401 });", "") },
     };
@@ -1579,7 +1580,7 @@ export function secureCompareBuffers(a, b) {
     }
   });
 
-  it("does not credit a helper by its name, a comparison that checks no secret, or a chain deeper than two helpers", () => {
+  it("does not credit a helper by its name, a comparison that checks no secret, or a chain that ends in none", () => {
     const named = (body: string) => ({ "utils/crypto-compare.ts": `export function secureCompare(a, b) { ${body} }`, [ROUTE]: handler("if (!secureCompare(request.headers.get(\"authorization\"), `Bearer ${process.env.CRON_SECRET}`)) return new Response(\"no\", { status: 401 });", `import { secureCompare } from "../../../utils/crypto-compare";`) });
     const shapes: Record<string, Record<string, string>> = {
       "a secureCompare whose body compares nothing": named("return Boolean(a) && Boolean(b);"),
@@ -1587,7 +1588,7 @@ export function secureCompareBuffers(a, b) {
       "a secureCompare comparing only types": named("return typeof a === typeof b;"),
       "a secureCompare comparing one parameter with a constant": named("return a === \"Bearer x\" && b !== undefined;"),
       "a secureCompare that logs the comparison and returns true": named("console.log(a === b); return true;"),
-      "three helpers deep": { "utils/crypto-compare.ts": "import { timingSafeEqual } from \"node:crypto\";\nexport function c1(a, b) { return c2(a, b); }\nfunction c2(a, b) { return c3(a, b); }\nfunction c3(a, b) { return timingSafeEqual(a, b); }", [ROUTE]: handler("if (!c1(request.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });", `import { c1 } from "../../../utils/crypto-compare";`) },
+      "three helpers deep, the last comparing lengths": { "utils/crypto-compare.ts": "export function c1(a, b) { return c2(a, b); }\nfunction c2(a, b) { return c3(a, b); }\nfunction c3(a, b) { return a.length === b.length; }", [ROUTE]: handler("if (!c1(request.headers.get(\"authorization\"), process.env.CRON_SECRET)) return new Response(\"no\", { status: 401 });", `import { c1 } from "../../../utils/crypto-compare";`) },
       "a real comparer whose result is discarded": { "utils/crypto-compare.ts": COMPARE, [ROUTE]: handler("secureCompare(request.headers.get(\"authorization\"), process.env.CRON_SECRET);", `import { secureCompare } from "../../../utils/crypto-compare";`) },
       "a T3 env value compared with another env value, not request input": { "env.ts": ENV, [ROUTE]: handler("if (env.CRON_SECRET !== env.HEALTH_API_KEY) return new Response(\"no\", { status: 401 });", `import { env } from "../../../env";`) },
       "an app object named env that createEnv did not build": { "env.ts": "export const env = { HEALTH_API_KEY: \"literal\" };", [ROUTE]: HEALTH },
@@ -1636,11 +1637,11 @@ describe("a secret check credits only request input against a named, non-public 
     ],
     "W3 helper -> same(param, process.env.X), literal / header": [
       { "lib/eq.ts": SAME, "lib/tier.ts": `import { same } from "./eq";\nexport function isPro(productId) { return same(productId, process.env.PRO_PRODUCT_ID); }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
-      { "lib/eq.ts": SAME, "lib/tier.ts": `import { same } from "./eq";\nexport function isPro(productId) { return same(productId, process.env.PRO_PRODUCT_ID); }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+      { "lib/eq.ts": SAME, "lib/tier.ts": `import { same } from "./eq";\nexport function isPro(productId) { return same(productId, process.env.CRON_SECRET); }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
     ],
     "helper -> secureCompare(param, process.env.X), literal / header": [
       { "lib/crypto-compare.ts": COMPARE, "lib/tier.ts": `import { secureCompare } from "./crypto-compare";\nexport function isPro(id) { return secureCompare(id, process.env.PRO_PRODUCT_ID); }`, [ROUTE]: route(`if (!isPro("prod_1")) return Response.json({ tier: "free" });`, TIER) },
-      { "lib/crypto-compare.ts": COMPARE, "lib/tier.ts": `import { secureCompare } from "./crypto-compare";\nexport function isPro(id) { return secureCompare(id, process.env.PRO_PRODUCT_ID); }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
+      { "lib/crypto-compare.ts": COMPARE, "lib/tier.ts": `import { secureCompare } from "./crypto-compare";\nexport function isPro(id) { return secureCompare(id, process.env.CRON_SECRET); }`, [ROUTE]: route(`if (!isPro(${HEADER})) ${DENY}`, TIER) },
     ],
     "W4 route: same(dbValue, env) / same(header, env)": [
       { "lib/eq.ts": SAME, [ROUTE]: route(`if (!same(plan.product_id, process.env.PRO_PRODUCT_ID)) return Response.json({ tier: "free" });`, `import { same } from "../../../lib/eq";`) },
