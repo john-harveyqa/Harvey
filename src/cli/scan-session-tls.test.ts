@@ -789,7 +789,7 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
       expect(failure).toContain("%40");
     }
     const doc = findings ? ({ meta: RENDER_META, findings } as FindingsDocument) : undefined;
-    const everything = [failure ?? "", JSON.stringify(findings ?? []), doc ? buildHtml(doc) : "", ...printed, ...lastErrors].join("\n");
+    const everything = [failure ?? "", JSON.stringify(findings ?? []), doc ? buildHtml(doc) : "", ...printed, ...lastErrors].join("\n").replaceAll(String(wire!.port), "<port>");
     let decoded = password;
     try { decoded = decodeURIComponent(password); } catch { /* typed form only */ }
     for (const form of new Set([password, decoded])) {
@@ -820,7 +820,7 @@ describe("a numeric host that is not plain dotted-decimal is refused before any 
     expect(failure ?? "").not.toContain("unencoded `@`");
     expect(dialledForDatabase().length).toBeGreaterThan(0);
     for (const call of dialledForDatabase()) expect(call).toContain("localhost");
-    const everything = [failure ?? "", JSON.stringify(findings ?? []), ...printed, ...lastErrors, ...dialled].join("\n");
+    const everything = [failure ?? "", JSON.stringify(findings ?? []), ...printed, ...lastErrors, ...dialled.map((call) => call.replace(/^\[\d+,/, "["))].join("\n").replaceAll(String(wire!.port), "<port>");
     for (let i = 0; i + 3 <= password.length; i++) for (let n = 3; i + n <= password.length; n++) {
       expect(everything.includes(password.slice(i, i + n)), `a ${n}-character part of the password, at ${i}, is in the output`).toBe(false);
     }
