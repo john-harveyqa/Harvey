@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { prepareCorpusDependencies } from "./corpus-dependency-preparation.js";
 import { observePackageManager } from "./corpus-package-manager.js";
@@ -12,7 +12,10 @@ import type { PackageManager } from "./package-manager.js";
 
 describe("target-declared npm selection reaches dependency preparation (#2047)", () => {
   const dirs: string[] = [];
-  afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+  });
 
   function fixture(manager: PackageManager = "npm", nativeVersion = "8.8.8", selectedVersion = "9.9.9") {
     const root = mkdtempSync(join(tmpdir(), "harvey-declared-manager-")); dirs.push(root);
@@ -317,6 +320,9 @@ process.stdin.on("end", () => console.log("9.9.9"));
     const provider = join(f.targetDir, "vendor/local-provider"); mkdirSync(provider, { recursive: true });
     writeFileSync(join(provider, "package.json"), '{"name":"local-provider","version":"1.0.0","main":"index.js"}\n');
     writeFileSync(join(provider, "index.js"), 'require("node:fs").writeFileSync("provider-consumed", "yes"); module.exports = {};\n');
+    // GitLab #2349: this fixture's provider witnesses its own execution by writing into the checkout, which the macOS
+    // knip sandbox denies; the corpus vouches for its checkouts, so this measures what a host with no sandbox does.
+    vi.stubEnv("HARVEY_KNIP_SANDBOX", "unavailable");
     writeFileSync(join(f.targetDir, "package.json"), JSON.stringify({ name: "declared-manager", private: true, packageManager: `npm@${npm.version}`, dependencies: { "local-provider": "file:vendor/local-provider" } }));
     writeFileSync(join(f.targetDir, "package-lock.json"), JSON.stringify({ name: "declared-manager", lockfileVersion: 3, packages: { "": { name: "declared-manager", dependencies: { "local-provider": "file:vendor/local-provider" } }, "node_modules/local-provider": { resolved: "vendor/local-provider", link: true }, "vendor/local-provider": { version: "1.0.0" } } }));
     writeFileSync(join(f.targetDir, "knip.config.ts"), 'import "local-provider"; export default {entry:["index.ts"],project:["*.ts"]};\n');

@@ -33,8 +33,8 @@
 import "./sync-stdio.js";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { readEntriesSafe } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
@@ -47,6 +47,7 @@ import { discoverWorkspaceInventory } from "../workspaces.js";
 import { jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
 import { buildDegradedKnipConfig, buildInferredKnipConfig, detectTargetFramework } from "../scan/framework-detect.js";
 import { KNIP_HARVEY_VALUES, KnipConfigRefusal, knipSettingsNotApplied, refuseKnipReportOutside, refuseUnusableKnipSettings } from "../scan/knip-settings.js";
+import { clientReadAccess, detectKnipSandbox, harveyReadAccess, knipChildEnv, outwardKnipLinks, outwardLinkRefusal, seatbeltCommand, seatbeltProfile } from "../scan/knip-sandbox.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
   duplicationSummary,
@@ -111,9 +112,13 @@ const degradedKnipUnresolvedDependencySurface = args.includes("--degraded-knip-u
 // see the header comment above securityPathFiles for why this stays opt-in (noisier, no security
 // guarantee, review tier).
 const wholeRepoDiverged = args.includes("--whole-repo-diverged");
+// GitLab #2349: the operator vouches for the checkout (Harvey's own fixtures and pinned corpus). It matters only on a
+// host with no sandbox, where it lets knip run the checkout's configuration code unsandboxed; without it that host
+// runs the reduced tier instead, and a host with a sandbox uses it either way.
+const trustedCheckout = args.includes("--trusted-checkout");
 
 if (!targetArg) {
-  console.error("usage: pnpm quality-scan <target-dir> [--out findings.quality.json] [--timeout <seconds>] [--whole-repo-diverged]");
+  console.error("usage: pnpm quality-scan <target-dir> [--out findings.quality.json] [--timeout <seconds>] [--whole-repo-diverged] [--trusted-checkout]");
   process.exit(2);
 }
 if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
@@ -145,6 +150,14 @@ if (degradedKnipReasonStdin) {
   }
 }
 const TIMEOUT_MS = timeoutSeconds * 1000;
+const knipSandbox = detectKnipSandbox();
+// GitLab #2349: with no sandbox, the client's configuration is not run unless the operator vouched for the checkout.
+const unsandboxedReason = knipSandbox.kind === "none" && !trustedCheckout
+  ? `no sandbox: ${knipSandbox.reason}, so the project's configuration files were not run and the dead-code engine's plugins were off; rerun on a host with a sandbox (macOS) for plugin-resolved findings`
+  : undefined;
+if (knipSandbox.kind === "none" && trustedCheckout) {
+  console.error(`⚠ knip runs this checkout's configuration code without a sandbox (${knipSandbox.reason}): --trusted-checkout was given`);
+}
 
 const targetDir = resolve(targetArg);
 const sourceInventory = productSourceInventoryForTarget(targetDir);
@@ -436,9 +449,15 @@ function execKnip(
   let args = plainArgs;
   const cleanups: Array<() => void> = [];
   let verdictPath: string | undefined;
+  // GitLab #2349: one folder per run holds Harvey's configuration, the verdict, the sandbox profile and the child's
+  // HOME and TMPDIR; it is the only place the child may write, and it is deleted after the run.
+  const configDir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-knip-")));
+  cleanups.push(() => rmSync(configDir, { recursive: true, force: true }));
+  const childHome = join(configDir, "home");
+  const childTmp = join(configDir, "tmp");
+  mkdirSync(childHome);
+  mkdirSync(childTmp);
   if (config) {
-    const configDir = mkdtempSync(join(tmpdir(), "harvey-knip-"));
-    cleanups.push(() => rmSync(configDir, { recursive: true, force: true }));
     const configPath = join(configDir, executablePath ? ".knip.harvey.ts" : HARVEY_KNIP_CONFIG);
     if (executablePath) {
       verdictPath = join(configDir, "verdict.json");
@@ -478,11 +497,25 @@ function execKnip(
       return {};
     }
   };
+  let command = { file: knipBin, args };
+  if (knipSandbox.kind === "seatbelt") {
+    const client = clientReadAccess(dir, homedir());
+    const harvey = harveyReadAccess(repoRoot);
+    const profilePath = join(configDir, "knip.sb");
+    writeFileSync(profilePath, seatbeltProfile({
+      readTrees: [...client.readTrees, ...harvey.readTrees, configDir],
+      readFiles: [...client.readFiles, ...harvey.readFiles],
+      writeTrees: [childHome, childTmp],
+      writeFiles: verdictPath ? [verdictPath] : [],
+    }));
+    command = seatbeltCommand(profilePath, knipBin, args);
+  }
   try {
     let out: Buffer;
     try {
-      out = execFileSync(knipBin, args, {
+      out = execFileSync(command.file, command.args, {
         cwd: dir,
+        env: knipChildEnv(childHome, childTmp),
         stdio: ["ignore", "pipe", "pipe"],
         timeout: TIMEOUT_MS,
         killSignal: "SIGKILL",
@@ -927,8 +960,14 @@ for (const run of knipRuns) {
   try {
     // 367-R1-2: a configuration refused during graph discovery ends the run that owns the target, in either tier.
     if (run.graph?.refusal) throw new KnipConfigRefusal(run.graph.refusal);
-    const { report, entriesInferred, pluginsDisabled, reducedReason, populationChange, settingsNotApplied } = degradedKnipReason
-      ? runKnipDegraded(run.dir, degradedKnipReason, runInventory, run.graph, boundary)
+    // GitLab #2352: a link out of the boundary is refused before knip starts, in every tier, whatever setting or default
+    // would lead knip through it. Only a place inside the target is named, never where the link leads.
+    const outwardLinks = outwardKnipLinks(run.dir, boundary).map((link) => join(run.dir, link))
+      .map((link) => withinDirectory(link, targetDir) ? relative(targetDir, link) : undefined);
+    if (outwardLinks.length > 0) throw new KnipConfigRefusal(outwardLinkRefusal(outwardLinks));
+    const reducedRunReason = degradedKnipReason ?? unsandboxedReason;
+    const { report, entriesInferred, pluginsDisabled, reducedReason, populationChange, settingsNotApplied } = reducedRunReason
+      ? runKnipDegraded(run.dir, reducedRunReason, runInventory, run.graph, boundary)
       : runKnip(run.dir, runInventory, run.graph, boundary);
     for (const name of settingsNotApplied) knipSettingsNotAppliedNames.add(name);
     if (populationChange) {
@@ -965,6 +1004,8 @@ for (const run of knipRuns) {
       console.error(
         degradedKnipReason
           ? `⚠ dependency preparation was incomplete for ${label} — ran knip directly with target configs/plugins disabled; M5 file findings for it are source-only review tier (#1871, see M5-98)`
+          : unsandboxedReason
+          ? `⚠ no sandbox for knip on this host — ran ${label} with target configs/plugins disabled; M5 file findings for it are source-only review tier (GitLab #2349, see M5-98)`
           : `⚠ knip could not load ${label}'s config (likely no node_modules) — re-ran with plugins disabled; M5 file findings for it are review-tier (#810, see M5-98)`,
       );
     } else {

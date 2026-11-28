@@ -1277,7 +1277,7 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
       kind: "examined",
       detail: command,
       ...analysed,
-      reason: "reduced (no-dependencies) tier — knip could not load the target's own config, so it re-ran with all plugins disabled and Harvey-inferred entry points (M5-98, GitLab #449). Dead code IS reported; the file-level findings are review-tier, not confirmed. Install the target's dependencies and re-run for confirmed file findings (GitLab #599)",
+      reason: "reduced (no-dependencies) tier — knip ran with all plugins disabled and Harvey-inferred entry points instead of the target's own configuration (M5-98, GitLab #449; its row says why: the configuration could not be loaded, dependency preparation was incomplete, or the machine has no sandbox for it). Dead code IS reported; the file-level findings are review-tier, not confirmed. Install the target's dependencies, or re-run on a machine with a sandbox, for confirmed file findings (GitLab #599)",
     });
   }
   if (!depsInstalled) {

@@ -40,6 +40,9 @@ export function corpusQualityEnvironment(source: NodeJS.ProcessEnv = process.env
     NO_COLOR: "1",
     PATH: source.PATH ?? "",
     TMPDIR: socketSafeTmpdir(source.TMPDIR ?? tmpdir()),
+    // GitLab #2349: it can only take quality-scan's knip sandbox away. Tests whose fixture providers witness their own
+    // execution by writing into the checkout set it, so they measure what an unsandboxed Linux host does.
+    ...(source.HARVEY_KNIP_SANDBOX ? { HARVEY_KNIP_SANDBOX: source.HARVEY_KNIP_SANDBOX } : {}),
   };
 }
 
@@ -50,6 +53,8 @@ function corpusQualityEnvironmentIdentity(environment: NodeJS.ProcessEnv): Recor
     NO_COLOR: environment.NO_COLOR ?? "",
     PATH: environment.PATH ?? "",
     TMPDIR: environment.TMPDIR ?? "",
+    // Present only when set, so every ordinary run keeps its cache identity.
+    ...(environment.HARVEY_KNIP_SANDBOX ? { HARVEY_KNIP_SANDBOX: environment.HARVEY_KNIP_SANDBOX } : {}),
   };
 }
 

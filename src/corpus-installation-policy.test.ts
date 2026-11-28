@@ -84,6 +84,9 @@ const entry = ${JSON.stringify(join(manager, "manager.cjs"))};
 process.argv = [process.execPath, entry, ...process.argv.slice(3)]; require(entry);
 `, { mode: 0o755 });
     vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    // GitLab #2349: this fixture's provider witnesses its own execution by writing into the checkout, which the macOS
+    // knip sandbox denies; the corpus vouches for its checkouts, so this measures what a host with no sandbox does.
+    vi.stubEnv("HARVEY_KNIP_SANDBOX", "unavailable");
     const policy: CorpusInstallationPolicy = {
       kind: "operator-selected", targetSlug: "policy-fixture", targetRevision: "1".repeat(40), sourceRoot: ".",
       packageManager: "pnpm", packageManagerVersion: "11.1.3", lockfile: "pnpm-lock.yaml",

@@ -267,7 +267,8 @@
         "src/fs-walk.ts",
         "report-template/render.mjs",
         "src/scan/knip-settings.ts",
-        "src/scan/glob-spelling-bound.ts"
+        "src/scan/glob-spelling-bound.ts",
+        "src/scan/knip-sandbox.ts"
       ]
     },
     {

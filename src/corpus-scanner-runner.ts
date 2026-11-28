@@ -158,6 +158,9 @@ export async function runCorpusScanner(options: CorpusScannerRunOptions): Promis
         ? [
             join(options.repoRoot, "src", "cli", "quality-scan.ts"),
             ...options.scriptArgs,
+            // GitLab #2349: the corpus is Harvey's reviewed list of pinned public checkouts, measured on Linux CI too,
+            // where no sandbox exists; there its configuration code runs unsandboxed with the minimal environment, as before.
+            "--trusted-checkout",
             ...(degradedReason === undefined ? [] : ["--degraded-knip-reason-stdin"]),
             ...(qualityPreparation?.complete === false && qualityPreparation.lockfileDigest === undefined
               ? ["--degraded-knip-unresolved-dependency-surface"]

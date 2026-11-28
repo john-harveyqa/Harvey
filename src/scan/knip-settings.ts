@@ -22,8 +22,9 @@
 // spelling fast-glob makes of it is read from its static base, and fast-glob never walks above a base, so a spelling stays
 // inside as written when its base does; the base must also resolve inside the boundary through any symbolic link
 // (367-S1-4). That does NOT cover a link a wildcard segment below the base passes through ("*/vite.config.ts" or
-// "[l]inked/vite.config.ts" with an in-target link out): fast-glob follows it, which is the route of GitLab #2352 (!367
-// 367-S2-3). The boundary is the audit target, or the repository root when knip runs from an ancestor graph root that owns
+// "[l]inked/vite.config.ts" with an in-target link out): fast-glob follows it (!367 367-S2-3). GitLab #2352 closes that
+// route, with the routes no setting names, before any setting is read: quality-scan refuses a knip run while a link in
+// its folder leads outside the boundary (src/scan/knip-sandbox.ts outwardKnipLinks). The boundary is the audit target, or the repository root when knip runs from an ancestor graph root that owns
 // the target (367-R1-1); knip's cwd only anchors the relative spellings. A setting that would leave it is refused, and M5
 // is then not assessed for that knip run, with a sentence naming the setting. The sentence quotes a value only when it is
 // the client's own relative text with no ".." step and no brace, from a configuration inside the audit target; anything
