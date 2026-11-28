@@ -271,11 +271,15 @@ function declaresTestScript(dir: string): boolean {
   }
 }
 
-function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: readonly string[]): Pick<ScorecardInput, "duplication" | "duplicationGap" | "duplicationFindings"> {
+function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: readonly string[]): Pick<ScorecardInput, "duplication" | "duplicationGap" | "duplicationFindings" | "duplicationSettingsNotApplied"> {
   try {
     const report = runJscpd(dir, { timeoutMs: JSCPD_TIMEOUT_MS, sourceFileCount: () => sourceFileCount, ignoreGlobs });
     const { percentage, duplicatedLines, totalLines } = duplicationSummary(report);
-    return { duplication: { percentage, duplicatedLines, totalLines }, duplicationFindings: jscpdToFindings(report) };
+    return {
+      duplication: { percentage, duplicatedLines, totalLines },
+      duplicationFindings: jscpdToFindings(report),
+      duplicationSettingsNotApplied: report.settingsNotApplied,
+    };
   } catch (err) {
     // Every failure becomes a stated reason on the row, never a silent clean 0%. Decision (GitLab #2253): jscpd's own
     // stderr is the only account of why it failed, so it is shown, but only when it names no absolute path; the command

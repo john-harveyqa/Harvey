@@ -224,6 +224,44 @@ export function jscpdIgnoreScopeFinding(matches: JscpdGlobMatch[]): Finding | un
   };
 }
 
+const SETTINGS_SHOWN = 10;
+
+/**
+ * GitLab #2316: the client's jscpd settings runJscpd (src/scan/duplication.ts) did not apply, in the words the free
+ * scorecard's M4 row and quality-scan's M4-CONFIG-00 both carry. The names are the client's own keys, quoted and bounded.
+ */
+export function jscpdSettingsNotAppliedSentence(names: readonly string[]): string | undefined {
+  if (names.length === 0) return undefined;
+  const shown = names.slice(0, SETTINGS_SHOWN).map((name) => {
+    const quoted = JSON.stringify(name);
+    return quoted.length <= 40 ? quoted : `${quoted.slice(0, 36)}..."`;
+  }).join(", ") + (names.length > SETTINGS_SHOWN ? `, and ${names.length - SETTINGS_SHOWN} more` : "");
+  return `Settings in the project's jscpd configuration (.jscpd.json or the jscpd key of package.json) this scan did not apply: ${shown}. The duplication result was measured as if they were absent, because the scan chooses where the duplication engine reads and writes and which of its clones are reported.`;
+}
+
+export function jscpdSettingsFinding(names: readonly string[]): Finding | undefined {
+  const evidence = jscpdSettingsNotAppliedSentence(names);
+  if (!evidence) return undefined;
+  return {
+    id: "M4-CONFIG-00",
+    title: `${names.length} setting(s) in the project's jscpd configuration not applied`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Maintainability",
+    taxonomy: "M4 — Duplication",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence,
+    impact:
+      "The M4 duplication percentage and clone findings in this report do not reflect these settings. The settings that choose which files and clones are compared (pattern, ignore, minimum and maximum sizes, formats, mode, and the .gitignore and symbolic-link switches) are applied when they keep the scan inside the project.",
+    fix: "No change is needed for this audit. To narrow which files are compared, use an ignore entry or a pattern relative to the project root.",
+    value: 1,
+    ease: 3,
+    safety: 5,
+    precisionTier: "high",
+  };
+}
+
 // #232 excluded self-file clones on the assumption they were internally-repetitive DATA (SVG
 // icon-path tables, enum/lookup literal blocks) that "extract into a shared module" doesn't apply
 // to. #1080 RETRACTED that assumption as measured-false: run against a real 2755-file production

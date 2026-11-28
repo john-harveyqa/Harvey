@@ -68,6 +68,7 @@ const UNREAD_LOADERS: Record<string, string> = {
   "src/journey-reporters/wdio-reporter.cjs": "createRequire loads @wdio/reporter from the journey workspace's own node_modules, inside a WebdriverIO run",
   "src/mutation-workspace-runner.ts": "createRequire resolves a workspace's package.json paths and Harvey's own tsx loader path; nothing is loaded",
   "src/scan/scan-scope.ts": "createRequire resolves Harvey's own tsx loader path for a child command; nothing is loaded",
+  "src/scan/duplication.ts": "createRequire resolves Harvey's own installed jscpd's @jscpd/finder and loads its fast-glob, to check a client pattern as jscpd reads it (GitLab #2316); no network",
   "src/source-inventory.ts": "createRequire loads Harvey's own installed typescript",
   "src/cli/site-smoke.ts": "import() of Harvey's own site/app/sitemap.ts and site/next.config.mjs, by paths built from import.meta.url",
   "src/entries-header-drift.ts": "import() of a repository source file named on its command line, to read its exported rows",

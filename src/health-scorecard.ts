@@ -44,6 +44,7 @@ import { detectPerfCodeFindings } from "./detectors/perf-code.js";
 import { detectSlopFindings } from "./detectors/slop.js";
 import { CONFIG_FILE, NON_PRODUCT, SOURCE_FILE } from "./detectors/load-sources.js";
 import { gradeOf, type Grade } from "./quick-scan.js";
+import { jscpdSettingsNotAppliedSentence } from "./quality-scan.js";
 
 type DimensionStatus =
   | "graded" // a number this tier stands behind, composed into the health grade
@@ -446,6 +447,8 @@ export interface ScorecardInput {
   duplication?: DuplicationMeasure;
   duplicationGap?: string;
   duplicationFindings?: Finding[]; // jscpdToFindings' output, for M4's capped example rollup
+  /** The client's jscpd settings the duplication run did not apply, named in M4's row (GitLab #2316). */
+  duplicationSettingsNotApplied?: readonly string[];
   // M6: the hand-rolled indicator rollup the free report already carries (#267).
   handrolledClasses: number;
   handrolledTotal: number;
@@ -545,6 +548,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     dimensions.push(notAssessedRow(spec("M4"), input.sourcePopulationGap, SOURCE_POPULATION_NEXT_STEP));
   } else if (input.duplication) {
     const score = duplicationScore(input.duplication.percentage);
+    const settingsNote = jscpdSettingsNotAppliedSentence(input.duplicationSettingsNotApplied ?? []);
     dimensions.push({
       ...spec("M4"),
       status: "graded",
@@ -552,7 +556,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
       score,
       count: input.duplication.duplicatedLines,
       measure: `${input.duplication.percentage}% duplicated (${input.duplication.duplicatedLines.toLocaleString("en-US")} of ${input.duplication.totalLines.toLocaleString("en-US")} comparable lines)`,
-      scope: `Copy-paste clones across your source, excluding generated/vendored paths. A factual measurement — no exploitability judgment is involved. Banding: ${DUPLICATION_BAND_TEXT}.`,
+      scope: `Copy-paste clones across your source, excluding generated/vendored paths. A factual measurement — no exploitability judgment is involved. Banding: ${DUPLICATION_BAND_TEXT}.${settingsNote ? ` ${settingsNote}` : ""}`,
       ...(input.duplicationFindings ? { evidence: rollupExamples(input.duplicationFindings) } : {}),
     });
   } else {
