@@ -940,13 +940,16 @@ function runsBefore(a: ts.Node, e: ts.Node, fn: ts.Node, conditionOnly = false, 
     if ((ts.isForStatement(p) || ts.isForInStatement(p) || ts.isForOfStatement(p) || ts.isWhileStatement(p) || ts.isDoStatement(p)) && child === p.statement) return false;
     if (ts.isCatchClause(p) || ts.isCaseClause(p) || ts.isDefaultClause(p)) return false;
     if (ts.isTryStatement(p) && child !== p.tryBlock && child !== p.finallyBlock) return false;
+    // GitLab #2281 (374-S1-1): a `break` or `continue` can leave any labelled statement on the way,
+    // a labelled `try` included (`L: try { … } finally { if (raw) break L; if (!s) return; }`).
+    if (ts.isLabeledStatement(p) && breaksOutOf(p)) return false;
     if (!(ts.isBlock(p) || ts.isSourceFile(p))) continue;
     // GitLab #2281 (369-R1-2): a bare block (`{ if (!s) return; }`), a labelled block nothing breaks
     // out of, and a finally block run straight through to what follows them.
     const t = p.parent;
     if (isStatementList(t) || (ts.isTryStatement(t) && t.finallyBlock === p) || (ts.isLabeledStatement(t) && !breaksOutOf(t))) continue;
     // A try block whose failure does not fall through to what follows: carry on from the `try`.
-    if (!(ts.isTryStatement(t) && t.tryBlock === p && (t.catchClause === undefined || t.catchClause.block.statements.some((s) => ts.isReturnStatement(s) || ts.isThrowStatement(s))))) return false;
+    if (!(ts.isTryStatement(t) && t.tryBlock === p && !catchCarriesOn(t))) return false;
   }
   return false;
 }
@@ -1965,12 +1968,17 @@ function unknownUse(c: CheckSite, fn: ts.Node, dc: DeniesCall): boolean {
   return [...tainted].some((t) => useUnclassified(t, modeled.has(t), ctx, values));
 }
 
-const inSwallowingTry = (v: ts.Node, fn: ts.Node, dc: DeniesCall) => [denialOn(v, dc), throwsWhenEmpty(v)].some((d) => d !== undefined && swallowed(d, fn, dc));
+const inSwallowingTry = (v: ts.Node, fn: ts.Node, dc: DeniesCall) => [denialOn(v, dc), throwsWhenEmpty(v)].some((d) => d !== undefined && swallowed(d, fn));
+
+// Whether a failure in the try block of `t` falls through to what follows the try: it has a catch, and
+// the catch ends in no top-level `return` or `throw`. runsBefore and swallowed share this one test
+// (374-S1-2), main's: a catch that stops some other way (`notFound()`, an if/else) carries on here.
+const catchCarriesOn = (t: ts.TryStatement) => t.catchClause !== undefined && !t.catchClause.block.statements.some((st) => ts.isReturnStatement(st) || ts.isThrowStatement(st));
 
 // Whether `t` (a denial, or a read that throws) sits in a try block whose catch does not stop the action.
-function swallowed(t: ts.Node, fn: ts.Node, dc: DeniesCall): boolean {
+function swallowed(t: ts.Node, fn: ts.Node): boolean {
   for (let c: ts.Node = t, p = t.parent; p && p !== fn && !ts.isFunctionLike(p); c = p, p = p.parent) {
-    if (ts.isTryStatement(p) && c === p.tryBlock && p.catchClause !== undefined && !alwaysStops(p.catchClause.block, dc)) return true;
+    if (ts.isTryStatement(p) && c === p.tryBlock && catchCarriesOn(p)) return true;
   }
   return false;
 }

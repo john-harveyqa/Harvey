@@ -979,6 +979,28 @@ describe("the data-write check places a session read at the denial on it (GitLab
     expect(purges(`${S}try { if (!session) throw new Error("no"); } catch (e) { throw e; }\n  revalidateTag(tag);`)).toEqual([]);
   });
 
+  // 374-S1-1: a `break` can leave a label placed on the try itself, skipping a denial in its finally or
+  // cancelling a throw in its block; main reports each purge. 374-S1-2: a catch that stops the action
+  // some other way than a top-level return or throw (`notFound()`, an if/else) is judged by main's
+  // test in both places, so the write keeps main's silence.
+  it("refuses a denial a break out of a labelled try can skip, and judges a catch by main's test (374-S1-1, 374-S1-2)", () => {
+    const S = "const s = await getServerSession();\n  ";
+    const D = "const s = await getServerSession();\n  const uid = s?.user?.id;\n  ";
+    const labelled: [string, string][] = [
+      ["a denial in the finally after a break out of the labelled try", `${S}L: try { console.log("x"); } finally { if (force) break L; if (!s) return; }\n  SINK`],
+      ["a derived throw cancelled by the finally's break", `${D}L: try { if (!uid) throw new Error("no"); } finally { break L; }\n  SINK`],
+    ];
+    for (const [name, body] of labelled) expect.soft(purges(body.replace("SINK", "revalidateTag(tag);")).length, `${name} (purge)`).toBe(1);
+    const stopping: [string, string][] = [
+      ["a catch that calls notFound()", `${S}try { if (!s) throw new Error("no"); } catch { notFound(); }\n  SINK`],
+      ["a catch whose if/else stops on both arms", `${D}try { if (!uid) throw new Error("no"); } catch (e) { if (force) { return; } else { throw e; } }\n  SINK`],
+    ];
+    for (const [name, body] of stopping) {
+      expect.soft(scan(fs(body.replace("SINK", "await db.post.delete({ where: { id } });"))), `${name} (write)`).toEqual([]);
+      expect.soft(purges(body.replace("SINK", "revalidateTag(tag);")).length, `${name} (purge)`).toBe(1);
+    }
+  });
+
   // 369-S3-1: a value derived into a `const` is read only where that `const` is in scope; a same-named
   // outer variable is not the session. Main reports each purge and is silent on each write; the alias
   // row writes data with nothing acting on the session, the ruling's shape, so the write reports.

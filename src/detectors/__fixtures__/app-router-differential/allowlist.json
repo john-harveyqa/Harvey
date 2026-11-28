@@ -540,6 +540,16 @@
   "reason": "real check: `try { … } catch { } finally { if (!user) return; }`: the finally block runs on every path to the purge"
  },
  {
+  "name": "security/cases6/W F5h finally with its own return overrides throw",
+  "head": "reports",
+  "reason": "late: a `break` out of the labelled try skips or cancels the only denial on the session read, so on that path it stops no caller (374-S1-1)"
+ },
+ {
+  "name": "security/cases6/P F5h finally with its own return overrides throw",
+  "head": "reports",
+  "reason": "late: a `break` out of the labelled try skips or cancels the only denial on the session read, so on that path it stops no caller (374-S1-1)"
+ },
+ {
   "name": "security/cases6/W F6 loop writes then denies",
   "head": "reports",
   "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
@@ -678,5 +688,65 @@
   "name": "security/cases11/W T6 loop: try { if (!s) return } finally { continue }",
   "head": "reports",
   "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases13/P K5 catch returns (real)",
+  "head": "clears",
+  "reason": "real check: `try { JSON.parse(raw); if (!uid) return; } catch (e) { console.error(e); return; }`: the try returns for a signed-out caller and the catch returns too, so the purge never runs for one"
+ },
+ {
+  "name": "security/cases13/W K9 derived throw in try, no catch, finally break L",
+  "head": "reports",
+  "reason": "late: a `break` out of the labelled try skips or cancels the only denial on the session read, so on that path it stops no caller (374-S1-1)"
+ },
+ {
+  "name": "security/cases13/W K9s direct throw in try, no catch, finally break L",
+  "head": "reports",
+  "reason": "late: a `break` out of the labelled try skips or cancels the only denial on the session read, so on that path it stops no caller (374-S1-1)"
+ },
+ {
+  "name": "security/cases13/P K9s direct throw in try, no catch, finally break L",
+  "head": "reports",
+  "reason": "late: a `break` out of the labelled try skips or cancels the only denial on the session read, so on that path it stops no caller (374-S1-1)"
+ },
+ {
+  "name": "security/cases13/W K10 finally denial after break L (label on try)",
+  "head": "reports",
+  "reason": "late: a `break` out of the labelled try skips or cancels the only denial on the session read, so on that path it stops no caller (374-S1-1)"
+ },
+ {
+  "name": "security/cases13/W K10d derived finally denial after break L",
+  "head": "reports",
+  "reason": "late: a `break` out of the labelled try skips or cancels the only denial on the session read, so on that path it stops no caller (374-S1-1)"
+ },
+ {
+  "name": "security/cases13/W K10b finally denial after break L (labelled block)",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases13/P K11 finally denial after earlier throw in finally (real)",
+  "head": "clears",
+  "reason": "real check: the finally always runs; `JSON.parse(raw)` there either throws out of the action or falls through to `if (!s) return`, so a signed-out caller never reaches the purge"
+ },
+ {
+  "name": "security/cases13/P K12 finally denial; try returns early for everyone? (real)",
+  "head": "clears",
+  "reason": "real check: the finally always runs, and `if (!s) return` in it stops a signed-out caller before the purge (369-R1-2)"
+ },
+ {
+  "name": "security/cases13/W K14 finally denial, finally in loop with continue before",
+  "head": "reports",
+  "reason": "late: the only denial on the session read runs after the write, or only on some paths to it (#2281: the read placed at the denial on it)"
+ },
+ {
+  "name": "security/cases13/W K15 catch with return after a break? in labelled",
+  "head": "reports",
+  "reason": "late: a `break` out of the labelled try skips or cancels the only denial on the session read, so on that path it stops no caller (374-S1-1)"
+ },
+ {
+  "name": "security/cases13/P K15 catch with return after a break? in labelled",
+  "head": "reports",
+  "reason": "late: a `break` out of the labelled try skips or cancels the only denial on the session read, so on that path it stops no caller (374-S1-1)"
  }
 ]

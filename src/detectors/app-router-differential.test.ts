@@ -42,7 +42,7 @@ import type { TargetFramework } from "../scan/framework-detect.js";
 // issue note); "real check" are probes main reports and this branch clears, each a check that stops a
 // signed-out caller. A count moves only with a reviewed allowlist change.
 const MAIN_BLOB = "f7b52f052fe5b1a3d01258424b2fffc92fa17f6a";
-const PROBES = { count: 740, sha256: "f9e276361f36e68c3beb259ea04e0a41ae28eb2ea673de8f26e54c6a9d8cd931" };
+const PROBES = { count: 781, sha256: "94c24117f900511d1b5372f7d75b4954bdb90929eac86480f94c7746232ce3b7" };
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(HERE, "__fixtures__", "app-router-differential");
 
@@ -103,7 +103,7 @@ describe("the authorization checks keep main's answer except where the #2281 rul
   it("clears no probe main reports except real checks, and reports a new probe only for the ruling's shapes", () => {
     const counts = { unacted: 0, late: 0, unsettled: 0, "real check": 0 } as Record<string, number>;
     for (const a of allowed.values()) counts[a.reason.split(":")[0]!]! += 1;
-    expect(counts).toEqual({ unacted: 78, late: 27, unsettled: 3, "real check": 28 });
+    expect(counts).toEqual({ unacted: 78, late: 38, unsettled: 3, "real check": 31 });
     for (const a of allowed.values()) expect(a.head === "clears", a.name).toBe(a.reason.startsWith("real check:"));
   });
 });
