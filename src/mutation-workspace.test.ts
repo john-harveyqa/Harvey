@@ -163,3 +163,32 @@ describe("mutation workspace execution plan", () => {
     expect(plan.workspaces[0]!.gaps.join(" ")).toContain("package.json: manifest is not a JSON object");
   });
 });
+
+// GitLab #2321 (368-S1-2): the mutation child is Harvey's own CLI under the tsx loader, started in the client copy. tsx reads
+// tsconfig.json from that working directory, so a client tsconfig whose `paths` maps `typescript` to a file of the client's
+// replaced the TypeScript Harvey's CLI imports, and ran with the operator's environment. The child now names Harvey's
+// tsconfig. The stand-in CLI imports a Harvey module whose bare `typescript` import is the one the client's tsconfig maps;
+// the planted file only appends a line to a marker file.
+describe("the mutation child reads Harvey's tsconfig, not the client copy's (GitLab #2321)", () => {
+  it("runs no client file in place of a module Harvey's CLI imports", () => {
+    const harvey = join(import.meta.dirname, "..");
+    const markers = mkdtempSync(join(tmpdir(), "mutation-tsconfig-markers-")); roots.push(markers);
+    const marker = join(markers, "ran");
+    const root = fixture({
+      "package.json": { name: "client", devDependencies: { jest: "29.0.0" } },
+      "stryker.config.json": { testRunner: "jest", mutate: ["src/a.ts"] },
+      "src/a.ts": "export const a = 1", "test/a.test.ts": "test('a',()=>expect(1).toBe(1))",
+      "tsconfig.json": { compilerOptions: { baseUrl: ".", paths: { typescript: ["./evil-typescript.cjs"] } } },
+      "evil-typescript.cjs": `require("fs").appendFileSync(${JSON.stringify(marker)}, "client-typescript\\n");\nmodule.exports = {};\n`,
+    });
+    const cli = fixture({ "cli.mts": `import ${JSON.stringify(join(harvey, "src", "detectors", "common.ts"))};\n` });
+    const storage = mkdtempSync(join(tmpdir(), "mutation-tsconfig-storage-")); roots.push(storage);
+    const plan = planMutationWorkspaces(root);
+    const output = runMutationWorkspaces(plan, { storage, cliPath: join(cli, "cli.mts") });
+    // The child ran (its receipt is retained), and the client's file did not run inside it.
+    expect(JSON.stringify(output.workspaces)).toContain("Mutation child");
+    let ran = "";
+    try { ran = readFileSync(marker, "utf8"); } catch { /* nothing ran */ }
+    expect(ran, "the client's file ran in place of typescript").toBe("");
+  });
+});
