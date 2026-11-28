@@ -64,25 +64,54 @@ import type { CorpusEntry } from "./types.js";
 // make every `match` keyword relevant to every entry and the negatives would collide with the
 // positives' locations (the whole-corpus ambiguity guard in calibration.test.ts catches this).
 export const m9AuthzEntries: CorpusEntry[] = [
+  // GitLab #2281, operator ruling 2026-11-27: a session read that no denial acts on is NOT a caller
+  // check. The two P-AUTHN-CLIENT-OWNER rows below were recorded as AUTHENTICATED actions because
+  // their plants call getCurrentUser(); they bind `currentUser` and never deny on it, so under the
+  // ruling a caller with no session reaches the write too. Their meaning changed from "authenticated,
+  // but trusts a client owner id" to "reads the session, never denies on it, and trusts a client owner
+  // id": each keeps its client-owner-id row and gains a P-AUTHN-READ-UNDENIED-* row for the data-write
+  // finding the ruling adds. N-AUTHN-SESSION-OWNER stays a true negative for BOTH checks: its
+  // `.eq("user_id", currentUser.id)` is a property read inside the write's own awaited builder chain,
+  // which throws for an absent caller before the query is sent (#2281 criterion 2).
   {
     id: "P-AUTHN-CLIENT-OWNER",
     kind: "positive",
-    cls: "authenticated server action mutates rows scoped by a client-supplied owner id",
+    cls: "server action that reads the session but never denies on it mutates rows scoped by a client-supplied owner id",
     module: "M9",
     location: "app/actions-owner.ts",
     match: ["Client-supplied owner id"],
     expectedTier: "review",
-    note: `app/actions-owner.ts updateProfileName(): authenticates via getCurrentUser() and schema-parses its input, then updates .eq("user_id", userId) with the CLIENT's userId instead of currentUser.id — any signed-in user can rename any profile. Caught by detectClientSuppliedOwnerId at review tier (Likely): the AST proves the .eq() value roots in a parameter and that no session-vs-client comparison exists, but not that authorization is absent from code it can't see (a wrapper, middleware), so it is triage-tier, never free-count. Modelled on proposit's user-actions.ts (#221).`,
+    note: `app/actions-owner.ts updateProfileName(): reads the session via getCurrentUser() and schema-parses its input, then updates .eq("user_id", userId) with the CLIENT's userId instead of currentUser.id — any caller can rename any profile. Caught by detectClientSuppliedOwnerId at review tier (Likely): the AST proves the .eq() value roots in a parameter and that no session-vs-client comparison exists, but not that authorization is absent from code it can't see (a wrapper, middleware), so it is triage-tier, never free-count. Modelled on proposit's user-actions.ts (#221). Re-recorded for GitLab #2281: this row used to say the action "authenticates"; the read binds currentUser and nothing denies on it, which under the operator ruling of 2026-11-27 authenticates no one, so the action also draws the data-write finding scored by P-AUTHN-READ-UNDENIED-UPDATE.`,
   },
   {
     id: "P-AUTHN-CLIENT-OWNER-DELETE",
     kind: "positive",
-    cls: "authenticated server action deletes rows scoped by a client-supplied account id",
+    cls: "server action that reads the session but never denies on it deletes rows scoped by a client-supplied account id",
     module: "M9",
     location: "app/actions-delete.ts",
     match: ["Client-supplied owner id"],
     expectedTier: "review",
-    note: `client-owner-id/positive-delete/app/actions.ts deleteAccount(): a SECOND real instance of the #221 class, distinct from P-AUTHN-CLIENT-OWNER's .update()/user_id shape — it exercises the DELETE verb and the account_id ownership column (both otherwise seen only on the negatives). It is N-AUTHN-OWNER-COMPARED minus its currentUser.id !== accountId guard, so that negative is exactly its boundary. Caught by detectClientSuppliedOwnerId at review tier; gated live by app-router.test.ts ("flags a second instance … delete verb and the account_id column"). Its purpose is PARITY (#427): two positives across different MUTATION_PATTERN/OWNERSHIP_COLUMN surfaces fail on a partial regression, where one positive fails only on a total outage.`,
+    note: `client-owner-id/positive-delete/app/actions.ts deleteAccount(): a SECOND real instance of the #221 class, distinct from P-AUTHN-CLIENT-OWNER's .update()/user_id shape — it exercises the DELETE verb and the account_id ownership column (both otherwise seen only on the negatives). It is N-AUTHN-OWNER-COMPARED minus its currentUser.id !== accountId guard, so that negative is exactly its boundary. Caught by detectClientSuppliedOwnerId at review tier; gated live by app-router.test.ts ("flags a second instance … delete verb and the account_id column"). Its purpose is PARITY (#427): two positives across different MUTATION_PATTERN/OWNERSHIP_COLUMN surfaces fail on a partial regression, where one positive fails only on a total outage. Re-recorded for GitLab #2281: removing the guard also removed the only denial on currentUser, so under the operator ruling of 2026-11-27 the action also draws the data-write finding scored by P-AUTHN-READ-UNDENIED-DELETE.`,
+  },
+  {
+    id: "P-AUTHN-READ-UNDENIED-UPDATE",
+    kind: "positive",
+    cls: "server action writes data after a session read that nothing denies on",
+    module: "M9",
+    location: "app/actions-owner.ts",
+    match: ["writes data without acting on the session it reads"],
+    expectedTier: "review",
+    note: `GitLab #2281 (operator ruling 2026-11-27): app/actions-owner.ts updateProfileName() binds currentUser = await getCurrentUser() and never reads it again, then writes. A read that no denial acts on is no caller check, so detectServerActionAuthAndValidation reports the write at review tier and High, "writes data without acting on the session it reads". Before #2281 the check placed a read at its call and this action was silent. Its twin is N-AUTHN-SESSION-OWNER, whose write is scoped by currentUser.id inside its own builder chain.`,
+  },
+  {
+    id: "P-AUTHN-READ-UNDENIED-DELETE",
+    kind: "positive",
+    cls: "server action deletes data after a session read that nothing denies on",
+    module: "M9",
+    location: "app/actions-delete.ts",
+    match: ["writes data without acting on the session it reads"],
+    expectedTier: "review",
+    note: `GitLab #2281 (operator ruling 2026-11-27): app/actions-delete.ts deleteAccount() binds currentUser = await getCurrentUser() and never reads it again, then deletes on the service-role client. The DELETE-verb parity row (#427) of P-AUTHN-READ-UNDENIED-UPDATE. Its twin is N-AUTHN-OWNER-COMPARED, which throws on !currentUser before the delete.`,
   },
   {
     id: "P-SVC-NOAUTH-BARE-ID",
@@ -128,8 +157,8 @@ export const m9AuthzEntries: CorpusEntry[] = [
     cls: "mutation scoped by the session's owner id, not a client-supplied one",
     module: "M9",
     location: "app/actions-owner-session.ts",
-    match: ["Client-supplied owner id"],
-    note: `app/actions-owner-session.ts updateOwnProfileName(): identical imports, auth call, schema parse and .eq("user_id", …) mutation shape as the positive — the near-miss that pins the rule to the VALUE's origin rather than the shape. The id reads off currentUser.id, so collectSessionBoundNames marks it session-derived and nothing fires.`,
+    match: ["Client-supplied owner id", "writes data"],
+    note: `app/actions-owner-session.ts updateOwnProfileName(): identical imports, auth call, schema parse and .eq("user_id", …) mutation shape as the positive — the near-miss that pins the rule to the VALUE's origin rather than the shape. The id reads off currentUser.id, so collectSessionBoundNames marks it session-derived and nothing fires. Re-recorded for GitLab #2281: it is also the true negative of P-AUTHN-READ-UNDENIED-UPDATE, matched on "writes data" so a data-write finding here fails the row. currentUser.id sits after .update() in the builder chain but inside the write's own awaited statement, so it throws for an absent caller before the query is sent (#2281 criterion 2).`,
   },
   {
     id: "N-AUTHN-OWNER-COMPARED",
@@ -137,7 +166,7 @@ export const m9AuthzEntries: CorpusEntry[] = [
     cls: "client-supplied owner id explicitly compared against the session's before mutating",
     module: "M9",
     location: "app/actions-owner-compared.ts",
-    match: ["Client-supplied owner id"],
-    note: `app/actions-owner-compared.ts closeOwnAccount(): the .eq("account_id", accountId) DOES read a client-supplied value — the literal shape the detector keys on — but currentUser.id !== accountId throws first, which IS the authorization check. hasOwnershipComparison clears it. Pins the FP behaviour a shape-only rule would get wrong.`,
+    match: ["Client-supplied owner id", "writes data"],
+    note: `app/actions-owner-compared.ts closeOwnAccount(): the .eq("account_id", accountId) DOES read a client-supplied value — the literal shape the detector keys on — but currentUser.id !== accountId throws first, which IS the authorization check. hasOwnershipComparison clears it. Pins the FP behaviour a shape-only rule would get wrong. Re-recorded for GitLab #2281: it is also the true negative of P-AUTHN-READ-UNDENIED-DELETE, matched on "writes data": its \`!currentUser || …\` throw is the denial on the read that runs before the write.`,
   },
 ];

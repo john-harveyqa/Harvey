@@ -1556,6 +1556,15 @@ describe("#221 authz corpus (live detectAppRouterFindings output over the commit
     const noauthTitles = noauth.map((h) => h.title).join(" | ");
     expect(noauthTitles).toContain("updateUserProfile");
     expect(noauthTitles).toContain("addMember");
+
+    // GitLab #2281 (operator ruling 2026-11-27): the two session-reading positives never deny on the
+    // read, so the data-write check reports them; every negative, the session-scoped write included,
+    // draws no data-write finding.
+    const writes = findings.filter((f) => f.title.includes("writes data"));
+    expect(writes.map((f) => `${f.location} ${f.title}`).sort()).toEqual([
+      "app/actions-delete.ts:20 Server Action `deleteAccount` writes data without acting on the session it reads",
+      "app/actions-owner.ts:25 Server Action `updateProfileName` writes data without acting on the session it reads",
+    ]);
   });
 
   it("subsumes the generic missing-auth finding on the #465 no-auth positives, but NOT on the RLS-client negative", () => {
