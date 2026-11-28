@@ -35,7 +35,7 @@ export class SessionTlsRefused extends Error {
       ? `the scan's database session must use TLS (${trustWords(tls)}) and the TLS connection to the server was not completed (${errorCode})`
       : stage === "root-certificate"
         ? `the scan's database session must check the server certificate against the root certificate file from ${tls.file!.source}, and that file ${detail}`
-        : `the scan's database session must check the server certificate (${trustWords(tls)}) and the connection string lists several hosts, so it made no connection`);
+        : `the scan's database session must check the server certificate (${trustWords(tls)}) and the connection string lists several hosts, at least one of them an IP address, so it made no connection`);
   }
   get words(): string { return trustWords(this.tls); }
 }
@@ -153,13 +153,18 @@ export async function openTlsSession(postgres: Postgres, connection: string): Pr
   const options = tlsOptions(tls);
   await first.end();
   if (resolved.host.length > 1) {
-    // 365-S3-1: postgres.js's own TLS leaves the server name unset for an IP host, so Node checks the certificate against
-    // `localhost` and not the address dialled: under verification it would accept a certificate for the wrong name and
-    // refuse the right one. A list of hosts is therefore refused where a certificate must be checked, before any
-    // connection. The option of dialling each host in turn was not taken: postgres.js drops the error of a `socket`
-    // dialler while another host is left in the list (read from connection.js error() in 3.4.9, not run: the scan would
-    // wait), and its target_session_attrs retry rotates hosts through its own state.
-    if (tls.trust !== "none") throw new SessionTlsRefused(tls, "SEVERAL_HOSTS", "several-hosts");
+    // 365-S3-1, narrowed by 365-R4-1: postgres.js's own TLS leaves the server name unset for an IP-address host, so Node
+    // checks the certificate against `localhost` and not the address dialled (MEASURED: it accepts a certificate that
+    // names only localhost and refuses the one that names the address). For a host NAME it sets the server name, and the
+    // check is right, as it was on main. So a host list is refused, before any connection, only where a certificate must
+    // be checked and some host in it is an IP address; a list of names goes through postgres.js's own TLS, and plain
+    // require (no check) still gets TLS. The hosts are read as the driver resolved them: a bracketed IPv6 literal never
+    // reaches here (readOnlyLocalConnection refuses it), an unbracketed one in PGHOST reads as the empty host, which is
+    // localhost, and a `hostaddr` keyword is refused by splinterConnection before any connection. Dialling each host in
+    // turn was not taken: postgres.js drops the error of a `socket` dialler while another host is left in the list (read
+    // from connection.js error() in 3.4.9, not run: the scan would wait), and its target_session_attrs retry rotates
+    // hosts through its own state.
+    if (tls.trust !== "none" && resolved.host.some((host) => isIP(host) !== 0)) throw new SessionTlsRefused(tls, "SEVERAL_HOSTS", "several-hosts");
     return { sql: postgres(connection, { ...SESSION_OPTIONS, ssl: options }), driverSsl, tls };
   }
   return { sql: postgres(connection, { ...SESSION_OPTIONS, ssl: false, socket: dialTls(tls, options) } as object), driverSsl, tls };

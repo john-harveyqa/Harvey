@@ -443,12 +443,17 @@ describe("several hosts, and the name a certificate is checked against (GitLab #
     // label, hosts, server certificate, environment, what the scan does, whether psql sends the startup message
     ["IP hosts, certificate naming the IP, verify-full with the CA file", IPS, "private", { mode: "verify-full", root: "ca" }, "refused-several", true],
     ["IP hosts, certificate naming only localhost, verify-full with the CA file", IPS, "lh", { mode: "verify-full", root: "ca" }, "refused-several", false],
-    ["name hosts, certificate naming localhost, verify-full with the CA file", NAMES, "lh", { mode: "verify-full", root: "ca" }, "refused-several", true],
-    ["name hosts, certificate naming only the IP, verify-full with the CA file", NAMES, "private", { mode: "verify-full", root: "ca" }, "refused-several", false],
+    ["name hosts, certificate naming localhost, verify-full with the CA file", NAMES, "lh", { mode: "verify-full", root: "ca" }, "reached", true],
     ["IP hosts, require with the CA file (verify-ca)", IPS, "private", { mode: "require", root: "ca" }, "refused-several", true],
     ["IP hosts, PGSSLROOTCERT=system", IPS, "private", { root: "system" }, "refused-several", false],
     ["IP hosts, plain require (no check asked for), private-CA certificate", IPS, "private", { mode: "require" }, "reached", true],
     ["IP hosts, plain require (no check asked for), self-signed certificate", IPS, "self", { mode: "require" }, "reached", true],
+    // 365-R4-1: a list of host NAMES is verified through postgres.js's own TLS, which sets the server name for a name, as on
+    // main; only a list holding an IP address is refused. (A list of names whose certificate fails the check is not run here:
+    // postgres.js then retries without end, as on main, GitLab #2344.)
+    ["name hosts, require with the CA file (verify-ca), certificate naming only the IP", NAMES, "private", { mode: "require", root: "ca" }, "reached", true],
+    ["mixed list (a name and an IP), certificate naming localhost, verify-full with the CA file", ["localhost", "127.0.0.1"], "lh", { mode: "verify-full", root: "ca" }, "refused-several", true],
+    ["mixed list (an IP and a name), certificate naming localhost, verify-full with the CA file", ["127.0.0.1", "localhost"], "lh", { mode: "verify-full", root: "ca" }, "refused-several", false],
     // one host: checked against the host dialled
     ["one IP host, certificate naming only localhost, verify-full with the CA file", ["127.0.0.1"], "lh", { mode: "verify-full", root: "ca" }, "refused-tls", false],
     ["one name host, certificate naming localhost, verify-full with the CA file", ["localhost"], "lh", { mode: "verify-full", root: "ca" }, "reached", true],
@@ -477,8 +482,31 @@ describe("several hosts, and the name a certificate is checked against (GitLab #
       expect(row!.evidence).toContain("SEVERAL_HOSTS");
       expect(row!.fix).toContain("names the one host to be scanned");
     } else {
-      expect(row!.evidence).toContain("ERR_TLS_CERT_ALTNAME_INVALID");
+      expect(row!.evidence).toMatch(/ERR_TLS_CERT_ALTNAME_INVALID|UNABLE_TO_VERIFY_LEAF_SIGNATURE|UNABLE_TO_GET_ISSUER_CERT/);
+      expect(row!.evidence).not.toContain("lists several hosts");
     }
+  });
+
+  // 365-R4-1: the shapes the rule reads. Bracketed IPv6 in a list and a `hostaddr` keyword are refused earlier, by the
+  // connection-string guards, before any connection; a list of names is not refused (the `name hosts` cells above).
+  it("a bracketed IPv6 host list never reaches a connection: the guard on the string refuses it", async () => {
+    await start({ tls: fixtures.servers.lh }, "", ["[::1]", "[::2]"]);
+    vi.stubEnv("PGSSLMODE", "verify-full");
+    vi.stubEnv("PGSSLROOTCERT", fixtures.servers.private.match);
+    const { findings, failure } = await runScan();
+    expect(findings).toBeUndefined();
+    expect(failure).toContain("IPv6 address written in brackets");
+    expect(wire!.connections).toBe(0);
+  });
+
+  it("a `hostaddr` keyword beside a list of names is refused before any connection", async () => {
+    await start({ tls: fixtures.servers.lh }, "?hostaddr=127.0.0.1,127.0.0.1", NAMES);
+    vi.stubEnv("PGSSLMODE", "verify-full");
+    vi.stubEnv("PGSSLROOTCERT", fixtures.servers.private.match);
+    const { findings, failure } = await runScan();
+    expect(findings).toBeUndefined();
+    expect(failure).toContain("hostaddr");
+    expect(wire!.connections).toBe(0);
   });
 
   // The scan refuses a list of hosts under verification even where psql would accept it (fail closed); it never accepts
