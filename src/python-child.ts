@@ -10,8 +10,9 @@
 // A module a helper imports from a plugin is found through a directory the helper is given explicitly (its argv or
 // the script's own `sys.path` insertion), never through the working directory.
 import { execFile, type ExecFileException, execFileSync } from "node:child_process";
-import { accessSync, constants as fsConstants, realpathSync, statSync } from "node:fs";
+import { accessSync, constants as fsConstants, realpathSync } from "node:fs";
 import { delimiter, isAbsolute, join, parse } from "node:path";
+import { statSafe } from "./fs-walk.js";
 
 const INTERPRETER = "python3";
 const ISOLATED = "-I";
@@ -37,7 +38,7 @@ export function isolatedPythonCommand(args: readonly string[]): string[] {
   return [INTERPRETER, ISOLATED, ...args];
 }
 
-export interface IsolatedPythonOptions {
+interface IsolatedPythonOptions {
   /** Only where the program needs it; the default is the filesystem root. Every caller that sets it is reviewed in src/python-child.test.ts. */
   cwd?: string;
   input?: string;
@@ -85,7 +86,7 @@ export function pythonScriptOnPath(name: string, path: string | undefined = proc
   for (const directory of absolutePathEntries(path).split(delimiter).filter(Boolean)) {
     const candidate = join(directory, name);
     try {
-      if (!statSync(candidate).isFile()) continue;
+      if (!statSafe(candidate)?.isFile()) continue;
       accessSync(candidate, fsConstants.X_OK);
       return realpathSync.native(candidate);
     } catch {

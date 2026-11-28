@@ -93,7 +93,7 @@ describe("the isolated Python launcher (GitLab #2321)", () => {
 //      with an option (`python -c`), in any string or template piece: the name has to be spelled somewhere to be run;
 //   2. a child_process call whose command is `python`, a path ending in it, or a `.py` script run by its `#!` line,
 //      which starts an interpreter without `-I`;
-//   3. a launcher call that names a working directory, or passes options this file cannot read (a variable, a spread),
+//   3. a launcher call that names a working directory, or passes options this file does not read (a variable, a spread),
 //      or a launcher reference that is not a direct call (an alias hides both).
 // A string that names the interpreter without starting one is reviewed below by its text. Not read: a name assembled
 // from pieces that each spell nothing (`"pyth" + "on3"`), and a program another interpreter starts (a shell script
@@ -167,7 +167,7 @@ function discover(path: string, text: string): Discovery {
         found.launcherCalls += 1;
         const options = node.arguments[1];
         if (options !== undefined) {
-          if (!ts.isObjectLiteralExpression(options) || options.properties.some((property) => !ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property))) found.unreadable.push(`${at(node)} options this ratchet cannot read`);
+          if (!ts.isObjectLiteralExpression(options) || options.properties.some((property) => !ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property))) found.unreadable.push(`${at(node)} options this ratchet does not read`);
           else if (options.properties.some((property) => property.name !== undefined && ts.isIdentifier(property.name) && property.name.text === "cwd")) found.cwd.push(`${path}#${enclosing(node)}`);
         }
       }
@@ -207,7 +207,7 @@ function multisetMismatch(keys: string[], reviewed: Record<string, { count: numb
 }
 
 describe("every Python child goes through the isolated launcher (GitLab #2321)", () => {
-  it("flags a Python child started any other way, and a launcher call it cannot read", () => {
+  it("flags a Python child started any other way, and a launcher call whose options it does not read", () => {
     const flagged = (text: string): Discovery => discover("src/fixture.ts", text);
     expect(flagged('execFileSync("python3", ["-c", "import json"], { cwd: target });').names).toHaveLength(1);
     expect(flagged('const bin = "python"; spawnSync(bin, ["-c", program]);').commands).toHaveLength(1);
