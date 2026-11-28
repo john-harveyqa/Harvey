@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { readEntriesSafe } from "./fs-walk.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan } from "./mutation-workspace.js";
@@ -137,8 +138,6 @@ function vitestConfig(copy: string, workspace: MutationWorkspace): string {
   return path;
 }
 
-const stripAnsi = (text: string): string => text.replace(/\u001b\[[0-9;]*m/g, "");
-
 /**
  * The two specific states a Stryker child can be in when it exited on its own without a report (GitLab #2362).
  * Both need the upstream receipt to show a normal numeric exit with no signal, no timeout and no output-limit stop,
@@ -152,7 +151,7 @@ function specificStrykerState(artifact: Record<string, unknown> | undefined, out
   const { outcome, artifactFailures } = receipt!;
   if (outcome.state !== "exited" || outcome.signal !== null || !Number.isInteger(outcome.exitCode)) return undefined;
   if (artifactFailures.length !== 1 || artifactFailures[0]!.role !== "report" || artifactFailures[0]!.reason !== "missing") return undefined;
-  const text = stripAnsi(output);
+  const text = stripVTControlCharacters(output);
   const plugin = text.match(/Cannot find plugin "([^"\n]{1,200})"/)?.[1];
   if (plugin) {
     const name = /^[@\w./~-]+$/.test(plugin) ? `"${plugin}"` : "listed in its Stryker configuration";
