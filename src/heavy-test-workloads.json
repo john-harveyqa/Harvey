@@ -52,7 +52,8 @@
         "src/scan/semgrep.ts",
         "src/semgrep-registry-input.ts",
         "src/cli/cpu-bound-child-test-support.ts",
-        "src/process-group-cpu.ts"
+        "src/process-group-cpu.ts",
+        "src/python-child.ts"
       ]
     },
     {
@@ -90,7 +91,8 @@
         "src/cli/quick-scan-",
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
-        "src/process-group-cpu.ts"
+        "src/process-group-cpu.ts",
+        "src/python-child.ts"
       ]
     },
     {
@@ -116,6 +118,7 @@
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
         "src/process-group-cpu.ts",
+        "src/python-child.ts",
         "report-template/render.mjs",
         "src/audit-report.ts",
         "src/audit-runner.ts",
@@ -147,7 +150,8 @@
         "src/cli/quick-scan-",
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
-        "src/process-group-cpu.ts"
+        "src/process-group-cpu.ts",
+        "src/python-child.ts"
       ]
     },
     {
@@ -172,7 +176,8 @@
         "src/cli/quick-scan-",
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
-        "src/process-group-cpu.ts"
+        "src/process-group-cpu.ts",
+        "src/python-child.ts"
       ]
     },
     {
@@ -197,7 +202,8 @@
         "src/cli/quick-scan-",
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
-        "src/process-group-cpu.ts"
+        "src/process-group-cpu.ts",
+        "src/python-child.ts"
       ]
     },
     {
@@ -207,7 +213,8 @@
       "paths": [
         "src/fix/",
         "src/cli/fix-",
-        "src/scan/semgrep.ts"
+        "src/scan/semgrep.ts",
+        "src/python-child.ts"
       ]
     },
     {
@@ -437,6 +444,7 @@
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
         "src/process-group-cpu.ts",
+        "src/python-child.ts",
         "src/readiness-conservation.ts",
         "src/captured-output-paths.ts",
         "src/findings-boundary.ts",
@@ -548,6 +556,7 @@
         "src/guard-mutation-process.ts",
         "src/process-group-signal.ts",
         "src/process-group-cpu.ts",
+        "src/python-child.ts",
         "src/readiness-conservation.ts",
         "src/captured-output-paths.ts",
         "src/findings-boundary.ts",
@@ -593,6 +602,7 @@
         "src/cli/corpus-preflight-teardown-test-support.ts",
         "src/fs-walk.ts",
         "src/process-group-cpu.ts",
+        "src/python-child.ts",
         "src/cli/corpus-preflight-cpu-bound-test-support.ts",
         "src/cli/cpu-bound-child-test-support.ts"
       ]

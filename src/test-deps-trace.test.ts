@@ -100,6 +100,34 @@ describe("test-deps tracer in a child that carries its own trace target", () => 
   });
 });
 
+// GitLab #2321 (368-R1-1). A Python child keeps the environment its caller built, as a Node child does: the launcher in
+// src/python-child.ts builds a Python child's whole environment, its tests assert the exact names, and NODE_OPTIONS added
+// by this tracer turned them red only in main's traced run. A shell child still gets the tracer, so a Node process it
+// starts is traced.
+describe("test-deps tracer leaves a Python child's environment as its caller built it", () => {
+  let dir: string;
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), "harvey-test-deps-python-")); });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("adds NODE_OPTIONS to a shell child and not to python3", () => {
+    const out = join(dir, "trace.jsonl");
+    writeFileSync(out, "");
+    const flagFor = `${tracer}?out=${encodeURIComponent(out)}&root=${encodeURIComponent(repo)}&test=${encodeURIComponent("src/some.test.ts")}`;
+    const program = [
+      "const { execFileSync } = require('node:child_process');",
+      "const env = { PATH: process.env.PATH };",
+      "const sh = execFileSync('/bin/sh', ['-c', 'printf %s \"$NODE_OPTIONS\"'], { env, encoding: 'utf8' });",
+      "const py = execFileSync('python3', ['-I', '-c', 'import os, sys; sys.stdout.write(os.environ.get(\"NODE_OPTIONS\", \"\"))'], { env, encoding: 'utf8' });",
+      "process.stdout.write(JSON.stringify({ sh, py }));",
+    ].join("\n");
+    const run = spawnSync(process.execPath, ["--import", flagFor, "-e", program], { cwd: repo, encoding: "utf8", timeout: 20_000, env: { ...process.env, HARVEY_TEST_DEPS_OUT: out } });
+    expect(run.status, run.stderr).toBe(0);
+    const seen = JSON.parse(run.stdout) as { sh: string; py: string };
+    expect(seen.sh, "the control: a shell child carries the tracer").toContain("--import=");
+    expect(seen.py, "the python3 child was handed NODE_OPTIONS").toBe("");
+  });
+});
+
 // GitLab #1670 criterion 3. tsx's own test, read from the installed distribution (`isTypeScriptImport` in
 // node_modules/tsx/dist/register-*.mjs) so a tsx upgrade that changes it changes this test with it: the
 // NODE_OPTIONS path scans every `--import` specifier with it, and `hasCliTypeScriptPreload` applies it to the

@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { runIsolatedPython } from "../python-child.js";
 
 type CompilerCheck =
   | { status: "ok" }
@@ -17,6 +18,8 @@ interface Checker {
   argv: (absFile: string, edition?: string) => string[];
   /** Feed the file on stdin instead of naming it (rustfmt: see RUSTFMT_PINNED_CONFIG). */
   stdin?: boolean;
+  /** Started through src/python-child.ts (GitLab #2321), which adds `-I` and builds the environment; `tool` is then its display name. */
+  python?: true;
 }
 
 // Parse only, nothing written: Python `compile()` rather than `py_compile` (which writes __pycache__
@@ -46,7 +49,7 @@ const PYTHON_SOURCE = [
 const RUSTFMT_PINNED_CONFIG = "disable_all_formatting=false";
 
 const CHECKERS: Record<string, Checker> = {
-  py: { language: "Python", tool: "python3", argv: (file) => ["-I", "-B", "-c", PYTHON_SOURCE, "--", file] },
+  py: { language: "Python", tool: "python3", argv: (file) => ["-B", "-c", PYTHON_SOURCE, "--", file], python: true },
   go: { language: "Go", tool: "gofmt", argv: (file) => ["-e", "-l", "--", file] },
   rs: { language: "Rust", tool: "rustfmt", argv: (_file, edition = "2021") => ["--edition", edition, "--emit", "stdout", "--config", RUSTFMT_PINNED_CONFIG], stdin: true },
 };
@@ -167,8 +170,10 @@ export function compilerCheck(file: string, absFile: string): CompilerCheck | un
 
 function runChecker(checker: Checker, file: string, absFile: string, input: Buffer | undefined, cwd: string, edition: string | undefined): CompilerCheck {
   try {
-    // argv is the tool's flags and at most the one file path, never file contents (those go on stdin); the child gets PATH only.
-    execFileSync(checker.tool, checker.argv(absFile, edition), { cwd, input, env: { PATH: process.env.PATH ?? "" }, timeout: 30_000, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+    // argv is the tool's flags and at most the one file path, never file contents (those go on stdin); the child gets PATH
+    // only, and the Python child the isolated launcher's minimal environment.
+    if (checker.python === true) runIsolatedPython(checker.argv(absFile, edition), { timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+    else execFileSync(checker.tool, checker.argv(absFile, edition), { cwd, input, env: { PATH: process.env.PATH ?? "" }, timeout: 30_000, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
     return { status: "ok" };
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { status?: number | null; stderr?: Buffer; stdout?: Buffer };
@@ -188,7 +193,7 @@ function runChecker(checker: Checker, file: string, absFile: string, input: Buff
     const stderr = failure.stderr?.toString("utf8") ?? "";
     // A rustup shim with no default toolchain (or no HOME, which the PATH-only child lacks) is an
     // absent compiler, not a verdict on the file.
-    if (/^error: rustup /m.test(stderr) || (checker.tool === "python3" && failure.status === PYTHON_UNCONFIRMED_EXIT)) {
+    if (/^error: rustup /m.test(stderr) || (checker.python === true && failure.status === PYTHON_UNCONFIRMED_EXIT)) {
       return { status: "unavailable", detail: `${checker.language} checker (${checker.tool}) could not run a check (${firstLine(stderr)}); a file that compiles cannot be confirmed` };
     }
     const output = `${stderr}\n${failure.stdout?.toString("utf8") ?? ""}`.split(absFile).join(file).split("<stdin>").join(file);

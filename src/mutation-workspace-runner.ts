@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { readEntriesSafe } from "./fs-walk.js";
 import { copyFilteredSourceTree } from "./source-copy.js";
 import { mutationWorkspaceFinding, type MutationWorkspace, type MutationWorkspacePlan } from "./mutation-workspace.js";
@@ -80,10 +81,15 @@ function packageInfo(cwd: string, name: string): { version: string; directory?: 
   } catch { return { version: "unavailable" }; }
 }
 
-function command(bin: string, argv: string[], cwd: string, output: string, plan: MutationWorkspacePlan, workspace: MutationWorkspace, toolchain: CommandExecutionReceipt["toolchain"], report?: string): { receipt: CommandExecutionReceipt; stdout: string; stderr: string; exit: number | null } {
+// GitLab #2321 (368-S1-2): tsx reads tsconfig.json from the working directory, and the mutation child runs in the client
+// copy, so a client tsconfig `paths` entry could replace a module Harvey's own CLI imports. That child names Harvey's
+// tsconfig instead; src/cli/sync-stdio.ts removes the setting again before the CLI starts the client's tests.
+const HARVEY_TSCONFIG = fileURLToPath(new URL("../tsconfig.json", import.meta.url));
+
+function command(bin: string, argv: string[], cwd: string, output: string, plan: MutationWorkspacePlan, workspace: MutationWorkspace, toolchain: CommandExecutionReceipt["toolchain"], report?: string, harveyProgram = false): { receipt: CommandExecutionReceipt; stdout: string; stderr: string; exit: number | null } {
   const startedAt = new Date().toISOString();
   const declared = detectTestEnv(plan.files.filter(file => /(?:package\.json|(?:vitest|jest)\.(?:config|setup)\.[cm]?[jt]s|\.github\/workflows\/[^/]+\.ya?ml)$/.test(file.path)).map(file => ({ path: file.path, text: readFileSync(join(plan.root, file.path), "utf8") })));
-  const result = spawnSync(bin, argv, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true" } });
+  const result = spawnSync(bin, argv, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...Object.fromEntries(declared.map(row => [row.key, row.value])), CI: "true", ...(harveyProgram ? { TSX_TSCONFIG_PATH: HARVEY_TSCONFIG } : {}) } });
   const stdout = result.stdout ?? "", stderr = result.stderr ?? "";
   const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code;
   writeFileSync(`${output}.stdout`, stdout); writeFileSync(`${output}.stderr`, stderr);
@@ -202,7 +208,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
     const configPath = join(storage, "effective-stryker.json");
     writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n");
     const artifactPath = join(storage, "mutation.json");
-    const run = command(process.execPath, ["--import", createRequire(import.meta.url).resolve("tsx"), cliPath, cwd, "--single-workspace", "--config", configPath, "--out", artifactPath, ...flags], cwd, join(storage, "mutation"), plan, workspace, versions, artifactPath);
+    const run = command(process.execPath, ["--import", createRequire(import.meta.url).resolve("tsx"), cliPath, cwd, "--single-workspace", "--config", configPath, "--out", artifactPath, ...flags], cwd, join(storage, "mutation"), plan, workspace, versions, artifactPath, true);
     result.receipts.push(run.receipt);
     result.artifactPath = artifactPath;
     const artifact = parseJson(artifactPath); result.artifact = artifact;

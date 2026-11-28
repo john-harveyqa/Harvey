@@ -120,6 +120,8 @@ describe("guarded launcher tools/harvey-tsx (GitLab #1359)", () => {
     const copy = join(scratch, "unguarded");
     mkdirSync(join(copy, "tools"), { recursive: true });
     symlinkSync(join(ROOT, "node_modules"), join(copy, "node_modules"));
+    // The launcher names its own tree's tsconfig.json to tsx (GitLab #2321), and tsx refuses one that is missing.
+    writeFileSync(join(copy, "tsconfig.json"), readFileSync(join(ROOT, "tsconfig.json")));
     const source = readFileSync(LAUNCHER, "utf8");
     const unguarded = source.replace(/^harvey_launch_guard$/m, ":");
     expect(unguarded).not.toBe(source);
@@ -554,6 +556,7 @@ describe("keylog, abort and command-line Node options are refused by both layers
     const copy = join(scratch, `${name}-${process.hrtime.bigint()}`);
     mkdirSync(join(copy, "tools"), { recursive: true });
     symlinkSync(join(ROOT, "node_modules"), join(copy, "node_modules"));
+    writeFileSync(join(copy, "tsconfig.json"), readFileSync(join(ROOT, "tsconfig.json")));
     const source = readFileSync(LAUNCHER, "utf8");
     const edited = source.replace(line, "");
     expect(edited).not.toBe(source);

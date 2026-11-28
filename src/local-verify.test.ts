@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,9 +59,10 @@ function fixture(changes: Record<string, string>, options: { failDiff?: boolean;
   execFileSync("chmod", ["+x", pnpm]);
   const realPython = execFileSync("which", ["python3"], { encoding: "utf8" }).trim();
   const python = join(bin, "python3");
+  // The Python child gets the isolated launcher's environment (GitLab #2321), so its marker path is written into the stub.
   writeFileSync(python, [
     "#!/bin/sh",
-    'printf "%s %s\\n" "$(basename "$0")" "$*" >> "$HARVEY_LOCAL_VERIFY_MARKER"',
+    `printf "%s %s\\n" "$(basename "$0")" "$*" >> '${marker}'`,
     'exec "' + realPython + '" "$@"',
   ].join("\n"));
   execFileSync("chmod", ["+x", python]);
@@ -156,8 +157,9 @@ describe("local-verify CLI entrypoint", () => {
     });
     const result = runFixture(f);
     expect(result.status, result.stderr).toBe(0);
+    // Isolated, run from the filesystem root, so the path is absolute (GitLab #2321).
     expect(marker(f.marker)).toEqual([
-      "python3 -c import sys,tomllib; [tomllib.load(open(path,'rb')) for path in sys.argv[1:]] .codex/agents/check.toml",
+      `python3 -I -c import sys,tomllib; [tomllib.load(open(path,'rb')) for path in sys.argv[1:]] ${realpathSync(f.root)}/.codex/agents/check.toml`,
       "pnpm exec vitest run src/local-verify.test.ts src/recorded-reasons.test.ts src/ci-tier-router.test.ts src/corpus-tier-router.test.ts",
     ]);
     expect(marker(f.gitMarker)).toContain("merge-base " + f.base + " HEAD");
@@ -203,7 +205,7 @@ describe("local-verify CLI entrypoint", () => {
     const f = fixture({ ".codex/agents/broken.toml": "not = [valid\n" });
     const result = runFixture(f);
     expect(result.status).toBe(1);
-    expect(marker(f.marker)).toEqual(["python3 -c import sys,tomllib; [tomllib.load(open(path,'rb')) for path in sys.argv[1:]] .codex/agents/broken.toml"]);
+    expect(marker(f.marker)).toEqual([`python3 -I -c import sys,tomllib; [tomllib.load(open(path,'rb')) for path in sys.argv[1:]] ${realpathSync(f.root)}/.codex/agents/broken.toml`]);
   });
 
   it("propagates a diff-hygiene child failure and stops before TOML parsing or the suite", () => {

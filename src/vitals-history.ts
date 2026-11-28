@@ -22,6 +22,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Finding } from "./findings.js";
 import { isPermissionError, statSafe } from "./fs-walk.js";
+import { runIsolatedPython } from "./python-child.js";
 import type { UnassessedAlias } from "./scan/scan-scope.js";
 import { vitalsScope, type VitalsReport } from "./hotspot-scan.js";
 
@@ -160,10 +161,7 @@ function backupSqlite(source: HistoryFiles, destination: string): void {
     if (source.wal) copyFileSync(source.wal, `${stagedSource}-wal`);
     if (source.shm) copyFileSync(source.shm, `${stagedSource}-shm`);
     chmodSync(stagedSource, 0o600);
-    execFileSync("python3", ["-c", SQLITE_BACKUP, stagedSource, destination], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    runIsolatedPython(["-c", SQLITE_BACKUP, stagedSource, destination]);
   } catch (error) {
     // sqlite3 creates the destination before discovering a malformed/read-only source. Leaving
     // that empty file would make Vitals take its migration path instead of initializing a new DB.
@@ -210,7 +208,7 @@ const VITALS_READ_SET = [
 function vitalsReadSet(scriptPath: string, paths: readonly string[]): Set<string> | undefined {
   if (paths.length === 0) return new Set();
   try {
-    const raw = execFileSync("python3", ["-c", VITALS_READ_SET, dirname(scriptPath)], { input: JSON.stringify(paths), encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+    const raw = runIsolatedPython(["-c", VITALS_READ_SET, dirname(scriptPath)], { input: JSON.stringify(paths) });
     const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed) && parsed.every((value) => typeof value === "string") ? new Set(parsed) : undefined;
   } catch {
@@ -221,10 +219,7 @@ function vitalsReadSet(scriptPath: string, paths: readonly string[]): Set<string
 function priorHistoryFiles(dbPath: string, scope: string): string[] {
   if (!existsSync(dbPath)) return [];
   try {
-    const raw = execFileSync("python3", ["-c", PRIOR_HISTORY_FILES, dbPath, scope || "__NULL__"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const raw = runIsolatedPython(["-c", PRIOR_HISTORY_FILES, dbPath, scope || "__NULL__"]);
     const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed) && parsed.every((value) => typeof value === "string") ? parsed : [];
   } catch {

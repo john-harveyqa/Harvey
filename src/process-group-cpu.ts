@@ -4,6 +4,7 @@
 import { execFile, type ExecFileException } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { readNamesVolatile } from "./fs-walk.js";
+import { runIsolatedPythonAsync } from "./python-child.js";
 
 // Linux's own ceiling on pid values (PID_MAX_LIMIT), so the /proc listing is bounded by a real limit.
 const PID_MAX_LIMIT = 4_194_304;
@@ -61,11 +62,7 @@ async function reapedChildrenMs(pids: number[]): Promise<{ reaped: Map<number, n
   try {
     const reaped = new Map<number, number>();
     const unreadable: string[] = [];
-    // Wrapped here rather than promisified at module scope: the environment census evaluates this
-    // module's top level when it walks registry imports, and admits only demonstrably inert statements.
-    const stdout = await new Promise<string>((done, fail) => {
-      execFile("python3", ["-I", "-c", RUSAGE_HELPER, ...pids.map(String)], { encoding: "utf8", timeout: 5_000 }, (error, output) => { if (error) fail(error); else done(output); });
-    }).catch((error: ExecFileException) => {
+    const stdout = await runIsolatedPythonAsync(["-c", RUSAGE_HELPER, ...pids.map(String)], { timeout: 5_000 }).catch((error: ExecFileException) => {
       // Every pid had exited: one sample with no reaped CPU to read, and nothing lost, because a parent
       // still in the group reads the departed members' CPU as its own reaped total at the next sample.
       if (error.code === 3) return "";

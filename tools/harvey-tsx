@@ -123,4 +123,10 @@ esac
 ulimit -c 0
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
+# GitLab #2321: tsx reads tsconfig.json from the working directory, and its `paths` can map a bare import (`typescript`)
+# to a file there. MEASURED: a CLI started from inside a client tree whose tsconfig.json did that ran the client's file
+# with this environment. Naming Harvey's own tsconfig leaves the working directory nothing to choose;
+# src/cli/sync-stdio.ts removes the variable again, so no child Harvey starts inherits it.
+TSX_TSCONFIG_PATH="$root/tsconfig.json"
+export TSX_TSCONFIG_PATH
 exec "$root/node_modules/.bin/tsx" "$@"
