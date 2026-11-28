@@ -1,0 +1,196 @@
+[
+ {
+  "path": "api/fixtures/users.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/(admin)/test/page.tsx",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/@modal/test/page.tsx",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/admin/__tests__/route.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/api/__TESTS__/route.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/api/__Tests__/route.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/api/email/test/route.ts",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/api/test/helpers.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/api/test/route.js",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/api/test/route.mjs",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/routes/api/test/route.tsx",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/routes/test/$id.tsx",
+  "served": true,
+  "notFollowed": 2293,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/test/fixtures/app/api/route.ts",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "app/test/layout.tsx",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "apps/a/b/pages/api/test/x.ts",
+  "served": true,
+  "notFollowed": 2293,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "apps/api/e2e/setup.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "apps/api/src/docs.service.ts",
+  "served": true,
+  "mainLeavesOut": false
+ },
+ {
+  "path": "apps/api/test/app.e2e-spec.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "apps/api/test/docs.e2e-spec.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "apps/api/test/utils/db.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "apps/api/test/utils/reset-db.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "apps/web/app/api/test/route.ts",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "apps/web/pages/api/tests/x.ts",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "functions/test/helpers.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "functions/test/hook.ts",
+  "served": true,
+  "notFollowed": 2293,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "packages/api/tests/fixtures/seed.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "packages/web/src/app/api/test/route.ts",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "pages/api/__mocks__/x.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "pages/api/test/index.ts",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "server/api/test/token.ts",
+  "served": true,
+  "notFollowed": 2293,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "src/app/__tests__/x.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "src/app/api/test/route.ts",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "src/pages/api/fixtures/x.ts",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "src/pages/test/index.astro.ts",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "src/routes/api/test/+server.ts",
+  "served": true,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "supabase/functions/tests/docs-test.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "supabase/functions/tests/hello-world-test.ts",
+  "served": false,
+  "mainLeavesOut": true
+ },
+ {
+  "path": "supabase/functions/tests/helpers.ts",
+  "served": false,
+  "mainLeavesOut": true
+ }
+]
