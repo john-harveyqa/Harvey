@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readRecursiveSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildHtml } from "../../report-template/render.mjs";
 import { esc } from "../../report-template/sections.mjs";
 import { renderFidelityBreaches } from "../render-fidelity.js";
@@ -543,6 +544,28 @@ describe("runSupabaseScan", () => {
       expect(splinterImpl).toHaveBeenCalledTimes(1);
       expect(splinterImpl).toHaveBeenCalledWith("host='docker' port='54322' dbname='postgres' user='postgres' sslmode='prefer' options='-c default_transaction_read_only=on' password='postgres'", verifiedAs("postgres"));
       expect(vi.mocked(postgres).mock.calls.map((call) => call[0])).toEqual([readOnlyTarget]);
+    });
+
+    // 365-R1-3: the session is dialled with TLS when PGSSLMODE says verify-*, but the Splinter child is decided from the
+    // connection string alone and the environment, so it is still given the operator's PGSSLROOTCERT, not `system`. Driven
+    // through openReadOnlySession itself, which the unit tests of splinterConnection do not reach. (365-R2-2: the file is
+    // read for the session too, so it has to hold a certificate.)
+    it.each([["verify-full"], ["verify-ca"]])("dials its own session with TLS under PGSSLMODE=%s and still hands the child PGSSLROOTCERT", async (mode) => {
+      const dir = mkdtempSync(join(tmpdir(), "harvey-2261-ca-"));
+      const ca = join(dir, "ca.pem");
+      execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "k.pem"), "-out", ca, "-subj", "/CN=Fake-2261", "-days", "1"], { stdio: "ignore" });
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      vi.stubEnv("PGSSLMODE", mode);
+      vi.stubEnv("PGSSLROOTCERT", ca);
+      const splinterImpl = vi.fn(() => ({ lints: [] }));
+      const { default: postgres } = await import("postgres");
+      vi.mocked(postgres).mockClear();
+
+      await runSupabaseScan({ local: true, connectionString: "postgresql://postgres:postgres@docker:54322/postgres", splinterImpl });
+
+      // The session is dialled with TLS that checks against that file; the driver's own ssl is off.
+      expect(vi.mocked(postgres).mock.calls.at(-1)![1]).toMatchObject({ ssl: false, socket: expect.any(Function) });
+      expect(splinterImpl).toHaveBeenCalledWith(`host='docker' port='54322' dbname='postgres' user='postgres' sslmode='${mode}' sslrootcert='${ca}' options='-c default_transaction_read_only=on' password='postgres'`, verifiedAs("postgres"));
     });
 
     it("merges Splinter advisor findings with the SQL-derived checks Splinter doesn't cover", async () => {
@@ -1431,13 +1454,14 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
       .filter((file) => /from "postgres"|import\("postgres"\)/.test(readFileSync(join(root, file), "utf8")))
       .map((file) => file.split("\\").join("/"))
       .sort();
-    expect(importers, "a new postgres.js client: collect its statements in this test").toEqual(["capacity-postgres.ts", "cli/detect-deeper.ts", "scan/pg-connection-display.ts", "scan/supabase.ts"]);
+    expect(importers, "a new postgres.js client: collect its statements in this test").toEqual(["capacity-postgres.ts", "cli/detect-deeper.ts", "scan/pg-connection-display.ts", "scan/session-tls.ts", "scan/supabase.ts"]);
 
     const sent = (run: () => Promise<unknown>) => async (): Promise<string[]> => {
       mockSession.queries = [];
       await run();
       return mockSession.queries.filter((q) => !/^(begin |commit$)/.test(q));
     };
+    // scan/session-tls.ts opens the clients the scan and validate-connected send through and sends nothing itself.
     // scan/supabase.ts: the scan's statements are collected by the test above; this is validate-connected's own read.
     const extensions = await sent(() => readLocalExtensions("postgresql://postgres:postgres@127.0.0.1:54322/postgres"))();
     expect(extensions.some((q) => q.includes("pg_extension"))).toBe(true);

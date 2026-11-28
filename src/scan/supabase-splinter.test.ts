@@ -8,7 +8,7 @@ import postgres from "postgres";
 import { SecretInArgvError, splitPgPassword } from "../secret-argv.js";
 import { readOnlyLocalConnection } from "./supabase.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
-import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
+import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, sessionTls, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
 
@@ -274,6 +274,15 @@ describe("runSplinter argv (#1297)", () => {
     }
   });
 
+  // 365-R1-1: libpq ignores sslmode on a Unix socket and a server never offers TLS there, so the child is started.
+  it("starts psql for a Unix-socket host whose server reports ssl off, whatever sslmode the child asks for", () => {
+    vi.mocked(execFileSync).mockClear();
+    psqlConfirming();
+    const result = runSplinter("host='/var/run/postgresql' port='54322' dbname='postgres' user='postgres' sslmode='require'", { ...SESSION, serverSsl: "off" });
+    expect(result.failureCause).toBeUndefined();
+    expect(execFileSync).toHaveBeenCalledTimes(1);
+  });
+
   it("sets ON_ERROR_STOP=1 so a query error in splinter.sql cannot exit 0", () => {
     vi.mocked(execFileSync).mockReturnValue("");
     runSplinter("postgresql://postgres@localhost:54322/postgres", SESSION);
@@ -424,6 +433,93 @@ describe("splinterConnection", () => {
     expect(conninfo).toContain(` sslmode='${sslmode}' `);
     if (rootcert === undefined) expect(conninfo).not.toContain("sslrootcert");
     else expect(conninfo).toContain(` sslrootcert='${rootcert}' `);
+  });
+
+  // GitLab #2261: the scan's own session is opened at least as strict as PGSSLMODE. What it is given is what the child
+  // then asks for, so the two clients do not disagree: the option the floor returns, put back as the driver's ssl, makes
+  // the child ask for the same sslmode.
+  it.each([
+    [false, "require", "require"],
+    [false, "verify-ca", "verify-full"],
+    [false, "verify-full", "verify-full"],
+    [false, "prefer", "prefer"],
+    [false, "allow", undefined],
+    [false, "disable", undefined],
+    [false, "", undefined],
+    ["prefer", "require", "require"],
+    ["prefer", "prefer", undefined],
+    ["require", "require", undefined],
+    ["require", "verify-ca", "verify-full"],
+    ["require", "prefer", undefined],
+    ["verify-full", "require", undefined],
+    [true, "verify-full", undefined],
+  ] as const)("with driver ssl %s and PGSSLMODE=%s the scan's own session is opened with ssl %s", (ssl, pgsslmode, floor) => {
+    expect(sessionTls(ssl, { PGSSLMODE: pgsslmode, HOME: "/nonexistent-2261-home" })?.mode).toBe(floor);
+    const opened = floor ?? ssl;
+    const child = / sslmode='([a-z-]+)' /.exec(splinterConnection({ ...base, ssl: opened }, { PGSSLMODE: pgsslmode }))![1];
+    const rank = ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"];
+    expect(rank.indexOf(child!)).toBeGreaterThanOrEqual(rank.indexOf(pgsslmode === "" ? "disable" : pgsslmode));
+  });
+
+  // 365-S1-1, 365-R2-2, 365-S2-1: what the session checks the server certificate against follows libpq, as one rule. The
+  // wire-level matrix against TLS listeners is in src/cli/scan-session-tls.test.ts; these are the decisions it rests on.
+  describe("the trust the scan's own session checks the server certificate against", () => {
+    let home: string;
+    let ca: string;
+    beforeEach(() => {
+      home = mkdtempSync(join(tmpdir(), "harvey-2261-home-"));
+      ca = join(home, "ca.pem");
+      writeFileSync(ca, "not read by this test");
+    });
+    afterEach(() => rmSync(home, { recursive: true, force: true }));
+    const withRootCrt = (): void => { mkdirSync(join(home, ".postgresql")); writeFileSync(join(home, ".postgresql", "root.crt"), "not read by this test"); };
+    const file = (source: "PGSSLROOTCERT" | "~/.postgresql/root.crt", path: string) => ({ source, path });
+
+    it("require, from PGSSLMODE or the connection string, checks the chain against a root certificate file when libpq would", () => {
+      expect(sessionTls(false, { PGSSLMODE: "require", HOME: home })).toEqual({ mode: "require", trust: "none" });
+      withRootCrt();
+      const rootCrt = file("~/.postgresql/root.crt", join(home, ".postgresql", "root.crt"));
+      expect(sessionTls(false, { PGSSLMODE: "require", HOME: home })).toEqual({ mode: "verify-ca", trust: "file", file: rootCrt });
+      expect(sessionTls("require", { HOME: home })).toEqual({ mode: "verify-ca", trust: "file", file: rootCrt });
+      expect(sessionTls(false, { PGSSLMODE: "require", HOME: home, PGSSLROOTCERT: ca })).toEqual({ mode: "verify-ca", trust: "file", file: file("PGSSLROOTCERT", ca) });
+    });
+
+    it("a PGSSLROOTCERT file that does not exist is ignored under require and refused under verify-*, as libpq", () => {
+      const missing = join(home, "missing.pem");
+      expect(sessionTls(false, { PGSSLMODE: "require", HOME: home, PGSSLROOTCERT: missing })).toEqual({ mode: "require", trust: "none" });
+      expect(sessionTls(false, { PGSSLMODE: "verify-full", HOME: home, PGSSLROOTCERT: missing })).toEqual({ mode: "verify-full", trust: "file", file: file("PGSSLROOTCERT", missing) });
+    });
+
+    it("verify-ca and verify-full use the file when there is one, and the public list when there is none", () => {
+      expect(sessionTls(false, { PGSSLMODE: "verify-ca", HOME: home, PGSSLROOTCERT: ca })).toEqual({ mode: "verify-ca", trust: "file", file: file("PGSSLROOTCERT", ca) });
+      expect(sessionTls(false, { PGSSLMODE: "verify-full", HOME: home, PGSSLROOTCERT: ca })).toEqual({ mode: "verify-full", trust: "file", file: file("PGSSLROOTCERT", ca) });
+      expect(sessionTls(false, { PGSSLMODE: "verify-ca", HOME: home })).toEqual({ mode: "verify-full", trust: "public" });
+    });
+
+    it("prefer and a mode weaker than the file's need ask for no check", () => {
+      expect(sessionTls(false, { PGSSLMODE: "prefer", HOME: home, PGSSLROOTCERT: ca })).toEqual({ mode: "prefer", trust: "none" });
+      expect(sessionTls(false, { PGSSLMODE: "", HOME: home, PGSSLROOTCERT: ca })).toBeUndefined();
+      expect(sessionTls(false, { PGSSLMODE: "allow", HOME: home, PGSSLROOTCERT: ca })).toBeUndefined();
+    });
+
+    // libpq reads PGSSLROOTCERT=system as verify-full against the system store and refuses any weaker sslmode with it.
+    it.each(["", "disable", "allow", "prefer", "require", "verify-ca", "verify-full"])("PGSSLROOTCERT=system with PGSSLMODE='%s' is verify-full against the public list, and the child is given that pair", (pgsslmode) => {
+      const env = { PGSSLMODE: pgsslmode, HOME: home, PGSSLROOTCERT: "system" };
+      expect(sessionTls(false, env)).toEqual({ mode: "verify-full", trust: "system" });
+      expect(sessionTls("require", env)).toEqual({ mode: "verify-full", trust: "system" });
+      expect(sessionTls("verify-full", env)).toBeUndefined();
+      const conninfo = splinterConnection({ ...base, ssl: false }, env);
+      expect(conninfo).toContain(" sslmode='verify-full' ");
+      expect(conninfo).toContain(" sslrootcert='system' ");
+    });
+
+    it("the child is given the operator's PGSSLROOTCERT under require as well as verify-*", () => {
+      expect(splinterConnection({ ...base, ssl: false }, { PGSSLMODE: "require", PGSSLROOTCERT: "/operator/ca.pem" })).toContain(" sslrootcert='/operator/ca.pem' ");
+    });
+
+    it("refuses a PGSSLMODE libpq would not accept before the scan's own session is opened", () => {
+      expect(() => sessionTls(false, { PGSSLMODE: "dummy-2261-strict" })).toThrow("the PGSSLMODE environment variable is not one of disable, allow, prefer, require, verify-ca or verify-full");
+    });
   });
 
   it("reads PGSSLMODE from the process environment by default, and refuses a value libpq would not accept without echoing it", () => {

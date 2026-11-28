@@ -60,7 +60,9 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { loadSources } from "../detectors/load-sources.js";
 import { readEntriesSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
+import { mechanicalFinding } from "./common.js";
 import { parseAdvisorFindings, type AdvisorsResponse } from "./supabase-advisors.js";
+import { openTlsSession, type PgClient, SessionTlsRefused, tlsRefusal } from "./session-tls.js";
 import { type ResolvedPgTarget, runSplinter, SERVER_STARTED_SQL, splinterConnection, type SplinterSession } from "./supabase-splinter.js";
 import { boundedFetch, MANAGEMENT_API_LIMITS, PROBE_LIMITS, ProbeLimitError, type ProbeLimits } from "./bounded-fetch.js";
 import { loadEffectiveAuthorization } from "./supabase-authorization.js";
@@ -194,8 +196,6 @@ export function readOnlyLocalConnection(connectionString: string): string {
 // writable session (MEASURED 2026-11-23 on the calibration stack).
 const READ_ONLY_SESSION_SQL = `select pg_catalog.current_setting('default_transaction_read_only') as "defaultReadOnly", pg_catalog.current_setting('transaction_read_only') as "readOnly", current_user as "role", ${SERVER_STARTED_SQL} as "serverStarted", pg_catalog.current_database() as "database", pg_catalog.current_setting('ssl') as "serverSsl";`;
 
-type PgClient = ReturnType<typeof import("postgres")>;
-
 // Opens the first candidate the server lets sign in, read-only, and returns it with the libpq keyword
 // string the Splinter child signs in with, rebuilt from what this session's driver resolved and signed
 // in with (GitLab #2207), not from the candidate's text. A refused sign-in moves to the next
@@ -210,11 +210,11 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
     // GitLab #2229: fetch_types off, because the driver's own array-type query compares with an unqualified `=`
     // that the session's search_path resolves; no scan statement returns a PostgreSQL array (DEFAULT_ACL_SQL's
     // privileges come back as jsonb).
-    const sql = postgres(connection, { max: 1, idle_timeout: 5, fetch_types: false });
+    const { sql, driverSsl, tls } = await openTlsSession(postgres, connection);
     // Before the first sign-in: a string the Splinter child would not reproduce is refused with no connection made.
     let splinterTarget: string;
     try {
-      splinterTarget = splinterConnection(sql.options as unknown as ResolvedPgTarget);
+      splinterTarget = splinterConnection({ ...(sql.options as unknown as ResolvedPgTarget), ssl: driverSsl });
     } catch (e) {
       await sql.end();
       throw e;
@@ -224,6 +224,8 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
       session = ((await sql.unsafe(READ_ONLY_SESSION_SQL)) as unknown as (typeof session)[])[0];
     } catch (e) {
       await sql.end();
+      const refusal = tlsRefusal(sql, e, tls);
+      if (refusal) throw refusal;
       const code = (e as { code?: unknown }).code;
       if (noFallback && typeof code === "string" && SIGN_IN_REFUSED.has(code)) {
         throw Object.assign(new Error(`the stack refused sign-in as ${READ_ONLY_ROLE}, the role the local scan signs in as by default (SQLSTATE ${code}); this mode does not fall back to \`postgres\` (GitLab #1798)`), { code });
@@ -251,9 +253,11 @@ async function openReadOnlySession(candidates: string[], noFallback = false): Pr
 // lives here so the search_path guard collects it with the scan's statements (supabase.test.ts).
 export async function readLocalExtensions(connectionString: string): Promise<ExtensionInfo[]> {
   const { default: postgres } = await import("postgres");
-  const sql = postgres(readOnlyLocalConnection(connectionString), { max: 1, idle_timeout: 5, fetch_types: false });
+  const { sql, tls } = await openTlsSession(postgres, readOnlyLocalConnection(connectionString));
   try {
     return (await sql.unsafe(EXTENSIONS_SQL)) as unknown as ExtensionInfo[];
+  } catch (e) {
+    throw tlsRefusal(sql, e, tls) ?? e;
   } finally {
     await sql.end();
   }
@@ -917,6 +921,44 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
   ];
 }
 
+// GitLab #2261 (operator ruling 2026-11-27): the scan's own session honours PGSSLMODE and stops, before any password
+// or query, when the server does not give it the TLS asked for. The row is how that reaches the client deliverable.
+// 365-R2-2: its words say what the session was checking against, and its fix names what clears each cause.
+function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
+  const rootFile = refusal.stage === "root-certificate";
+  const several = refusal.stage === "several-hosts";
+  const asked = `(${refusal.words}; the strictest of the PGSSLMODE and PGSSLROOTCERT environment variables on the operator machine, the connection string, and a root certificate file at ~/.postgresql/root.crt where libpq would read it)`;
+  const unread = "so no catalog, Advisor lint, authorization, drift, Realtime or storage check ran against the database, and the empty result is a disclosed coverage gap, not a finding that the database is clean. ";
+  return mechanicalFinding({
+    id: "SB-SESSION-TLS-00",
+    title: "Supabase local scan did not read the database: its session could not use the TLS it was set to require",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — local Supabase database not assessed",
+    location: "(database session)",
+    precisionTier: "review",
+    evidence: several
+      ? `The local scan did not read your database. Its own database session was set to check the server certificate ${asked}, and its connection string lists several hosts, at least one of them an IP address (MEASURED on this pass: ${refusal.errorCode}). The database driver checks a certificate offered to an IP address in a host list against the name localhost, not against the address, so the scan made no connection and sent no credential, ${unread}` +
+        "Cause class: the audit operator's environment, not a defect found in your database. " +
+        "Falsifier: a re-run with a connection string that names one host or lists host names only, or with no certificate check asked for (PGSSLMODE unset, prefer or require with no PGSSLROOTCERT and no ~/.postgresql/root.crt), reads the database, and this row is absent."
+      : rootFile
+      ? `The local scan did not read your database. Its own database session was set to check the server certificate against the root certificate file from ${refusal.tls.file!.source} ${asked}, and that file ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). The scan made no connection, ${unread}` +
+        "Cause class: the audit operator's environment, not a defect found in your database. " +
+        "Falsifier: a re-run with that file holding the PEM certificate of the authority that signed the server's certificate, or with PGSSLROOTCERT unset and no ~/.postgresql/root.crt read, reads the database, and this row is absent."
+      : `The local scan did not read your database. Its own database session was set to use TLS ${asked}, and the TLS connection to the database server was not completed (MEASURED on this pass: ${refusal.errorCode}). The scan stopped before it sent a password or any query, ${unread}` +
+        "Cause class: the audit operator's environment or the TLS configuration of the server, not a defect found in your database. " +
+        "Falsifier: a re-run against a server whose certificate meets the check named above, or with that check no longer asked for (PGSSLMODE unset or prefer, PGSSLROOTCERT unset, no sslmode that asks for TLS in the connection string, and no ~/.postgresql/root.crt where PGSSLMODE or the string says require), reads the database, and this row is absent.",
+    impact: "Every finding the local database scan would normally report is absent from this deliverable, and that absence is not evidence the database is clean.",
+    fix: several
+      ? "No action is needed from you. This is a gap in the audit operator's environment: the operator gives the connected scan a connection string that names the one host to be scanned (or lists host names, not IP addresses), re-runs it and confirms the SB-SESSION-TLS-00 row is gone."
+      : rootFile
+      ? "No action is needed from you. This is a gap in the audit operator's environment: the operator corrects the root certificate file named in the evidence so that it holds the PEM certificate of the authority that signed the server's certificate, or unsets PGSSLROOTCERT and removes ~/.postgresql/root.crt where the scan is meant to run without checking the certificate, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone."
+      : "No action is needed from you. This is a gap in the audit operator's environment: the operator makes the database server present TLS with a certificate that meets the check named in the evidence, or puts the certificate of the authority that signed it in the root certificate file named there (PGSSLROOTCERT, or ~/.postgresql/root.crt), or, for a stack that is meant to be scanned without TLS, unsets PGSSLMODE and PGSSLROOTCERT, removes any sslmode that asks for TLS from the connection string and any ~/.postgresql/root.crt, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone.",
+    bftb: { value: 1, ease: 3, safety: 5 },
+  });
+}
+
 async function scanLocal(
   target: Pick<SupabaseScanOptions, "connectionString" | "localStack" | "requireReadOnlyRole" | "onSignedIn">,
   splinterImpl: (connectionString: string, session: SplinterSession) => AdvisorsResponse = runSplinter,
@@ -1034,7 +1076,14 @@ export async function runSupabaseScan(opts: SupabaseScanOptions): Promise<Findin
 
   let findings: Finding[];
   if (opts.local) {
-    findings = await scanLocal(opts, opts.splinterImpl, migrations, driftReason, opts.restUrl, opts.fetchImpl ?? fetch, driftSchemas, opts.probeLimits);
+    try {
+      findings = await scanLocal(opts, opts.splinterImpl, migrations, driftReason, opts.restUrl, opts.fetchImpl ?? fetch, driftSchemas, opts.probeLimits);
+    } catch (e) {
+      if (!(e instanceof SessionTlsRefused)) throw e;
+      // 365-R1-2: the checks that need no database session are still not run on this path, and SB-SCOPE-00 is the row
+      // that says so (GoTrue auth configuration, and the REST-surface checks the probe would have answered).
+      findings = [sessionTlsRefusedFinding(e), ...localScopeFinding({ unavailable: "the scan stopped at its database session before the probe ran" })];
+    }
   } else {
     if (!opts.projectRef) throw new Error("runSupabaseScan requires projectRef unless local is set");
     const token = opts.managementApiToken ?? process.env.SUPABASE_ACCESS_TOKEN;
