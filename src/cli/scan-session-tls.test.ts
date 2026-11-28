@@ -8,7 +8,7 @@
 // scan's own report. Fake credentials only; nothing here leaves the loopback interface or a Unix socket under /tmp.
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server, type Socket } from "node:net";
+import { createServer, Socket as NetSocket, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TLSSocket } from "node:tls";
@@ -624,5 +624,128 @@ describe("the live-corpus gate honours PGSSLMODE on its own session (GitLab #226
     await start();
     await runGate();
     expect(sentStartup()).toBe(true);
+  });
+});
+
+// GitLab #2359 (operator ruling 2026-11-28): a host written as a numeric IPv4 address in any form but four plain decimal
+// numbers is dialled as one address and certificate-checked as another (the OS resolver reads 0177.0.0.1 as 177.0.0.1; the
+// certificate check reads it as 127.0.0.1), so it is refused before any connection, whatever TLS is asked for.
+//
+// SAFETY: a spelling such as 0177.0.0.1 is dialled as a PUBLIC address on this OS, and as another one elsewhere (glibc reads
+// a leading zero as octal). So these cases never let a socket connect: Socket.prototype.connect, the one call every
+// net.connect and tls.connect ends in, is replaced by a recorder that throws, and every case asserts it was not reached
+// for the database. With the refusal removed the cases fail on that assertion, and nothing is dialled.
+describe("a numeric host that is not plain dotted-decimal is refused before any connection (GitLab #2359)", () => {
+  let dialled: string[];
+  beforeEach(() => {
+    dialled = [];
+    vi.spyOn(NetSocket.prototype, "connect").mockImplementation(function (this: unknown, ...args: unknown[]) {
+      dialled.push(JSON.stringify(args));
+      throw new Error("blocked by the #2359 test: no socket may be opened");
+    } as never);
+  });
+  const SPELLINGS = ["0127.0.0.1", "0177.0.0.1", "010.0.0.1", "127.000.000.001", "127.1", "0x7f.0.0.1", "0x7f000001", "2130706433", "017700000001", "127.0.0.1."];
+  const dialledForDatabase = (): string[] => dialled.filter((call) => call.includes(String(wire!.port)));
+  type Form = "url" | "url-list" | "host-keyword" | "pghost";
+  const FORMS: readonly Form[] = ["url", "url-list", "host-keyword", "pghost"];
+  async function configure(form: Form, host: string): Promise<void> {
+    await start({ tls: fixtures.servers.private });
+    const port = wire!.port;
+    if (form === "url") vi.stubEnv("SUPABASE_LOCAL_DB_URL", `postgresql://${ROLE}:${PASSWORD}@${host}:${port}/postgres`);
+    if (form === "url-list") vi.stubEnv("SUPABASE_LOCAL_DB_URL", `postgresql://${ROLE}:${PASSWORD}@localhost:${port},${host}:${port}/postgres`);
+    if (form === "host-keyword") vi.stubEnv("SUPABASE_LOCAL_DB_URL", `postgresql://${ROLE}:${PASSWORD}@localhost:${port}/postgres?host=${encodeURIComponent(host)}`);
+    if (form === "pghost") {
+      vi.stubEnv("SUPABASE_LOCAL_DB_URL", `postgresql:///postgres?user=${ROLE}&password=${PASSWORD}&port=${port}`);
+      vi.stubEnv("PGHOST", host);
+    }
+  }
+  const cases = SPELLINGS.flatMap((host) => FORMS.flatMap((form) => [[host, form, ""], [host, form, "verify-full"]] as const));
+
+  it.each(cases)("the scan, host %s through the %s form, PGSSLMODE='%s'", async (host, form, mode) => {
+    await configure(form, host);
+    if (mode) {
+      vi.stubEnv("PGSSLMODE", mode);
+      vi.stubEnv("PGSSLROOTCERT", fixtures.servers.private.match);
+    }
+    const { findings, failure } = await runScan();
+    expect(dialledForDatabase()).toEqual([]);
+    expect(wire!.connections).toBe(0);
+    expect(sentPassword()).toBe(false);
+    // The driver reads no host from a `host=` query parameter: it sends it as a server setting, which the scan already
+    // refuses before any connection, so that form never gets as far as a host to spell.
+    if (form === "host-keyword") {
+      expect(failure).toContain("`host` parameter");
+      return;
+    }
+    expect(failure).toBeUndefined();
+    const row = findings!.find((f) => f.id === "SB-SESSION-TLS-00")!;
+    expect(row).toBeDefined();
+    expect(row.category).toBe("Coverage");
+    expect(row.title).toContain("numeric IPv4 address written in a non-standard form");
+    expect(row.title).not.toContain("TLS");
+    expect(row.evidence).toContain(`\`${host}\``);
+    expect(row.evidence).toContain("HOST_NOT_CANONICAL_IPV4");
+    expect(row.evidence).toContain("four plain decimal numbers");
+    expect(row.evidence).not.toContain("PGSSLMODE");
+    expect(row.fix).toContain("127.0.0.1");
+    expect(JSON.stringify(findings)).not.toContain(PASSWORD);
+    expect(JSON.stringify(findings)).not.toContain(ROLE);
+  });
+
+  it("the row is in the assembled report, whole, as the other session refusals are", async () => {
+    await configure("url-list", "0177.0.0.1");
+    const { findings } = await runScan();
+    expect(dialledForDatabase()).toEqual([]);
+    const doc = { meta: RENDER_META, findings } as FindingsDocument;
+    const html = buildHtml(doc);
+    expect(renderFidelityBreaches(doc, html)).toEqual([]);
+    expect(html).toContain(esc("The local scan did not read your database."));
+    expect(html).toContain(esc("is a numeric IPv4 address that is not written as four plain decimal numbers from 0 to 255 without leading zeros: `0177.0.0.1`"));
+    expect(html).toContain(esc("a re-run with every numeric host written as four plain decimal numbers (for example 127.0.0.1), or with the host named, reads the database"));
+  });
+
+  it("names every refused host of a list, and not the ones it accepts", async () => {
+    await start({});
+    vi.stubEnv("SUPABASE_LOCAL_DB_URL", `postgresql://${ROLE}:${PASSWORD}@127.0.0.1:${wire!.port},0127.0.0.1:${wire!.port},db1:${wire!.port},127.1:${wire!.port}/postgres`);
+    const { findings } = await runScan();
+    expect(dialledForDatabase()).toEqual([]);
+    const row = findings!.find((f) => f.id === "SB-SESSION-TLS-00")!;
+    expect(row.evidence).toContain("`0127.0.0.1`, `127.1`");
+    expect(row.evidence).not.toContain("`db1`");
+    expect(row.evidence).not.toContain("`127.0.0.1`");
+  });
+
+  it("control: a canonical IPv4 host is not refused and is dialled", async () => {
+    vi.mocked(NetSocket.prototype.connect).mockRestore();
+    await start({}, "", ["127.0.0.1"]);
+    const { failure } = await runScan();
+    expect(failure).toContain("password authentication failed");
+    expect(wire!.connections).toBeGreaterThan(0);
+  });
+
+  it("the validate-connected gate stops at the same place and says why, not that the TLS was the cause", async () => {
+    await configure("url", "0177.0.0.1");
+    const path = fileURLToPath(new URL("./validate-connected.ts", import.meta.url));
+    process.argv = ["node", path, "--db", process.env.SUPABASE_LOCAL_DB_URL!, "--rest-url", "http://127.0.0.1:1/rest/v1"];
+    const written: string[] = [];
+    vi.mocked(console.log).mockImplementation((...args: unknown[]) => { written.push(args.join(" ")); });
+    vi.mocked(console.error).mockImplementation((...args: unknown[]) => { written.push(args.join(" ")); });
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("fetch failed"); }));
+    class Exit extends Error { constructor(readonly code: number | undefined) { super(`exit ${code}`); } }
+    vi.mocked(process.exit).mockImplementation(((code?: number) => { throw new Exit(code); }) as never);
+    let code: number | undefined;
+    try { await import("./validate-connected.js"); } catch (e) { if (!(e instanceof Exit)) throw e; code = e.code; } finally { vi.unstubAllGlobals(); }
+    const out = written.join("\n");
+    expect(code).toBe(2);
+    expect(dialledForDatabase()).toEqual([]);
+    expect(out).toContain("names a host written as a numeric IPv4 address in a non-standard form");
+    expect(out).not.toContain("did not give the TLS");
+    expect(out).not.toContain(PASSWORD);
+  });
+
+  it("detect-deeper's own session refuses it before any socket too", async () => {
+    const { withReadOnlySession } = await import("./detect-deeper.js");
+    await expect(withReadOnlySession(`postgresql://${ROLE}:${PASSWORD}@0177.0.0.1:5432/postgres`, async () => 1)).rejects.toThrow(/not written as four plain decimal numbers \(0177\.0\.0\.1\)/);
+    expect(dialled).toEqual([]);
   });
 });

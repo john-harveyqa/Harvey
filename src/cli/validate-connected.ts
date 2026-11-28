@@ -91,7 +91,9 @@ try {
 } catch (e) {
   unavailable.push({
     venue: "local",
-    why: isSessionTlsRefusal(e)
+    why: isSessionTlsRefusal(e) && (e as { stage?: string }).stage === "host-spelling"
+      ? `${dbTarget} names a host written as a numeric IPv4 address in a non-standard form — ${errorText(e)}. The gate stopped before any connection and scored nothing against this stack: write the address in ordinary dotted-decimal form, such as 127.0.0.1 (GitLab #2359)`
+      : isSessionTlsRefusal(e)
       ? `${dbTarget} did not give the TLS the session must use (PGSSLMODE or the connection string) — ${errorText(e)}. The gate stopped before any password was sent and scored nothing against this stack: turn TLS on for it, or unset PGSSLMODE for a stack without TLS (GitLab #2261)`
       : `${dbTarget} unreachable — ${errorText(e)}. Bring the stack up: \`cd targets/calibration && supabase start\``,
   });
@@ -99,7 +101,7 @@ try {
 // 365-R1-4: a scan that stopped at its TLS session read nothing, so the venue is not connected and its corpus rows are
 // not detector misses.
 if (dbFindings?.some((f) => f.id === "SB-SESSION-TLS-00")) {
-  unavailable.push({ venue: "local", why: `${dbTarget} did not give the TLS the scan's session must use (PGSSLMODE or the connection string), so the scan read no table: its SB-SESSION-TLS-00 row is the cause, not a detector (GitLab #2261)` });
+  unavailable.push({ venue: "local", why: `${dbTarget} stopped the scan's database session before it read a table (the TLS it must use, or a host written as a numeric IPv4 address in a non-standard form): its SB-SESSION-TLS-00 row names which, and is the cause, not a detector (GitLab #2261, #2359)` });
   dbFindings = undefined;
 }
 

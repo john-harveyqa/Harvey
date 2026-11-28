@@ -45,6 +45,7 @@ import { definerReviewFindings } from "../definer-review.js";
 import { policyReviewFindings, type LivePolicy, type TenancyModel } from "../rls-policy-review.js";
 import { redactConnectionText } from "../scan/pg-connection-display.js";
 import { readOnlyLocalConnection } from "../scan/supabase.js";
+import { nonCanonicalNumericHosts } from "../scan/supabase-splinter.js";
 
 // GitLab #2263 — every function, operator, type and relation below is named in pg_catalog, as the scan's own SQL is
 // since GitLab #2229 (src/scan/supabase.ts): the client's database sets the session's search_path (a role or database
@@ -200,6 +201,12 @@ const READ_ONLY_TRANSACTION_SQL = `select pg_catalog.current_setting('transactio
 
 export async function withReadOnlySession<T>(dbUrl: string, run: (sql: Sql) => Promise<T>): Promise<T> {
   const sql = postgres(readOnlyLocalConnection(dbUrl), { max: 1, idle_timeout: 5, fetch_types: false });
+  // GitLab #2359: a numeric host not in plain dotted-decimal form is refused before any socket (the driver is lazy).
+  const misspelt = nonCanonicalNumericHosts((sql as unknown as { options?: { host?: string[] } }).options?.host ?? []);
+  if (misspelt.length > 0) {
+    await sql.end();
+    throw new Error(`Refusing to run detect-deeper: a host in the connection string is a numeric IPv4 address not written as four plain decimal numbers (${misspelt.join(", ")}), which the database driver and other clients read as different addresses. Write it in ordinary dotted-decimal form, such as 127.0.0.1, and re-run (GitLab #2359).`);
+  }
   try {
     return await sql.begin("read only", async (tx) => {
       const [state] = (await tx.unsafe(READ_ONLY_TRANSACTION_SQL)) as unknown as { readOnly?: unknown }[];

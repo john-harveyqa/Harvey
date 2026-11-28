@@ -8,7 +8,7 @@ import postgres from "postgres";
 import { SecretInArgvError, splitPgPassword } from "../secret-argv.js";
 import { readOnlyLocalConnection } from "./supabase.js";
 import { parseAdvisorFindings } from "./supabase-advisors.js";
-import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, runSplinter, sessionTls, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
+import { parseSplinterOutput, parseSplinterPipeText, psqlPreflightWarning, nonCanonicalNumericHosts, runSplinter, sessionTls, splinterConnection, splinterRowsToAdvisorLints } from "./supabase-splinter.js";
 
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn(() => "") }));
 
@@ -376,6 +376,22 @@ describe("runSplinter argv (#1297)", () => {
 
 // GitLab #2207: the Splinter child signs in with a keyword string rebuilt from what the scan's own driver
 // resolved, not with the caller's string, which libpq can read differently.
+// GitLab #2359: what the rule matches, in both directions. A legitimate host is never refused; every non-canonical numeric spelling is.
+describe("nonCanonicalNumericHosts (GitLab #2359)", () => {
+  const refused = ["0127.0.0.1", "0177.0.0.1", "010.0.0.1", "127.000.000.001", "00.0.0.0", "127.1", "127.0.1", "1.2.3", "0x7f.0.0.1", "0X7F.0.0.1", "0x7f000001", "017700000001", "2130706433", "4294967295", "0", "256.0.0.1", "1.2.3.4.5", "127.0.0.1.", "08.0.0.1", "0x"];
+  const accepted = ["127.0.0.1", "0.0.0.0", "255.255.255.255", "10.0.0.1", "192.168.1.100", "localhost", "", "db1", "10gen.example", "1password.internal", "0x.example.com", "db1.", "localhost.", "a.1", "1.a", "1.2.3.4.example", "::1", "fe80::1", "/var/run/postgresql", "abc.def", "127.0.0.1.nip.io", "x7f.0.0.1"];
+  it.each(refused)("refuses %s", (host) => { expect(nonCanonicalNumericHosts([host])).toEqual([host]); });
+  it.each(accepted)("accepts %s", (host) => { expect(nonCanonicalNumericHosts([host])).toEqual([]); });
+  it("reads every element of a host list and names only the ones it refuses", () => {
+    expect(nonCanonicalNumericHosts(["localhost", "127.1", "10.0.0.1", "0177.0.0.1"])).toEqual(["127.1", "0177.0.0.1"]);
+  });
+  it("is refused by the Advisor child's own connection builder, so the two sessions cannot disagree", () => {
+    const base = { port: [54322], database: "postgres", user: "scanner", ssl: false };
+    expect(() => splinterConnection({ ...base, host: ["db.example", "0127.0.0.1"] })).toThrow(/not written as four plain decimal numbers \(`0127\.0\.0\.1`\)/);
+    expect(splinterConnection({ ...base, host: ["db1", "10.0.0.1"] })).toContain("host='db1,10.0.0.1'");
+  });
+});
+
 describe("splinterConnection", () => {
   // The operator's own TLS variables would otherwise change what these cases expect (GitLab #2230).
   beforeEach(() => { vi.stubEnv("PGSSLMODE", ""); vi.stubEnv("PGSSLROOTCERT", ""); });

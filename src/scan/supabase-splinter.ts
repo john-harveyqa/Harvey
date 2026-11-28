@@ -385,6 +385,22 @@ const SSLMODES = ["disable", "allow", "prefer", "require", "verify-ca", "verify-
 // A port as libpq writes it into a socket file name: decimal, no leading zero, 1 to 65535.
 const canonicalPort = (digits: string): boolean => /^[1-9][0-9]{0,4}$/.test(digits) && Number(digits) <= 65535;
 
+// GitLab #2359 (operator ruling 2026-11-28): a host written as digits, in any form but four plain decimal numbers, is
+// read as one address by the OS resolver and the PostgreSQL client and as another by the certificate check (MEASURED: on
+// this host `0177.0.0.1` is dialled as 177.0.0.1 and checked as 127.0.0.1, `0127.0.0.1` dialled as 127.0.0.1 and checked as
+// 87.0.0.1). The class refused: every dot-separated label is decimal digits or `0x` hexadecimal (a trailing dot allowed),
+// and the host is not four decimal octets 0-255 without a leading zero. A name with any letter in a label (db1,
+// 10gen.example, 1password.internal, 0x.example.com), an empty host (localhost), a colon-bearing IPv6 literal and a
+// socket path are not in it. A name whose every label is numeric is not a valid DNS name, so no legitimate host is lost.
+const NUMERIC_LABEL = /^(?:[0-9]+|0[xX][0-9a-fA-F]*)$/;
+const CANONICAL_IPV4 = /^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$/;
+export function nonCanonicalNumericHosts(hosts: readonly string[]): string[] {
+  return hosts.filter((host) => {
+    const labels = (host.endsWith(".") ? host.slice(0, -1) : host).split(".");
+    return labels.every((label) => NUMERIC_LABEL.test(label)) && !CANONICAL_IPV4.test(host);
+  });
+}
+
 // GitLab #2261 (operator ruling 2026-11-27): PGSSLMODE is read here, once, for both of the scan's database sessions.
 // A value libpq would not accept is refused, as libpq itself refused it before.
 function operatorPgSslmode(env: NodeJS.ProcessEnv = process.env): string {
@@ -471,6 +487,8 @@ export function splinterConnection(target: ResolvedPgTarget, env: NodeJS.Process
     hosts = [directory];
     ports = [socket[1]!];
   } else {
+    const misspelt = nonCanonicalNumericHosts(target.host);
+    if (misspelt.length > 0) throw new Error(`Refusing to run the local Supabase scan: a host in the connection string is a numeric IPv4 address not written as four plain decimal numbers (${misspelt.map((host) => `\`${host}\``).join(", ")}), and the database driver, its certificate check and the Advisor's PostgreSQL client can each read it as a different address (GitLab #2359). Write the address in ordinary dotted-decimal form, such as 127.0.0.1, or name the host, and re-run.`);
     // Node's net.connect reads an empty host as localhost.
     hosts = target.host.map((host) => (host === "" ? "localhost" : host));
     // libpq would read either as a socket, where the driver connects over TCP.

@@ -927,30 +927,39 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
 function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
   const rootFile = refusal.stage === "root-certificate";
   const several = refusal.stage === "several-hosts";
+  const spelling = refusal.stage === "host-spelling";
   const asked = `(${refusal.words}; the strictest of the PGSSLMODE and PGSSLROOTCERT environment variables on the operator machine, the connection string, and a root certificate file at ~/.postgresql/root.crt where libpq would read it)`;
   const unread = "so no catalog, Advisor lint, authorization, drift, Realtime or storage check ran against the database, and the empty result is a disclosed coverage gap, not a finding that the database is clean. ";
   return mechanicalFinding({
     id: "SB-SESSION-TLS-00",
-    title: "Supabase local scan did not read the database: its session could not use the TLS it was set to require",
+    title: spelling
+      ? "Supabase local scan did not read the database: a host in its connection settings is a numeric IPv4 address written in a non-standard form"
+      : "Supabase local scan did not read the database: its session could not use the TLS it was set to require",
     severity: "Info",
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — local Supabase database not assessed",
     location: "(database session)",
     precisionTier: "review",
-    evidence: several
+    evidence: spelling
+      ? `The local scan did not read your database. A host in its connection settings (the connection string, a host parameter or the PGHOST environment variable) is a numeric IPv4 address that is not written as four plain decimal numbers from 0 to 255 without leading zeros: ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). Such a spelling (a leading zero, hexadecimal or octal digits, a short form such as 127.1, or one whole number) can be dialled as one address by the operating system and checked against another by the certificate check and by PostgreSQL's own client, so the scan made no connection and sent no credential, ${unread}` +
+        "Cause class: the audit operator's environment, not a defect found in your database. " +
+        "Falsifier: a re-run with every numeric host written as four plain decimal numbers (for example 127.0.0.1), or with the host named, reads the database, and this row is absent."
+      : several
       ? `The local scan did not read your database. Its own database session was set to check the server certificate ${asked}, and its connection string lists several hosts, at least one of them an IP address (MEASURED on this pass: ${refusal.errorCode}). The database driver checks a certificate offered to an IP address in a host list against the name localhost, not against the address, so the scan made no connection and sent no credential, ${unread}` +
         "Cause class: the audit operator's environment, not a defect found in your database. " +
         "Falsifier: a re-run with a connection string that names one host or lists host names only, or with no certificate check asked for (PGSSLMODE unset, prefer or require with no PGSSLROOTCERT and no ~/.postgresql/root.crt), reads the database, and this row is absent."
       : rootFile
-      ? `The local scan did not read your database. Its own database session was set to check the server certificate against the root certificate file from ${refusal.tls.file!.source} ${asked}, and that file ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). The scan made no connection, ${unread}` +
+      ? `The local scan did not read your database. Its own database session was set to check the server certificate against the root certificate file from ${refusal.tls!.file!.source} ${asked}, and that file ${refusal.detail} (MEASURED on this pass: ${refusal.errorCode}). The scan made no connection, ${unread}` +
         "Cause class: the audit operator's environment, not a defect found in your database. " +
         "Falsifier: a re-run with that file holding the PEM certificate of the authority that signed the server's certificate, or with PGSSLROOTCERT unset and no ~/.postgresql/root.crt read, reads the database, and this row is absent."
       : `The local scan did not read your database. Its own database session was set to use TLS ${asked}, and the TLS connection to the database server was not completed (MEASURED on this pass: ${refusal.errorCode}). The scan stopped before it sent a password or any query, ${unread}` +
         "Cause class: the audit operator's environment or the TLS configuration of the server, not a defect found in your database. " +
         "Falsifier: a re-run against a server whose certificate meets the check named above, or with that check no longer asked for (PGSSLMODE unset or prefer, PGSSLROOTCERT unset, no sslmode that asks for TLS in the connection string, and no ~/.postgresql/root.crt where PGSSLMODE or the string says require), reads the database, and this row is absent.",
     impact: "Every finding the local database scan would normally report is absent from this deliverable, and that absence is not evidence the database is clean.",
-    fix: several
+    fix: spelling
+      ? "No action is needed from you. This is a gap in the audit operator's environment: the operator writes each numeric host in the connection string, in any host parameter and in PGHOST as four decimal numbers from 0 to 255 without leading zeros (for example 127.0.0.1), or names the host instead, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone."
+      : several
       ? "No action is needed from you. This is a gap in the audit operator's environment: the operator gives the connected scan a connection string that names the one host to be scanned (or lists host names, not IP addresses), re-runs it and confirms the SB-SESSION-TLS-00 row is gone."
       : rootFile
       ? "No action is needed from you. This is a gap in the audit operator's environment: the operator corrects the root certificate file named in the evidence so that it holds the PEM certificate of the authority that signed the server's certificate, or unsets PGSSLROOTCERT and removes ~/.postgresql/root.crt where the scan is meant to run without checking the certificate, re-runs the connected scan and confirms the SB-SESSION-TLS-00 row is gone."
