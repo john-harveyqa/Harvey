@@ -305,7 +305,7 @@ describe("the scan's own session honours PGSSLMODE (GitLab #2261)", () => {
     expect(failure).toBeUndefined();
     expect(sentStartup()).toBe(false);
     expect(findings!.find((f) => f.id === "SB-SESSION-TLS-00")!.evidence).toContain("TLS_HANDSHAKE_TIMEOUT");
-  }, 30_000);
+  });
 });
 
 // 365-R1-4: the validate-connected gate opens a session of its own to read extensions, before the scan runs.
