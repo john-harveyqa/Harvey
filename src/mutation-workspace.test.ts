@@ -233,9 +233,9 @@ describe("a workspace's Stryker child states (GitLab #2362)", () => {
     const row = states({ outcome: exited1, stderr: PLUGIN });
     expect(row.state).toBe("missing-report");
     expect(row.reason).toContain('TestRunner plugin "vitest"');
-    expect(row.reason).toContain("Install the plugin");
+    expect(row.reason).toContain("Install the Stryker plugin");
     expect(row.finding).toContain("— missing-report");
-    expect(row.finding).toContain("Install the plugin");
+    expect(row.finding).toContain("Install the Stryker plugin");
   });
   it("reports a failed Stryker dry run as dry-run-failed with the first failing test", () => {
     const row = states({ outcome: exited1, stderr: DRY + "\u2717 Stryker's initial dry run failed \u2014 the target suite does not pass under the invoked env\n", finding });
