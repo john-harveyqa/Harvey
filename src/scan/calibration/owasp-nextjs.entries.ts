@@ -466,9 +466,9 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     cls: "Server Action that guards a purge by comparing the session's user id with an id the client sends",
     module: "M9",
     location: "src/owasp-nextjs/actions/revalidate-action-compare-client.ts",
-    match: ["without denying a caller who has no session"],
+    match: ["before its caller check runs"],
     expectedTier: "review",
-    note: "Sheet, 'Scope Caches to Their Audiences' (MR !356, 356-S1-1): `if ((await getServerSession())?.user?.id === ownerId) revalidateTag(tag)` with `ownerId` a parameter. An anonymous caller who omits it gets undefined === undefined and the purge runs. Reported at origin/main f1ded855 and silent at the !356 round-1 head a3bb93e2, whose comparison rule accepted any non-nullish operand; the purge check now counts a comparison as proof of a caller only against a literal (presence in src/detectors/app-router.ts). GitLab #2281 (369-S1-3): nothing in the action denies on the read, so no caller check runs later either; the finding is titled 'purges a cache tag the client supplies without denying a caller who has no session' instead of 'before its caller check runs', and this row's match key moved with it.",
+    note: "Sheet, 'Scope Caches to Their Audiences' (MR !356, 356-S1-1): `if ((await getServerSession())?.user?.id === ownerId) revalidateTag(tag)` with `ownerId` a parameter. An anonymous caller who omits it gets undefined === undefined and the purge runs. Reported at origin/main f1ded855 and silent at the !356 round-1 head a3bb93e2, whose comparison rule accepted any non-nullish operand; the purge check now counts a comparison as proof of a caller only against a literal (presence in src/detectors/app-router.ts). GitLab #2281 (369-R2-1): the comparison is with a client value, a test this pass does not classify, so the finding keeps main's title, 'before its caller check runs', with evidence saying the pass cannot tell whether what the action does with the read stops a caller who has none.",
   },
   {
     id: "P-OWASP-NEXTJS-REVALIDATE-ACTION-SUPABASE-ENVELOPE",

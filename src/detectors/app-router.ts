@@ -995,7 +995,9 @@ const comparedTo = (c: ts.BinaryExpression, a: ts.Node, other: (x: ts.Expression
   if (k === "falsy" || k === "false" || k === "neg") return false;
   const strict = c.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || c.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken;
   // A value derived through `?.` is undefined, not null, for an absent caller: `uid === null` is false then.
-  const ok = (x: ts.Expression) => other(x) && !(k === "nullish" && strict && x.kind === ts.SyntaxKind.NullKeyword);
+  // 369-S2-2: while a derivation is classified, a strict comparison of the read itself with `null` or
+  // `undefined` proves nothing (getServerSession returns null, a `session?.user` helper undefined).
+  const ok = (x: ts.Expression) => other(x) && !(strict && ((k === "nullish" && x.kind === ts.SyntaxKind.NullKeyword) || (classifyingDerivation && k === undefined && NULLISH_EXPR(x))));
   return (readsValue(c.left, a) && ok(stripParens(c.right))) || (readsValue(c.right, a) && ok(stripParens(c.left)));
 };
 
@@ -1438,18 +1440,21 @@ function valuesFrom(x: ts.Node, path: readonly string[], fn: ts.Node, depth: num
   while (isCast(u.parent)) u = u.parent;
   if (ts.isAwaitExpression(u.parent)) for (u = u.parent; isCast(u.parent); ) u = u.parent;
   const p = u.parent;
-  if (ts.isVariableDeclaration(p) && p.initializer === u) return fromBinding(p, p.name, path, fn, depth + 1, kind);
+  // 369-S2-1: a derived value is followed into a `const` only; a variable that can be written again is
+  // not classified (the caller keeps main's answer for it, unknownUse).
+  if (ts.isVariableDeclaration(p) && p.initializer === u) return kind === undefined || isConst(p) ? fromBinding(p, p.name, path, fn, depth + 1, kind) : [x];
   if (ts.isBinaryExpression(p) && p.right === u && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(p.left)) {
-    return readsOf(p.left.text, p.end, fn, p).flatMap((r) => {
-      if (kind) DERIVED.set(r, kind);
-      return valuesFrom(r, path, fn, depth + 1) ?? [];
-    });
+    return kind === undefined ? readsOf(p.left.text, p.end, fn, p).flatMap((r) => valuesFrom(r, path, fn, depth + 1) ?? []) : [x];
   }
   if (kind === undefined && ts.isBinaryExpression(p) && p.left === u && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken].includes(p.operatorToken.kind) && ts.isObjectLiteralExpression(stripParens(p.right))) {
     return valuesFrom(p, path.length > 0 ? path : ["*"], fn, depth + 1);
   }
   if (ts.isCallExpression(p) && p.arguments.includes(u as ts.Expression) && !isBooleanCall(p)) {
+    // 369-S2: what a call of unknown polarity returns is a proxy, and nothing is derived from it.
+    const outer = followingProxy;
+    followingProxy = true;
     const proxies = valuesFrom(p, [], fn, depth + 1) ?? [];
+    followingProxy = outer;
     for (const v of proxies) PROXY_VALUES.add(v);
     return [...(path.length === 0 ? [x] : []), ...proxies];
   }
@@ -1458,37 +1463,41 @@ function valuesFrom(x: ts.Node, path: readonly string[], fn: ts.Node, depth: num
   return [x, ...derivedFrom(x, u, kind, fn, depth)];
 }
 
-// GitLab #2281 (369-R1-1): a value DERIVED from the value `x` and bound to a name of its own is
+// GitLab #2281 (369-R1-1): a value DERIVED from the value `x` and bound to a `const` of its own is
 // followed as a value of its own kind (DERIVED): a read through it (`const uid = session?.user?.id`,
 // `const user = (await getServerSession())?.user as User | undefined`), a test of it that holds only
 // for a present caller (`const isAdmin = s?.user?.role === "admin"`, `!!s`, `Boolean(s)`, `s?.id ||
-// ""`), or one that holds whenever the caller is absent (`const anon = !s`, `s == null`). Followed
-// through `const`, `let` (up to its next reassignment, readsOf) and destructuring of a read through it
-// (`const { id } = s?.user`, and the parts a `?? {}` fallback lacks, fallbackParts). NOT followed, so the read
-// keeps whatever else credits it: a value passed through a call of unknown polarity (`const ok =
-// isAllowed(s)`, PROXY_VALUES), a comparison with another variable (`s?.user?.id === ownerId`), a
-// fallback that is not falsy (`s?.user ?? guest`), and destructuring of a test (`const { a } = !!s`).
+// ""`), or one that holds whenever the caller is absent (`const anon = !s`, `s == null`), and
+// destructuring of a read through it (`const { id } = s?.user`). 369-S2-1, 369-S2-2, 369-S2-3: NOT
+// followed, so the read keeps main's answer wherever it is used (unknownUse): a `let` or `var` (any later
+// write, by assignment, destructuring, a loop head or a closure, would change it), a strict comparison
+// with `null` or `undefined` (the reader may return the other one), a `?? { … }` fallback (its object
+// can supply any key), a value passed through a call, a comparison with another variable, and a fallback
+// that is not falsy.
+const isConst = (d: ts.VariableDeclaration) => ts.isVariableDeclarationList(d.parent) && (d.parent.flags & ts.NodeFlags.Const) !== 0;
+// Set while derivedFrom classifies an initializer, so comparedTo refuses the strict nullish forms there.
+let classifyingDerivation = false;
+let followingProxy = false;
 const DERIVING_OP = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ...EQUALITY, ...INEQUALITY]);
 
 function derivedFrom(x: ts.Node, u: ts.Node, kindOf: DerivedKind | undefined, fn: ts.Node, depth: number): ts.Node[] {
+  if (followingProxy) return [];
   let top: ts.Node = u;
   let chain = kindOf === undefined || kindOf === "nullish";
   for (;;) {
     const p = top.parent;
     if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === top) top = p;
     else if (isCast(p) || ts.isAwaitExpression(p)) top = p;
-    else if (chain && ts.isBinaryExpression(p) && p.left === top && FALLBACK_OP.has(p.operatorToken.kind) && ts.isObjectLiteralExpression(stripParens(p.right))) {
-      // `const { id } = s?.user ?? {}`: each part the fallback lacks is undefined for an absent caller.
-      const d = skipParensUp(p).parent;
-      return ts.isVariableDeclaration(d) && d.initializer === skipParensUp(p) && ts.isObjectBindingPattern(d.name) && presence(top as ts.Expression, x) ? fallbackParts(d, d.name, stripParens(p.right) as ts.ObjectLiteralExpression, fn, depth) : [];
-    } else if ((ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) || (ts.isBinaryExpression(p) && DERIVING_OP.has(p.operatorToken.kind)) || (ts.isCallExpression(p) && isBooleanCall(p))) {
+    else if ((ts.isPrefixUnaryExpression(p) && p.operator === ts.SyntaxKind.ExclamationToken) || (ts.isBinaryExpression(p) && DERIVING_OP.has(p.operatorToken.kind)) || (ts.isCallExpression(p) && isBooleanCall(p))) {
       top = p;
       chain = false;
     } else break;
   }
   const d = top.parent;
-  if (top === u || !ts.isVariableDeclaration(d) || d.initializer !== top) return [];
+  if (top === u || !ts.isVariableDeclaration(d) || d.initializer !== top || !isConst(d)) return [];
+  classifyingDerivation = true;
   const kind: DerivedKind | undefined = presence(top as ts.Expression, x) ? (chain ? "nullish" : isBooleanExpr(top as ts.Expression) ? "false" : "falsy") : absence(top as ts.Expression, x) ? "neg" : undefined;
+  classifyingDerivation = false;
   return kind === undefined ? [] : fromBinding(d, d.name, [], fn, depth + 1, kind);
 }
 
@@ -1498,20 +1507,6 @@ function isBooleanExpr(x: ts.Expression): boolean {
   let c = stripParens(x);
   while (ts.isAsExpression(c) || ts.isSatisfiesExpression(c) || ts.isNonNullExpression(c)) c = stripParens(c.expression);
   return (ts.isPrefixUnaryExpression(c) && c.operator === ts.SyntaxKind.ExclamationToken) || isBooleanCall(c) || (ts.isBinaryExpression(c) && (EQUALITY.has(c.operatorToken.kind) || INEQUALITY.has(c.operatorToken.kind)));
-}
-
-const FALLBACK_OP = new Set([ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken]);
-
-// The parts of `const { a, b: c } = <read through the value> ?? { … }` that the fallback object does not
-// supply and that carry no default: undefined for an absent caller, so read like the value (nullish).
-function fallbackParts(d: ts.VariableDeclaration, name: ts.ObjectBindingPattern, fallback: ts.ObjectLiteralExpression, fn: ts.Node, depth: number): ts.Node[] {
-  const supplied = new Set(fallback.properties.flatMap((p) => (p.name !== undefined && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ? [p.name.text] : [])));
-  const opaque = fallback.properties.some((p) => ts.isSpreadAssignment(p));
-  return name.elements.flatMap((el) => {
-    const key = el.propertyName ?? el.name;
-    if (opaque || el.dotDotDotToken || el.initializer || !ts.isIdentifier(el.name) || !(ts.isIdentifier(key) || ts.isStringLiteral(key)) || supplied.has(key.text)) return [];
-    return fromBinding(d, el.name, [], fn, depth + 1, "nullish");
-  });
 }
 
 // GitLab #2281: a pattern that destructures the value itself (`const { id } = await getCurrentUser()`,
@@ -1593,7 +1588,8 @@ function readsOf(name: string, from: number, fn: ts.Node, origin: ts.Node): ts.I
 // `notFound`, `forbidden` and `unauthorized` throw; Remix's and React Router's `redirect`/`json` and
 // TanStack's `redirect`/`notFound` build a value that stops nothing unless it is returned or thrown,
 // so a bare call there is no denial (a `return` or `throw` of it is, through alwaysStops).
-type DeniesCall = ((call: ts.CallExpression) => boolean) & { readonly bareStops?: boolean };
+// `resolves` says whether a call resolves to a declaration in the scanned tree (unknownUse).
+type DeniesCall = ((call: ts.CallExpression) => boolean) & { readonly bareStops?: boolean; readonly resolves?: (call: ts.CallExpression) => boolean };
 const KNOWN_ASSERTION = /^(assert|invariant|ok|assert\.ok|assert\.strict)$/;
 const noResolver: DeniesCall = () => false;
 
@@ -1652,8 +1648,7 @@ function denialOn(v: ts.Node, dc: DeniesCall = noResolver): ts.Node | undefined 
 const nullishWhenAbsent = (v: ts.Node) => DERIVED.get(v) === undefined || DERIVED.get(v) === "nullish";
 
 // A property read on the value that throws when the caller is absent (`user.id`, `session!.user`,
-// `(await getCurrentUser()).id`; not `user?.id`, nor `.id` in `s?.user.id`, which the chain skips when `s` is
-// empty), or a pattern that destructures it (DESTRUCTURED): an
+// `(await getCurrentUser()).id`; not `user?.id`), or a pattern that destructures it (DESTRUCTURED): an
 // anonymous caller stops there as surely as on an explicit `throw`.
 function throwsWhenEmpty(v: ts.Node): ts.Node | undefined {
   if (DESTRUCTURED.has(v)) return v;
@@ -1661,7 +1656,7 @@ function throwsWhenEmpty(v: ts.Node): ts.Node | undefined {
   let u = skipParensUp(v);
   while (ts.isNonNullExpression(u.parent) || ts.isAwaitExpression(u.parent)) u = skipParensUp(u.parent);
   const p = u.parent;
-  return (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === u && p.questionDotToken === undefined && !ts.isOptionalChain(p) ? p : undefined;
+  return (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === u && p.questionDotToken === undefined ? p : undefined;
 }
 
 // GitLab #2281 (369-R1-2): whether `e` sits in the arm of the denial `d` on `v` that runs only when the
@@ -1848,10 +1843,13 @@ const writeInside = (ws: WriteSite) => (d: ts.Node) => encloses(ws.top, d) && un
 function guardsWrite(c: CheckSite, ws: WriteSite, fn: ts.Node, dc: DeniesCall): boolean {
   const inside = writeInside(ws);
   if (checkGuards(c, ws.at, fn, dc, inside)) return true;
+  // 369-R2-1: a read used in a way this pass cannot classify keeps main's answer: placed at its call.
+  const unclassified = c.reads && unknownUse(c, fn, dc);
+  if (unclassified && (runsBefore(c.call, ws.at, fn) || (encloses(ws.top, c.call) && !functionBetween(c.call, ws.top)))) return true;
   for (let f = enclosingFunction(ws.call, fn); f; f = enclosingFunction(f, fn)) {
     const arg = skipParensUp(f);
     if (!(ts.isCallExpression(arg.parent) && arg.parent.arguments.includes(arg as ts.Expression) && calleeReaches(arg.parent, c.call))) continue;
-    if (!c.reads) return true;
+    if (!c.reads || unclassified) return true;
     const param = (f as ts.SignatureDeclarationBase).parameters[0];
     return param !== undefined && readGuards(c, (envelope) => fromBinding(param, param.name, envelope, f, 1), ws.at, fn, dc, inside);
   }
@@ -1895,10 +1893,177 @@ function throwsForAbsent(t: ts.Node, vs: readonly ts.Node[], fn: ts.Node): boole
   return true;
 }
 
+// GitLab #2281 (369-R2-1, 369-R2-2): whether the read `c` is used where this pass cannot tell what the
+// use does. Such a read keeps main's answer: it counts where its call runs. The operator's ruling moves a
+// session read that nothing acts on, so only a read every use of which is classified can be one. A use
+// is unclassified when it is
+// - a call this pass does not recognise as a session read (`serverAuth()`, `createOAuth()`), or a result
+//   it does not model (readValues undefined);
+// - a condition with a stopping arm (if, `?:`, `switch`, a loop, `&&`/`||`/`??` before a stop) over the
+//   value or anything computed from it, in a form presence/absence cannot read (`typeof s?.user?.id !==
+//   "string"`, `!hasRole(s?.user, "admin")`, `switch (s?.user?.role) { default: throw … }`, `!email`
+//   where `email = s?.user?.email?.toLowerCase()`, a `let` a later write may change);
+// - an argument of a call other than a database call, a console method, `String`/`Number`/`Boolean`/
+//   `JSON.stringify`, or a resolved local function that cannot deny (`Schema.parse(s)` may throw);
+// - a non-optional member read, a spread, an iteration or an `in` on a value computed from the read
+//   that this pass does not model (each throws for an empty value).
+// A use this pass can read (a known denial, a test of known polarity that stops no absent caller, a
+// condition with no stopping arm, a read through `?.`, the write's own arguments) is classified.
+function unknownUse(c: CheckSite, fn: ts.Node, dc: DeniesCall): boolean {
+  if (!c.reads) return false;
+  if (!c.session) return true;
+  const modeled = new Set<ts.Node>();
+  const queue: ts.Node[] = [];
+  for (const at of settledAt(c, fn)) {
+    const values = readValues(c, at, fn);
+    if (values === undefined) return true;
+    for (const v of values) {
+      if (!PROXY_VALUES.has(v)) modeled.add(v);
+      queue.push(v);
+    }
+    // A reader of unknown kind: its object is a value nothing classifies (356-S3-1).
+    if (c.envelope[0] === "*") queue.push(...(readValues({ ...c, envelope: [] }, at, fn) ?? []));
+  }
+  const tainted = new Set<ts.Node>();
+  const names = new Set<string>();
+  while (queue.length > 0 && tainted.size < 400) {
+    const t = queue.pop()!;
+    if (tainted.has(t)) continue;
+    tainted.add(t);
+    for (const name of namesBoundFrom(t)) {
+      if (names.has(name)) continue;
+      names.add(name);
+      queue.push(...identifierReads(fn, name));
+    }
+  }
+  if (tainted.size >= 400) return true;
+  // The action's sinks: a condition that admits one acts on the value as surely as one that stops.
+  const sinks = [...writeSites(fn), ...calledSites(fn).filter((s) => CACHE_PURGE_FUNCTIONS.has(s.name)).map((s) => s.node)];
+  const ctx = { fn, dc, txParams: transactionParams(fn), sinks };
+  const values = [...modeled];
+  return [...tainted].some((t) => useUnclassified(t, modeled.has(t), ctx, values));
+}
+
+// The expression `t` is part of, up to the statement, declaration or function that holds it.
+function outerExpr(t: ts.Node): ts.Node {
+  let e: ts.Node = t;
+  const inside = (p: ts.Node) => (ts.isExpression(p) && !ts.isFunctionLike(p)) || ts.isTemplateSpan(p) || ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isSpreadAssignment(p);
+  while (e.parent && inside(e.parent)) e = e.parent;
+  return e;
+}
+
+// The names a statement binds or assigns from an expression that contains `t`.
+function namesBoundFrom(t: ts.Node): string[] {
+  const e = outerExpr(t);
+  const p = e.parent;
+  const out = new Set<string>();
+  if (p && ts.isVariableDeclaration(p) && p.initializer === e) bindingNames(p.name, out);
+  for (let a: ts.Node = t; a !== e.parent && a.parent; a = a.parent) {
+    const b = a.parent;
+    if (ts.isBinaryExpression(b) && b.right === a && b.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && b.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
+      const visit = (n: ts.Node): void => {
+        if (ts.isIdentifier(n)) out.add(n.text);
+        else ts.forEachChild(n, visit);
+      };
+      visit(b.left);
+    }
+  }
+  if (p && (ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.expression === e && ts.isVariableDeclarationList(p.initializer)) for (const d of p.initializer.declarations) bindingNames(d.name, out);
+  return [...out];
+}
+
+function identifierReads(fn: ts.Node, name: string): ts.Identifier[] {
+  const out: ts.Identifier[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isIdentifier(n) && n.text === name && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n) && !((ts.isVariableDeclaration(n.parent) || ts.isBindingElement(n.parent) || ts.isParameter(n.parent)) && n.parent.name === n)) out.push(n);
+    ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return out;
+}
+
+const HARMLESS_CALL = /^(String|Number|Boolean|JSON\.stringify|console\.\w+|Promise\.(resolve|reject))$/;
+// A call that cannot stop the action and that this pass can read: a harmless built-in, a database call,
+// a resolved local function that cannot deny, and outside Next a framework denial call left unreturned
+// (369-S1-2: it only builds a value).
+const clearCall = (n: ts.CallExpression, ctx: UseContext) =>
+  (ts.isPropertyAccessExpression(n.expression) && isDbReceiver(n.expression.expression, ctx.txParams)) ||
+  HARMLESS_CALL.test(n.expression.getText()) ||
+  (ctx.dc.resolves?.(n) === true && !ctx.dc(n)) ||
+  (ctx.dc.bareStops === false && ts.isIdentifier(n.expression) && (DENIAL_CALL.test(n.expression.text) || /^(json|data)$/.test(n.expression.text)));
+
+interface UseContext {
+  fn: ts.Node;
+  dc: DeniesCall;
+  txParams: ReadonlySet<string>;
+  sinks: ts.Node[];
+}
+
+function useUnclassified(t: ts.Node, modeled: boolean, ctx: UseContext, values: readonly ts.Node[]): boolean {
+  // A use inside a nested function that holds no sink of its own runs whenever, and as often as, that
+  // function is called, if at all: what it does to the action is not classified.
+  const f = enclosingFunction(t, ctx.fn);
+  const detached = f !== undefined && !ctx.sinks.some((s) => encloses(f, s));
+  const kind = DERIVED.get(t);
+  for (let c: ts.Node = t, p = t.parent; p && p !== ctx.fn && !ts.isFunctionLike(p); c = p, p = p.parent) {
+    const guards = guardingCondition(p, c, ctx);
+    if (guards === "murky") return true;
+    if (guards === "acts" && (detached || ts.isSwitchStatement(p) || !(modeled && values.some((v) => presence(c as ts.Expression, v) || absence(c as ts.Expression, v))))) return true;
+    if (guards !== undefined) continue;
+    if (isStatementList(p)) break;
+    if (ts.isCallExpression(p) && p.arguments.includes(c as ts.Expression)) {
+      if (!ctx.sinks.includes(p) && !clearCall(p, ctx)) return true;
+      continue;
+    }
+    // A non-optional member read can throw: classified only on a value that is empty for an absent
+    // caller (throwsWhenEmpty), outside a nested function.
+    if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === c && p.questionDotToken === undefined && !ts.isOptionalChain(p) && (!modeled || detached || (kind !== undefined && kind !== "nullish"))) return true;
+    if (ts.isSpreadElement(p) || ((ts.isForOfStatement(p) || ts.isForInStatement(p)) && p.expression === c) || (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.InKeyword && p.right === c)) return true;
+    if (!(ts.isExpression(p) || ts.isIfStatement(p) || ts.isSwitchStatement(p) || ts.isCaseBlock(p) || ts.isCaseClause(p) || ts.isWhileStatement(p) || ts.isDoStatement(p) || ts.isForStatement(p) || ts.isSpreadAssignment(p) || ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isTemplateSpan(p))) break;
+  }
+  return false;
+}
+
+// When `c` is the condition of `p`: "acts" when an arm stops the action on every path through it or
+// holds one of its sinks (a write or a purge); "murky" when an arm may stop it only on some paths (a stop
+// under a further condition, a call this pass cannot clear, an immediately-invoked throw); "none" when
+// no arm does either. Undefined when `c` is not a condition of `p`.
+type Guarding = "acts" | "murky" | "none";
+
+function guardingCondition(p: ts.Node, c: ts.Node, ctx: UseContext): Guarding | undefined {
+  const arms: (ts.Node | undefined)[] | undefined =
+    ts.isIfStatement(p) && p.expression === c ? [p.thenStatement, p.elseStatement]
+    : ts.isConditionalExpression(p) && p.condition === c ? [p.whenTrue, p.whenFalse]
+    : (ts.isWhileStatement(p) || ts.isDoStatement(p)) && p.expression === c ? [p.statement]
+    : ts.isForStatement(p) && p.condition === c ? [p.statement]
+    : ts.isSwitchStatement(p) && p.expression === c ? [...p.caseBlock.clauses]
+    : ts.isBinaryExpression(p) && p.left === c && SHORT_CIRCUIT.has(p.operatorToken.kind) ? [p.right]
+    : undefined;
+  // A `case` expression decides which clauses run, whatever they hold: never classified.
+  if (ts.isCaseClause(p) && p.expression === c) return "murky";
+  if (arms === undefined) return undefined;
+  const of = arms.map((arm) => (arm === undefined ? "none" : armEffect(arm, ctx)));
+  return of.includes("murky") ? "murky" : of.includes("acts") ? "acts" : "none";
+}
+
+function armEffect(arm: ts.Node, ctx: UseContext): Guarding {
+  if (ts.isCaseClause(arm) || ts.isDefaultClause(arm) ? arm.statements.some((st) => alwaysStops(st, ctx.dc)) : ts.isExpression(arm) ? stopsExpr(arm, ctx.dc) : alwaysStops(arm as ts.Statement, ctx.dc)) return "acts";
+  let partial = false;
+  const visit = (n: ts.Node) => {
+    if (partial) return;
+    if (ts.isReturnStatement(n) || ts.isThrowStatement(n)) partial = true;
+    else if (ts.isCallExpression(n) && !ctx.sinks.includes(n) && !clearCall(n, ctx)) partial = true;
+    if (!partial) ts.forEachChild(n, visit);
+  };
+  visit(arm);
+  if (partial) return "murky";
+  return ctx.sinks.some((s) => encloses(arm, s)) ? "acts" : "none";
+}
+
 // 356-R1-1: an if/else or `?:` that runs before the write and decides a check on every arm guards it
 // (`if (x) await requireAdmin(); else await requireUser();`, or a read and the denial on it in each arm).
 function armsGuard(checks: CheckSite[], at: ts.Node, fn: ts.Node, dc: DeniesCall): boolean {
-  const points = checks.flatMap((c) => decisionPoints(c, fn, dc, true));
+  const points = checks.flatMap((c) => (c.reads && unknownUse(c, fn, dc) ? [c.call] : decisionPoints(c, fn, dc, true)));
   const checked = (arm: ts.Node): boolean =>
     ts.isIfStatement(arm) && arm.elseStatement !== undefined ? checked(arm.thenStatement) && checked(arm.elseStatement) : points.some((d) => encloses(arm, d) && unconditionalIn(d, arm));
   let hit = false;
@@ -1943,9 +2108,7 @@ interface WriteVerdict {
   // "read": a session read comes before the write, and the denial acting on it does not run before it.
   // "unchecked": a session read comes before the write and nothing in the action denies on it; `tested`
   // when the action still tests it (a condition that never stops anyone, 369-S1-3).
-  // "nocheck": the only checks before the write are calls named like auth calls that neither read a
-  // session nor can deny (`createOAuth()`, 369-R1-3).
-  reason: "late" | "branch" | "unsettled" | "read" | "unchecked" | "nocheck";
+  reason: "late" | "branch" | "unsettled" | "read" | "unchecked";
   check: CheckSite;
   tested?: boolean;
 }
@@ -2002,34 +2165,29 @@ function whyUnguarded(before: CheckSite[], ws: WriteSite, fn: ts.Node, dc: Denie
   if (unsettled) return { reason: "unsettled", check: unsettled };
   const deny = before.find((c) => !c.reads);
   if (deny) return { reason: "branch", check: deny };
+  // 369-R2-1, 369-R2-2: a read this pass cannot classify was placed at its call, as on main, and that
+  // call does not run before the write on every path: main's reason.
+  const unclassified = before.find((c) => unknownUse(c, fn, dc));
+  if (unclassified) return { reason: "branch", check: unclassified };
   // GitLab #2281 (369-S1-3): "read" only where a denial on the session exists, late or on some path.
-  const acted = before.find((c) => c.session && actsAsCheck(c, fn, dc));
+  const acted = before.find((c) => actsAsCheck(c, fn, dc));
   if (acted) return { reason: "read", check: acted };
   const after = late();
   if (after) return { reason: "late", check: after };
-  const read = before.find((c) => c.session);
-  return read ? { reason: "unchecked", check: read, tested: before.some((c) => c.reads && decidesOn(c, fn)) } : { reason: "nocheck", check: before[0]! };
+  return { reason: "unchecked", check: before[0]!, tested: before.some((c) => decidesOn(c, fn)) };
 }
 
-// GitLab #2281 (369-R1-3, 369-S1-3): the sentence for an action with no denial on its session read, by
-// whether it tests the read at all, and for a call named like an auth call that is no check.
+// GitLab #2281 (369-S1-3): the sentence for an action with no denial on its session read, by whether it
+// tests the read at all.
 const unactedSentence = (read: string, tested: boolean) =>
   tested
-    ? `reads the caller's session with \`${read}\` and tests it, but nothing in it stops a caller without one: no return, throw or redirect acts on it, and no property read on it throws when it is empty.`
+    ? `reads the caller's session with \`${read}\` and tests it, but nothing in it stops a caller without one: no return, throw or redirect in it runs for such a caller, and no property read on it throws when it is empty.`
     : `reads the caller's session with \`${read}\`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it.`;
-const notACheck = (call: string) => `\`${call}\` is named like an auth call, but it is neither a session read nor a check that can deny`;
 
 function writeFindingText(v: WriteVerdict, noun: string, action: string): { title: string; evidence: string; impact: string } {
   const verb = v.write.verb;
   const head = `\`${action}\` is a ${noun} that writes data (\`${verb}\`)`;
   const endpoint = `${noun}s are public POST endpoints, invocable directly with a crafted request.`;
-  if (v.reason === "nocheck") {
-    return {
-      title: `${noun} \`${action}\` writes data with no caller check`,
-      evidence: `${head}, and nothing in it checks the caller: ${notACheck(v.check.name)}. A caller with no session reaches the write. (GitLab #2281.)`,
-      impact: `${endpoint} Nothing in it checks the caller: the write runs for any caller.`,
-    };
-  }
   if (v.reason === "unchecked") {
     return {
       title: `${noun} \`${action}\` writes data without denying a caller who has no session`,
@@ -2063,7 +2221,7 @@ function statementOf(n: ts.Node): ts.Node {
 
 // Why no check guards the purge `e`, in a sentence for the finding's evidence. `call` is `e`'s own name
 // and `every` names what the check had to precede.
-function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string, call: string, every: string): string {
+function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string, call: string, every: string, dc: DeniesCall): string {
   const before = checks.filter((c) => c.call.getEnd() <= e.getStart());
   const first = before[0];
   if (first === undefined) {
@@ -2074,6 +2232,8 @@ function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string,
   const unsettled = before.find((c) => !c.reads && settledAt(c, fn).length === 0 && !encloses(statementOf(c.call), e));
   if (unsettled) return `The check does not settle before the ${noun}: \`${unsettled.name}\` is called without \`await\`, so \`${call}\` runs before the check has decided and a rejection cannot stop it.`;
   const read = before.find((c) => c.reads);
+  // GitLab #2281 (369-R2-1, 369-R2-2): of a read this pass cannot classify it says only what it measured.
+  if (read && unknownUse(read, fn, dc)) return `The check runs after the ${noun} or only on some paths: this pass cannot tell whether \`${read.name}\`, or what the action does with its result, stops a caller who has none before ${every}.`;
   if (read) return `The check runs after the ${noun} or only on some paths: \`${read.name}\` only reads the session, and nothing that stops a caller it finds absent (a return, throw or redirect on its result, a property read that throws when it is empty, or a condition that lets the ${noun} run only for a present caller) runs before ${every}.`;
   return branch;
 }
@@ -2083,9 +2243,9 @@ function orderReason(checks: CheckSite[], e: ts.Node, fn: ts.Node, noun: string,
 // runs at all; undefined otherwise. A session read is named over a call that only looks like one, and
 // `tested` says whether the action tests a read without stopping anyone (369-S1-3).
 function unactedRead(checks: CheckSite[], e: ts.Node, fn: ts.Node, dc: DeniesCall): { check: CheckSite; tested: boolean } | undefined {
-  if (checks.some((c) => !c.reads || actsAsCheck(c, fn, dc))) return undefined;
+  if (checks.some((c) => !c.reads || actsAsCheck(c, fn, dc) || unknownUse(c, fn, dc))) return undefined;
   const before = checks.filter((c) => c.call.getEnd() <= e.getStart() || encloses(e, c.call));
-  const check = before.find((c) => c.session) ?? before[0];
+  const check = before[0];
   return check && { check, tested: checks.some((c) => decidesOn(c, fn)) };
 }
 
@@ -2115,7 +2275,7 @@ function deniesCallIn(gates: GateResolver, path: string, bareStops = true): Deni
     const decl = gates.declarationOf(path, call);
     return decl !== undefined && ((bareStops ? canDeny(decl) : canThrow(decl)) || (ts.isFunctionLike(decl) && (decl as ts.SignatureDeclarationBase).type !== undefined && ts.isTypePredicateNode((decl as ts.SignatureDeclarationBase).type!) && (decl as ts.SignatureDeclarationBase).type!.getText().startsWith("asserts")));
   };
-  return Object.assign(dc, { bareStops });
+  return Object.assign(dc, { bareStops, resolves: (call: ts.CallExpression) => gates.declarationOf(path, call) !== undefined });
 }
 
 function canThrow(fn: ts.Node): boolean {
@@ -2153,16 +2313,16 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
         const from = purge && arg ? mentionsAny(arg, clientNames) : undefined;
         if (!purge || !from) continue;
         if (checks.some((c) => checkGuards(c, site.node, action.node, deniesCall))) continue;
-        const order = checks.length === 0 ? undefined : orderReason(checks, site.node, action.node, "purge", purge, `every \`${purge}\` call`);
+        const order = checks.length === 0 ? undefined : orderReason(checks, site.node, action.node, "purge", purge, `every \`${purge}\` call`, deniesCall);
         const unacted = checks.length === 0 ? undefined : unactedRead(checks, site.node, action.node, deniesCall);
         const kind = purge === "revalidatePath" ? "path" : "tag";
         // Identifiers only in the evidence: the argument's source text can hold a literal, and no
         // redaction runs on this path (redactSecrets leaves sk_live_ and whsec_ shapes, GitLab #1848).
         findings.push(
           makeFinding(nextId, {
-            title: unacted?.check.session
+            title: unacted
               ? `${noun} \`${action.name}\` purges a cache ${kind} the client supplies without denying a caller who has no session`
-              : order && !unacted
+              : order
                 ? `${noun} \`${action.name}\` purges a cache ${kind} the client supplies before its caller check runs`
                 : `${noun} \`${action.name}\` purges a cache ${kind} the client supplies, with no caller check`,
             severity: "Medium",
@@ -2170,10 +2330,8 @@ function detectCachePurgeWithoutAuth(sources: Map<string, ts.SourceFile>, nextId
             category: "Security",
             taxonomy: `M1 — ${noun} missing authorization check`,
             location: loc(path, sf, site.node),
-            evidence: unacted?.check.session
+            evidence: unacted
               ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. It ${unactedSentence(unacted.check.name, unacted.tested)} (GitLab #2210, GitLab #2281.)`
-              : unacted
-              ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. ${notACheck(unacted.check.name)}, so nothing in it checks the caller. (GitLab #2281.)`
               : order
               ? `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. ${order} (GitLab #1964, GitLab #2210.)`
               : `\`${action.name}\` is a ${noun} that calls \`${purge}\` with a target built from its own parameter \`${from}\`. No session/authority check was found in its body, or in any helper it calls that this pass could resolve to a declaration in the scanned tree (#1263 — a gate reached only through a package import stays invisible here).`,
