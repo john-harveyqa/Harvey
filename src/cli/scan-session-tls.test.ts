@@ -324,7 +324,7 @@ describe("the scan's own session honours PGSSLMODE (GitLab #2261)", () => {
     expect(failure).not.toContain("before it sent a password");
   });
 
-  // 365-R2-2: a root certificate file the scan cannot use is refused before any connection, with a row that says so.
+  // 365-R2-2: a root certificate file the scan has no use for is refused before any connection, with a row that says so.
   describe("a root certificate file that is not usable", () => {
     it.each([
       ["a file that does not exist, under verify-full", () => join(home, "missing.pem"), "verify-full", "ROOT_CERTIFICATE_UNREADABLE", "could not be read"],

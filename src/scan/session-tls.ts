@@ -1,5 +1,5 @@
 // GitLab #2261 — the TLS the scan's own postgres.js sessions are opened with: the local scan (openReadOnlySession) and the
-// validate-connected gate's own read (readLocalExtensions) both come through openTlsSession, so a third copy cannot drift.
+// validate-connected gate's own read (readLocalExtensions) both come through openTlsSession, so a third copy does not drift.
 //
 // postgres.js reads PGSSL, not PGSSLMODE, so the operator's PGSSLMODE (and PGSSLROOTCERT) would otherwise reach the
 // Splinter child alone. The rule for what the session requires and checks against is sessionTls
@@ -112,7 +112,7 @@ function dialTls(tls: SessionTls, options: ConnectionOptions): (dial: DialOption
 }
 
 // A failure of a session postgres.js dialled itself (several hosts): Node's TLS error codes, or the client socket closing
-// before the handshake finished. A timeout is never read as TLS here: it cannot be told from one after the handshake.
+// before the handshake finished. A timeout is never read as TLS here: it is not told apart from one after the handshake.
 const TLS_STAGE_ERROR = /^(ERR_SSL_|ERR_TLS_|CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_(VERIFY_LEAF_SIGNATURE|GET_ISSUER_CERT))/;
 function tlsStageFailure(e: unknown): string | undefined {
   const { code, message } = e as { code?: unknown; message?: unknown };
