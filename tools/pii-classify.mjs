@@ -48,6 +48,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { clientChildEnv } from "../src/client-child-env.js";
 import { readRecursiveSafe, statSafe } from "../src/fs-walk.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
@@ -1168,6 +1169,9 @@ function prismaProjectRoot(schemaPath) {
 // column mapping (@@map/@map, relation scalars resolved to their FK column) beats re-deriving it.
 // Returns null (never throws) when the target has no local prisma CLI — the caller falls back to
 // the schema.prisma model/field parser instead of failing the whole classification.
+// GitLab #2391: that CLI is the client's own code, so it gets the allowlisted environment and none of
+// the operator's (HARVEY_* tokens, SUPABASE_DB_URL on the connected tier). `migrate diff` from an empty
+// schema connects to nothing and reads no datasource variable, so nothing is granted.
 function prismaSchemaToSql(schemaPath) {
   const bin = join(prismaProjectRoot(schemaPath), "node_modules", ".bin", process.platform === "win32" ? "prisma.cmd" : "prisma");
   if (!existsSync(bin)) return null;
@@ -1175,6 +1179,7 @@ function prismaSchemaToSql(schemaPath) {
     return execFileSync(bin, ["migrate", "diff", "--from-empty", "--to-schema-datamodel", schemaPath, "--script"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
+      env: clientChildEnv(process.env),
     });
   } catch {
     return null;

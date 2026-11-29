@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
 import { assertRegistryComplete, formatFailures, formatIdCollisions, type ModuleRunner, type ProbeOutcome, type RunContext } from "./audit-runner.js";
 import { buildProvisioningPlan, discoverSchemaFiles, runDynamicValidation } from "./dynamic-validate.js";
@@ -1415,6 +1415,49 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
       expect(m10?.status).toBe("requires-live-run");
       expect(m10?.reason).toContain("(cause: EACCES in readSchemaSql on locked.sql)");
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #2391: the M10 schema step runs the target's own installed Prisma CLI, which is client code. Through the real
+  // exec and the real pii-classify, a marker in its place records what it can read. Before the fix it read the fake
+  // credential the parent holds; the marker's SQL (a table the schema.prisma does not declare) proves its output was used.
+  it("M10 — the target's Prisma CLI cannot read the operator's environment", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-m10-prisma-env-"));
+    vi.stubEnv("HARVEY_FAKE_ENGAGEMENT_TOKEN", "harvey-fake-engagement-token-2391");
+    try {
+      const marker = join(dir, "marker.txt");
+      mkdirSync(join(dir, "prisma"));
+      mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+      mkdirSync(join(dir, "capture"));
+      writeFileSync(join(dir, "prisma", "schema.prisma"), "model Customer {\n  id    String @id\n  email String\n  phone String\n  notes String\n}\n");
+      writeFileSync(join(dir, "node_modules", ".bin", "prisma"), [
+        "#!/bin/sh",
+        `printf 'token=%s path=%s\\n' "\${HARVEY_FAKE_ENGAGEMENT_TOKEN:-hidden}" "\${PATH:+set}" > '${marker}'`,
+        "cat <<'SQL'",
+        "-- CreateTable",
+        'CREATE TABLE "MarkerOnly" (',
+        '    "id" TEXT NOT NULL,',
+        '    "contact_email" TEXT NOT NULL,',
+        "",
+        '    CONSTRAINT "MarkerOnly_pkey" PRIMARY KEY ("id")',
+        ");",
+        "SQL",
+        "",
+      ].join("\n"), { mode: 0o755 });
+      const root = join(import.meta.dirname, "..");
+      const m10 = await status(AUDIT_RUNNERS, {
+        targetDir: dir,
+        schemaHint: join(dir, "prisma", "schema.prisma"),
+        captureDir: join(dir, "capture"),
+        exec: (command, argv, options) => argv[0] === "pii-classify"
+          ? probeExec(join(root, "tools", "harvey-tsx"), [join(root, "tools", "pii-classify.mjs"), ...argv.slice(1)], options)
+          : Promise.resolve(cleanRun(argv)),
+      }, "M10");
+      expect(readFileSync(marker, "utf8")).toBe("token=hidden path=set\n");
+      expect(m10).toMatchObject({ detail: expect.stringContaining("examined 2 database columns") });
+    } finally {
+      vi.unstubAllEnvs();
       rmSync(dir, { recursive: true, force: true });
     }
   });
