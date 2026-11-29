@@ -4,7 +4,7 @@
 // journey runner's seam. The other seams are tested beside their own code (fix/verify, mutation-scan, the mutation
 // workspace runner, lighthouse-scan, the next-auth mint, the corpus package manager).
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -262,8 +262,14 @@ function notBuilt(path: string, expression: ts.Expression | undefined, seen = ne
   if (!expression) return "no env option, so the child inherits the parent's whole environment";
   const node = unwrap(expression);
   if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && BUILDERS.has(node.expression.text)) {
-    const grants = node.arguments[1];
-    return grants && /\bprocess\.env\b/.test(grants.getText()) ? "a grant reads process.env" : undefined;
+    // A grant may read one named variable (`process.env[NAME]`), never hand on process.env whole.
+    let whole = false;
+    if (node.arguments[1]) walk(node.arguments[1], (child) => {
+      if (!ts.isPropertyAccessExpression(child) || child.getText() !== "process.env") return;
+      const parent = child.parent;
+      if (!((ts.isElementAccessExpression(parent) || ts.isPropertyAccessExpression(parent)) && parent.expression === child)) whole = true;
+    });
+    return whole ? "a grant hands on process.env whole" : undefined;
   }
   if (ts.isIdentifier(node) && !seen.has(node.text)) {
     const declarations: ts.VariableDeclaration[] = [];
@@ -381,17 +387,54 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
     expect(programs.filter((program) => program !== "pnpm")).toEqual([]);
   });
 
+  // Review 380-R1-1: the passthrough list is read from the parent and not passed on, so an environment the builder already
+  // cut, cut again, loses every name the operator listed. Every production call hands it the operator's own environment,
+  // except the two callers that own a bounded environment by design (journey admission, corpus preparation); and the
+  // next-auth mint, which cuts its `env` argument, is handed process.env by every caller.
+  it("hands the builder the operator's own environment, never one it already cut", () => {
+    const owned: Record<string, string> = { "src/journey-run-exec.ts": "{}", "src/corpus-package-manager.ts": "invocation.env", "src/pentest/next-auth-session.ts": "env" };
+    const problems: string[] = [];
+    let calls = 0;
+    const files = (readdirSync(join(ROOT, "src"), { recursive: true }) as string[]).map((file) => `src/${file.split("\\").join("/")}`)
+      .filter((path) => /\.[cm]?[jt]sx?$/.test(path) && !/\.test\.[cm]?[jt]sx?$/.test(path) && !path.includes("/__fixtures__/") && !path.includes("/node_modules/"));
+    for (const path of files) {
+      if (!/\b(?:clientChildEnv|mintNextAuthSession)\(/.test(readFileSync(join(ROOT, path), "utf8"))) continue;
+      walk(sourceOf(path), (node) => {
+        if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression)) return;
+        const at = `${path}:${sourceOf(path).getLineAndCharacterOfPosition(node.getStart()).line + 1}`;
+        if (node.expression.text === "clientChildEnv") {
+          calls++;
+          const parent = node.arguments[0]?.getText() ?? "<none>";
+          if (parent !== "process.env" && parent !== owned[path]) problems.push(`${at}: clientChildEnv is handed ${parent}, not the operator's own environment`);
+        } else if (node.expression.text === "mintNextAuthSession") {
+          const env = node.arguments[1]?.getText() ?? "<none>";
+          if (env !== "process.env") problems.push(`${at}: mintNextAuthSession is handed ${env}, which it cuts again`);
+        }
+      });
+    }
+    expect(calls, "the builder census went blind").toBeGreaterThan(10);
+    expect(problems).toEqual([]);
+  });
+
   // The ratchet's own failing direction, on the shapes it must refuse.
   it.each([
     ["no env option", "spawn(\"npm\", [\"test\"], { cwd: dir });", "inherits"],
     ["a parent spread", "spawn(\"npm\", [\"test\"], { cwd: dir, env: { ...process.env, CI: \"1\" } });", "not a call to"],
-    ["a builder whose grant reads process.env", "spawn(\"npm\", [\"test\"], { env: clientChildEnv(process.env, process.env) });", "grant reads process.env"],
+    ["a builder granted process.env whole", "spawn(\"npm\", [\"test\"], { env: clientChildEnv(process.env, process.env) });", "hands on process.env whole"],
+    ["a builder granted a spread of process.env", "spawn(\"npm\", [\"test\"], { env: clientChildEnv(process.env, { ...process.env, CI: \"1\" }) });", "hands on process.env whole"],
     ["a variable holding a parent spread", "const env = { ...process.env }; spawn(\"npm\", [\"test\"], { env });", "env: env is"],
   ])("refuses %s", (_shape, text, expected) => {
     const path = `fixture-${createHash("sha256").update(text).digest("hex").slice(0, 8)}.ts`;
     sources.set(path, ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true));
     const call = [...(function* find(node: ts.Node): Generator<ts.CallExpression> { if (ts.isCallExpression(node) && node.expression.getText() === "spawn") yield node; for (const child of node.getChildren()) yield* find(child); })(sourceOf(path))][0]!;
     expect(notBuilt(path, envOption(call))).toContain(expected);
+  });
+
+  it("accepts a grant that reads one named variable", () => {
+    const path = "fixture-named-grant.ts";
+    sources.set(path, ts.createSourceFile(path, 'spawn("node", [cli], { env: clientChildEnv(process.env, { LIST: process.env[LIST_NAME], CI: process.env.CI }) });', ts.ScriptTarget.Latest, true));
+    const call = [...(function* find(node: ts.Node): Generator<ts.CallExpression> { if (ts.isCallExpression(node) && node.expression.getText() === "spawn") yield node; for (const child of node.getChildren()) yield* find(child); })(sourceOf(path))][0]!;
+    expect(notBuilt(path, envOption(call))).toBeUndefined();
   });
 
   it("refuses a client program started through the stand-up runner without a built environment", () => {

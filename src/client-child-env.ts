@@ -54,6 +54,14 @@ function passthroughNames(parent: Readonly<Record<string, string | undefined>>):
  * HARVEY_CLIENT_ENV_PASSTHROUGH, read from `parent`, then `grants` verbatim. A grant is a value Harvey means the client's
  * code to see (the stand-up's database URL, the mint's signing secret, the suite's declared TZ); it wins over a
  * parent value of the same name. An undefined value is left out.
+ *
+ * `parent` is the operator's own environment (process.env), never an environment this function already built: the
+ * list itself is not passed on, so a second cut would drop every name the operator listed (review 380-R1-1). Where a
+ * Harvey program sits between Harvey and the client's code and cuts again in its own process (the workspace runner's
+ * nested mutation CLI), that program is granted the list. A child that runs client code directly does not get it.
+ * Two callers own their environment by design and take no lever: the journey runner (admission's approved names) and
+ * corpus dependency preparation (a bounded, receipt-bound environment). src/client-child-env.test.ts holds every
+ * production call to this rule.
  */
 export function clientChildEnv(parent: Readonly<Record<string, string | undefined>>, grants: Readonly<Record<string, string | undefined>> = {}): Record<string, string> {
   const env = Object.create(null) as Record<string, string>;

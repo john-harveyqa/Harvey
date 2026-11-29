@@ -146,7 +146,9 @@ export async function observePackageManager(
         const child = execFile(launcher, args, {
           cwd: invocation.cwd,
           // GitLab #2350: an install runs the target's lifecycle scripts, so the caller's environment is cut to the
-          // client-child allowlist, which holds every name preparationEnvironment hands its installs.
+          // client-child allowlist, which holds every name preparationEnvironment hands its installs. That bounded,
+          // receipt-bound environment carries no HARVEY_CLIENT_ENV_PASSTHROUGH list, so the operator's lever does not
+          // apply to corpus installs, by design.
           env: clientChildEnv(invocation.env, { NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, HARVEY_MANAGER_TRACE: trace }),
           encoding: "buffer",
           maxBuffer,

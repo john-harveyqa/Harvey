@@ -99,6 +99,7 @@ export function spawnBoundedJourneyTask(request: JourneySpawnRequest, options: B
     let child: ReturnType<typeof spawn>;
     try {
       // GitLab #2350: admission built the suite's whole environment from its own allowlist, so nothing more is inherited.
+      // Its lever is the authorization's approved names, so HARVEY_CLIENT_ENV_PASSTHROUGH does not apply here.
       child = spawn(request.bin, [...request.args], { cwd: request.cwd, env: clientChildEnv({}, request.env), detached: true, shell: false, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
       const endedAt = timestamp();
