@@ -1140,7 +1140,7 @@ describe("the M4 measure reads only the target's own ignore rules (#2315)", () =
     const config = join(root, "operator-gitconfig");
     writeFileSync(config, `[core]\n\texcludesFile = ${excludes}\n`);
     process.env.GIT_CONFIG_GLOBAL = config;
-    // The operator setting is real for git itself, so the run below cannot pass by git not reading it.
+    // git itself reads the operator setting, so a pass below shows the setting was ignored, not missed by git.
     expect(spawnSync("git", ["config", "--global", "core.excludesFile"], { encoding: "utf8" }).stdout.trim()).toBe(excludes);
     expect(measure(dir)).toEqual(plain);
   });

@@ -3,6 +3,7 @@
 // src/cli/quality-scan.ts does the process invocation and file I/O.
 
 import { elevateForSecurityPath, severityForClone, touchesSecurityPath } from "./clone-severity.js";
+import { credentialName } from "./credential-name.js";
 import type { Finding } from "./findings.js";
 import { TENANT_KEY_RE } from "./scan/scope-vocabulary.js";
 import { redactSecrets } from "./secret-redact.js";
@@ -389,6 +390,67 @@ function selfFileCloneDisclosureFinding(selfClones: JscpdDuplicate[]): Finding {
   };
 }
 
+// GitLab #2330 (!383 383-S1-1): the quoted clone text is client code or configuration, and jscpd compares YAML, JSON,
+// INI and properties files, where credentials live. redactSecrets alone hides a value only under its own short word list
+// and from 8 characters, so `passphrase:`, `private_key:` or a short `password:` printed (MEASURED on the !383 head
+// 0af884a1 through the quality-scan CLI). A value keyed by a name credentialName accepts (the vocabulary the diverged-clone
+// excerpts blank by) is blanked first, at any length; then redactSecrets runs over the whole text.
+const REDACTED = "[REDACTED]";
+
+// Formats whose values are literals. There a line keeps its code and only a literal after a credential name is blanked,
+// so `password: string` in a type stays readable. Every other format, named or not (YAML, JSON, INI, properties, TOML,
+// shell, .env), is read as data: the whole value of a credential-named key is blanked.
+const LITERAL_FORMATS = new Set([
+  "javascript", "typescript", "jsx", "tsx", "flow", "n4js", "coffeescript", "livescript", "python", "ruby", "go", "java",
+  "kotlin", "scala", "groovy", "csharp", "fsharp", "vbnet", "c", "cpp", "c-header", "cpp-header", "objectivec", "swift",
+  "rust", "dart", "php", "perl", "lua", "elixir", "erlang", "haskell", "clojure", "crystal", "julia", "r", "nim", "zig",
+  "solidity", "apex", "svelte", "vue", "astro", "reason", "rescript", "ocaml", "purescript", "elm", "haxe", "d", "vala",
+]);
+// A string literal (with a Python r/b/f/u prefix), or a number.
+const LITERAL = /(?:\b[rbfuRBFU]{1,2})?(["'`])(?:\\.|(?!\1)[^\\])*\1|(?<![\p{L}\p{N}_$])\d[\w.]*/gu;
+// The `:` or `=` that ends a key, not part of `==`, `=>`, `::`, `!=`, `<=` or `>=`.
+const KEY_SEPARATOR = /(?<![=!<>:])[:=](?![=>:])/;
+const indentOf = (line: string): number => /^\s*/.exec(line)![0].length;
+
+/** The clone's quoted text with every credential value blanked: by key name at any length, then by redactSecrets. */
+function cloneEvidenceText(fragment: string, format: string): string {
+  const literal = LITERAL_FORMATS.has(format);
+  const blankValue = (line: string, at: number): string => {
+    const value = line.slice(at + 1).trim();
+    return value === "" ? line : `${line.slice(0, at + 1)} ${REDACTED}${value.endsWith(",") ? "," : ""}`;
+  };
+  // A number is blanked only as the value of a credential key, so `password.length > 3` stays readable.
+  const blankLiterals = (line: string, keyEnd?: number): string => {
+    const from = keyEnd ?? 0;
+    return line.slice(0, from) + line.slice(from).replace(LITERAL, (match: string, quote: string | undefined, offset: number) =>
+      (quote !== undefined || keyEnd !== undefined) && credentialName(line.slice(0, from + offset)) ? REDACTED : match);
+  };
+  // A credential key whose value continues on the lines below (`|`, `>`, `{`, `[`, `(`, or nothing) opens a block: every
+  // following line indented deeper is part of the value. So does an INI or TOML section named like a credential, to the
+  // next section. The first fragment line's own indentation is not in the fragment, so a block it opens ends only at a
+  // line with no indentation: the cautious side.
+  let block: { indent: number; section: boolean } | undefined;
+  return fragment.split("\n").map((line, index) => {
+    const indent = index === 0 ? 0 : indentOf(line);
+    const section = /^\s*\[+([^\]]+)\]+\s*$/.exec(line);
+    if (block && line.trim() !== "" && (block.section ? section !== null : indent <= block.indent)) block = undefined;
+    if (block) return literal ? line.replace(LITERAL, REDACTED) : line.trim() === "" ? line : `${line.slice(0, indentOf(line))}${REDACTED}`;
+    if (section && !literal && credentialName(section[1]!)) {
+      block = { indent, section: true };
+      return line;
+    }
+    const separator = KEY_SEPARATOR.exec(line);
+    // A clone can start after a key token that differs between the copies, so its first line is a value with no key
+    // (MEASURED: `: <value>` and `= <value>` in YAML, JSON, INI, properties and TypeScript). The key is unknown, so the
+    // value is blanked.
+    const keyless = index === 0 && separator !== null && line.slice(0, separator.index).trim() === "";
+    if (!separator || !(keyless || credentialName(line.slice(0, separator.index)))) return literal ? blankLiterals(line) : line;
+    const rest = line.slice(separator.index + 1).trim().replace(/,$/, "");
+    if (rest === "" || /^(?:[|>][-+0-9]*|[[{(])$/.test(rest)) block = { indent, section: false };
+    return literal && !keyless ? blankLiterals(line, separator.index) : blankValue(line, separator.index);
+  }).join("\n");
+}
+
 // jscpd's json reporter always writes duplicates in discovery order, not
 // worst-first, so re-sort by duplicated lines to surface the worst clusters.
 export function jscpdToFindings(report: JscpdReport): Finding[] {
@@ -404,11 +466,10 @@ export function jscpdToFindings(report: JscpdReport): Finding[] {
       (touchesSecurityPath(dup.firstFile.name) && !isTestPath(dup.firstFile.name)) ||
       (touchesSecurityPath(dup.secondFile.name) && !isTestPath(dup.secondFile.name));
     const severity = securityPath ? elevateForSecurityPath(severityForClone(dup.lines)) : severityForClone(dup.lines);
-    // GitLab #2330: the quoted copy is client code, and jscpd compares YAML, JSON, INI and properties files, where
-    // credentials live. It is redacted with the redactor the diverged-clone excerpts use, whole and before the cut, so a
-    // value the cut would split is still recognised. MEASURED on main 933480f09: a cloned `password: <value>` YAML line
-    // printed in quality-scan's findings, the rendered report and the SARIF.
-    const quoted = redactSecrets(dup.fragment);
+    // GitLab #2330: redacted whole and before the cut, so a value the cut would shorten is still recognised. MEASURED on
+    // main 933480f09: a cloned `password: <value>` YAML line printed in quality-scan's findings, the rendered report and
+    // the SARIF.
+    const quoted = redactSecrets(cloneEvidenceText(dup.fragment, dup.format));
     const fragment =
       quoted.length > FRAGMENT_PREVIEW_LEN
         ? `${quoted.slice(0, FRAGMENT_PREVIEW_LEN)}…`

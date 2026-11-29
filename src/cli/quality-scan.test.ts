@@ -1862,12 +1862,22 @@ describe("quality-scan CLI — clone evidence carries no credential from a clone
     const yaml = ["database:", "  host: db.internal.example", "  user: app_service", `  password: ${MARKER}`, ...Array.from({ length: 14 }, (_, i) => `  setting_${i}: value_${i}`)].join("\n");
     write(repo, "config/a.yaml", `${yaml}\n`);
     write(repo, "config/b.yaml", `${yaml}\n`);
+    // !383 383-S1-1: keys outside redactSecrets' words, a short value, and a clone that starts after a differing key.
+    const filler = Array.from({ length: 40 }, (_, i) => `setting_${i} = value_${i}`);
+    const keyed = ["[main]", "passphrase = MKPASSPHRASEhorse", "private_key = MKPRIVKEYZm9v", "signing_key = MKSIGNKEY1", "password = MKPW6", ...filler].join("\n");
+    write(repo, "keys/a.ini", `${keyed}\n`);
+    write(repo, "keys/b.ini", `${keyed}\n`);
+    write(repo, "keyless/staging.properties", `staging.db.password=MKKEYLESS9\n${filler.join("\n").replaceAll(" = ", "=")}\n`);
+    write(repo, "keyless/prod.properties", `prod.db.password=MKKEYLESS9\n${filler.join("\n").replaceAll(" = ", "=")}\n`);
     const findings = await runCli(repo, ["--timeout", "60"]);
     const clone = findings.find((f) => f.title === "Duplicated code: config/a.yaml ↔ config/b.yaml" || f.title === "Duplicated code: config/b.yaml ↔ config/a.yaml");
     expect(clone?.evidence).toContain("password: [REDACTED]");
-    expect(JSON.stringify(findings)).not.toContain(MARKER);
-    expect(buildHtml({ meta: META, findings })).not.toContain(MARKER);
-    expect(JSON.stringify(toSarif(findings, { coverage: [] }, {}))).not.toContain(MARKER);
+    expect(findings.find((f) => f.title.startsWith("Duplicated code: keys/"))?.evidence).toContain("passphrase = [REDACTED] / private_key = [REDACTED]");
+    expect(findings.some((f) => f.title.startsWith("Duplicated code: keyless/"))).toBe(true);
+    const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
+    for (const document of documents) {
+      for (const value of [MARKER, "MKPASSPHRASEhorse", "MKPRIVKEYZm9v", "MKSIGNKEY1", "MKPW6", "MKKEYLESS9"]) expect(document).not.toContain(value);
+    }
   }, 120_000);
 });
 

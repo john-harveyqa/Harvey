@@ -1,0 +1,37 @@
+// The credential-name vocabulary the diverged-clone excerpts (src/diverged-clones.ts) and the clone findings' quoted text
+// (src/quality-scan.ts, GitLab #2330) both blank a value by, moved here unchanged from src/diverged-clones.ts so the two
+// read one list.
+
+// A word's segments, lowercased: split at punctuation, camelCase and acronym boundaries and at the
+// edges of digit runs (`members.tenant_id` -> members, tenant, id; `XMLHttp2` -> xml, http, 2).
+export function segmentsOf(w: string): string[] {
+  return w
+    .split(/[^\p{L}\p{N}]+|(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})|(?<=\P{N})(?=\p{N})|(?<=\p{N})(?=\P{N})/u)
+    .filter(Boolean)
+    .map((seg) => seg.toLowerCase());
+}
+
+// A credential name, matched by whole segment so `x-api-key`, `Authorization`, `auth_token`, `apiKey`
+// and `accessToken` mark a credential and `authenticated`, `author`, `author_id` and `bypass_rls`
+// (a role or a column, whose value is the drift to show) do not. Each stem also matches run together
+// (CREDENTIAL_SUFFIX), so a stem added here is matched both ways.
+const CREDENTIAL_STEMS = [
+  "password", "passwd", "pwd", "passphrase", "secret", "token", "credential", "auth", "authorization", "bearer",
+  "apikey", "privatekey", "passcode", "passkey",
+];
+const CREDENTIAL_SEGMENTS = new Set([...CREDENTIAL_STEMS, "pass", "secrets", "tokens", "credentials", "passcodes", "passkeys"]);
+const KEY_QUALIFIER_NAMES = ["api", "private", "secret", "access", "signing", "client"];
+const KEY_QUALIFIERS = new Set(KEY_QUALIFIER_NAMES);
+// A run-together credential name: one segment that ends in a credential stem (`rootpwd`, `dbpasses`,
+// `gpgpassphrase`, `dbcredentials`, `rsaprivatekey`, `basicauth`, GitLab #2173) or starts with one
+// (`secretkey`, `tokenvalue`, `pwdhash`, `authcode`). A word that only ends in `pass` (`bypass_rls`,
+// `compass`) is not one, nor one that starts like `auth` but names a role or a state (`author`,
+// `authority`, `authenticated`). Blanking a non-credential costs a reader a value, never a secret.
+const CREDENTIAL_SUFFIX = new RegExp(
+  `(?:${CREDENTIAL_STEMS.join("|")}|(?:${KEY_QUALIFIER_NAMES.join("|")})key)s?$|(?<!by|com|sur|tres|over|under)pass(?:es)?$`,
+);
+const CREDENTIAL_PREFIX = /^(?:secret|token|pwd|auth(?!or|ent))/;
+export function credentialName(text: string): boolean {
+  const segments = segmentsOf(text);
+  return segments.some((seg, j) => CREDENTIAL_SEGMENTS.has(seg) || ((seg === "key" || seg === "keys") && KEY_QUALIFIERS.has(segments[j - 1] ?? "")) || CREDENTIAL_SUFFIX.test(seg) || CREDENTIAL_PREFIX.test(seg));
+}
