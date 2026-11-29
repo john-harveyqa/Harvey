@@ -703,7 +703,8 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
     const receipt = join(receiptsDir, "receipts.jsonl");
     writeFileSync(recorder, `const fs = require('node:fs'); fs.appendFileSync(process.env.STAGE_RECEIPT, JSON.stringify({ cwd: process.cwd(), present: ${JSON.stringify(paths)}.filter(path => fs.existsSync(path)) }) + '\\n');\n`);
 
-    const result = await runCli(repo, ["--stub-check", "--test-cmd", `node ${recorder}`], { STAGE_RECEIPT: receipt });
+    // GitLab #2350: the suite sees no parent variable the operator did not pass through.
+    const result = await runCli(repo, ["--stub-check", "--test-cmd", `node ${recorder}`], { STAGE_RECEIPT: receipt, HARVEY_CLIENT_ENV_PASSTHROUGH: "STAGE_RECEIPT" });
     expect(result.status).toBe(0);
     expect(JSON.parse(result.out).runs.length).toBeGreaterThan(0);
     const rows = readFileSync(receipt, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { cwd: string; present: string[] });
@@ -970,7 +971,8 @@ describe("mutation-scan --stub-check no shell injection from target test-file pa
     const evilName = `evil;touch $MARKER.test.ts`;
     writeFileSync(join(repo, "src", evilName), `import { it, expect } from "vitest";\nimport { add } from "./add";\nit("adds", () => { expect(add(1, 2)).toBe(3); });\n`);
 
-    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", `node ${recorder}`], { MARKER: marker, RECORD: record });
+    // GitLab #2350: passed through so a shell that expanded the filename would still see $MARKER.
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", `node ${recorder}`], { MARKER: marker, RECORD: record, HARVEY_CLIENT_ENV_PASSTHROUGH: "MARKER,RECORD" });
     expect(status).toBe(0);
 
     // The injected command must NOT have run.
