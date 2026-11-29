@@ -469,7 +469,7 @@ const availabilitySummary = Object.entries(availability)
   .join(", ");
 
 // GitLab #2388, operator ruling 2026-11-29: an export that was asked for (--out or --artifacts-dir) and that a capture
-// ranking nothing cannot produce fails the run, exit M3_EXPORT_NOT_PRODUCED_EXIT (3: 1 is this CLI's other runtime failures, 2 a usage error), and leaves any earlier file alone.
+// ranking nothing leaves unwritten fails the run, exit M3_EXPORT_NOT_PRODUCED_EXIT (3: 1 is this CLI's other runtime failures, 2 a usage error), and leaves any earlier file alone.
 // The reasons go to stderr, which is all a non-zero exit hands the M3 runner (src/probe-exec.ts keeps stderr over stdout).
 // Without a requested export the same lines stay on stdout and the run exits 0.
 const exportMissed = !usableCapture && ranked.length === 0 && Boolean(outPath || artifactsDirPath);

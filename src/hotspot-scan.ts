@@ -647,8 +647,8 @@ export function buildM3PassArtifact(params: {
 }
 
 // GitLab #2388: what the hotspot-scan CLI says, and how the M3 runner reads it, when a capture ranks nothing and a requested
-// export (--out, --artifacts-dir) therefore cannot be written. One definition on both sides, so a change to the line format
-// or the exit code cannot pass one side's test and break the other.
+// export (--out, --artifacts-dir) has nothing to be written from. One definition on both sides, so a change to the line format
+// or the exit code is caught by a test on the other side.
 /** Exit status of the CLI for that outcome; 1 is its other runtime failures and 2 a usage error, so the runner can tell it apart. */
 export const M3_EXPORT_NOT_PRODUCED_EXIT = 3;
 /** The rows that name what the scan was not permitted to read or followed no further. */

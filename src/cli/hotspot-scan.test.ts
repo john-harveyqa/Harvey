@@ -270,7 +270,7 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     const successfulArtifact = readFileSync(outPath);
     const successfulPass = readFileSync(join(cache, "M3.pass.json"));
     writeFileSync(join(target, ".emit-empty"), "");
-    // GitLab #2388 (operator ruling 2026-11-29): a requested export that an empty capture cannot produce fails the run.
+    // GitLab #2388 (operator ruling 2026-11-29): an empty capture that leaves a requested export unwritten fails the run.
     let stdout = "";
     let stderr = "";
     try {
