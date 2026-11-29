@@ -15,22 +15,27 @@ afterEach(() => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-type Job = { id: number; name: string; ref?: string; pipeline?: { id: number } };
+type Job = { id: number; name: string; status: string; ref?: string; pipeline?: { id: number } };
 type Read = { jobs: Job[] } | { error: string };
 
-function harness(options: { env?: Record<string, string>; platform?: string; reads?: Read[]; budgetMinutes?: number } = {}) {
+function harness(options: { env?: Record<string, string>; platform?: string; reads?: Read[]; budgetMinutes?: number; blocked?: Record<number, { blocked: boolean } | { error: string }> } = {}) {
   const logs: string[] = [];
   const execs: string[][] = [];
   const reads = [...(options.reads ?? [])];
   let clock = 0;
   let readsMade = 0;
+  const pipelineReads: number[] = [];
   const deps = {
     env: { ...(options.budgetMinutes === undefined ? {} : { HARVEY_LOCAL_YIELD_WAIT_MINUTES: String(options.budgetMinutes) }), ...options.env },
     platform: options.platform ?? "darwin",
     log: (line: string) => logs.push(line),
-    runningJobs: async () => {
+    activeJobs: async () => {
       readsMade++;
       return reads.length > 1 ? reads.shift()! : (reads[0] ?? { jobs: [] });
+    },
+    blockedPipeline: async (pipeline: number) => {
+      pipelineReads.push(pipeline);
+      return options.blocked?.[pipeline] ?? { blocked: false };
     },
     sleep: async (ms: number) => {
       clock += ms;
@@ -42,10 +47,10 @@ function harness(options: { env?: Record<string, string>; platform?: string; rea
       return 0;
     },
   };
-  return { deps, logs, execs, readsMade: () => readsMade };
+  return { deps, logs, execs, readsMade: () => readsMade, pipelineReads };
 }
 
-const verifyJob: Job = { id: 101, name: "light:verify", ref: "refs/merge-requests/7/head", pipeline: { id: 55 } };
+const verifyJob: Job = { id: 101, name: "light:verify", status: "running", ref: "refs/merge-requests/7/head", pipeline: { id: 55 } };
 
 describe("local-yield (GitLab #2375)", () => {
   it("runs the command untouched and silent under CI, so hosted light:verify neither waits on itself nor changes", async () => {
@@ -86,7 +91,7 @@ describe("local-yield (GitLab #2375)", () => {
     expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], h.deps)).toBe(0);
     expect(h.readsMade()).toBe(3);
     const text = h.logs.join("\n");
-    expect(text).toMatch(/waiting: light:verify \(job 101, pipeline 55, ref refs\/merge-requests\/7\/head\) is running/);
+    expect(text).toMatch(/waiting: light:verify \(job 101, running, pipeline 55, ref refs\/merge-requests\/7\/head\) is running or queued/);
     expect(text).toMatch(/until 1970-01-01T00:30:00\.000Z \(30 min\); set HARVEY_LOCAL_YIELD=off to run now/);
     expect(text).toMatch(/hosted CI is clear after 120s; starting/);
     expect(h.logs.filter((line) => line.includes("waiting:"))).toHaveLength(1);
@@ -95,19 +100,52 @@ describe("local-yield (GitLab #2375)", () => {
 
   it("waits for heavy jobs and the coverage run too, but not for the cheap jobs", async () => {
     for (const name of ["heavy:cli", "heavy:connected", "schedule:coverage-light"]) {
-      const h = harness({ reads: [{ jobs: [{ id: 1, name }] }], budgetMinutes: 0 });
+      const h = harness({ reads: [{ jobs: [{ id: 1, name, status: "running" }] }], budgetMinutes: 0 });
       expect(await run(["--wait-for-hosted", "--", "x"], h.deps)).toBe(75);
     }
-    const cheap = harness({ reads: [{ jobs: ["ci:migration-contract", "light:delivery", "light:site-build", "ci:ready"].map((name, id) => ({ id, name })) }], budgetMinutes: 0 });
+    const cheap = harness({ reads: [{ jobs: ["ci:migration-contract", "light:delivery", "light:site-build", "ci:ready"].map((name, id) => ({ id, name, status: "running" })) }], budgetMinutes: 0 });
     expect(await run(["--wait-for-hosted", "--", "x"], cheap.deps)).toBe(0);
     expect(cheap.execs).toHaveLength(1);
+  });
+
+  it("waits for a watched job that is queued for the runner, not only one already running (MR !376 review 376-R1-2)", async () => {
+    for (const status of ["pending", "waiting_for_resource", "preparing"]) {
+      const h = harness({ reads: [{ jobs: [{ ...verifyJob, status }] }], budgetMinutes: 0 });
+      expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], h.deps), status).toBe(75);
+      expect(h.logs.join("\n")).toContain(`light:verify (job 101, ${status}, pipeline 55`);
+      expect(h.execs).toEqual([]);
+    }
+  });
+
+  it("waits for a created job that can run, but not for one held behind an unplayed ci:ready", async () => {
+    const created = { ...verifyJob, status: "created" };
+    const runnable = harness({ reads: [{ jobs: [created] }], budgetMinutes: 0, blocked: { 55: { blocked: false } } });
+    expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], runnable.deps)).toBe(75);
+    expect(runnable.pipelineReads).toEqual([55]);
+
+    // A merge request whose ci:ready nobody has played keeps light:verify in `created` for days.
+    const gated = harness({ reads: [{ jobs: [created, { ...created, id: 102, name: "heavy:cli" }] }], budgetMinutes: 0, blocked: { 55: { blocked: true } } });
+    expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], gated.deps)).toBe(0);
+    expect(gated.pipelineReads).toEqual([55]);
+    expect(gated.logs.join("\n")).not.toMatch(/waiting:|REFUSING/);
+    expect(gated.execs).toEqual([["taskpolicy", "-b", "pnpm", "verify:steps"]]);
+
+    const unreadable = harness({ reads: [{ jobs: [created] }], budgetMinutes: 0, blocked: { 55: { error: "glab api exited 1" } } });
+    expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], unreadable.deps)).toBe(0);
+    expect(unreadable.logs.join("\n")).toMatch(/WARNING: could not tell whether light:verify \(job 101, created, pipeline 55.*\(glab api exited 1\); not waiting for it/);
+  });
+
+  it("does not wait for finished or unstarted-by-rule jobs of the watched names", async () => {
+    const h = harness({ reads: [{ jobs: ["manual", "success", "failed", "canceled", "skipped"].map((status, id) => ({ id, name: "light:verify", status, pipeline: { id: 9 } })) }], budgetMinutes: 0 });
+    expect(await run(["--wait-for-hosted", "--", "x"], h.deps)).toBe(0);
+    expect(h.pipelineReads).toEqual([]);
   });
 
   it("refuses with exit 75 at the deadline rather than compete, and runs nothing", async () => {
     const h = harness({ reads: [{ jobs: [verifyJob] }], budgetMinutes: 2 });
     expect(await run(["--wait-for-hosted", "--", "pnpm", "verify:steps"], h.deps)).toBe(75);
     expect(h.execs).toEqual([]);
-    expect(h.logs.join("\n")).toMatch(/REFUSING to start: light:verify \(job 101.*still running after 120s, the 2 min deadline\. .*HARVEY_LOCAL_YIELD=off/);
+    expect(h.logs.join("\n")).toMatch(/REFUSING to start: light:verify \(job 101.*still running or queued after 120s, the 2 min deadline\. .*HARVEY_LOCAL_YIELD=off/);
   });
 
   it("fails open with a printed warning when GitLab cannot be read", async () => {
@@ -142,11 +180,31 @@ describe("local-yield as launched (GitLab #2375)", () => {
     expect(result.status).toBe(3);
   });
 
-  it("reads running jobs through glab and refuses on a running light:verify (stub glab, no network)", () => {
-    const bin = fakeGlab(`echo '[{"id":9,"name":"light:verify","ref":"main","pipeline":{"id":4}}]'`);
+  it("reads active jobs through glab and refuses on a running light:verify (stub glab, no network)", () => {
+    const bin = fakeGlab(`echo '[{"id":9,"name":"light:verify","status":"running","ref":"main","pipeline":{"id":4}}]'`);
     const result = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], { PATH: `${bin}:${process.env.PATH}`, HARVEY_LOCAL_YIELD_WAIT_MINUTES: "0" });
     expect(result.status).toBe(75);
-    expect(result.stderr).toMatch(/REFUSING to start: light:verify \(job 9, pipeline 4, ref main\)/);
+    expect(result.stderr).toMatch(/REFUSING to start: light:verify \(job 9, running, pipeline 4, ref main\)/);
+  });
+
+  // The stub answers the project jobs list (which must ask for the queued scopes) and pipeline 4's manual jobs.
+  const twoPathGlab = (manual: string) =>
+    fakeGlab([
+      `case "$2" in`,
+      `  projects/87481294/pipelines/4/jobs\\?scope\\[\\]=manual*) echo '${manual}' ;;`,
+      `  *scope\\[\\]=pending*scope\\[\\]=waiting_for_resource*scope\\[\\]=created*) echo '[{"id":9,"name":"light:verify","status":"created","ref":"refs/merge-requests/7/head","pipeline":{"id":4}}]' ;;`,
+      `  *) exit 9 ;;`,
+      `esac`,
+    ].join("\n"));
+
+  it("as launched, a created light:verify behind an unplayed ci:ready does not hold a local run; a runnable one does", () => {
+    const env = (bin: string) => ({ PATH: `${bin}:${process.env.PATH}`, HARVEY_LOCAL_YIELD_WAIT_MINUTES: "0" });
+    const gated = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], env(twoPathGlab(`[{"id":8,"name":"ci:ready","status":"manual","allow_failure":false}]`)));
+    expect(gated.status, gated.stderr).toBe(0);
+    expect(gated.stderr).not.toMatch(/WARNING|REFUSING/);
+    const runnable = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], env(twoPathGlab(`[]`)));
+    expect(runnable.status, runnable.stderr).toBe(75);
+    expect(runnable.stderr).toMatch(/REFUSING to start: light:verify \(job 9, created, pipeline 4/);
   });
 
   it("fails open, printing only glab's exit status, when glab fails", () => {

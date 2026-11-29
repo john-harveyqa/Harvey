@@ -68,14 +68,21 @@ optional, so main, schedules and Web/API (HARVEY_RUN_JOB) pipelines, which have 
 their jobs at once exactly as before. Test selection is unchanged: light:verify still runs in a
 merge_request_event pipeline and selects against that pipeline's diff base. A Renovate merge request
 gets the same two steps; Renovate never automerges here, so a reviewer plays ci:ready as for any other.
+Tooling that watches a merge-request pipeline must read a `manual` or `blocked` status as "waiting
+for ci:ready", not as finished and not as failed. Cancelling a merge request's pipeline (for example
+to stop it competing with another) cancels its cheap jobs and its unplayed ci:ready too, and nothing
+re-creates it until the next push. To start one again without a push, create a fresh merge-request
+pipeline, `glab api -X POST projects/:id/merge_requests/<iid>/pipelines`, then play its ci:ready
+(`glab ci trigger <ci:ready job id>`).
 light:verify also carries `resource_group: light-verify`, so at most one runs in the project at a time
 whatever the runners allow (owned-linux is itself limit = 1, MEASURED 2026-11-28). The group's process
 mode is a project setting, not YAML, and defaults to unordered; newest_first lets a post-merge main
 run take the slot ahead of older merge-request runs, which the merge has already made stale under
 the semi-linear merge method. Locally, `pnpm verify` goes through tools/local-yield.mjs, which waits
 (with a printed reason and deadline) while this project has a light:verify, heavy:* or
-schedule:coverage-light job running, and runs local tests at macOS background priority; under CI it
-runs the command unchanged.
+schedule:coverage-light job running or queued (pending, preparing, waiting_for_resource, or created
+in a pipeline with no unplayed blocking manual job, so a merge request waiting for ci:ready holds
+nothing), and runs local tests at macOS background priority; under CI it runs the command unchanged.
 
 Per-job memory budget on owned-light (GitLab #1872). The 1200m limit is the job container's own
 (cgroup v2 memory.max = 1258291200 bytes, MEASURED inside job 18243231008), and a job that reaches it
