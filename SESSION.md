@@ -1,6 +1,28 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-11-28 23:55 CST (05:55Z on 2026-11-29): the 2026-11-27 to 2026-11-28 issue sweep is at WRAP-UP with two merge requests open; this block supersedes every sweep status line below
+
+The operator approved the P1 batches ("start the p1's"), then the P2 batches in plan order, then on 2026-11-28 said "Let's wrap up what's in progress (get everything merged) but don't start any new batches" and "The next session can complete the merge". No agent result is pending except the !376 executor's round, described below.
+
+- **The record:** `sweeps/2026-11-28-round-1.json` (45 closed, 112 filed, 78 ledger batches of which 23 merged, 32 operator rulings; window from 2026-11-27T03:00Z). The working ledger `issue-sweep-ledger.json` is still in the primary checkout, phase `wrap-up`, with `ledger_retained` set and a `next_session` list.
+- **Counts, MEASURED from GitLab at 05:50Z on 2026-11-29:** 23 merge requests of this sweep merged (!352 to !375, without !369, which was closed unmerged by operator ruling and replaced by !374); 45 issues closed; 112 issues filed (GitLab #2269 to #2380, 97 still open). `main` is green at `cac1ba062` (push pipeline 3128073537).
+- **Escapes, MEASURED 05:52Z** (`escape-rate.ts --since 2026-11-27T03:00:00Z`, log `~/.cache/claude-raw-logs/Harvey/2026-11-28-wrapup-escape-rate.log`): `main` red 0.0 h over 103 push pipelines; 73 bug issues created, 13 traced to a merged change (should-have-caught: defect-review 10, pipeline 1, none 2), 31 not from a merged change, 29 without an `Introduced-by` line, and 27 trace lines the tool reads as malformed.
+- **Host finding of this sweep:** ten hosted checks failed on load alone on 2026-11-28 (the runner's VM and local agents share this Mac). After the supervisor ran one hosted pipeline at a time with no local test runs beside it, twelve of twelve hosted checks passed first time. GitLab #2375 makes that mechanical (!376, open). Until it merges, keep to the manual rule.
+- **Operator rulings that changed scope:** !369 closed after five rounds and split (GitLab #2370); !374 merged with one accepted gap (GitLab #2372); !368 launch-guard sign-off; GitLab #2359 "refuse them"; GitLab #2362 "restore specific states"; GitLab #2349 "sandbox knip" and `--trusted-checkout` accepted on Linux until GitLab #2368; wording A1 to A11 and three corrections approved verbatim (doctrine DD-0165 to DD-0174).
+- **Not started, on purpose:** every parked batch in the ledger (P3, P4, the fable track, and the P2 batches not reached). Re-triage at the next sweep.
+
+**In progress at session end:**
+
+1. **!377** (branch `docs/sweep-approved-wording`, head `134544b3f`): the approved wording A1 to A7 and A9 to A11 plus three approved corrections. Defect and security reviews are clean on that head and its thread is resolved; its pipeline was running. Merge when green (it closes no issue), then read `main`'s post-merge `light:verify`.
+2. **!376** (GitLab #2375, branch `feature/sweep-2375-ci-yields-to-local`): reviews were clean at `b0ffc90a7`; the executor was finishing a small third round (the Codex executor profile, `verify:guarded` and `verify:steps`, a precise readers list, README wording). After its push: re-bind the three verdicts, show the operator the final Q1 wording for `CLAUDE.md`, `AGENTS.md` and two runbooks word for word (it is not approved yet), bind the operator sign-off given on 2026-11-28 to the final head, create the merge-request pipeline, play `ci:ready` and record what happens on GitLab #2378, then merge. GitLab #2375 stays open until the Q1 wording is written. Once !376 is on `main`, every merge request needs `ci:ready` played before it is mergeable.
+3. **A8** is approved and not yet written: one bullet in `.claude/agents/defect-reviewer.md`, which needs that reviewer's replay scores before and after in its own merge request. Text: `~/.cache/claude-raw-logs/Harvey/2026-11-28-approval-wording-A1-A11.md`.
+4. **GitLab #2354** stays open: read the first nightly heavy run on `main` after !370, and run `tools/mutation-workspace-acceptance.mjs` on `main`.
+5. Merge the merge request that carries this file and the digest (branch `docs/sweep-wrap-up-2026-11-28`) once its pipeline is green, then run the ledger delete gate.
+6. Carried over: the 29 issues without a trace line and the 27 malformed ones (the operator still owes a value for defects merged by ruling, GitLab #2342 to #2344); restating GitLab #2337; the `sessionSslFloor` bullet on GitLab #2344; replay cases owed (GitLab #2270, #2143, #1790, #2354, and `review-replay.ts --escapes`); cleanup of merged agent worktrees.
+
+**Waiting on the operator:** the Q1 wording and the resource-group setting in !376; GitLab #2371 (real isolation for client configuration code); GitLab #2257 and #2237 (awaiting-decision).
+
 ## 2026-11-26 20:55 CST (02:55Z on 2026-11-27): the 2026-11-26 issue sweep is WRAPPED UP; this block supersedes every sweep status line below
 
 The operator approved four batches ("Start with 1-4", then "Only batches 1–4") and said "when thats done end the session". All four reached a merge. No agent is running and no merge request of this sweep is open except the one carrying this file and the digest.
