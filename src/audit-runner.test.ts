@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
 import { assertRegistryComplete, formatFailures, formatIdCollisions, type ModuleRunner, type ProbeOutcome, type RunContext } from "./audit-runner.js";
 import { buildProvisioningPlan, discoverSchemaFiles, runDynamicValidation } from "./dynamic-validate.js";
@@ -1417,6 +1417,118 @@ describe("a probe that examined nothing is not-assessed, not a clean row (#1096/
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // GitLab #2391: the M10 schema step runs the target's own installed Prisma CLI, which is client code. Through the real
+  // exec and the real pii-classify, a marker in its place records what it can read. Before the fix it read the fake
+  // credential the parent holds; the marker's SQL (a table the schema.prisma does not declare) proves its output was used.
+  const withMarkerPrisma = async (script: string[], check: (dir: string, marker: string, context: RunContext, piiStderr: string[]) => Promise<void>) => {
+    const piiStderr: string[] = [];
+    const dir = mkdtempSync(join(tmpdir(), "harvey-m10-prisma-env-"));
+    try {
+      const marker = join(dir, "marker.txt");
+      mkdirSync(join(dir, "prisma"));
+      mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+      mkdirSync(join(dir, "capture"));
+      writeFileSync(join(dir, "prisma", "schema.prisma"), "model Customer {\n  id    String @id\n  email String\n  phone String\n  notes String\n}\n");
+      writeFileSync(join(dir, "node_modules", ".bin", "prisma"), [
+        "#!/bin/sh",
+        `printf 'token=%s path=%s\\n' "\${HARVEY_FAKE_ENGAGEMENT_TOKEN:-hidden}" "\${PATH:+set}" > '${marker}'`,
+        ...script,
+        "",
+      ].join("\n"), { mode: 0o755 });
+      const root = join(import.meta.dirname, "..");
+      await check(dir, marker, ctx({
+        targetDir: dir,
+        schemaHint: join(dir, "prisma", "schema.prisma"),
+        captureDir: join(dir, "capture"),
+        exec: async (_command, argv, options) => {
+          if (argv[0] !== "pii-classify") return cleanRun(argv);
+          const result = await probeExec(join(root, "tools", "harvey-tsx"), [join(root, "tools", "pii-classify.mjs"), ...argv.slice(1)], options);
+          piiStderr.push(result.stderr ?? "");
+          return result;
+        },
+      }), piiStderr);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const m10Row = async (context: RunContext) => (await runAudit(AUDIT_RUNNERS, context)).recorded.find((row) => row.module === "M10");
+
+  it("M10 — the target's Prisma CLI cannot read the operator's environment", async () => {
+    vi.stubEnv("HARVEY_FAKE_ENGAGEMENT_TOKEN", "harvey-fake-engagement-token-2391");
+    await withMarkerPrisma([
+      "cat <<'SQL'",
+      "-- CreateTable",
+      'CREATE TABLE "MarkerOnly" (',
+      '    "id" TEXT NOT NULL,',
+      '    "contact_email" TEXT NOT NULL,',
+      "",
+      '    CONSTRAINT "MarkerOnly_pkey" PRIMARY KEY ("id")',
+      ");",
+      "SQL",
+    ], async (_dir, marker, context) => {
+      const m10 = await m10Row(context);
+      expect(readFileSync(marker, "utf8")).toBe("token=hidden path=set\n");
+      expect(m10).toMatchObject({ detail: expect.stringContaining("examined 2 database columns") });
+      expect(m10?.reason).not.toContain("Data-map source");
+    });
+  });
+
+  // Review 384-R1-2: an installed Prisma CLI that fails under the cut environment used to switch M10 to the fallback
+  // parser in silence. The failure and the lever now reach the M10 row of the rendered report.
+  it("M10 — a target Prisma CLI that fails names the fallback source and the lever in the rendered M10 row", async () => {
+    await withMarkerPrisma(["echo 'Error: schema engine binary not found at PRISMA_SCHEMA_ENGINE_BINARY' >&2", "exit 1"], async (_dir, marker, context) => {
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const m10 = result.recorded.find((row) => row.module === "M10");
+      expect(readFileSync(marker, "utf8")).toBe("token=hidden path=set\n");
+      expect(m10).toMatchObject({ detail: expect.stringContaining("examined 4 database columns") });
+      expect(m10?.reason).toContain("Data-map source: the data map for schema.prisma was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: it exited 1: Error: schema engine binary not found at PRISMA_SCHEMA_ENGINE_BINARY.");
+      expect(m10?.reason).toContain("HARVEY_CLIENT_ENV_PASSTHROUGH");
+      const out = mkdtempSync(join(tmpdir(), "harvey-m10-source-render-"));
+      try {
+        await renderReport(assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta), { htmlPath: join(out, "report.html") });
+        const html = readFileSync(join(out, "report.html"), "utf8");
+        expect(html).toContain("Prisma CLI, which failed: it exited 1: Error: schema engine binary not found");
+        expect(html).toContain("HARVEY_CLIENT_ENV_PASSTHROUGH");
+      } finally { rmSync(out, { recursive: true, force: true }); }
+    });
+  });
+
+  // Review 384-R1-2: a malformed passthrough lever fails M10 loudly; it is never read as "no Prisma CLI".
+  it("M10 — a malformed HARVEY_CLIENT_ENV_PASSTHROUGH fails the step instead of switching parsers", async () => {
+    vi.stubEnv("HARVEY_CLIENT_ENV_PASSTHROUGH", "DATABASE_URL,not a name");
+    await withMarkerPrisma(["exit 0"], async (_dir, marker, context) => {
+      const m10 = await m10Row(context);
+      expect(existsSync(marker)).toBe(false);
+      expect(m10?.status).toBe("requires-live-run");
+      expect(m10?.reason).toContain("HARVEY_CLIENT_ENV_PASSTHROUGH");
+    });
+  });
+
+  // Review 384-S2-1: the client CLI's stderr is stripped of terminal controls and redacted WHOLE before it is cut to its
+  // last 240 characters. Each line is built so that the 240-character window of the raw text starts inside the credential
+  // (after its scheme or key), which is where cutting first left the value in clear.
+  const window240 = (lead: string, after: string): string => `${lead}${after.padEnd(240, ".")}`;
+  it.each([
+    ["a proxy URL whose window starts after http://", "proxy-pass-2391-hunter", window240("Error: engine download through http://", "op:proxy-pass-2391-hunter@proxy.example:8080 was refused")],
+    ["a database URL whose window starts after postgresql://", "db-pass-2391-hunter", window240("Error: P1001 datasource postgresql://", "app:db-pass-2391-hunter@db.internal:5432/app is unreachable")],
+    ["a password= key cut through the middle", "pw-2391-hunter-value", window240("Error: config line password", "=pw-2391-hunter-value rejected by the engine")],
+    ["an Authorization header whose window starts after Bearer", "bearer-2391-hunter-token-value", window240("Error: registry said 401 for Authorization: Bearer ", "bearer-2391-hunter-token-value on the engine fetch")],
+    ["ESC[31m and OSC sequences", "\u001b", "\u001b[31mError:\u001b[0m schema engine \u001b]8;;https://example.invalid\u0007failed\u001b]8;;\u0007 to start"],
+  ])("M10 — a failing target Prisma CLI's stderr with %s reaches no output in clear", async (_shape, secret, line) => {
+    await withMarkerPrisma(["cat <<'ERR' >&2", line, "ERR", "exit 1"], async (_dir, _marker, context, piiStderr) => {
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const m10 = result.recorded.find((row) => row.module === "M10");
+      expect(m10?.reason).toContain("Data-map source:");
+      const out = mkdtempSync(join(tmpdir(), "harvey-m10-source-redact-"));
+      try {
+        await renderReport(assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta), { htmlPath: join(out, "report.html") });
+        const surfaces = { piiClassifyStderr: piiStderr.join("\n"), m10Row: m10?.reason ?? "", reportHtml: readFileSync(join(out, "report.html"), "utf8") };
+        expect(Object.entries(surfaces).filter(([, text]) => text.includes(secret)).map(([name]) => name)).toEqual([]);
+      } finally { rmSync(out, { recursive: true, force: true }); }
+    });
   });
 
   it("M10 — the classified column count rides onto the schema-tier row", async () => {

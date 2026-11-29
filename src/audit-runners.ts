@@ -410,6 +410,12 @@ const failurePhrase = (receipt: CommandExecutionReceipt | undefined): string => 
 // into the reason because the 200-character tail excerpt drops it behind the ledger's trailers.
 const m10CauseLine = (output: string): string | undefined => /^M10-CAUSE: ([A-Za-z0-9_.? -]{1,240})$/m.exec(output)?.[1];
 
+// GitLab #2391: pii-classify's line for a schema.prisma whose data map its fallback parser built because the
+// target's own Prisma CLI failed under the allowlisted environment. Quoted into the M10 row, redacted and with run
+// paths made relative, so the client report says which source produced the map and the operator learns the lever.
+const m10DataMapSources = (ctx: ExcerptContext, stderr: string): string[] =>
+  [...stderr.matchAll(/^M10-DATAMAP-SOURCE: (.+)$/gm)].map((match) => recordedReason(ctx, match[1]!).slice(0, 1000));
+
 /** `<phrase>: <excerpt>`. An output-limited child's output is a prefix of a run that never finished,
  *  so it is not quoted. */
 const childFailure = (ctx: ExcerptContext, output: string, receipt: CommandExecutionReceipt | undefined, cause?: string, excerptLimit?: number): string => {
@@ -1882,19 +1888,20 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   const schemaOnly =
     "schema tier only — name/type classification; row values were not sampled and PII protection was not verified. Effective column grants and row policies need connected catalog evidence; source encryption/masking behavior and infrastructure controls need attributable review. See the M10-PROT-00 row";
   const mapPath = dataMapOut(ctx, instanceName);
-  const { ok, output, receipt } = await ctx.exec("pnpm", ["pii-classify", "--schema", ...schemas, ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])]);
+  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["pii-classify", "--schema", ...schemas, ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])]);
   const command = `pnpm pii-classify --schema ${schemas.join(" ")}`;
   if (!ok) return { kind: "not-assessed", reason: `pnpm pii-classify --schema ${childFailure(ctx, output, receipt, m10CauseLine(output))}`, provenance: "MEASURED", falsifier: command, ...instance };
   const columns = columnsClassified(output);
   if (!columns) return notClassified(ctx, output, columns, command, instance);
   const dataMap = readDataMap(ctx, mapPath);
+  const sources = m10DataMapSources(ctx, stderr ?? "");
   return {
     kind: "examined",
     detail,
     unitsExamined: columns,
     scope: "database columns (parsed from schema DDL)",
     findings: outPath ? readCaptured(ctx, outPath) : [],
-    reason: outPath ? schemaOnly : `${schemaOnly}. And ${M10_NOT_COLLECTED}`,
+    reason: `${outPath ? schemaOnly : `${schemaOnly}. And ${M10_NOT_COLLECTED}`}${sources.map((line) => `. Data-map source: ${line}`).join("")}`,
     ...dataMap,
     ...instance,
   };

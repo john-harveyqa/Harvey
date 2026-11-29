@@ -45,7 +45,7 @@ function passthroughNames(parent: Readonly<Record<string, string | undefined>>):
   if (!listed) return [];
   const names = listed.split(",").map((name) => name.trim()).filter((name) => name !== "");
   const invalid = names.filter((name) => !NAME.test(name));
-  if (invalid.length) throw new Error(`${CLIENT_ENV_PASSTHROUGH} lists ${invalid.map((name) => JSON.stringify(name)).join(", ")}, which is not an environment variable name; list names separated by commas`);
+  if (invalid.length) throw new Error(`${CLIENT_ENV_PASSTHROUGH} lists ${invalid.map((name) => JSON.stringify(name)).join(", ")}, which is not an environment variable name; set ${CLIENT_ENV_PASSTHROUGH} to variable names separated by commas`);
   return names;
 }
 
