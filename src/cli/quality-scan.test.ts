@@ -1851,32 +1851,35 @@ describe("quality-scan CLI — the M4 measure does not depend on the operator's 
 });
 
 // GitLab #2330: a clone finding quoted the cloned block verbatim. MEASURED on main 933480f09: two identical YAML files
-// holding the made-up line below gave M4-01 quoting it, and it printed in the rendered report and the SARIF.
+// holding the made-up line below gave M4-01 quoting it, and it printed in the rendered report and the SARIF. Operator
+// ruling 2026-11-29 on !383: code clones keep a preview with credential-named literals blanked; other formats quote no text.
 describe("quality-scan CLI — clone evidence carries no credential from a cloned configuration file (#2330)", () => {
-  it("redacts the value in M4-01 and in the report and SARIF built from the findings", async () => {
+  it("quotes no text from data and markup clones, and blanks credential-named literals in a code clone", async () => {
     const MARKER = "FAKEMARKERpw0x7Q9z";
     const repo = mkdtempSync(join(tmpdir(), "harvey-quality-2330-"));
     dirs.push(repo);
     write(repo, "package.json", JSON.stringify({ name: "m4-2330", private: true }));
     write(repo, "src/index.ts", "export function main(): number {\n  return 1;\n}\n");
-    const yaml = ["database:", "  host: db.internal.example", "  user: app_service", `  password: ${MARKER}`, ...Array.from({ length: 14 }, (_, i) => `  setting_${i}: value_${i}`)].join("\n");
+    const rows = Array.from({ length: 40 }, (_, i) => i);
+    const yaml = ["database:", "  host: db.internal.example", `  password: ${MARKER}`, "  passphrase: MKPHRASE", ...rows.map((i) => `  setting_${i}: neighbour_${i}`)].join("\n");
     write(repo, "config/a.yaml", `${yaml}\n`);
     write(repo, "config/b.yaml", `${yaml}\n`);
-    // !383 383-S1-1: keys outside redactSecrets' words, a short value, and a clone that starts after a differing key.
-    const filler = Array.from({ length: 40 }, (_, i) => `setting_${i} = value_${i}`);
-    const keyed = ["[main]", "passphrase = MKPASSPHRASEhorse", "private_key = MKPRIVKEYZm9v", "signing_key = MKSIGNKEY1", "password = MKPW6", ...filler].join("\n");
-    write(repo, "keys/a.ini", `${keyed}\n`);
-    write(repo, "keys/b.ini", `${keyed}\n`);
-    write(repo, "keyless/staging.properties", `staging.db.password=MKKEYLESS9\n${filler.join("\n").replaceAll(" = ", "=")}\n`);
-    write(repo, "keyless/prod.properties", `prod.db.password=MKKEYLESS9\n${filler.join("\n").replaceAll(" = ", "=")}\n`);
+    const xml = ["<config>", '  <add key="ClientSecret" value="MKADD"/>', ...rows.map((i) => `  <setting id="s${i}">neighbour_${i}</setting>`), "</config>"].join("\n");
+    write(repo, "web/a.xml", `${xml}\n`);
+    write(repo, "web/b.xml", `${xml}\n`);
+    const tail = rows.map((i) => `other.${i}=neighbour_${i}`).join("\n");
+    write(repo, "keyless/staging.properties", `staging.db.password=MKKEYLESS9\n${tail}\n`);
+    write(repo, "keyless/prod.properties", `prod.db.password=MKKEYLESS9\n${tail}\n`);
+    const code = ['export const signingKey = "MKCODEKEY";', ...rows.map((i) => `export const neighbour${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
+    write(repo, "src/a.ts", `${code}\n`);
+    write(repo, "src/b.ts", `${code}\n`);
     const findings = await runCli(repo, ["--timeout", "60"]);
-    const clone = findings.find((f) => f.title === "Duplicated code: config/a.yaml ↔ config/b.yaml" || f.title === "Duplicated code: config/b.yaml ↔ config/a.yaml");
-    expect(clone?.evidence).toContain("password: [REDACTED]");
-    expect(findings.find((f) => f.title.startsWith("Duplicated code: keys/"))?.evidence).toContain("passphrase = [REDACTED] / private_key = [REDACTED]");
-    expect(findings.some((f) => f.title.startsWith("Duplicated code: keyless/"))).toBe(true);
+    const clone = (prefix: string) => findings.find((f) => f.title.startsWith(`Duplicated code: ${prefix}`));
+    for (const prefix of ["config/", "web/", "keyless/"]) expect(clone(prefix)?.evidence).toMatch(/^The cloned text is not quoted for this kind of file \(format: (yaml|markup|properties)\)\./);
+    expect(clone("src/")?.evidence).toMatch(/^export const signingKey = \[REDACTED\]; \/ export const neighbour0 = compute\(0, "neighbour_0"\);/);
     const documents = [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
     for (const document of documents) {
-      for (const value of [MARKER, "MKPASSPHRASEhorse", "MKPRIVKEYZm9v", "MKSIGNKEY1", "MKPW6", "MKKEYLESS9"]) expect(document).not.toContain(value);
+      for (const value of [MARKER, "MKPHRASE", "MKADD", "MKKEYLESS9", "MKCODEKEY", "setting_7", "other.7"]) expect(document).not.toContain(value);
     }
   }, 120_000);
 });

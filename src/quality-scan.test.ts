@@ -423,17 +423,13 @@ describe("M4 calibration corpus — measured against a live jscpd + diverged-clo
 
 // GitLab #2330: a clone finding quoted jscpd's copy of the block verbatim, and jscpd compares YAML, JSON, INI and properties
 // files. MEASURED on main 933480f09: two identical YAML files holding the made-up line below gave an M4 finding quoting it,
-// and it printed in the rendered report and the SARIF. These run real jscpd through runJscpd, as both CLIs do.
+// and it printed in the rendered report and the SARIF. Operator ruling 2026-11-29 on !383 ("Text for code only"): a code
+// clone keeps a preview with credential-named literals blanked; any other format quotes no text. These run real jscpd
+// through runJscpd, as both CLIs do. Every value below is made up.
 describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
   const MARKER = "FAKEMARKERpw0x7Q9z";
   // 40 filler lines: jscpd's default 50-token floor finds no INI or properties clone in 14 (MEASURED 2026-11-29).
   const filler = Array.from({ length: 40 }, (_, i) => i);
-  const FORMATS: Array<[string, string]> = [
-    ["config/settings.yaml", ["database:", "  host: db.internal.example", "  user: app_service", `  password: ${MARKER}`, ...filler.map((i) => `  setting_${i}: value_${i}`)].join("\n")],
-    ["config/settings.json", JSON.stringify({ service: "billing", apiKey: MARKER, ...Object.fromEntries(filler.map((i) => [`setting_${i}`, `value_${i}`])) }, null, 2)],
-    ["config/settings.ini", ["[database]", "host = db.internal.example", `password = ${MARKER}`, ...filler.map((i) => `setting_${i} = value_${i}`)].join("\n")],
-    ["config/app.properties", ["db.host=db.internal.example", `db.password=${MARKER}`, ...filler.map((i) => `app.setting_${i}=value_${i}`)].join("\n")],
-  ];
   const META = { client: "Acme", subtitle: "q", date: "2026-11-29", commit: "abc1234", auditor: "Harvey", confidential: true,
     overallHealth: 7, tenantIsolation: "Verified", authModel: "x", headline: "h", scope: "s", methodology: "m", outOfScope: "o" };
 
@@ -455,102 +451,101 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
   }
   const documentsOf = (findings: ReturnType<typeof jscpdToFindings>): string[] =>
     [JSON.stringify(findings), buildHtml({ meta: META, findings }), JSON.stringify(toSarif(findings, { coverage: [] }, {}))];
+  const clonesOf = (findings: ReturnType<typeof jscpdToFindings>) => findings.filter((finding) => finding.title.startsWith("Duplicated code"));
 
-  // !383 383-S1-1: keys redactSecrets does not know, and values under its 8-character floor. MEASURED on the !383 head
-  // 0af884a1 through the quality-scan CLI: every one of these values printed in M4's evidence in all four formats.
-  const KEYED: Array<[string, string]> = [
-    ["passphrase", "MKPASSPHRASEhorse"], ["private_key", "MKPRIVKEYZm9v"], ["signing_key", "MKSIGNKEY1"], ["access_key", "MKACCESS2"],
-    ["pass", "MKPS3"], ["auth", "MKAU4"], ["credentials", "MKCR5"], ["password", "MKPW6"],
+  // Data and markup shapes from !383's reviews (383-S1-1, 383-S2-1), each next to an ordinary token (`neighbour_7`), so a
+  // pass shows that no text at all was quoted, not only that the value was hidden.
+  const NEIGHBOUR = "neighbour_7";
+  const DATA: Array<[string, string, string?]> = [
+    ["config/settings.yaml", ["database:", `  password: ${MARKER}`, "  passphrase: MKPHRASE", "  private_key: MKPRIV", "  pass: MK4", ...filler.map((i) => `  setting_${i}: neighbour_${i}`)].join("\n")],
+    ["config/settings.json", JSON.stringify({ apiKey: MARKER, signing_key: "MKSIGN", access_key: "MKACC", ...Object.fromEntries(filler.map((i) => [`setting_${i}`, `neighbour_${i}`])) }, null, 2)],
+    ["config/settings.ini", ["[credentials]", `password = ${MARKER}`, "auth = MK5", ...filler.map((i) => `setting_${i} = neighbour_${i}`)].join("\n")],
+    ["config/app.properties", [`db.password=${MARKER}`, "db.credentials=MK6", ...filler.map((i) => `app.setting_${i}=neighbour_${i}`)].join("\n")],
+    ["config/web.xml", ["<config>", `  <password>${MARKER}</password>`, '  <property name="password" value="MKPROP"/>', '  <add key="ClientSecret" value="MKADD"/>', ...filler.map((i) => `  <setting id="s${i}">neighbour_${i}</setting>`), "</config>"].join("\n")],
+    ["web/page.html", ["<form>", `  <input type="text" name="user" password="${MARKER}">`, ...filler.map((i) => `  <p class="c${i}">neighbour_${i}</p>`), "</form>"].join("\n")],
+    ["config/inline.yaml", [`db: { user: app, password: ${MARKER} }`, ...filler.map((i) => `setting_${i}: neighbour_${i}`)].join("\n")],
+    ["config/list.yaml", ["services:", "  - first", `  - ${MARKER}`, ...filler.map((i) => `setting_${i}: neighbour_${i}`)].join("\n")],
+    // A format jscpd reports that is on no list here.
+    ["db/seed.sql", [`INSERT INTO users (name, password) VALUES ('admin', '${MARKER}');`, ...filler.map((i) => `INSERT INTO settings (name, value) VALUES ('neighbour_${i}', 'v${i}');`)].join("\n")],
+    // The value without its key: the copies differ only in the first key (MEASURED: the fragment begins `: <value>`).
+    ["config/db.yaml", `staging_db_password: ${MARKER}\n${filler.map((i) => `other_${i}: neighbour_${i}`).join("\n")}`, `prod_db_password: ${MARKER}\n${filler.map((i) => `other_${i}: neighbour_${i}`).join("\n")}`],
   ];
-  const KEYED_FORMATS: Array<[string, string]> = [
-    ["config/keys.yaml", [...KEYED.map(([key, value]) => `${key}: ${value}`), ...filler.map((i) => `setting_${i}: value_${i}`)].join("\n")],
-    ["config/keys.json", JSON.stringify({ ...Object.fromEntries(KEYED), ...Object.fromEntries(filler.map((i) => [`setting_${i}`, `value_${i}`])) }, null, 2)],
-    ["config/keys.ini", ["[main]", ...KEYED.map(([key, value]) => `${key} = ${value}`), ...filler.map((i) => `setting_${i} = value_${i}`)].join("\n")],
-    ["config/keys.properties", [...KEYED.map(([key, value]) => `db.${key}=${value}`), ...filler.map((i) => `app.setting_${i}=value_${i}`)].join("\n")],
-  ];
-  const KEYED_ROWS: Array<[string, Array<[string, string]>]> = [...KEYED_FORMATS.map(([path, text]): [string, Array<[string, string]>] => [path, [[path, text]]]), ["every keyed format in one run", KEYED_FORMATS]];
-  it.each(KEYED_ROWS)("blanks every credential-named value at any length in a cloned %s", (_label, files) => {
+  const DATA_ROWS: Array<[string, Array<[string, string, string?]>]> = [...DATA.map((row): [string, Array<[string, string, string?]>] => [row[0], [row]]), ["every data and markup shape in one run", DATA]];
+  it.each(DATA_ROWS)("quotes no text from a cloned %s, in the findings, the rendered report or the SARIF", (_label, files) => {
     const report = scanned(files);
-    for (const [, value] of KEYED) expect(report.duplicates.every((dup) => dup.fragment.includes(value))).toBe(true);
+    // In one run the shapes also clone each other (their neighbour rows), so there are at least as many clones as files.
+    expect(report.duplicates.length).toBeGreaterThanOrEqual(files.length);
+    // jscpd's own clone text holds both the value and the neighbour, so their absence below comes from the rule.
+    expect(report.duplicates.filter((dup) => dup.fragment.includes(MARKER)).length).toBeGreaterThanOrEqual(files.length);
+    expect(report.duplicates.some((dup) => dup.fragment.includes(NEIGHBOUR))).toBe(true);
     const findings = jscpdToFindings(report);
-    expect(findings.filter((finding) => finding.title.startsWith("Duplicated code"))).toHaveLength(files.length);
+    expect(clonesOf(findings).length).toBeGreaterThanOrEqual(files.length);
+    for (const clone of clonesOf(findings)) expect(clone.evidence).toMatch(/^The cloned text is not quoted for this kind of file \(format: [a-z]+\)\. .* the copies match over \d+ lines \(\d+ tokens\)\.$/);
     for (const document of documentsOf(findings)) {
-      expect(document).toContain("[REDACTED]");
-      for (const [, value] of KEYED) expect(document).not.toContain(value);
+      expect(document).toContain("The cloned text is not quoted for this kind of file");
+      for (const text of [MARKER, NEIGHBOUR, "MKPHRASE", "MKPRIV", "MKSIGN", "MKACC", "MKPROP", "MKADD", "MK4", "MK5", "MK6"]) expect(document).not.toContain(text);
     }
   });
 
-  // A value that continues below its key, and an INI section named like a credential.
-  it("blanks a YAML block value and the keys of a credential section", () => {
-    const block = ["signing_key: |", "  MKBLOCKLINEone", "  MKBLOCKLINEtwo", ...filler.map((i) => `setting_${i}: value_${i}`)].join("\n");
-    const section = ["[credentials]", "user = admin", "pw = MKSECTIONpw", "[other]", ...filler.map((i) => `setting_${i} = value_${i}`)].join("\n");
-    const object = ["export const credentials = {", '  user: "MKCODEUSER",', "  pin: 48210,", "};", ...filler.map((i) => `export const other${i} = compute(${i}, "v${i}");`)].join("\n");
-    const findings = jscpdToFindings(scanned([["config/block.yaml", block], ["config/section.ini", section], ["src/creds.ts", object]]));
-    expect(findings.filter((finding) => finding.title.startsWith("Duplicated code"))).toHaveLength(3);
-    for (const document of documentsOf(findings)) for (const value of ["MKBLOCKLINE", "MKSECTIONpw", "MKCODEUSER", "48210"]) expect(document).not.toContain(value);
-    expect(findings.find((finding) => finding.location.includes("section.ini"))?.evidence).toContain("[other] / setting_0 = value_0");
+  // Code: a literal that follows a credential name is blanked, at any length; the rest of the line is quoted as written.
+  it("blanks each credential-named literal in a code clone and quotes the rest", () => {
+    const code = [
+      'export const passphrase = "MKCODE1";',
+      'export const config = { user: "app", private_key: "MKCODE2", pin: 4821, password: 12345 };',
+      'headers.set("Authorization", "MKCODE3");',
+      ...filler.map((i) => `export const neighbour${i} = compute(${i}, "neighbour_${i}");`),
+    ].join("\n");
+    const findings = jscpdToFindings(scanned([["src/creds.ts", code]]));
+    const [clone] = clonesOf(findings);
+    expect(clone!.evidence).toContain('export const passphrase = [REDACTED]; / export const config = { user: "app", private_key: [REDACTED], pin: 4821, password: [REDACTED] }; / headers.set("Authorization", [REDACTED]);');
+    for (const document of documentsOf(findings)) for (const text of ["MKCODE1", "MKCODE2", "MKCODE3", "12345"]) expect(document).not.toContain(text);
   });
 
-  // A clone can start after a key token that differs between the copies, so its first line holds the value without the
-  // key. MEASURED with jscpd 4.3.0: the fragment begins `: <value>` (YAML, JSON), `= <value>` (INI, TypeScript) or
-  // `=<value>` (properties).
-  const tail = (separator: string) => filler.map((i) => `other_${i}${separator}value_${i}`).join("\n");
-  const KEYLESS: Array<[string, string, string]> = [
-    ["db.yaml", `staging_db_password: MKKEYLESS9\n${tail(": ")}`, `prod_db_password: MKKEYLESS9\n${tail(": ")}`],
-    ["db.ini", `[x]\nstaging_db_password = MKKEYLESS9\n${tail(" = ")}`, `[x]\nprod_db_password = MKKEYLESS9\n${tail(" = ")}`],
-    ["db.properties", `staging.db.password=MKKEYLESS9\n${tail("=")}`, `prod.db.password=MKKEYLESS9\n${tail("=")}`],
-    ["db.json", JSON.stringify({ staging_db_password: "MKKEYLESS9", ...Object.fromEntries(filler.map((i) => [`o${i}`, `v${i}`])) }, null, 2),
-      JSON.stringify({ prod_db_password: "MKKEYLESS9", ...Object.fromEntries(filler.map((i) => [`o${i}`, `v${i}`])) }, null, 2)],
-    ["db.ts", `export const stagingPassword = "MKKEYLESS9";\n${filler.map((i) => `export const other${i} = compute(${i}, "v${i}");`).join("\n")}`,
-      `export const prodPassword = "MKKEYLESS9";\n${filler.map((i) => `export const other${i} = compute(${i}, "v${i}");`).join("\n")}`],
+  // A clone that starts after a key that differs between the copies: its first line has no key (MEASURED in TypeScript:
+  // `= "<value>";`), so that line's strings are blanked; nothing below it changes.
+  it("blanks the string on a keyless first line of a code clone and nothing else", () => {
+    const tail = filler.map((i) => `export const other${i} = compute(${i}, "neighbour_${i}");`).join("\n");
+    const report = scanned([["src/db.ts", `export const stagingPassword = "MKKEYLESS9";\n${tail}`, `export const prodPassword = "MKKEYLESS9";\n${tail}`]]);
+    expect(report.duplicates[0]!.fragment).toMatch(/^= "MKKEYLESS9";/);
+    const [clone] = clonesOf(jscpdToFindings(report));
+    expect(clone!.evidence).toMatch(/^= \[REDACTED\]; \/ export const other0 = compute\(0, "neighbour_0"\);/);
+  });
+
+  // 383-R2-1: a code clone that starts at a bare separator is ordinary code. These print exactly as jscpd quoted them.
+  const READABLE: Array<[string, string, string]> = [
+    ["src/counter.ts", "const count = useState(0);", "const total = useState(0);"],
+    ["src/user.ts", "export const loadUser: Promise<User> = request({", "export const fetchUser: Promise<User> = request({"],
+    ["src/config.ts", "export const appConfig = {", "export const siteConfig = {"],
   ];
-  it.each(KEYLESS)("blanks the keyless value a clone of %s starts with", (path, text, other) => {
-    const report = scanned([[path, text, other]]);
-    expect(report.duplicates).toHaveLength(1);
-    expect(report.duplicates[0]!.fragment).toMatch(/^\s*[:=]\s*"?MKKEYLESS9/);
-    for (const document of documentsOf(jscpdToFindings(report))) expect(document).not.toContain("MKKEYLESS9");
+  it.each(READABLE)("quotes a code clone of %s that starts at its separator unchanged", (path, first, other) => {
+    const body = ['  region: "eu-west-1",', "  retries: 3,", '  label: "Sign in",', ...filler.map((i) => `  setting${i}: "neighbour_${i}",`)].join("\n");
+    const report = scanned([[path, `${first}\n${body}`, `${other}\n${body}`]]);
+    const dup = report.duplicates[0]!;
+    expect(dup.fragment).toMatch(/^[=:] /);
+    expect(clonesOf(jscpdToFindings(report))[0]!.evidence).toBe(`${dup.fragment.slice(0, 240)}…`.replace(/\n/g, " / "));
   });
 
-  // Ordinary code stays readable; a credential-named literal in code is blanked, and so is a credential-named data key's
-  // value whatever it holds (`pass: true`): the cautious side, as in the diverged-clone excerpts.
-  it("keeps an ordinary code clone verbatim and blanks only credential-named values in its twins", () => {
+  // Ordinary code stays readable; a credential-named literal in code is blanked.
+  it("keeps an ordinary code clone verbatim and blanks only credential-named literals in its twin", () => {
     const code = Array.from({ length: 12 }, (_, i) => `export function step${i}(input: number): number {\n  const scaled = input * ${i + 2};\n  return scaled + ${i};\n}`).join("\n");
     const hint = `export const passphraseHint = "Enter your passphrase";\nexport const label = "Sign in";\nexport function check(password: string): boolean {\n  return password.length > 3;\n}\n${code.replace(/step/g, "hstep")}`;
-    const flags = ["pass: true", ...filler.map((i) => `flag_${i}: on_${i}`)].join("\n");
-    const report = scanned([["code/plain.ts", code], ["code/hint.ts", hint], ["config/flags.yaml", flags]]);
+    const report = scanned([["code/plain.ts", code], ["code/hint.ts", hint]]);
     const evidence = (name: string) => jscpdToFindings(report).find((finding) => finding.location.includes(name))!.evidence;
     const plain = report.duplicates.find((dup) => dup.firstFile.name.endsWith("plain.ts"))!;
     expect(evidence("plain.ts")).toBe(`${plain.fragment.slice(0, 240)}…`.replace(/\n/g, " / "));
     // `password: string)` loses its type to redactSecrets' own `password:` rule, as on main; the number stays.
     expect(evidence("hint.ts")).toContain('export const passphraseHint = [REDACTED]; / export const label = "Sign in"; / export function check(password: [REDACTED] boolean { /   return password.length > 3;');
-    expect(evidence("flags.yaml")).toMatch(/^pass: \[REDACTED\] \/ flag_0: on_0 \//);
-  });
-
-  // Several formats in one run as well as each alone: the redaction is per clone, never remembered across them.
-  const ROWS: Array<[string, Array<[string, string]>]> = [...FORMATS.map(([path, text]): [string, Array<[string, string]>] => [path, [[path, text]]]), ["every format in one run", FORMATS]];
-  it.each(ROWS)("quotes no credential from a cloned %s, in the findings, the rendered report or the SARIF", (_label, files) => {
-    const report = scanned(files);
-    const findings = jscpdToFindings(report);
-    const clones = findings.filter((finding) => finding.title.startsWith("Duplicated code"));
-    expect(clones).toHaveLength(files.length);
-    for (const clone of clones) expect(clone.evidence).toContain("[REDACTED]");
-    // jscpd's own clone text holds the value, so its absence below comes from the redaction.
-    expect(report.duplicates.every((dup) => dup.fragment.includes(MARKER))).toBe(true);
-    // Each document carries the redacted evidence, so the absence below is of the value, not of the row.
-    for (const document of documentsOf(findings)) {
-      expect(document).toContain("[REDACTED]");
-      expect(document).not.toContain(MARKER);
-    }
   });
 
   it("leaves the duplication measurement as it was: percentage, line counts and file pairs", () => {
-    const report = scanned([...FORMATS, ...KEYED_FORMATS]);
+    const code = ['export const passphrase = "MKCODE1";', ...filler.map((i) => `export const neighbour${i} = compute(${i}, "neighbour_${i}");`)].join("\n");
+    const report = scanned([...DATA, ["src/creds.ts", code]]);
     const unredacted: JscpdReport = { ...report, duplicates: report.duplicates.map((dup) => ({ ...dup, fragment: "no credential here" })) };
     const withoutEvidence = (list: ReturnType<typeof jscpdToFindings>) => list.map((finding) => ({ ...finding, evidence: "" }));
     expect(withoutEvidence(jscpdToFindings(report))).toEqual(withoutEvidence(jscpdToFindings(unredacted)));
     expect(duplicationSummary(report)).toEqual(duplicationSummary(unredacted));
     expect(duplicationSummary(report).duplicatedLines).toBeGreaterThan(0);
-    expect(jscpdToFindings(report).filter((finding) => finding.title.startsWith("Duplicated code")).map((finding) => finding.location).sort())
+    expect(clonesOf(jscpdToFindings(report)).map((finding) => finding.location).sort())
       .toEqual(report.duplicates.map((dup) => `${dup.firstFile.name}:${dup.firstFile.start}-${dup.firstFile.end} ↔ ${dup.secondFile.name}:${dup.secondFile.start}-${dup.secondFile.end}`).sort());
   });
 
@@ -558,11 +553,17 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
   // (MEASURED: cutting first, then redacting, kept "sk_live_FAKEMARK").
   it("redacts before cutting the preview, so a key the cut would shorten is still hidden", () => {
     const fragment = `${"x".repeat(214)} stripe = sk_live_${MARKER}AbCd / ${"y".repeat(40)}`;
-    const duplicate: JscpdDuplicate = { format: "yaml", lines: 12, tokens: 90, fragment, firstFile: { name: "a.yaml", start: 1, end: 12 }, secondFile: { name: "b.yaml", start: 1, end: 12 } };
+    const duplicate: JscpdDuplicate = { format: "typescript", lines: 12, tokens: 90, fragment, firstFile: { name: "a.ts", start: 1, end: 12 }, secondFile: { name: "b.ts", start: 1, end: 12 } };
     const [finding] = jscpdToFindings({ statistics: { total: { percentage: 50, duplicatedLines: 12, lines: 24 } }, duplicates: [duplicate] });
     expect(finding!.evidence).toContain("stripe = [REDACTED]");
     expect(finding!.evidence).not.toContain(MARKER.slice(0, 8));
     expect(finding!.evidence.endsWith("…")).toBe(true);
+  });
+
+  it("quotes no text when the report names no format", () => {
+    const duplicate = { lines: 12, tokens: 90, fragment: `password: ${MARKER}`, firstFile: { name: "a.cfg", start: 1, end: 12 }, secondFile: { name: "b.cfg", start: 1, end: 12 } } as unknown as JscpdDuplicate;
+    const [finding] = jscpdToFindings({ statistics: { total: { percentage: 50, duplicatedLines: 12, lines: 24 } }, duplicates: [duplicate] });
+    expect(finding!.evidence).toBe("The cloned text is not quoted for this kind of file (format not named). Configuration, data, markup and query files hold credentials in many shapes that a quote may not hide reliably, so this finding identifies the clone by its two files and line ranges instead: the copies match over 12 lines (90 tokens).");
   });
 });
 
