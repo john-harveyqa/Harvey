@@ -22,6 +22,10 @@ Read every pipeline schedule's last run and file or route any failure.
 
 ## Before a merge
 
+### Starting the full pipeline
+
+A push to a merge request runs only the cheap jobs. Once the reviews are clean, play the pipeline's `ci:ready` job (`glab ci trigger <job id>`); `light:verify`, `light:delivery` and `light:site-build` start only then, and the merge request is not mergeable until they pass (GitLab #2375). Play one at a time, and not while main's post-merge `light:verify` is pending or running. A watcher reads a `manual` pipeline (GitLab displays it as "Blocked") as waiting for `ci:ready`. Cancelling an MR pipeline cancels its cheap jobs and `ci:ready` too; re-create one with `glab api -X POST projects/:id/merge_requests/<iid>/pipelines`, then play its `ci:ready`.
+
 ### Risk tier and reviews
 
 The acceptance verifier runs on every MR that closes an issue, whatever its tier. An MR's risk tier decides only the extra reviewers and the operator's sign-off (operator rulings on GitLab #1921 and #1929, 2026-11-16).

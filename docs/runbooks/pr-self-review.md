@@ -12,6 +12,8 @@ git diff origin/main...HEAD      # read the whole diff once, against the list be
 
 `pnpm verify:changed` picks its depth from the change set. A change made only of root operating Markdown, `docs/**/*.md` or `.codex/agents/*.toml` takes the focused path: a whitespace check, a TOML parse and four test files. Any other change runs the full step list `CLAUDE.md` gives under "Verification" (typecheck, lint, the selected light-suite tests, knip, the test-only-export ratchet, precision, doctrine and the environment census). The full chain stops at the first failing step: after fixing a failure, run the steps that were skipped before reporting the gate.
 
+A delegated sweep executor does not run `pnpm verify:changed`: it runs each test file it changed with `pnpm test:file <path>`, one at a time, plus the light-suite files that `tools/harvey-tsx src/cli/test-deps.ts readers <path>` lists for any manifest or shared config it changed, and the non-test verify steps one by one, and leaves the full suite to the hosted pipeline (GitLab #2375).
+
 ## Diff-read checklist
 
 - [ ] A changed detector's output reaches the rendered client deliverable, not only a ledger or a green gate.

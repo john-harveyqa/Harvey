@@ -1,7 +1,7 @@
 {
   "CLAUDE.md": {
-    "sha": "d280ee43cf38e5f9b4d976141c8273cf0b9f1cec89f48a46dffac58a6c1a87c6",
-    "entryId": "DD-0170",
+    "sha": "86cada346986551db6d08a3eff1e0f5d61da681aff1b91785dc0d9b2edbcad57",
+    "entryId": "DD-0176",
     "at": "2026-11-29"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
@@ -75,9 +75,9 @@
     "at": "2026-11-26"
   },
   "docs/runbooks/pr-self-review.md": {
-    "sha": "551b827ea276d1e5b825f2eea0753f2c615c460ef66145a312c105cbfd0eb5eb",
-    "entryId": "DD-0157",
-    "at": "2026-11-23"
+    "sha": "5240072c17359b4c392558b27358ebecb12c763ab3c0747ec34c2101b031694e",
+    "entryId": "DD-0177",
+    "at": "2026-11-29"
   },
   "docs/runbooks/README.md": {
     "sha": "f7c638f4e64e00d809aeee6fa1ff0dd78e748c27183cc28f1abcfbd040743e69",
@@ -90,9 +90,9 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
-    "sha": "608a0f9dd4e9d09770423b30e31e53195922daec32932fd06e0e63f89bab0108",
-    "entryId": "DD-0159",
-    "at": "2026-11-23"
+    "sha": "a7cd2694e321e67d5d504be765bf301e04b0b2c9727153f77908e07d55bacd33",
+    "entryId": "DD-0178",
+    "at": "2026-11-29"
   },
   "MEMORY-INDEX-ARCHIVE.md": {
     "sha": "79a5f0f58712891d9d551e0b419874380602c2571c099d59dd201cd33261e5cc",
