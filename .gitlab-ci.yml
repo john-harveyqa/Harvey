@@ -148,7 +148,7 @@ ci:migration-contract:
 # push (ci:migration-contract, policy:disclosure-and-conditional-scans, light:runtime-freshness);
 # light:verify, light:delivery and light:site-build need this manual job, which the supervisor plays
 # once the reviews are clean. It is a BLOCKING manual job (allow_failure: false), so until it is
-# played and every job after it passes, the pipeline reads `blocked`, never `success`, and
+# played and every job after it passes, the pipeline's status is `manual` ("Blocked"), never `success`, and
 # only_allow_merge_if_pipeline_succeeds keeps the merge request unmergeable: a pipeline of cheap jobs
 # alone cannot merge anything. Main, schedules and Web/API pipelines have no ci:ready, and the
 # optional need lets their jobs start at once, as before.

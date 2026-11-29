@@ -57,9 +57,12 @@ policy:disclosure-and-conditional-scans and, when its paths change, light:runtim
 light:verify, light:delivery and light:site-build need ci:ready, a blocking manual job (`when: manual`,
 `allow_failure: false`) that the supervisor plays once the reviews are clean (in the pipeline's page,
 or `glab api --method POST projects/:id/jobs/<ci:ready job id>/play`). Until it is played and every
-job after it passes, the pipeline's status is `blocked`, not `success`, and the project's
-only_allow_merge_if_pipeline_succeeds (true, MEASURED 2026-11-28, with allow_merge_on_skipped_pipeline
-unset) refuses the merge, so a pipeline of cheap jobs alone can never make a merge request mergeable.
+job after it passes, the pipeline's status is `manual`, not `success` (MEASURED 2026-11-29 on pipeline
+3128111479 once its cheap jobs had passed: ci:ready `manual`, the three gated jobs `created`, the
+pipeline `manual` with GitLab's display text "Blocked", the merge request's detailed_merge_status
+`ci_still_running`), and the project's only_allow_merge_if_pipeline_succeeds (true, MEASURED
+2026-11-28, with allow_merge_on_skipped_pipeline unset) refuses the merge, so a pipeline of cheap jobs
+alone can never make a merge request mergeable.
 The merge requirement is unchanged: a green pipeline on the head, with every job in it. A new push
 creates a new pipeline with a new unplayed ci:ready; the project's auto_cancel_pending_pipelines
 (enabled, MEASURED 2026-11-28) cancels the superseded pipeline's interruptible jobs, and every
@@ -68,8 +71,8 @@ optional, so main, schedules and Web/API (HARVEY_RUN_JOB) pipelines, which have 
 their jobs at once exactly as before. Test selection is unchanged: light:verify still runs in a
 merge_request_event pipeline and selects against that pipeline's diff base. A Renovate merge request
 gets the same two steps; Renovate never automerges here, so a reviewer plays ci:ready as for any other.
-Tooling that watches a merge-request pipeline must read a `manual` or `blocked` status as "waiting
-for ci:ready", not as finished and not as failed. Cancelling a merge request's pipeline (for example
+Tooling that watches a merge-request pipeline must read a `manual` status (shown as "Blocked") as
+"waiting for ci:ready", not as finished and not as failed. Cancelling a merge request's pipeline (for example
 to stop it competing with another) cancels its cheap jobs and its unplayed ci:ready too, and nothing
 re-creates it until the next push. To start one again without a push, create a fresh merge-request
 pipeline, `glab api -X POST projects/:id/merge_requests/<iid>/pipelines`, then play its ci:ready

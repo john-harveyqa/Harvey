@@ -21,6 +21,7 @@ type Read = { jobs: Job[] } | { error: string };
 function harness(options: { env?: Record<string, string>; platform?: string; reads?: Read[]; budgetMinutes?: number; blocked?: Record<number, { blocked: boolean } | { error: string }> } = {}) {
   const logs: string[] = [];
   const execs: string[][] = [];
+  const envs: Array<Record<string, string | undefined>> = [];
   const reads = [...(options.reads ?? [])];
   let clock = 0;
   let readsMade = 0;
@@ -42,12 +43,13 @@ function harness(options: { env?: Record<string, string>; platform?: string; rea
     },
     now: () => clock,
     pollMs: 60_000,
-    exec: async (command: string[]) => {
+    exec: async (command: string[], env: Record<string, string | undefined>) => {
       execs.push(command);
+      envs.push(env);
       return 0;
     },
   };
-  return { deps, logs, execs, readsMade: () => readsMade, pipelineReads };
+  return { deps, logs, execs, envs, readsMade: () => readsMade, pipelineReads };
 }
 
 const verifyJob: Job = { id: 101, name: "light:verify", status: "running", ref: "refs/merge-requests/7/head", pipeline: { id: 55 } };
@@ -155,6 +157,32 @@ describe("local-yield (GitLab #2375)", () => {
     expect(h.execs).toEqual([["taskpolicy", "-b", "pnpm", "verify:steps"]]);
   });
 
+  it("marks the wrapped command's environment as inside the wrapper, except under CI where the environment is passed unchanged", async () => {
+    const local = harness();
+    await run(["--", "pnpm", "verify:guarded"], local.deps);
+    expect(local.envs[0]!.HARVEY_LOCAL_YIELD_ACTIVE).toBe("1");
+    const optedOut = harness({ env: { HARVEY_LOCAL_YIELD: "off" } });
+    await run(["--", "pnpm", "verify:guarded"], optedOut.deps);
+    expect(optedOut.envs[0]!.HARVEY_LOCAL_YIELD_ACTIVE).toBe("1");
+    const ci = harness({ env: { CI: "true" } });
+    await run(["--", "pnpm", "verify:guarded"], ci.deps);
+    expect(ci.envs[0]).toEqual({ CI: "true" });
+  });
+
+  it("--notice says a directly run inner link of `pnpm verify` does not yield, and stays silent inside the wrapper or under CI", async () => {
+    const direct = harness();
+    expect(await run(["--notice", "verify:steps"], direct.deps)).toBe(0);
+    expect(direct.logs).toEqual([expect.stringMatching(/^local-yield: `pnpm verify:steps` does not yield: it runs the full gate at normal priority without waiting for hosted CI\. `pnpm verify` is the yielding entry/)]);
+    expect(direct.execs).toEqual([]);
+    for (const env of [{ HARVEY_LOCAL_YIELD_ACTIVE: "1" }, { CI: "true" }, { GITLAB_CI: "true" }]) {
+      const quiet = harness({ env });
+      expect(await run(["--notice", "verify:guarded"], quiet.deps)).toBe(0);
+      expect(quiet.logs, JSON.stringify(env)).toEqual([]);
+    }
+    expect(await run(["--notice"], harness().deps)).toBe(2);
+    expect(await run(["--notice", "a", "b"], harness().deps)).toBe(2);
+  });
+
   it("refuses a missing command or an unknown option with exit 2", async () => {
     for (const argv of [[], ["--"], ["vitest"], ["--wait", "--", "vitest"]]) {
       const h = harness();
@@ -205,6 +233,17 @@ describe("local-yield as launched (GitLab #2375)", () => {
     const runnable = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], env(twoPathGlab(`[]`)));
     expect(runnable.status, runnable.stderr).toBe(75);
     expect(runnable.stderr).toMatch(/REFUSING to start: light:verify \(job 9, created, pipeline 4/);
+    // A manual job that may fail does not hold the pipeline, so the created job behind it can run.
+    const optional = launch(["--wait-for-hosted", "--", process.execPath, "-e", "process.exit(0)"], env(twoPathGlab(`[{"id":8,"name":"manual:optional","status":"manual","allow_failure":true}]`)));
+    expect(optional.status, optional.stderr).toBe(75);
+  });
+
+  it("as launched, `--notice` prints its line only outside the wrapper and outside CI", () => {
+    const direct = launch(["--notice", "verify:guarded"], {});
+    expect(direct.status).toBe(0);
+    expect(direct.stderr).toMatch(/`pnpm verify:guarded` does not yield/);
+    expect(launch(["--notice", "verify:guarded"], { CI: "true" }).stderr).toBe("");
+    expect(launch(["--notice", "verify:guarded"], { HARVEY_LOCAL_YIELD_ACTIVE: "1" }).stderr).toBe("");
   });
 
   it("fails open, printing only glab's exit status, when glab fails", () => {
@@ -215,10 +254,11 @@ describe("local-yield as launched (GitLab #2375)", () => {
     expect(result.stderr).not.toMatch(/secret-looking/);
   });
 
-  it("is what `pnpm verify`, `pnpm test` and `pnpm test:file` launch", () => {
+  it("is what `pnpm verify`, `pnpm test` and `pnpm test:file` launch, and the inner verify links announce themselves", () => {
     const scripts = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts as Record<string, string>;
     expect(scripts.verify).toBe("node tools/local-yield.mjs --wait-for-hosted -- pnpm verify:guarded");
-    expect(scripts["verify:guarded"]).toBe("verify-guard pnpm verify:steps");
+    expect(scripts["verify:guarded"]).toBe("node tools/local-yield.mjs --notice verify:guarded && verify-guard pnpm verify:steps");
+    expect(scripts["verify:steps"]).toMatch(/^node tools\/local-yield\.mjs --notice verify:steps && pnpm typecheck:measured && /);
     expect(scripts.test).toBe("node tools/local-yield.mjs -- vitest run --passWithNoTests");
     expect(scripts["test:file"]).toBe("node tools/local-yield.mjs -- vitest run");
   });

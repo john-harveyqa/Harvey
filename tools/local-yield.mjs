@@ -49,6 +49,9 @@ const ACTIVE = ["running", "preparing", "pending", "waiting_for_resource"];
 const JOBS_PATH = `projects/${PROJECT_ID}/jobs?${[...ACTIVE, "created"].map((s) => `scope[]=${s}`).join("&")}&per_page=100`;
 const pipelineManualPath = (pipeline) => `projects/${PROJECT_ID}/pipelines/${pipeline}/jobs?scope[]=manual&per_page=100`;
 const OPT_OUT = "HARVEY_LOCAL_YIELD";
+/** Set on the wrapped command's environment, so the inner links of `pnpm verify` know they are inside it. */
+const ACTIVE_MARK = "HARVEY_LOCAL_YIELD_ACTIVE";
+const CI_KEYS = ["CI", "GITLAB_CI", "GITHUB_ACTIONS"];
 const WAIT_MINUTES = "HARVEY_LOCAL_YIELD_WAIT_MINUTES";
 const DEFAULT_WAIT_MINUTES = 30;
 const POLL_MS = 60_000;
@@ -171,6 +174,19 @@ export async function run(
     exec = runChild,
   } = {},
 ) {
+  if (argv[0] === "--notice") {
+    // GitLab #2375: `pnpm verify:guarded` and `pnpm verify:steps` are the inner links of `pnpm verify`,
+    // reached through this wrapper (which marks its child with ACTIVE) or under CI. Called directly they
+    // run the full gate with neither the wait nor background priority, so they say so, once.
+    if (argv.length !== 2) {
+      log("local-yield: usage: node tools/local-yield.mjs --notice <script name>");
+      return 2;
+    }
+    if (!CI_KEYS.some((key) => env[key]) && !env[ACTIVE_MARK]) {
+      log(`local-yield: \`pnpm ${argv[1]}\` does not yield: it runs the full gate at normal priority without waiting for hosted CI. \`pnpm verify\` is the yielding entry (GitLab #2375).`);
+    }
+    return 0;
+  }
   const separator = argv.indexOf("--");
   const options = separator === -1 ? [] : argv.slice(0, separator);
   const command = separator === -1 ? [] : argv.slice(separator + 1);
@@ -178,10 +194,11 @@ export async function run(
     log("local-yield: usage: node tools/local-yield.mjs [--wait-for-hosted] -- <command> [args...]");
     return 2;
   }
-  if (["CI", "GITLAB_CI", "GITHUB_ACTIONS"].some((key) => env[key])) return exec(command, env);
+  if (CI_KEYS.some((key) => env[key])) return exec(command, env);
+  const childEnv = { ...env, [ACTIVE_MARK]: "1" };
   if (env[OPT_OUT] === "off") {
     log(`local-yield: ${OPT_OUT}=off is set, so this run neither waits for hosted CI nor lowers its priority (GitLab #2375).`);
-    return exec(command, env);
+    return exec(command, childEnv);
   }
 
   if (options.includes("--wait-for-hosted")) {
@@ -221,10 +238,10 @@ export async function run(
 
   if (platform === "darwin") {
     log("local-yield: running at macOS background priority (taskpolicy -b) so the CI VM keeps its CPU share.");
-    return exec(["taskpolicy", "-b", ...command], env);
+    return exec(["taskpolicy", "-b", ...command], childEnv);
   }
   log(`local-yield: not macOS (${platform}), so the command runs at normal priority.`);
-  return exec(command, env);
+  return exec(command, childEnv);
 }
 
 const invoked = process.argv[1] ? pathToFileURL(resolvePath(process.argv[1])).href : null;

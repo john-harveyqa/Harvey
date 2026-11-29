@@ -6,6 +6,7 @@ import "./sync-stdio.js";
 //   test-deps fetch             download main's latest published manifest from the package registry
 //   test-deps publish           upload .harvey-verify/test-deps-manifest.json to the package registry
 //   test-deps select [--base R] print the selection the run would make, without running anything
+//   test-deps readers <path>    list the light-suite files whose measured inputs include <path> (GitLab #2375)
 //   test-deps run    [--base R] print the selection, then run exactly those files (or the full suite)
 //
 // The manifest is never committed. A run whose selection is FULL on main or a schedule (or with
@@ -31,7 +32,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
   buildManifest, checkManifest, classifyTrace, formatSelection, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
-  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
+  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, type ChangedPath, type Manifest, type TestRow, type TraceRecord,
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
 import { VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
@@ -360,6 +361,26 @@ async function run(root: string, manifestPath: string, baseFlag: string | undefi
   return (await runInOwnGroup(vitestBin(root), args, { cwd: root, stdio: "inherit", env: process.env })).status;
 }
 
+/**
+ * GitLab #2375: the light-suite files whose measured inputs include one path, one per line on
+ * stdout (why on stderr), so an executor runs exactly those one at a time. No manifest on disk is
+ * exit 1 naming the fetch and the `git grep -l` fallback; it never fetches or traces by itself.
+ */
+function readers(manifestPath: string, path: string): number {
+  const read = readManifestOrReason(manifestPath);
+  if ("reason" in read) {
+    console.error(`test-deps readers: ${read.reason}. Fetch main's with \`pnpm test-deps:fetch\`, or fall back to \`git grep -l\` for the file's name.`);
+    return 1;
+  }
+  const found = testReaders(read.manifest, path.replace(/^\.\//, ""));
+  console.error(`test-deps readers: ${found.size} light-suite file(s) read ${path} (manifest traced at ${read.manifest.commit})`);
+  for (const [test, why] of [...found].sort(([a], [b]) => a.localeCompare(b))) {
+    console.log(test);
+    console.error(`  ${test} <- ${[...new Set(why)].join("; ")}`);
+  }
+  return 0;
+}
+
 async function main(argv: string[]): Promise<number> {
   const options: Record<string, string> = {};
   const flags = new Set<string>();
@@ -379,6 +400,10 @@ async function main(argv: string[]): Promise<number> {
   const root = resolve(options["--root"] ?? fileURLToPath(new URL("../..", import.meta.url)));
   const manifestPath = resolve(root, options["--manifest"] ?? MANIFEST_PATH);
   const command = positional[0];
+  if (command === "readers") {
+    if (positional.length !== 2 || flags.size > 0 || options["--base"]) throw new Error("readers takes exactly one repository path and no --check, --full or --base");
+    return readers(manifestPath, positional[1]!);
+  }
   if (positional.length > 1) throw new Error(`unexpected arguments ${positional.slice(1).join(" ")}`);
   if (flags.has("--check")) {
     if (command || flags.has("--full") || options["--base"]) throw new Error("--check takes no command, --full or --base");

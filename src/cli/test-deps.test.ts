@@ -158,6 +158,18 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(cli(["--bogus"])).toMatchObject({ code: 1, stderr: "unknown argument --bogus\n" });
   });
 
+  it("`readers <path>` lists the light-suite files whose measured inputs include the path, one per line (GitLab #2375)", () => {
+    const { root, manifest } = fixtureRepo();
+    const found = cli(["readers", "data.txt", "--root", root, "--manifest", manifest]);
+    expect(found).toMatchObject({ code: 0, stdout: "a.test.ts\n" });
+    expect(found.stderr).toMatch(/1 light-suite file\(s\) read data\.txt .*\n {2}a\.test\.ts <- read at runtime/);
+    expect(cli(["readers", ".gitignore", "--root", root, "--manifest", manifest])).toMatchObject({ code: 0, stdout: "" });
+    const missing = cli(["readers", "data.txt", "--root", root, "--manifest", join(root, "absent.json")]);
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toMatch(/pnpm test-deps:fetch.*git grep -l/);
+    expect(cli(["readers", "--root", root])).toMatchObject({ code: 1, stderr: "readers takes exactly one repository path and no --check, --full or --base\n" });
+  });
+
   // GitLab #1530: a signalled `test-deps run` left its vitest workers running (PPID 1) for close to an
   // hour, because the blocking spawn it ran vitest under dies on the signal with the child still alive.
   // Only processes THIS test started are ever signalled: each fixture test records its own pids, and
