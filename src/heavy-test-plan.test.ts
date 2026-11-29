@@ -204,7 +204,7 @@ describe("heavy PR impact planner", () => {
     expect(selectHeavyWorkloads(registry, ["src/scan/duplication.ts"]).selected).toEqual(["quick-scan-inventory", "quick-scan-inventory-boundary", "quality-scan", ...censusOwners]);
     // 370-R1-2: the CLI tests that pin the #2354 linked-node_modules rule and the inventory's alias gaps.
     expect(selectHeavyWorkloads(registry, ["src/source-inventory.ts"]).selected).toEqual(["quick-scan-inventory", "quick-scan-inventory-boundary", "mutation-scan", "quality-scan", ...censusOwners]);
-    for (const path of ["src/scan/knip-settings.ts", "src/scan/glob-spelling-bound.ts"]) {
+    for (const path of ["src/scan/knip-settings.ts", "src/scan/glob-spelling-bound.ts", "src/scan/knip-sandbox.ts"]) {
       expect(selectHeavyWorkloads(registry, [path]).selected, path).toEqual(["quick-scan-inventory", "quick-scan-inventory-boundary", "quality-scan", ...censusOwners]);
     }
     expect(selectHeavyWorkloads(registry, ["src/fix/schedule.ts"]).selected).toEqual([
