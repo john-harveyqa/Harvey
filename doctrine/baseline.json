@@ -20,8 +20,8 @@
     "at": "2026-11-22"
   },
   "docs/runbooks/connected-access-hardening.md": {
-    "sha": "0d8c61480d8c31f4e2792cbbc97ce34cd5a39d9c5307aa3a4a8c21407be89af2",
-    "entryId": "DD-0166",
+    "sha": "fb949aaa97ee39acab0042579bde4f36726a714fd7feb8ac4a464813f027da1c",
+    "entryId": "DD-0173",
     "at": "2026-11-29"
   },
   "docs/runbooks/corpus-advisory-refresh.md": {
@@ -55,8 +55,8 @@
     "at": "2026-11-29"
   },
   "docs/runbooks/full-engagement-run.md": {
-    "sha": "26274163f35f68ae5d5671e219527aa53edae9c4faca3dd92fbe859a95826808",
-    "entryId": "DD-0171",
+    "sha": "b870eaef6f6418fe7349b3acd47e92654787f2e3b3d043a69e91df4f092b1c74",
+    "entryId": "DD-0174",
     "at": "2026-11-29"
   },
   "docs/runbooks/github-migration-handoff.md": {

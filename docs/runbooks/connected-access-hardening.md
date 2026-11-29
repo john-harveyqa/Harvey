@@ -23,7 +23,7 @@ Read-only. Least-privilege. Time-boxed. Revocable. Logged. The customer should n
 
 - Connection string held only in the engagement environment (secrets manager or env var), never committed. Two tools read it from `SUPABASE_DB_URL`. `detect-deeper` runs every statement in one read-only transaction and refuses to run when the database does not confirm it (GitLab #2263). `pii-classify`, the M10 live classification that `run-audit` starts with `SUPABASE_DB_URL` or a per-project `SUPABASE_DB_URL_<REF>`, does not yet open a read-only session (GitLab #1992). Until GitLab #1992 is closed, give it a credential that is read-only on the database side: option 1 or 2 above.
 - Define an **engagement window**; the customer revokes/rotates the credential at close, and we confirm.
-- The scan is read-only by construction (catalog reads); keep a record of the queries run so the customer can audit exactly what we touched.
+- `detect-deeper` reads the catalog only. `pii-classify` also samples cell values from the tables it classifies (GitLab #1992), so its credential needs read access to those tables, and client data passes through the operator's machine while it runs. Keep a record of the queries run so the customer can audit exactly what we touched.
 - On multi-backend / monorepo targets, request one scoped credential per backend (main, RAG, etc.), matching the existing manifest/enumeration step.
 
 ## Intake questionnaire — add

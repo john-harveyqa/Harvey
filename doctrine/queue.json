@@ -2696,5 +2696,53 @@
     "approvedAt": "2026-11-29",
     "appliedAt": "2026-11-29",
     "appliedHash": "26274163f35f68ae5d5671e219527aa53edae9c4faca3dd92fbe859a95826808"
+  },
+  {
+    "id": "DD-0172",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "writes only to a folder deleted after the run, and reads limited to the checkout.",
+    "recommended": "writes only to a folder deleted after the run, and file reads limited to the checkout, the node_modules and manifest files above it, knip's own packages, the Node binary and its libraries, and named system folders.",
+    "claim": "C1: correction to the wording in !377 after its security review (377-S1-1, 377-S1-2, 377-S1-3)",
+    "provenance": "security verdict review-377/verdict-security-r1.json; operator approval 2026-11-28 (\"All approved\") of corrections 1-3 shown verbatim",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-29",
+    "status": "applied",
+    "approvedWording": "writes only to a folder deleted after the run, and file reads limited to the checkout, the node_modules and manifest files above it, knip's own packages, the Node binary and its libraries, and named system folders.",
+    "approvedBy": "operator (2026-11-28, in session: \"All approved\", after seeing corrections 1-3 verbatim)",
+    "approvedAt": "2026-11-29",
+    "appliedAt": "2026-11-29",
+    "appliedHash": "654206c1db23dd0a9cd915c24be7e2b8d2ea2def695bf4f93e02c574b92f3e05"
+  },
+  {
+    "id": "DD-0173",
+    "file": "docs/runbooks/connected-access-hardening.md",
+    "anchor": "- The scan is read-only by construction (catalog reads); keep a record of the queries run so the customer can audit exactly what we touched.",
+    "recommended": "- `detect-deeper` reads the catalog only. `pii-classify` also samples cell values from the tables it classifies (GitLab #1992), so its credential needs read access to those tables, and client data passes through the operator's machine while it runs. Keep a record of the queries run so the customer can audit exactly what we touched.",
+    "claim": "C2: correction to the wording in !377 after its security review (377-S1-1, 377-S1-2, 377-S1-3)",
+    "provenance": "security verdict review-377/verdict-security-r1.json; operator approval 2026-11-28 (\"All approved\") of corrections 1-3 shown verbatim",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-29",
+    "status": "applied",
+    "approvedWording": "- `detect-deeper` reads the catalog only. `pii-classify` also samples cell values from the tables it classifies (GitLab #1992), so its credential needs read access to those tables, and client data passes through the operator's machine while it runs. Keep a record of the queries run so the customer can audit exactly what we touched.",
+    "approvedBy": "operator (2026-11-28, in session: \"All approved\", after seeing corrections 1-3 verbatim)",
+    "approvedAt": "2026-11-29",
+    "appliedAt": "2026-11-29",
+    "appliedHash": "fb949aaa97ee39acab0042579bde4f36726a714fd7feb8ac4a464813f027da1c"
+  },
+  {
+    "id": "DD-0174",
+    "file": "docs/runbooks/full-engagement-run.md",
+    "anchor": "Remove such entries from PATH before a run.",
+    "recommended": "Remove such entries from PATH before a run.\n- A credential with no recognisable shape that a client's test prints during an M8 mutation run is not redacted and can reach the report (GitLab #2367).",
+    "claim": "C3: correction to the wording in !377 after its security review (377-S1-1, 377-S1-2, 377-S1-3)",
+    "provenance": "security verdict review-377/verdict-security-r1.json; operator approval 2026-11-28 (\"All approved\") of corrections 1-3 shown verbatim",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-11-29",
+    "status": "applied",
+    "approvedWording": "Remove such entries from PATH before a run.\n- A credential with no recognisable shape that a client's test prints during an M8 mutation run is not redacted and can reach the report (GitLab #2367).",
+    "approvedBy": "operator (2026-11-28, in session: \"All approved\", after seeing corrections 1-3 verbatim)",
+    "approvedAt": "2026-11-29",
+    "appliedAt": "2026-11-29",
+    "appliedHash": "b870eaef6f6418fe7349b3acd47e92654787f2e3b3d043a69e91df4f092b1c74"
   }
 ]
