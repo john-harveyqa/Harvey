@@ -483,7 +483,7 @@ const TOOLS_NOT_CLIENT_CODE: Record<string, { calls: number; reason: string }> =
   "tools/mutation-workspace-acceptance.mjs#run": { calls: 1, reason: "Harvey's own mutation-scan CLI on a fixture this script writes" },
   "tools/mutation-workspace-acceptance.mjs#<module>": { calls: 2, reason: "Harvey's mutation-scan CLI, and the provisioned vitest, on fixtures this script writes" },
   "tools/postgrest-delete-probe-harness.mjs#docker": { calls: 1, reason: "docker running Harvey's own probe containers" },
-  "tools/report-pdf-acceptance.mjs#run": { calls: 1, reason: "python3 running Harvey's own report-pdf-inspect.py on Harvey's own fixture report" },
+  "tools/report-pdf-acceptance.mjs#run": { calls: 1, reason: "Harvey's own report renderer, a tsx one-liner over Harvey's baseline module, and python3 running Harvey's report-pdf-inspect.py, all on Harvey's own fixture report" },
   "tools/report-pdf-acceptance.mjs#execText": { calls: 1, reason: "the system ps" },
   "tools/stryker-ts7-acceptance.mjs#<module>": { calls: 1, reason: "Harvey's own mutation-scan CLI on Harvey's own fixture" },
 };
