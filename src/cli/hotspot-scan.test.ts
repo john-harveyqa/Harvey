@@ -440,10 +440,18 @@ describe("hotspot-scan isolates Vitals history from the client checkout (#2135)"
     const outPath = join(cache, "M3.json");
     const stdout = execFileSync("node_modules/.bin/tsx", [CLI, target, "--out", outPath, "--history-cache", cache], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
     expect(stdout).toContain("M3 REDUCED TIER");
-    // MEASURED 2026-11-27: the reduced tier marks current health not-assessed, so usableCapture is false and `--out` is not
-    // written ("M3 EMPTY CAPTURE", for every row alike, as before this change); the row is read from the console.
     expect(stdout).toContain("Coverage — symbolic link outside the scanned tree not assessed");
     expect(stdout).toMatch(/src\/one\.ts/);
+    // GitLab #2320: the reduced tier marks current health not-assessed by design; that must not drop the requested export.
+    expect(stdout).not.toContain("M3 EMPTY CAPTURE");
+    expect(existsSync(outPath), "--out artifact written on the reduced tier").toBe(true);
+    const artifact = JSON.parse(readFileSync(outPath, "utf8")) as M3Artifact & { reduced?: boolean; partialReason?: string; hotspots: Array<{ file_path: string }> };
+    expect(artifact.reduced).toBe(true);
+    expect(artifact.partialReason).toContain("reduced M3 tier");
+    expect(artifact.hotspots.map((row) => row.file_path)).toContain("src/one.ts");
+    expect(artifact.availability.currentHealth).toMatchObject({ status: "not-assessed", reason: "the reduced tier does not compute Vitals file health" });
+    expect(artifact.findings.find((finding) => finding.id === "M3-AVAILABILITY-00")?.evidence).toContain("Current health: not-assessed");
+    expect(artifact.findings.filter((finding) => finding.id === "M3-ALIAS-00").map((finding) => finding.evidence).join("\n")).toContain("src/app.ts (symbolic link resolves outside the scanned tree)");
   });
 
   it("fails cache writability preflight before invoking the Vitals report", () => {
