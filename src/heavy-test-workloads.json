@@ -98,7 +98,7 @@
     {
       "id": "quick-scan-inventory",
       "testFile": "src/cli/quick-scan-inventory.test.ts",
-      "weightSeconds": 519,
+      "weightSeconds": 539,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -136,7 +136,7 @@
     {
       "id": "quick-scan-inventory-boundary",
       "testFile": "src/cli/quick-scan-inventory-boundary.test.ts",
-      "weightSeconds": 169,
+      "weightSeconds": 544,
       "paths": [
         "src/cli/quick-scan.ts",
         "src/cli/quick-scan.test.ts",
@@ -819,12 +819,35 @@
         "source": "GitLab pipeline 3090917862 (branch run 2)"
       },
       {
-        "id": 18388443463,
+        "id": 18459141286,
+        "shard": 1,
+        "wallSeconds": 836,
+        "suiteSeconds": 753,
+        "overheadSeconds": 83,
+        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
+      },
+      {
+        "id": 18459141287,
         "shard": 2,
-        "wallSeconds": 732,
-        "suiteSeconds": 688,
-        "overheadSeconds": 44,
-        "source": "GitLab pipeline 3117684056 (nightly 11-26); quick-scan-inventory.test.ts alone, 26 tests, before the split"
+        "wallSeconds": 1334,
+        "suiteSeconds": 1278,
+        "overheadSeconds": 56,
+        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
+      },
+      {
+        "id": 18459141288,
+        "shard": 3,
+        "wallSeconds": 1005,
+        "suiteSeconds": 948,
+        "overheadSeconds": 57,
+        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
+      },
+      {
+        "id": 18459141289,
+        "shard": 4,
+        "wallSeconds": 1294,
+        "suiteSeconds": 1241,
+        "source": "GitLab pipeline 3127908210 (on-demand heavy run of MR !370, 2026-11-28)"
       }
     ],
     "workloads": [
@@ -845,15 +868,13 @@
       },
       {
         "id": "quick-scan-inventory",
-        "observedSeconds": 518.564,
-        "jobId": 18388443463,
-        "note": "Sum of the per-test durations, in that job's verbose log, of the 19 tests this file holds since the GitLab #2338 split; all 19 ran there."
+        "observedSeconds": 538.411,
+        "jobId": 18459141288
       },
       {
         "id": "quick-scan-inventory-boundary",
-        "observedSeconds": 168.198,
-        "jobId": 18388443463,
-        "note": "Sum of the per-test durations, in that job's verbose log, of the 7 of this file's 18 tests that existed on 2026-11-26. The other 11 were added after that run and have no hosted observation yet, so this weight is low by about their count times the observed 24 s per test until the first nightly after the GitLab #2338 split replaces it with this file's wall time."
+        "observedSeconds": 543.628,
+        "jobId": 18459141287
       },
       {
         "id": "quick-scan-workspace",
@@ -948,12 +969,12 @@
         3087967560,
         3090039715,
         3090917862,
-        3117684056
+        3127908210
       ],
-      "head": "666f4e41d2f529a9572af61a2909bc5f0e9d3689,7500ec01cca13846bdb20dbb8fdf2a4982327d67,261c704bb1e5a913276ea8b2d5180d26026de831,5f89bd27f04a28f38eb6c96108ba44177ea44608",
+      "head": "666f4e41d2f529a9572af61a2909bc5f0e9d3689,7500ec01cca13846bdb20dbb8fdf2a4982327d67,261c704bb1e5a913276ea8b2d5180d26026de831,a9738fd21666a7056b61b9e3747d789a617bfed3",
       "capturedAt": "2026-11-19T20:22:23Z",
       "event": "schedule,api",
-      "method": "Each workload weightSeconds is the ceiling of the largest wall time of that test file in the sampled jobs (the 2026-11-19 nightly and two on-demand runs of this branch) and the receipt names the job with the larger one; the wall time is that test file's wall time (endTime minus startTime of its entry in the job's .vitest-heavy-shard-N.json artifact). These n=1 samples are not upper bounds. For every job listed with overheadSeconds, wallSeconds is started_at to finished_at, suiteSeconds is first test start to last test end, and overheadSeconds is the difference (checkout, install, tool setup, vitest start, artifact upload); the shard guard in src/heavy-test-plan.test.ts uses the largest. Exception (GitLab #2338): the quick-scan-inventory and quick-scan-inventory-boundary receipts come from the 2026-11-26 nightly (pipeline 3117684056, job 18388443463), where the two were still one file, and are the sums of the per-test durations its verbose log printed for the tests each file now holds; each receipt's note says how many of the file's tests that covers."
+      "method": "Each workload weightSeconds is the ceiling of the largest wall time of that test file in the sampled jobs (the 2026-11-19 nightly and two on-demand runs of this branch) and the receipt names the job with the larger one; the wall time is that test file's wall time (endTime minus startTime of its entry in the job's .vitest-heavy-shard-N.json artifact). These n=1 samples are not upper bounds. For every job listed with overheadSeconds, wallSeconds is started_at to finished_at, suiteSeconds is first test start to last test end, and overheadSeconds is the difference (checkout, install, tool setup, vitest start, artifact upload); the shard guard in src/heavy-test-plan.test.ts uses the largest. The quick-scan-inventory and quick-scan-inventory-boundary weights (GitLab #2338, split into two files) come from the on-demand heavy run of MR !370 (pipeline 3127908210), by the same rule: each file's wall time in its job's .vitest-heavy-shard-N.json."
     }
   }
 }
