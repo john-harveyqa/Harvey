@@ -159,7 +159,8 @@ describe("local-yield as launched (GitLab #2375)", () => {
 
   it("is what `pnpm verify`, `pnpm test` and `pnpm test:file` launch", () => {
     const scripts = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts as Record<string, string>;
-    expect(scripts.verify).toBe("node tools/local-yield.mjs --wait-for-hosted -- verify-guard pnpm verify:steps");
+    expect(scripts.verify).toBe("node tools/local-yield.mjs --wait-for-hosted -- pnpm verify:guarded");
+    expect(scripts["verify:guarded"]).toBe("verify-guard pnpm verify:steps");
     expect(scripts.test).toBe("node tools/local-yield.mjs -- vitest run --passWithNoTests");
     expect(scripts["test:file"]).toBe("node tools/local-yield.mjs -- vitest run");
   });

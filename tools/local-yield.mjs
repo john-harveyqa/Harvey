@@ -36,6 +36,7 @@ import { spawn } from "node:child_process";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { resolve as resolvePath } from "node:path";
+import { clearTimeout, setTimeout } from "node:timers";
 
 const PROJECT_ID = "87481294";
 const JOBS_PATH = `projects/${PROJECT_ID}/jobs?scope[]=running&per_page=100`;
