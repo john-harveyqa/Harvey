@@ -53,7 +53,8 @@
         "src/semgrep-registry-input.ts",
         "src/cli/cpu-bound-child-test-support.ts",
         "src/process-group-cpu.ts",
-        "src/python-child.ts"
+        "src/python-child.ts",
+        "src/client-child-env.ts"
       ]
     },
     {
@@ -62,7 +63,8 @@
       "weightSeconds": 50,
       "paths": [
         "src/fix/",
-        "src/cli/fix-"
+        "src/cli/fix-",
+        "src/client-child-env.ts"
       ]
     },
     {
@@ -252,7 +254,8 @@
         "src/fix/",
         "src/cli/fix-",
         "src/scan/semgrep.ts",
-        "src/python-child.ts"
+        "src/python-child.ts",
+        "src/client-child-env.ts"
       ]
     },
     {
@@ -283,7 +286,8 @@
         "src/audit-runner.ts",
         "src/audit-runners.ts",
         "src/fs-walk.ts",
-        "src/source-inventory.ts"
+        "src/source-inventory.ts",
+        "src/client-child-env.ts"
       ]
     },
     {
@@ -325,7 +329,8 @@
         "src/lighthouse-provenance.test.ts",
         "src/lighthouse-chrome-candidates.ts",
         "src/lighthouse-chrome-candidates.test.ts",
-        "src/fs-walk.ts"
+        "src/fs-walk.ts",
+        "src/client-child-env.ts"
       ]
     },
     {
@@ -363,7 +368,8 @@
       "weightSeconds": 19,
       "paths": [
         "src/fix/",
-        "src/cli/fix-"
+        "src/cli/fix-",
+        "src/client-child-env.ts"
       ]
     },
     {
@@ -388,7 +394,8 @@
         "src/package-manager.ts",
         "src/scan/m8-corpus.ts",
         "src/secret-argv.ts",
-        "src/cli/cpu-bound-child-test-support.ts"
+        "src/cli/cpu-bound-child-test-support.ts",
+        "src/client-child-env.ts"
       ]
     },
     {
@@ -485,6 +492,7 @@
         "src/json-nesting.ts",
         "src/line-rest.ts",
         "src/client-path-text.ts",
+        "src/client-child-env.ts",
         "report-template/",
         "src/secret-redact.ts",
         "src/guard-mutation-process.ts",
@@ -597,6 +605,7 @@
         "src/json-nesting.ts",
         "src/line-rest.ts",
         "src/client-path-text.ts",
+        "src/client-child-env.ts",
         "report-template/",
         "src/secret-redact.ts",
         "src/guard-mutation-process.ts",
@@ -650,7 +659,8 @@
         "src/process-group-cpu.ts",
         "src/python-child.ts",
         "src/cli/corpus-preflight-cpu-bound-test-support.ts",
-        "src/cli/cpu-bound-child-test-support.ts"
+        "src/cli/cpu-bound-child-test-support.ts",
+        "src/client-child-env.ts"
       ]
     }
   ],

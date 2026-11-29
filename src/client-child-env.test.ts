@@ -4,13 +4,14 @@
 // journey runner's seam. The other seams are tested beside their own code (fix/verify, mutation-scan, the mutation
 // workspace runner, lighthouse-scan, the next-auth mint, the corpus package manager).
 import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CLIENT_ENV_PASSTHROUGH, clientChildEnv } from "./client-child-env.js";
+import { readRecursiveSafe } from "./fs-walk.js";
 import { spawnBoundedJourneyTask } from "./journey-run-exec.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -395,7 +396,7 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
     const owned: Record<string, string> = { "src/journey-run-exec.ts": "{}", "src/corpus-package-manager.ts": "invocation.env", "src/pentest/next-auth-session.ts": "env" };
     const problems: string[] = [];
     let calls = 0;
-    const files = (readdirSync(join(ROOT, "src"), { recursive: true }) as string[]).map((file) => `src/${file.split("\\").join("/")}`)
+    const files = readRecursiveSafe(join(ROOT, "src")).map((file) => `src/${file}`)
       .filter((path) => /\.[cm]?[jt]sx?$/.test(path) && !/\.test\.[cm]?[jt]sx?$/.test(path) && !path.includes("/__fixtures__/") && !path.includes("/node_modules/"));
     for (const path of files) {
       if (!/\b(?:clientChildEnv|mintNextAuthSession)\(/.test(readFileSync(join(ROOT, path), "utf8"))) continue;
